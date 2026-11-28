@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Queue: take a number</title>
+<meta name="description" content="Agents think in parallel. Builds take turns. A macOS menu-bar queue for heavy agent commands.">
+<link rel="icon" href="../../site/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;900&family=Hanken+Grotesk:wght@400;500;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#f5ecd8; --paper2:#eadcbd; --card:#fbf6e9; --ink:#241a13; --ink2:#5a4a3c;
+  --red:#b82a18; --red-d:#8f1f10; --line:#241a13;
+  --sign:"Big Shoulders Display","Arial Narrow","Helvetica Neue Condensed",Impact,sans-serif;
+  --body:"Hanken Grotesk","Helvetica Neue",Helvetica,sans-serif;
+  --mono:"DM Mono",ui-monospace,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 1.0625rem/1.55 var(--body);overflow-x:hidden;
+  background-image:radial-gradient(rgba(36,26,19,.07) 1px,transparent 1.2px);background-size:14px 14px}
+img{max-width:100%;height:auto;display:block}
+a{color:var(--red-d);text-underline-offset:3px}
+code,pre{font-family:var(--mono)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px;border-radius:2px}
+.skip{position:absolute;left:12px;top:-60px;background:var(--ink);color:var(--paper);padding:.6rem 1rem;z-index:10}
+.skip:focus{top:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.wrap{width:min(1180px,100% - 2.5rem);margin-inline:auto}
+h1,h2,h3{font-family:var(--sign);text-transform:uppercase;line-height:.92;margin:0;letter-spacing:.01em;font-weight:900}
+h2{font-size:clamp(2.4rem,6vw,4.2rem)}
+h3{font-size:1.75rem}
+.kicker{font:500 .8rem/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--red-d);margin:0 0 .9rem}
+
+/* top bar */
+header .bar{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem 0;border-bottom:3px double var(--ink)}
+.brand{display:flex;align-items:center;gap:.6rem;font:900 1.5rem/1 var(--sign);text-transform:uppercase;text-decoration:none;color:var(--ink);letter-spacing:.03em}
+.brand img{width:32px;height:32px;border-radius:7px}
+.bar nav{display:flex;gap:1.25rem;align-items:center;font-weight:500;font-size:.95rem}
+.bar nav a{color:var(--ink)}
+.btn{display:inline-block;font:900 1.35rem/1 var(--sign);text-transform:uppercase;letter-spacing:.05em;background:var(--red);color:#fff;
+  padding:.85rem 1.4rem;border:0;border-radius:3px;box-shadow:0 4px 0 var(--red-d);text-decoration:none;cursor:pointer;transition:transform .12s,box-shadow .12s}
+.btn:hover{transform:translateY(-1px);box-shadow:0 5px 0 var(--red-d)}
+.btn:active{transform:translateY(3px);box-shadow:0 1px 0 var(--red-d)}
+.btn.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}
+.btn.small{font-size:1.05rem;padding:.6rem 1rem}
+
+/* hero counter */
+.hero{padding:1.2rem 0 3.5rem}
+.hero h1{font-size:clamp(2.4rem,5.2vw,4.3rem);max-width:22ch}
+.hero h1 em{font-style:normal;color:var(--red)}
+.hero .lede{max-width:52ch;color:var(--ink2);margin:.7rem 0 1.2rem}
+.counter{display:grid;grid-template-columns:1.15fr 1fr;gap:1.5rem;align-items:start}
+.board{background:var(--ink);color:#f5ecd8;border-radius:10px;padding:1.1rem 1.3rem 1.3rem;box-shadow:0 8px 0 rgba(36,26,19,.18)}
+.board-top{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;font:500 .8rem/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#d9cdb4}
+.now{font:900 clamp(5rem,12vw,8.5rem)/.85 var(--sign);color:#ff6a4d;font-variant-numeric:tabular-nums;letter-spacing:.02em;margin:.7rem 0 .4rem;
+  text-shadow:0 0 0 transparent}
+.now small{font-size:.28em;color:#d9cdb4;letter-spacing:.06em;margin-right:.15em;vertical-align:top}
+.now.flip{animation:flip .45s ease-out}
+@keyframes flip{0%{transform:translateY(-14%);opacity:.2}100%{transform:none;opacity:1}}
+.counters{display:grid;grid-template-columns:repeat(4,1fr);gap:.6rem;margin:0;padding:0;list-style:none}
+.cn{background:#3a2d24;border-radius:6px;padding:.6rem .65rem .7rem;min-height:5.2rem;border-top:4px solid #6b5a4a;position:relative;overflow:hidden}
+.cn.live{border-top-color:#ff6a4d}
+.cn.off{opacity:.38}
+.cn b{display:block;font:900 .95rem/1 var(--sign);letter-spacing:.1em;text-transform:uppercase;color:#d9cdb4}
+.cn .num{font:900 2rem/1.05 var(--sign);font-variant-numeric:tabular-nums}
+.cn .what{font:400 .72rem/1.3 var(--mono);color:#d9cdb4;overflow-wrap:anywhere}
+.cn .prog{position:absolute;left:0;bottom:0;height:3px;background:#ff6a4d;width:0;transition:width 1s linear}
+
+.stepper{display:flex;align-items:center;gap:.6rem;margin-top:1rem;color:#f5ecd8;font-size:.95rem;flex-wrap:wrap}
+.stepper .sb{width:2.75rem;height:2.75rem;font:900 1.6rem/1 var(--sign);background:#f5ecd8;color:var(--ink);border:0;border-radius:50%;cursor:pointer}
+.stepper .sb:disabled{opacity:.35;cursor:not-allowed}
+.stepper .sb:focus-visible{outline-color:#f5ecd8}
+.stepper output{font:900 2rem/1 var(--sign);min-width:1.2ch;text-align:center}
+
+/* dispenser */
+.dispenser{display:flex;flex-direction:column;gap:1rem}
+.machine{background:var(--red);color:#fff;border-radius:14px 14px 6px 6px;padding:1.2rem 1.3rem 0;box-shadow:0 8px 0 var(--red-d);position:relative}
+.machine h2{font-size:1.9rem;color:#fff}
+.machine p{margin:.35rem 0 1rem;font-size:.95rem;max-width:34ch}
+.machine .btn{background:var(--paper);color:var(--red-d);box-shadow:0 4px 0 var(--ink);width:100%;font-size:1.7rem;padding:1rem}
+.machine .btn:hover{box-shadow:0 5px 0 var(--ink)}
+.machine .btn:active{box-shadow:0 1px 0 var(--ink)}
+.machine .btn:focus-visible{outline-color:#fff}
+.slot{height:16px;background:var(--ink);border-radius:8px;margin:1.1rem -.3rem 0;position:relative;z-index:2}
+.tray{min-height:11.5rem;margin:0 .7rem;padding:0;list-style:none;display:flex;flex-direction:column;gap:.5rem;position:relative;z-index:1;top:-4px}
+.tk{background:var(--card);color:var(--ink);padding:.7rem .9rem .7rem 1.1rem;display:grid;grid-template-columns:auto 1fr auto;gap:.2rem .9rem;align-items:center;
+  border-bottom:2px dashed rgba(36,26,19,.3);position:relative;
+  -webkit-mask:radial-gradient(circle 7px at 0 50%,transparent 98%,#000) left/51% 100% no-repeat,radial-gradient(circle 7px at 100% 50%,transparent 98%,#000) right/51% 100% no-repeat;
+  mask:radial-gradient(circle 7px at 0 50%,transparent 98%,#000) left/51% 100% no-repeat,radial-gradient(circle 7px at 100% 50%,transparent 98%,#000) right/51% 100% no-repeat}
+.tk .n{font:900 2.3rem/1 var(--sign);color:var(--red-d);font-variant-numeric:tabular-nums}
+.tk .l{font:500 .85rem/1.2 var(--mono);overflow-wrap:anywhere}
+.tk .s{font:700 .78rem/1.2 var(--body);text-transform:uppercase;letter-spacing:.08em;text-align:right;color:var(--ink2)}
+.tk.fresh{animation:tear .7s cubic-bezier(.2,.8,.3,1.1)}
+.tk:nth-child(odd).fresh{--r:-1.2deg}.tk:nth-child(even).fresh{--r:1deg}
+@keyframes tear{0%{transform:translateY(-120%) rotate(0);opacity:0}55%{transform:translateY(6%) rotate(var(--r,1deg));opacity:1}100%{transform:none}}
+.empty{color:var(--ink2);font-size:.9rem;padding:.4rem .2rem}
+
+.floor{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-top:1.5rem}
+.floor h3{font-size:1.25rem;letter-spacing:.08em;margin-bottom:.6rem}
+.floor p.cap{margin:0 0 .6rem;font-size:.9rem;color:var(--ink2)}
+.line{display:flex;flex-wrap:wrap;gap:.5rem;margin:0;padding:0;list-style:none;min-height:3rem;align-items:center}
+.line li{background:var(--paper2);border:2px solid var(--ink);border-radius:4px;padding:.2rem .6rem;font:900 1.35rem/1.2 var(--sign);font-variant-numeric:tabular-nums}
+.line li.me{background:var(--red);color:#fff;border-color:var(--red-d)}
+.line li small{font:400 .72rem var(--mono);margin-left:.4rem}
+.agents{display:flex;flex-wrap:wrap;gap:.6rem;margin:0;padding:0;list-style:none}
+.agents li{display:flex;align-items:center;gap:.5rem;border:2px dashed var(--ink);border-radius:999px;padding:.35rem .8rem .35rem .45rem;font-size:.9rem}
+.agents i{width:1.4rem;height:1.4rem;border-radius:50%;background:var(--ink);display:grid;place-items:center;color:var(--paper);font:900 .8rem var(--sign);font-style:normal}
+.agents i::after{content:"";}
+.agents li .dot{width:.55rem;height:.55rem;border-radius:50%;background:var(--red);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.25}}
+
+/* sections */
+section{padding:4.5rem 0;border-top:3px double var(--ink)}
+.life{display:grid;grid-template-columns:repeat(3,1fr);gap:1.5rem;margin-top:2.2rem;counter-reset:s}
+.stub{background:var(--card);padding:1.4rem 1.3rem 1.5rem;border:2px solid var(--ink);position:relative}
+.stub:nth-child(1){transform:rotate(-.8deg)}.stub:nth-child(2){margin-top:1.6rem;transform:rotate(.5deg)}.stub:nth-child(3){margin-top:.6rem;transform:rotate(-.4deg)}
+.stub::before{counter-increment:s;content:"Nº 0" counter(s);font:900 3.6rem/1 var(--sign);color:var(--red);display:block;margin-bottom:.5rem}
+.stub::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:10px;background:radial-gradient(circle at 8px 10px,var(--paper) 5px,transparent 5.5px) 0 0/16px 10px repeat-x}
+.stub p{margin:.6rem 0 0}
+.stub code{background:var(--paper2);padding:.05rem .3rem;font-size:.88em}
+.wallgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.8fr);gap:3rem;align-items:center}
+.wall{background:var(--ink);padding:1rem 1rem 1.4rem;border-radius:10px;box-shadow:0 10px 0 rgba(36,26,19,.2);position:relative;max-width:440px;margin:0 auto}
+.wall::before,.wall::after{content:"";position:absolute;top:-14px;width:12px;height:22px;background:#8a7b69;border-radius:3px}
+.wall::before{left:18%}.wall::after{right:18%}
+.wall img{border-radius:4px;width:100%}
+.wall figcaption{font:500 .72rem var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#d9cdb4;margin-top:.8rem;text-align:center}
+.modes{margin:1.6rem 0 0;padding:0;list-style:none;border-top:2px solid var(--ink)}
+.modes li{display:grid;grid-template-columns:7.5rem 1fr;gap:1rem;padding:1rem 0;border-bottom:2px solid var(--ink)}
+.modes b{font:900 1.9rem/1 var(--sign);text-transform:uppercase;color:var(--red-d)}
+.modes b span{display:block;font:500 .7rem var(--mono);letter-spacing:.1em;color:var(--ink2);margin-top:.3rem}
+.modes p{margin:0}
+.note{margin-top:1.2rem;font-weight:500}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:3rem;margin-top:2rem}
+.two p{margin:.5rem 0 0}
+.two h3{font-size:1.5rem}
+
+.back{background:var(--card);border:2px solid var(--ink);padding:1.6rem;margin-top:2rem;position:relative;
+  background-image:repeating-linear-gradient(135deg,transparent 0 22px,rgba(184,42,24,.05) 22px 24px)}
+.back h3{font-size:1rem;letter-spacing:.2em;color:var(--ink2)}
+.back pre{margin:.9rem 0 0;font-size:.9rem;line-height:1.75;overflow-x:auto;padding-bottom:.4rem;white-space:pre}
+.back pre b{color:var(--red-d);font-weight:500}
+.back .small{font:400 .72rem/1.5 var(--mono);color:var(--ink2);margin:1rem 0 0;border-top:1px dashed var(--ink);padding-top:.7rem}
+.facts{display:grid;grid-template-columns:repeat(2,1fr);gap:0 3rem;margin:1.6rem 0 2rem;padding:0;list-style:none;max-width:760px}
+.facts li{padding:.7rem 0;border-bottom:1px dashed var(--ink);font-weight:500}
+.cta{background:var(--red);color:#fff;border-top-color:var(--ink)}
+.cta .kicker{color:#ffe3dc}
+.cta a:not(.btn){color:#fff}
+.cta .btn{background:var(--paper);color:var(--red-d);box-shadow:0 4px 0 var(--ink)}
+.cta .btn.ghost{background:transparent;color:#fff;box-shadow:inset 0 0 0 2px #fff}
+.cta .btn:focus-visible,.cta a:focus-visible{outline-color:#fff}
+.cta .row{display:flex;gap:1rem;flex-wrap:wrap}
+footer{padding:1.6rem 0 2.5rem;font-size:.9rem;color:var(--ink2)}
+footer .wrap{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+
+@media (max-width:900px){
+  .counter,.wallgrid,.two{grid-template-columns:1fr}
+  .floor{grid-template-columns:1fr}
+  .life{grid-template-columns:1fr}
+  .stub:nth-child(n){margin-top:0}
+  .wallgrid{gap:2rem}
+}
+@media (max-width:560px){
+  .bar nav a:not(.btn){display:none}
+  .counters{grid-template-columns:repeat(2,1fr)}
+  .modes li{grid-template-columns:1fr;gap:.3rem}
+  .facts{grid-template-columns:1fr}
+  .tk{grid-template-columns:auto 1fr}
+  .tk .s{grid-column:1/-1;text-align:left}
+  section{padding:3.2rem 0}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="#top"><img src="../../site/img/icon.png" alt="" width="32" height="32">Agent Queue</a>
+    <nav aria-label="Primary">
+      <a href="#how">How it works</a>
+      <a href="#modes">Modes</a>
+      <a href="#cli">Command line</a>
+      <a class="btn small" href="https://github.com/Dunky13/agent-job-queue/releases">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap hero" id="top">
+  <h1>Agents think in parallel. <em>Builds take turns.</em></h1>
+  <p class="lede">Agent Queue is a macOS menu-bar app and <code>agent-heavy</code> CLI. Run as many coding agents as you like. Only the heavy commands, builds, test suites and type checks, wait for a counter to open. Try it: take a number.</p>
+
+  <div class="counter">
+    <section class="board" aria-labelledby="board-h" style="padding:1.1rem 1.3rem 1.3rem;border:0">
+      <div class="board-top"><h2 id="board-h" style="font:inherit;letter-spacing:inherit;color:inherit">Now serving</h2><span id="qlen">0 waiting</span></div>
+      <div class="now" id="now" aria-hidden="true"><small>Nº</small><span id="nowN">--</span></div>
+      <ul class="counters" id="counters" aria-label="Counters, one per parallel limit"></ul>
+      <div class="stepper" role="group" aria-label="Parallel limit">
+        <button class="sb" id="less" type="button" aria-label="Fewer counters">&minus;</button>
+        <output id="lim" aria-live="off">2</output>
+        <button class="sb" id="more" type="button" aria-label="More counters">+</button>
+        <span>Parallel limit. Lowering it never stops a running job.</span>
+      </div>
+    </section>
+
+    <div class="dispenser">
+      <div class="machine">
+        <h2>Heavy command?</h2>
+        <p>Take a number. Your job waits its turn, then runs with its own exit status.</p>
+        <button class="btn" id="take" type="button">Take a number</button>
+        <div class="slot" aria-hidden="true"></div>
+      </div>
+      <ol class="tray" id="tray" aria-label="Your tickets"></ol>
+    </div>
+  </div>
+
+  <div class="floor">
+    <div>
+      <h3>In line</h3>
+      <p class="cap">Heavy jobs waiting for a counter. Yours are red.</p>
+      <ol class="line" id="line" aria-label="Waiting jobs"></ol>
+    </div>
+    <div>
+      <h3>Agents, no ticket needed</h3>
+      <p class="cap">Reading, reasoning and editing never queue.</p>
+      <ul class="agents" id="agents" aria-label="Agents working freely"></ul>
+    </div>
+  </div>
+  <p class="sr" id="live" role="status" aria-live="polite"></p>
+</div>
+
+<section id="how" aria-labelledby="how-h"><div class="wrap">
+  <p class="kicker">The life of a ticket</p>
+  <h2 id="how-h">Take. Wait. Get served.</h2>
+  <div class="life">
+    <article class="stub"><h3>Take</h3><p>Wrap the heavy command in <code>agent-heavy run</code>. It keeps its working directory, arguments and environment.</p></article>
+    <article class="stub"><h3>Wait</h3><p>The job waits until the parallel limit allows it. The menu-bar app shows what is running, what is waiting, and the project and branch of each job. You choose the parallel limit.</p></article>
+    <article class="stub"><h3>Served</h3><p>Output streams back to the caller, which returns the command's own exit status. Many repositories, worktrees, terminals and agents share one queue.</p></article>
+  </div>
+</div></section>
+
+<section aria-labelledby="wall-h"><div class="wrap wallgrid">
+  <figure class="wall">
+    <img src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="The Agent Queue menu-bar window listing running and waiting jobs with their project and branch">
+    <figcaption>The real display, in your menu bar</figcaption>
+  </figure>
+  <div>
+    <p class="kicker">The wall display</p>
+    <h2 id="wall-h">Always on the wall</h2>
+    <p>Glance at the menu bar and see which jobs are running, which are waiting, and where each one came from.</p>
+    <p><b>Run next</b> moves a waiting job up. <b>Start now</b> sends it to a counter even if that exceeds the parallel limit. <b>Cancel</b> and <b>Resume</b> do what they say.</p>
+  </div>
+</div></section>
+
+<section id="modes" aria-labelledby="modes-h"><div class="wrap">
+  <p class="kicker">How the counters are staffed</p>
+  <h2 id="modes-h">Three scheduling modes</h2>
+  <ul class="modes">
+    <li><b>Fixed<span>DEFAULT</span></b><p>Only the parallel limit decides when a job starts.</p></li>
+    <li><b>Learn<span>RECORDS ONLY</span></b><p>Records predictions of each job's CPU and memory, and changes nothing about when jobs start.</p></li>
+    <li><b>Adaptive<span>HEADROOM</span></b><p>Admits a job only when its predicted CPU and memory fit current headroom.</p></li>
+  </ul>
+  <p class="note">Changing mode never stops a running job.</p>
+  <div class="two">
+    <div><h3>Learned workloads</h3><p>For recurring jobs the queue learns conservative CPU and memory envelopes. Inspect measured peaks and run counts, and set minimums to correct future estimates.</p></div>
+    <div><h3>Lanes</h3><p>Plugins can add lanes: named queues with their own parallel limit and priority.</p></div>
+  </div>
+  <div class="two">
+    <div><h3>Works with your agents</h3><p>Add queue instructions for Codex and Claude Code, or run <code>agent-heavy agents install</code>. It is optional. The instructions guide agents, they do not intercept commands.</p></div>
+    <div><h3>Dashboard on your phone</h3><p>An optional private dashboard over home Wi-Fi or a VPN. See the queue, start or reorder waiting jobs, and cancel.</p></div>
+  </div>
+</div></section>
+
+<section id="cli" aria-labelledby="cli-h"><div class="wrap">
+  <p class="kicker">Back of the ticket</p>
+  <h2 id="cli-h">The fine print</h2>
+  <div class="back">
+    <h3>Terms of service: queue heavy work only</h3>
+    <pre tabindex="0" aria-label="Example agent-heavy commands"><code><b>agent-heavy run</b> --label "Build and unit tests" -- npm run build
+<b>agent-heavy</b> -- npm run typecheck
+<b>agent-heavy</b> -- go test -p 2 ./...</code></pre>
+    <p class="small">Valid for builds, test suites, type checks and other heavy commands. Small serial compilations, focused tests and editing can run directly. Returns the command's own exit status.</p>
+  </div>
+</div></section>
+
+<section class="cta" id="download" aria-labelledby="dl-h"><div class="wrap">
+  <p class="kicker">Your number is up</p>
+  <h2 id="dl-h">Get Agent Queue</h2>
+  <ul class="facts">
+    <li>macOS 15 or later</li>
+    <li>Apple Silicon and Intel</li>
+    <li>Open the DMG, drag to Applications</li>
+    <li>Developer ID signed and notarized</li>
+    <li>MIT licensed</li>
+  </ul>
+  <div class="row">
+    <a class="btn" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+    <a class="btn ghost" href="https://github.com/Dunky13/agent-job-queue">GitHub</a>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="wrap"><span>Agent Queue, MIT licensed.</span><span>Now serving: whoever is next.</span></div></footer>
+
+<script>
+(function(){
+  var CMDS=["npm run build","go test ./...","npm run typecheck","cargo build --release","pnpm test","xcodebuild test","pytest -q","tsc --noEmit"];
+  var AGENTS=["reading the repo","reasoning","editing files","planning a change","reviewing a diff","writing a test"];
+  var MAX=4;
+  var s={limit:2,next:41,called:null,cn:[],wait:[],mine:[],tick:0};
+  for(var i=0;i<MAX;i++)s.cn.push(null);
+  var $=function(id){return document.getElementById(id)};
+  var el={now:$("now"),nowN:$("nowN"),cn:$("counters"),line:$("line"),tray:$("tray"),lim:$("lim"),less:$("less"),more:$("more"),qlen:$("qlen"),live:$("live"),agents:$("agents")};
+  var reduce=matchMedia("(prefers-reduced-motion: reduce)");
+  var rnd=function(a,b){return a+Math.floor(Math.random()*(b-a+1))};
+  var say=function(t){el.live.textContent=t};
+
+  function make(mine){
+    var t={n:s.next++,cmd:CMDS[rnd(0,CMDS.length-1)],dur:rnd(5,10),left:0,mine:mine,state:"waiting",c:0,fresh:mine};
+    t.left=t.dur;s.wait.push(t);if(mine)s.mine.unshift(t);
+    if(s.mine.length>3)s.mine.length=3;
+    return t;
+  }
+  function dispatch(){
+    for(var i=0;i<s.limit;i++){
+      if(!s.cn[i]&&s.wait.length){
+        var t=s.wait.shift();t.state="serving";t.c=i+1;s.cn[i]=t;s.called=t.n;
+        el.now.classList.remove("flip");void el.now.offsetWidth;if(!reduce.matches)el.now.classList.add("flip");
+        if(t.mine)say("Number "+t.n+" called to counter "+(i+1)+": "+t.cmd);
+      }
+    }
+  }
+  function step(){
+    s.tick++;
+    for(var i=0;i<MAX;i++){
+      var t=s.cn[i];
+      if(t&&--t.left<=0){t.state="served";s.cn[i]=null;if(t.mine)say("Number "+t.n+" served, exit status 0");}
+    }
+    if(s.tick%4===0&&s.wait.length<3)make(false);
+    dispatch();render();
+  }
+  function status(t){
+    if(t.state==="waiting")return "waiting, "+s.wait.indexOf(t)+" ahead";
+    if(t.state==="serving")return "counter "+t.c;
+    return "served, exit 0";
+  }
+  function render(){
+    el.nowN.textContent=s.called==null?"--":String(s.called);
+    el.lim.textContent=s.limit;
+    el.less.disabled=s.limit<=1;el.more.disabled=s.limit>=MAX;
+    el.qlen.textContent=s.wait.length+" waiting";
+    el.cn.textContent="";
+    s.cn.forEach(function(t,i){
+      var li=document.createElement("li");li.className="cn"+(t?" live":"")+(i>=s.limit&&!t?" off":"");
+      var b=document.createElement("b");b.textContent="Counter "+(i+1)+(i>=s.limit?(t?" closing":""):"");li.appendChild(b);
+      var n=document.createElement("div");n.className="num";n.textContent=t?t.n:(i>=s.limit?"closed":"open");li.appendChild(n);
+      var w=document.createElement("div");w.className="what";w.textContent=t?t.cmd:" ";li.appendChild(w);
+      if(t){var p=document.createElement("div");p.className="prog";p.style.width=(100*(t.dur-t.left)/t.dur)+"%";li.appendChild(p)}
+      el.cn.appendChild(li);
+    });
+    el.line.textContent="";
+    if(!s.wait.length){var e=document.createElement("li");e.textContent="Nobody waiting";e.style.cssText="border-style:dashed;font:400 .9rem var(--body)";el.line.appendChild(e)}
+    s.wait.forEach(function(t){var li=document.createElement("li");if(t.mine)li.className="me";li.textContent=t.n;
+      var sm=document.createElement("small");sm.textContent=t.mine?"you":"agent";li.appendChild(sm);el.line.appendChild(li)});
+    el.tray.textContent="";
+    if(!s.mine.length){var p=document.createElement("li");p.className="empty";p.textContent="Your tickets come out here.";el.tray.appendChild(p)}
+    s.mine.forEach(function(t){
+      var li=document.createElement("li");li.className="tk"+(t.fresh?" fresh":"");t.fresh=false;
+      [["n","Nº "+t.n],["l",t.cmd],["s",status(t)]].forEach(function(x){var d=document.createElement("span");d.className=x[0];d.textContent=x[1];li.appendChild(d)});
+      el.tray.appendChild(li);
+    });
+  }
+  function renderAgents(){
+    el.agents.textContent="";
+    for(var i=1;i<=3;i++){
+      var li=document.createElement("li");
+      var ic=document.createElement("i");ic.textContent=i;ic.setAttribute("aria-hidden","true");
+      var d=document.createElement("span");d.className="dot";d.setAttribute("aria-hidden","true");
+      li.appendChild(ic);li.appendChild(document.createTextNode("Agent "+i+": "+AGENTS[(s.tick+i*2)%AGENTS.length]+" "));li.appendChild(d);
+      el.agents.appendChild(li);
+    }
+  }
+
+  $("take").addEventListener("click",function(){make(true);dispatch();render();say("Ticket "+(s.next-1)+" taken")});
+  el.less.addEventListener("click",function(){if(s.limit>1){s.limit--;render()}});
+  el.more.addEventListener("click",function(){if(s.limit<MAX){s.limit++;dispatch();render()}});
+
+  for(var k=0;k<4;k++)make(false);
+  dispatch();render();renderAgents();
+  setInterval(step,1000);
+  setInterval(renderAgents,2500);
+})();
+</script>
+</body>
+</html>

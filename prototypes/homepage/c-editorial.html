@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Queue: Agents think in parallel. Builds take turns.</title>
+<meta name="description" content="A macOS menu-bar app and CLI that lets many coding agents work at once while heavy commands wait their turn.">
+<link rel="icon" href="../../site/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..600&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400..500&family=Instrument+Sans:wght@400..600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:oklch(97.2% .012 85);
+  --paper-2:oklch(94.2% .016 82);
+  --ink:oklch(22% .02 30);
+  --muted:oklch(41% .02 40);
+  --rule:oklch(84% .016 80);
+  --accent:oklch(40% .14 25);
+  --accent-soft:oklch(40% .14 25 / .16);
+  --display:"Fraunces","Iowan Old Style","Palatino Linotype",Georgia,serif;
+  --text:"Newsreader","Iowan Old Style",Georgia,"Times New Roman",serif;
+  --ui:"Instrument Sans","Avenir Next","Helvetica Neue",Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  --gutter:clamp(1.25rem,4vw,3rem);
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:1.1875rem/1.62 var(--text);font-optical-sizing:auto;overflow-x:hidden;counter-reset:sn}
+img{max-width:100%;height:auto;display:block}
+a{color:var(--accent);text-underline-offset:.2em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:2px}
+.skip{position:absolute;left:1rem;top:-4rem;background:var(--ink);color:var(--paper);padding:.6rem 1rem;font:500 .9rem var(--ui);z-index:10}
+.skip:focus{top:1rem}
+.page{max-width:76rem;margin:0 auto;padding:0 var(--gutter)}
+
+/* masthead */
+.mast{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:1.1rem 0;border-bottom:1px solid var(--ink);font:500 .9rem var(--ui)}
+.brand{display:flex;align-items:center;gap:.6rem;color:var(--ink);text-decoration:none;font:600 1rem var(--ui);letter-spacing:.01em}
+.brand img{width:28px;height:28px;border-radius:7px}
+.mast nav{display:flex;gap:1.4rem}
+.mast nav a{color:var(--ink)}
+.mast nav a:hover{color:var(--accent)}
+.kicker{font:500 .78rem var(--ui);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+
+/* column system */
+.col{max-width:40rem}
+@media(min-width:1100px){
+  .col{margin-left:9rem}
+  .wide{margin-right:-18rem}
+  figure.col{max-width:57rem;margin-right:0}
+  figure.col figcaption{max-width:40rem}
+}
+
+/* hero */
+.hero{padding:clamp(3rem,8vw,6.5rem) 0 2rem}
+h1{font:350 clamp(3rem,9.2vw,7.6rem)/.94 var(--display);font-variation-settings:"opsz" 144,"SOFT" 30;letter-spacing:-.025em;margin:1rem 0 0;max-width:13ch;text-wrap:balance}
+h1 em{font-style:italic;font-weight:300;color:var(--accent)}
+.standfirst{font:400 clamp(1.3rem,2.6vw,1.65rem)/1.4 var(--text);color:var(--ink);margin:2rem 0 1.6rem;max-width:34rem}
+.byline{font:500 .85rem var(--ui);color:var(--muted);display:flex;flex-wrap:wrap;gap:.4rem 1.2rem;align-items:center}
+.btn{display:inline-block;background:var(--ink);color:var(--paper);text-decoration:none;font:600 .95rem var(--ui);padding:.8rem 1.3rem;border-radius:2px;transition:background .2s}
+.btn:hover{background:var(--accent)}
+.cta-row{display:flex;flex-wrap:wrap;gap:.8rem 1.6rem;align-items:center;margin-top:1.8rem;font:500 .95rem var(--ui)}
+
+/* chapters */
+section.chapter{padding:clamp(2.5rem,6vw,4.5rem) 0 0;border-top:1px solid var(--rule);margin-top:clamp(2.5rem,6vw,4.5rem)}
+h2{font:400 clamp(1.9rem,4.4vw,3rem)/1.05 var(--display);font-variation-settings:"opsz" 96;letter-spacing:-.015em;margin:0 0 1.6rem;position:relative;text-wrap:balance}
+h2 .num{display:block;font:italic 300 1rem/1 var(--display);color:var(--accent);letter-spacing:.08em;margin-bottom:.7rem}
+@media(min-width:1100px){h2 .num{position:absolute;left:-6.5rem;top:.55rem;margin:0;font-size:1.5rem;width:5rem;text-align:right}}
+p{margin:0 0 1.15rem;hanging-punctuation:first}
+.dropcap::first-letter{font:400 5.2rem/.78 var(--display);float:left;padding:.4rem .6rem 0 0;color:var(--accent)}
+.lede-in::first-line{font-variant:small-caps;letter-spacing:.06em}
+code{font:.82em var(--mono);background:var(--paper-2);padding:.08em .35em;border-radius:2px}
+
+/* sidenotes */
+.ref{font:600 .6em var(--ui);vertical-align:super;line-height:0;color:var(--accent);margin-left:.1em}
+.ref::after{counter-increment:sn;content:counter(sn)}
+.note{display:block;font:400 .875rem/1.45 var(--ui);color:var(--muted);margin:.4rem 0 1rem;padding-left:.9rem;border-left:2px solid var(--accent)}
+.note::before{content:counter(sn) "  ";font-weight:600;color:var(--accent)}
+@media(min-width:1100px){
+  .note{float:right;clear:right;width:15rem;margin:.2rem -17rem 1rem 0;padding:0;border:0}
+}
+
+/* pull quote */
+blockquote.pull{margin:2.2rem 0;padding:1.4rem 0;border-block:1px solid var(--ink);font:italic 300 clamp(1.7rem,3.6vw,2.4rem)/1.18 var(--display);font-variation-settings:"opsz" 120;color:var(--ink);text-wrap:balance}
+blockquote.pull span{color:var(--accent)}
+@media(min-width:1100px){blockquote.pull{margin-right:-6rem}}
+
+/* figure */
+figure{margin:2.2rem 0}
+figcaption{font:400 .9rem/1.5 var(--ui);color:var(--muted);margin-top:.8rem;max-width:40rem}
+figcaption b{color:var(--ink);font-weight:600;letter-spacing:.04em}
+.fig-ctl{display:flex;flex-wrap:wrap;gap:.8rem 1.6rem;align-items:center;margin-bottom:.9rem;font:500 .9rem var(--ui);padding:.7rem 0;border-block:1px solid var(--rule)}
+.seg{display:inline-flex;border:1px solid var(--ink);border-radius:2px;overflow:hidden}
+.seg button{font:500 .9rem var(--ui);background:transparent;color:var(--ink);border:0;padding:.55rem .95rem;cursor:pointer;min-height:2.5rem}
+.seg button+button{border-left:1px solid var(--ink)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.seg button:hover:not([aria-pressed=true]){background:var(--paper-2)}
+.step{display:inline-flex;align-items:center;gap:.5rem}
+.step button{width:2.5rem;height:2.5rem;border:1px solid var(--ink);background:transparent;color:var(--ink);font:500 1.15rem var(--ui);cursor:pointer;border-radius:2px}
+.step button:hover:not(:disabled){background:var(--paper-2)}
+.step button:disabled{opacity:.35;cursor:default}
+.step output{min-width:1.5ch;text-align:center;font:600 1.1rem var(--display)}
+svg.diagram{width:100%;height:auto;display:block;overflow:visible}
+svg text{font-family:var(--ui)}
+.t-lab{font-size:11px;fill:var(--muted)}
+.t-ax{font-size:10px;fill:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+.t-lim{font-size:11px;fill:var(--accent);font-weight:600}
+.thin{stroke:var(--muted);stroke-width:1.25}
+.job{fill:var(--ink);transition:x .5s cubic-bezier(.2,.8,.2,1),width .5s cubic-bezier(.2,.8,.2,1)}
+.wait{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3;transition:x .5s,width .5s,opacity .3s}
+.load{fill:none;stroke:var(--ink);stroke-width:1.75;stroke-linejoin:miter}
+.over{fill:var(--accent);fill-opacity:.22}
+.overline{stroke:var(--accent);stroke-width:2.5}
+.limit{stroke:var(--accent);stroke-width:1;stroke-dasharray:5 4}
+.job.hot{fill:var(--accent)}
+@media(prefers-reduced-motion:reduce){.job,.wait{transition:none}html{scroll-behavior:auto}.btn{transition:none}}
+.status{font:500 .95rem/1.5 var(--ui);margin:.8rem 0 0;max-width:42rem;color:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.4rem;font:400 .82rem var(--ui);color:var(--muted);margin-top:.6rem}
+.legend i{display:inline-block;vertical-align:middle;margin-right:.4rem}
+.k-thin{width:1.6rem;border-top:1.25px solid var(--muted)}
+.k-job{width:1.6rem;height:.7rem;background:var(--ink)}
+.k-over{width:1.6rem;height:.7rem;background:var(--accent-soft);border-top:2px solid var(--accent)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* code excerpt */
+pre.code{margin:1.6rem 0;padding:1.2rem 1.3rem;background:var(--paper-2);border-left:3px solid var(--ink);font:.84rem/1.75 var(--mono);overflow-x:auto;white-space:pre;tab-size:2}
+pre.code .c{color:var(--muted)}
+pre.code .k{color:var(--accent);font-weight:500}
+@media(min-width:1100px){pre.code{margin-right:-4rem}}
+
+/* plates */
+.plate{display:grid;gap:1.4rem;align-items:start}
+.plate img{border:1px solid var(--rule);background:var(--paper-2)}
+.plate.narrow{max-width:21rem}
+.plate.phone{max-width:15rem}
+@media(min-width:1100px){.plate.side{grid-template-columns:21rem 1fr;max-width:none}}
+
+dl.lanes{margin:1.4rem 0;display:grid;grid-template-columns:auto 1fr;gap:.5rem 1.4rem;font:.95rem/1.5 var(--ui)}
+dl.lanes dt{font:600 .95rem var(--ui)}
+dl.lanes dd{margin:0;color:var(--muted)}
+
+/* colophon */
+footer{margin-top:clamp(3rem,7vw,5.5rem);border-top:1px solid var(--ink);padding:2rem 0 3.5rem;font:400 .95rem/1.6 var(--ui)}
+footer .cols{display:grid;gap:2rem;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr))}
+footer h2{font:600 .78rem var(--ui);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 .6rem}
+footer ul{list-style:none;margin:0;padding:0}
+footer li{padding:.2rem 0}
+footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="page">
+<header class="mast">
+  <a class="brand" href="#top"><img src="../../site/img/icon.png" alt="" width="28" height="28">Agent Queue</a>
+  <nav aria-label="Primary">
+    <a href="#the-wrap">The command</a>
+    <a href="https://github.com/Dunky13/agent-job-queue">GitHub</a>
+    <a href="https://github.com/Dunky13/agent-job-queue/releases">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<div id="top" class="hero">
+  <p class="kicker">A field note on running many coding agents on one Mac</p>
+  <h1>Agents think in parallel. <em>Builds take turns.</em></h1>
+  <p class="standfirst">Agent Queue is a menu-bar app and a small command, <code>agent-heavy</code>, that lets you run as many coding agents as you like while the heavy commands, the builds, test suites and type checks, wait politely in line.</p>
+  <div class="byline"><span>macOS 15 or later</span><span aria-hidden="true">/</span><span>Apple Silicon and Intel</span><span aria-hidden="true">/</span><span>MIT licensed</span></div>
+  <div class="cta-row">
+    <a class="btn" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+    <a href="https://github.com/Dunky13/agent-job-queue">Read the source on GitHub</a>
+  </div>
+</div>
+
+<section class="chapter" aria-labelledby="h-problem">
+  <div class="col wide">
+  <h2 id="h-problem"><span class="num">I.</span>The problem with a busy morning</h2>
+  <p class="dropcap lede-in">You open four agents, one per branch, and let them loose. For a while it is wonderful: they read, they reason, they edit, and none of that costs the machine much.<span class="ref"></span><span class="note">Reading files and thinking are light work. The cost is not the number of agents but what they run.</span> Then each of them, in its own time, decides to run the build.</p>
+  <p>Four builds at once is not four times the progress. It is a laptop with its fans at full tilt, a type check that crawls, and a test suite that fails on timeouts it never had when run alone.<span class="ref"></span><span class="note">Heavy commands are the builds, the broad test suites and the full type checks.</span> The agents were never the problem. Their simultaneous appetite was.</p>
+  <blockquote class="pull">Let the agents <span>think</span> all at once. Make the heavy work <span>wait its turn.</span></blockquote>
+  <p>Figure 1 shows the idea in miniature. Thin lines are agents reading and editing, which stay parallel. Thick blocks are heavy jobs. Switch off the queue and watch the load line climb through the limit your Mac can bear; switch it on and the same jobs line up beneath it.</p>
+  </div>
+
+  <figure class="wide col" id="fig1" aria-labelledby="fig1-cap">
+    <div class="fig-ctl" role="group" aria-label="Figure controls">
+      <div class="seg" role="group" aria-label="Queue mode">
+        <button type="button" id="b-off" aria-pressed="true">Without the queue</button>
+        <button type="button" id="b-on" aria-pressed="false">With Agent Queue</button>
+      </div>
+      <div class="step" role="group" aria-label="Parallel limit">
+        <span id="lim-lab">Parallel limit</span>
+        <button type="button" id="lim-dn" aria-label="Lower the parallel limit">&minus;</button>
+        <output id="lim-val" aria-labelledby="lim-lab">2</output>
+        <button type="button" id="lim-up" aria-label="Raise the parallel limit">+</button>
+      </div>
+    </div>
+    <svg class="diagram" id="svg" viewBox="0 0 800 338" role="img" aria-labelledby="fig1-title fig1-desc">
+      <title id="fig1-title">Four agents and the heavy jobs they start</title>
+      <desc id="fig1-desc">Four horizontal lanes, one per agent, with thin lines for reading and editing and thick blocks for heavy jobs. Below them, a host load line over time with a dashed parallel limit.</desc>
+    </svg>
+    <div class="legend" aria-hidden="true">
+      <span><i class="k-thin"></i>Agent reading, reasoning, editing</span>
+      <span><i class="k-job"></i>Heavy job running</span>
+      <span><i class="k-over"></i>Load above the limit</span>
+    </div>
+    <p class="status" id="status" role="status"></p>
+    <figcaption id="fig1-cap"><b>Fig. 1.</b> Four agents, eight heavy jobs, one Mac. The same work, drawn twice: once as it lands on the host without a queue, once admitted under the parallel limit. A simplified illustration, not a measurement.</figcaption>
+  </figure>
+</section>
+
+<section class="chapter" id="the-wrap" aria-labelledby="h-wrap">
+  <div class="col wide">
+  <h2 id="h-wrap"><span class="num">II.</span>One word in front of the command</h2>
+  <p class="dropcap">The change you make is small. Put <code>agent-heavy run</code> in front of the command you already type. The working directory, the arguments and the environment all come along unchanged.<span class="ref"></span><span class="note">Many repositories, worktrees, terminals and agents can share the one queue.</span></p>
+  <pre class="code" aria-label="agent-heavy command examples"><span class="c"># wrap the heavy command, label it if you like</span>
+<span class="k">agent-heavy run</span> --label "Build and unit tests" -- npm run build
+
+<span class="c"># the short form works too</span>
+<span class="k">agent-heavy</span> -- npm run typecheck
+<span class="k">agent-heavy</span> -- go test -p 2 ./...</pre>
+  <p>The job waits until the parallel limit allows it. You choose that limit. While it waits, the menu-bar app shows what is running, what is waiting, and the project and branch behind every job. When it starts, its output streams back to whoever asked, and the command's own exit status comes back with it, so a failing test still fails.</p>
+  </div>
+</section>
+
+<section class="chapter" aria-labelledby="h-bar">
+  <div class="col wide">
+  <h2 id="h-bar"><span class="num">III.</span>The queue, at a glance</h2>
+  <p class="dropcap">Everything above lives in the menu bar. A glance tells you which job is running and which are waiting. If something should jump the line, you can say so.<span class="ref"></span><span class="note">Run next moves a waiting job to the front. Start now runs it immediately and may exceed the parallel limit. Cancel removes it; Resume picks it up again.</span></p>
+  </div>
+  <figure class="col wide">
+    <div class="plate narrow"><img src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="The Agent Queue menu-bar window on a Mac, listing running and waiting jobs with their project and branch."></div>
+    <figcaption><b>Plate 1.</b> The menu-bar window: running jobs above, waiting jobs below, each tagged with its project and branch.</figcaption>
+  </figure>
+</section>
+
+<section class="chapter" aria-labelledby="h-learn">
+  <div class="col wide">
+  <h2 id="h-learn"><span class="num">IV.</span>A queue that learns what your jobs cost</h2>
+  <p class="dropcap">A fixed limit is a blunt instrument, so there are three ways to schedule. <strong>Fixed</strong> is the default and obeys the parallel limit alone. <strong>Learn</strong> only records predictions and changes nothing about when jobs run. <strong>Adaptive</strong> admits a job only when its predicted CPU and memory fit the headroom the Mac has right now.<span class="ref"></span><span class="note">Changing mode never stops a job that is already running.</span></p>
+  <p>The predictions come from the workloads themselves. For jobs that recur, the queue learns conservative CPU and memory envelopes. You can inspect the measured peaks and the run counts, and set minimums where you know better than the history does.</p>
+  </div>
+  <figure class="col wide">
+    <img src="../../site/img/mac-learning.webp" width="1200" height="936" loading="lazy" alt="The learned workloads view, showing measured CPU and memory peaks and run counts for recurring jobs.">
+    <figcaption><b>Plate 2.</b> Learned workloads: measured peaks, run counts, and the minimums you can set.</figcaption>
+  </figure>
+</section>
+
+<section class="chapter" aria-labelledby="h-phone">
+  <div class="col wide">
+  <h2 id="h-phone"><span class="num">V.</span>From the sofa, if you must</h2>
+  <p class="dropcap">An optional private dashboard puts the queue on your phone, over your home Wi-Fi or a VPN. You can see what is running, start or reorder the jobs that are waiting, and cancel the one that should never have started.<span class="ref"></span><span class="note">Optional, and private to your network. Nothing about the queue requires it.</span></p>
+  </div>
+  <figure class="col wide">
+    <div class="plate phone"><img src="../../site/img/phone-queue.webp" width="360" height="780" loading="lazy" alt="The private phone dashboard showing the queue with controls to start, reorder or cancel waiting jobs."></div>
+    <figcaption><b>Plate 3.</b> The phone dashboard: the same queue, within reach.</figcaption>
+  </figure>
+</section>
+
+<section class="chapter" aria-labelledby="h-agents">
+  <div class="col wide">
+  <h2 id="h-agents"><span class="num">VI.</span>Telling the agents, and giving them lanes</h2>
+  <p class="dropcap">Agents do not need to be taught by hand. Agent Queue can add its instructions for Codex and Claude Code, from the app or with <code>agent-heavy agents install</code>, so they wrap their own heavy commands.<span class="ref"></span><span class="note">Optional. The instructions guide agents; they do not intercept commands.</span></p>
+  <p>Plugins can go further and add lanes: named queues, each with its own parallel limit and priority.</p>
+  <dl class="lanes">
+    <dt>Job</dt><dd>One wrapped heavy command, from start to exit status.</dd>
+    <dt>Parallel limit</dt><dd>How many jobs may run at once in a queue.</dd>
+    <dt>Lane</dt><dd>A named queue with its own parallel limit and priority.</dd>
+    <dt>Workload</dt><dd>A recurring job whose CPU and memory the queue has learned.</dd>
+  </dl>
+  </div>
+  <figure class="col wide">
+    <div class="plate narrow"><img src="../../site/img/agent-integration.webp" width="533" height="640" loading="lazy" alt="The agent integration settings for adding queue instructions to Codex and Claude Code."></div>
+    <figcaption><b>Plate 4.</b> Agent integration: one switch adds the queue instructions.</figcaption>
+  </figure>
+</section>
+</main>
+
+<footer>
+  <div class="cols">
+    <div>
+      <p class="sign">Agents think in parallel. Builds take turns.</p>
+      <a class="btn" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+    </div>
+    <div>
+      <h2>Colophon</h2>
+      <ul>
+        <li>macOS 15 or later</li>
+        <li>Apple Silicon and Intel</li>
+        <li>Open the DMG, drag to Applications</li>
+        <li>Developer ID signed and notarized</li>
+        <li>MIT licensed</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Elsewhere</h2>
+      <ul>
+        <li><a href="https://github.com/Dunky13/agent-job-queue">Source on GitHub</a></li>
+        <li><a href="https://github.com/Dunky13/agent-job-queue/releases">Releases</a></li>
+      </ul>
+    </div>
+  </div>
+</footer>
+</div>
+
+<script>
+(function(){
+  var NS="http://www.w3.org/2000/svg",svg=document.getElementById("svg");
+  var X0=84,X1=790,T=170,LANES=4,LY=44,LTOP=36,BASE=322,UNIT=22,H=16;
+  // agent, desired start, duration (abstract time)
+  var JOBS=[[0,10,20],[1,14,22],[2,18,18],[3,22,20],[0,70,18],[1,74,20],[2,78,16],[3,82,18]];
+  var state={queue:false,limit:2};
+  function sx(t){return X0+(X1-X0)*t/T}
+  function el(n,a,p){var e=document.createElementNS(NS,n);for(var k in a)e.setAttribute(k,a[k]);(p||svg).appendChild(e);return e}
+  function ly(i){return LTOP+i*LY}
+  function loadY(c){return BASE-c*UNIT}
+
+  // static layer
+  for(var i=0;i<LANES;i++){
+    el("text",{x:0,y:ly(i)+4,class:"t-lab"}).textContent="Agent "+(i+1);
+    el("line",{x1:X0,x2:X1,y1:ly(i),y2:ly(i),class:"thin"});
+  }
+  el("text",{x:0,y:BASE-UNIT*2,class:"t-ax"}).textContent="Host load";
+  el("line",{x1:X0,x2:X1,y1:BASE,y2:BASE,stroke:"currentColor","stroke-opacity":".4"});
+  el("text",{x:X1,y:BASE+14,class:"t-ax","text-anchor":"end"}).textContent="Time →";
+  var overG=el("g",{}),loadP=el("path",{class:"load",d:""}),limL=el("line",{class:"limit",x1:X0,x2:X1}),limT=el("text",{class:"t-lim",x:X0+4});
+  var waits=[],jobs=[];
+  JOBS.forEach(function(j){
+    waits.push(el("rect",{class:"wait",y:ly(j[0])-H/2,height:H,x:sx(j[1]),width:0}));
+  });
+  JOBS.forEach(function(j){
+    jobs.push(el("rect",{class:"job",y:ly(j[0])-H/2,height:H,x:sx(j[1]),width:sx(j[2])-X0}));
+  });
+
+  function schedule(){
+    var out=[];
+    JOBS.slice().map(function(j,i){return {i:i,a:j[0],d:j[1],len:j[2]}}).sort(function(p,q){return p.d-q.d}).forEach(function(j){
+      var t=j.d;
+      if(state.queue){
+        for(;;){
+          var run=out.filter(function(o){return o.s<=t&&t<o.e});
+          if(run.length<state.limit)break;
+          t=Math.min.apply(null,run.map(function(o){return o.e}));
+        }
+      }
+      out[j.i]={i:j.i,s:t,e:t+j.len,d:j.d};
+    });
+    return out;
+  }
+  function loadAt(sch,t){return sch.filter(function(o){return o.s<=t&&t<o.e}).length}
+
+  function render(){
+    var sch=schedule(),L=state.limit,pts=[],i;
+    sch.forEach(function(o,k){
+      jobs[k].setAttribute("x",sx(o.s));jobs[k].setAttribute("width",sx(o.e)-sx(o.s));
+      var w=o.s-o.d;
+      waits[k].setAttribute("x",sx(o.d));waits[k].setAttribute("width",w>0?sx(o.s)-sx(o.d):0);
+      waits[k].style.opacity=w>0?1:0;
+    });
+    // step load path + overflow bands
+    var br=[0,T];sch.forEach(function(o){br.push(o.s,o.e)});
+    br=br.filter(function(v,k,a){return a.indexOf(v)===k&&v<=T}).sort(function(a,b){return a-b});
+    var d="",peak=0;overG.textContent="";
+    for(i=0;i<br.length-1;i++){
+      var c=loadAt(sch,br[i]),a=sx(br[i]),b=sx(br[i+1]);
+      peak=Math.max(peak,c);
+      d+=(i?"L":"M")+a+","+loadY(c)+"L"+b+","+loadY(c);
+      if(c>L){
+        el("rect",{class:"over",x:a,width:b-a,y:loadY(c),height:(c-L)*UNIT},overG);
+        el("line",{class:"overline",x1:a,x2:b,y1:loadY(c),y2:loadY(c)},overG);
+      }
+    }
+    loadP.setAttribute("d",d);
+    limL.setAttribute("y1",loadY(L));limL.setAttribute("y2",loadY(L));
+    limT.setAttribute("y",loadY(L)-5);limT.textContent="Parallel limit "+L;
+    jobs.forEach(function(j,k){
+      var o=sch[k],over=loadAt(sch,o.s+0.01)>L&&!state.queue;
+      j.classList.toggle("hot",over);
+    });
+    var waited=sch.filter(function(o){return o.s>o.d}).length;
+    var msg=state.queue
+      ?"With Agent Queue at a parallel limit of "+L+": at most "+peak+" heavy job"+(peak===1?"":"s")+" run at once, never above the limit. "+waited+" of 8 jobs waited their turn, and every job still ran."
+      :"Without the queue at a parallel limit of "+L+": up to "+peak+" heavy jobs run at once"+(peak>L?", above what the host should take, so the load line enters the red band.":", which is within the limit.");
+    document.getElementById("status").textContent=msg;
+    document.getElementById("lim-val").textContent=L;
+    document.getElementById("lim-dn").disabled=L<=1;
+    document.getElementById("lim-up").disabled=L>=4;
+    document.getElementById("b-off").setAttribute("aria-pressed",String(!state.queue));
+    document.getElementById("b-on").setAttribute("aria-pressed",String(state.queue));
+  }
+  document.getElementById("b-off").onclick=function(){state.queue=false;render()};
+  document.getElementById("b-on").onclick=function(){state.queue=true;render()};
+  document.getElementById("lim-dn").onclick=function(){state.limit=Math.max(1,state.limit-1);render()};
+  document.getElementById("lim-up").onclick=function(){state.limit=Math.min(4,state.limit+1);render()};
+  render();
+})();
+</script>
+</body>
+</html>
