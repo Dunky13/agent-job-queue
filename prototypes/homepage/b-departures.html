@@ -21,6 +21,7 @@
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.6 var(--body);overflow-x:hidden}
 img{max-width:100%;height:auto;display:block}
 a{color:var(--yellow);text-underline-offset:3px}
@@ -75,7 +76,7 @@ h1 span+span{color:var(--yellow)}
 .row.head{padding-block:0 6px}
 .row.head div{font-size:max(11px,calc(var(--cw)*1.05));letter-spacing:.16em;color:var(--dim);text-transform:uppercase;font-weight:600}
 .cell{display:flex;perspective:260px}
-.f{flex:0 0 var(--cw);width:var(--cw);height:calc(var(--cw)*2.5);display:flex;align-items:center;justify-content:center;border:1px solid transparent;background:linear-gradient(to bottom,transparent calc(50% - .5px),#000 calc(50% - .5px),#000 calc(50% + .5px),transparent calc(50% + .5px)),var(--flap);background-clip:padding-box;border-radius:calc(var(--cw)*.14);font-size:calc(var(--cw)*1.75);font-weight:600;line-height:1;color:var(--ink);text-transform:uppercase}
+.f{flex:0 0 var(--cw);width:var(--cw);height:calc(var(--cw)*2.5);display:flex;align-items:center;justify-content:center;border:1px solid transparent;background:linear-gradient(to bottom,transparent calc(50% - .5px),#05080b calc(50% - .5px),#05080b calc(50% + .5px),transparent calc(50% + .5px)),var(--flap);background-clip:padding-box;border-radius:calc(var(--cw)*.14);font-size:calc(var(--cw)*1.75);font-weight:600;line-height:1;color:var(--ink);text-transform:uppercase}
 .cell.run .f{color:var(--yellow)}
 .cell.held .f{color:var(--red)}
 .cell.wait .f,.cell.done .f{color:var(--dim)}
@@ -141,7 +142,7 @@ h1 span+span{color:var(--yellow)}
 /* ticket */
 .split{display:grid;gap:clamp(28px,5vw,72px);grid-template-columns:1fr;align-items:center}
 @media(min-width:900px){.split{grid-template-columns:1fr 1fr}.split.rev>:first-child{order:2}}
-.ticket{background:var(--paper);color:var(--paperink);font:400 .95rem/1.55 var(--mono);padding:28px 26px 40px;max-width:520px;position:relative;transform:rotate(-1.2deg);box-shadow:0 18px 30px -20px #000}
+.ticket{background:var(--paper);color:var(--paperink);font:400 .95rem/1.55 var(--mono);padding:28px 26px 40px;max-width:520px;position:relative;transform:rotate(-1.2deg);box-shadow:0 18px 30px -20px #05080b}
 .ticket::after{content:"";position:absolute;left:0;right:0;bottom:-12px;height:12px;background:linear-gradient(135deg,var(--paper) 50%,transparent 50%) 0 0/16px 12px,linear-gradient(225deg,var(--paper) 50%,transparent 50%) 0 0/16px 12px}
 .ticket h3{font:700 1.7rem/1 var(--sign);letter-spacing:.1em;text-align:center}
 .ticket .rule{border-top:2px dashed #7b776a;margin:14px 0}
@@ -331,7 +332,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-bet
       <table class="tt">
         <thead><tr><th scope="col">Feature</th><th scope="col">What it does</th><th scope="col">Note</th></tr></thead>
         <tbody>
-          <tr><td>Learned workloads</td><td><p>For recurring jobs the queue learns conservative CPU and memory envelopes. Inspect measured peaks and run counts, and set minimums.</p></td><td><span class="tag">Learn, Adaptive</span></td></tr>
+          <tr><td>Learned workloads</td><td><p>For recurring jobs the queue learns conservative CPU and memory envelopes. Inspect measured peaks and run counts, and set minimums.</p></td><td><span class="tag">All modes</span></td></tr>
           <tr><td>Lanes</td><td><p>Plugins can add lanes: named queues with their own parallel limit and priority.</p></td><td><span class="tag">Plugins</span></td></tr>
           <tr><td>Phone dashboard</td><td><p>Private dashboard over home Wi-Fi or a VPN. See the queue, start or reorder waiting jobs, and cancel.</p></td><td><span class="tag">Optional</span></td></tr>
           <tr><td>Agent integration</td><td><p>Adds queue instructions for Codex and Claude Code, or run <code style="font:500 .9em var(--mono);color:var(--ink)">agent-heavy agents install</code>. The instructions guide agents; they do not intercept commands.</p></td><td><span class="tag">Optional</span></td></tr>
@@ -388,8 +389,8 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-bet
     ['Generate API client','API · MAIN','DEFAULT']
   ];
   var MODES = {
-    fixed:['Fixed','<strong>Fixed</strong> is the default. Only the parallel limit decides when a job starts, so behaviour is simple and predictable. Jobs wait as WAITING, then BOARDING when they are next.'],
-    learn:['Learn','<strong>Learn</strong> only records predictions. Jobs still start by the parallel limit while the queue studies each workload, so running jobs are marked as learning.'],
+    fixed:['Fixed','<strong>Fixed</strong> is the default. Only the parallel limit decides when a job starts, so behaviour is simple and predictable, while history is still collected. Jobs wait as WAITING, then BOARDING when they are next.'],
+    learn:['Learn','<strong>Learn</strong> adds shadow predictions to the history every mode collects. They never control starts: jobs still start by the parallel limit, and the board only shows what the prediction would have been.'],
     adaptive:['Adaptive','<strong>Adaptive</strong> admits a job only when its predicted CPU and memory fits the headroom your Mac has right now. A job that does not fit is held, and the board says why, in red.']
   };
   var mode = 'fixed', n = 0, clock = 9*60+41, paused = false, timer = null;
@@ -399,7 +400,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-bet
 
   function status(i){
     if (i===0) return ['ARRIVED · EXIT 0','done'];
-    if (i<=2) return [mode==='learn' ? 'RUNNING · LEARNING' : 'RUNNING','run'];
+    if (i<=2) return [mode==='learn' ? 'RUNNING · PREDICTED' : 'RUNNING','run'];
     if (i===3) return ['BOARDING','run'];
     if (i===5 && mode==='adaptive') return ['HELD: MEMORY HEADROOM','held'];
     return ['WAITING','wait'];
@@ -478,7 +479,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-bet
 
   var pb = document.getElementById('pause');
   pb.addEventListener('click', function(){
-    paused = !paused; pb.setAttribute('aria-pressed', paused); pb.textContent = paused ? 'Resume board' : 'Pause board';
+    paused = !paused; pb.setAttribute('aria-pressed', paused);
     paused ? stop() : start();
   });
 

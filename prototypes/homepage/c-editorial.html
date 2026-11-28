@@ -99,8 +99,8 @@ figcaption b{color:var(--ink);font-weight:600;letter-spacing:.04em}
 .seg button:hover:not([aria-pressed=true]){background:var(--paper-2)}
 .step{display:inline-flex;align-items:center;gap:.5rem}
 .step button{width:2.5rem;height:2.5rem;border:1px solid var(--ink);background:transparent;color:var(--ink);font:500 1.15rem var(--ui);cursor:pointer;border-radius:2px}
-.step button:hover:not(:disabled){background:var(--paper-2)}
-.step button:disabled{opacity:.35;cursor:default}
+.step button:hover:not([aria-disabled=true]){background:var(--paper-2)}
+.step button[aria-disabled=true]{color:var(--muted);border-color:var(--muted);cursor:default}
 .step output{min-width:1.5ch;text-align:center;font:600 1.1rem var(--display)}
 svg.diagram{width:100%;height:auto;display:block;overflow:visible}
 svg text{font-family:var(--ui)}
@@ -108,8 +108,8 @@ svg text{font-family:var(--ui)}
 .t-ax{font-size:10px;fill:var(--muted);letter-spacing:.08em;text-transform:uppercase}
 .t-lim{font-size:11px;fill:var(--accent);font-weight:600}
 .thin{stroke:var(--muted);stroke-width:1.25}
-.job{fill:var(--ink);transition:x .5s cubic-bezier(.2,.8,.2,1),width .5s cubic-bezier(.2,.8,.2,1)}
-.wait{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3;transition:x .5s,width .5s,opacity .3s}
+.job{fill:var(--ink);transition:x .5s cubic-bezier(.25,1,.5,1),width .5s cubic-bezier(.25,1,.5,1)}
+.wait{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3;transition:x .5s cubic-bezier(.25,1,.5,1),width .5s cubic-bezier(.25,1,.5,1),opacity .3s}
 .load{fill:none;stroke:var(--ink);stroke-width:1.75;stroke-linejoin:miter}
 .over{fill:var(--accent);fill-opacity:.22}
 .overline{stroke:var(--accent);stroke-width:2.5}
@@ -126,6 +126,7 @@ svg text{font-family:var(--ui)}
 
 /* code excerpt */
 pre.code{margin:1.6rem 0;padding:1.2rem 1.3rem;background:var(--paper-2);border-left:3px solid var(--ink);font:.84rem/1.75 var(--mono);overflow-x:auto;white-space:pre;tab-size:2}
+pre.code:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 pre.code .c{color:var(--muted)}
 pre.code .k{color:var(--accent);font-weight:500}
 @media(min-width:1100px){pre.code{margin-right:-4rem}}
@@ -180,7 +181,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
   <p class="dropcap lede-in">You open four agents, one per branch, and let them loose. For a while it is wonderful: they read, they reason, they edit, and none of that costs the machine much.<span class="ref"></span><span class="note">Reading files and thinking are light work. The cost is not the number of agents but what they run.</span> Then each of them, in its own time, decides to run the build.</p>
   <p>Four builds at once is not four times the progress. It is a laptop with its fans at full tilt, a type check that crawls, and a test suite that fails on timeouts it never had when run alone.<span class="ref"></span><span class="note">Heavy commands are the builds, the broad test suites and the full type checks.</span> The agents were never the problem. Their simultaneous appetite was.</p>
   <blockquote class="pull">Let the agents <span>think</span> all at once. Make the heavy work <span>wait its turn.</span></blockquote>
-  <p>Figure 1 shows the idea in miniature. Thin lines are agents reading and editing, which stay parallel. Thick blocks are heavy jobs. Switch off the queue and watch the load line climb through the limit your Mac can bear; switch it on and the same jobs line up beneath it.</p>
+  <p>Figure 1 shows the idea in miniature. Thin lines are agents reading and editing, which stay parallel. Thick blocks are heavy jobs. Switch off the queue and watch the host load line rise as heavy jobs overlap; switch it on and at most the parallel limit of jobs run at once, so the load stays lower.</p>
   </div>
 
   <figure class="wide col" id="fig1" aria-labelledby="fig1-cap">
@@ -198,15 +199,15 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
     </div>
     <svg class="diagram" id="svg" viewBox="0 0 800 338" role="img" aria-labelledby="fig1-title fig1-desc">
       <title id="fig1-title">Four agents and the heavy jobs they start</title>
-      <desc id="fig1-desc">Four horizontal lanes, one per agent, with thin lines for reading and editing and thick blocks for heavy jobs. Below them, a host load line over time with a dashed parallel limit.</desc>
+      <desc id="fig1-desc">Four horizontal lanes, one per agent, with thin lines for reading and editing and thick blocks for heavy jobs. Below them, a host load line over time, with a dashed line marking the parallel limit and a red band where load is heavy.</desc>
     </svg>
     <div class="legend" aria-hidden="true">
       <span><i class="k-thin"></i>Agent reading, reasoning, editing</span>
       <span><i class="k-job"></i>Heavy job running</span>
-      <span><i class="k-over"></i>Load above the limit</span>
+      <span><i class="k-over"></i>Heavy load</span>
     </div>
     <p class="status" id="status" role="status"></p>
-    <figcaption id="fig1-cap"><b>Fig. 1.</b> Four agents, eight heavy jobs, one Mac. The same work, drawn twice: once as it lands on the host without a queue, once admitted under the parallel limit. A simplified illustration, not a measurement.</figcaption>
+    <figcaption id="fig1-cap"><b>Fig. 1.</b> Four agents, eight heavy jobs, one Mac. The same work, drawn twice: once as it lands on the host without a queue, once admitted under the parallel limit. The limit is a job count you choose, not a measure of what the Mac can bear. A simplified illustration, not a measurement.</figcaption>
   </figure>
 </section>
 
@@ -214,7 +215,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
   <div class="col wide">
   <h2 id="h-wrap"><span class="num">II.</span>One word in front of the command</h2>
   <p class="dropcap">The change you make is small. Put <code>agent-heavy run</code> in front of the command you already type. The working directory, the arguments and the environment all come along unchanged.<span class="ref"></span><span class="note">Many repositories, worktrees, terminals and agents can share the one queue.</span></p>
-  <pre class="code" aria-label="agent-heavy command examples"><span class="c"># wrap the heavy command, label it if you like</span>
+  <pre class="code" role="region" tabindex="0" aria-label="agent-heavy command examples"><span class="c"># wrap the heavy command, label it if you like</span>
 <span class="k">agent-heavy run</span> --label "Build and unit tests" -- npm run build
 
 <span class="c"># the short form works too</span>
@@ -227,7 +228,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
 <section class="chapter" aria-labelledby="h-bar">
   <div class="col wide">
   <h2 id="h-bar"><span class="num">III.</span>The queue, at a glance</h2>
-  <p class="dropcap">Everything above lives in the menu bar. A glance tells you which job is running and which are waiting. If something should jump the line, you can say so.<span class="ref"></span><span class="note">Run next moves a waiting job to the front. Start now runs it immediately and may exceed the parallel limit. Cancel removes it; Resume picks it up again.</span></p>
+  <p class="dropcap">Everything above lives in the menu bar. A glance tells you which job is running and which are waiting. If something should jump the line, you can say so.<span class="ref"></span><span class="note">Run next moves a waiting job to the front. Start now runs it immediately and may exceed the parallel limit. Cancel removes it. Resume is separate: it releases a paused queue as a whole.</span></p>
   </div>
   <figure class="col wide">
     <div class="plate narrow"><img src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="The Agent Queue menu-bar window on a Mac, listing running and waiting jobs with their project and branch."></div>
@@ -381,18 +382,18 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
     var waited=sch.filter(function(o){return o.s>o.d}).length;
     var msg=state.queue
       ?"With Agent Queue at a parallel limit of "+L+": at most "+peak+" heavy job"+(peak===1?"":"s")+" run at once, never above the limit. "+waited+" of 8 jobs waited their turn, and every job still ran."
-      :"Without the queue at a parallel limit of "+L+": up to "+peak+" heavy jobs run at once"+(peak>L?", above what the host should take, so the load line enters the red band.":", which is within the limit.");
+      :"Without the queue at a parallel limit of "+L+": up to "+peak+" heavy jobs run at once"+(peak>L?", so many heavy jobs overlap and the load line enters the red band of heavy load.":", so the load stays out of the red band.");
     document.getElementById("status").textContent=msg;
     document.getElementById("lim-val").textContent=L;
-    document.getElementById("lim-dn").disabled=L<=1;
-    document.getElementById("lim-up").disabled=L>=4;
+    document.getElementById("lim-dn").setAttribute("aria-disabled",String(L<=1));
+    document.getElementById("lim-up").setAttribute("aria-disabled",String(L>=4));
     document.getElementById("b-off").setAttribute("aria-pressed",String(!state.queue));
     document.getElementById("b-on").setAttribute("aria-pressed",String(state.queue));
   }
   document.getElementById("b-off").onclick=function(){state.queue=false;render()};
   document.getElementById("b-on").onclick=function(){state.queue=true;render()};
-  document.getElementById("lim-dn").onclick=function(){state.limit=Math.max(1,state.limit-1);render()};
-  document.getElementById("lim-up").onclick=function(){state.limit=Math.min(4,state.limit+1);render()};
+  document.getElementById("lim-dn").onclick=function(){if(this.getAttribute("aria-disabled")==="true")return;state.limit=Math.max(1,state.limit-1);render()};
+  document.getElementById("lim-up").onclick=function(){if(this.getAttribute("aria-disabled")==="true")return;state.limit=Math.min(4,state.limit+1);render()};
   render();
 })();
 </script>

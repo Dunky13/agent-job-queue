@@ -42,7 +42,8 @@ code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cr
   background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s,box-shadow .12s}
 .btn:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
 .btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
-.btn[disabled]{opacity:.55;cursor:not-allowed;transform:none;box-shadow:4px 4px 0 var(--ink)}
+.btn[aria-disabled=true]{opacity:.7;cursor:not-allowed;transform:none;box-shadow:4px 4px 0 var(--ink)}
+.scene.paused *,.scene.paused *::before{animation-play-state:paused!important}
 .btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
 .btn-line{background:transparent;color:var(--cream);border-color:var(--cream);box-shadow:4px 4px 0 var(--tom)}
 
@@ -59,6 +60,7 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
   background-image:radial-gradient(circle,rgba(233,181,60,.16) 1.6px,transparent 2.2px);background-size:11px 11px}
 .stamp{display:inline-block;font:800 .85rem/1 var(--body);letter-spacing:.12em;text-transform:uppercase;background:var(--tom);color:var(--ink);padding:.55rem .8rem;border:3px solid var(--ink);transform:rotate(-2.5deg);margin-bottom:1.4rem;box-shadow:3px 3px 0 var(--gold)}
 .hero h1{font-size:clamp(2.7rem,9.2vw,7rem);text-shadow:.045em .05em 0 var(--tom);letter-spacing:-.01em;max-width:13ch}
+@media(min-width:900px){.hero{padding:2rem 0 3rem}.hero h1{font-size:clamp(3rem,5vw,4.5rem);max-width:none}.stamp{margin-bottom:1rem}.hero .lede{margin:.8rem 0;max-width:90ch}.hero .cta{margin-bottom:.4rem}.hero .game{margin-top:1.2rem}}
 .hero h1 em{font-style:normal;color:var(--gold);display:block;text-shadow:.045em .05em 0 var(--ox2)}
 .lede{font-size:clamp(1.1rem,2.2vw,1.3rem);margin:1.6rem 0 1.6rem;max-width:56ch}
 .cta{display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:.8rem}
@@ -85,7 +87,7 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .gauges{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:5px;font-size:.66rem;font-weight:700}
 .gauge span{display:block;white-space:nowrap}
 .tube{height:9px;border:2px solid var(--cream);border-radius:9px;overflow:hidden;margin-top:2px}
-.tube i{display:block;height:100%;background:var(--sage);width:50%;transition:width .5s}
+.tube i{display:block;height:100%;background:var(--sage);width:100%;transform:scaleX(.5);transform-origin:left;transition:transform .5s}
 .tube.hot i{background:var(--tom)}
 .rope{position:absolute;left:40%;top:96px;bottom:20px;width:20px;transform:translateX(-50%);pointer-events:none;z-index:1;
   background:radial-gradient(circle,var(--gold) 6px,var(--ink) 7px,transparent 8px) 50% 0/20px 25%,linear-gradient(var(--tom),var(--tom)) 50%/5px 100% no-repeat}
@@ -101,7 +103,7 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
   filter:none;transform:scale(1.4);transform-origin:top}
 .more{position:absolute;left:4%;top:568px;font-size:.78rem;font-weight:800;background:var(--ink);color:var(--cream);padding:.15rem .5rem;border-radius:99px;z-index:2}
 .agents{position:absolute;inset:0;z-index:5;pointer-events:none}
-.agent{--aw:90px;position:absolute;left:0;top:0;width:var(--aw);text-align:center;transition:transform 1s cubic-bezier(.3,1.25,.5,1),opacity .4s;will-change:transform}
+.agent{--aw:90px;position:absolute;left:0;top:0;width:var(--aw);text-align:center;transition:transform 1s cubic-bezier(.25,1,.5,1),opacity .4s;will-change:transform}
 .agent .blob{width:52px;height:52px;display:block;margin:0 auto;overflow:visible}
 .agent.moving .blob{animation:hop .3s ease-in-out 3}
 @keyframes hop{50%{transform:translateY(-9px) rotate(-5deg)}}
@@ -125,8 +127,8 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .ctl>span,.ctl>legend{font-weight:800;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;padding:0}
 .step{display:flex;align-items:center;border:3px solid var(--ink);border-radius:999px;overflow:hidden;background:var(--cream)}
 .step button{width:48px;height:44px;border:0;background:var(--gold);font:800 1.4rem/1 var(--body);cursor:pointer;color:var(--ink)}
-.step button:hover:not([disabled]){background:var(--tom)}
-.step button[disabled]{opacity:.45;cursor:not-allowed}
+.step button:hover:not([aria-disabled=true]){background:var(--tom)}
+.step button[aria-disabled=true]{background:var(--paper);cursor:not-allowed}
 .step b{min-width:3ch;text-align:center;font:400 1.5rem/1 var(--display)}
 .seg{display:flex;border:3px solid var(--ink);border-radius:999px;overflow:hidden}
 .seg label{position:relative}
@@ -268,7 +270,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
             <path d="M38 58l12 30 12-30Z" fill="#f5ead2"/>
             <path d="M40 62l10 6 10-6-3 12-7-3-7 3Z" fill="#e9b53c" stroke="#1e0a0e" stroke-width="2"/>
             <rect x="36" y="14" width="28" height="34" rx="13" fill="#b97a52" stroke="#1e0a0e" stroke-width="3"/>
-            <rect x="32" y="24" width="36" height="11" rx="5" fill="#000"/>
+            <rect x="32" y="24" width="36" height="11" rx="5" fill="#120508"/>
             <path d="M42 41h16" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/>
             <g transform="rotate(8 78 92)"><rect x="62" y="70" width="34" height="46" rx="4" fill="#f5ead2" stroke="#1e0a0e" stroke-width="3"/><rect x="72" y="66" width="14" height="8" rx="2" fill="#e9b53c" stroke="#1e0a0e" stroke-width="2"/>
               <path d="M68 84h22M68 92h22M68 100h16" stroke="#1e0a0e" stroke-width="2.5"/>
@@ -287,6 +289,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
       <div class="controls">
         <button class="btn btn-tom" id="send" type="button">Send in another agent</button>
         <button class="btn btn-gold" id="vip" type="button">VIP pass: Start now</button>
+        <button class="btn" id="pause" type="button" aria-pressed="false">Pause scene</button>
         <div class="ctl">
           <span id="cap-l">Club capacity (parallel limit)</span>
           <div class="step" role="group" aria-labelledby="cap-l">
@@ -436,7 +439,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
-    <g id="face"><circle cx="24" cy="28" r="6" fill="#fff" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff" stroke="#1e0a0e" stroke-width="2"/><circle cx="25" cy="29" r="2.6" fill="#1e0a0e"/><circle cx="41" cy="29" r="2.6" fill="#1e0a0e"/></g>
+    <g id="face"><circle cx="24" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="25" cy="29" r="2.6" fill="#1e0a0e"/><circle cx="41" cy="29" r="2.6" fill="#1e0a0e"/></g>
     <path id="body" d="M9 53C3 30 13 7 32 7s29 23 23 46C47 61 17 61 9 53Z" stroke="#1e0a0e" stroke-width="3.5"/>
     <g id="b-pink"><use href="#body" fill="#f1a7b6"/><use href="#face"/><path d="M25 45q7-4 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
     <g id="b-sage"><use href="#body" fill="#8fb08a"/><use href="#face"/><path d="M25 45q7-4 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
@@ -473,12 +476,13 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     $('live').textContent = t; lock = true;
     setTimeout(() => { lock = false; if (pend) { const p = pend; pend = ''; announce(p); } }, 2500);
   }
-  let sayT;
+  let sayT, byUser = false, paused = false, pausedAt = 0;
+  const act = fn => (...x) => { byUser = true; try { fn(...x); } finally { byUser = false; } };
   function say(t, speak = true) {
     $('btxt').textContent = t;
     $('bubble').classList.add('on');
     clearTimeout(sayT); sayT = setTimeout(() => $('bubble').classList.remove('on'), 3800);
-    if (speak) announce('Bouncer: ' + t);
+    if (speak && byUser) announce('Bouncer: ' + t);
   }
   const headroom = () => Math.max(0, 100 - BASE - where('club').reduce((s, a) => s + a.cost, 0));
   const canAdmit = a => where('club').length < st.cap && (st.mode !== 'adaptive' || a.cost <= headroom());
@@ -515,7 +519,6 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 
   function leave(a) {
     a.state = 'leaving'; a.el.dataset.s = 'leaving'; a.el.classList.remove('vip');
-    announce(`${a.label} finished with exit 0.`);
     if (reduce.matches) a.el.remove(); else setTimeout(() => a.el.remove(), 1500);
     const drop = () => { st.agents = st.agents.filter(x => x !== a); };
     if (reduce.matches) drop(); else setTimeout(drop, 1500);
@@ -549,16 +552,16 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 
   function hud() {
     const club = where('club'), line = where('line'), h = headroom();
-    $('t-head').firstElementChild.style.width = h + '%';
+    $('t-head').firstElementChild.style.transform = `scaleX(${h / 100})`;
     $('t-head').classList.toggle('hot', h < 30);
     $('w-head').textContent = 'Headroom ' + h + '%';
-    $('t-fan').style.width = Math.min(42, 8 + club.length * 6) + '%';
+    $('t-fan').style.transform = `scaleX(${Math.min(42, 8 + club.length * 6) / 100})`;
     $('cap').textContent = st.cap;
-    $('cap-').disabled = st.cap <= 1; $('cap+').disabled = st.cap >= 4;
-    $('vip').disabled = !line.length || club.length >= MAX_ROOM;
+    $('cap-').ariaDisabled = String(st.cap <= 1); $('cap+').ariaDisabled = String(st.cap >= 4);
+    $('vip').ariaDisabled = String(!line.length || club.length >= MAX_ROOM);
     $('readout').textContent = `In the club: ${club.length} of ${st.cap}. Waiting: ${line.length}. Headroom: ${h}%. Fan noise: calm.`;
     const head = line[0];
-    $('clip').textContent = st.mode === 'fixed' ? 'Clipboard: blank. In Fixed mode the bouncer only counts heads.'
+    $('clip').textContent = st.mode === 'fixed' ? 'Clipboard: In Fixed mode the bouncer counts heads and quietly keeps notes for later.'
       : st.mode === 'learn' ? 'Clipboard: ' + (club.concat(line).slice(0, 3).map(a => `${a.label} ~${a.cost}% mem`).join(', ') || 'nothing yet') + '. Predictions only, nothing changes.'
       : 'Clipboard: ' + (head ? `${head.label} predicts ~${head.cost}% memory, headroom is ${h}%.` : 'nobody waiting, headroom is ' + h + '%.');
   }
@@ -581,29 +584,36 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     layout(); hud();
   }
 
-  $('send').onclick = () => { const a = spawn(); if (a) say(`${a.label} wants in. Name on the list?`); tick(); };
-  $('vip').onclick = () => {
-    const a = where('line')[0]; if (!a) return;
+  $('send').onclick = act(() => { const a = spawn(); if (a) say(`${a.label} wants in. Name on the list?`); tick(); });
+  $('vip').onclick = act(() => {
+    const a = where('line')[0]; if (!a || club_full()) return;
     admit(a, true); tick();
-  };
-  const setCap = n => { st.cap = Math.min(4, Math.max(1, n)); say(`Capacity is ${st.cap} now. Applies to the next guest.`); tick(); };
-  $('cap-').onclick = () => setCap(st.cap - 1);
-  $('cap+').onclick = () => setCap(st.cap + 1);
-  document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
+  });
+  const club_full = () => where('club').length >= MAX_ROOM;
+  const setCap = act(n => { st.cap = Math.min(4, Math.max(1, n)); say(`Capacity is ${st.cap} now. Applies to the next guest.`); tick(); });
+  $('cap-').onclick = () => { if (st.cap > 1) setCap(st.cap - 1); };
+  $('cap+').onclick = () => { if (st.cap < 4) setCap(st.cap + 1); };
+  document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = act(() => {
     st.mode = r.value; $('modehelp').textContent = HELP[st.mode];
     st.blockKey = '';
     say(st.mode === 'fixed' ? 'Fixed: I only count heads. Nobody inside gets thrown out.'
       : st.mode === 'learn' ? 'Learn: I take notes and change nothing. Nobody inside gets thrown out.'
       : 'Adaptive: I check headroom first. Nobody inside gets thrown out.');
     tick();
-  });
+  }));
   $('modehelp').textContent = HELP.fixed;
+  $('pause').onclick = () => {
+    paused = !paused; $('scene').classList.toggle('paused', paused);
+    $('pause').setAttribute('aria-pressed', paused);
+    if (paused) pausedAt = Date.now();
+    else { const d = Date.now() - pausedAt; st.agents.forEach(a => { if (a.leaveAt) a.leaveAt += d; }); tick(); }
+  };
   addEventListener('resize', layout);
 
   for (let i = 0; i < 4; i++) spawn();
   tick();
-  setInterval(() => { if (!document.hidden) tick(); }, 400);
-  setInterval(() => { if (!document.hidden && where('line').length < 2) { spawn(); tick(); } }, 6000);
+  setInterval(() => { if (!document.hidden && !paused) tick(); }, 400);
+  setInterval(() => { if (!document.hidden && !paused && where('line').length < 2) { spawn(); tick(); } }, 6000);
 })();
 </script>
 </body>
