@@ -19,7 +19,7 @@ Five throwaway homepage explorations, so a direction can be chosen before the li
 
 ## Limits
 
-- The simulations use illustrative job names and numbers, and say so on the page. Their admission rules are toys, not the real scheduler.
+- The simulations use illustrative job names and numbers, and each page says so. Their admission rules are toys, not the real scheduler.
 - Google Fonts need network access. Each page has a fallback stack.
 
 ## Next steps

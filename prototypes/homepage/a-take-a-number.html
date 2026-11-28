@@ -98,7 +98,7 @@ header .bar{display:flex;align-items:center;justify-content:space-between;gap:1r
 .tk .s{font:700 .78rem/1.2 var(--body);text-transform:uppercase;letter-spacing:.08em;text-align:right;color:var(--ink2)}
 .tk.fresh{animation:tear .7s cubic-bezier(.25,1,.5,1)}
 .tk:nth-child(odd).fresh{--r:-1.2deg}.tk:nth-child(even).fresh{--r:1deg}
-@keyframes tear{0%{transform:translateY(-120%) rotate(0);opacity:0}55%{transform:translateY(6%) rotate(var(--r,1deg));opacity:1}100%{transform:none}}
+@keyframes tear{0%{transform:translateY(-120%) rotate(0);opacity:0}100%{transform:none;opacity:1}}
 .empty{color:var(--ink2);font-size:.9rem;padding:.4rem .2rem}
 
 .floor{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-top:1.5rem}

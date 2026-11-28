@@ -110,7 +110,7 @@ fieldset.mod>legend{float:left}fieldset.mod>legend+*{clear:both}
 .run .lamp{background:radial-gradient(circle at 35% 30%,#f2ffd2,var(--lime) 55%,#7aa032)}
 .wait .lamp{background:radial-gradient(circle at 35% 30%,#fff0bd,var(--amber) 55%,#a87810)}
 .held .lamp{background:radial-gradient(circle at 35% 30%,#fff0bd,var(--amber) 55%,#a87810);outline:2px dashed var(--cream);outline-offset:2px}
-.empty{font:500 .85rem var(--mono);opacity:.9}
+.empty{font:500 .85rem var(--mono)}
 /* tape */
 .tape-h{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
 .tape-h h3{margin:0!important;width:auto!important}
@@ -299,7 +299,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
       <div>
         <h3 style="margin-top:0">Scheduling modes</h3>
         <dl class="modes">
-          <div><dt>Fixed</dt><dd>Default. The parallel limit is the only rule.</dd></div>
+          <div><dt>Fixed</dt><dd>Default. The parallel limit is the only rule, and history is still collected.</dd></div>
           <div><dt>Learn</dt><dd>Adds shadow predictions to Fixed. History is collected in both; admission is unchanged.</dd></div>
           <div><dt>Adaptive</dt><dd>Admits a job only when its predicted CPU and memory fit current headroom.</dd></div>
         </dl>
@@ -396,7 +396,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   const BASE = 6, CAP = 80, RED = 85;
   const CMDS = [["npm run build","web/main"],["npm run typecheck","api/auth-fix"],["go test -p 2 ./...","core/main"],["pnpm test","web/main"],["npm run build","docs/redesign"]];
   const NOTES = {
-    fixed: "Jobs start when the parallel limit has room. Nothing else is checked.",
+    fixed: "Jobs start when the parallel limit has room. History is collected, but nothing else is checked.",
     learn: "Admission is the same as Fixed, which also collects history. Shadow predictions are printed to the tape.",
     adaptive: "A job starts only if its predicted CPU and memory fit the headroom."
   };
