@@ -4,18 +4,18 @@ The public homepage in `site/` now uses prototype G (timeline first), which the 
 
 ## Result
 
-- `site/index.html`, `site/style.css` and the new `site/home.js` hold the page. `site/download.js` is unchanged.
+- `site/index.html`, `site/style.css` and the new `site/home.js` hold the page. `site/download.js` now also gives the header and bottom Download buttons the DMG link (`data-dmg`).
 - The hero is a timeline with an "Everyone at once" or "Taking turns" switch. A take-a-number queue board follows. Both are illustrative and say so. The real scheduler is not involved.
-- Kept from the old page and not in G: learned workloads, the Adaptive screenshot, when not to queue, the version note on the download button, and the docs, releases and license links.
-- The `agents install` command now shows the required `--runner`. "Job slots" and "concurrency" became the glossary words.
+- Kept from the old page and not in G: learned workloads, the Adaptive screenshot, when not to queue, the version note (now in the download card, so the hero stays as in G), the `#features`, `#cli` and `#main` anchors, and the docs, releases and license links.
+- The `agents install` command now shows the required `--runner`. The prefix is shown as `agent-heavy --`, because the CLI rejects `agent-heavy npm ...`. "Job slots" and "concurrency" are gone from the page.
 - Fonts (Bagel Fat One and Bricolage Grotesque, SIL Open Font License 1.1) are served from `site/fonts`, because the site must not load from third parties.
 - `site/404.html` uses the new style. The page has one light color scheme. The old dark theme is gone.
-- Without JavaScript the two demos are hidden and the rest of the page works.
+- The demos, the mode pictures and the "Take a number" link start hidden and `site/home.js` shows them. Without JavaScript, or when that script fails to load, they stay hidden and the rest of the page works.
 
 ## Evidence
 
-- `go test ./internal/site/ ./internal/pages/`, `npm run lint:web` and `npm run test:web` pass.
-- Chromium, served locally: axe (WCAG A and AA plus best practice) finds nothing and there is no sideways scroll at 1440, 768, 390 and 320 px, and at 200% text at 1024, 390 and 320 px. No third-party requests. No animations run with reduced motion.
+- `go test ./internal/site/ ./internal/pages/`, `npm run lint:web` and `npm run test:web` pass. New: tests of the timeline schedule (`internal/site/home.test.mjs`) and of the files `style.css` names.
+- Chromium, served locally: axe (WCAG A and AA plus best practice) finds nothing and there is no sideways scroll at 1440, 768, 390 and 320 px, and at 200% text at 1024, 390 and 320 px. No text is cut off in the poster, board, modes or download card at 200% text from 320 to 1440 px. No third-party requests. No animations run with reduced motion.
 - A test `latest.json` switches the button to the DMG and adds the version. Pausing stops all movement.
 
 ## Limits

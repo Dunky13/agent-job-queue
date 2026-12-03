@@ -43,5 +43,7 @@ export async function enhance(button, note, fetchFn = fetch) {
 if (typeof document !== "undefined") {
   const button = document.querySelector("[data-download]");
   const note = document.querySelector("[data-download-note]");
-  if (button && note) void enhance(button, note);
+  if (button && note) void enhance(button, note).then(() => {
+    for (const other of document.querySelectorAll("[data-dmg]")) other.href = button.href;
+  });
 }

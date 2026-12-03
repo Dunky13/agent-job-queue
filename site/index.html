@@ -21,8 +21,7 @@
 <meta property="og:image:alt" content="Agent Queue menu-bar window listing one running job and two waiting jobs">
 <meta name="twitter:card" content="summary_large_image">
 <script type="module" src="download.js"></script>
-<script type="module" src="home.js"></script>
-<noscript><style>.poster,.board{display:none}</style></noscript>
+<script type="module" src="home.js" blocking="render"></script>
 </head>
 <body>
 <a class="skip" href="#hero-h">Skip to content</a>
@@ -30,12 +29,12 @@
 <header class="top">
   <div class="wrap">
     <a class="brand" href="./"><img src="img/icon.png" alt="" width="112" height="112">Agent Queue</a>
-    <nav aria-label="Primary"><ul><li><a href="#how">How it works</a></li><li><a href="#queue">Take a number</a></li><li><a href="#modes">Modes</a></li></ul></nav>
-    <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download<span class="sr"> for macOS</span></a>
+    <nav aria-label="Primary"><ul><li><a href="#how">How it works</a></li><li data-demo hidden><a href="#queue">Take a number</a></li><li><a href="#modes">Modes</a></li></ul></nav>
+    <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases" data-dmg>Download<span class="sr"> for macOS</span></a>
   </div>
 </header>
 
-<main>
+<main id="main">
 <section class="hero">
   <div class="wrap">
     <div class="hero-top">
@@ -46,11 +45,10 @@
           <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases" data-download>Download for macOS</a>
           <a class="btn btn-line" href="https://github.com/Dunky13/agent-job-queue">GitHub</a>
         </div>
-        <p class="fine" data-download-note>macOS 15 or later, Apple Silicon and Intel.</p>
       </div>
     </div>
 
-    <div class="poster" role="group" aria-labelledby="tl-h">
+    <div class="poster" data-demo hidden role="group" aria-labelledby="tl-h">
       <h2 class="sr" id="tl-h">Timeline: four agents and their heavy jobs</h2>
       <div class="bar">
         <div class="switch" id="sw" data-m="all" role="group" aria-label="How the same heavy jobs run">
@@ -86,9 +84,9 @@
 <section class="s pink" id="how">
   <div class="wrap">
     <p class="kick">Three steps</p>
-    <h2>One word in front of the command</h2>
+    <h2>One prefix in front of the command</h2>
     <ol class="steps" role="list">
-      <li><span class="n" aria-hidden="true">1</span><h3>Wrap it</h3><p>Put <code>agent-heavy</code> in front of the heavy command. It keeps the working directory, arguments and environment.</p>
+      <li id="cli"><span class="n" aria-hidden="true">1</span><h3>Wrap it</h3><p>Put <code>agent-heavy --</code> in front of the heavy command. It keeps the working directory, arguments and environment.</p>
         <pre role="region" tabindex="0" aria-label="Example agent-heavy commands"><code>agent-heavy run --label "Build and unit tests" -- npm run build
 agent-heavy -- npm run typecheck
 agent-heavy -- go test -p 2 ./...</code></pre></li>
@@ -99,7 +97,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
   </div>
 </section>
 
-<section class="s ox" id="queue">
+<section class="s ox" id="queue" data-demo hidden>
   <div class="wrap">
     <p class="kick">Same parallel limit, closer up</p>
     <h2 id="q-h">What it feels like: take a number</h2>
@@ -134,17 +132,17 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
   </div>
 </section>
 
-<section class="s gold">
+<section class="s gold" id="features">
   <div class="wrap">
     <p class="kick">The real thing</p>
     <h2>Menu bar on the Mac. Dashboard on the phone.</h2>
     <div class="shots">
       <figure class="pol"><img src="img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting."><figcaption>The menu bar</figcaption></figure>
       <div class="txt">
-        <p><b>Run next</b> moves a waiting job up. <b>Start now</b> runs one job alongside active work without changing the limit. <b>Cancel</b> removes it. <b>Resume</b> releases a paused queue.</p>
+        <p><b>Run next</b> moves a waiting job up. <b>Start now</b> runs one job alongside active work without changing the limit. <b>Cancel</b> removes a waiting job or stops a running one. <b>Resume</b> releases a paused queue.</p>
         <p>The phone dashboard is optional, private, and works over home Wi-Fi or a VPN. See the queue, start or reorder waiting jobs, and cancel what you no longer need.</p>
       </div>
-      <div class="phone"><img src="img/phone-queue.webp" width="360" height="780" loading="lazy" alt="The private phone dashboard showing the job queue on a phone screen."></div>
+      <div class="phone"><img src="img/phone-queue.webp" width="360" height="780" loading="lazy" alt="Phone dashboard listing a running job and queued jobs with Start now, Move to end, Cancel and Details buttons."></div>
     </div>
   </div>
 </section>
@@ -154,14 +152,14 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     <p class="kick">Three modes</p>
     <h2>How strict should the turns be?</h2>
     <div class="modes">
-      <article class="mode"><h3>Fixed<span class="tag">DEFAULT</span></h3>
-        <svg data-strip="fixed" viewBox="0 0 240 84" aria-hidden="true"></svg>
+      <article class="mode"><h3>Fixed <span class="tag">DEFAULT</span></h3>
+        <svg data-demo hidden data-strip="fixed" viewBox="0 0 240 84" aria-hidden="true"></svg>
         <p>Only the parallel limit decides. History is still collected.</p></article>
       <article class="mode"><h3>Learn only</h3>
-        <svg data-strip="learn" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <svg data-demo hidden data-strip="learn" viewBox="0 0 240 84" aria-hidden="true"></svg>
         <p>Shadow predictions. They do not control starts.</p></article>
       <article class="mode"><h3>Adaptive</h3>
-        <svg data-strip="adaptive" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <svg data-demo hidden data-strip="adaptive" viewBox="0 0 240 84" aria-hidden="true"></svg>
         <p>Holds a waiting job until predicted CPU and memory fit current headroom, within the same limit.</p></article>
     </div>
     <p class="note">Changing mode never stops a running job.</p>
@@ -183,9 +181,9 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
       <pre role="region" tabindex="0" aria-label="Commands that add queue instructions"><code>agent-heavy agents install --runner codex
 agent-heavy agents install --runner claude</code></pre>
       <p>It is optional. The instructions guide agents. They do not intercept commands.</p>
-      <p>Plugins can add lanes: named queues with their own parallel limit and priority. There is no host memory quota.</p>
+      <p>Plugins can add lanes: named queues that set how many of their jobs may run at once and how early those jobs start. There is no host memory quota.</p>
     </div>
-    <figure class="pol"><img src="img/agent-integration.webp" width="533" height="640" loading="lazy" alt="The Agent integration screen, where queue instructions for Codex and Claude Code are added."><figcaption>Agent integration</figcaption></figure>
+    <figure class="pol"><img src="img/agent-integration.webp" width="533" height="640" loading="lazy" alt="Agent integration setup offering Codex and Claude Code, with neither selected."><figcaption>Agent integration</figcaption></figure>
   </div>
 </section>
 
@@ -197,9 +195,9 @@ agent-heavy agents install --runner claude</code></pre>
         <ul role="list">
           <li>macOS 15 or later</li><li>Apple Silicon and Intel</li><li>Open the DMG, drag to Applications</li><li>Developer ID signed and notarized</li><li>MIT licensed</li>
         </ul>
-        <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+        <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases" data-dmg>Download for macOS</a>
       </div>
-      <div class="stub"><p>The Download button at the top opens the latest DMG when the site can identify it, and the releases page otherwise.</p><ul><li><a href="https://github.com/Dunky13/agent-job-queue/releases">All releases</a></li><li><a href="https://github.com/Dunky13/agent-job-queue/tree/main/docs">Documentation</a></li></ul></div>
+      <div class="stub"><p data-download-note>Download opens the latest DMG when this site can identify it, and the releases page otherwise.</p><ul><li><a href="https://github.com/Dunky13/agent-job-queue/releases">All releases</a></li><li><a href="https://github.com/Dunky13/agent-job-queue/tree/main/docs">Documentation</a></li></ul></div>
     </div>
   </div>
 </section>
