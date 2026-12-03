@@ -862,33 +862,56 @@ func TestRealDaemonDrainKeepsCallerAttachedAcrossDaemonRestart(t *testing.T) {
 	}
 }
 
-func TestRealDaemonDrainQueuedCallerSurvivesRestartAndRunsAfterUndrain(t *testing.T) {
+// A restart with work running comes up paused. The default-lane caller then
+// withdraws its queued job and runs the command itself; the lane job waits.
+func TestRealDaemonDrainQueuedCallersSurviveAPausedRestart(t *testing.T) {
 	f := daemonAcceptance(t)
+	f.writePlugin("lanes", `{"schemaVersion":1,"name":"lanes","lanes":[{"name":"qa","concurrency":1}]}`)
+	f.reloadPlugins()
 	first := f.launch("/bin/sh", "-c", `printf x >> first-runs; while [ ! -f release ]; do sleep .05; done`)
 	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("first-runs") })
 	second := f.launch("/bin/sh", "-c", "printf y >> second-runs; exit 7")
 	f.waitJobs(2)
+	lane := f.launchLane("qa", "/bin/sh", "-c", "printf z >> lane-runs; exit 9")
+	f.waitJobs(3)
+	laneID := f.latestTask()
 	f.cli("drain").wait(t, 0)
 	f.stopDaemon()
 	second.stderrHas(t, "(drain active); still waiting for job")
+	lane.stderrHas(t, "(drain active); still waiting for job")
+	if f.fileExists("second-runs") || f.fileExists("lane-runs") {
+		t.Fatal("a queued command ran while the daemon was away")
+	}
 	if err := os.WriteFile(filepath.Join(f.root, "release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	queueRestartFixture(t, f)
 	first.wait(t, 0)
-	snapshot, err := f.gate.Snapshot()
-	if err != nil || obj(obj(snapshot["groups"])["default"])["status"] != "Paused" || f.fileExists("second-runs") {
-		t.Fatalf("the restarted queue must be paused with the queued job not started: %v", err)
+	second.wait(t, 7)
+	if notices := second.errors.String(); !strings.Contains(notices, "was withdrawn, running this command outside the queue") {
+		t.Fatalf("the caller must say it ran outside the queue: %q", notices)
 	}
-	second.stillRunning(t)
+	// Only a caller that cannot withdraw says this, after it read the pause.
+	lane.stderrHas(t, "will not start until the queue is resumed")
+	task, err := f.gate.Task(laneID)
+	name, _, statusErr := TaskStatus(task)
+	if err != nil || statusErr != nil || name != "Queued" || f.queueStatus() != "Paused" || f.fileExists("lane-runs") {
+		t.Fatalf("the restarted queue must be paused with the lane job queued: queue=%v job=%q ran=%v %v %v", f.queueStatus(), name, f.fileExists("lane-runs"), err, statusErr)
+	}
+	lane.stillRunning(t)
 	undrain := f.cli("undrain")
 	undrain.wait(t, 0)
 	if !strings.Contains(undrain.errors.String(), "was paused and is resumed") {
 		t.Fatalf("undrain must say it ended a pause: %q", undrain.errors.String())
 	}
-	second.wait(t, 7)
-	if readText(t, filepath.Join(f.root, "second-runs")) != "y" || readText(t, filepath.Join(f.root, "first-runs")) != "x" {
-		t.Fatal("a command ran more than once")
+	lane.wait(t, 9)
+	if notices := lane.errors.String(); strings.Contains(notices, "outside the queue") {
+		t.Fatalf("a lane job must run in the queue: %q", notices)
+	}
+	for file, want := range map[string]string{"first-runs": "x", "second-runs": "y", "lane-runs": "z"} {
+		if got := readText(t, filepath.Join(f.root, file)); got != want {
+			t.Fatalf("%s: the command must run exactly once: %q", file, got)
+		}
 	}
 }
 
