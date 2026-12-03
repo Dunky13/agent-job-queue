@@ -30,14 +30,14 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opa
 img{max-width:100%;height:auto;display:block}
 a{color:inherit}
 a:not(.btn):hover{text-decoration-thickness:3px}
-button:not(.btn,[aria-disabled=true]):active{filter:brightness(.88)}
+:is(button,.btn):not([aria-disabled=true]):active{filter:brightness(.88)}
 #hero-h{scroll-margin-top:1rem}
 .defs{position:absolute}
 .stub a{display:inline-block;padding:.4rem 0}
 h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
 h2{font-size:clamp(2.1rem,1rem + 4.3vw,4rem)}
 h3{font-size:1.5rem}
-p{margin:0 0 1em;max-width:58ch}
+p{margin:0 0 1em;max-width:52ch}
 p,li{text-wrap:pretty}
 code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
 .wrap{width:min(1180px,100% - 2.5rem);margin-inline:auto}
@@ -90,7 +90,7 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .serve{margin-left:auto;background:var(--ink);color:var(--cream);padding:.35rem .9rem .45rem;border:3px solid var(--ink);box-shadow:4px 4px 0 var(--tom);text-align:center}
 .serve small{display:block;font:800 .7rem/1.2 var(--body);letter-spacing:.14em;text-transform:uppercase}
 .serve b{font:400 clamp(2rem,1rem + 2vw,2.8rem)/1 var(--display);color:var(--gold);letter-spacing:.04em}
-.stations{display:grid;grid-template-columns:1fr 34px 1.2fr 34px 1.45fr 34px .95fr;align-items:stretch;padding:1rem;
+.stations{display:grid;grid-template-columns:.95fr 34px 1.1fr 34px 1.3fr 34px 1.25fr;align-items:stretch;padding:1rem;
   background-image:radial-gradient(circle,rgba(30,10,14,.2) 1.3px,transparent 1.8px);background-size:9px 9px;background-color:#d9c8a2}
 .st{border:3px solid var(--ink);background:var(--paper);padding:.7rem;min-width:0}
 .st .tag{display:inline-block;font:400 1.15rem/1 var(--display);padding:.35rem .6rem;border:3px solid var(--ink);transform:rotate(-2deg);margin-bottom:.3rem;box-shadow:3px 3px 0 var(--ink)}
@@ -121,11 +121,12 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .ct .tk{margin:.1rem 0 .4rem;color:var(--ink)} .ct .tk .bar{display:block}
 .more[hidden]{display:none}
 .more{display:inline-block;font:800 .75rem/1 var(--body);background:var(--ink);color:var(--cream);padding:.3rem .6rem;border-radius:99px}
+.done{min-height:9rem}.line{min-height:11.6rem}
 .done .tk{background:var(--sage)} .done .tk.mine{background:var(--gold)} .done .tk .ok{display:inline-block;background:var(--cream)}
 .line:empty::before{content:"Nobody waiting";font-weight:700;font-size:.85rem}
 .readout{margin:0;padding:.7rem 1rem .1rem;font-weight:700;font-size:.95rem}
 .illus{margin:0;padding:0 1rem .8rem;font-size:.85rem}
-@media(max-width:56.1875em){
+@media(max-width:64em){
   .stations{grid-template-columns:1fr;padding:.7rem}
   .arrow{transform:rotate(90deg);margin:.15rem auto}
   .thinkers{grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr))}
@@ -203,6 +204,13 @@ footer a{padding:.2rem 0}
 footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-between}
 @media(max-width:32.5em){.step button{min-width:44px}.tlcard{padding:.7rem;box-shadow:6px 6px 0 var(--ink)}.herorow p{font-size:1rem}.cta{margin-left:0}}
 
+/* very large text on a phone */
+@media(max-width:17em){
+  .btn{padding-inline:.7rem}
+  .seg{flex-direction:column;border-radius:1.6rem}
+  .seg button:first-child{border-radius:1.4rem 1.4rem 0 0}.seg button:last-child{border-radius:0 0 1.4rem 1.4rem}
+  .seg button+button{border-left:0;border-top:3px solid var(--ink)}
+}
 /* motion is opt in: without it every element rests in its final state */
 @media (prefers-reduced-motion:no-preference){
   .btn{transition:transform .12s ease-out}
@@ -525,7 +533,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     }
     g += over + `<line x1="${X0}" x2="${X1}" y1="${BASE}" y2="${BASE}" stroke="#1e0a0e" stroke-width="3"/><path d="${d}" fill="none" stroke="#1e0a0e" stroke-width="3"/>`;
     g += `<line x1="${X0}" x2="${X1}" y1="${lv(HV)}" y2="${lv(HV)}" stroke="#e5503a" stroke-width="2.5" stroke-dasharray="8 4"/><text class="halo" x="${X1}" y="${lv(HV) - 6}" text-anchor="end">Overload line</text>`;
-    if (st.q) g += `<line x1="${X0}" x2="${X1}" y1="${lv(L)}" y2="${lv(L)}" stroke="#1e0a0e" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><text class="halo" x="${X1}" y="${lv(L) + (L === 2 ? 16 : -6)}" text-anchor="end">Parallel limit ${L}</text>`;
+    if (st.q) g += `<line x1="${X0}" x2="${X1}" y1="${lv(L)}" y2="${lv(L)}" stroke="#1e0a0e" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><text class="halo" x="${L === 3 ? X0 : X1}" y="${lv(L) + (L === 2 ? 16 : -6)}" text-anchor="${L === 3 ? 'start' : 'end'}">Parallel limit ${L}</text>`;
     g += `<text x="${X0}" y="333">Host load</text><text x="${X1}" y="333" text-anchor="end">Time &rarr;</text>`;
     $('tlc').innerHTML = g;
     const waited = out.filter(o => o.s > o.d).length, s = peak === 1 ? '' : 's';

@@ -22,10 +22,12 @@ Eight throwaway homepage explorations in two rounds, so a direction can be chose
 - An axe audit (WCAG A and AA rules) at both widths finds nothing on A to H. It can flag F's tickets when it samples them mid-fade.
 - A's header Download button had 2.74:1 contrast through round 1. It is fixed in round 2. C's red band followed the parallel limit and is now a fixed illustrative line.
 - For F, G and H, pausing gave two identical frames three seconds apart and no running animations, and reduced motion left no running animations.
+- **Decision:** the owner chose G for the live homepage.
+- The guidance pass had Standards and Spec reviews and one re-review. The last fixes were tested in Chromium, but not reviewed again.
 - Independent Standards and Spec reviews ran on round 2, then one re-review. The leftovers from that re-review were fixed and tested, but not reviewed again.
-- **Modern web guidance:** F, G and H were checked against Google's Modern Web Guidance. A to E were not. Covered: motion is opt in, text can grow to 200% without sideways scroll at 390 px, no primary content is hidden on phones, and controls have names, states and focus rings in high contrast modes.
-- Not followed on purpose in F, G and H: one-of-two switches are buttons instead of radio inputs, charts have text summaries instead of data tables, there is no dark mode, and H's waiting tails still animate their width. With web fonts blocked, text still shifts (about 60 px lower down on G). `font-size-adjust` was tried and made the fit worse, so sized stand-in fonts are used.
-- Large text on a phone hides G's in-chart "Overloaded" label, because it would cover the graph. The legend names the line.
+- **Modern web guidance:** F, G and H were checked against Google's Modern Web Guidance. A to E were not. Covered: motion is opt in, text can grow to 200% without sideways scroll at 390 px, the header links stay visible on phones (the duplicate Download button is hidden there), and controls have names, states and focus rings in high contrast modes.
+- Not followed on purpose in F, G and H: one-of-two switches are buttons instead of radio inputs, charts have text summaries instead of data tables, and there is no dark mode. With web fonts blocked, text still shifts (about 60 px lower down on G). `font-size-adjust` was tried and made the fit worse, so sized stand-in fonts are used.
+- Very large text on a phone hides G's and H's in-chart "Overloaded" label and H's agent names, because they would cover the graphs. The legends carry the same words.
 - No screen-reader, Safari or Firefox pass was done. H still animates the width of its waiting tails. Round 1 full-page screenshots were viewed for D and E only.
 
 ## Limits
@@ -39,6 +41,5 @@ Eight throwaway homepage explorations in two rounds, so a direction can be chose
 
 ## Next steps
 
-1. Pick a direction, or parts of several.
-2. Port it into `site/index.html` and `site/style.css`, keeping `download.js` and the existing metadata.
-3. Delete `prototypes/homepage/` once the chosen direction ships.
+1. Port G into `site/index.html` and `site/style.css`, keeping `download.js` and the existing metadata.
+2. Delete `prototypes/homepage/` once the chosen direction ships.

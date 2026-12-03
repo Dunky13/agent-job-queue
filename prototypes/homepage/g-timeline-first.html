@@ -32,14 +32,14 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opa
 img{max-width:100%;height:auto;display:block}
 a{color:inherit}
 a:not(.btn):hover{text-decoration-thickness:3px}
-button:not(.btn,[aria-disabled=true]):active{filter:brightness(.88)}
+:is(button,.btn):not([aria-disabled=true]):active{filter:brightness(.88)}
 #hero-h{scroll-margin-top:1rem}
 .defs{position:absolute}
 .stub a{display:inline-block;padding:.4rem 0}
 h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
 h2{font-size:clamp(2rem,.75rem + 4.2vw,3.6rem)}
 h3{font-size:1.4rem}
-p{margin:0 0 1em;max-width:58ch}
+p{margin:0 0 1em;max-width:52ch}
 p,li{text-wrap:pretty}
 code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
 .wrap{width:min(1120px,100% - 2.5rem);margin-inline:auto}
@@ -177,7 +177,7 @@ pre code{background:none;padding:0;font-size:1em}
 .shots{display:grid;gap:3rem 2rem;align-items:center}
 @media(min-width:53.75em){.shots{grid-template-columns:1fr 1fr 1fr}.shots .txt{grid-column:auto}}
 .acts li{border-left:6px solid var(--ox);padding-left:.8rem;font-weight:600}
-.modes{display:grid;gap:1.6rem;margin-top:1.5rem}
+.modes{display:grid;grid-template-columns:minmax(0,1fr);gap:1.6rem;margin-top:1.5rem}
 @media(min-width:53.75em){.modes{grid-template-columns:repeat(3,1fr)}}
 .mode{border:4px solid var(--ink);background:var(--paper);padding:1rem 1.1rem;box-shadow:7px 7px 0 var(--ink)}
 .mode:nth-child(2){background:var(--pink)} .mode:nth-child(3){background:var(--gold)}
@@ -199,6 +199,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 
 /* very large text on a phone */
 @media(max-width:17em){
+  .btn{padding-inline:.7rem}
   .flip{display:none}
   .switch{grid-template-columns:1fr;grid-auto-rows:1fr;border-radius:1.6rem;flex-basis:100%}
   .switch button{padding:.6rem}
@@ -479,7 +480,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     const hotC = svgEl('path', { fill: 'none', stroke: '#e5503a', 'stroke-width': 5, 'stroke-linejoin': 'round', 'clip-path': 'url(#hot)' }, ridge);
     ridgeEls = { area, hotA, out, core, hotC };
     lab(mob ? 'Mac load' : 'Mac load (illustrative)', loadTop + 4, 'tl-t');
-    if (W > 250 * k) lab(mob ? 'Overloaded' : 'Overloaded above this line', oy - 7, 'tl-o'); // large text on a phone would cover the graph; the legend names the line
+    if (W > 200 * k) lab(mob ? 'Overloaded' : 'Overloaded above this line', oy - 7, 'tl-o'); // large text on a phone would cover the graph; the legend names the line
     lab('time →', BASE + 6 + 14 * k, 'tl-t');
     ghosts = JOBS.map(j => { const w = G.sx(j[2] + j[3]) - G.sx(j[2]); return svgEl('rect', { class: 'ghost', x: G.sx(j[2]), y: row0 + j[0] * P - H / 2, width: w, height: H, rx: 6, style: 'opacity:0' }, svg); });
     blk = JOBS.map(j => {
@@ -499,6 +500,8 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     const sch = schedule(), pts = [];
     sch.forEach((o, k) => {
       blk[k].style.transform = `translate(${G.sx(o.s)}px,${G.row0 + JOBS[k][0] * G.P - G.H / 2}px)`;
+      const t = blk[k].lastChild, x = G.sx(o.s);
+      if (G.mob) t.setAttribute('x', Math.min(0, G.X1 - x - t.getComputedTextLength())); // a late job's name must end inside the chart
       ghosts[k].style.opacity = o.s > JOBS[k][2] ? 1 : 0;
     });
     const br = [...new Set([0, T, ...sch.flatMap(o => [o.s, o.e])])].filter(v => v <= T).sort((a, b) => a - b);

@@ -31,12 +31,12 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opa
 img{max-width:100%;height:auto;display:block}
 a{color:inherit}
 a:not(.btn):hover{text-decoration-thickness:3px}
-button:not(.btn,[aria-disabled=true]):active{filter:brightness(.88)}
+:is(button,.btn):not([aria-disabled=true]):active{filter:brightness(.88)}
 #hero-h{scroll-margin-top:1rem}
 .defs{position:absolute}
 .stub a{display:inline-block;padding:.4rem 0}
 h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
-p{margin:0 0 1em;max-width:58ch}
+p{margin:0 0 1em;max-width:52ch}
 p,li{text-wrap:pretty}
 code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
 .wrap{width:min(1160px,100% - 2.5rem);margin-inline:auto}
@@ -138,6 +138,7 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .ag svg{position:absolute;left:-14px;top:50%;margin-top:-13px;width:28px;height:28px;overflow:visible}
 @keyframes bob{50%{transform:translateY(-4px)}}
 .ag span{position:absolute;left:20px;top:0;transform:translateY(-50%);font:700 .72rem/1.4 var(--body);white-space:nowrap;background:var(--cream);color:var(--ink);padding:0 .4rem;border-radius:99px;border:2px solid var(--ink)}
+.bare .ag span{display:none}
 .blk{position:absolute;left:0;top:0;width:0;height:1.25rem;cursor:default;z-index:2}
 .blk .f{position:absolute;left:0;top:0;height:100%;width:var(--w);background:var(--c);border-block:3px solid var(--cream);transform-origin:left;transform:scaleX(0)}
 .blk .lc,.blk .rc{position:absolute;top:0;height:100%;width:3px;background:var(--cream);left:0}
@@ -152,7 +153,7 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .tlc .cap{margin:.6rem 0 0;font-size:.88rem}
 .key{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;margin:0 0 .7rem;padding:0;list-style:none;font-size:.88rem;font-weight:600}
 .key i{display:inline-block;width:1.6rem;height:.6rem;vertical-align:middle;margin-right:.35rem}
-.key .k-thin{height:3px;background:repeating-linear-gradient(90deg,var(--pink) 0 8px,transparent 8px 11px)}.key .k-wait{border-top:3px dashed var(--cream);height:0}.key .k-run{background:var(--gold);border-block:3px solid var(--cream);height:.9rem}.key .k-hot{background:var(--tom)}
+.k-ag{--c:var(--pink);width:1.2rem;height:1.2rem;vertical-align:middle;margin-right:.35rem}.key .k-wait{border-top:3px dashed var(--cream);height:0}.key .k-run{background:var(--gold);border-block:3px solid var(--cream);height:.9rem}.key .k-hot{background:var(--tom)}
 .en p.gap{margin-top:1rem}.flat{margin:0}
 .note{margin:1rem auto 0;width:min(1700px,100% - 1.5rem);font-weight:700;font-size:.92rem}
 .note span{background:var(--gold);color:var(--ink);padding:.2rem .6rem;border:2px solid var(--ink);display:inline-block;transform:rotate(-1deg)}
@@ -170,7 +171,7 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .en pre code{padding:0;background:none}
 .en ul{margin:.3rem 0 .6rem;padding-left:1.1rem}
 .en li{margin-bottom:.3rem}
-.shot{border:4px solid var(--ink);box-shadow:6px 6px 0 var(--ink);background:var(--ink);max-width:290px}
+.shot{border:4px solid var(--ink);box-shadow:6px 6px 0 var(--ink);background:var(--ink);max-width:min(290px,100%)}
 .shot.ph{max-width:200px;border-radius:26px;transform:rotate(-2deg)}
 .ticket{display:grid;grid-template-columns:minmax(0,1fr);background:var(--cream);color:var(--ink);border:4px solid var(--ink);border-radius:20px;overflow:hidden;box-shadow:10px 10px 0 var(--tom)}
 .ticket .main,.ticket .stub{padding:1.6rem}
@@ -196,8 +197,10 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
   .menu li:last-child{display:none} /* the same Download link is right below */
 }
 
+/* very large text on a phone */
+@media(max-width:17em){.btn{padding-inline:.7rem}}
 /* large text or a short window: the bar would cover too much of the page */
-@media(max-width:17em),(max-height:30em){.bar{position:static}}
+@media(max-width:20.5em),(max-height:37.5em){.bar{position:static}html{scroll-padding-top:1rem}}
 /* motion is opt in: without it every element rests in its final state */
 @media (prefers-reduced-motion:no-preference){
   .btn{transition:transform .12s ease-out}
@@ -275,7 +278,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
     <div class="card tlc">
       <h3>The same jobs, over time</h3>
       <ul class="key" aria-hidden="true">
-        <li><i class="k-thin"></i>agents: no ticket needed</li>
+        <li><svg class="k-ag" viewBox="0 0 64 64"><use href="#blob"/></svg>agents: no ticket needed</li>
         <li><i class="k-wait"></i>waiting</li>
         <li><i class="k-run"></i>running</li>
         <li><i class="k-hot"></i>overloaded: a fixed line</li>
@@ -407,7 +410,9 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   setInterval(() => { if (!S.paused && !reduce.matches) document.querySelectorAll('.ag span').forEach((s, i) => { s.textContent = words[(Math.floor(S.now / 3) + i * 2) % words.length]; }); }, 1500);
 
   function resize() {
-    W = tl.clientWidth; pps = W / WIN; nx = Math.min(W * NOWF, W - 6.6 * rem); // the labels right of now need room
+    W = tl.clientWidth; pps = W / WIN; nx = W * NOWF;
+    const roomy = W > 16 * rem; $('lanes').classList.toggle('bare', !roomy);
+    if (roomy) nx = Math.min(nx, W - 6.6 * rem); // the agent labels right of now need room
     const dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = TLH * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     tl.style.setProperty('--nx', nx + 'px'); tl.style.setProperty('--per', (20 / pps) + 's');
     els.forEach((e, id) => e.style.setProperty('--w', S.jobs.find(j => j.id === id).dur * pps + 'px'));
@@ -450,9 +455,8 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     path(); ctx.strokeStyle = '#f5ead2'; ctx.lineWidth = 2; ctx.stroke();
     ctx.setLineDash([7, 5]); ctx.strokeStyle = '#e5503a'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(0, yl); ctx.lineTo(W, yl); ctx.stroke(); ctx.setLineDash([]);
     ctx.font = `700 ${.6875 * rem}px ${fontFamily}`;
-    const over = ['OVERLOADED ABOVE THIS LINE (illustrative)', 'OVERLOADED ABOVE THIS', 'OVERLOADED'].find(t => ctx.measureText(t).width < W - 16) ?? 'OVERLOADED';
-    ctx.fillStyle = '#33080f'; ctx.fillRect(4, yl - 5 - 13 * k, ctx.measureText(over).width + 8, 15 * k); // dark plate: the red load behind it is too light for cream text
-    ctx.fillStyle = '#f5ead2'; ctx.fillText(over, 8, yl - 4 - 2 * k);
+    ctx.fillStyle = '#f5ead2';
+    if (ctx.measureText('OVERLOADED').width < W - nx - 12) ctx.fillText('OVERLOADED', nx + 8, yl - 6); // right of now, so it never covers the load
     ctx.fillText('Load on your Mac', 8, y0 + 4 + 12 * k);
   }
 
