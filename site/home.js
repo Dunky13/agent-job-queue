@@ -218,6 +218,7 @@ function start() {
 
   /* ---------- go ---------- */
   const show = on => document.querySelectorAll("[data-demo]").forEach(e => e.toggleAttribute("hidden", !on));
+  const target = document.querySelector(":target"), was = target?.getClientRects()[0]?.top;
   show(true); // build() needs a visible box to measure
   try {
     for (let k = 0; k < 4; k++) make(false);
@@ -228,7 +229,10 @@ function start() {
     throw error;
   }
   setInterval(step, 1000);
-  document.querySelector(":target")?.scrollIntoView(); // the demos just moved the linked section
+  // the demos just moved the linked section: keep the reader where they were, or go to a section that was hidden
+  if (was !== undefined) scrollBy({ top: target.getBoundingClientRect().top - was, behavior: "instant" });
+  else if (target && scrollY === 0) target.scrollIntoView({ behavior: "instant" });
+  document.documentElement.classList.add("smooth"); // only now, so the jump to a linked section on load is instant
 }
 
 if (typeof document !== "undefined") start();
