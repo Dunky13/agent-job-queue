@@ -1,6 +1,7 @@
 @testable import AgentQueueCore
 import Foundation
 import AppKit
+import SwiftUI
 
 actor IntegrationFixture {
     var configured: Set<String> = []
@@ -61,12 +62,14 @@ struct BehaviorTests {
         try checkMenuBarBehavior(check)
         try checkLaneStatusDecoding(check)
         try checkQueueRowSummaries(check)
+        try checkJobStates(check)
         let fixture = QueueFixture(arguments: CommandLine.arguments)
         let coordinator = fixture.coordinator()
         let store = coordinator.store
         guard fixture.loadError == nil, let queued = store.waiting.first, let original = store.snapshot else {
             throw ClientError.message("Native behavior tests require --fixture JSONFILE with a waiting job.")
         }
+        try await checkFinishedRowsRedraw(coordinator.routes, original, check)
         let navigation = QueueNavigation()
         let paused = QueueSnapshot(updatedAt: original.updatedAt,
             queue: QueueSummary(status: "paused", limit: original.queue.limit, running: 0,
@@ -81,6 +84,10 @@ struct BehaviorTests {
         navigation.show(queued)
         navigation.back()
         try check(navigation.selected == nil, "Done returns to queue navigation")
+        navigation.show(queued)
+        try check(navigation.dismiss() && navigation.selected == nil && !navigation.dismiss(), "Escape leaves details, then the popover")
+        navigation.request(.cancel, job: queued)
+        try check(navigation.dismiss() && navigation.confirmation == nil && !navigation.dismiss(), "Escape declines a confirmation, then the popover")
         for kind in [QueueConfirmationKind.start, .cancel] {
             let before = fixture.changes.count
             navigation.request(kind, job: queued)
@@ -440,4 +447,56 @@ func checkQueueRowSummaries(_ check: (Bool, String) throws -> Void) throws {
     var bare = running
     bare.resources = nil
     try check(bare.distinctPhase == nil && bare.resourceLine == nil, "Rows without phase or resources omit the resource line")
+}
+
+private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil) -> QueueJob {
+    QueueJob(id: id, state: state, title: "Job \(id)", project: "Fixture", branch: "main", directory: "/fixture",
+        executable: "test", priority: 0, queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil,
+        exitCode: exitCode, logPath: "", canReorder: false, canCancel: false, phase: state.capitalized)
+}
+
+func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
+    try check(["running", "paused", "held"].allSatisfy { stateJob(1, $0).isRunning }, "The daemon's active states are active jobs")
+    let symbols = ["running", "held", "paused", "done", "released", "cancelled", "expired", "dropped"].map { stateJob(1, $0).symbol }
+    try check(symbols == ["play.fill", "play.fill", "pause.fill", "checkmark.circle", "checkmark.circle", "xmark.circle", "xmark.circle", "xmark.circle"]
+              && stateJob(1, "done", exitCode: 1).symbol == "exclamationmark.circle", "Only successful jobs get a check mark")
+    var lease = stateJob(1, "released")
+    lease.reason = "cancelled"
+    var released = stateJob(1, "released")
+    released.reason = "released"
+    try check(lease.symbol == "xmark.circle" && released.symbol == "checkmark.circle" && stateJob(1, "stashed").isWaiting, "A cancelled lease gets a cross and a stashed job waits")
+}
+
+// A row that changes section must look the same as one drawn there from the start.
+@MainActor func checkFinishedRowsRedraw(_ routes: QueueAppRoutes, _ original: QueueSnapshot,
+                                        _ check: (Bool, String) throws -> Void) async throws {
+    func snapshot(_ state: String) -> QueueSnapshot {
+        QueueSnapshot(updatedAt: state, queue: original.queue, jobs: (1...4).map { stateJob($0, state) })
+    }
+    func draw(_ snapshots: [QueueSnapshot]) async throws -> Data {
+        let store = QueueStore(statusLoader: { throw CancellationError() }, command: { _ in Data() })
+        store.snapshot = snapshots[0]
+        let view = NSHostingView(rootView: QueuePanel(store: store, app: routes, refreshesOnAppear: false))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 650), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        for snapshot in snapshots {
+            store.snapshot = snapshot
+            try await Task.sleep(for: .milliseconds(400))
+            view.layoutSubtreeIfNeeded()
+        }
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            throw ClientError.message("Cannot draw the queue panel")
+        }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let image = bitmap.tiffRepresentation else { throw ClientError.message("Cannot read the queue panel drawing") }
+        return image
+    }
+    let running = try await draw([snapshot("running")])
+    let done = try await draw([snapshot("done")])
+    try check(running != done, "Running and finished rows are drawn differently")
+    try check(try await draw([snapshot("running"), snapshot("done")]) == done, "Finished rows stop showing as running")
+    try check(try await draw([snapshot("queued"), snapshot("running")]) == running, "Started rows stop showing as queued")
 }
