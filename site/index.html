@@ -3,9 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
 <title>Agent Queue: a macOS menu-bar queue for heavy agent commands</title>
-<meta name="description" content="Run many coding agents while sharing a limited number of heavy local job slots. Builds and test suites wait their turn from the macOS menu bar.">
-<meta name="color-scheme" content="light dark">
+<meta name="description" content="Run many coding agents while heavy jobs take turns. Builds, test suites and type checks wait in one queue, run from the macOS menu bar.">
+<meta name="color-scheme" content="light">
+<link rel="preload" href="fonts/bagel-fat-one.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="stylesheet" href="style.css">
 <meta property="og:type" content="website">
@@ -18,136 +21,202 @@
 <meta property="og:image:alt" content="Agent Queue menu-bar window listing one running job and two waiting jobs">
 <meta name="twitter:card" content="summary_large_image">
 <script type="module" src="download.js"></script>
+<script type="module" src="home.js"></script>
+<noscript><style>.poster,.board{display:none}</style></noscript>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="site">
+<a class="skip" href="#hero-h">Skip to content</a>
+
+<header class="top">
   <div class="wrap">
-    <a class="brand" href="./"><img src="img/icon.png" width="112" height="112" alt="">Agent Queue</a>
-    <nav aria-label="Primary">
-      <ul>
-        <li class="extra"><a href="#how">How it works</a></li>
-        <li class="extra"><a href="#features">Features</a></li>
-        <li class="extra"><a href="#cli">Command line</a></li>
-        <li><a href="#download">Download</a></li>
-        <li><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></li>
-      </ul>
-    </nav>
+    <a class="brand" href="./"><img src="img/icon.png" alt="" width="112" height="112">Agent Queue</a>
+    <nav aria-label="Primary"><ul><li><a href="#how">How it works</a></li><li><a href="#queue">Take a number</a></li><li><a href="#modes">Modes</a></li></ul></nav>
+    <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download<span class="sr"> for macOS</span></a>
   </div>
 </header>
 
-<main id="main">
-  <div class="wrap hero">
-    <div class="hero-copy">
-      <h1>Agents think in parallel. Builds take turns.</h1>
-      <p class="lede">Agent Queue is a macOS menu-bar queue for heavy agent commands. Agents read, reason and edit concurrently while builds, test suites and type checks share a limited number of job slots.</p>
-      <div class="dl">
-        <a class="button" href="https://github.com/Dunky13/agent-job-queue/releases" data-download>Download for macOS</a>
+<main>
+<section class="hero">
+  <div class="wrap">
+    <div class="hero-top">
+      <h1 id="hero-h" tabindex="-1">Agents think in parallel. <em>Builds take turns.</em></h1>
+      <div>
+        <p class="lede">Agent Queue is a macOS menu-bar app and the <code>agent-heavy</code> command. Agents keep reading, thinking and editing together. Heavy jobs wait for a turn.</p>
+        <div class="cta">
+          <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases" data-download>Download for macOS</a>
+          <a class="btn btn-line" href="https://github.com/Dunky13/agent-job-queue">GitHub</a>
+        </div>
         <p class="fine" data-download-note>macOS 15 or later, Apple Silicon and Intel.</p>
       </div>
     </div>
-    <img class="shot" src="img/mac-queue.webp" width="615" height="800" alt="Agent Queue menu-bar window: one running job, two queued jobs with project and branch labels, and a parallel jobs limit of 1">
-  </div>
 
-  <section id="how" aria-labelledby="how-h">
-    <div class="wrap">
-      <h2 id="how-h">How it works</h2>
-      <ol class="steps">
-        <li>
-          <h3>Wrap the heavy command</h3>
-          <p>Your agent, or you, runs the command through <code>agent-heavy run</code>. It keeps its working directory, arguments and environment.</p>
-        </li>
-        <li>
-          <h3>Wait for a slot</h3>
-          <p>The menu-bar app shows what is running, what is waiting, and which project and branch each job belongs to. You choose how many jobs run in parallel.</p>
-        </li>
-        <li>
-          <h3>Get the result</h3>
-          <p>Output streams back to the caller, which returns the command's own exit status. Several repositories, worktrees, terminals and agents share one queue.</p>
-        </li>
-      </ol>
-    </div>
-  </section>
-
-  <section id="features" aria-labelledby="features-h">
-    <div class="wrap">
-      <h2 id="features-h">Built for a busy laptop</h2>
-
-      <article class="feature">
-        <div class="copy">
-          <h3>Adaptive scheduling</h3>
-          <p>The queue measures the machine and each job, and can delay a job when its predicted demand does not fit current headroom. Fixed scheduling is the default, Learn only records predictions, and Adaptive turns on resource-based admission.</p>
-          <p>Changing mode never stops a running job.</p>
+    <div class="poster" role="group" aria-labelledby="tl-h">
+      <h2 class="sr" id="tl-h">Timeline: four agents and their heavy jobs</h2>
+      <div class="bar">
+        <div class="switch" id="sw" data-m="all" role="group" aria-label="How the same heavy jobs run">
+          <span class="thumb" aria-hidden="true"></span>
+          <button type="button" id="m-all" aria-pressed="true">Everyone at once</button>
+          <button type="button" id="m-turn" aria-pressed="false">Taking turns</button>
+          <span class="flip" aria-hidden="true">Flip it</span>
         </div>
-        <img class="shot mid" src="img/adaptive-native.webp" width="492" height="640" alt="Agent Queue with the Adaptive scheduling mode selected, showing estimated memory and CPU for each job and a queued job waiting for memory headroom" loading="lazy" decoding="async">
-      </article>
-
-      <article class="feature flip wide">
-        <div class="copy">
-          <h3>It learns your recurring jobs</h3>
-          <p>For recurring jobs the queue learns conservative CPU and memory envelopes. Open <strong>Learned workloads</strong> to inspect measured peaks and run counts, and set minimums that correct future estimates.</p>
+        <div class="ctl" id="hs" hidden>
+          <span id="hs-l">Parallel limit</span>
+          <div class="step" role="group" aria-labelledby="hs-l">
+            <button type="button" class="dn" aria-label="Lower the parallel limit">&minus;</button>
+            <b class="limval">2</b>
+            <button type="button" class="up" aria-label="Raise the parallel limit">+</button>
+          </div>
         </div>
-        <img class="shot" src="img/mac-learning.webp" width="1200" height="936" alt="Learned workloads window for a web test suite, with measured history, a group estimate and fields for minimum RAM and CPU" loading="lazy" decoding="async">
-      </article>
-
-      <article class="feature">
-        <div class="copy">
-          <h3>A private dashboard for your phone</h3>
-          <p>An optional private web dashboard works from a phone over home Wi-Fi or a VPN. See the queue, start or reorder waiting jobs, and cancel what you no longer need.</p>
-        </div>
-        <img class="shot tall" src="img/phone-queue.webp" width="360" height="780" alt="Phone dashboard listing a running job and queued jobs with Start now, Move to end, Cancel and Details buttons" loading="lazy" decoding="async">
-      </article>
-
-      <article class="feature flip">
-        <div class="copy">
-          <h3>Works with your coding agents</h3>
-          <p>Add queue instructions for Codex and Claude Code from <strong>Agent integration</strong>, or run <code>agent-heavy agents install</code>. It is optional, and the instructions guide agents; they do not intercept commands.</p>
-          <p>Plugins can also add lanes, named queues with their own concurrency and priority.</p>
-        </div>
-        <img class="shot mid" src="img/agent-integration.webp" width="533" height="640" alt="Agent integration setup offering Codex and Claude Code with no runners selected" loading="lazy" decoding="async">
-      </article>
-    </div>
-  </section>
-
-  <section id="cli" class="cli" aria-labelledby="cli-h">
-    <div class="wrap">
-      <h2 id="cli-h">Command line</h2>
-      <div class="copy">
-        <p>Queue resource-intensive parallel work. Small serial compilations, focused tests and editing can run directly.</p>
+        <button class="btn pausebtn" type="button" aria-pressed="false">Pause motion</button>
       </div>
-      <pre role="region" tabindex="0" aria-label="Example agent-heavy commands"><code>agent-heavy run --label "Build and unit tests" -- npm run build
-agent-heavy -- npm run typecheck
-agent-heavy -- go test -p 2 ./...</code></pre>
+      <div class="chart" id="tlhost">
+        <svg id="tl" role="img" aria-label="Four agents and the heavy jobs they start" aria-describedby="tl-d"><desc id="tl-d">Four rows, one per agent. Thin lines are thinking and editing. Chunky blocks are heavy jobs. Below, a ridge shows load over time, turning red above a fixed overloaded line.</desc></svg>
+      </div>
+      <ul class="legend" role="list" aria-label="Legend">
+        <li><i class="k-thin"></i>Thinking, reading, editing. Never waits.</li>
+        <li><i class="k-job"></i>Heavy job: build, tests, type check</li>
+        <li><i class="k-hot"></i>Load above the overloaded line</li>
+      </ul>
+      <p class="status" id="status">Everyone at once: up to 4 heavy jobs overlap and the load ridge climbs into the red.</p>
+      <p class="illus">Jobs and numbers are illustrative. The overloaded line is a fixed example, not a measurement of your Mac.</p>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section id="download" class="get" aria-labelledby="download-h">
-    <div class="wrap">
-      <h2 id="download-h">Get Agent Queue</h2>
-      <dl class="facts">
-        <dt>Requires</dt><dd>macOS 15 or later</dd>
-        <dt>Runs on</dt><dd>Apple Silicon and Intel</dd>
-        <dt>Install</dt><dd>Open the DMG and drag Agent Queue to Applications</dd>
-        <dt>Signing</dt><dd>Developer ID signed and notarized</dd>
-        <dt>License</dt><dd><a href="https://github.com/Dunky13/agent-job-queue/blob/main/LICENSE">MIT</a></dd>
-      </dl>
-      <p class="fine">The download button opens the latest DMG when this site can identify it, and the releases page otherwise. All builds are on the <a href="https://github.com/Dunky13/agent-job-queue/releases">releases page</a>.</p>
+<section class="s pink" id="how">
+  <div class="wrap">
+    <p class="kick">Three steps</p>
+    <h2>One word in front of the command</h2>
+    <ol class="steps" role="list">
+      <li><span class="n" aria-hidden="true">1</span><h3>Wrap it</h3><p>Put <code>agent-heavy</code> in front of the heavy command. It keeps the working directory, arguments and environment.</p>
+        <pre role="region" tabindex="0" aria-label="Example agent-heavy commands"><code>agent-heavy run --label "Build and unit tests" -- npm run build
+agent-heavy -- npm run typecheck
+agent-heavy -- go test -p 2 ./...</code></pre></li>
+      <li><span class="n" aria-hidden="true">2</span><h3>Wait your turn</h3><p>The job waits until the parallel limit allows it. The menu-bar app shows what is running, what is waiting, and the project and branch of each job.</p></li>
+      <li><span class="n" aria-hidden="true">3</span><h3>Get your exit status</h3><p>Output streams back to the caller, which returns the command's own exit status. Many repositories, worktrees, terminals and agents share one queue.</p></li>
+    </ol>
+    <p class="note">Queue resource-intensive parallel work. Small serial compilations, focused tests and editing can run directly.</p>
+  </div>
+</section>
+
+<section class="s ox" id="queue">
+  <div class="wrap">
+    <p class="kick">Same parallel limit, closer up</p>
+    <h2 id="q-h">What it feels like: take a number</h2>
+    <div class="board" role="group" aria-labelledby="q-h">
+      <div class="b-head">
+        <div class="serving"><span>Now serving</span><b id="nowN">--</b></div>
+        <div class="b-ctl">
+          <button class="btn btn-tom" id="take" type="button">Take a number</button>
+          <div class="ctl">
+            <span id="bs-l">Parallel limit</span>
+            <div class="step" id="bs" role="group" aria-labelledby="bs-l">
+              <button type="button" class="dn" aria-label="Lower the parallel limit">&minus;</button>
+              <b class="limval">2</b>
+              <button type="button" class="up" aria-label="Raise the parallel limit">+</button>
+            </div>
+          </div>
+          <button class="btn pausebtn" type="button" aria-pressed="false">Pause motion</button>
+        </div>
+      </div>
+      <ol class="counters" role="list" id="cns" aria-label="Counters. One counter is one place to run a heavy job."></ol>
+      <div class="floor">
+        <div><h3>In line</h3><ol class="line" role="list" id="line" aria-label="Heavy jobs waiting, in order"></ol></div>
+        <div><h3>Agents: no ticket needed</h3>
+          <ul class="agents" role="list" aria-label="Agents working freely">
+            <li><svg viewBox="0 0 64 64" aria-hidden="true"><g class="bob"><use href="#b-pink"/></g></svg><span id="ag0">reading the repo</span></li>
+            <li><svg viewBox="0 0 64 64" aria-hidden="true"><g class="bob" style="--at:-.5s"><use href="#b-sage"/></g></svg><span id="ag1">reasoning</span></li>
+            <li><svg viewBox="0 0 64 64" aria-hidden="true"><g class="bob" style="--at:-1s"><use href="#b-gold"/></g></svg><span id="ag2">editing files</span></li>
+          </ul></div>
+      </div>
+      <p class="illus">A counter is a place to run a heavy job. A ticket is one job. Jobs and numbers are illustrative.</p>
     </div>
-  </section>
+  </div>
+</section>
+
+<section class="s gold">
+  <div class="wrap">
+    <p class="kick">The real thing</p>
+    <h2>Menu bar on the Mac. Dashboard on the phone.</h2>
+    <div class="shots">
+      <figure class="pol"><img src="img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting."><figcaption>The menu bar</figcaption></figure>
+      <div class="txt">
+        <p><b>Run next</b> moves a waiting job up. <b>Start now</b> runs one job alongside active work without changing the limit. <b>Cancel</b> removes it. <b>Resume</b> releases a paused queue.</p>
+        <p>The phone dashboard is optional, private, and works over home Wi-Fi or a VPN. See the queue, start or reorder waiting jobs, and cancel what you no longer need.</p>
+      </div>
+      <div class="phone"><img src="img/phone-queue.webp" width="360" height="780" loading="lazy" alt="The private phone dashboard showing the job queue on a phone screen."></div>
+    </div>
+  </div>
+</section>
+
+<section class="s cream" id="modes">
+  <div class="wrap">
+    <p class="kick">Three modes</p>
+    <h2>How strict should the turns be?</h2>
+    <div class="modes">
+      <article class="mode"><h3>Fixed<span class="tag">DEFAULT</span></h3>
+        <svg data-strip="fixed" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <p>Only the parallel limit decides. History is still collected.</p></article>
+      <article class="mode"><h3>Learn only</h3>
+        <svg data-strip="learn" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <p>Shadow predictions. They do not control starts.</p></article>
+      <article class="mode"><h3>Adaptive</h3>
+        <svg data-strip="adaptive" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <p>Holds a waiting job until predicted CPU and memory fit current headroom, within the same limit.</p></article>
+    </div>
+    <p class="note">Changing mode never stops a running job.</p>
+    <h3 class="learn">It learns your recurring jobs</h3>
+    <p>For recurring jobs the queue learns conservative CPU and memory envelopes. Open <b>Learned workloads</b> to inspect measured peaks and run counts, and set minimums that correct future estimates.</p>
+    <div class="pair">
+      <figure class="pol"><img src="img/adaptive-native.webp" width="492" height="640" loading="lazy" decoding="async" alt="Agent Queue with the Adaptive scheduling mode selected, showing estimated memory and CPU for each job and a queued job waiting for memory headroom"><figcaption>Adaptive</figcaption></figure>
+      <figure class="pol"><img src="img/mac-learning.webp" width="1200" height="936" loading="lazy" decoding="async" alt="Learned workloads window for a web test suite, with measured history, a group estimate and fields for minimum RAM and CPU"><figcaption>Learned workloads</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="s tom">
+  <div class="wrap split">
+    <div>
+      <p class="kick">Agents and lanes</p>
+      <h2>Tell your agents. Give them lanes.</h2>
+      <p>In the app, open <b>Agent integration</b> to add queue instructions for Codex and Claude Code, or run one of these:</p>
+      <pre role="region" tabindex="0" aria-label="Commands that add queue instructions"><code>agent-heavy agents install --runner codex
+agent-heavy agents install --runner claude</code></pre>
+      <p>It is optional. The instructions guide agents. They do not intercept commands.</p>
+      <p>Plugins can add lanes: named queues with their own parallel limit and priority. There is no host memory quota.</p>
+    </div>
+    <figure class="pol"><img src="img/agent-integration.webp" width="533" height="640" loading="lazy" alt="The Agent integration screen, where queue instructions for Codex and Claude Code are added."><figcaption>Agent integration</figcaption></figure>
+  </div>
+</section>
+
+<section class="s ox2" id="download">
+  <div class="wrap">
+    <div class="ticket">
+      <div class="main">
+        <h2>Take your turn. It's free.</h2>
+        <ul role="list">
+          <li>macOS 15 or later</li><li>Apple Silicon and Intel</li><li>Open the DMG, drag to Applications</li><li>Developer ID signed and notarized</li><li>MIT licensed</li>
+        </ul>
+        <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+      </div>
+      <div class="stub"><p>The Download button at the top opens the latest DMG when the site can identify it, and the releases page otherwise.</p><ul><li><a href="https://github.com/Dunky13/agent-job-queue/releases">All releases</a></li><li><a href="https://github.com/Dunky13/agent-job-queue/tree/main/docs">Documentation</a></li></ul></div>
+    </div>
+  </div>
+</section>
+<p class="sr" id="live" role="status"></p>
 </main>
 
-<footer>
-  <div class="wrap">
-    <p>Agent Queue, MIT licensed.</p>
-    <nav aria-label="Project links">
-      <ul>
-        <li><a href="https://github.com/Dunky13/agent-job-queue">Source on GitHub</a></li>
-        <li><a href="https://github.com/Dunky13/agent-job-queue/tree/main/docs">Documentation</a></li>
-        <li><a href="https://github.com/Dunky13/agent-job-queue/releases">Releases</a></li>
-        <li><a href="https://github.com/Dunky13/agent-job-queue/blob/main/LICENSE">License</a></li>
-      </ul>
-    </nav>
-  </div>
-</footer>
+<footer><div class="wrap"><span>Agent Queue. MIT licensed.</span><nav aria-label="Project links"><ul><li><a href="https://github.com/Dunky13/agent-job-queue">Source on GitHub</a></li><li><a href="https://github.com/Dunky13/agent-job-queue/tree/main/docs">Documentation</a></li><li><a href="https://github.com/Dunky13/agent-job-queue/releases">Releases</a></li><li><a href="https://github.com/Dunky13/agent-job-queue/blob/main/LICENSE">License</a></li></ul></nav></div></footer>
+
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <g id="face"><circle cx="24" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="25" cy="29" r="2.6" fill="#1e0a0e"/><circle cx="41" cy="29" r="2.6" fill="#1e0a0e"/><path d="M25 43q7 6 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
+    <path id="body" d="M9 53C3 30 13 7 32 7s29 23 23 46C47 61 17 61 9 53Z" stroke="#1e0a0e" stroke-width="3.5"/>
+    <g id="b-pink"><use href="#body" fill="#f1a7b6"/><use href="#face"/></g>
+    <g id="b-sage"><use href="#body" fill="#8fb08a"/><use href="#face"/></g>
+    <g id="b-gold"><use href="#body" fill="#e9b53c"/><use href="#face"/></g>
+    <g id="b-tom"><use href="#body" fill="#e5503a"/><use href="#face"/></g>
+  </defs>
+</svg>
 </body>
 </html>
