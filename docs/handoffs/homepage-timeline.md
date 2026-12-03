@@ -10,7 +10,7 @@ The public homepage in `site/` now uses prototype G (timeline first), which the 
 - The `agents install` command now shows the required `--runner`. The prefix is shown as `agent-heavy --`, because the CLI rejects `agent-heavy npm ...`. "Job slots" and "concurrency" are gone from the page.
 - Fonts (Bagel Fat One and Bricolage Grotesque, SIL Open Font License 1.1) are served from `site/fonts`, because the site must not load from third parties.
 - `site/404.html` uses the new style. The page has one light color scheme. The old dark theme is gone.
-- The demos, the mode pictures and the "Take a number" link start hidden and `site/home.js` shows them. Without JavaScript, or when that script fails to load, they stay hidden and the rest of the page works.
+- The demos, the mode pictures and the "Take a number" link start hidden and `site/home.js` shows them. Without JavaScript, or when that script is slow, fails to load or fails while starting, they stay hidden and the rest of the page works.
 
 ## Evidence
 

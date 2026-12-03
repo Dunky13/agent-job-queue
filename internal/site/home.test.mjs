@@ -10,6 +10,16 @@ test("everyone at once starts every job when it asks", () => {
   assert.ok(jobs.every((job) => job.s === job.d));
 });
 
+test("taking turns starts jobs as soon as the limit allows", () => {
+  const starts = [1, 2, 3, 4].map((limit) => schedule("turns", limit).map((job) => job.s));
+  assert.deepEqual(starts, [
+    [6, 24, 44, 58, 70, 84, 100],
+    [6, 10, 24, 30, 50, 56, 64],
+    [6, 10, 14, 24, 50, 56, 60],
+    [6, 10, 14, 18, 50, 56, 60],
+  ]);
+});
+
 for (const limit of [1, 2, 3, 4]) {
   test(`taking turns respects a parallel limit of ${limit}`, () => {
     const jobs = schedule("turns", limit);

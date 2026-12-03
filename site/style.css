@@ -196,7 +196,8 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 /* very large text on a phone */
 @media(max-width:17em){
   .btn{padding-inline:.7rem}
-  .ticket .main,.ticket .stub{padding:1.2rem .7rem}
+  .wrap{width:calc(100% - 1rem)}
+  .ticket .main,.ticket .stub{padding:1.2rem .5rem}
   .flip{display:none}
   .switch{grid-template-columns:1fr;grid-auto-rows:1fr;border-radius:1.6rem;flex-basis:100%}
   .switch button{padding:.6rem}

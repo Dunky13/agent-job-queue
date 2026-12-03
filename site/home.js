@@ -217,11 +217,18 @@ function start() {
   }));
 
   /* ---------- go ---------- */
-  document.querySelectorAll("[data-demo]").forEach(e => e.removeAttribute("hidden")); // the demos stay hidden when this script cannot run
-  for (let k = 0; k < 4; k++) make(false);
-  setLimit(2, false); build();
-  new ResizeObserver(() => { if (Math.abs(host.clientWidth - lastW) > 2) build(); }).observe(host);
+  const show = on => document.querySelectorAll("[data-demo]").forEach(e => e.toggleAttribute("hidden", !on));
+  show(true); // build() needs a visible box to measure
+  try {
+    for (let k = 0; k < 4; k++) make(false);
+    setLimit(2, false); build();
+    new ResizeObserver(() => { if (Math.abs(host.clientWidth - lastW) > 2) build(); }).observe(host);
+  } catch (error) {
+    show(false);
+    throw error;
+  }
   setInterval(step, 1000);
+  document.querySelector(":target")?.scrollIntoView(); // the demos just moved the linked section
 }
 
 if (typeof document !== "undefined") start();

@@ -21,7 +21,7 @@
 <meta property="og:image:alt" content="Agent Queue menu-bar window listing one running job and two waiting jobs">
 <meta name="twitter:card" content="summary_large_image">
 <script type="module" src="download.js"></script>
-<script type="module" src="home.js" blocking="render"></script>
+<script type="module" src="home.js"></script>
 </head>
 <body>
 <a class="skip" href="#hero-h">Skip to content</a>
@@ -181,7 +181,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
       <pre role="region" tabindex="0" aria-label="Commands that add queue instructions"><code>agent-heavy agents install --runner codex
 agent-heavy agents install --runner claude</code></pre>
       <p>It is optional. The instructions guide agents. They do not intercept commands.</p>
-      <p>Plugins can add lanes: named queues that set how many of their jobs may run at once and how early those jobs start. There is no host memory quota.</p>
+      <p>Plugins can add lanes: named queues with their own cap on running jobs and their own priority. By default they also share the parallel limit. There is no host memory quota.</p>
     </div>
     <figure class="pol"><img src="img/agent-integration.webp" width="533" height="640" loading="lazy" alt="Agent integration setup offering Codex and Claude Code, with neither selected."><figcaption>Agent integration</figcaption></figure>
   </div>

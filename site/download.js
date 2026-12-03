@@ -27,13 +27,13 @@ export function parseLatest(data) {
 }
 
 // Any failure leaves the button and note untouched.
-export async function enhance(button, note, fetchFn = fetch) {
+export async function enhance(button, note, fetchFn = fetch, others = []) {
   try {
     const response = await fetchFn("latest.json", { cache: "no-cache" });
     if (!response.ok) return;
     const latest = parseLatest(await response.json());
     if (!latest) return;
-    button.href = latest.dmgUrl;
+    for (const link of [button, ...others]) link.href = latest.dmgUrl;
     note.textContent = `${note.textContent} Version ${latest.version} (build ${latest.build}).`;
   } catch {
     // Keep the default link.
@@ -43,7 +43,5 @@ export async function enhance(button, note, fetchFn = fetch) {
 if (typeof document !== "undefined") {
   const button = document.querySelector("[data-download]");
   const note = document.querySelector("[data-download-note]");
-  if (button && note) void enhance(button, note).then(() => {
-    for (const other of document.querySelectorAll("[data-dmg]")) other.href = button.href;
-  });
+  if (button && note) void enhance(button, note, undefined, document.querySelectorAll("[data-dmg]"));
 }
