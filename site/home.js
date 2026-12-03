@@ -142,11 +142,7 @@ function start() {
   const tks = new Map(), emptyLi = document.createElement("li");
   emptyLi.className = "empty"; emptyLi.textContent = "Nobody waiting";
   const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
-  const cns = [0, 1, 2, 3].map(() => {
-    const li = document.createElement("li"); li.className = "cn";
-    li.innerHTML = '<small></small><div class="num"></div><div class="what"></div><div class="prog" aria-hidden="true"><i></i></div>';
-    $("cns").appendChild(li); return li;
-  });
+  const cns = [...$("cns").children];
   function make(mine) { const t = { n: B.next++, cmd: CMDS[rnd(0, CMDS.length - 1)], dur: rnd(5, 10), left: 0, mine }; t.left = t.dur; B.wait.push(t); return t; }
   function dispatch() {
     let running = B.cn.filter(Boolean).length; // never admits past the limit; lowering the limit only holds later jobs
@@ -217,22 +213,16 @@ function start() {
   }));
 
   /* ---------- go ---------- */
-  const show = on => document.querySelectorAll("[data-demo]").forEach(e => e.toggleAttribute("hidden", !on));
-  const target = document.querySelector(":target"), was = target?.getClientRects()[0]?.top;
-  show(true); // build() needs a visible box to measure
   try {
     for (let k = 0; k < 4; k++) make(false);
     setLimit(2, false); build();
     new ResizeObserver(() => { if (Math.abs(host.clientWidth - lastW) > 2) build(); }).observe(host);
   } catch (error) {
-    show(false);
+    document.documentElement.classList.add("nodemos");
     throw error;
   }
   setInterval(step, 1000);
-  // the demos just moved the linked section: keep the reader where they were, or go to a section that was hidden
-  if (was !== undefined) scrollBy({ top: target.getBoundingClientRect().top - was, behavior: "instant" });
-  else if (target && scrollY === 0) target.scrollIntoView({ behavior: "instant" });
-  document.documentElement.classList.add("smooth"); // only now, so the jump to a linked section on load is instant
+  document.documentElement.classList.add("demos");
 }
 
 if (typeof document !== "undefined") start();

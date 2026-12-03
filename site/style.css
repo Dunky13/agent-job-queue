@@ -15,7 +15,10 @@
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-@media (prefers-reduced-motion:no-preference){html.smooth{scroll-behavior:smooth}}
+/* the demos keep their space until home.js has set them up, so nothing below them moves */
+:root:not(.demos) [data-demo]{visibility:hidden}
+.nodemos [data-demo]{display:none!important}
+@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 body{margin:0;background:var(--cream);color:var(--ink);font:1.0625rem/1.55 var(--body);overflow-x:clip;overflow-wrap:break-word;-webkit-font-smoothing:antialiased}
 body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opacity:.13;mix-blend-mode:multiply;
   background-image:url("img/noise.svg")}
@@ -82,8 +85,10 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .step button:hover:not([aria-disabled=true]){background:var(--tom)}
 .step button[aria-disabled=true]{background:var(--paper);color:#5b4a42;cursor:not-allowed}
 .step b{min-width:3ch;text-align:center;font:400 1.5rem/1 var(--display)}
-.chart{margin-top:.6rem}
-.chart svg{display:block;width:100%;height:auto;overflow:visible}
+/* heights match build() in home.js */
+.chart{margin-top:.6rem;container-type:inline-size}
+.chart svg{display:block;width:100%;height:calc(234px + 9.75rem);overflow:visible}
+@container (min-width:40rem){.chart svg{height:calc(120px + 16.0625rem)}}
 .chart text{font-family:var(--body);fill:var(--ink)}
 .chart .tl-t,.chart .tl-o{stroke:var(--cream);stroke-width:5px;stroke-linejoin:round;paint-order:stroke}
 
@@ -138,13 +143,14 @@ pre code{background:none;padding:0;font-size:1em}
 .cn.off{border-style:dashed;background:repeating-linear-gradient(135deg,var(--paper) 0 8px,var(--cream) 8px 16px)}
 .cn small{font-weight:800;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;display:block}
 .cn .num{font:400 2.1rem/1.1 var(--display)}
-.cn .what{font:700 .82rem/1.3 var(--code);min-height:1.1em;overflow-wrap:anywhere}
+.cn .what{font:700 .82rem/1.3 var(--code);min-height:1.3em;overflow-wrap:anywhere}
+@media(max-width:48em){.cn .what{min-height:2.6em}}
 .cn .prog{height:8px;border:2px solid var(--ink);margin-top:.4rem;background:var(--cream)}
 .cn .prog i{display:block;height:100%;background:var(--ink);transform:scaleX(0);transform-origin:left}
 .floor{display:grid;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere;gap:1.2rem 2rem}
 @media(min-width:50em){.floor{grid-template-columns:1.4fr 1fr}}
 .floor h3{margin-bottom:.4rem;font-size:1.25rem}
-.line{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.5rem}
+.line{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:.5rem;align-content:start;min-height:5.35rem}
 .tk{max-width:100%;display:flex;align-items:stretch;border:3px solid var(--ink);border-radius:8px;overflow:hidden;background:var(--cream);font:700 .8rem/1.2 var(--code)}
 .tk b{flex:none;background:var(--gold);border-right:3px dashed var(--ink);padding:.3rem .5rem;font:400 1.2rem/1.2 var(--display)}
 .tk span{min-width:0;padding:.3rem .5rem;align-self:center}

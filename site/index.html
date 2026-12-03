@@ -21,6 +21,7 @@
 <meta property="og:image:alt" content="Agent Queue menu-bar window listing one running job and two waiting jobs">
 <meta name="twitter:card" content="summary_large_image">
 <script type="module" src="download.js"></script>
+<noscript><style>[data-demo]{display:none!important}</style></noscript>
 </head>
 <body>
 <a class="skip" href="#hero-h">Skip to content</a>
@@ -28,7 +29,7 @@
 <header class="top">
   <div class="wrap">
     <a class="brand" href="./"><img src="img/icon.png" alt="" width="112" height="112">Agent Queue</a>
-    <nav aria-label="Primary"><ul><li><a href="#how">How it works</a></li><li data-demo hidden><a href="#queue">Take a number</a></li><li><a href="#modes">Modes</a></li></ul></nav>
+    <nav aria-label="Primary"><ul><li><a href="#how">How it works</a></li><li data-demo><a href="#queue">Take a number</a></li><li><a href="#modes">Modes</a></li></ul></nav>
     <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases" data-dmg>Download<span class="sr"> for macOS</span></a>
   </div>
 </header>
@@ -47,7 +48,7 @@
       </div>
     </div>
 
-    <div class="poster" data-demo hidden role="group" aria-labelledby="tl-h">
+    <div class="poster" data-demo role="group" aria-labelledby="tl-h">
       <h2 class="sr" id="tl-h">Timeline: four agents and their heavy jobs</h2>
       <div class="bar">
         <div class="switch" id="sw" data-m="all" role="group" aria-label="How the same heavy jobs run">
@@ -96,7 +97,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
   </div>
 </section>
 
-<section class="s ox" id="queue" data-demo hidden>
+<section class="s ox" id="queue" data-demo>
   <div class="wrap">
     <p class="kick">Same parallel limit, closer up</p>
     <h2 id="q-h">What it feels like: take a number</h2>
@@ -116,7 +117,12 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
           <button class="btn pausebtn" type="button" aria-pressed="false">Pause motion</button>
         </div>
       </div>
-      <ol class="counters" role="list" id="cns" aria-label="Counters. One counter is one place to run a heavy job."></ol>
+      <ol class="counters" role="list" id="cns" aria-label="Counters. One counter is one place to run a heavy job.">
+        <li class="cn live"><small>Counter 1</small><div class="num">41</div><div class="what">npm run build</div><div class="prog" aria-hidden="true"><i></i></div></li>
+        <li class="cn live"><small>Counter 2</small><div class="num">42</div><div class="what">pnpm test</div><div class="prog" aria-hidden="true"><i></i></div></li>
+        <li class="cn off"><small>Counter 3, closed</small><div class="num">closed</div><div class="what">&nbsp;</div><div class="prog" aria-hidden="true"><i></i></div></li>
+        <li class="cn off"><small>Counter 4, closed</small><div class="num">closed</div><div class="what">&nbsp;</div><div class="prog" aria-hidden="true"><i></i></div></li>
+      </ol>
       <div class="floor">
         <div><h3>In line</h3><ol class="line" role="list" id="line" aria-label="Heavy jobs waiting, in order"></ol></div>
         <div><h3>Agents: no ticket needed</h3>
@@ -152,13 +158,13 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     <h2>How strict should the turns be?</h2>
     <div class="modes">
       <article class="mode"><h3>Fixed <span class="tag">DEFAULT</span></h3>
-        <svg data-demo hidden data-strip="fixed" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <svg data-demo data-strip="fixed" viewBox="0 0 240 84" aria-hidden="true"></svg>
         <p>Only the parallel limit decides. History is still collected.</p></article>
       <article class="mode"><h3>Learn only</h3>
-        <svg data-demo hidden data-strip="learn" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <svg data-demo data-strip="learn" viewBox="0 0 240 84" aria-hidden="true"></svg>
         <p>Shadow predictions. They do not control starts.</p></article>
       <article class="mode"><h3>Adaptive</h3>
-        <svg data-demo hidden data-strip="adaptive" viewBox="0 0 240 84" aria-hidden="true"></svg>
+        <svg data-demo data-strip="adaptive" viewBox="0 0 240 84" aria-hidden="true"></svg>
         <p>Holds a waiting job until predicted CPU and memory fit current headroom, within the same limit.</p></article>
     </div>
     <p class="note">Changing mode never stops a running job.</p>
@@ -215,6 +221,6 @@ agent-heavy agents install --runner claude</code></pre>
     <g id="b-tom"><use href="#body" fill="#e5503a"/><use href="#face"/></g>
   </defs>
 </svg>
-<script type="module" src="home.js" async></script>
+<script type="module" src="home.js" async onerror="document.documentElement.classList.add('nodemos')"></script>
 </body>
 </html>
