@@ -78,7 +78,7 @@ export const resultSchema = z.object({ ok: z.literal(true) });
 export const errorSchema = z.object({ error: z.string().min(1).max(4096) });
 export const logSchema = z.object({ output: z.string().max(262144), truncated: z.boolean() });
 export const waiting = (job) => job.state === "queued" || job.state === "waiting";
-export const running = (job) => ["running", "starting", "cancelling"].includes(job.state);
+export const running = (job) => ["running", "starting", "cancelling", "paused", "held"].includes(job.state);
 export function eligible(job, action) {
   if (!job) return false;
   if (action === "start") return job.canStart && waiting(job);
