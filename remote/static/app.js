@@ -254,7 +254,7 @@ function renderConfirmation() {
   const job = state.snapshot.jobs.find((item) => item.id === confirmation.id);
   const start = confirmation.action === "start";
   byId("confirmation-title").textContent = `${start ? "Start" : "Cancel"} ${job ? jobName(job) : `job #${confirmation.id}`}?`;
-  byId("confirmation-copy").textContent = start ? `Run this job now alongside ${state.snapshot.queue.running} active job${state.snapshot.queue.running === 1 ? "" : "s"}, bypassing the parallel limit and adaptive resource checks. This can increase memory pressure.` : "This stops the selected job and its owned child processes. Its output remains available.";
+  byId("confirmation-copy").textContent = start ? `Run this job now alongside ${state.snapshot.queue.running} active job${state.snapshot.queue.running === 1 ? "" : "s"}, bypassing the parallel limit and adaptive resource checks. This can increase memory pressure.` : job?.kind === "lease" ? "This ends the lease or its request. No process is stopped." : "This stops the selected job and its owned child processes. Its output remains available.";
   byId("confirm-action").textContent = state.busy ? "Updating…" : start ? "Start in parallel" : "Cancel job";
   byId("confirm-action").className = start ? "" : "destructive";
   byId("confirm-action").disabled = actionsDisabled() || !eligible(job, confirmation.action);

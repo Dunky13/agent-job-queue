@@ -462,7 +462,9 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
               && stateJob(1, "done", exitCode: 1).symbol == "exclamationmark.circle", "Only successful jobs get a check mark")
     var lease = stateJob(1, "released")
     lease.reason = "cancelled"
-    try check(lease.symbol == "xmark.circle" && stateJob(1, "stashed").isWaiting, "A cancelled lease gets a cross and a stashed job waits")
+    var released = stateJob(1, "released")
+    released.reason = "released"
+    try check(lease.symbol == "xmark.circle" && released.symbol == "checkmark.circle" && stateJob(1, "stashed").isWaiting, "A cancelled lease gets a cross and a stashed job waits")
 }
 
 // A row that changes section must look the same as one drawn there from the start.

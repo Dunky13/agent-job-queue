@@ -362,6 +362,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         guard CGPreflightPostEventAccess() else {
             let reason = "System click checks need existing event-posting permission for the invoking terminal; the fixture never requests it."
             for name in ["settingsFixtureStartsWithShownPopover", "firstSettingsClickOpensMenu", "firstSettingsMenuStaysOpenUntilClosed",
+                         "firstSettingsMenuEndsTracking", "settingsFixtureLosesFocusWithPopoverOpen",
                          "settingsClickOpensMenuAfterFocusLoss", "settingsMenuStaysOpenAfterFocusLoss",
                          "externalClickStartsWithShownPopover",
                          "externalClickReachesOwnedHelper", "externalClickDismissesPopoverWithoutApplicationDeactivation"] {
@@ -413,7 +414,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             return event
         }
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }
-        try postSystemClick(in: window, at: view.convert(point, to: nil))
+        try await postSystemClick(in: window, at: view.convert(point, to: nil))
         // The system delivers the posted click asynchronously, later on a busy or freshly built host.
         try await waitUntil { footerMenuOpenCount > 0 }
         if footerMenuOpenCount != 1 {
@@ -440,14 +441,14 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try await settle(1.5)
         try check(!NSApp.isActive && !isFrontmost() && controller.popover.isShown, "settingsFixtureLosesFocusWithPopoverOpen")
         let opened = footerMenuOpenCount
-        try postSystemClick(in: window, at: view.convert(point, to: nil))
+        try await postSystemClick(in: window, at: view.convert(point, to: nil))
         try await waitUntil { footerMenuOpenCount > opened }
         try check(footerMenuOpenCount == opened + 1, "settingsClickOpensMenuAfterFocusLoss")
         try await waitUntil { footerMenuEndCount == footerMenuOpenCount }
         try check(footerMenuEndCount == footerMenuOpenCount && !footerMenuClosedEarly, "settingsMenuStaysOpenAfterFocusLoss")
     }
 
-    private func postSystemClick(in window: NSWindow, at point: NSPoint) throws {
+    private func postSystemClick(in window: NSWindow, at point: NSPoint) async throws {
         guard CGPreflightPostEventAccess(), let screen = NSScreen.screens.first else {
             throw ClientError.message("System mouse-event verification requires existing event-posting permission and a graphical session.")
         }
@@ -459,6 +460,8 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                 throw ClientError.message("Could not create system fixture click")
             }
             event.post(tap: .cghidEventTap)
+            // A person holds the button; an instant click hides ordering faults.
+            if type == .leftMouseDown { try await settle(0.15) }
         }
     }
 

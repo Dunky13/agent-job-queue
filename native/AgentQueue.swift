@@ -213,8 +213,9 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if isRunning { return "play.fill" }
         if state == "failed" || (exitCode ?? 0) != 0 { return "exclamationmark.circle" }
         if isWaiting { return "clock" }
-        // A cancelled lease is reported as released, with the reason.
-        return ["done", "released"].contains(state) && reason != "cancelled" ? "checkmark.circle" : "xmark.circle"
+        // A lease that was cancelled or corrupted is also reported as released, with the reason.
+        let succeeded = state == "done" || (state == "released" && (reason ?? "released") == "released")
+        return succeeded ? "checkmark.circle" : "xmark.circle"
     }
     var color: Color {
         if state == "failed" || (exitCode ?? 0) != 0 { return .red }
@@ -1244,15 +1245,19 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
             // If macOS declines, the click still goes through after a second.
             let deadline = ContinuousClock.now + .seconds(1)
             while !hasFocus && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
-            guard popover.isShown else { return }
+            // Like any click, it counts when the button is released.
+            while NSEvent.pressedMouseButtons & 1 != 0 && isVisible { try? await Task.sleep(for: .milliseconds(10)) }
+            guard isVisible, menuTrackingDepth == 0, !isReplaying,
+                  windowNumber == popover.contentViewController?.view.window?.windowNumber else { return }
+            let events = [NSEvent.EventType.leftMouseDown, .leftMouseUp].compactMap {
+                NSEvent.mouseEvent(with: $0, location: location, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: $0 == .leftMouseDown ? 1 : 0)
+            }
+            guard events.count == 2 else { return }
             // The monitor sees the copy too and must let it pass.
             isReplaying = true
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: flags,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil,
-                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return }
-                NSApp.postEvent(event, atStart: false)
-            }
+            for event in events { NSApp.postEvent(event, atStart: false) }
         }
         return true
     }
@@ -1283,6 +1288,7 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     }
 
     private func stopMonitoringEvents() {
+        isReplaying = false
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor); self.eventMonitor = nil }
         if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor); self.globalMouseMonitor = nil }
     }
