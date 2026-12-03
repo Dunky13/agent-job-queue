@@ -171,7 +171,7 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
 
     var isLease: Bool { kind == "lease" }
     var name: String { title.isEmpty ? executable : title }
-    var isWaiting: Bool { state == "queued" || state == "waiting" }
+    var isWaiting: Bool { ["queued", "waiting", "stashed"].contains(state) }
     // The daemon counts paused commands and held leases as active.
     var isRunning: Bool { ["running", "starting", "cancelling", "paused", "held"].contains(state) }
     var distinctPhase: String? {
@@ -212,7 +212,9 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if state == "paused" { return "pause.fill" }
         if isRunning { return "play.fill" }
         if state == "failed" || (exitCode ?? 0) != 0 { return "exclamationmark.circle" }
-        return ["cancelled", "canceled", "expired", "dropped"].contains(state) ? "xmark.circle" : "checkmark.circle"
+        if isWaiting { return "clock" }
+        // A cancelled lease is reported as released, with the reason.
+        return ["done", "released"].contains(state) && reason != "cancelled" ? "checkmark.circle" : "xmark.circle"
     }
     var color: Color {
         if state == "failed" || (exitCode ?? 0) != 0 { return .red }
@@ -1089,10 +1091,13 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     private var observation: AnyCancellable?
     private var pendingTitle: String?
     private var mark = QueueBrand.Mark.idle
-    private var menuTrackingObservations: [AnyCancellable] = []
+    private var trackingObservations: [AnyCancellable] = []
     private var menuTrackingDepth = 0
     private var eventMonitor: Any?
     private var globalMouseMonitor: Any?
+    private var isReplaying = false
+    /// Follows the notifications: NSApp.isActive also reads true after macOS declined an activation.
+    private var hasFocus = NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
     var isMonitoringEvents: Bool { eventMonitor != nil || globalMouseMonitor != nil }
     private var isTornDown = false
     private let store: QueueStore
@@ -1134,6 +1139,8 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
             // Digits are monospaced, so a title of the same length keeps its width.
             if self.popover.isShown && self.statusItem.button?.title.count != presentation.title.count {
                 self.pendingTitle = presentation.title
+                // An idle title is blank; until close, zero counts avoid showing work that has ended.
+                if presentation.title.isEmpty, self.statusItem.button?.title.count == 5 { self.statusItem.button?.title = "0 · 0" }
             } else {
                 self.pendingTitle = nil
                 self.statusItem.button?.title = presentation.title
@@ -1147,14 +1154,18 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
         }
         // The popover deliberately survives another app taking focus (agent jobs launch browsers
         // and simulators). Outside clicks, Escape and the status item still dismiss it.
-        menuTrackingObservations = [
+        trackingObservations = [
             NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
                 .sink { [weak self] _ in self?.menuTrackingDepth += 1 },
             NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)
                 .sink { [weak self] _ in
                     guard let self else { return }
                     self.menuTrackingDepth = max(0, self.menuTrackingDepth - 1)
-                }
+                },
+            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+                .sink { [weak self] _ in self?.hasFocus = true },
+            NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+                .sink { [weak self] _ in self?.hasFocus = false }
         ]
     }
 
@@ -1222,14 +1233,42 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
         return false
     }
 
+    /// A click that activates the app closes the menu it opened. When another app has focus,
+    /// activate first and then send the click again.
+    private func replayAfterActivation(_ location: NSPoint, _ flags: NSEvent.ModifierFlags, windowNumber: Int) -> Bool {
+        if isReplaying { isReplaying = false; return false }
+        guard !hasFocus, menuTrackingDepth == 0, popover.isShown,
+              windowNumber == popover.contentViewController?.view.window?.windowNumber else { return false }
+        NSApp.activate()
+        Task {
+            // If macOS declines, the click still goes through after a second.
+            let deadline = ContinuousClock.now + .seconds(1)
+            while !hasFocus && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+            guard popover.isShown else { return }
+            // The monitor sees the copy too and must let it pass.
+            isReplaying = true
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return }
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        return true
+    }
+
     private func startMonitoringEvents() {
         guard eventMonitor == nil else { return }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
             let type = event.type
             let keyCode = type == .keyDown ? event.keyCode : 0
             let windowNumber = event.windowNumber
+            let location = event.locationInWindow
+            let flags = event.modifierFlags
             let suppress = MainActor.assumeIsolated {
-                self?.handleLocalEvent(type: type, keyCode: keyCode, windowNumber: windowNumber) ?? false
+                guard let self else { return false }
+                return self.handleLocalEvent(type: type, keyCode: keyCode, windowNumber: windowNumber)
+                    || (type == .leftMouseDown && self.replayAfterActivation(location, flags, windowNumber: windowNumber))
             }
             return suppress ? nil : event
         }
@@ -1263,9 +1302,7 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     private func togglePopover() {
         if popover.isShown { closePopover(); return }
         guard let button = statusItem.button else { return }
-        // NSApp.activate() is only a request. When macOS declines it, the first click activates
-        // the app late, which closes the menu that click opened.
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
@@ -1289,7 +1326,10 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        if !popover.isShown { releaseVisibleSurface() }
+        if !popover.isShown {
+            navigation.decline()
+            releaseVisibleSurface()
+        }
     }
 
     private func releaseVisibleSurface() {
@@ -1303,7 +1343,7 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
         isTornDown = true
         closePopover()
         observation = nil
-        menuTrackingObservations = []
+        trackingObservations = []
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 }
@@ -1461,7 +1501,8 @@ struct QueuePanel: View {
                     .disabled(store.isRefreshing || store.isMutating)
             }
             HStack(spacing: 14) {
-                Label("\(store.snapshot?.queue.running ?? 0) running", systemImage: "play.fill").foregroundStyle(.green)
+                Label("\(store.snapshot?.queue.running ?? 0) running", systemImage: "play.fill")
+                    .foregroundStyle((store.snapshot?.queue.running ?? 0) > 0 ? Color.green : .secondary)
                 Label("\(store.snapshot?.queue.waiting ?? 0) waiting", systemImage: "clock").foregroundStyle(.secondary)
             }.font(.system(size: 12, weight: .medium))
             HStack(spacing: 14) {
@@ -1598,16 +1639,16 @@ struct QueuePanel: View {
                 }
                 ForEach(store.waiting) { job in row(job).id("waiting-\(job.id)") }
                 if !store.recent.isEmpty {
-                    sectionHeader("Recent", count: store.recent.count)
+                    sectionHeader("Recent")
                     ForEach(store.recent) { job in row(job).id("recent-\(job.id)") }
                 }
             }.padding(.horizontal, 16).padding(.bottom, 10)
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int) -> some View {
+    private func sectionHeader(_ title: String, count: Int? = nil) -> some View {
         VStack(spacing: 4) {
-            HStack { Text(title.uppercased()); Spacer(); Text(String(count)).monospacedDigit() }
+            HStack { Text(title.uppercased()); Spacer(); if let count { Text(String(count)).monospacedDigit() } }
                 .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             Divider()
         }.padding(.top, 12).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
@@ -1706,7 +1747,7 @@ struct QueuePanel: View {
             } else {
                 Circle().fill(store.error != nil ? Color.orange : Color.green).frame(width: 6, height: 6)
                 if store.isMutating { Text("Updating queue…") }
-                else if let updated = store.lastRefreshed { Text("Updated \(updated.formatted(date: .omitted, time: .shortened))") }
+                else if let updated = store.lastRefreshed { Text("Last change \(updated.formatted(date: .omitted, time: .shortened))") }
                 else { Text("Connecting…") }
             }
             Spacer(minLength: 8)
@@ -1863,6 +1904,7 @@ struct JobConfirmationPanel: View {
         if starts {
             return "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order."
         }
+        if job.isLease { return "This ends the lease or its request. No process is stopped." }
         return job.isRunning
             ? "This stops the running command and its managed child processes. Work already written to disk remains."
             : "This removes the waiting command before it starts."
@@ -2004,6 +2046,8 @@ struct JobDetail: View {
                 .background(Color(nsColor: .textBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 6))
         }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .task { await loadLog() }
+            // Done already has Return; this gives Escape the same action in the full window.
+            .background { Button("Done", action: onClose).keyboardShortcut(.cancelAction).opacity(0).accessibilityHidden(true) }
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

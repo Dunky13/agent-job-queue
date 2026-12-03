@@ -77,7 +77,7 @@ export const csrfSchema = z.object({ token: z.string().min(1).max(4096) });
 export const resultSchema = z.object({ ok: z.literal(true) });
 export const errorSchema = z.object({ error: z.string().min(1).max(4096) });
 export const logSchema = z.object({ output: z.string().max(262144), truncated: z.boolean() });
-export const waiting = (job) => job.state === "queued" || job.state === "waiting";
+export const waiting = (job) => ["queued", "waiting", "stashed"].includes(job.state);
 export const running = (job) => ["running", "starting", "cancelling", "paused", "held"].includes(job.state);
 export function eligible(job, action) {
   if (!job) return false;

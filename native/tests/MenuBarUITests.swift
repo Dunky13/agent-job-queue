@@ -361,7 +361,8 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
     private func verifySystemInteractions(_ controller: QueueMenuBarController) async throws {
         guard CGPreflightPostEventAccess() else {
             let reason = "System click checks need existing event-posting permission for the invoking terminal; the fixture never requests it."
-            for name in ["settingsFixtureStartsWithActivePopover", "firstSettingsClickOpensMenu", "firstSettingsMenuStaysOpenUntilClosed",
+            for name in ["settingsFixtureStartsWithShownPopover", "firstSettingsClickOpensMenu", "firstSettingsMenuStaysOpenUntilClosed",
+                         "settingsClickOpensMenuAfterFocusLoss", "settingsMenuStaysOpenAfterFocusLoss",
                          "externalClickStartsWithShownPopover",
                          "externalClickReachesOwnedHelper", "externalClickDismissesPopoverWithoutApplicationDeactivation"] {
                 skippedChecks[name] = reason
@@ -397,11 +398,11 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         }
         // The popover reports shown before its window is on screen; a click posted earlier reaches the app below.
         try await waitUntil { window.isVisible && window.occlusionState.contains(.visible) }
-        // NSApp.isActive alone also reads true while macOS declines the activation.
         let isFrontmost = { NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() }
-        try await waitUntil(isFrontmost)
-        try check(isFrontmost() && NSApp.isActive && window.isKeyWindow && controller.popover.isShown
-                  && window.isVisible && window.occlusionState.contains(.visible), "settingsFixtureStartsWithActivePopover")
+        // macOS may decline the popover's activation, so its first click must work either way.
+        print("Settings fixture starts frontmost: \(isFrontmost())")
+        try check(controller.popover.isShown && window.isVisible && window.occlusionState.contains(.visible),
+                  "settingsFixtureStartsWithShownPopover")
         let offset = CommandLine.arguments.contains("--settings-chevron") ? 25.0 : 40.0
         let point = NSPoint(x: view.bounds.maxX - offset,
                             y: view.isFlipped ? view.bounds.maxY - 22 : view.bounds.minY + 22)
@@ -424,6 +425,26 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try await waitUntil { footerMenuEndCount == footerMenuOpenCount }
         try check(footerMenuEndCount == footerMenuOpenCount, "firstSettingsMenuEndsTracking")
         try check(!footerMenuClosedEarly, "firstSettingsMenuStaysOpenUntilClosed")
+
+        // The popover stays open when another app takes focus, so its first click there must work too.
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        helper.arguments = ["--focus-helper"]
+        try helper.run()
+        defer {
+            if helper.isRunning { helper.terminate() }
+            helper.waitUntilExit()
+        }
+        try await waitUntil { !NSApp.isActive && !isFrontmost() }
+        // A launching app may take focus a second time, which closes any open menu.
+        try await settle(1.5)
+        try check(!NSApp.isActive && !isFrontmost() && controller.popover.isShown, "settingsFixtureLosesFocusWithPopoverOpen")
+        let opened = footerMenuOpenCount
+        try postSystemClick(in: window, at: view.convert(point, to: nil))
+        try await waitUntil { footerMenuOpenCount > opened }
+        try check(footerMenuOpenCount == opened + 1, "settingsClickOpensMenuAfterFocusLoss")
+        try await waitUntil { footerMenuEndCount == footerMenuOpenCount }
+        try check(footerMenuEndCount == footerMenuOpenCount && !footerMenuClosedEarly, "settingsMenuStaysOpenAfterFocusLoss")
     }
 
     private func postSystemClick(in window: NSWindow, at point: NSPoint) throws {
@@ -538,17 +559,17 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try check(controller.popover.isShown, "anotherAppTakingFocusKeepsPopoverOpen")
         let shownTitle = controller.statusItem.button?.title
         // A count change of the same length keeps the width, so it shows at once.
-        let counted = fixture.snapshot
-        if let before = counted {
-            fixture.snapshot = QueueSnapshot(updatedAt: "counted", queue: QueueSummary(status: before.queue.status, limit: before.queue.limit,
-                running: 7, waiting: 8, legacyOccupied: false), jobs: before.jobs, scheduler: before.scheduler)
+        guard let before = fixture.snapshot else { throw ClientError.message("Fixture has no snapshot") }
+        for (running, waiting, title) in [(7, 8, "7 · 8"), (0, 0, "0 · 0")] {
+            fixture.snapshot = QueueSnapshot(updatedAt: title, queue: QueueSummary(status: before.queue.status, limit: before.queue.limit,
+                running: running, waiting: waiting, legacyOccupied: false), jobs: before.jobs, scheduler: before.scheduler)
             await coordinator.store.refresh()
-            try await waitUntil { controller.statusItem.button?.title == "7 · 8" }
-            try check(controller.statusItem.button?.title == "7 · 8", "statusTitleOfSameWidthUpdatesWhilePopoverShown")
-            fixture.snapshot = counted
-            await coordinator.store.refresh()
-            try await waitUntil { controller.statusItem.button?.title == shownTitle }
+            try await waitUntil { controller.statusItem.button?.title == title }
+            try check(controller.statusItem.button?.title == title, "statusTitleShows \(title) WhilePopoverShown")
         }
+        fixture.snapshot = before
+        await coordinator.store.refresh()
+        try await waitUntil { controller.statusItem.button?.title == shownTitle }
         // Fail the queue through a real read: a refresh already in flight reads again once it ends,
         // so no healthy answer can land after the error and clear it.
         let healthy = fixture.snapshot
@@ -657,6 +678,18 @@ struct MenuBarUITests {
             let delegate = OutsideClickFixtureDelegate()
             application.delegate = delegate
             withExtendedLifetime(delegate) { application.run() }
+            return
+        }
+        if CommandLine.arguments.contains("--focus-helper") {
+            let application = NSApplication.shared
+            application.setActivationPolicy(.accessory)
+            let window = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 160, height: 80), styleMask: [.titled],
+                                  backing: .buffered, defer: false)
+            window.makeKeyAndOrderFront(nil)
+            application.activate(ignoringOtherApps: true)
+            // Outlives the check but not a fixture that was killed.
+            Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { _ in exit(EXIT_SUCCESS) }
+            withExtendedLifetime(window) { application.run() }
             return
         }
         if let index = CommandLine.arguments.firstIndex(of: "--pid-file"), CommandLine.arguments.indices.contains(index + 1) {

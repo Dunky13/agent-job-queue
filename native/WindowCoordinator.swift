@@ -83,7 +83,7 @@ extension NSWindow {
     func present(isNew: Bool) {
         if isNew { center() }
         makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 }
 

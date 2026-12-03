@@ -388,7 +388,7 @@ final class QueueUpdateStore: ObservableObject {
     /// Also resumes an update announced in the background: Sparkle shows it in front.
     func checkForUpdates() {
         guard let controller else { return }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         controller.checkForUpdates(nil)
     }
 
