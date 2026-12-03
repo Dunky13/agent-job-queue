@@ -384,11 +384,11 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
     var waited=sch.filter(function(o){return o.s>o.d}).length;
     var msg=state.queue
       ?"With Agent Queue at a parallel limit of "+L+": at most "+peak+" heavy job"+(peak===1?"":"s")+" run at once, never above the limit. "+waited+" of 8 jobs waited their turn, and every job still ran."+(peak>HEAVY?" At this limit the load still reaches the red band.":"")
-      :"Without the queue: up to "+peak+" heavy jobs run at once"+", so they overlap and the load line enters the red band of heavy load.";
+      :"Without the queue there is no limit to set: up to "+peak+" heavy jobs run at once"+", so they overlap and the load line enters the red band of heavy load.";
     document.getElementById("status").textContent=msg;
     document.getElementById("lim-val").textContent=L;
-    document.getElementById("lim-dn").setAttribute("aria-disabled",String(L<=1));
-    document.getElementById("lim-up").setAttribute("aria-disabled",String(L>=4));
+    document.getElementById("lim-dn").setAttribute("aria-disabled",String(!state.queue||L<=1));
+    document.getElementById("lim-up").setAttribute("aria-disabled",String(!state.queue||L>=4));
     document.getElementById("b-off").setAttribute("aria-pressed",String(!state.queue));
     document.getElementById("b-on").setAttribute("aria-pressed",String(state.queue));
   }

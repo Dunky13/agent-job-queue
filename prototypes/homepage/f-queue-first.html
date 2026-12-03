@@ -33,12 +33,13 @@ code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cr
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .skip{position:absolute;left:.5rem;top:-4rem;z-index:100;background:var(--gold);color:var(--ink);padding:.7rem 1rem;font-weight:700;border:3px solid var(--ink)}
 .skip:focus{top:.5rem}
-:focus-visible{outline:3px solid var(--ink);outline-offset:2px;box-shadow:0 0 0 6px var(--gold)}
+:focus-visible{outline:3px solid transparent;box-shadow:0 0 0 3px var(--ink),0 0 0 6px var(--gold)!important}
+.step button:focus-visible,.seg button:focus-visible{position:relative;z-index:2}
 .paused *,.paused *::before{animation-play-state:paused!important}
 
 /* buttons */
 .btn{font:700 1rem/1 var(--body);padding:.95rem 1.2rem;min-height:48px;border:3px solid var(--ink);border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
-  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s ease-out,box-shadow .12s ease-out}
+  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s ease-out}
 .btn:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
 .btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
 .btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
@@ -68,7 +69,8 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .poster{background:var(--cream);color:var(--ink);border:4px solid var(--ink);box-shadow:10px 10px 0 var(--tom);margin-top:1.2rem}
 .ctlbar{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1.2rem;background:var(--gold);padding:.8rem 1rem;border-bottom:4px solid var(--ink)}
 .ctl{display:flex;align-items:center;gap:.6rem;border:0;padding:0;margin:0;font-weight:800;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em}
-.step{display:flex;align-items:center;border:3px solid var(--ink);border-radius:999px;overflow:hidden;background:var(--cream)}
+.step{display:flex;align-items:center;border:3px solid var(--ink);border-radius:999px;background:var(--cream)}
+.step button:first-child{border-radius:999px 0 0 999px}.step button:last-child{border-radius:0 999px 999px 0}
 .step button{width:46px;height:42px;border:0;background:var(--paper);font:800 1.4rem/1 var(--body);cursor:pointer;color:var(--ink)}
 .step button:hover:not([aria-disabled=true]){background:var(--tom)}
 .step button[aria-disabled=true]{color:#5c4a3e;background:var(--cream);cursor:not-allowed}
@@ -103,6 +105,7 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .ct .cl{display:none;color:var(--gold)} .ct.closing .cl{display:inline}
 .slot:empty{border:2px dashed var(--cream);border-radius:6px;padding:.5rem;margin-bottom:.4rem;font-size:.8rem;font-weight:700;text-align:center}
 .slot:empty::before{content:"Free"}
+.ct.held .slot:empty::before{content:"Held: limit reached"}
 .ct .tk{margin:.1rem 0 .4rem;color:var(--ink)} .ct .tk .bar{display:block}
 .more[hidden]{display:none}
 .more{display:inline-block;font:800 .75rem/1 var(--body);background:var(--ink);color:var(--cream);padding:.3rem .6rem;border-radius:99px}
@@ -134,7 +137,8 @@ section.s{padding:6rem 0 5rem;position:relative;margin-top:-18px}
 /* timeline */
 .tlcard{background:var(--cream);border:4px solid var(--ink);box-shadow:10px 10px 0 var(--ink);padding:1rem;margin-top:1.4rem}
 .tlbar{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1.4rem;margin-bottom:.8rem}
-.seg{display:flex;border:3px solid var(--ink);border-radius:999px;overflow:hidden}
+.seg{display:flex;border:3px solid var(--ink);border-radius:999px}
+.seg button:first-child{border-radius:999px 0 0 999px}.seg button:last-child{border-radius:0 999px 999px 0}
 .seg button{font:700 .95rem var(--body);min-height:44px;padding:0 1rem;border:0;background:var(--cream);color:var(--ink);cursor:pointer}
 .seg button+button{border-left:3px solid var(--ink)}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--gold)}
@@ -233,7 +237,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
         <div class="st s2"><span class="tag">2 Line</span><p class="sub">A heavy job takes a number. First in, first served.</p>
           <div class="line" id="line"></div><span class="more" id="more" hidden></span></div>
         <svg class="arrow" viewBox="0 0 40 60"><use href="#arrow"/></svg>
-        <div class="st s3"><span class="tag">3 Counters</span><p class="sub">One counter per parallel job. Open counters: <span id="nct">2</span>.</p>
+        <div class="st s3"><span class="tag">3 Counters</span><p class="sub">One counter per parallel job. Parallel limit: <span id="nct">2</span>.</p>
           <div id="counters"></div></div>
         <svg class="arrow" viewBox="0 0 40 60"><use href="#arrow"/></svg>
         <div class="st s4"><span class="tag">4 Done</span><p class="sub">The caller gets the command's own exit status.</p>
@@ -265,7 +269,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
       </div>
       <svg class="diagram" id="svg" viewBox="0 0 800 338" role="img" aria-labelledby="t-title t-desc">
         <title id="t-title">Four agents and the heavy jobs they start</title>
-        <desc id="t-desc">Four lanes, one per agent. Thin lines are agents thinking, reading and editing. Thick blocks are heavy jobs. Below, a load line over time, with a fixed illustrative overload line at about two heavy jobs at once.</desc>
+        <desc id="t-desc">Four rows, one per agent. Thin lines are agents thinking, reading and editing. Thick blocks are heavy jobs. Below, a load line over time, with a fixed illustrative overload line at about two heavy jobs at once.</desc>
         <g id="tlc"></g>
       </svg>
       <ul class="legend" aria-hidden="true">
@@ -305,9 +309,9 @@ agent-heavy -- go test -p 2 ./...</code></pre>
       <h2 id="bar-h">It lives in your menu bar</h2>
       <p>Running jobs, waiting jobs, and the project and branch behind each one. You set the parallel limit right there.</p>
       <ul class="chips" aria-label="Per-job actions">
-        <li>Run next</li><li>Start now</li><li>Cancel</li><li>Resume</li>
+        <li>Run next</li><li>Start now</li><li>Cancel</li>
       </ul>
-      <p style="margin-top:1rem">Start now runs one job alongside active work without changing the limit. Resume releases a paused queue.</p>
+      <p style="margin-top:1rem">Start now runs one job alongside active work without changing the limit. Separately, Resume releases a paused queue.</p>
     </div>
   </div>
 </section>
@@ -349,7 +353,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
         <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
       </div>
       <div class="stub">
-        <span class="admit" aria-hidden="true">ADMIT ONE MAC</span>
+        <span class="admit" aria-hidden="true">Ticket No. 001</span>
         <p style="margin:0"><a href="https://github.com/Dunky13/agent-job-queue">Source on GitHub</a></p>
       </div>
     </div>
@@ -398,7 +402,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
       j.p += dt / j.dur;
       if (j.p >= 1) { j.p = 1; j.s = 'done'; j.c = -1; if (j === st.mine) st.mine = null; }
     }
-    st.jobs.filter(j => j.s === 'done').forEach(j => { st.done.unshift(j); if (j.mine) j.el.classList.add('mine'); });
+    st.jobs.filter(j => j.s === 'done').forEach(j => { st.done.unshift(j); });
     st.jobs = st.jobs.filter(j => j.s !== 'done');
     st.done.splice(3).forEach(j => j.el.remove());
     // admit in order, never beyond the parallel limit
@@ -407,14 +411,16 @@ agent-heavy -- go test -p 2 ./...</code></pre>
       const used = running().map(r => r.c); let c = 0; while (used.includes(c)) c++;
       j.s = 'run'; j.c = c; st.serving = j.n;
     }
+    // keep 2 to 4 tickets in line, never more
+    while (waiting().length < 2) mk(false);
     st.acc += dt;
-    if (st.acc > 4.5) { st.acc = 0; if (waiting().length < 3) mk(false); }
+    if (st.acc > 3) { st.acc = 0; if (waiting().length < 4) mk(false); }
   }
 
   const sync = (p, els) => {
     [...p.children].forEach(c => { if (!els.includes(c)) c.remove(); });
     els.forEach((e, i) => {
-      if (p.children[i] !== e) { p.insertBefore(e, p.children[i] || null); e.classList.remove('pop'); void e.offsetWidth; e.classList.add('pop'); }
+      if (p.children[i] !== e) { p.insertBefore(e, p.children[i] || null); e.classList.remove('pop'); if (!st.paused) { void e.offsetWidth; e.classList.add('pop'); } }
     });
   };
   const cts = [0, 1, 2, 3].map(i => {
@@ -425,11 +431,12 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 
   function render() {
     const run = running(), wt = waiting();
-    sync($('line'), wt.slice(0, 4).map(j => j.el));
-    $('more').hidden = wt.length <= 4; $('more').textContent = `+${wt.length - 4} more waiting`;
+    const shown = st.mine && wt.indexOf(st.mine) > 3 ? [...wt.slice(0, 3), st.mine] : wt.slice(0, 4);
+    sync($('line'), shown.map(j => j.el));
+    $('more').hidden = wt.length <= shown.length; $('more').textContent = `+${wt.length - shown.length} more waiting`;
     cts.forEach((ct, i) => {
       const j = run.find(r => r.c === i);
-      ct.classList.toggle('open', i < st.limit); ct.classList.toggle('busy', !!j); ct.classList.toggle('closing', !!j && i >= st.limit);
+      ct.classList.toggle('open', i < st.limit); ct.classList.toggle('held', run.length >= st.limit); ct.classList.toggle('busy', !!j); ct.classList.toggle('closing', !!j && i >= st.limit);
       sync(ct.querySelector('.slot'), j ? [j.el] : []);
       if (j) j.bar.style.transform = `scaleX(${j.p})`;
     });
@@ -451,7 +458,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   // timeline
   const svg = $('svg'), JOBS = [[0, 10, 20], [1, 14, 22], [2, 18, 18], [3, 22, 20], [0, 70, 18], [1, 74, 20], [2, 78, 16], [3, 82, 18]];
   const COL = ['#f1a7b6', '#8fb08a', '#e9b53c', '#ecdcb8'], NAMES = ['pink', 'sage', 'gold', 'tom'];
-  const HV = 2; // fixed illustrative overload line, unrelated to the parallel limit
+  const HV = 2.3; // fixed illustrative overload line, unrelated to the parallel limit
   let narrow = null, tlText = '';
   function drawTL(fx) {
     narrow = svg.clientWidth < 560;
@@ -459,14 +466,15 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     const sx = t => X0 + (X1 - X0) * t / T, ly = i => 36 + i * 44, lv = c => BASE - c * U;
     svg.setAttribute('viewBox', `0 0 ${W} 338`);
     const out = [];
+    const free = [0, 0, 0, 0]; // when each agent's previous job ended
     JOBS.map((j, i) => ({ i, a: j[0], d: j[1], len: j[2] })).sort((p, q) => p.d - q.d).forEach(j => {
-      let t = j.d;
+      const w = Math.max(j.d, free[j.a]); let t = w;
       if (st.q) for (;;) {
         const run = out.filter(o => o.s <= t && t < o.e);
         if (run.length < L) break;
         t = Math.min(...run.map(o => o.e));
       }
-      out[j.i] = { a: j.a, d: j.d, s: t, e: t + j.len };
+      out[j.i] = { a: j.a, d: w, s: t, e: t + j.len }; free[j.a] = t + j.len;
     });
     const at = t => out.filter(o => o.s <= t && t < o.e).length;
     let g = '';
@@ -485,7 +493,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     }
     g += over + `<line x1="${X0}" x2="${X1}" y1="${BASE}" y2="${BASE}" stroke="#1e0a0e" stroke-width="3"/><path d="${d}" fill="none" stroke="#1e0a0e" stroke-width="3"/>`;
     g += `<line x1="${X0}" x2="${X1}" y1="${lv(HV)}" y2="${lv(HV)}" stroke="#e5503a" stroke-width="2.5" stroke-dasharray="8 4"/><text class="halo" x="${X1}" y="${lv(HV) - 6}" text-anchor="end">Overload line</text>`;
-    if (st.q) g += `<line x1="${X0}" x2="${X1}" y1="${lv(L)}" y2="${lv(L)}" stroke="#1e0a0e" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><text class="halo" x="${X1}" y="${lv(L) + (L === HV ? 16 : -6)}" text-anchor="end">Parallel limit ${L}</text>`;
+    if (st.q) g += `<line x1="${X0}" x2="${X1}" y1="${lv(L)}" y2="${lv(L)}" stroke="#1e0a0e" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><text class="halo" x="${X1}" y="${lv(L) + (L === 2 ? 16 : -6)}" text-anchor="end">Parallel limit ${L}</text>`;
     g += `<text x="${X0}" y="333">Host load</text><text x="${X1}" y="333" text-anchor="end">Time &rarr;</text>`;
     $('tlc').innerHTML = g;
     const waited = out.filter(o => o.s > o.d).length, s = peak === 1 ? '' : 's';
@@ -494,7 +502,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
         (peak > HV ? ' The load can still cross the overload line: the limit is a job count you choose.' : ' The load stays under the overload line.');
     $('status').textContent = tlText;
     $('b-off').setAttribute('aria-pressed', String(!st.q)); $('b-on').setAttribute('aria-pressed', String(st.q));
-    if (fx) { const e = $('tlc'); e.classList.remove('fx'); void e.getBoundingClientRect(); e.classList.add('fx'); }
+    if (fx && !st.paused) { const e = $('tlc'); e.classList.remove('fx'); void e.getBoundingClientRect(); e.classList.add('fx'); }
   }
 
   function setLimit(n) {
@@ -513,6 +521,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   let last = performance.now();
   $('pause').onclick = () => {
     st.paused = !st.paused; document.body.classList.toggle('paused', st.paused);
+    if (st.paused) document.querySelectorAll('.pop,.fx').forEach(e => e.classList.remove('pop', 'fx'));
     $('pause').setAttribute('aria-pressed', st.paused); last = performance.now();
     say(st.paused ? 'Motion paused.' : 'Motion resumed.');
   };

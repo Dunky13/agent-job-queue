@@ -35,17 +35,17 @@ code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cr
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .skip{position:absolute;left:.5rem;top:-4rem;z-index:100;background:var(--gold);color:var(--ink);padding:.7rem 1rem;font-weight:700;border:3px solid var(--ink)}
 .skip:focus{top:.5rem}
-:focus-visible{outline:4px solid var(--gold);outline-offset:3px;box-shadow:0 0 0 7px var(--ink)}
-.light :focus-visible{outline-color:var(--ink);box-shadow:0 0 0 7px var(--gold)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px;box-shadow:0 0 0 3px var(--gold)!important}
 
 .btn{font:700 1rem/1 var(--body);padding:.9rem 1.2rem;min-height:48px;border:3px solid var(--ink);border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
-  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s var(--out),box-shadow .12s var(--out)}
+  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s var(--out)}
 .btn:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
 .btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
 .btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
 .btn-line{background:transparent;color:var(--cream);border-color:var(--cream);box-shadow:4px 4px 0 var(--tom)}
 .btn[aria-pressed=true]{background:var(--ink);color:var(--gold)}
 .paused *,.paused *::before{animation-play-state:paused!important;transition:none!important}
+.paused .pop{animation:none!important}
 
 header.top{background:var(--ox2);color:var(--cream)}
 header.top .wrap{display:flex;align-items:center;gap:1rem;padding:.55rem 0}
@@ -63,7 +63,6 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .hero h1 em{font-style:normal;color:var(--gold);display:block;text-shadow:.045em .05em 0 var(--ox2)}
 .hero .lede{margin:0 0 .9rem;font-size:1.05rem;max-width:44ch}
 .cta{display:flex;gap:.9rem;flex-wrap:wrap;align-items:center}
-.fine{font-size:.9rem;margin:.7rem 0 0}
 
 /* poster */
 .poster{background:var(--cream);color:var(--ink);border:4px solid var(--ink);box-shadow:10px 10px 0 var(--tom);padding:1rem}
@@ -75,7 +74,8 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .switch button[aria-pressed=true]{color:var(--ink)}
 .flip{position:absolute;right:14px;top:-17px;background:var(--tom);color:var(--ink);font:800 .78rem/1 var(--body);letter-spacing:.1em;text-transform:uppercase;padding:.4rem .6rem;border:3px solid var(--ink);transform:rotate(3deg);pointer-events:none}
 .ctl{display:flex;align-items:center;gap:.6rem;font-weight:800;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em}
-.step{display:flex;align-items:center;border:3px solid var(--ink);border-radius:999px;overflow:hidden;background:var(--cream)}
+.step{display:flex;align-items:center;border:3px solid var(--ink);border-radius:999px;background:var(--cream)}
+.step .dn{border-radius:999px 0 0 999px}.step .up{border-radius:0 999px 999px 0}
 .step button{width:48px;height:46px;border:0;background:var(--gold);font:800 1.4rem/1 var(--body);cursor:pointer;color:var(--ink)}
 .step button:hover:not([aria-disabled=true]){background:var(--tom)}
 .step button[aria-disabled=true]{background:var(--paper);color:#5b4a42;cursor:not-allowed}
@@ -119,7 +119,6 @@ section.s{padding:4rem 0 4.5rem;position:relative}
 .steps p{margin:0 0 .6rem}
 pre{margin:.6rem 0 0;background:var(--ink);color:var(--cream);padding:.9rem;overflow-x:auto;font:.82rem/1.6 var(--code);border-radius:6px}
 pre code{background:none;padding:0;font-size:1em}
-pre:focus-visible{outline-color:var(--tom)}
 
 /* board */
 .board{background:var(--cream);color:var(--ink);border:4px solid var(--ink);box-shadow:10px 10px 0 var(--tom);padding:1rem}
@@ -163,7 +162,6 @@ pre:focus-visible{outline-color:var(--tom)}
 .phone img{width:100%;height:100%;object-fit:cover}
 .shots{display:grid;gap:3rem 2rem;align-items:center}
 @media(min-width:860px){.shots{grid-template-columns:1fr 1fr 1fr}.shots .txt{grid-column:auto}}
-.acts{list-style:none;padding:0;margin:0;display:grid;gap:.5rem}
 .acts li{border-left:6px solid var(--ox);padding-left:.8rem;font-weight:600}
 .modes{display:grid;gap:1.6rem;margin-top:1.5rem}
 @media(min-width:860px){.modes{grid-template-columns:repeat(3,1fr)}}
@@ -173,9 +171,6 @@ pre:focus-visible{outline-color:var(--tom)}
 .mode svg{width:100%;height:auto;display:block;margin:.6rem 0;background:var(--cream);border:3px solid var(--ink)}
 .mode p{margin:0}
 .note{border:3px solid var(--ink);padding:.7rem 1rem;font-weight:700;margin-top:1.6rem;max-width:56ch}
-.lanes{list-style:none;padding:0;margin:1rem 0 0;display:grid;gap:.6rem}
-.lanes li{border:3px solid var(--cream);padding:.5rem .8rem;display:flex;flex-wrap:wrap;gap:.4rem .8rem;align-items:center;font-weight:700}
-.lanes small{border:2px solid var(--gold);border-radius:99px;padding:.05rem .6rem;color:var(--gold);font-weight:800;font-size:.8rem}
 .ticket{display:grid;background:var(--gold);color:var(--ink);border:4px solid var(--cream);border-radius:20px;overflow:hidden;box-shadow:10px 10px 0 var(--tom)}
 .ticket .main,.ticket .stub{padding:1.8rem 1.5rem}
 .ticket .stub{background:var(--cream);border-top:4px dashed var(--ox)}
@@ -237,7 +232,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
         <button class="btn pausebtn" type="button" aria-pressed="false">Pause motion</button>
       </div>
       <div class="chart" id="tlhost">
-        <svg id="tl" role="img" aria-labelledby="tl-t tl-d"><title id="tl-t">Four agents and the heavy jobs they start</title><desc id="tl-d">Four lanes, one per agent. Thin lines are thinking and editing. Chunky blocks are heavy jobs. Below, a ridge shows load over time, turning red above a fixed overloaded line.</desc></svg>
+        <svg id="tl" role="img" aria-labelledby="tl-t tl-d"><title id="tl-t">Four agents and the heavy jobs they start</title><desc id="tl-d">Four rows, one per agent. Thin lines are thinking and editing. Chunky blocks are heavy jobs. Below, a ridge shows load over time, turning red above a fixed overloaded line.</desc></svg>
       </div>
       <ul class="legend" aria-label="Legend">
         <li><i class="k-thin"></i>Thinking, reading, editing. Never waits.</li>
@@ -388,21 +383,23 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
 
   /* ---------- timeline ---------- */
   const COL = ['#f1a7b6', '#8fb08a', '#e9b53c', '#e5503a'], BL = ['pink', 'sage', 'gold', 'tom'];
-  const T = 120; // lane, name, desired start, duration (abstract time)
+  const T = 120; // row, name, desired start, duration (abstract time)
   const JOBS = [[0, 'build', 6, 18], [1, 'tests', 10, 20], [2, 'tsc', 14, 14], [3, 'lint', 18, 12], [0, 'pack', 50, 14], [1, 'e2e', 56, 16], [2, 'cargo', 60, 12]];
   const host = $('tlhost'), svg = $('tl');
   let G, blk = [], ghosts = [], ridge, ridgeEls = [], fadeT, lastW = 0;
 
   function schedule() {
-    const out = [];
-    JOBS.map((j, i) => ({ i, d: j[2], len: j[3] })).sort((p, q) => p.d - q.d || p.i - q.i).forEach(j => {
-      let t = j.d;
-      if (S.mode === 'turns') for (;;) {
-        const run = out.filter(o => o && o.s <= t && t < o.e);
-        if (run.length < S.limit) break;
-        t = Math.min(...run.map(o => o.e));
+    const out = [], aEnd = [0, 0, 0, 0]; let first = 0;
+    JOBS.map((j, i) => ({ i, d: j[2], len: j[3], a: j[0] })).sort((p, q) => p.d - q.d || p.i - q.i).forEach(j => {
+      const r = Math.max(j.d, aEnd[j.a]); // an agent asks for its next job only after its previous one ended
+      let t = S.mode === 'turns' ? Math.max(r, first) : r;
+      if (S.mode === 'turns') for (;;) { // the whole span must fit under the limit, and jobs start in order
+        const done = out.filter(Boolean), pts = [t, ...done.filter(o => o.s > t && o.s < t + j.len).map(o => o.s)];
+        if (pts.every(p => loadAt(done, p) < S.limit)) break;
+        t = Math.min(...done.filter(o => o.e > t).map(o => o.e));
       }
-      out[j.i] = { s: t, e: t + j.len, d: j.d };
+      first = t; aEnd[j.a] = t + j.len;
+      out[j.i] = { s: t, e: t + j.len, d: r };
     });
     return out;
   }
@@ -412,15 +409,15 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     const W = Math.floor(host.clientWidth); if (!W) return;
     lastW = W;
     const mob = W < 640, H = mob ? 24 : 30, P = mob ? 62 : 54, X0 = mob ? 48 : 150, X1 = W - 14, u = mob ? 22 : 26;
-    const lane0 = mob ? 36 : 28, lanesEnd = lane0 + 3 * P + H / 2 + 14, loadTop = lanesEnd + 14, BASE = loadTop + 4 * u + 16, Ht = BASE + 24;
-    G = { mob, H, P, X0, X1, u, lane0, BASE, sx: t => X0 + (X1 - X0) * t / T };
+    const row0 = mob ? 36 : 28, rowsEnd = row0 + 3 * P + H / 2 + 14, loadTop = rowsEnd + 14, BASE = loadTop + 4 * u + 16, Ht = BASE + 24;
+    G = { mob, H, P, X0, X1, u, row0, BASE, sx: t => X0 + (X1 - X0) * t / T };
     svg.setAttribute('viewBox', `0 0 ${W} ${Ht}`); svg.style.height = Ht + 'px';
     [...svg.querySelectorAll(':scope > :not(title):not(desc)')].forEach(n => n.remove());
     const defs = svgEl('defs', {}, svg);
     const cp = svgEl('clipPath', { id: 'hot' }, defs);
     svgEl('rect', { x: 0, y: 0, width: W, height: BASE - (OVER + .3) * u }, cp);
     for (let i = 0; i < 4; i++) {
-      const y = lane0 + i * P;
+      const y = row0 + i * P;
       svgEl('line', { x1: X0, x2: X1, y1: y, y2: y, stroke: '#1e0a0e', 'stroke-width': 2 }, svg);
       const g = svgEl('g', { transform: `translate(${mob ? 4 : 8} ${y - (mob ? 15 : 18)}) scale(${mob ? .47 : .56})` }, svg);
       svgEl('g', { class: 'bob', style: `animation-delay:${-i * .4}s` }, g).innerHTML = `<use href="#b-${BL[i]}"/>`;
@@ -439,7 +436,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     const core = svgEl('path', { fill: 'none', stroke: '#f5ead2', 'stroke-width': 5, 'stroke-linejoin': 'round' }, ridge);
     const hotC = svgEl('path', { fill: 'none', stroke: '#e5503a', 'stroke-width': 5, 'stroke-linejoin': 'round', 'clip-path': 'url(#hot)' }, ridge);
     ridgeEls = { area, hotA, out, core, hotC };
-    ghosts = JOBS.map(j => { const w = G.sx(j[2] + j[3]) - G.sx(j[2]); return svgEl('rect', { class: 'ghost', x: G.sx(j[2]), y: lane0 + j[0] * P - H / 2, width: w, height: H, rx: 6, style: 'opacity:0' }, svg); });
+    ghosts = JOBS.map(j => { const w = G.sx(j[2] + j[3]) - G.sx(j[2]); return svgEl('rect', { class: 'ghost', x: G.sx(j[2]), y: row0 + j[0] * P - H / 2, width: w, height: H, rx: 6, style: 'opacity:0' }, svg); });
     blk = JOBS.map(j => {
       const w = G.sx(j[2] + j[3]) - G.sx(j[2]);
       const g = svgEl('g', { class: 'blk' }, svg);
@@ -456,8 +453,8 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     if (!G) return;
     const sch = schedule(), pts = [];
     sch.forEach((o, k) => {
-      blk[k].style.transform = `translate(${G.sx(o.s)}px,${G.lane0 + JOBS[k][0] * G.P - G.H / 2}px)`;
-      ghosts[k].style.opacity = o.s > o.d ? 1 : 0;
+      blk[k].style.transform = `translate(${G.sx(o.s)}px,${G.row0 + JOBS[k][0] * G.P - G.H / 2}px)`;
+      ghosts[k].style.opacity = o.s > JOBS[k][2] ? 1 : 0;
     });
     const br = [...new Set([0, T, ...sch.flatMap(o => [o.s, o.e])])].filter(v => v <= T).sort((a, b) => a - b);
     let d = `M${G.X0},${G.BASE}`, peak = 0;
@@ -492,7 +489,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     document.querySelectorAll('.dn').forEach(b => b.setAttribute('aria-disabled', S.limit <= 1));
     document.querySelectorAll('.up').forEach(b => b.setAttribute('aria-disabled', S.limit >= 4));
     if (S.mode === 'turns') update(true);
-    dispatch(); render();
+    pump(); render();
     if (user) live(`Parallel limit ${S.limit}.` + (S.mode === 'turns' ? ' ' + $('status').textContent : ''));
   }
   document.querySelectorAll('.dn').forEach(b => b.onclick = () => { if (b.getAttribute('aria-disabled') !== 'true') setLimit(S.limit - 1, true); });
@@ -507,6 +504,9 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
   const CMDS = ['npm run build', 'go test ./...', 'npm run typecheck', 'cargo build', 'pnpm test', 'xcodebuild test', 'pytest -q', 'tsc --noEmit'];
   const AG = ['reading the repo', 'reasoning', 'editing files', 'planning a change', 'reviewing a diff', 'writing a test'];
   const B = { next: 41, called: null, cn: [null, null, null, null], wait: [], tick: 0 };
+  const put = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+  const tks = new Map(), emptyLi = document.createElement('li');
+  emptyLi.className = 'empty'; emptyLi.textContent = 'Nobody waiting';
   const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
   const cns = [...Array(4)].map((_, i) => {
     const li = document.createElement('li'); li.className = 'cn';
@@ -522,34 +522,48 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
       const n = $('nowN'); n.classList.remove('pop'); void n.offsetWidth; if (!reduce.matches) n.classList.add('pop');
     }
   }
+  function pump() { // keep 2 jobs waiting after counters fill; bounded, only tops up when short
+    const free = Math.max(0, S.limit - B.cn.filter(Boolean).length);
+    while (B.wait.length < free + 2) make(false);
+    dispatch();
+  }
   function render() {
-    $('nowN').textContent = B.called == null ? '--' : B.called;
+    const running = B.cn.filter(Boolean).length;
+    put($('nowN'), B.called == null ? '--' : String(B.called));
     cns.forEach((li, i) => {
-      const t = B.cn[i], closed = i >= S.limit;
-      li.className = 'cn' + (t ? ' live' + (t.mine ? ' me' : '') : '') + (closed && !t ? ' off' : '');
-      li.children[0].textContent = 'Counter ' + (i + 1) + (closed ? (t ? ', closing after this job' : ', closed') : '');
-      li.children[1].textContent = t ? t.n : (closed ? 'closed' : 'open');
-      li.children[2].textContent = t ? t.cmd : ' ';
+      const t = B.cn[i], closed = i >= S.limit, held = !t && !closed && B.wait.length > 0 && running >= S.limit;
+      const cls = 'cn' + (t ? ' live' + (t.mine ? ' me' : '') : '') + (closed && !t ? ' off' : '');
+      if (li.className !== cls) li.className = cls;
+      put(li.children[0], 'Counter ' + (i + 1) + (closed ? (t ? ', closing after this job' : ', closed') : ''));
+      put(li.children[1], t ? String(t.n) : (closed ? 'closed' : (held ? 'held' : 'open')));
+      put(li.children[2], t ? t.cmd : (held ? 'Held: limit reached' : ' '));
       li.children[3].firstChild.style.transform = `scaleX(${t ? (t.dur - t.left) / t.dur : 0})`;
     });
-    const ln = $('line'); ln.textContent = '';
-    if (!B.wait.length) { const e = document.createElement('li'); e.className = 'empty'; e.textContent = 'Nobody waiting'; ln.appendChild(e); }
-    B.wait.forEach(t => {
-      const li = document.createElement('li'); li.className = 'tk' + (t.mine ? ' me' : '');
-      li.innerHTML = '<b></b><span></span>'; li.children[0].textContent = t.n; li.children[1].textContent = t.cmd + (t.mine ? ' (yours)' : ''); ln.appendChild(li);
+    const ln = $('line'), want = B.wait.map(t => t.n);
+    [...tks.keys()].forEach(n => { if (!want.includes(n)) { tks.get(n).remove(); tks.delete(n); } });
+    if (!want.length) { if (emptyLi.parentNode !== ln) ln.appendChild(emptyLi); return; }
+    emptyLi.remove();
+    B.wait.forEach((t, i) => { // keyed by ticket number: existing nodes stay, only missing ones are created or moved
+      let li = tks.get(t.n);
+      if (!li) {
+        li = document.createElement('li'); li.className = 'tk' + (t.mine ? ' me' : '');
+        li.innerHTML = '<b></b><span></span>'; li.children[0].textContent = t.n; li.children[1].textContent = t.cmd + (t.mine ? ' (yours)' : '');
+        tks.set(t.n, li);
+      }
+      if (ln.children[i] !== li) ln.insertBefore(li, ln.children[i] || null);
     });
   }
   function step() {
     if (S.paused) return;
     B.tick++;
     B.cn.forEach((t, i) => { if (t && --t.left <= 0) B.cn[i] = null; });
-    if (B.tick % 4 === 0 && B.wait.length < 3) make(false);
-    dispatch(); render();
+    if (B.tick % 5 === 0 && B.wait.length < 3) make(false);
+    pump(); render();
     if (B.tick % 3 === 0) for (let i = 0; i < 3; i++) $('ag' + i).textContent = AG[(B.tick + i * 2) % AG.length];
   }
   $('take').onclick = () => {
     if (B.wait.length >= 8) { live('The line is full for this demo. Wait for a counter to free up.'); return; }
-    const t = make(true); dispatch(); render();
+    const t = make(true); pump(); render();
     const ahead = B.wait.indexOf(t);
     live(`Ticket ${t.n} taken. ` + (ahead < 0 ? 'Called straight to a counter.' : `${ahead} job${ahead === 1 ? '' : 's'} ahead of you.`));
   };
