@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
 <title>Queue first: Agent Queue homepage prototype</title>
 <meta name="description" content="Agent Queue is a macOS menu-bar app and agent-heavy CLI. Agents think in parallel. Builds take turns.">
 <link rel="icon" href="../../site/img/icon.png">
@@ -10,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
 <style>
-/* local stand-ins sized to the web fonts, so text does not jump when they arrive */
+/* local stand-ins sized to the web fonts, so text moves less when they arrive */
 @font-face{font-family:"Display stand-in";src:local("Arial Black"),local("Arial-Black");size-adjust:82.7%}
 @font-face{font-family:"Body stand-in";src:local("Arial"),local("ArialMT");font-weight:400 599;size-adjust:104.6%}
 @font-face{font-family:"Body stand-in";src:local("Arial Bold"),local("Arial-BoldMT");font-weight:600 900;size-adjust:101.1%}
@@ -28,17 +29,22 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opa
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .04 0 0 0 0 .05 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
 img{max-width:100%;height:auto;display:block}
 a{color:inherit}
+a:not(.btn):hover{text-decoration-thickness:3px}
+button:not(.btn,[aria-disabled=true]):active{filter:brightness(.88)}
+#hero-h{scroll-margin-top:1rem}
+.defs{position:absolute}
+.stub a{display:inline-block;padding:.4rem 0}
 h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
 h2{font-size:clamp(2.1rem,1rem + 4.3vw,4rem)}
 h3{font-size:1.5rem}
-p{margin:0 0 1em;max-width:62ch}
+p{margin:0 0 1em;max-width:58ch}
 p,li{text-wrap:pretty}
 code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
 .wrap{width:min(1180px,100% - 2.5rem);margin-inline:auto}
 .sr:where(:not(:focus-within,:active)){position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important}
 .skip{position:absolute;left:.5rem;top:-4rem;z-index:100;background:var(--gold);color:var(--ink);padding:.7rem 1rem;font-weight:700;border:3px solid var(--ink)}
 .skip:focus-visible{top:.5rem}
-:focus-visible{outline:3px solid transparent;box-shadow:0 0 0 3px var(--ink),0 0 0 6px var(--gold)!important}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px;box-shadow:0 0 0 3px var(--gold)!important}
 .step button:focus-visible,.seg button:focus-visible{position:relative;z-index:2}
 .paused *,.paused *::before{animation-play-state:paused!important}
 
@@ -56,9 +62,10 @@ header.top{background:var(--ox2);color:var(--cream)}
 header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:1rem;padding:.6rem 0}
 .brand{display:flex;align-items:center;gap:.6rem;font-family:var(--display);font-size:1.3rem;text-decoration:none;margin-inline-end:auto}
 .brand img{width:34px;height:34px;border-radius:9px}
-header.top nav ul{display:flex;gap:1.2rem;font-weight:600;list-style:none;margin:0;padding:0}
+header.top nav ul{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;font-weight:600;list-style:none;margin:0;padding:0}
 header.top nav a{padding:.6rem 0;text-underline-offset:4px}
-@media(max-width:40em){header.top nav{display:none}}
+/* the hero right below has the same Download link */
+@media(max-width:40em){header.top .btn{display:none}}
 
 /* hero */
 .hero{background:var(--ox);color:var(--cream);padding:1.6rem 0 4rem;position:relative;overflow:hidden;
@@ -97,7 +104,7 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 @keyframes bob{to{transform:translateY(-4px)}}
 .tk{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem .5rem;background:var(--cream);border:3px solid var(--ink);border-radius:6px;padding:.3rem .55rem;margin-bottom:.5rem;box-shadow:3px 3px 0 var(--ink);position:relative}
 .tk .no{font:400 1.4rem/1 var(--display);color:var(--ox);padding-right:.5rem;border-right:3px dashed var(--ink)}
-.tk .lab{flex:1;min-width:0;font:700 .76rem/1.2 var(--code);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tk .lab{flex:1 1 4.8rem;min-width:0;font:700 .76rem/1.2 var(--code);overflow-wrap:anywhere}
 .tk .you,.tk .ok{display:none;font:800 .68rem/1 var(--body);border:2px solid var(--ink);border-radius:99px;padding:.15rem .45rem;background:var(--tom)}
 .tk .bar{display:none;flex-basis:100%;height:9px;border:2px solid var(--ink);border-radius:9px;background:var(--paper);overflow:hidden;margin-top:.25rem}
 .tk .bar i{display:block;height:100%;background:var(--tom);transform-origin:left;transform:scaleX(0)}
@@ -116,8 +123,8 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .more{display:inline-block;font:800 .75rem/1 var(--body);background:var(--ink);color:var(--cream);padding:.3rem .6rem;border-radius:99px}
 .done .tk{background:var(--sage)} .done .tk.mine{background:var(--gold)} .done .tk .ok{display:inline-block;background:var(--cream)}
 .line:empty::before{content:"Nobody waiting";font-weight:700;font-size:.85rem}
-.readout{margin:0;padding:.7rem 1rem .1rem;font-weight:700;font-size:.95rem;max-width:none}
-.illus{margin:0;padding:0 1rem .8rem;font-size:.85rem;max-width:none}
+.readout{margin:0;padding:.7rem 1rem .1rem;font-weight:700;font-size:.95rem}
+.illus{margin:0;padding:0 1rem .8rem;font-size:.85rem}
 @media(max-width:56.1875em){
   .stations{grid-template-columns:1fr;padding:.7rem}
   .arrow{transform:rotate(90deg);margin:.15rem auto}
@@ -142,9 +149,10 @@ section.s{padding:6rem 0 5rem;position:relative;margin-top:-18px}
 /* timeline */
 .tlcard{background:var(--cream);border:4px solid var(--ink);box-shadow:10px 10px 0 var(--ink);padding:1rem;margin-top:1.4rem}
 .tlbar{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1.4rem;margin-bottom:.8rem}
-.seg{display:flex;flex-wrap:wrap;border:3px solid var(--ink);border-radius:999px}
+.seg{display:flex;border:3px solid var(--ink);border-radius:999px}
 .seg button:first-child{border-radius:999px 0 0 999px}.seg button:last-child{border-radius:0 999px 999px 0}
-.seg button{font:700 .95rem var(--body);min-height:44px;padding:0 1rem;border:0;background:var(--cream);color:var(--ink);cursor:pointer}
+.seg button{font:700 .95rem var(--body);min-height:44px;min-width:0;padding:.3rem clamp(.5rem,2vw,1rem);border:0;background:var(--cream);color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=false]:hover{background:var(--paper)}
 .seg button+button{border-left:3px solid var(--ink)}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--gold)}
 .tlbar .hint{font-size:.85rem;font-weight:700}
@@ -160,8 +168,8 @@ svg .halo{stroke:var(--cream);stroke-width:4px;paint-order:stroke}
 .k-job{width:1.6rem;height:.8rem;background:var(--gold);border-radius:3px}
 .k-wait{width:1.6rem;height:.8rem;border-style:dashed!important;border-radius:3px}
 .k-over{width:1.6rem;height:.8rem;background:var(--tom);border-color:var(--tom)!important}
-.status{font-weight:700;margin:.8rem 0 .2rem;max-width:none}
-.fine2{font-size:.88rem;margin:0;max-width:none}
+.status{font-weight:700;margin:.8rem 0 .2rem}
+.fine2{font-size:.88rem;margin:0}
 
 /* cli + notes + misc */
 .flyer{background:var(--cream);color:var(--ink);border:4px solid var(--ink);padding:1.4rem;transform:rotate(1.2deg);box-shadow:8px 8px 0 var(--tom)}
@@ -195,10 +203,6 @@ footer a{padding:.2rem 0}
 footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-between}
 @media(max-width:32.5em){.step button{min-width:44px}.tlcard{padding:.7rem;box-shadow:6px 6px 0 var(--ink)}.herorow p{font-size:1rem}.cta{margin-left:0}}
 
-/* very large text on a phone */
-@media(max-width:17em){
-  .tk .lab{white-space:normal;overflow-wrap:anywhere}
-}
 /* motion is opt in: without it every element rests in its final state */
 @media (prefers-reduced-motion:no-preference){
   .btn{transition:transform .12s ease-out}
@@ -213,10 +217,9 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 /* Windows High Contrast: state that is drawn with a background needs a system color */
 @media (forced-colors:active){
   [aria-pressed=true]{forced-color-adjust:none;background:Highlight!important;color:HighlightText!important;border-color:Highlight}
+  :focus-visible{outline:3px solid CanvasText!important;outline-offset:3px}
   [aria-disabled=true]{color:GrayText!important}
-  .serve,.tk,.ct{forced-color-adjust:none}
-  .stations,.arrow{forced-color-adjust:none}
-  svg.diagram,.legend i{forced-color-adjust:none}
+  svg.diagram,.legend i,.tk .bar,.tk .bar i{forced-color-adjust:none}
   svg.diagram{background:var(--cream)}
   .legend i{border-color:CanvasText!important}
 }
@@ -228,12 +231,12 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 <header class="top">
   <div class="wrap">
     <a class="brand" href="#"><img src="../../site/img/icon.png" alt="" width="34" height="34">Agent Queue</a>
-    <nav aria-label="Primary"><ul role="list"><li><a href="#why">Why a queue</a></li><li><a href="#install">Install</a></li><li><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></li></ul></nav>
+    <nav aria-label="Primary"><ul><li><a href="#why">Why a queue</a></li><li><a href="#install">Install</a></li><li><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></li></ul></nav>
     <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download<span class="sr"> for macOS</span></a>
   </div>
 </header>
 
-<main id="main">
+<main>
 <section class="hero">
   <div class="wrap">
     <h1 id="hero-h" tabindex="-1">Agents think in parallel. <em>Builds take turns.</em></h1>
@@ -256,7 +259,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
       </div>
       <div class="stations" aria-hidden="true">
         <div class="st s1"><span class="tag">1 Think</span><p class="sub">Reading, reasoning, editing. Free. No ticket.</p>
-          <ul class="thinkers" role="list">
+          <ul class="thinkers">
             <li style="--d:5s"><svg viewBox="0 0 64 64"><use href="#b-pink"/></svg>thinking</li>
             <li style="--d:7s"><svg viewBox="0 0 64 64"><use href="#b-sage"/></svg>reading</li>
             <li style="--d:6s"><svg viewBox="0 0 64 64"><use href="#b-gold"/></svg>editing</li>
@@ -282,7 +285,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 <section class="s pink up" id="why">
   <div class="wrap">
     <p class="kick">Fair question</p>
-    <h2 id="why-h">Why not just run everything?</h2>
+    <h2>Why not just run everything?</h2>
     <p>Four agents, eight heavy jobs, one Mac. The same work, drawn twice. Flip the switch.</p>
     <div class="tlcard">
       <div class="tlbar">
@@ -296,12 +299,12 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
         </div>
         <span class="hint" id="tl-hint">Same limit as the queue above.</span>
       </div>
-      <svg class="diagram" id="svg" viewBox="0 0 800 338" role="img" aria-labelledby="t-title t-desc">
+      <svg class="diagram" id="svg" viewBox="0 0 800 338" role="img" aria-labelledby="t-title" aria-describedby="t-desc">
         <title id="t-title">Four agents and the heavy jobs they start</title>
         <desc id="t-desc">Four rows, one per agent. Thin lines are agents thinking, reading and editing. Thick blocks are heavy jobs. Below, a load line over time, with a fixed illustrative overload line at about two heavy jobs at once.</desc>
         <g id="tlc"></g>
       </svg>
-      <ul class="legend" role="list" aria-hidden="true">
+      <ul class="legend" aria-hidden="true">
         <li><i class="k-thin"></i>Agent thinking</li><li><i class="k-job"></i>Heavy job running</li>
         <li><i class="k-wait"></i>Heavy job waiting</li><li><i class="k-over"></i>Over the overload line</li>
       </ul>
@@ -315,7 +318,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
   <div class="wrap split">
     <div>
       <p class="kick">One command</p>
-      <h2 id="cli-h">Put it in front of the heavy stuff</h2>
+      <h2>Put it in front of the heavy stuff</h2>
       <ul class="facts" role="list">
         <li>Keeps the working directory, arguments and environment.</li>
         <li>Output streams back. The caller gets the command's own exit status.</li>
@@ -332,10 +335,10 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 
 <section class="s gold up">
   <div class="wrap split">
-    <figure class="board"><img src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting."></figure>
+    <div class="board"><img src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting."></div>
     <div>
       <p class="kick">The real thing</p>
-      <h2 id="bar-h">It lives in your menu bar</h2>
+      <h2>It lives in your menu bar</h2>
       <p>Running jobs, waiting jobs, and the project and branch behind each one. You set the parallel limit right there.</p>
       <ul class="chips" role="list" aria-label="Per-job actions">
         <li>Run next</li><li>Start now</li><li>Cancel</li>
@@ -348,7 +351,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 <section class="s cream dn">
   <div class="wrap">
     <p class="kick">Small print, big letters</p>
-    <h2 id="notes-h">Modes, lanes, agents</h2>
+    <h2>Modes, lanes, agents</h2>
     <div class="notes">
       <div class="nt"><h3>Three modes</h3>
         <ul><li><strong>Fixed</strong> (default): the parallel limit only. History is still collected.</li>
@@ -367,7 +370,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     <div class="phone"><img src="../../site/img/phone-queue.webp" width="360" height="780" loading="lazy" alt="The private phone dashboard showing the job queue on a phone screen."></div>
     <div>
       <p class="kick">Optional</p>
-      <h2 id="phone-h">Check the line from your phone</h2>
+      <h2>Check the line from your phone</h2>
       <p>A private dashboard over home Wi-Fi or a VPN. See the queue, start or reorder waiting jobs, cancel what you no longer need.</p>
     </div>
   </div>
@@ -377,7 +380,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   <div class="wrap">
     <div class="ticket">
       <div class="main">
-        <h2 id="dl-h">Take a number. It's free.</h2>
+        <h2>Take a number. It's free.</h2>
         <ul role="list"><li>macOS 15 or later</li><li>Apple Silicon and Intel</li><li>Open the DMG, drag to Applications</li><li>Developer ID signed and notarized</li><li>MIT licensed</li></ul>
         <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
       </div>
@@ -392,7 +395,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 
 <footer><div class="wrap"><span>Agent Queue. MIT licensed.</span><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></div></footer>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
   <defs>
     <path id="arrow" d="M4 18h16V6l16 24-16 24V42H4Z" fill="#e5503a" stroke="#1e0a0e" stroke-width="3" stroke-linejoin="round"/>
     <g id="face"><circle cx="24" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="25" cy="29" r="2.6" fill="#1e0a0e"/><circle cx="41" cy="29" r="2.6" fill="#1e0a0e"/></g>

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
 <title>Live link: Agent Queue homepage prototype</title>
 <meta name="description" content="Agent Queue is a macOS menu-bar app and agent-heavy CLI. Agents think in parallel. Builds take turns.">
 <link rel="icon" href="../../site/img/icon.png">
@@ -10,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
 <style>
-/* local stand-ins sized to the web fonts, so text does not jump when they arrive */
+/* local stand-ins sized to the web fonts, so text moves less when they arrive */
 @font-face{font-family:"Display stand-in";src:local("Arial Black"),local("Arial-Black");size-adjust:82.7%}
 @font-face{font-family:"Body stand-in";src:local("Arial"),local("ArialMT");font-weight:400 599;size-adjust:104.6%}
 @font-face{font-family:"Body stand-in";src:local("Arial Bold"),local("Arial-BoldMT");font-weight:600 900;size-adjust:101.1%}
@@ -29,8 +30,13 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opa
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .04 0 0 0 0 .05 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
 img{max-width:100%;height:auto;display:block}
 a{color:inherit}
+a:not(.btn):hover{text-decoration-thickness:3px}
+button:not(.btn,[aria-disabled=true]):active{filter:brightness(.88)}
+#hero-h{scroll-margin-top:1rem}
+.defs{position:absolute}
+.stub a{display:inline-block;padding:.4rem 0}
 h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
-p{margin:0 0 1em;max-width:62ch}
+p{margin:0 0 1em;max-width:58ch}
 p,li{text-wrap:pretty}
 code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
 .wrap{width:min(1160px,100% - 2.5rem);margin-inline:auto}
@@ -42,7 +48,7 @@ body :focus-visible{outline:3px solid var(--ink);outline-offset:3px;box-shadow:0
 .btn{font:700 1rem/1 var(--body);padding:.9rem 1.2rem;min-height:48px;border:3px solid var(--ink);border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
   background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink)}
 .btn:hover:not(:focus-visible){box-shadow:6px 6px 0 var(--ink)}
-.btn:active{box-shadow:1px 1px 0 var(--ink)}
+.btn:active:not(:focus-visible){box-shadow:1px 1px 0 var(--ink)}
 .btn[aria-pressed=true]{background:var(--ink);color:var(--gold);border-color:var(--gold)}
 .btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
 
@@ -76,9 +82,10 @@ h1 em{font-style:normal;color:var(--gold);text-shadow:.045em .05em 0 var(--ox2)}
 .step button[aria-disabled=true]{background:var(--paper);opacity:.55;cursor:not-allowed}
 .step output{min-width:3ch;text-align:center;font:400 1.4rem/1 var(--display);color:var(--cream)}
 .sw{display:inline-flex;align-items:center;gap:.6rem;min-height:48px;padding:0 1rem 0 .4rem;border:3px solid var(--cream);border-radius:999px;background:var(--ink);color:var(--cream);font:700 1rem/1 var(--body);cursor:pointer}
+.sw:hover{border-color:var(--gold)}
 .sw .knob{width:30px;height:30px;border-radius:50%;background:var(--gold);border:3px solid var(--cream);}
-.sw[data-on=false] .knob{background:var(--tom)}
-.sw[data-on=true] .knob{background:var(--sage)}
+.sw[aria-checked=false] .knob{background:var(--tom)}
+.sw[aria-checked=true] .knob{background:var(--sage)}
 .why{font-size:.78rem;font-weight:700;text-transform:none;letter-spacing:0}
 .full{margin:0;font-weight:700;font-size:.85rem}
 .grid{display:grid;gap:1.3rem;width:min(1700px,100% - 1.5rem);margin:1.3rem auto 0}
@@ -100,7 +107,7 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .cno{display:block;font-weight:800;font-size:.75rem;text-transform:uppercase;letter-spacing:.06em}
 .ctr .blob{width:42px;height:42px;display:block;margin:.2rem auto 0;overflow:visible}
 .ctr .tn,.tk .tn{display:inline-block;background:var(--c);border:2px solid var(--ink);border-radius:6px;padding:0 .4rem;font:400 1.1rem/1.35 var(--display)}
-.lbl{display:block;font:700 .78rem/1.25 var(--code);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lbl{display:block;font:700 .78rem/1.25 var(--code);overflow-wrap:anywhere}
 .open{display:block;margin-top:1.6rem;font-weight:700}
 .over{background:repeating-linear-gradient(135deg,var(--paper) 0 10px,#f0b9ae 10px 20px)}
 .flag:empty{display:none}
@@ -122,7 +129,7 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .tl{position:relative;height:var(--tlh);overflow:hidden;border:3px solid var(--ink);background:var(--ox);--nx:60%}
 .tl canvas{position:absolute;inset:0;width:100%;height:100%}
 .nowline{position:absolute;top:0;bottom:0;left:var(--nx);width:0;border-left:3px solid var(--gold);z-index:3}
-.nowline span{position:absolute;top:calc(var(--laneh) - 19px);left:6px;font:800 .72rem/1.4 var(--body);background:var(--gold);color:var(--ink);padding:0 .4rem;border-radius:4px;text-transform:uppercase}
+.nowline span{position:absolute;top:calc(var(--laneh) - 1.2rem);left:6px;font:800 .72rem/1.4 var(--body);background:var(--gold);color:var(--ink);padding:0 .4rem;border-radius:4px;text-transform:uppercase}
 .lanes{position:absolute;left:0;right:0;top:0;height:var(--laneh)}
 .lane{position:absolute;left:0;width:var(--nx);height:var(--lh);overflow:hidden}
 .lane .thin{position:absolute;left:0;top:50%;height:3px;width:calc(100% + 40px);background:repeating-linear-gradient(90deg,var(--c) 0 14px,transparent 14px 20px)}
@@ -130,24 +137,23 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .ag{position:absolute;left:var(--nx);width:0;z-index:4}
 .ag svg{position:absolute;left:-14px;top:50%;margin-top:-13px;width:28px;height:28px;overflow:visible}
 @keyframes bob{50%{transform:translateY(-4px)}}
-.ag span{position:absolute;left:20px;top:50%;margin-top:-9px;font:700 .72rem/1.4 var(--body);white-space:nowrap;background:var(--cream);color:var(--ink);padding:0 .4rem;border-radius:99px;border:2px solid var(--ink)}
-.lanetag{position:absolute;left:6px;bottom:2px;font:700 .72rem/1.3 var(--body);color:var(--cream)}
-.blk{position:absolute;left:0;top:0;width:0;height:20px;cursor:default;z-index:2}
+.ag span{position:absolute;left:20px;top:0;transform:translateY(-50%);font:700 .72rem/1.4 var(--body);white-space:nowrap;background:var(--cream);color:var(--ink);padding:0 .4rem;border-radius:99px;border:2px solid var(--ink)}
+.blk{position:absolute;left:0;top:0;width:0;height:1.25rem;cursor:default;z-index:2}
 .blk .f{position:absolute;left:0;top:0;height:100%;width:var(--w);background:var(--c);border-block:3px solid var(--cream);transform-origin:left;transform:scaleX(0)}
 .blk .lc,.blk .rc{position:absolute;top:0;height:100%;width:3px;background:var(--cream);left:0}
-.blk .n,.blk .tn{position:absolute;top:0;font:400 .85rem/20px var(--display);color:var(--ink);opacity:0;white-space:nowrap}
+.blk .n,.blk .tn{position:absolute;top:0;font:400 .85rem/1.47 var(--display);color:var(--ink);opacity:0;white-space:nowrap}
 .blk .n{left:7px;z-index:1}
 .blk.sh .n{opacity:1}
 .blk .tail{position:absolute;left:0;top:50%;height:0;border-top:3px dashed var(--c);margin-top:-1px}
-.blk .tn{left:3px;top:-10px;background:var(--c);padding:0 .3rem;border-radius:4px;font-size:.8rem}
+.blk .tn{left:3px;top:-.6rem;background:var(--c);padding:0 .3rem;border-radius:4px;font-size:.8rem}
 .blk .tail .tn{position:absolute}
 .blk.tt .tn{opacity:1}
 .blk.hl .f{border-color:var(--gold);outline:3px solid var(--gold);outline-offset:2px}
 .tlc .cap{margin:.6rem 0 0;font-size:.88rem}
 .key{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;margin:0 0 .7rem;padding:0;list-style:none;font-size:.88rem;font-weight:600}
 .key i{display:inline-block;width:1.6rem;height:.6rem;vertical-align:middle;margin-right:.35rem}
-.key .k-wait{border-top:3px dashed var(--cream);height:0}.key .k-run{background:var(--gold);border-block:3px solid var(--cream);height:.9rem}.key .k-hot{background:var(--tom)}
-.gap{margin-top:1rem}.flat{margin:0}
+.key .k-thin{height:3px;background:repeating-linear-gradient(90deg,var(--pink) 0 8px,transparent 8px 11px)}.key .k-wait{border-top:3px dashed var(--cream);height:0}.key .k-run{background:var(--gold);border-block:3px solid var(--cream);height:.9rem}.key .k-hot{background:var(--tom)}
+.en p.gap{margin-top:1rem}.flat{margin:0}
 .note{margin:1rem auto 0;width:min(1700px,100% - 1.5rem);font-weight:700;font-size:.92rem}
 .note span{background:var(--gold);color:var(--ink);padding:.2rem .6rem;border:2px solid var(--ink);display:inline-block;transform:rotate(-1deg)}
 .paused *,.paused *::before{animation-play-state:paused!important;transition:none!important}
@@ -157,7 +163,7 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .prog-sheet h2{font-size:clamp(2.6rem,.5rem + 8vw,6rem);color:var(--ox);text-shadow:.04em .05em 0 var(--tom)}
 .entries{list-style:none;margin:2rem 0 2.5rem;padding:0;columns:2 22rem;column-gap:3rem;column-rule:4px dashed var(--ink)}
 .en{break-inside:avoid;padding:1.1rem 0 1.4rem;border-top:4px solid var(--ink)}
-.en .n{font:400 2.6rem/.9 var(--display);color:var(--tom);text-shadow:2px 2px 0 var(--ink);display:block;margin-bottom:.3rem}
+.en .n{font:400 2.6rem/.9 var(--display);color:var(--ox);text-shadow:2px 2px 0 var(--tom);display:block;margin-bottom:.3rem}
 .en h3{font-size:1.7rem;margin-bottom:.5rem;color:var(--ox)}
 .en p{margin:0 0 .6rem}
 .en pre{margin:.6rem 0;background:var(--ink);color:var(--cream);padding:.9rem;overflow-x:auto;font:.82rem/1.6 var(--code);border-radius:6px}
@@ -182,18 +188,16 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
   #send{flex:1 1 auto}
   .full{flex:1 1 100%}
   #sw{min-height:44px}
-  .stamp{display:none}
   .band{padding-top:1rem}
-  .ctl span.lab{display:none}
+  .ctl{flex-direction:column;align-items:start;gap:.15rem}
+  .ctl .lab{font-size:.72rem;line-height:1}
   .card{padding:.7rem;box-shadow:5px 5px 0 var(--tom)}
   .ctrs{grid-template-columns:repeat(auto-fill,minmax(min(100%,7.5rem),1fr))}
-  .menu li:not(:last-child){display:none}
+  .menu li:last-child{display:none} /* the same Download link is right below */
 }
 
-/* very large text on a phone */
-@media(max-width:17em){
-  .lbl{white-space:normal;overflow-wrap:anywhere}
-}
+/* large text or a short window: the bar would cover too much of the page */
+@media(max-width:17em),(max-height:30em){.bar{position:static}}
 /* motion is opt in: without it every element rests in its final state */
 @media (prefers-reduced-motion:no-preference){
   .btn{transition:transform .12s ease-out}
@@ -205,9 +209,12 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 /* Windows High Contrast: state that is drawn with a background needs a system color */
 @media (forced-colors:active){
   [aria-pressed=true]{forced-color-adjust:none;background:Highlight!important;color:HighlightText!important;border-color:Highlight}
+  :focus-visible{outline:3px solid CanvasText!important;outline-offset:3px}
   [aria-disabled=true]{color:GrayText!important}
   .hl{outline-color:Highlight!important}
-  .tl,.tl *,.key i,.prog,.prog i,.ctr .tn,.tk .tn,.sw .knob{forced-color-adjust:none}
+  [aria-pressed=true] :is(.tn,.flag){background:Canvas;color:CanvasText;border-color:CanvasText}
+  .key .k-wait{border-color:CanvasText}
+  .tl,.tl *,.key i,.prog,.prog i,.sw .knob{forced-color-adjust:none}
   .sw .knob{border-color:ButtonText}
 }
 </style>
@@ -218,11 +225,11 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 <header class="top">
   <div class="wrap">
     <a class="brand" href="#"><img src="../../site/img/icon.png" alt="" width="34" height="34">Agent Queue</a>
-    <nav class="menu" aria-label="Primary"><ul role="list"><li><a href="#how">How it works</a></li><li><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></li><li><a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download<span class="sr"> for macOS</span></a></li></ul></nav>
+    <nav class="menu" aria-label="Primary"><ul><li><a href="#how">How it works</a></li><li><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></li><li><a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download<span class="sr"> for macOS</span></a></li></ul></nav>
   </div>
 </header>
 
-<main id="main">
+<main>
 <section class="band">
   <div class="wrap">
     <span class="stamp">One Mac. Many agents.</span>
@@ -236,13 +243,13 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 </section>
 
 <section class="work" id="work">
-  <h2 class="sr" id="work-h">Live queue simulation</h2>
+  <h2 class="sr">Live queue simulation</h2>
   <div class="bar" id="bar">
     <div class="in" role="group" aria-label="Simulation controls">
       <button class="btn btn-tom" id="send" type="button">Send a heavy job</button>
       <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
       <p class="full" id="full" hidden>The line is full. Send again when a job finishes.</p>
-      <button class="sw" id="sw" type="button" data-on="true"><i class="knob" aria-hidden="true"></i><span id="swt">Queue on</span></button>
+      <button class="sw" id="sw" type="button" role="switch" aria-checked="true" aria-labelledby="swn"><i class="knob" aria-hidden="true"></i><span><span id="swn">Queue</span> <span id="swt" aria-hidden="true">on</span></span></button>
       <div class="ctl" id="limgrp"><span class="lab" id="limlab">Parallel limit</span>
         <div class="step" role="group" aria-labelledby="limlab">
           <button type="button" id="lim-" aria-label="Lower the parallel limit">&minus;</button>
@@ -267,16 +274,18 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
     </div>
     <div class="card tlc">
       <h3>The same jobs, over time</h3>
-      <ul class="key" role="list" aria-hidden="true">
+      <ul class="key" aria-hidden="true">
+        <li><i class="k-thin"></i>agents: no ticket needed</li>
         <li><i class="k-wait"></i>waiting</li>
         <li><i class="k-run"></i>running</li>
         <li><i class="k-hot"></i>overloaded: a fixed line</li>
       </ul>
-      <div class="tl" id="tl" role="img" aria-label="Timeline of the same jobs over the last 36 seconds. Each ticket waits as a dashed line, then runs as a solid block. A load graph below shows a fixed, illustrative overloaded line.">
+      <div class="tl" id="tl" role="img" aria-label="Timeline of the same jobs" aria-describedby="tl-d">
         <canvas id="cv" aria-hidden="true"></canvas>
         <div class="lanes" id="lanes" aria-hidden="true"></div>
         <div class="nowline" aria-hidden="true"><span>now</span></div>
       </div>
+      <p class="sr" id="tl-d">Each ticket waits as a dashed line, then runs as a solid block. A load graph below shows a fixed, illustrative overloaded line.</p>
       <p class="cap">The red line is a fixed illustration of a busy Mac. The parallel limit is a number you choose, not a measure of what your Mac can take.</p>
     </div>
   </div>
@@ -286,7 +295,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 
 <section class="prog-sheet light" id="how">
   <div class="wrap">
-    <h2 id="prog-h">How it works</h2>
+    <h2>How it works</h2>
     <ol class="entries" role="list">
       <li class="en"><span class="n" aria-hidden="true">01</span><h3>Wrap a command</h3>
         <p>Put <code>agent-heavy run</code> in front of the heavy one. It keeps the working directory, arguments and environment. Output streams back and you get the command's own exit status.</p>
@@ -333,7 +342,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   <div class="wrap"><span>Agent Queue. MIT licensed.</span><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></div>
 </footer>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
   <defs>
     <g id="blob"><path d="M9 53C3 30 13 7 32 7s29 23 23 46C47 61 17 61 9 53Z" fill="var(--c)" stroke="#1e0a0e" stroke-width="3.5"/>
       <circle cx="24" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/>
@@ -348,8 +357,9 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const LABELS = ['npm run build', 'go test ./...', 'tsc --noEmit', 'cargo build', 'vitest run', 'xcodebuild', 'pnpm test', 'gradle build'];
   const AG = [['tom', 'thinking'], ['pink', 'reading'], ['gold', 'editing'], ['sage', 'reasoning']];
-  const CAP = 10, ROWH = 24, LANEH = 114, RIDGE = 96, WIN = 36, NOWF = .74, OVER = 2, YMAX = 7;
-  const TLH = LANEH + CAP * ROWH + 8 + RIDGE + 26;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize), k = rem / 16; // rows follow the text size
+  const CAP = 10, LANE = 24 * k, ROWH = 24 * k, LANEH = 114 * k, RIDGE = 80 + 16 * k, WIN = 36, NOWF = .74, OVER = 2, YMAX = 7;
+  const TLH = LANEH + CAP * ROWH + 8 + RIDGE + 10 + 16 * k;
   const S = { now: 0, on: true, limit: 2, jobs: [], seq: 0, ver: 0, spawnIn: 1, samples: [], paused: false };
   const rnd = (a, b) => a + Math.random() * (b - a);
   const run = () => S.jobs.filter(j => j.state === 'run');
@@ -384,21 +394,20 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   /* ---- timeline ---- */
   const tl = $('tl'), cv = $('cv'), ctx = cv.getContext('2d');
   const els = new Map();
-  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const fontFamily = getComputedStyle(document.body).fontFamily;
   let W = 0, pps = 10, nx = 0;
   tl.style.setProperty('--tlh', TLH + 'px'); tl.style.setProperty('--laneh', LANEH + 'px');
   AG.forEach(([c, w], i) => {
     const d = document.createElement('div');
-    d.innerHTML = `<div class="lane" style="--c:var(--${c});--lh:24px;top:${i * 24}px"><i class="thin"></i></div>
-      <div class="ag" style="--c:var(--${c});top:${i * 24 + 12}px"><svg viewBox="0 0 64 64"><use href="#blob"/></svg><span>${w}</span></div>`;
+    d.innerHTML = `<div class="lane" style="--c:var(--${c});--lh:${LANE}px;top:${i * LANE}px"><i class="thin"></i></div>
+      <div class="ag" style="--c:var(--${c});top:${(i + .5) * LANE}px"><svg viewBox="0 0 64 64"><use href="#blob"/></svg><span>${w}</span></div>`;
     $('lanes').append(...d.children);
   });
-  $('lanes').insertAdjacentHTML('beforeend', '<span class="lanetag">Agents: no ticket needed</span>');
   const words = ['thinking', 'reading', 'editing', 'reasoning', 'planning', 'reviewing'];
   setInterval(() => { if (!S.paused && !reduce.matches) document.querySelectorAll('.ag span').forEach((s, i) => { s.textContent = words[(Math.floor(S.now / 3) + i * 2) % words.length]; }); }, 1500);
 
   function resize() {
-    W = tl.clientWidth; pps = W / WIN; nx = W * NOWF;
+    W = tl.clientWidth; pps = W / WIN; nx = Math.min(W * NOWF, W - 6.6 * rem); // the labels right of now need room
     const dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = TLH * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     tl.style.setProperty('--nx', nx + 'px'); tl.style.setProperty('--per', (20 / pps) + 's');
     els.forEach((e, id) => e.style.setProperty('--w', S.jobs.find(j => j.id === id).dur * pps + 'px'));
@@ -422,7 +431,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
       e.style.transform = `translateX(${nx + (anchor - S.now) * pps}px)`;
       e.f.style.transform = `scaleX(${p})`; e.rc.style.transform = `translateX(${Math.max(0, bw - 3)}px)`;
       e.tail.style.width = tw + 'px'; e.tail.style.transform = `translateX(${-tw}px)`; 
-      e.classList.toggle('sh', bw > 34); e.classList.toggle('tt', tw > 30 || j.state === 'wait');
+      e.classList.toggle('sh', bw > 34 * k); e.classList.toggle('tt', tw > 30 * k || j.state === 'wait');
     });
     paint();
   }
@@ -440,9 +449,11 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, yl); ctx.clip(); path(); ctx.fillStyle = '#e5503a'; ctx.fill(); ctx.restore();
     path(); ctx.strokeStyle = '#f5ead2'; ctx.lineWidth = 2; ctx.stroke();
     ctx.setLineDash([7, 5]); ctx.strokeStyle = '#e5503a'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(0, yl); ctx.lineTo(W, yl); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = '#f5ead2'; ctx.font = `700 ${.6875 * rem}px "Bricolage Grotesque","Avenir Next",system-ui,sans-serif`;
-    ctx.fillText('OVERLOADED ABOVE THIS LINE (illustrative)', 8, yl - 6);
-    ctx.fillText('Load on your Mac', 8, y0 + 16);
+    ctx.font = `700 ${.6875 * rem}px ${fontFamily}`;
+    const over = ['OVERLOADED ABOVE THIS LINE (illustrative)', 'OVERLOADED ABOVE THIS', 'OVERLOADED'].find(t => ctx.measureText(t).width < W - 16) ?? 'OVERLOADED';
+    ctx.fillStyle = '#33080f'; ctx.fillRect(4, yl - 5 - 13 * k, ctx.measureText(over).width + 8, 15 * k); // dark plate: the red load behind it is too light for cream text
+    ctx.fillStyle = '#f5ead2'; ctx.fillText(over, 8, yl - 4 - 2 * k);
+    ctx.fillText('Load on your Mac', 8, y0 + 4 + 12 * k);
   }
 
   /* ---- board: keyed nodes, updated in place so focus and reading place survive ---- */
@@ -501,7 +512,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     $('full').hidden = alive().length < CAP;
     applyHL();
     if (lost && !lost.isConnected) { // its job ended or started: follow the job, else the next ticket or counter, else Send
-      ($('ctrs').querySelector(`button[data-job="${lost.dataset.job}"]`) || ol.querySelector('button') || $('ctrs').querySelector('button') || $('send')).focus();
+      ($('ctrs').querySelector(`button[data-job="${lost.dataset.job}"]`) || ol.querySelector('button') || $('ctrs').querySelector('button') || $('send')).focus({ preventScroll: true }); // the simulation moved focus, not the reader, so the page must stay put
     }
   }
   function live() {
@@ -527,7 +538,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   $('lim-').addEventListener('click', () => { if (S.on && S.limit > 1) setLimit(S.limit - 1); });
   $('lim+').addEventListener('click', () => { if (S.on && S.limit < 4) setLimit(S.limit + 1); });
   $('sw').addEventListener('click', () => act(() => {
-    S.on = !S.on; $('sw').dataset.on = S.on; $('swt').textContent = S.on ? 'Queue on' : 'Queue off';
+    S.on = !S.on; $('sw').setAttribute('aria-checked', S.on); $('swt').textContent = S.on ? 'on' : 'off';
     admit(); S.ver++;
     say(S.on ? 'Queue on. Running jobs finish, new jobs wait for a counter.' : 'Queue off. Every job starts at once and the load can cross the overloaded line.');
   }));

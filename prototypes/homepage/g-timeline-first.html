@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
 <title>Timeline first: Agent Queue homepage prototype</title>
 <meta name="description" content="Agent Queue is a macOS menu-bar app and agent-heavy CLI. Flip the switch and watch heavy jobs take turns.">
 <link rel="icon" href="../../site/img/icon.png">
@@ -10,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
 <style>
-/* local stand-ins sized to the web fonts, so text does not jump when they arrive */
+/* local stand-ins sized to the web fonts, so text moves less when they arrive */
 @font-face{font-family:"Display stand-in";src:local("Arial Black"),local("Arial-Black");size-adjust:82.7%}
 @font-face{font-family:"Body stand-in";src:local("Arial"),local("ArialMT");font-weight:400 599;size-adjust:104.6%}
 @font-face{font-family:"Body stand-in";src:local("Arial Bold"),local("Arial-BoldMT");font-weight:600 900;size-adjust:101.1%}
@@ -30,10 +31,15 @@ body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opa
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .04 0 0 0 0 .05 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
 img{max-width:100%;height:auto;display:block}
 a{color:inherit}
+a:not(.btn):hover{text-decoration-thickness:3px}
+button:not(.btn,[aria-disabled=true]):active{filter:brightness(.88)}
+#hero-h{scroll-margin-top:1rem}
+.defs{position:absolute}
+.stub a{display:inline-block;padding:.4rem 0}
 h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
 h2{font-size:clamp(2rem,.75rem + 4.2vw,3.6rem)}
 h3{font-size:1.4rem}
-p{margin:0 0 1em;max-width:62ch}
+p{margin:0 0 1em;max-width:58ch}
 p,li{text-wrap:pretty}
 code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
 .wrap{width:min(1120px,100% - 2.5rem);margin-inline:auto}
@@ -56,9 +62,10 @@ header.top{background:var(--ox2);color:var(--cream)}
 header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:1rem;padding:.55rem 0}
 .brand{display:flex;align-items:center;gap:.6rem;font-family:var(--display);font-size:1.3rem;text-decoration:none;margin-inline-end:auto}
 .brand img{width:34px;height:34px;border-radius:9px}
-header.top nav ul{display:flex;gap:1.2rem;font-weight:600;list-style:none;margin:0;padding:0}
+header.top nav ul{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;font-weight:600;list-style:none;margin:0;padding:0}
 header.top nav a{padding:.6rem 0;text-underline-offset:4px}
-@media(max-width:43.75em){header.top nav{display:none}}
+/* the hero right below has the same Download link */
+@media(max-width:43.75em){header.top .btn{display:none}}
 
 .hero{background:var(--ox);color:var(--cream);padding:1.4rem 0 3.4rem;position:relative;overflow:hidden;
   background-image:radial-gradient(circle,rgba(233,181,60,.16) 1.6px,transparent 2.2px);background-size:11px 11px}
@@ -76,8 +83,9 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .thumb{position:absolute;inset:3px auto 3px 3px;width:calc(50% - 3px);border-radius:999px;background:var(--gold)}
 .switch[data-m=turns] .thumb{transform:translateX(100%)}
 .switch button{position:relative;border:0;background:none;color:var(--cream);font:400 clamp(1rem,.75rem + 1vw,1.55rem)/1.05 var(--display);cursor:pointer;border-radius:999px;padding:0 .5rem}
+.switch button[aria-pressed=false]:hover{color:var(--gold)}
 .switch button[aria-pressed=true]{color:var(--ink)}
-.flip{position:absolute;right:14px;top:-17px;background:var(--tom);color:var(--ink);font:800 .78rem/1 var(--body);letter-spacing:.1em;text-transform:uppercase;padding:.4rem .6rem;border:3px solid var(--ink);transform:rotate(3deg);pointer-events:none}
+.flip{position:absolute;right:14px;bottom:calc(100% - 14px);background:var(--tom);color:var(--ink);font:800 .78rem/1 var(--body);letter-spacing:.1em;text-transform:uppercase;padding:.4rem .6rem;border:3px solid var(--ink);transform:rotate(3deg);pointer-events:none}
 .ctl{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;font-weight:800;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em}
 .step{display:flex;align-items:center;border:3px solid var(--ink);border-radius:999px;background:var(--cream)}
 .step .dn{border-radius:999px 0 0 999px}.step .up{border-radius:0 999px 999px 0}
@@ -88,10 +96,9 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .chart{margin-top:.6rem}
 .chart svg{display:block;width:100%;height:auto;overflow:visible}
 .chart text{font-family:var(--body);fill:var(--ink)}
+.chart .tl-t,.chart .tl-o{stroke:var(--cream);stroke-width:5px;stroke-linejoin:round;paint-order:stroke}
 
-.ghost{fill:none;stroke:var(--ink);stroke-width:2;stroke-dasharray:5 4;transition:opacity .3s var(--out)}
-.ridge{transition:opacity .25s var(--out)}
-
+.ghost{fill:none;stroke:var(--ink);stroke-width:2;stroke-dasharray:5 4}
 @keyframes bob{to{transform:translateY(-3px)}}
 .tl-t{font-size:.8125rem;font-weight:700}
 .tl-b{font-size:.8125rem;font-weight:800}
@@ -101,7 +108,7 @@ header.top nav a{padding:.6rem 0;text-underline-offset:4px}
 .k-thin{width:1.8rem;border-top:2px solid var(--ink)}
 .k-job{width:1.6rem;height:.8rem;background:var(--gold);border:2px solid var(--ink);border-radius:3px}
 .k-hot{width:1.8rem;height:.45rem;background:var(--tom);border:2px solid var(--ink);border-radius:3px}
-.status{margin:.7rem 0 .2rem;font-weight:700;border-left:6px solid var(--tom);padding-left:.7rem;max-width:80ch}
+.status{margin:.7rem 0 .2rem;font-weight:700;border-left:6px solid var(--tom);padding-left:.7rem}
 .illus{font-size:.88rem;margin:0}.board .illus{margin-top:.9rem}
 
 /* sections */
@@ -120,7 +127,7 @@ section.s{padding:4rem 0 4.5rem;position:relative}
 .steps>li{border:4px solid var(--ink);padding:1.2rem 1.3rem;box-shadow:8px 8px 0 var(--ink);background:var(--cream);min-width:0}
 .steps>li:nth-child(2){background:var(--paper)}
 .steps>li:nth-child(3){background:var(--gold)}
-.steps .n{font:400 3.6rem/.9 var(--display);color:var(--tom);text-shadow:3px 3px 0 var(--ink);display:block;margin-bottom:.4rem}
+.steps .n{font:400 3.6rem/.9 var(--display);color:var(--ox);text-shadow:3px 3px 0 var(--tom);display:block;margin-bottom:.4rem}
 .steps h3{margin-bottom:.5rem}
 .steps p{margin:0 0 .6rem}
 pre{margin:.6rem 0 0;background:var(--ink);color:var(--cream);padding:.9rem;overflow-x:auto;font:.82rem/1.6 var(--code);border-radius:6px}
@@ -203,6 +210,8 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
   .btn{transition:transform .12s var(--out)}
   .thumb{transition:transform .35s var(--out)}
   .blk{transition:transform .8s var(--out)}
+  .ghost{transition:opacity .3s var(--out)}
+  .ridge{transition:opacity .25s var(--out)}
   .bob{animation:bob 1.6s ease-in-out var(--at,0s) infinite alternate}
   .serving b.pop{animation:pop .45s var(--out)}
   .cn .prog i{transition:transform .9s linear}
@@ -212,9 +221,10 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 /* Windows High Contrast: state that is drawn with a background needs a system color */
 @media (forced-colors:active){
   [aria-pressed=true]{forced-color-adjust:none;background:Highlight!important;color:HighlightText!important;border-color:Highlight}
+  :focus-visible{outline:3px solid CanvasText!important;outline-offset:3px}
   [aria-disabled=true]{color:GrayText!important}
   .thumb{display:none}
-  .chart svg,.mode svg,.legend i,.cn .prog,.prog i,.tk b{forced-color-adjust:none}
+  .chart svg,.mode svg,.legend i,.cn .prog,.prog i{forced-color-adjust:none}
   .chart svg{background:var(--cream)}
   .legend i{border-color:CanvasText!important}
   .cn.me{outline:3px solid Highlight}
@@ -227,7 +237,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 <header class="top">
   <div class="wrap">
     <a class="brand" href="#main"><img src="../../site/img/icon.png" alt="" width="34" height="34">Agent Queue</a>
-    <nav aria-label="Primary"><ul role="list"><li><a href="#how">How it works</a></li><li><a href="#queue">Take a number</a></li><li><a href="#modes">Modes</a></li></ul></nav>
+    <nav aria-label="Primary"><ul><li><a href="#how">How it works</a></li><li><a href="#queue">Take a number</a></li><li><a href="#modes">Modes</a></li></ul></nav>
     <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download<span class="sr"> for macOS</span></a>
   </div>
 </header>
@@ -266,7 +276,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
         <button class="btn pausebtn" type="button" aria-pressed="false">Pause motion</button>
       </div>
       <div class="chart" id="tlhost">
-        <svg id="tl" role="img" aria-labelledby="tl-t tl-d"><title id="tl-t">Four agents and the heavy jobs they start</title><desc id="tl-d">Four rows, one per agent. Thin lines are thinking and editing. Chunky blocks are heavy jobs. Below, a ridge shows load over time, turning red above a fixed overloaded line.</desc></svg>
+        <svg id="tl" role="img" aria-labelledby="tl-t" aria-describedby="tl-d"><title id="tl-t">Four agents and the heavy jobs they start</title><desc id="tl-d">Four rows, one per agent. Thin lines are thinking and editing. Chunky blocks are heavy jobs. Below, a ridge shows load over time, turning red above a fixed overloaded line.</desc></svg>
       </div>
       <ul class="legend" role="list" aria-label="Legend">
         <li><i class="k-thin"></i>Thinking, reading, editing. Never waits.</li>
@@ -282,7 +292,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
 <section class="s pink light" id="how">
   <div class="wrap">
     <p class="kick">Three steps</p>
-    <h2 id="how-h">One word in front of the command</h2>
+    <h2>One word in front of the command</h2>
     <ol class="steps" role="list">
       <li><span class="n" aria-hidden="true">1</span><h3>Wrap it</h3><p>Put <code>agent-heavy</code> in front of the heavy command. It keeps the working directory, arguments and environment.</p>
         <pre role="region" tabindex="0" aria-label="Example agent-heavy commands"><code>agent-heavy run --label "Build and unit tests" -- npm run build
@@ -332,7 +342,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
 <section class="s gold light">
   <div class="wrap">
     <p class="kick">The real thing</p>
-    <h2 id="see-h">Menu bar on the Mac. Dashboard on the phone.</h2>
+    <h2>Menu bar on the Mac. Dashboard on the phone.</h2>
     <div class="shots">
       <figure class="pol"><img src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting."><figcaption>The menu bar</figcaption></figure>
       <div class="txt">
@@ -347,7 +357,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
 <section class="s cream light" id="modes">
   <div class="wrap">
     <p class="kick">Three modes</p>
-    <h2 id="modes-h">How strict should the turns be?</h2>
+    <h2>How strict should the turns be?</h2>
     <div class="modes">
       <article class="mode"><h3>Fixed<span class="tag">DEFAULT</span></h3>
         <svg data-strip="fixed" viewBox="0 0 240 84" aria-hidden="true"></svg>
@@ -367,7 +377,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
   <div class="wrap split">
     <div>
       <p class="kick">Agents and lanes</p>
-      <h2 id="ag-h">Tell your agents. Give them lanes.</h2>
+      <h2>Tell your agents. Give them lanes.</h2>
       <p>In the app, open <b>Agent integration</b> to add queue instructions for Codex and Claude Code, or run <code>agent-heavy agents install --runner codex</code>. It is optional. The instructions guide agents. They do not intercept commands.</p>
       <p>Plugins can add lanes: named queues with their own parallel limit and priority. For recurring jobs the queue learns each workload's CPU and memory. There is no host memory quota.</p>
     </div>
@@ -379,7 +389,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
   <div class="wrap">
     <div class="ticket light">
       <div class="main">
-        <h2 id="dl-h">Take your turn. It's free.</h2>
+        <h2>Take your turn. It's free.</h2>
         <ul role="list">
           <li>macOS 15 or later</li><li>Apple Silicon and Intel</li><li>Open the DMG, drag to Applications</li><li>Developer ID signed and notarized</li><li>MIT licensed</li>
         </ul>
@@ -389,12 +399,12 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     </div>
   </div>
 </section>
+<p class="sr" id="live" role="status"></p>
 </main>
 
 <footer><div class="wrap"><span>Agent Queue. MIT licensed.</span><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></div></footer>
-<p class="sr" id="live" role="status"></p>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
   <defs>
     <g id="face"><circle cx="24" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="25" cy="29" r="2.6" fill="#1e0a0e"/><circle cx="41" cy="29" r="2.6" fill="#1e0a0e"/><path d="M25 43q7 6 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
     <path id="body" d="M9 53C3 30 13 7 32 7s29 23 23 46C47 61 17 61 9 53Z" stroke="#1e0a0e" stroke-width="3.5"/>
@@ -442,8 +452,9 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
   function build() {
     const W = Math.floor(host.clientWidth); if (!W) return;
     lastW = W;
-    const mob = W < 640, H = mob ? 24 : 30, P = mob ? 62 : 54, X0 = mob ? 48 : 150, X1 = W - 14, u = mob ? 22 : 26;
-    const row0 = mob ? 36 : 28, rowsEnd = row0 + 3 * P + H / 2 + 14, loadTop = rowsEnd + 14, BASE = loadTop + 4 * u + 16, Ht = BASE + 24;
+    const k = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16; // room for labels follows the text size
+    const mob = W < 640 * k, H = mob ? 24 : 30 * k, P = mob ? 36 + 26 * k : 54 * k, X0 = mob ? 48 : 52 + 98 * k, X1 = W - 14, u = (mob ? 16 : 20) + 6 * k;
+    const row0 = mob ? 10 + 26 * k : 28 * k, rowsEnd = row0 + 3 * P + H / 2 + 14, loadTop = rowsEnd + 14 * k, BASE = loadTop + 4 * u + 16, Ht = BASE + 10 + 14 * k;
     G = { mob, H, P, X0, X1, u, row0, BASE, sx: t => X0 + (X1 - X0) * t / T };
     svg.setAttribute('viewBox', `0 0 ${W} ${Ht}`); svg.style.height = Ht + 'px';
     [...svg.querySelectorAll(':scope > :not(title):not(desc)')].forEach(n => n.remove());
@@ -458,11 +469,8 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
       if (!mob) svgEl('text', { x: 52, y: y + 5, class: 'tl-t' }, svg).textContent = 'Agent ' + (i + 1);
     }
     const lab = (txt, y, cls) => { svgEl('text', { x: X1, y, 'text-anchor': 'end', class: cls }, svg).textContent = txt; };
-    lab(mob ? 'Mac load' : 'Mac load (illustrative)', loadTop + 4, 'tl-t');
     const oy = BASE - (OVER + .3) * u;
     svgEl('line', { x1: X0, x2: X1, y1: oy, y2: oy, stroke: '#a3281b', 'stroke-width': 2.5, 'stroke-dasharray': '7 5' }, svg);
-    lab(mob ? 'Overloaded' : 'Overloaded above this line', oy - 7, 'tl-o');
-    svgEl('text', { x: X1, y: BASE + 20, 'text-anchor': 'end', class: 'tl-t' }, svg).textContent = 'time →';
     ridge = svgEl('g', { class: 'ridge' }, svg);
     const area = svgEl('path', { fill: '#1e0a0e', 'fill-opacity': .1 }, ridge);
     const hotA = svgEl('path', { fill: '#e5503a', 'fill-opacity': .5, 'clip-path': 'url(#hot)' }, ridge);
@@ -470,13 +478,16 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     const core = svgEl('path', { fill: 'none', stroke: '#f5ead2', 'stroke-width': 5, 'stroke-linejoin': 'round' }, ridge);
     const hotC = svgEl('path', { fill: 'none', stroke: '#e5503a', 'stroke-width': 5, 'stroke-linejoin': 'round', 'clip-path': 'url(#hot)' }, ridge);
     ridgeEls = { area, hotA, out, core, hotC };
+    lab(mob ? 'Mac load' : 'Mac load (illustrative)', loadTop + 4, 'tl-t');
+    if (W > 250 * k) lab(mob ? 'Overloaded' : 'Overloaded above this line', oy - 7, 'tl-o'); // large text on a phone would cover the graph; the legend names the line
+    lab('time →', BASE + 6 + 14 * k, 'tl-t');
     ghosts = JOBS.map(j => { const w = G.sx(j[2] + j[3]) - G.sx(j[2]); return svgEl('rect', { class: 'ghost', x: G.sx(j[2]), y: row0 + j[0] * P - H / 2, width: w, height: H, rx: 6, style: 'opacity:0' }, svg); });
     blk = JOBS.map(j => {
       const w = G.sx(j[2] + j[3]) - G.sx(j[2]);
       const g = svgEl('g', { class: 'blk' }, svg);
       svgEl('rect', { x: 3, y: 3, width: w, height: H, rx: 6, fill: '#1e0a0e' }, g);
       svgEl('rect', { x: 0, y: 0, width: w, height: H, rx: 6, fill: COL[j[0]], stroke: '#1e0a0e', 'stroke-width': 3 }, g);
-      const t = svgEl('text', mob ? { x: 0, y: -6, class: 'tl-b' } : { x: 10, y: H / 2 + 5, class: 'tl-b' }, g); t.textContent = j[1];
+      const t = svgEl('text', mob ? { x: 0, y: -6, class: 'tl-b' } : { x: 10, y: H / 2 + 5 * k, class: 'tl-b' }, g); t.textContent = j[1];
       g.style.transition = 'none'; return g;
     });
     update(false);
