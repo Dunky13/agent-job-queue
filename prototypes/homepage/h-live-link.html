@@ -3,56 +3,61 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent Queue: Agents think in parallel. Builds take turns.</title>
+<title>Live link: Agent Queue homepage prototype</title>
 <meta name="description" content="Agent Queue is a macOS menu-bar app and agent-heavy CLI. Agents think in parallel. Builds take turns.">
 <link rel="icon" href="../../site/img/icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
 <style>
+/* local stand-ins sized to the web fonts, so text does not jump when they arrive */
+@font-face{font-family:"Display stand-in";src:local("Arial Black"),local("Arial-Black");size-adjust:82.7%}
+@font-face{font-family:"Body stand-in";src:local("Arial"),local("ArialMT");font-weight:400 599;size-adjust:104.6%}
+@font-face{font-family:"Body stand-in";src:local("Arial Bold"),local("Arial-BoldMT");font-weight:600 900;size-adjust:101.1%}
 :root{
   --ox:#4a0e1a; --ox2:#33080f; --gold:#e9b53c; --cream:#f5ead2; --paper:#ecdcb8;
   --tom:#e5503a; --pink:#f1a7b6; --ink:#1e0a0e; --sage:#8fb08a;
-  --display:"Bagel Fat One","Arial Black","Impact",sans-serif;
-  --body:"Bricolage Grotesque","Avenir Next","Segoe UI",system-ui,sans-serif;
+  --display:"Bagel Fat One","Display stand-in","Arial Black","Impact",sans-serif;
+  --body:"Bricolage Grotesque","Body stand-in","Avenir Next","Segoe UI",system-ui,sans-serif;
   --code:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:var(--barh,5rem)}
-body{margin:0;background:var(--ox);color:var(--cream);font:1.0625rem/1.5 var(--body);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+html{scroll-padding-top:var(--barh,5rem)}
+body{margin:0;background:var(--ox);color:var(--cream);font:1.0625rem/1.5 var(--body);overflow-x:clip;overflow-wrap:break-word;-webkit-font-smoothing:antialiased}
 body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opacity:.13;mix-blend-mode:multiply;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .04 0 0 0 0 .05 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
 img{max-width:100%;height:auto;display:block}
 a{color:inherit}
 h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
 p{margin:0 0 1em;max-width:62ch}
+p,li{text-wrap:pretty}
 code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
 .wrap{width:min(1160px,100% - 2.5rem);margin-inline:auto}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sr:where(:not(:focus-within,:active)){position:absolute!important;clip-path:inset(50%)!important;overflow:hidden!important;width:1px!important;height:1px!important;margin:-1px!important;padding:0!important;border:0!important;white-space:nowrap!important}
 .skip{position:absolute;left:.5rem;top:-4rem;z-index:100;background:var(--gold);color:var(--ink);padding:.7rem 1rem;font-weight:700;border:3px solid var(--ink)}
-.skip:focus{top:.5rem}
+.skip:focus-visible{top:.5rem}
 body :focus-visible{outline:3px solid var(--ink);outline-offset:3px;box-shadow:0 0 0 3px var(--gold)}
 
 .btn{font:700 1rem/1 var(--body);padding:.9rem 1.2rem;min-height:48px;border:3px solid var(--ink);border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
-  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s ease-out}
-.btn:hover{transform:translate(-2px,-2px)}
+  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink)}
 .btn:hover:not(:focus-visible){box-shadow:6px 6px 0 var(--ink)}
-.btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
+.btn:active{box-shadow:1px 1px 0 var(--ink)}
 .btn[aria-pressed=true]{background:var(--ink);color:var(--gold);border-color:var(--gold)}
 .btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
 
 header.top{background:var(--ox2)}
 header.top .wrap{display:flex;align-items:center;gap:1rem;padding:.5rem 0;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:.6rem;font-family:var(--display);font-size:1.3rem;text-decoration:none;margin-right:auto}
+.brand{display:flex;align-items:center;gap:.6rem;font-family:var(--display);font-size:1.3rem;text-decoration:none;margin-inline-end:auto}
 .brand img{width:34px;height:34px;border-radius:9px}
-.menu{display:flex;gap:1.1rem;align-items:center;font-weight:600}
+.menu ul{display:flex;flex-wrap:wrap;gap:1.1rem;align-items:center;font-weight:600;list-style:none;margin:0;padding:0}
 .menu a:not(.btn){padding:.6rem 0;text-underline-offset:4px}
 .menu .btn{min-height:44px;padding:.6rem 1rem}
 
 /* headline band */
 .band{background:var(--ox);padding:1.4rem 0 1.6rem;background-image:radial-gradient(circle,rgba(233,181,60,.16) 1.6px,transparent 2.2px);background-size:11px 11px}
 .stamp{display:inline-block;font:800 .78rem/1 var(--body);letter-spacing:.12em;text-transform:uppercase;background:var(--tom);color:var(--ink);padding:.45rem .7rem;border:3px solid var(--ink);transform:rotate(-2deg);margin-bottom:.9rem;box-shadow:3px 3px 0 var(--gold)}
-h1{font-size:clamp(2.1rem,4.6vw,3.7rem);text-shadow:.045em .05em 0 var(--tom);letter-spacing:-.01em}
+h1{font-size:clamp(2.1rem,.75rem + 3.4vw,3.7rem);text-shadow:.045em .05em 0 var(--tom);letter-spacing:-.01em}
 h1 em{font-style:normal;color:var(--gold);text-shadow:.045em .05em 0 var(--ox2)}
 .cta{display:flex;gap:.9rem 1.2rem;flex-wrap:wrap;align-items:center;margin-top:1.1rem}
 .fine{margin:0;font-size:.92rem}
@@ -62,9 +67,9 @@ h1 em{font-style:normal;color:var(--gold);text-shadow:.045em .05em 0 var(--ox2)}
 .work{background:var(--ox);padding:0 0 2rem}
 .bar{position:sticky;top:0;z-index:30;background:var(--ox2);border-block:3px solid var(--ink);padding:.6rem 0}
 .bar .in{display:flex;flex-wrap:wrap;gap:.6rem 1.2rem;align-items:center;width:min(1700px,100% - 1.5rem);margin-inline:auto}
-.ctl{display:flex;align-items:center;gap:.5rem;font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em}
 .step{display:flex;align-items:center;border:3px solid var(--cream);border-radius:999px;background:var(--ink)}
-.step button{width:44px;height:42px;border:0;background:var(--gold);font:800 1.4rem/1 var(--body);cursor:pointer;color:var(--ink)}
+.step button{min-width:44px;min-height:42px;border:0;background:var(--gold);font:800 1.4rem/1 var(--body);cursor:pointer;color:var(--ink)}
 .step button:first-child{border-radius:999px 0 0 999px}
 .step button:last-child{border-radius:0 999px 999px 0}
 .step button:hover:not([aria-disabled=true]){background:var(--tom)}
@@ -77,7 +82,7 @@ h1 em{font-style:normal;color:var(--gold);text-shadow:.045em .05em 0 var(--ox2)}
 .why{font-size:.78rem;font-weight:700;text-transform:none;letter-spacing:0}
 .full{margin:0;font-weight:700;font-size:.85rem}
 .grid{display:grid;gap:1.3rem;width:min(1700px,100% - 1.5rem);margin:1.3rem auto 0}
-@media(min-width:960px){.grid{grid-template-columns:minmax(330px,36%) 1fr;align-items:stretch}}
+@media(min-width:60em){.grid{grid-template-columns:minmax(330px,36%) 1fr;align-items:stretch}}
 .card{border:4px solid var(--ink);box-shadow:8px 8px 0 var(--tom);padding:.9rem;min-width:0}
 .board{background:var(--cream);color:var(--ink)}
 .tlc{background:var(--ox2);box-shadow:8px 8px 0 var(--gold)}
@@ -104,10 +109,10 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .prog{display:block;height:8px;border:2px solid var(--ink);background:var(--cream);margin-top:.3rem;overflow:hidden}
 .prog i{display:block;height:100%;background:var(--c);transform-origin:left;transform:scaleX(0)}
 .board h4{margin:0 0 .5rem;font:800 .78rem/1 var(--body);text-transform:uppercase;letter-spacing:.08em}
-.tickets{list-style:none;margin:0;padding:0;display:grid;gap:.55rem}
-.tk{width:100%;text-align:left;display:flex;align-items:center;gap:.6rem;background:var(--paper);border:3px solid var(--ink);padding:.3rem .6rem;font-weight:700;font-size:.9rem;box-shadow:3px 3px 0 var(--ink);min-width:0}
+.tickets{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:.55rem}
+.tk{width:100%;text-align:start;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;background:var(--paper);border:3px solid var(--ink);padding:.3rem .6rem;font-weight:700;font-size:.9rem;box-shadow:3px 3px 0 var(--ink);min-width:0}
 .tk .tn{border-radius:0;flex:none}
-.tk .lbl{flex:1}
+.tk .lbl{flex:1 1 5rem;min-width:0}
 .tk .wt{font-size:.8rem;flex:none}
 .none{margin:0;font-weight:700}
 .ctr.hl,.tk.hl{outline:4px solid var(--tom);outline-offset:3px}
@@ -120,18 +125,18 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .nowline span{position:absolute;top:calc(var(--laneh) - 19px);left:6px;font:800 .72rem/1.4 var(--body);background:var(--gold);color:var(--ink);padding:0 .4rem;border-radius:4px;text-transform:uppercase}
 .lanes{position:absolute;left:0;right:0;top:0;height:var(--laneh)}
 .lane{position:absolute;left:0;width:var(--nx);height:var(--lh);overflow:hidden}
-.lane .thin{position:absolute;left:0;top:50%;height:3px;width:calc(100% + 40px);background:repeating-linear-gradient(90deg,var(--c) 0 14px,transparent 14px 20px);animation:thin var(--per,1.5s) linear infinite}
+.lane .thin{position:absolute;left:0;top:50%;height:3px;width:calc(100% + 40px);background:repeating-linear-gradient(90deg,var(--c) 0 14px,transparent 14px 20px)}
 @keyframes thin{to{transform:translateX(-20px)}}
 .ag{position:absolute;left:var(--nx);width:0;z-index:4}
-.ag svg{position:absolute;left:-14px;top:50%;margin-top:-13px;width:28px;height:28px;overflow:visible;animation:bob .9s ease-in-out infinite}
+.ag svg{position:absolute;left:-14px;top:50%;margin-top:-13px;width:28px;height:28px;overflow:visible}
 @keyframes bob{50%{transform:translateY(-4px)}}
 .ag span{position:absolute;left:20px;top:50%;margin-top:-9px;font:700 .72rem/1.4 var(--body);white-space:nowrap;background:var(--cream);color:var(--ink);padding:0 .4rem;border-radius:99px;border:2px solid var(--ink)}
-.lanetag{position:absolute;left:6px;bottom:3px;font:700 .72rem/1.3 var(--body);color:var(--cream)}
-.blk{position:absolute;left:0;top:0;width:0;height:20px;cursor:default;will-change:transform;z-index:2}
+.lanetag{position:absolute;left:6px;bottom:2px;font:700 .72rem/1.3 var(--body);color:var(--cream)}
+.blk{position:absolute;left:0;top:0;width:0;height:20px;cursor:default;z-index:2}
 .blk .f{position:absolute;left:0;top:0;height:100%;width:var(--w);background:var(--c);border-block:3px solid var(--cream);transform-origin:left;transform:scaleX(0)}
 .blk .lc,.blk .rc{position:absolute;top:0;height:100%;width:3px;background:var(--cream);left:0}
 .blk .n,.blk .tn{position:absolute;top:0;font:400 .85rem/20px var(--display);color:var(--ink);opacity:0;white-space:nowrap}
-.blk .n{left:7px}
+.blk .n{left:7px;z-index:1}
 .blk.sh .n{opacity:1}
 .blk .tail{position:absolute;left:0;top:50%;height:0;border-top:3px dashed var(--c);margin-top:-1px}
 .blk .tn{left:3px;top:-10px;background:var(--c);padding:0 .3rem;border-radius:4px;font-size:.8rem}
@@ -141,13 +146,15 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .tlc .cap{margin:.6rem 0 0;font-size:.88rem}
 .key{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;margin:0 0 .7rem;padding:0;list-style:none;font-size:.88rem;font-weight:600}
 .key i{display:inline-block;width:1.6rem;height:.6rem;vertical-align:middle;margin-right:.35rem}
+.key .k-wait{border-top:3px dashed var(--cream);height:0}.key .k-run{background:var(--gold);border-block:3px solid var(--cream);height:.9rem}.key .k-hot{background:var(--tom)}
+.gap{margin-top:1rem}.flat{margin:0}
 .note{margin:1rem auto 0;width:min(1700px,100% - 1.5rem);font-weight:700;font-size:.92rem}
 .note span{background:var(--gold);color:var(--ink);padding:.2rem .6rem;border:2px solid var(--ink);display:inline-block;transform:rotate(-1deg)}
 .paused *,.paused *::before{animation-play-state:paused!important;transition:none!important}
 
 /* how it works */
 .prog-sheet{background:var(--gold);color:var(--ink);clip-path:polygon(0 18px,100% 0,100% 100%,0 100%);margin-top:-18px;padding:5rem 0 4rem;position:relative}
-.prog-sheet h2{font-size:clamp(2.6rem,9vw,6rem);color:var(--ox);text-shadow:.04em .05em 0 var(--tom)}
+.prog-sheet h2{font-size:clamp(2.6rem,.5rem + 8vw,6rem);color:var(--ox);text-shadow:.04em .05em 0 var(--tom)}
 .entries{list-style:none;margin:2rem 0 2.5rem;padding:0;columns:2 22rem;column-gap:3rem;column-rule:4px dashed var(--ink)}
 .en{break-inside:avoid;padding:1.1rem 0 1.4rem;border-top:4px solid var(--ink)}
 .en .n{font:400 2.6rem/.9 var(--display);color:var(--tom);text-shadow:2px 2px 0 var(--ink);display:block;margin-bottom:.3rem}
@@ -159,55 +166,67 @@ button.ctr,button.tk{font:inherit;color:inherit;cursor:pointer;appearance:none}
 .en li{margin-bottom:.3rem}
 .shot{border:4px solid var(--ink);box-shadow:6px 6px 0 var(--ink);background:var(--ink);max-width:290px}
 .shot.ph{max-width:200px;border-radius:26px;transform:rotate(-2deg)}
-.ticket{display:grid;background:var(--cream);color:var(--ink);border:4px solid var(--ink);border-radius:20px;overflow:hidden;box-shadow:10px 10px 0 var(--tom)}
+.ticket{display:grid;grid-template-columns:minmax(0,1fr);background:var(--cream);color:var(--ink);border:4px solid var(--ink);border-radius:20px;overflow:hidden;box-shadow:10px 10px 0 var(--tom)}
 .ticket .main,.ticket .stub{padding:1.6rem}
 .ticket .stub{background:var(--paper);border-top:4px dashed var(--ox)}
-.ticket h2{font-size:clamp(2rem,5vw,3rem);margin-bottom:.8rem;color:var(--ox);text-shadow:none}
+.ticket h2{font-size:clamp(2rem,1rem + 2.5vw,3rem);margin-bottom:.8rem;color:var(--ox);text-shadow:none}
 .ticket ul{margin:0 0 1.2rem;padding:0;list-style:none;font-weight:700;display:grid;gap:.3rem}
-.ticket ul li::before{content:"\2713\00a0\00a0";color:var(--ox)}
-@media(min-width:860px){.ticket{grid-template-columns:1.5fr 1fr}.ticket .stub{border-top:0;border-left:4px dashed var(--ox);display:flex;flex-direction:column;justify-content:center}}
+.ticket ul li::before{content:"\2713\00a0\00a0";content:"\2713\00a0\00a0" / "";color:var(--ox)}
+@media(min-width:53.75em){.ticket{grid-template-columns:1.5fr 1fr}.ticket .stub{border-top:0;border-left:4px dashed var(--ox);display:flex;flex-direction:column;justify-content:center}}
 footer{background:var(--ink);color:var(--cream);padding:1.6rem 0;font-size:.95rem}
+footer a{padding:.2rem 0}
 footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-between}
 
-@media(max-width:600px){
+@media(max-width:37.5em){
   .bar .in{gap:.5rem .8rem}
-  #send{flex:1 1 auto;order:1;white-space:nowrap}
-  #pause{order:2}
-  #sw,#limgrp{order:3}
-  .full{order:1;flex:1 1 100%}
+  #send{flex:1 1 auto}
+  .full{flex:1 1 100%}
   #sw{min-height:44px}
   .stamp{display:none}
   .band{padding-top:1rem}
   .ctl span.lab{display:none}
   .card{padding:.7rem;box-shadow:5px 5px 0 var(--tom)}
-  .ctrs{grid-template-columns:repeat(2,1fr)}
-  .menu a:not(.btn){display:none}
+  .ctrs{grid-template-columns:repeat(auto-fill,minmax(min(100%,7.5rem),1fr))}
+  .menu li:not(:last-child){display:none}
 }
-@media(prefers-reduced-motion:reduce){
-  html{scroll-behavior:auto}
-  *,*::before,*::after{animation:none!important;transition:none!important}
+
+/* very large text on a phone */
+@media(max-width:17em){
+  .lbl{white-space:normal;overflow-wrap:anywhere}
+}
+/* motion is opt in: without it every element rests in its final state */
+@media (prefers-reduced-motion:no-preference){
+  .btn{transition:transform .12s ease-out}
+  .lane .thin{animation:thin var(--per,1.5s) linear infinite}
+  .ag svg{animation:bob .9s ease-in-out infinite}
+  .btn:hover{transform:translate(-2px,-2px)}
+  .btn:active{transform:translate(3px,3px)}
+}
+/* Windows High Contrast: state that is drawn with a background needs a system color */
+@media (forced-colors:active){
+  [aria-pressed=true]{forced-color-adjust:none;background:Highlight!important;color:HighlightText!important;border-color:Highlight}
+  [aria-disabled=true]{color:GrayText!important}
+  .hl{outline-color:Highlight!important}
+  .tl,.tl *,.key i,.prog,.prog i,.ctr .tn,.tk .tn,.sw .knob{forced-color-adjust:none}
+  .sw .knob{border-color:ButtonText}
 }
 </style>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#hero-h">Skip to content</a>
 
 <header class="top">
   <div class="wrap">
     <a class="brand" href="#"><img src="../../site/img/icon.png" alt="" width="34" height="34">Agent Queue</a>
-    <nav class="menu" aria-label="Primary">
-      <a href="#how">How it works</a>
-      <a href="https://github.com/Dunky13/agent-job-queue">GitHub</a>
-      <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download</a>
-    </nav>
+    <nav class="menu" aria-label="Primary"><ul role="list"><li><a href="#how">How it works</a></li><li><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></li><li><a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download<span class="sr"> for macOS</span></a></li></ul></nav>
   </div>
 </header>
 
 <main id="main">
-<section class="band" aria-labelledby="hero-h">
+<section class="band">
   <div class="wrap">
     <span class="stamp">One Mac. Many agents.</span>
-    <h1 id="hero-h">Agents think in parallel. <em>Builds take turns.</em></h1>
+    <h1 id="hero-h" tabindex="-1">Agents think in parallel. <em>Builds take turns.</em></h1>
     <p class="lede">Agent Queue is a macOS menu-bar app and the agent-heavy CLI.</p>
     <div class="cta">
       <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
@@ -216,11 +235,12 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
   </div>
 </section>
 
-<section class="work" id="work" aria-labelledby="work-h">
+<section class="work" id="work">
   <h2 class="sr" id="work-h">Live queue simulation</h2>
   <div class="bar" id="bar">
     <div class="in" role="group" aria-label="Simulation controls">
       <button class="btn btn-tom" id="send" type="button">Send a heavy job</button>
+      <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
       <p class="full" id="full" hidden>The line is full. Send again when a job finishes.</p>
       <button class="sw" id="sw" type="button" data-on="true"><i class="knob" aria-hidden="true"></i><span id="swt">Queue on</span></button>
       <div class="ctl" id="limgrp"><span class="lab" id="limlab">Parallel limit</span>
@@ -231,7 +251,6 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
         </div>
         <span class="why" id="why" hidden>Not used while the queue is off.</span>
       </div>
-      <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
     </div>
   </div>
 
@@ -241,17 +260,17 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
       <p class="sub">A counter runs one heavy job. More counters, more jobs at once.</p>
       <div class="serving"><small>Now serving</small><div id="nums"></div></div>
       <p id="readout"></p>
-      <ul class="ctrs" id="ctrs" aria-label="Counters"></ul>
+      <ul class="ctrs" role="list" id="ctrs" aria-label="Counters"></ul>
       <h4 id="wh">Waiting, in order</h4>
-      <ol class="tickets" id="tickets" aria-labelledby="wh"></ol>
+      <ol class="tickets" role="list" id="tickets" aria-labelledby="wh"></ol>
       <p class="none" id="none"></p>
     </div>
     <div class="card tlc">
       <h3>The same jobs, over time</h3>
-      <ul class="key" aria-hidden="true">
-        <li><i style="border-top:3px dashed var(--cream);height:0"></i>waiting</li>
-        <li><i style="background:var(--gold);border-block:3px solid var(--cream);height:.9rem"></i>running</li>
-        <li><i style="background:var(--tom)"></i>overloaded: a fixed line</li>
+      <ul class="key" role="list" aria-hidden="true">
+        <li><i class="k-wait"></i>waiting</li>
+        <li><i class="k-run"></i>running</li>
+        <li><i class="k-hot"></i>overloaded: a fixed line</li>
       </ul>
       <div class="tl" id="tl" role="img" aria-label="Timeline of the same jobs over the last 36 seconds. Each ticket waits as a dashed line, then runs as a solid block. A load graph below shows a fixed, illustrative overloaded line.">
         <canvas id="cv" aria-hidden="true"></canvas>
@@ -262,13 +281,13 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
     </div>
   </div>
   <p class="note"><span>Jobs and numbers here are illustrative.</span></p>
-  <p class="sr" id="live" role="status" aria-live="polite"></p>
+  <p class="sr" id="live" role="status"></p>
 </section>
 
-<section class="prog-sheet light" id="how" aria-labelledby="prog-h">
+<section class="prog-sheet light" id="how">
   <div class="wrap">
     <h2 id="prog-h">How it works</h2>
-    <ol class="entries">
+    <ol class="entries" role="list">
       <li class="en"><span class="n" aria-hidden="true">01</span><h3>Wrap a command</h3>
         <p>Put <code>agent-heavy run</code> in front of the heavy one. It keeps the working directory, arguments and environment. Output streams back and you get the command's own exit status.</p>
         <pre role="region" tabindex="0" aria-label="Example agent-heavy commands"><code>agent-heavy run --label "Build and unit tests" -- npm run build
@@ -284,11 +303,11 @@ agent-heavy -- go test -p 2 ./...</code></pre>
         <p>Changing mode never stops a running job.</p></li>
       <li class="en"><span class="n" aria-hidden="true">03</span><h3>Menu bar</h3>
         <img class="shot" src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting.">
-        <p style="margin-top:1rem">Per job: Run next, Start now (runs one job alongside active work without changing the limit), or Cancel.</p>
+        <p class="gap">Per job: Run next, Start now (runs one job alongside active work without changing the limit), or Cancel.</p>
         <p>Separately, Resume releases a paused queue.</p></li>
       <li class="en"><span class="n" aria-hidden="true">04</span><h3>Phone</h3>
         <img class="shot ph" src="../../site/img/phone-queue.webp" width="360" height="780" loading="lazy" alt="The private phone dashboard showing the job queue on a phone screen.">
-        <p style="margin-top:1rem">An optional private dashboard over home Wi-Fi or a VPN.</p></li>
+        <p class="gap">An optional private dashboard over home Wi-Fi or a VPN.</p></li>
       <li class="en"><span class="n" aria-hidden="true">05</span><h3>Agents</h3>
         <p>Thinking, reading and editing never need a ticket. Optional instructions for Codex and Claude Code tell agents to queue their heavy commands. They guide agents. They do not intercept commands.</p></li>
       <li class="en"><span class="n" aria-hidden="true">06</span><h3>Lanes</h3>
@@ -297,13 +316,13 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     <div class="ticket" id="download">
       <div class="main">
         <h2>Download Agent Queue</h2>
-        <ul>
+        <ul role="list">
           <li>macOS 15 or later</li><li>Apple Silicon and Intel</li><li>Open the DMG, drag to Applications</li><li>Developer ID signed and notarized</li><li>MIT licensed</li>
         </ul>
         <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
       </div>
       <div class="stub">
-        <p style="margin:0"><a href="https://github.com/Dunky13/agent-job-queue">Source on GitHub</a></p>
+        <p class="flat"><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></p>
       </div>
     </div>
   </div>
@@ -365,6 +384,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   /* ---- timeline ---- */
   const tl = $('tl'), cv = $('cv'), ctx = cv.getContext('2d');
   const els = new Map();
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
   let W = 0, pps = 10, nx = 0;
   tl.style.setProperty('--tlh', TLH + 'px'); tl.style.setProperty('--laneh', LANEH + 'px');
   AG.forEach(([c, w], i) => {
@@ -373,7 +393,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
       <div class="ag" style="--c:var(--${c});top:${i * 24 + 12}px"><svg viewBox="0 0 64 64"><use href="#blob"/></svg><span>${w}</span></div>`;
     $('lanes').append(...d.children);
   });
-  $('lanes').insertAdjacentHTML('beforeend', '<span class="lanetag" style="bottom:2px">Agents: no ticket needed</span>');
+  $('lanes').insertAdjacentHTML('beforeend', '<span class="lanetag">Agents: no ticket needed</span>');
   const words = ['thinking', 'reading', 'editing', 'reasoning', 'planning', 'reviewing'];
   setInterval(() => { if (!S.paused && !reduce.matches) document.querySelectorAll('.ag span').forEach((s, i) => { s.textContent = words[(Math.floor(S.now / 3) + i * 2) % words.length]; }); }, 1500);
 
@@ -387,7 +407,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   function mkBlock(j) {
     const e = document.createElement('div'); e.setAttribute('aria-hidden', 'true'); e.className = 'blk'; e.dataset.job = j.id;
     e.style.setProperty('--c', `var(--${j.col})`); e.style.setProperty('--w', j.dur * pps + 'px'); e.style.top = LANEH + 4 + j.row * ROWH + 'px';
-    e.innerHTML = `<span class="tail"><b class="tn">#${j.id}</b></span><span class="f"></span><i class="lc"></i><i class="rc"></i><b class="n" style="z-index:1">#${j.id}</b>`;
+    e.innerHTML = `<span class="tail"><b class="tn">#${j.id}</b></span><span class="f"></span><i class="lc"></i><i class="rc"></i><b class="n">#${j.id}</b>`;
     e.f = e.querySelector('.f'); e.rc = e.querySelector('.rc'); e.tail = e.querySelector('.tail');
     e.classList.toggle('hl', shown() === String(j.id)); tl.appendChild(e); els.set(j.id, e); return e;
   }
@@ -420,7 +440,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, yl); ctx.clip(); path(); ctx.fillStyle = '#e5503a'; ctx.fill(); ctx.restore();
     path(); ctx.strokeStyle = '#f5ead2'; ctx.lineWidth = 2; ctx.stroke();
     ctx.setLineDash([7, 5]); ctx.strokeStyle = '#e5503a'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(0, yl); ctx.lineTo(W, yl); ctx.stroke(); ctx.setLineDash([]);
-    ctx.fillStyle = '#f5ead2'; ctx.font = '700 11px "Bricolage Grotesque","Avenir Next",system-ui,sans-serif';
+    ctx.fillStyle = '#f5ead2'; ctx.font = `700 ${.6875 * rem}px "Bricolage Grotesque","Avenir Next",system-ui,sans-serif`;
     ctx.fillText('OVERLOADED ABOVE THIS LINE (illustrative)', 8, yl - 6);
     ctx.fillText('Load on your Mac', 8, y0 + 16);
   }
@@ -481,7 +501,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     $('full').hidden = alive().length < CAP;
     applyHL();
     if (lost && !lost.isConnected) { // its job ended or started: follow the job, else the next ticket or counter, else Send
-      ($('ctrs').querySelector(`button[data-job="${lost.dataset.job}"]`) || ol.querySelector('button') || $('ctrs').querySelector('button') || $('send')).focus({ preventScroll: true });
+      ($('ctrs').querySelector(`button[data-job="${lost.dataset.job}"]`) || ol.querySelector('button') || $('ctrs').querySelector('button') || $('send')).focus();
     }
   }
   function live() {
@@ -499,22 +519,22 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   let t1; const say = m => { $('live').textContent = ''; clearTimeout(t1); t1 = setTimeout(() => { $('live').textContent = m; }, 60); };
   const act = fn => { fn(); render(true); };
 
-  $('send').onclick = () => act(() => {
+  $('send').addEventListener('click', () => act(() => {
     const j = add(true);
     say(!j ? 'Too many jobs in flight. Wait for one to finish.' : j.state === 'run' ? `Ticket ${j.id} sent and starting at a counter.` : `Ticket ${j.id} sent. It waits its turn.`);
-  });
+  }));
   const setLimit = n => act(() => { S.limit = n; admit(); say(`Parallel limit ${n}. ${n < run().length ? 'Running jobs finish first.' : ''}`); });
-  $('lim-').onclick = () => { if (S.on && S.limit > 1) setLimit(S.limit - 1); };
-  $('lim+').onclick = () => { if (S.on && S.limit < 4) setLimit(S.limit + 1); };
-  $('sw').onclick = () => act(() => {
+  $('lim-').addEventListener('click', () => { if (S.on && S.limit > 1) setLimit(S.limit - 1); });
+  $('lim+').addEventListener('click', () => { if (S.on && S.limit < 4) setLimit(S.limit + 1); });
+  $('sw').addEventListener('click', () => act(() => {
     S.on = !S.on; $('sw').dataset.on = S.on; $('swt').textContent = S.on ? 'Queue on' : 'Queue off';
     admit(); S.ver++;
     say(S.on ? 'Queue on. Running jobs finish, new jobs wait for a counter.' : 'Queue off. Every job starts at once and the load can cross the overloaded line.');
-  });
-  $('pause').onclick = () => {
+  }));
+  $('pause').addEventListener('click', () => {
     S.paused = !S.paused; $('pause').setAttribute('aria-pressed', S.paused); document.body.classList.toggle('paused', S.paused);
     say(S.paused ? 'Paused.' : 'Resumed.');
-  };
+  });
 
   /* ---- linked highlight: hover or focus is transient, a press pins ---- */
   const wk = $('work'), pick = e => e.target.closest && e.target.closest('[data-job]');
