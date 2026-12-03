@@ -213,14 +213,9 @@ function start() {
   }));
 
   /* ---------- go ---------- */
-  try {
-    for (let k = 0; k < 4; k++) make(false);
-    setLimit(2, false); build();
-    new ResizeObserver(() => { if (Math.abs(host.clientWidth - lastW) > 2) build(); }).observe(host);
-  } catch (error) {
-    document.documentElement.classList.add("nodemos");
-    throw error;
-  }
+  for (let k = 0; k < 4; k++) make(false);
+  setLimit(2, false); build();
+  new ResizeObserver(() => { if (Math.abs(host.clientWidth - lastW) > 2) build(); }).observe(host);
   setInterval(step, 1000);
   document.documentElement.classList.add("demos");
 }

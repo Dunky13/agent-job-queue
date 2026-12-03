@@ -10,7 +10,7 @@ The public homepage in `site/` now uses prototype G (timeline first), which the 
 - The `agents install` command now shows the required `--runner`. The prefix is shown as `agent-heavy --`, because the CLI rejects `agent-heavy npm ...`. "Job slots" and "concurrency" are gone from the page.
 - Fonts (Bagel Fat One and Bricolage Grotesque, SIL Open Font License 1.1) are served from `site/fonts`, because the site must not load from third parties.
 - `site/404.html` uses the new style. The page has one light color scheme. The old dark theme is gone.
-- The demos, the mode pictures and the "Take a number" link keep their space but stay invisible until `site/home.js` is ready, so a late script moves nothing. Without JavaScript, or when that script fails to load or to start, they take no space. If it hangs, an empty space stays there. Links to a section use only the browser's own scrolling.
+- The demos, the mode pictures and the "Take a number" link keep their space but stay invisible until `site/home.js` is ready. If that script is late, hangs or fails, the space stays empty and the rest of the page works. Without JavaScript they take no space. Links to a section use only the browser's own scrolling.
 
 ## Evidence
 
@@ -20,6 +20,8 @@ The public homepage in `site/` now uses prototype G (timeline first), which the 
 
 ## Limits
 
+- At 200% text on phones, the page below the queue board can still move when the demos appear late, because the waiting line needs more room than reserved.
+- With late fonts, a link to `#download` can stop about 30 px short of the page end.
 - The code that shows the demos has browser checks but no automated test.
 - At 320 px with 200% text a few long words break across two lines.
 - Not tested in Safari or Firefox or with a screen reader.

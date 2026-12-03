@@ -17,7 +17,6 @@
 [hidden]{display:none!important}
 /* the demos keep their space until home.js has set them up, so nothing below them moves */
 :root:not(.demos) [data-demo]{visibility:hidden}
-.nodemos [data-demo]{display:none!important}
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 body{margin:0;background:var(--cream);color:var(--ink);font:1.0625rem/1.55 var(--body);overflow-x:clip;overflow-wrap:break-word;-webkit-font-smoothing:antialiased}
 body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opacity:.13;mix-blend-mode:multiply;
