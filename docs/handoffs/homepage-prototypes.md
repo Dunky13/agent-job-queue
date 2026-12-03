@@ -1,21 +1,28 @@
 # Homepage prototypes handoff
 
-Five throwaway homepage explorations, so a direction can be chosen before the live homepage in `site/` changes.
+Eight throwaway homepage explorations in two rounds, so a direction can be chosen before the live homepage in `site/` changes.
 
 ## Result
 
-- `prototypes/homepage/index.html` links the five variants. Each is one self-contained HTML file that reuses the screenshots in `site/img` by relative path.
+- `prototypes/homepage/index.html` links all variants. Each is one self-contained HTML file that reuses the screenshots in `site/img` by relative path.
 - **A, Take a number:** a deli-counter ticket dispenser in a warm light theme. The visitor takes a ticket and watches counters serve it under a parallel limit of 1 to 4.
 - **B, Departures:** a split-flap departure board in matte dark. A Fixed, Learn or Adaptive control changes the board's status column.
 - **C, Editorial:** a long-read essay in a light serif. One live figure compares heavy jobs with and without the queue.
 - **D, Control panel:** a lab instrument in enamel. It has a host-load dial, a parallel limit knob, an agents fader, a mode lever and a paper-tape event log.
 - **E, The Bouncer (whacky):** "Club Localhost", a risograph poster where a bouncer holds heavy jobs behind a velvet rope. Start now is a VIP pass.
+- **Round 1 feedback:** the owner likes A's queue visual, C's timeline and E's style. The page styles of A and C, all of B, and E's bouncer are out. D was neutral.
+- **F, Queue first:** E's style. The live queue is the hero, from thinking agents to line, counters and done. The timeline follows.
+- **G, Timeline first:** E's style. The timeline is the hero with an "Everyone at once" or "Taking turns" switch. The queue board follows.
+- **H, Live link:** E's style. One simulation drives the queue board and a live timeline side by side, with a queue on or off switch.
 - `prototypes/` sits outside `site/`, which is the only directory Pages publishes, so none of this goes live.
 
 ## Evidence
 
-- All ten loads (five pages at 1440 and 390 px wide) had no console errors, no broken images and no horizontal scroll.
-- Hero, full-page and mobile screenshots were reviewed by eye. Contrast and keyboard paths were not tool-audited.
+- All pages load at 1440 and 390 px wide with no console errors, broken images or horizontal scroll.
+- An axe audit (WCAG A and AA rules) at both widths finds nothing on A to H, except that it flags contrast on F's tickets when it samples them mid-fade. With reduced motion F is clean.
+- A's header Download button had 2.74:1 contrast through round 1. It is fixed in round 2. C's red band followed the parallel limit and is now a fixed illustrative line.
+- For F, G and H, pausing gave two identical frames three seconds apart and no running animations, and reduced motion left no running animations.
+- No screen-reader pass was done. Round 1 full-page screenshots were viewed for D and E only.
 
 ## Limits
 

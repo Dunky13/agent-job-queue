@@ -311,6 +311,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
   var X0=84,X1=790,T=170,LANES=4,LY=44,LTOP=36,BASE=322,UNIT=22,H=16;
   // agent, desired start, duration (abstract time)
   var JOBS=[[0,10,20],[1,14,22],[2,18,18],[3,22,20],[0,70,18],[1,74,20],[2,78,16],[3,82,18]];
+  var HEAVY=2; // illustrative: where the red band starts, unrelated to the parallel limit
   var state={queue:false,limit:2};
   function sx(t){return X0+(X1-X0)*t/T}
   function el(n,a,p){var e=document.createElementNS(NS,n);for(var k in a)e.setAttribute(k,a[k]);(p||svg).appendChild(e);return e}
@@ -367,22 +368,23 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
       var c=loadAt(sch,br[i]),a=sx(br[i]),b=sx(br[i+1]);
       peak=Math.max(peak,c);
       d+=(i?"L":"M")+a+","+loadY(c)+"L"+b+","+loadY(c);
-      if(c>L){
-        el("rect",{class:"over",x:a,width:b-a,y:loadY(c),height:(c-L)*UNIT},overG);
+      if(c>HEAVY){
+        el("rect",{class:"over",x:a,width:b-a,y:loadY(c),height:(c-HEAVY)*UNIT},overG);
         el("line",{class:"overline",x1:a,x2:b,y1:loadY(c),y2:loadY(c)},overG);
       }
     }
     loadP.setAttribute("d",d);
+    limL.style.display=limT.style.display=state.queue?"":"none";
     limL.setAttribute("y1",loadY(L));limL.setAttribute("y2",loadY(L));
     limT.setAttribute("y",loadY(L)-5);limT.textContent="Parallel limit "+L;
     jobs.forEach(function(j,k){
-      var o=sch[k],over=loadAt(sch,o.s+0.01)>L&&!state.queue;
+      var o=sch[k],over=loadAt(sch,o.s+0.01)>HEAVY;
       j.classList.toggle("hot",over);
     });
     var waited=sch.filter(function(o){return o.s>o.d}).length;
     var msg=state.queue
-      ?"With Agent Queue at a parallel limit of "+L+": at most "+peak+" heavy job"+(peak===1?"":"s")+" run at once, never above the limit. "+waited+" of 8 jobs waited their turn, and every job still ran."
-      :"Without the queue at a parallel limit of "+L+": up to "+peak+" heavy jobs run at once"+(peak>L?", so many heavy jobs overlap and the load line enters the red band of heavy load.":", so the load stays out of the red band.");
+      ?"With Agent Queue at a parallel limit of "+L+": at most "+peak+" heavy job"+(peak===1?"":"s")+" run at once, never above the limit. "+waited+" of 8 jobs waited their turn, and every job still ran."+(peak>HEAVY?" At this limit the load still reaches the red band.":"")
+      :"Without the queue: up to "+peak+" heavy jobs run at once"+", so they overlap and the load line enters the red band of heavy load.";
     document.getElementById("status").textContent=msg;
     document.getElementById("lim-val").textContent=L;
     document.getElementById("lim-dn").setAttribute("aria-disabled",String(L<=1));

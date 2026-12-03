@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Queue: Agents think in parallel. Builds take turns.</title>
+<meta name="description" content="Agent Queue is a macOS menu-bar app and agent-heavy CLI. Agents think in parallel. Builds take turns.">
+<link rel="icon" href="../../site/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ox:#4a0e1a; --ox2:#33080f; --gold:#e9b53c; --cream:#f5ead2; --paper:#ecdcb8;
+  --tom:#e5503a; --pink:#f1a7b6; --ink:#1e0a0e; --sage:#8fb08a;
+  --display:"Bagel Fat One","Arial Black","Impact",sans-serif;
+  --body:"Bricolage Grotesque","Avenir Next","Segoe UI",system-ui,sans-serif;
+  --code:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--cream);color:var(--ink);font:1.0625rem/1.55 var(--body);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opacity:.13;mix-blend-mode:multiply;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .04 0 0 0 0 .05 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
+img{max-width:100%;height:auto;display:block}
+a{color:inherit}
+h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
+h2{font-size:clamp(2.1rem,6vw,4rem)}
+h3{font-size:1.5rem}
+p{margin:0 0 1em;max-width:62ch}
+code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
+.wrap{width:min(1180px,100% - 2.5rem);margin-inline:auto}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;left:.5rem;top:-4rem;z-index:100;background:var(--gold);color:var(--ink);padding:.7rem 1rem;font-weight:700;border:3px solid var(--ink)}
+.skip:focus{top:.5rem}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px;box-shadow:0 0 0 6px var(--gold)}
+.paused *,.paused *::before{animation-play-state:paused!important}
+
+/* buttons */
+.btn{font:700 1rem/1 var(--body);padding:.95rem 1.2rem;min-height:48px;border:3px solid var(--ink);border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
+  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s ease-out,box-shadow .12s ease-out}
+.btn:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
+.btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
+.btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
+.btn-line{background:transparent;color:var(--cream);border-color:var(--cream);box-shadow:4px 4px 0 var(--tom)}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--gold)}
+
+/* header */
+header.top{background:var(--ox2);color:var(--cream)}
+header.top .wrap{display:flex;align-items:center;gap:1rem;padding:.6rem 0}
+.brand{display:flex;align-items:center;gap:.6rem;font-family:var(--display);font-size:1.3rem;text-decoration:none;margin-right:auto}
+.brand img{width:34px;height:34px;border-radius:9px}
+header.top nav{display:flex;gap:1.2rem;font-weight:600}
+header.top nav a{padding:.6rem 0;text-underline-offset:4px}
+@media(max-width:640px){header.top nav{display:none}}
+
+/* hero */
+.hero{background:var(--ox);color:var(--cream);padding:1.6rem 0 4rem;position:relative;overflow:hidden;
+  background-image:radial-gradient(circle,rgba(233,181,60,.16) 1.6px,transparent 2.2px);background-size:11px 11px}
+.hero h1{font-size:clamp(2.6rem,9vw,4.4rem);text-shadow:.045em .05em 0 var(--tom);letter-spacing:-.01em}
+.hero h1 em{font-style:normal;color:var(--gold);text-shadow:.045em .05em 0 var(--ox2)}
+.herorow{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1.6rem;margin:1rem 0 1.4rem}
+.herorow p{margin:0;max-width:46ch;font-size:1.05rem}
+.cta{display:flex;gap:.9rem;flex-wrap:wrap;margin-left:auto}
+.fine{font-size:.9rem;margin:.2rem 0 0}
+
+/* queue poster */
+.poster{background:var(--cream);color:var(--ink);border:4px solid var(--ink);box-shadow:10px 10px 0 var(--tom);margin-top:1.2rem}
+.ctlbar{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1.2rem;background:var(--gold);padding:.8rem 1rem;border-bottom:4px solid var(--ink)}
+.ctl{display:flex;align-items:center;gap:.6rem;border:0;padding:0;margin:0;font-weight:800;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em}
+.step{display:flex;align-items:center;border:3px solid var(--ink);border-radius:999px;overflow:hidden;background:var(--cream)}
+.step button{width:46px;height:42px;border:0;background:var(--paper);font:800 1.4rem/1 var(--body);cursor:pointer;color:var(--ink)}
+.step button:hover:not([aria-disabled=true]){background:var(--tom)}
+.step button[aria-disabled=true]{color:#5c4a3e;background:var(--cream);cursor:not-allowed}
+.step b{min-width:3ch;text-align:center;font:400 1.5rem/1 var(--display)}
+.serve{margin-left:auto;background:var(--ink);color:var(--cream);padding:.35rem .9rem .45rem;border:3px solid var(--ink);box-shadow:4px 4px 0 var(--tom);text-align:center}
+.serve small{display:block;font:800 .7rem/1.2 var(--body);letter-spacing:.14em;text-transform:uppercase}
+.serve b{font:400 clamp(2rem,4vw,2.8rem)/1 var(--display);color:var(--gold);letter-spacing:.04em}
+.stations{display:grid;grid-template-columns:1fr 34px 1.2fr 34px 1.45fr 34px .95fr;align-items:stretch;padding:1rem;
+  background-image:radial-gradient(circle,rgba(30,10,14,.2) 1.3px,transparent 1.8px);background-size:9px 9px;background-color:#d9c8a2}
+.st{border:3px solid var(--ink);background:var(--paper);padding:.7rem;min-width:0}
+.st .tag{display:inline-block;font:400 1.15rem/1 var(--display);padding:.35rem .6rem;border:3px solid var(--ink);transform:rotate(-2deg);margin-bottom:.3rem;box-shadow:3px 3px 0 var(--ink)}
+.st .sub{font-size:.84rem;font-weight:700;line-height:1.3;margin:.3rem 0 .7rem}
+.s1 .tag{background:var(--sage)} .s2 .tag{background:var(--pink)} .s3 .tag{background:var(--gold)} .s4 .tag{background:var(--cream)}
+.arrow{align-self:center;width:34px;height:52px}
+.thinkers{display:grid;gap:.4rem;margin:0;padding:0;list-style:none}
+.thinkers li{display:flex;align-items:center;gap:.4rem;font:700 .82rem var(--body);animation:sway var(--d) ease-out infinite alternate}
+.thinkers svg{width:34px;height:34px;flex:none;animation:bob .9s ease-out infinite alternate}
+@keyframes sway{to{transform:translateX(18px)}}
+@keyframes bob{to{transform:translateY(-4px)}}
+.tk{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem .5rem;background:var(--cream);border:3px solid var(--ink);border-radius:6px;padding:.3rem .55rem;margin-bottom:.5rem;box-shadow:3px 3px 0 var(--ink);position:relative}
+.tk .no{font:400 1.4rem/1 var(--display);color:var(--ox);padding-right:.5rem;border-right:3px dashed var(--ink)}
+.tk .lab{flex:1;min-width:0;font:700 .76rem/1.2 var(--code);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tk .you,.tk .ok{display:none;font:800 .68rem/1 var(--body);border:2px solid var(--ink);border-radius:99px;padding:.15rem .45rem;background:var(--tom)}
+.tk .bar{display:none;flex-basis:100%;height:9px;border:2px solid var(--ink);border-radius:9px;background:var(--paper);overflow:hidden;margin-top:.25rem}
+.tk .bar i{display:block;height:100%;background:var(--tom);transform-origin:left;transform:scaleX(0);transition:transform .3s linear}
+.tk.mine{background:var(--gold);transform:rotate(-1.5deg)} .tk.mine .you{display:inline-block}
+.tk.pop{animation:pop .35s ease-out}
+@keyframes pop{from{opacity:0;transform:translateY(-8px)}}
+.ct{border:3px solid var(--ink);background:var(--ox);color:var(--cream);padding:.3rem .5rem .1rem;margin-bottom:.5rem}
+.ct:not(.open):not(.busy){display:none}
+.ct .nm{display:flex;justify-content:space-between;font:800 .68rem/1.6 var(--body);letter-spacing:.1em;text-transform:uppercase}
+.ct .cl{display:none;color:var(--gold)} .ct.closing .cl{display:inline}
+.slot:empty{border:2px dashed var(--cream);border-radius:6px;padding:.5rem;margin-bottom:.4rem;font-size:.8rem;font-weight:700;text-align:center}
+.slot:empty::before{content:"Free"}
+.ct .tk{margin:.1rem 0 .4rem;color:var(--ink)} .ct .tk .bar{display:block}
+.more[hidden]{display:none}
+.more{display:inline-block;font:800 .75rem/1 var(--body);background:var(--ink);color:var(--cream);padding:.3rem .6rem;border-radius:99px}
+.done .tk{background:var(--sage)} .done .tk.mine{background:var(--gold)} .done .tk .ok{display:inline-block;background:var(--cream)}
+.line:empty::before{content:"Nobody waiting";font-weight:700;font-size:.85rem}
+.readout{margin:0;padding:.7rem 1rem .1rem;font-weight:700;font-size:.95rem;max-width:none}
+.illus{margin:0;padding:0 1rem .8rem;font-size:.85rem;max-width:none}
+@media(max-width:899px){
+  .stations{grid-template-columns:1fr;padding:.7rem}
+  .arrow{transform:rotate(90deg);margin:.15rem auto}
+  .thinkers{grid-template-columns:1fr 1fr}
+  .serve{margin-left:0}
+  .poster{box-shadow:6px 6px 0 var(--tom)}
+}
+
+/* sections */
+section.s{padding:6rem 0 5rem;position:relative;margin-top:-18px}
+.s.up{clip-path:polygon(0 18px,100% 0,100% 100%,0 100%)}
+.s.dn{clip-path:polygon(0 0,100% 18px,100% 100%,0 100%)}
+.s.pink{background:var(--pink)} .s.ox{background:var(--ox);color:var(--cream)} .s.ox2{background:var(--ox2);color:var(--cream)}
+.s.gold{background:var(--gold)} .s.cream{background:var(--cream)} .s.tom{background:var(--tom)}
+.kick{font:800 .85rem/1 var(--body);letter-spacing:.14em;text-transform:uppercase;margin-bottom:.8rem}
+.dark .kick{color:var(--gold)}
+.s h2{margin-bottom:1.2rem}
+.split{display:grid;gap:2.5rem;align-items:center}
+.split>*{min-width:0}
+@media(min-width:860px){.split{grid-template-columns:1fr 1fr}.split.flip>:first-child{order:2}}
+
+/* timeline */
+.tlcard{background:var(--cream);border:4px solid var(--ink);box-shadow:10px 10px 0 var(--ink);padding:1rem;margin-top:1.4rem}
+.tlbar{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1.4rem;margin-bottom:.8rem}
+.seg{display:flex;border:3px solid var(--ink);border-radius:999px;overflow:hidden}
+.seg button{font:700 .95rem var(--body);min-height:44px;padding:0 1rem;border:0;background:var(--cream);color:var(--ink);cursor:pointer}
+.seg button+button{border-left:3px solid var(--ink)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--gold)}
+.tlbar .hint{font-size:.85rem;font-weight:700}
+.tlbar .ctl[data-off=true] .step{border-style:dashed;background:var(--paper)}
+svg.diagram{width:100%;height:auto;display:block;overflow:visible}
+svg text{font-family:var(--body);font-size:12px;font-weight:700;fill:var(--ink)}
+svg .halo{stroke:var(--cream);stroke-width:4px;paint-order:stroke}
+#tlc.fx{animation:settle .4s ease-out}
+@keyframes settle{from{opacity:.25}}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem 1.4rem;font-size:.85rem;font-weight:600;margin:.8rem 0 0;padding:0;list-style:none}
+.legend i{display:inline-block;vertical-align:middle;margin-right:.4rem;border:2px solid var(--ink)}
+.k-thin{width:1.6rem;border-width:0 0 2px!important}
+.k-job{width:1.6rem;height:.8rem;background:var(--gold);border-radius:3px}
+.k-wait{width:1.6rem;height:.8rem;border-style:dashed!important;border-radius:3px}
+.k-over{width:1.6rem;height:.8rem;background:var(--tom);border-color:var(--tom)!important}
+.status{font-weight:700;margin:.8rem 0 .2rem;max-width:none}
+.fine2{font-size:.88rem;margin:0;max-width:none}
+
+/* cli + notes + misc */
+.flyer{background:var(--cream);color:var(--ink);border:4px solid var(--ink);padding:1.4rem;transform:rotate(1.2deg);box-shadow:8px 8px 0 var(--tom)}
+.flyer pre{margin:0;background:var(--ink);color:var(--cream);padding:1rem;overflow-x:auto;font:.85rem/1.6 var(--code);border-radius:6px}
+.flyer code{background:none;padding:0}
+.facts{list-style:none;margin:1rem 0 0;padding:0;display:grid;gap:.5rem}
+.facts li{border-left:6px solid var(--tom);padding-left:.8rem}
+.board{background:#8a5a34;border:4px solid var(--ink);padding:2rem 1rem 1rem;position:relative;transform:rotate(-2deg);box-shadow:10px 10px 0 var(--ink);max-width:440px;margin-inline:auto}
+.board::before{content:"";position:absolute;top:-14px;left:50%;width:110px;height:34px;transform:translateX(-50%);background:var(--cream);border:4px solid var(--ink);border-radius:8px}
+.board img{border:3px solid var(--ink);background:#1b1b1d}
+.chips{list-style:none;display:flex;flex-wrap:wrap;gap:.6rem;padding:0;margin:1.2rem 0 0}
+.chips li{font-weight:800;border:3px solid var(--ink);border-radius:999px;padding:.35rem .9rem;font-size:.95rem;background:var(--cream)}
+.notes{display:grid;gap:1.6rem;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));margin-top:2rem}
+.nt{border:4px solid var(--ink);padding:1.2rem 1.3rem;box-shadow:8px 8px 0 var(--ink)}
+.nt:nth-child(1){background:var(--paper);transform:rotate(-1deg)} .nt:nth-child(2){background:var(--pink);transform:rotate(.8deg)}
+.nt:nth-child(3){background:var(--gold);transform:rotate(-.6deg)} .nt:nth-child(4){background:var(--sage);transform:rotate(1deg)}
+.nt h3{margin-bottom:.6rem;color:var(--ox)} .nt p{margin:0 0 .5rem}
+.nt ul{margin:0;padding-left:1.1rem} .nt li{margin-bottom:.35rem}
+.phone{width:min(260px,70vw);aspect-ratio:360/780;margin-inline:auto;border:6px solid var(--ink);border-radius:36px;overflow:hidden;background:var(--ink);box-shadow:10px 10px 0 var(--cream);transform:rotate(-3deg)}
+.phone img{width:100%;height:100%;object-fit:cover}
+.ticket{display:grid;background:var(--gold);color:var(--ink);border:4px solid var(--cream);border-radius:20px;overflow:hidden;box-shadow:10px 10px 0 var(--tom)}
+.ticket .main,.ticket .stub{padding:2rem 1.6rem}
+.ticket .stub{background:var(--cream);border-top:4px dashed var(--ox)}
+.ticket ul{margin:0 0 1.4rem;padding:0;list-style:none;font-weight:700;display:grid;gap:.4rem}
+.ticket ul li::before{content:"\2713\00a0\00a0";color:var(--ox)}
+.ticket .admit{font:400 2.2rem/1 var(--display);color:var(--ox);transform:rotate(-4deg);display:block;margin-bottom:1rem}
+@media(min-width:860px){.ticket{grid-template-columns:1.6fr 1fr}.ticket .stub{border-top:0;border-left:4px dashed var(--ox);display:flex;flex-direction:column;justify-content:center}}
+footer{background:var(--ink);color:var(--cream);padding:2rem 0;font-size:.95rem}
+footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-between}
+@media(max-width:520px){.step button{width:44px}.tlcard{padding:.7rem;box-shadow:6px 6px 0 var(--ink)}.herorow p{font-size:1rem}.cta{margin-left:0}}
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="../../site/img/icon.png" alt="" width="34" height="34">Agent Queue</a>
+    <nav aria-label="Primary"><a href="#why">Why a queue</a><a href="#install">Install</a><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></nav>
+    <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download</a>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" aria-labelledby="hero-h">
+  <div class="wrap">
+    <h1 id="hero-h">Agents think in parallel. <em>Builds take turns.</em></h1>
+    <div class="herorow">
+      <p>Agent Queue is a macOS menu-bar app and the <code>agent-heavy</code> CLI. Agents keep going. Heavy jobs take a numbered ticket.</p>
+      <div class="cta"><a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a><a class="btn btn-line" href="https://github.com/Dunky13/agent-job-queue">GitHub</a></div>
+    </div>
+    <p class="fine">macOS 15 or later. Apple Silicon and Intel. MIT licensed.</p>
+
+    <div class="poster" role="group" aria-labelledby="poster-h">
+      <h2 class="sr" id="poster-h">The queue, live</h2>
+      <div class="ctlbar">
+        <button class="btn btn-tom" id="take" type="button">Take a number</button>
+        <div class="ctl" role="group" aria-labelledby="lim-l">
+          <span id="lim-l">Parallel limit</span>
+          <div class="step"><button type="button" data-lim="-1" aria-label="Lower the parallel limit">&minus;</button><b class="limv">2</b><button type="button" data-lim="1" aria-label="Raise the parallel limit">+</button></div>
+        </div>
+        <button class="btn" id="pause" type="button" aria-pressed="false">Pause motion</button>
+        <div class="serve" aria-hidden="true"><small>Now serving</small><b id="serve">0042</b></div>
+      </div>
+      <div class="stations" aria-hidden="true">
+        <div class="st s1"><span class="tag">1 Think</span><p class="sub">Reading, reasoning, editing. Free. No ticket.</p>
+          <ul class="thinkers">
+            <li style="--d:5s"><svg viewBox="0 0 64 64"><use href="#b-pink"/></svg>thinking</li>
+            <li style="--d:7s"><svg viewBox="0 0 64 64"><use href="#b-sage"/></svg>reading</li>
+            <li style="--d:6s"><svg viewBox="0 0 64 64"><use href="#b-gold"/></svg>editing</li>
+            <li style="--d:8s"><svg viewBox="0 0 64 64"><use href="#b-tom"/></svg>reasoning</li>
+          </ul></div>
+        <svg class="arrow" viewBox="0 0 40 60"><use href="#arrow"/></svg>
+        <div class="st s2"><span class="tag">2 Line</span><p class="sub">A heavy job takes a number. First in, first served.</p>
+          <div class="line" id="line"></div><span class="more" id="more" hidden></span></div>
+        <svg class="arrow" viewBox="0 0 40 60"><use href="#arrow"/></svg>
+        <div class="st s3"><span class="tag">3 Counters</span><p class="sub">One counter per parallel job. Open counters: <span id="nct">2</span>.</p>
+          <div id="counters"></div></div>
+        <svg class="arrow" viewBox="0 0 40 60"><use href="#arrow"/></svg>
+        <div class="st s4"><span class="tag">4 Done</span><p class="sub">The caller gets the command's own exit status.</p>
+          <div class="done" id="done"></div></div>
+      </div>
+      <p class="readout" id="readout"></p>
+      <p class="illus">Jobs and numbers here are illustrative. Take a number to add your own ticket.</p>
+    </div>
+    <p class="sr" id="live" role="status" aria-live="polite"></p>
+  </div>
+</section>
+
+<section class="s pink up" id="why" aria-labelledby="why-h">
+  <div class="wrap">
+    <p class="kick">Fair question</p>
+    <h2 id="why-h">Why not just run everything?</h2>
+    <p>Four agents, eight heavy jobs, one Mac. The same work, drawn twice. Flip the switch.</p>
+    <div class="tlcard">
+      <div class="tlbar">
+        <div class="seg" role="group" aria-label="Queue mode">
+          <button type="button" id="b-off" aria-pressed="true">Without the queue</button>
+          <button type="button" id="b-on" aria-pressed="false">With Agent Queue</button>
+        </div>
+        <div class="ctl" id="tl-ctl" role="group" aria-labelledby="lim-l2">
+          <span id="lim-l2">Parallel limit</span>
+          <div class="step"><button type="button" data-lim="-1" aria-label="Lower the parallel limit">&minus;</button><b class="limv">2</b><button type="button" data-lim="1" aria-label="Raise the parallel limit">+</button></div>
+        </div>
+        <span class="hint" id="tl-hint">Same limit as the queue above.</span>
+      </div>
+      <svg class="diagram" id="svg" viewBox="0 0 800 338" role="img" aria-labelledby="t-title t-desc">
+        <title id="t-title">Four agents and the heavy jobs they start</title>
+        <desc id="t-desc">Four lanes, one per agent. Thin lines are agents thinking, reading and editing. Thick blocks are heavy jobs. Below, a load line over time, with a fixed illustrative overload line at about two heavy jobs at once.</desc>
+        <g id="tlc"></g>
+      </svg>
+      <ul class="legend" aria-hidden="true">
+        <li><i class="k-thin"></i>Agent thinking</li><li><i class="k-job"></i>Heavy job running</li>
+        <li><i class="k-wait"></i>Heavy job waiting</li><li><i class="k-over"></i>Over the overload line</li>
+      </ul>
+      <p class="status" id="status"></p>
+      <p class="fine2">Illustrative. The overload line is fixed at about 2 heavy jobs at once. The parallel limit is a count you choose, not a measure of what your Mac can bear.</p>
+    </div>
+  </div>
+</section>
+
+<section class="s ox2 dn dark" id="install" aria-labelledby="cli-h">
+  <div class="wrap split flip">
+    <div class="flyer">
+      <pre role="region" tabindex="0" aria-label="Example agent-heavy commands"><code>agent-heavy run --label "Build and unit tests" -- npm run build
+agent-heavy -- npm run typecheck
+agent-heavy -- go test -p 2 ./...</code></pre>
+    </div>
+    <div>
+      <p class="kick">One command</p>
+      <h2 id="cli-h">Put it in front of the heavy stuff</h2>
+      <ul class="facts">
+        <li>Keeps the working directory, arguments and environment.</li>
+        <li>Output streams back. The caller gets the command's own exit status.</li>
+        <li>Many repositories, worktrees, terminals and agents share one queue.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="s gold up" aria-labelledby="bar-h">
+  <div class="wrap split">
+    <figure class="board" style="margin-block:0"><img src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting."></figure>
+    <div>
+      <p class="kick">The real thing</p>
+      <h2 id="bar-h">It lives in your menu bar</h2>
+      <p>Running jobs, waiting jobs, and the project and branch behind each one. You set the parallel limit right there.</p>
+      <ul class="chips" aria-label="Per-job actions">
+        <li>Run next</li><li>Start now</li><li>Cancel</li><li>Resume</li>
+      </ul>
+      <p style="margin-top:1rem">Start now runs one job alongside active work without changing the limit. Resume releases a paused queue.</p>
+    </div>
+  </div>
+</section>
+
+<section class="s cream dn" aria-labelledby="notes-h">
+  <div class="wrap">
+    <p class="kick">Small print, big letters</p>
+    <h2 id="notes-h">Modes, lanes, agents</h2>
+    <div class="notes">
+      <div class="nt"><h3>Three modes</h3>
+        <ul><li><strong>Fixed</strong> (default): the parallel limit only. History is still collected.</li>
+        <li><strong>Learn only</strong>: shadow predictions. It does not control starts.</li>
+        <li><strong>Adaptive</strong>: holds waiting jobs until predicted CPU and memory fit current headroom, within the same limit.</li></ul>
+        <p style="margin-top:.6rem">Changing mode never stops a running job.</p></div>
+      <div class="nt"><h3>Lanes</h3><p>Plugins can add lanes. Each lane has its own parallel limit and priority.</p></div>
+      <div class="nt"><h3>Your agents</h3><p>Optional instructions for Codex and Claude Code. They guide agents. They do not intercept commands.</p></div>
+      <div class="nt"><h3>No quota</h3><p>There is no host memory quota. The parallel limit counts jobs, nothing more.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="s tom up" aria-labelledby="phone-h">
+  <div class="wrap split">
+    <div class="phone"><img src="../../site/img/phone-queue.webp" width="360" height="780" loading="lazy" alt="The private phone dashboard showing the job queue on a phone screen."></div>
+    <div>
+      <p class="kick">Optional</p>
+      <h2 id="phone-h">Check the line from your phone</h2>
+      <p>A private dashboard over home Wi-Fi or a VPN. See the queue, start or reorder waiting jobs, cancel what you no longer need.</p>
+    </div>
+  </div>
+</section>
+
+<section class="s ox dn" id="download" aria-labelledby="dl-h">
+  <div class="wrap">
+    <div class="ticket">
+      <div class="main">
+        <h2 id="dl-h">Take a number. It's free.</h2>
+        <ul><li>macOS 15 or later</li><li>Apple Silicon and Intel</li><li>Open the DMG, drag to Applications</li><li>Developer ID signed and notarized</li><li>MIT licensed</li></ul>
+        <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+      </div>
+      <div class="stub">
+        <span class="admit" aria-hidden="true">ADMIT ONE MAC</span>
+        <p style="margin:0"><a href="https://github.com/Dunky13/agent-job-queue">Source on GitHub</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer><div class="wrap"><span>Agent Queue. MIT licensed.</span><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></div></footer>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <path id="arrow" d="M4 18h16V6l16 24-16 24V42H4Z" fill="#e5503a" stroke="#1e0a0e" stroke-width="3" stroke-linejoin="round"/>
+    <g id="face"><circle cx="24" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="25" cy="29" r="2.6" fill="#1e0a0e"/><circle cx="41" cy="29" r="2.6" fill="#1e0a0e"/></g>
+    <path id="body" d="M9 53C3 30 13 7 32 7s29 23 23 46C47 61 17 61 9 53Z" stroke="#1e0a0e" stroke-width="3.5"/>
+    <g id="b-pink"><use href="#body" fill="#f1a7b6"/><use href="#face"/><path d="M25 43q7 6 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
+    <g id="b-sage"><use href="#body" fill="#8fb08a"/><use href="#face"/><path d="M25 43q7 6 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
+    <g id="b-gold"><use href="#body" fill="#e9b53c"/><use href="#face"/><path d="M25 43q7 6 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
+    <g id="b-tom"><use href="#body" fill="#e5503a"/><use href="#face"/><path d="M25 43q7 6 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
+  </defs>
+</svg>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const LABELS = ['npm run build', 'go test ./...', 'tsc --noEmit', 'vitest run', 'cargo build', 'xcodebuild', 'pnpm test', 'gradle build'];
+  const st = { limit: 2, paused: false, next: 41, serving: 42, lab: 0, q: false, jobs: [], done: [], acc: 0, mine: null };
+  const running = () => st.jobs.filter(j => j.s === 'run');
+  const waiting = () => st.jobs.filter(j => j.s === 'wait');
+
+  // live region: only called from user actions
+  function say(t) { const l = $('live'); l.textContent = ''; setTimeout(() => { l.textContent = t; }, 60); }
+
+  function mk(mine) {
+    const n = st.next++, label = mine ? 'your job' : LABELS[st.lab++ % LABELS.length];
+    const el = document.createElement('div');
+    el.className = 'tk' + (mine ? ' mine' : '');
+    el.innerHTML = '<b class="no"></b><span class="lab"></span><span class="you">YOU</span><span class="ok">exit 0</span><span class="bar"><i></i></span>';
+    el.querySelector('.no').textContent = n; el.querySelector('.lab').textContent = label;
+    el.onanimationend = () => el.classList.remove('pop');
+    const j = { n, label, dur: 5 + Math.random() * 3.5, p: 0, s: 'wait', c: -1, mine, el, bar: el.querySelector('.bar i') };
+    st.jobs.push(j); if (mine) st.mine = j; return j;
+  }
+
+  function step(dt) {
+    for (const j of running()) {
+      j.p += dt / j.dur;
+      if (j.p >= 1) { j.p = 1; j.s = 'done'; j.c = -1; if (j === st.mine) st.mine = null; }
+    }
+    st.jobs.filter(j => j.s === 'done').forEach(j => { st.done.unshift(j); if (j.mine) j.el.classList.add('mine'); });
+    st.jobs = st.jobs.filter(j => j.s !== 'done');
+    st.done.splice(3).forEach(j => j.el.remove());
+    // admit in order, never beyond the parallel limit
+    for (const j of waiting()) {
+      if (running().length >= st.limit) break;
+      const used = running().map(r => r.c); let c = 0; while (used.includes(c)) c++;
+      j.s = 'run'; j.c = c; st.serving = j.n;
+    }
+    st.acc += dt;
+    if (st.acc > 4.5) { st.acc = 0; if (waiting().length < 3) mk(false); }
+  }
+
+  const sync = (p, els) => {
+    [...p.children].forEach(c => { if (!els.includes(c)) c.remove(); });
+    els.forEach((e, i) => {
+      if (p.children[i] !== e) { p.insertBefore(e, p.children[i] || null); e.classList.remove('pop'); void e.offsetWidth; e.classList.add('pop'); }
+    });
+  };
+  const cts = [0, 1, 2, 3].map(i => {
+    const d = document.createElement('div'); d.className = 'ct';
+    d.innerHTML = `<div class="nm"><span>Counter ${i + 1}</span><span class="cl">closing after this job</span></div><div class="slot"></div>`;
+    $('counters').appendChild(d); return d;
+  });
+
+  function render() {
+    const run = running(), wt = waiting();
+    sync($('line'), wt.slice(0, 4).map(j => j.el));
+    $('more').hidden = wt.length <= 4; $('more').textContent = `+${wt.length - 4} more waiting`;
+    cts.forEach((ct, i) => {
+      const j = run.find(r => r.c === i);
+      ct.classList.toggle('open', i < st.limit); ct.classList.toggle('busy', !!j); ct.classList.toggle('closing', !!j && i >= st.limit);
+      sync(ct.querySelector('.slot'), j ? [j.el] : []);
+      if (j) j.bar.style.transform = `scaleX(${j.p})`;
+    });
+    sync($('done'), st.done.map(j => j.el));
+    $('serve').textContent = String(st.serving).padStart(4, '0');
+    $('nct').textContent = st.limit;
+    const m = st.mine;
+    $('readout').textContent = `${run.length} running at a parallel limit of ${st.limit}. ${wt.length} waiting. Now serving ${st.serving}. ` +
+      (m ? (m.s === 'wait' ? `Your ticket ${m.n}: ${wt.indexOf(m)} ahead.` : `Your ticket ${m.n} is at a counter.`) : 'Take a number to join the line.');
+    document.querySelectorAll('.limv').forEach(b => { b.textContent = st.limit; });
+    document.querySelectorAll('[data-lim]').forEach(b => {
+      const d = +b.dataset.lim, tl = !!b.closest('#tl-ctl');
+      b.setAttribute('aria-disabled', String((tl && !st.q) || (d < 0 ? st.limit <= 1 : st.limit >= 4)));
+    });
+    $('tl-ctl').dataset.off = String(!st.q);
+    $('tl-hint').textContent = st.q ? 'Same limit as the queue above.' : 'No queue, so no limit.';
+  }
+
+  // timeline
+  const svg = $('svg'), JOBS = [[0, 10, 20], [1, 14, 22], [2, 18, 18], [3, 22, 20], [0, 70, 18], [1, 74, 20], [2, 78, 16], [3, 82, 18]];
+  const COL = ['#f1a7b6', '#8fb08a', '#e9b53c', '#ecdcb8'], NAMES = ['pink', 'sage', 'gold', 'tom'];
+  const HV = 2; // fixed illustrative overload line, unrelated to the parallel limit
+  let narrow = null, tlText = '';
+  function drawTL(fx) {
+    narrow = svg.clientWidth < 560;
+    const W = narrow ? 380 : 800, X0 = narrow ? 44 : 58, X1 = W - 8, T = 170, BASE = 314, U = 22, H = 18, L = st.limit;
+    const sx = t => X0 + (X1 - X0) * t / T, ly = i => 36 + i * 44, lv = c => BASE - c * U;
+    svg.setAttribute('viewBox', `0 0 ${W} 338`);
+    const out = [];
+    JOBS.map((j, i) => ({ i, a: j[0], d: j[1], len: j[2] })).sort((p, q) => p.d - q.d).forEach(j => {
+      let t = j.d;
+      if (st.q) for (;;) {
+        const run = out.filter(o => o.s <= t && t < o.e);
+        if (run.length < L) break;
+        t = Math.min(...run.map(o => o.e));
+      }
+      out[j.i] = { a: j.a, d: j.d, s: t, e: t + j.len };
+    });
+    const at = t => out.filter(o => o.s <= t && t < o.e).length;
+    let g = '';
+    for (let i = 0; i < 4; i++) g += `<g transform="translate(2 ${ly(i) - 14}) scale(.44)"><use href="#b-${NAMES[i]}"/></g><line x1="${X0}" x2="${X1}" y1="${ly(i)}" y2="${ly(i)}" stroke="#1e0a0e" stroke-width="2"/>`;
+    out.forEach(o => {
+      if (o.s > o.d) g += `<rect x="${sx(o.d)}" y="${ly(o.a) - H / 2}" width="${sx(o.s) - sx(o.d)}" height="${H}" rx="4" fill="#f5ead2" stroke="#1e0a0e" stroke-width="2" stroke-dasharray="4 3"/>`;
+      g += `<rect x="${sx(o.s)}" y="${ly(o.a) - H / 2}" width="${sx(o.e) - sx(o.s)}" height="${H}" rx="4" fill="${COL[o.a]}" stroke="#1e0a0e" stroke-width="3"/>`;
+    });
+    const br = [...new Set([0, T, ...out.flatMap(o => [o.s, o.e])])].filter(v => v <= T).sort((a, b) => a - b);
+    let d = '', peak = 0, over = '';
+    for (let i = 0; i < br.length - 1; i++) {
+      const c = at(br[i]), a = sx(br[i]), b = sx(br[i + 1]);
+      peak = Math.max(peak, c);
+      d += `${i ? 'L' : 'M'}${a},${lv(c)}L${b},${lv(c)}`;
+      if (c > HV) over += `<rect x="${a}" y="${lv(c)}" width="${b - a}" height="${(c - HV) * U}" fill="#e5503a" fill-opacity=".45"/><line x1="${a}" x2="${b}" y1="${lv(c)}" y2="${lv(c)}" stroke="#e5503a" stroke-width="4"/>`;
+    }
+    g += over + `<line x1="${X0}" x2="${X1}" y1="${BASE}" y2="${BASE}" stroke="#1e0a0e" stroke-width="3"/><path d="${d}" fill="none" stroke="#1e0a0e" stroke-width="3"/>`;
+    g += `<line x1="${X0}" x2="${X1}" y1="${lv(HV)}" y2="${lv(HV)}" stroke="#e5503a" stroke-width="2.5" stroke-dasharray="8 4"/><text class="halo" x="${X1}" y="${lv(HV) - 6}" text-anchor="end">Overload line</text>`;
+    if (st.q) g += `<line x1="${X0}" x2="${X1}" y1="${lv(L)}" y2="${lv(L)}" stroke="#1e0a0e" stroke-width="2" stroke-dasharray="2 5" stroke-linecap="round"/><text class="halo" x="${X1}" y="${lv(L) + (L === HV ? 16 : -6)}" text-anchor="end">Parallel limit ${L}</text>`;
+    g += `<text x="${X0}" y="333">Host load</text><text x="${X1}" y="333" text-anchor="end">Time &rarr;</text>`;
+    $('tlc').innerHTML = g;
+    const waited = out.filter(o => o.s > o.d).length, s = peak === 1 ? '' : 's';
+    tlText = !st.q ? `Without the queue, up to ${peak} heavy jobs run at once, so the load climbs over the overload line.`
+      : (waited ? `With a parallel limit of ${L}, at most ${peak} heavy job${s} ${peak === 1 ? "runs" : "run"} at once. ${waited} of 8 waited their turn and every job still ran.` : `With a parallel limit of ${L}, nothing has to wait, so it looks the same as no queue.`) +
+        (peak > HV ? ' The load can still cross the overload line: the limit is a job count you choose.' : ' The load stays under the overload line.');
+    $('status').textContent = tlText;
+    $('b-off').setAttribute('aria-pressed', String(!st.q)); $('b-on').setAttribute('aria-pressed', String(st.q));
+    if (fx) { const e = $('tlc'); e.classList.remove('fx'); void e.getBoundingClientRect(); e.classList.add('fx'); }
+  }
+
+  function setLimit(n) {
+    n = Math.min(4, Math.max(1, n)); if (n === st.limit) return;
+    const lower = n < st.limit; st.limit = n; step(0); render(); drawTL(true);
+    say(`Parallel limit ${n}. ${running().length} running, ${waiting().length} waiting. ` + (lower && running().length >= n ? 'Running jobs finish, then waiting jobs start.' : '') + (st.q ? ' ' + tlText : ''));
+  }
+  document.querySelectorAll('[data-lim]').forEach(b => b.onclick = () => { if (b.getAttribute('aria-disabled') === 'true') return; setLimit(st.limit + +b.dataset.lim); });
+  $('take').onclick = () => {
+    if (waiting().length >= 9) { say('The line is full. Try again in a moment.'); return; }
+    const j = mk(true); step(0); render();
+    say(`Ticket ${j.n} taken. ${j.s === 'wait' ? waiting().indexOf(j) + ' ahead of you.' : 'A counter was free, so it started right away.'}`);
+  };
+  const setQ = q => { st.q = q; render(); drawTL(true); say(tlText); };
+  $('b-off').onclick = () => setQ(false); $('b-on').onclick = () => setQ(true);
+  let last = performance.now();
+  $('pause').onclick = () => {
+    st.paused = !st.paused; document.body.classList.toggle('paused', st.paused);
+    $('pause').setAttribute('aria-pressed', st.paused); last = performance.now();
+    say(st.paused ? 'Motion paused.' : 'Motion resumed.');
+  };
+  addEventListener('resize', () => { if ((svg.clientWidth < 560) !== narrow) drawTL(false); });
+
+  // life at load: two running, four waiting
+  for (let i = 0; i < 6; i++) mk(false);
+  st.jobs[0].p = .55; st.jobs[1].p = .2; st.jobs[0].s = st.jobs[1].s = 'run'; st.jobs[0].c = 0; st.jobs[1].c = 1;
+  render(); drawTL(false);
+  setInterval(() => {
+    const now = performance.now(), dt = Math.min((now - last) / 1000, 1); last = now;
+    if (st.paused || document.hidden) return;
+    step(dt); render();
+  }, 250);
+})();
+</script>
+</body>
+</html>

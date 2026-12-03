@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Queue: Agents think in parallel. Builds take turns.</title>
+<meta name="description" content="Agent Queue is a macOS menu-bar app and agent-heavy CLI. Agents think in parallel. Builds take turns.">
+<link rel="icon" href="../../site/img/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bagel+Fat+One&family=Bricolage+Grotesque:opsz,wght@12..96,400..800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ox:#4a0e1a; --ox2:#33080f; --gold:#e9b53c; --cream:#f5ead2; --paper:#ecdcb8;
+  --tom:#e5503a; --pink:#f1a7b6; --ink:#1e0a0e; --sage:#8fb08a;
+  --display:"Bagel Fat One","Arial Black","Impact",sans-serif;
+  --body:"Bricolage Grotesque","Avenir Next","Segoe UI",system-ui,sans-serif;
+  --code:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:var(--barh,5rem)}
+body{margin:0;background:var(--ox);color:var(--cream);font:1.0625rem/1.5 var(--body);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;opacity:.13;mix-blend-mode:multiply;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .04 0 0 0 0 .05 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
+img{max-width:100%;height:auto;display:block}
+a{color:inherit}
+h1,h2,h3{font-family:var(--display);font-weight:400;line-height:1;margin:0;text-wrap:balance}
+p{margin:0 0 1em;max-width:62ch}
+code{font-family:var(--code);font-size:.9em;background:var(--ink);color:var(--cream);padding:.05em .35em;border-radius:4px}
+.wrap{width:min(1160px,100% - 2.5rem);margin-inline:auto}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;left:.5rem;top:-4rem;z-index:100;background:var(--gold);color:var(--ink);padding:.7rem 1rem;font-weight:700;border:3px solid var(--ink)}
+.skip:focus{top:.5rem}
+:focus-visible{outline:4px solid var(--gold);outline-offset:3px;box-shadow:0 0 0 7px var(--ink)}
+.light :focus-visible,.board :focus-visible{outline-color:var(--ink);box-shadow:0 0 0 7px var(--gold)}
+
+.btn{font:700 1rem/1 var(--body);padding:.9rem 1.2rem;min-height:48px;border:3px solid var(--ink);border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
+  background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s ease-out,box-shadow .12s ease-out}
+.btn:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
+.btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--gold);border-color:var(--gold)}
+.btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
+.btn-line{background:transparent;color:var(--cream);border-color:var(--cream);box-shadow:4px 4px 0 var(--tom)}
+
+header.top{background:var(--ox2)}
+header.top .wrap{display:flex;align-items:center;gap:1rem;padding:.5rem 0;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:.6rem;font-family:var(--display);font-size:1.3rem;text-decoration:none;margin-right:auto}
+.brand img{width:34px;height:34px;border-radius:9px}
+.menu{display:flex;gap:1.1rem;align-items:center;font-weight:600}
+.menu a:not(.btn){padding:.6rem 0;text-underline-offset:4px}
+.menu .btn{min-height:44px;padding:.6rem 1rem}
+
+/* headline band */
+.band{background:var(--ox);padding:1.4rem 0 1.6rem;background-image:radial-gradient(circle,rgba(233,181,60,.16) 1.6px,transparent 2.2px);background-size:11px 11px}
+.stamp{display:inline-block;font:800 .78rem/1 var(--body);letter-spacing:.12em;text-transform:uppercase;background:var(--tom);color:var(--ink);padding:.45rem .7rem;border:3px solid var(--ink);transform:rotate(-2deg);margin-bottom:.9rem;box-shadow:3px 3px 0 var(--gold)}
+h1{font-size:clamp(2.1rem,4.6vw,3.7rem);text-shadow:.045em .05em 0 var(--tom);letter-spacing:-.01em}
+h1 em{font-style:normal;color:var(--gold);text-shadow:.045em .05em 0 var(--ox2)}
+.cta{display:flex;gap:.9rem 1.2rem;flex-wrap:wrap;align-items:center;margin-top:1.1rem}
+.fine{margin:0;font-size:.92rem}
+
+/* workspace */
+.work{background:var(--ox);padding:0 0 2rem}
+.bar{position:sticky;top:0;z-index:30;background:var(--ox2);border-block:3px solid var(--ink);padding:.6rem 0}
+.bar .in{display:flex;flex-wrap:wrap;gap:.6rem 1.2rem;align-items:center;width:min(1700px,100% - 1.5rem);margin-inline:auto}
+.ctl{display:flex;align-items:center;gap:.5rem;font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em}
+.step{display:flex;align-items:center;border:3px solid var(--cream);border-radius:999px;overflow:hidden;background:var(--ink)}
+.step button{width:44px;height:42px;border:0;background:var(--gold);font:800 1.4rem/1 var(--body);cursor:pointer;color:var(--ink)}
+.step button:hover:not([aria-disabled=true]){background:var(--tom)}
+.step button[aria-disabled=true]{background:var(--paper);opacity:.55;cursor:not-allowed}
+.step output{min-width:3ch;text-align:center;font:400 1.4rem/1 var(--display);color:var(--cream)}
+.sw{display:inline-flex;align-items:center;gap:.6rem;min-height:48px;padding:0 1rem 0 .4rem;border:3px solid var(--cream);border-radius:999px;background:var(--ink);color:var(--cream);font:700 1rem/1 var(--body);cursor:pointer}
+.sw .knob{width:30px;height:30px;border-radius:50%;background:var(--gold);border:3px solid var(--cream);transition:transform .2s ease-out,background .2s}
+.sw[aria-checked=false] .knob{transform:translateX(-0px);background:var(--tom)}
+.sw[aria-checked=true] .knob{background:var(--sage)}
+.ptag{display:none;font-weight:800;background:var(--gold);color:var(--ink);padding:.2rem .6rem;border:2px solid var(--ink);transform:rotate(-2deg)}
+.paused .ptag{display:inline-block}
+.grid{display:grid;gap:1.3rem;width:min(1700px,100% - 1.5rem);margin:1.3rem auto 0}
+@media(min-width:960px){.grid{grid-template-columns:minmax(330px,36%) 1fr;align-items:stretch}}
+.card{border:4px solid var(--ink);box-shadow:8px 8px 0 var(--tom);padding:.9rem;min-width:0}
+.board{background:var(--cream);color:var(--ink)}
+.tlc{background:var(--ox2);box-shadow:8px 8px 0 var(--gold)}
+.card h3{font-size:1.45rem;margin-bottom:.3rem}
+.card .sub{margin:0 0 .7rem;font-size:.95rem}
+.serving{display:flex;flex-wrap:wrap;gap:.4rem .7rem;align-items:baseline;margin-bottom:.6rem}
+.serving small{font-weight:800;text-transform:uppercase;letter-spacing:.06em;font-size:.78rem}
+#nums{font:400 1.7rem/1 var(--display);display:flex;gap:.5rem;flex-wrap:wrap}
+#nums span{background:var(--ink);color:var(--gold);padding:.15rem .5rem;border-radius:6px}
+#readout{margin:0 0 .7rem;font-weight:700;font-size:.95rem}
+.ctrs{list-style:none;margin:0 0 1rem;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(8.4rem,1fr));gap:.8rem}
+.ctr{border:3px solid var(--ink);background:var(--paper);padding:.5rem .5rem .6rem;text-align:center;position:relative;min-height:7.6rem;box-shadow:4px 4px 0 var(--ink);min-width:0}
+.cno{display:block;font-weight:800;font-size:.75rem;text-transform:uppercase;letter-spacing:.06em}
+.ctr .blob{width:42px;height:42px;display:block;margin:.2rem auto 0;overflow:visible}
+.ctr .tn,.tk .tn{display:inline-block;background:var(--c);border:2px solid var(--ink);border-radius:6px;padding:0 .4rem;font:400 1.1rem/1.35 var(--display)}
+.lbl{display:block;font:700 .78rem/1.25 var(--code);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.open{display:block;margin-top:1.6rem;font-weight:700;opacity:.8}
+.over{background:repeating-linear-gradient(135deg,var(--paper) 0 10px,#f0b9ae 10px 20px)}
+.flag{position:absolute;top:-11px;right:-7px;background:var(--gold);border:2px solid var(--ink);font:800 .68rem/1.4 var(--body);padding:0 .45rem;transform:rotate(3deg)}
+.closing{border-style:dashed}
+.prog{display:block;height:8px;border:2px solid var(--ink);background:var(--cream);margin-top:.3rem;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--c);transform-origin:left;transform:scaleX(0)}
+.board h4{margin:0 0 .5rem;font:800 .78rem/1 var(--body);text-transform:uppercase;letter-spacing:.08em}
+.tickets{list-style:none;margin:0;padding:0;display:grid;gap:.55rem}
+.tk{display:flex;align-items:center;gap:.6rem;background:var(--paper);border:3px solid var(--ink);padding:.3rem .6rem;font-weight:700;font-size:.9rem;box-shadow:3px 3px 0 var(--ink);min-width:0}
+.tk .tn{border-radius:0;flex:none}
+.tk .lbl{flex:1}
+.tk .wt{font-size:.8rem;flex:none}
+.none{margin:0;font-weight:700}
+[data-job]{transition:opacity .15s ease-out}
+.work[data-hl] [data-job]{opacity:.35}
+.work[data-hl] [data-job].hl{opacity:1}
+.ctr.hl,.tk.hl{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--tom)}
+
+/* timeline */
+.tl{position:relative;height:var(--tlh);overflow:hidden;border:3px solid var(--ink);background:var(--ox);--nx:60%}
+.tl canvas{position:absolute;inset:0;width:100%;height:100%}
+.nowline{position:absolute;top:0;bottom:0;left:var(--nx);width:0;border-left:3px solid var(--gold);z-index:3}
+.nowline span{position:absolute;top:calc(var(--laneh) - 19px);left:6px;font:800 .72rem/1.4 var(--body);background:var(--gold);color:var(--ink);padding:0 .4rem;border-radius:4px;text-transform:uppercase}
+.lanes{position:absolute;left:0;right:0;top:0;height:var(--laneh)}
+.lane{position:absolute;left:0;width:var(--nx);height:var(--lh);overflow:hidden}
+.lane .thin{position:absolute;left:0;top:50%;height:3px;width:calc(100% + 40px);background:repeating-linear-gradient(90deg,var(--c) 0 14px,transparent 14px 20px);animation:thin var(--per,1.5s) linear infinite}
+@keyframes thin{to{transform:translateX(-20px)}}
+.ag{position:absolute;left:var(--nx);width:0;z-index:4}
+.ag svg{position:absolute;left:-14px;top:50%;margin-top:-13px;width:28px;height:28px;overflow:visible;animation:bob .9s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-4px)}}
+.ag span{position:absolute;left:20px;top:50%;margin-top:-9px;font:700 .72rem/1.4 var(--body);white-space:nowrap;background:var(--cream);color:var(--ink);padding:0 .4rem;border-radius:99px;border:2px solid var(--ink)}
+.lanetag{position:absolute;left:6px;bottom:3px;font:700 .72rem/1.3 var(--body);color:var(--cream)}
+.blk{position:absolute;left:0;top:0;width:0;height:20px;padding:0;border:0;background:none;cursor:default;will-change:transform;z-index:2}
+.blk .f{position:absolute;left:0;top:0;height:100%;width:var(--w);background:var(--c);border-block:3px solid var(--cream);transform-origin:left;transform:scaleX(0)}
+.blk .lc,.blk .rc{position:absolute;top:0;height:100%;width:3px;background:var(--cream);left:0}
+.blk .n,.blk .tn{position:absolute;top:0;font:400 .85rem/20px var(--display);color:var(--ink);opacity:0;white-space:nowrap}
+.blk .n{left:7px}
+.blk.sh .n{opacity:1}
+.blk .tail{position:absolute;left:0;top:50%;height:0;border-top:3px dashed var(--c);margin-top:-1px}
+.blk .tn{left:3px;top:-10px;background:var(--c);padding:0 .3rem;border-radius:4px;font-size:.8rem}
+.blk .tail .tn{position:absolute}
+.blk.tt .tn{opacity:1}
+.blk:focus-visible{outline:0;box-shadow:none}
+.blk:focus-visible .f{outline:4px solid var(--gold);outline-offset:3px}
+.blk.hl .f{border-color:var(--gold)}
+.tlc .cap{margin:.6rem 0 0;font-size:.88rem}
+.key{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;margin:0 0 .7rem;padding:0;list-style:none;font-size:.88rem;font-weight:600}
+.key i{display:inline-block;width:1.6rem;height:.6rem;vertical-align:middle;margin-right:.35rem}
+.note{margin:1rem auto 0;width:min(1700px,100% - 1.5rem);font-weight:700;font-size:.92rem}
+.note span{background:var(--gold);color:var(--ink);padding:.2rem .6rem;border:2px solid var(--ink);display:inline-block;transform:rotate(-1deg)}
+.paused *,.paused *::before{animation-play-state:paused!important}
+
+/* programme poster */
+.prog-sheet{background:var(--gold);color:var(--ink);clip-path:polygon(0 18px,100% 0,100% 100%,0 100%);margin-top:-18px;padding:5rem 0 4rem;position:relative}
+.prog-sheet h2{font-size:clamp(2.6rem,9vw,6rem);color:var(--ox);text-shadow:.04em .05em 0 var(--tom)}
+.kick{font:800 .85rem/1 var(--body);letter-spacing:.14em;text-transform:uppercase;margin:0 0 .8rem}
+.entries{list-style:none;margin:2rem 0 2.5rem;padding:0;columns:2 22rem;column-gap:3rem;column-rule:4px dashed var(--ink)}
+.en{break-inside:avoid;padding:1.1rem 0 1.4rem;border-top:4px solid var(--ink)}
+.en .n{font:400 2.6rem/.9 var(--display);color:var(--tom);text-shadow:2px 2px 0 var(--ink);display:block;margin-bottom:.3rem}
+.en h3{font-size:1.7rem;margin-bottom:.5rem;color:var(--ox)}
+.en p{margin:0 0 .6rem}
+.en pre{margin:.6rem 0;background:var(--ink);color:var(--cream);padding:.9rem;overflow-x:auto;font:.82rem/1.6 var(--code);border-radius:6px}
+.en pre code{padding:0;background:none}
+.en ul{margin:.3rem 0 .6rem;padding-left:1.1rem}
+.en li{margin-bottom:.3rem}
+.shot{border:4px solid var(--ink);box-shadow:6px 6px 0 var(--ink);background:var(--ink);max-width:290px}
+.shot.ph{max-width:200px;border-radius:26px;transform:rotate(-2deg)}
+.ticket{display:grid;background:var(--cream);color:var(--ink);border:4px solid var(--ink);border-radius:20px;overflow:hidden;box-shadow:10px 10px 0 var(--tom)}
+.ticket .main,.ticket .stub{padding:1.6rem}
+.ticket .stub{background:var(--paper);border-top:4px dashed var(--ox)}
+.ticket h2{font-size:clamp(2rem,5vw,3rem);margin-bottom:.8rem;color:var(--ox);text-shadow:none}
+.ticket ul{margin:0 0 1.2rem;padding:0;list-style:none;font-weight:700;display:grid;gap:.3rem}
+.ticket ul li::before{content:"\2713\00a0\00a0";color:var(--ox)}
+.admit{font:400 2rem/1 var(--display);color:var(--ox);transform:rotate(-4deg);display:block;margin-bottom:.8rem}
+@media(min-width:860px){.ticket{grid-template-columns:1.5fr 1fr}.ticket .stub{border-top:0;border-left:4px dashed var(--ox);display:flex;flex-direction:column;justify-content:center}}
+footer{background:var(--ink);color:var(--cream);padding:1.6rem 0;font-size:.95rem}
+footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-between}
+
+@media(max-width:600px){
+  .bar .in{gap:.5rem .8rem}
+  #send{flex:1 1 auto;order:1;white-space:nowrap}
+  #pause{order:2}
+  #sw,#limgrp{order:3}
+  .ptag{order:4}
+  #sw{min-height:44px}
+  .stamp{display:none}
+  .band{padding-top:1rem}
+  .ctl span.lab{display:none}
+  .card{padding:.7rem;box-shadow:5px 5px 0 var(--tom)}
+  .ctrs{grid-template-columns:repeat(2,1fr)}
+  .menu a:not(.btn){display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="../../site/img/icon.png" alt="" width="34" height="34">Agent Queue</a>
+    <nav class="menu" aria-label="Primary">
+      <a href="#programme">Programme</a>
+      <a href="https://github.com/Dunky13/agent-job-queue">GitHub</a>
+      <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="band" aria-labelledby="hero-h">
+  <div class="wrap">
+    <span class="stamp">One Mac. Many agents.</span>
+    <h1 id="hero-h">Agents think in parallel. <em>Builds take turns.</em></h1>
+    <div class="cta">
+      <a class="btn btn-gold" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+      <p class="fine">macOS 15 or later. Apple Silicon and Intel. MIT.</p>
+    </div>
+  </div>
+</section>
+
+<section class="work" id="work" aria-labelledby="work-h">
+  <h2 class="sr" id="work-h">Live queue simulation</h2>
+  <div class="bar" id="bar">
+    <div class="in" role="group" aria-label="Simulation controls">
+      <button class="btn btn-tom" id="send" type="button">Send a heavy job</button>
+      <button class="sw" id="sw" type="button" role="switch" aria-checked="true" aria-label="Queue"><i class="knob" aria-hidden="true"></i><span id="swt" aria-hidden="true">Queue on</span></button>
+      <div class="ctl" id="limgrp"><span class="lab" id="limlab">Parallel limit</span>
+        <div class="step" role="group" aria-labelledby="limlab">
+          <button type="button" id="lim-" aria-label="Lower the parallel limit">&minus;</button>
+          <output id="lim" aria-labelledby="limlab">2</output>
+          <button type="button" id="lim+" aria-label="Raise the parallel limit">+</button>
+        </div>
+      </div>
+      <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
+      <span class="ptag" aria-hidden="true">Paused</span>
+    </div>
+  </div>
+
+  <div class="grid" id="grid">
+    <div class="card board" id="boardcard">
+      <h3>The queue board</h3>
+      <p class="sub">A counter runs one heavy job. More counters, more jobs at once.</p>
+      <div class="serving"><small>Now serving</small><div id="nums"></div></div>
+      <p id="readout"></p>
+      <ul class="ctrs" id="ctrs" aria-label="Counters"></ul>
+      <h4 id="wh">Waiting, in order</h4>
+      <ol class="tickets" id="tickets" aria-labelledby="wh"></ol>
+    </div>
+    <div class="card tlc">
+      <h3>The same jobs, over time</h3>
+      <ul class="key" aria-hidden="true">
+        <li><i style="border-top:3px dashed var(--cream);height:0"></i>waiting</li>
+        <li><i style="background:var(--gold);border-block:3px solid var(--cream);height:.9rem"></i>running</li>
+        <li><i style="background:var(--tom)"></i>overloaded: a fixed line</li>
+      </ul>
+      <div class="tl" id="tl">
+        <canvas id="cv" aria-hidden="true"></canvas>
+        <div class="lanes" id="lanes" aria-hidden="true"></div>
+        <div class="nowline" aria-hidden="true"><span>now</span></div>
+      </div>
+      <p class="cap">The red line is a fixed illustration of a busy Mac. The parallel limit is a number you choose, not a measure of what your Mac can take.</p>
+    </div>
+  </div>
+  <p class="note"><span>Jobs and numbers here are illustrative.</span></p>
+  <p class="sr" id="live" role="status" aria-live="polite"></p>
+</section>
+
+<section class="prog-sheet light" id="programme" aria-labelledby="prog-h">
+  <div class="wrap">
+    <p class="kick">Tonight's programme</p>
+    <h2 id="prog-h">What is on</h2>
+    <ol class="entries">
+      <li class="en"><span class="n" aria-hidden="true">01</span><h3>Wrap a command</h3>
+        <p>Put <code>agent-heavy run</code> in front of the heavy one. It keeps the working directory, arguments and environment. Output streams back and you get the command's own exit status.</p>
+        <pre role="region" tabindex="0" aria-label="Example agent-heavy commands"><code>agent-heavy run --label "Build and unit tests" -- npm run build
+agent-heavy -- npm run typecheck
+agent-heavy -- go test -p 2 ./...</code></pre>
+        <p>Many repositories, worktrees, terminals and agents share one queue.</p></li>
+      <li class="en"><span class="n" aria-hidden="true">02</span><h3>Modes</h3>
+        <ul>
+          <li><strong>Fixed</strong> (default): the parallel limit only. History is still collected.</li>
+          <li><strong>Learn only</strong>: shadow predictions. It does not control starts.</li>
+          <li><strong>Adaptive</strong>: holds waiting jobs until predicted CPU and memory fit current headroom, within the same limit.</li>
+        </ul>
+        <p>Changing mode never stops a running job.</p></li>
+      <li class="en"><span class="n" aria-hidden="true">03</span><h3>Menu bar</h3>
+        <img class="shot" src="../../site/img/mac-queue.webp" width="615" height="800" loading="lazy" alt="Agent Queue menu-bar window: one running job and two queued jobs, each with its project and branch, plus a parallel jobs setting.">
+        <p style="margin-top:1rem">Per job: Run next, Start now (runs one job alongside active work without changing the limit), Cancel. Resume releases a paused queue.</p></li>
+      <li class="en"><span class="n" aria-hidden="true">04</span><h3>Phone</h3>
+        <img class="shot ph" src="../../site/img/phone-queue.webp" width="360" height="780" loading="lazy" alt="The private phone dashboard showing the job queue on a phone screen.">
+        <p style="margin-top:1rem">An optional private dashboard over home Wi-Fi or a VPN.</p></li>
+      <li class="en"><span class="n" aria-hidden="true">05</span><h3>Agents</h3>
+        <p>Thinking, reading and editing never need a ticket. Optional instructions for Codex and Claude Code tell agents to queue their heavy commands. They guide agents. They do not intercept commands.</p></li>
+      <li class="en"><span class="n" aria-hidden="true">06</span><h3>Lanes</h3>
+        <p>Plugins can add lanes, each with its own parallel limit and priority. There is no host memory quota.</p></li>
+    </ol>
+    <div class="ticket" id="download">
+      <div class="main">
+        <h2>Admit one Mac</h2>
+        <ul>
+          <li>macOS 15 or later</li><li>Apple Silicon and Intel</li><li>Open the DMG, drag to Applications</li><li>Developer ID signed and notarized</li><li>MIT licensed</li>
+        </ul>
+        <a class="btn btn-tom" href="https://github.com/Dunky13/agent-job-queue/releases">Download for macOS</a>
+      </div>
+      <div class="stub">
+        <span class="admit" aria-hidden="true">No. 001</span>
+        <p style="margin:0"><a href="https://github.com/Dunky13/agent-job-queue">Source on GitHub</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap"><span>Agent Queue. MIT licensed.</span><a href="https://github.com/Dunky13/agent-job-queue">GitHub</a></div>
+</footer>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <g id="blob"><path d="M9 53C3 30 13 7 32 7s29 23 23 46C47 61 17 61 9 53Z" fill="var(--c)" stroke="#1e0a0e" stroke-width="3.5"/>
+      <circle cx="24" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/><circle cx="40" cy="28" r="6" fill="#fff6e2" stroke="#1e0a0e" stroke-width="2"/>
+      <circle cx="25" cy="29" r="2.6" fill="#1e0a0e"/><circle cx="41" cy="29" r="2.6" fill="#1e0a0e"/>
+      <path d="M25 43q7 6 14 0" fill="none" stroke="#1e0a0e" stroke-width="3" stroke-linecap="round"/></g>
+  </defs>
+</svg>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  const LABELS = ['npm run build', 'go test ./...', 'tsc --noEmit', 'cargo build', 'vitest run', 'xcodebuild', 'pnpm test', 'gradle build'];
+  const AG = [['tom', 'thinking'], ['pink', 'reading'], ['gold', 'editing'], ['sage', 'reasoning']];
+  const CAP = 7, ROWH = 24, LANEH = 114, RIDGE = 96, WIN = 36, NOWF = .74, OVER = 2, YMAX = 7;
+  const TLH = LANEH + CAP * ROWH + 8 + RIDGE + 26;
+  const S = { now: 0, on: true, limit: 2, jobs: [], seq: 0, ver: 0, spawnIn: 1, samples: [], paused: false };
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const run = () => S.jobs.filter(j => j.state === 'run');
+  const alive = () => S.jobs.filter(j => j.state !== 'done');
+
+  /* ---- simulation: one source of truth for both views ---- */
+  function add(heavy) {
+    if (alive().length >= CAP) return null;
+    const used = new Set(alive().map(j => j.row)); let row = 0; while (used.has(row)) row++;
+    const id = ++S.seq;
+    const j = { id, label: LABELS[Math.floor(Math.random() * LABELS.length)], col: AG[(id - 1) % 4][0], dur: heavy ? rnd(13, 17) : rnd(7, 12), arrive: S.now, state: 'wait', row };
+    S.jobs.push(j); S.ver++; admit(); return j;
+  }
+  function start(j) {
+    const used = new Set(run().map(r => r.counter)); let c = 0; while (used.has(c)) c++;
+    Object.assign(j, { state: 'run', start: S.now, end: S.now + j.dur, counter: c }); S.ver++;
+  }
+  // FIFO. Off: everything starts. On: start only while running is below the limit; running jobs always finish.
+  function admit() { for (const j of S.jobs.filter(x => x.state === 'wait')) { if (S.on && run().length >= S.limit) break; start(j); } }
+  const load = () => run().reduce((s, j) => s + Math.max(0, Math.min(1, (S.now - j.start) / 1.2, (j.end - S.now) / 1.2)), 0);
+  function step(dt) {
+    S.now += dt;
+    run().forEach(j => { if (S.now >= j.end) { j.state = 'done'; S.ver++; } });
+    if ((S.spawnIn -= dt) <= 0) { add(false); S.spawnIn = rnd(3, 5); }
+    admit();
+    const l = S.samples[S.samples.length - 1];
+    if (!l || S.now - l.t >= .08) S.samples.push({ t: S.now, v: load() });
+    while (S.samples[0].t < S.now - WIN - 2) S.samples.shift();
+  }
+
+  /* ---- timeline ---- */
+  const tl = $('tl'), cv = $('cv'), ctx = cv.getContext('2d');
+  const els = new Map();
+  let W = 0, pps = 10, nx = 0;
+  tl.style.setProperty('--tlh', TLH + 'px'); tl.style.setProperty('--laneh', LANEH + 'px');
+  AG.forEach(([c, w], i) => {
+    const d = document.createElement('div');
+    d.innerHTML = `<div class="lane" style="--c:var(--${c});--lh:24px;top:${i * 24}px"><i class="thin"></i></div>
+      <div class="ag" style="--c:var(--${c});top:${i * 24 + 12}px"><svg viewBox="0 0 64 64"><use href="#blob"/></svg><span>${w}</span></div>`;
+    $('lanes').append(...d.children);
+  });
+  $('lanes').insertAdjacentHTML('beforeend', '<span class="lanetag" style="bottom:2px">Agents: no ticket needed</span>');
+  const words = ['thinking', 'reading', 'editing', 'reasoning', 'planning', 'reviewing'];
+  setInterval(() => { if (!S.paused && !reduce.matches) document.querySelectorAll('.ag span').forEach((s, i) => { s.textContent = words[(Math.floor(S.now / 3) + i * 2) % words.length]; }); }, 1500);
+
+  function resize() {
+    W = tl.clientWidth; pps = W / WIN; nx = W * NOWF;
+    const dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = TLH * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    tl.style.setProperty('--nx', nx + 'px'); tl.style.setProperty('--per', (20 / pps) + 's');
+    els.forEach((e, id) => e.style.setProperty('--w', S.jobs.find(j => j.id === id).dur * pps + 'px'));
+    $('bar').style.position = 'sticky'; document.documentElement.style.setProperty('--barh', $('bar').offsetHeight + 12 + 'px');
+  }
+  function mkBlock(j) {
+    const e = document.createElement('button'); e.type = 'button'; e.className = 'blk'; e.dataset.job = j.id;
+    e.style.setProperty('--c', `var(--${j.col})`); e.style.setProperty('--w', j.dur * pps + 'px'); e.style.top = LANEH + 4 + j.row * ROWH + 'px';
+    e.innerHTML = `<span class="tail"><b class="tn">#${j.id}</b></span><span class="f"></span><i class="lc"></i><i class="rc"></i><b class="n" style="z-index:1">#${j.id}</b>`;
+    e.f = e.querySelector('.f'); e.rc = e.querySelector('.rc'); e.tail = e.querySelector('.tail'); e.n = e.querySelector('.n'); e.tn = e.querySelector('.tail .tn');
+    tl.appendChild(e); els.set(j.id, e); return e;
+  }
+  const STATE = { wait: 'waiting', run: 'running', done: 'finished' };
+  function drawTL() {
+    S.jobs.slice().forEach(j => {
+      const endX = nx + ((j.end || S.now) - S.now) * pps;
+      if (j.state === 'done' && endX < -60) { els.get(j.id)?.remove(); els.delete(j.id); S.jobs.splice(S.jobs.indexOf(j), 1); return; }
+      const e = els.get(j.id) || mkBlock(j);
+      const anchor = j.state === 'wait' ? S.now : j.start;
+      const p = j.state === 'wait' ? 0 : j.state === 'run' ? (S.now - j.start) / j.dur : 1;
+      const tw = (anchor - j.arrive) * pps, bw = p * j.dur * pps;
+      e.style.transform = `translateX(${nx + (anchor - S.now) * pps}px)`;
+      e.f.style.transform = `scaleX(${p})`; e.rc.style.transform = `translateX(${Math.max(0, bw - 3)}px)`;
+      e.tail.style.width = tw + 'px'; e.tail.style.transform = `translateX(${-tw}px)`; 
+      e.classList.toggle('sh', bw > 34); e.classList.toggle('tt', tw > 30 || j.state === 'wait');
+      if (e.st !== j.state) { e.st = j.state; e.setAttribute('aria-label', `Ticket ${j.id}, ${j.label}, ${STATE[j.state]}`); }
+    });
+    paint();
+  }
+  function paint() {
+    ctx.clearRect(0, 0, W, TLH);
+    const y0 = LANEH + CAP * ROWH + 8 + RIDGE, Y = v => y0 - Math.min(v, YMAX) / YMAX * RIDGE, yl = Y(OVER);
+    const X = t => nx + (t - S.now) * pps;
+    ctx.strokeStyle = 'rgba(245,234,210,.13)'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let t = Math.ceil((S.now - nx / pps) / 5) * 5; t <= S.now; t += 5) { const x = Math.round(X(t)) + .5; ctx.moveTo(x, LANEH - 4); ctx.lineTo(x, y0); }
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(245,234,210,.05)'; ctx.fillRect(nx, 0, W - nx, TLH);
+    ctx.fillStyle = 'rgba(229,80,58,.22)'; ctx.fillRect(0, y0 - RIDGE, nx, yl - (y0 - RIDGE));
+    const path = () => { ctx.beginPath(); ctx.moveTo(Math.max(0, X(S.samples[0].t)), y0); S.samples.forEach(s => ctx.lineTo(X(s.t), Y(s.v))); ctx.lineTo(nx, y0); ctx.closePath(); };
+    path(); ctx.fillStyle = '#e9b53c'; ctx.fill();
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, yl); ctx.clip(); path(); ctx.fillStyle = '#e5503a'; ctx.fill(); ctx.restore();
+    path(); ctx.strokeStyle = '#f5ead2'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.setLineDash([7, 5]); ctx.strokeStyle = '#e5503a'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(0, yl); ctx.lineTo(W, yl); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#f5ead2'; ctx.font = '700 11px "Bricolage Grotesque","Avenir Next",system-ui,sans-serif';
+    ctx.fillText('OVERLOADED ABOVE THIS LINE (illustrative)', 8, yl - 6);
+    ctx.fillText('Load on your Mac', 8, y0 + 16);
+  }
+
+  /* ---- board ---- */
+  let hlId = null;
+  const applyHL = () => {
+    const w = $('work'); hlId == null ? delete w.dataset.hl : w.dataset.hl = '1';
+    w.querySelectorAll('.hl').forEach(e => e.classList.remove('hl'));
+    if (hlId != null) w.querySelectorAll(`[data-job="${hlId}"]`).forEach(e => e.classList.add('hl'));
+  };
+  function board() {
+    const r = run(), wt = S.jobs.filter(j => j.state === 'wait'), a = document.activeElement;
+    const fk = a && $('boardcard').contains(a) && a.dataset.job ? [a.dataset.job, a.classList.contains('ctr') ? '.ctr' : '.tk'] : null;
+    const n = Math.max(S.on ? S.limit : 2, ...r.map(j => j.counter + 1));
+    let h = '';
+    for (let i = 0; i < n; i++) {
+      const j = r.find(x => x.counter === i), flag = j && !S.on ? '<i class="flag">no line</i>' : j && i >= S.limit ? '<i class="flag">finishing</i>' : '';
+      h += j ? `<li class="ctr${S.on ? '' : ' over'}${S.on && i >= S.limit ? ' closing' : ''}" data-job="${j.id}" tabindex="0" style="--c:var(--${j.col})" aria-label="Counter ${i + 1}, serving ticket ${j.id}, ${j.label}">${flag}<span class="cno">Counter ${i + 1}</span><svg class="blob" viewBox="0 0 64 64"><use href="#blob"/></svg><b class="tn">#${j.id}</b><span class="lbl">${j.label}</span><span class="prog"><i data-p="${j.id}"></i></span></li>`
+        : `<li class="ctr"><span class="cno">Counter ${i + 1}</span><span class="open">open</span></li>`;
+    }
+    $('ctrs').innerHTML = h;
+    $('tickets').innerHTML = wt.length ? wt.slice(0, 6).map((j, i) => `<li class="tk" data-job="${j.id}" tabindex="0" style="--c:var(--${j.col})" aria-label="Waiting, place ${i + 1}: ticket ${j.id}, ${j.label}"><b class="tn">#${j.id}</b><span class="lbl">${j.label}</span><span class="wt" data-w="${j.id}"></span></li>`).join('') : `<li class="none">${S.on ? 'Nobody waiting.' : 'No line. Nobody waits.'}</li>`;
+    $('nums').innerHTML = r.map(j => `<span>#${j.id}</span>`).join('') || '<span>none</span>';
+    $('readout').textContent = S.on ? `Running ${r.length} of ${S.limit}. Waiting ${wt.length}.` : `Queue off. Running ${r.length}. No line.`;
+    $('lim').textContent = S.on ? S.limit : '–';
+    $('lim-').setAttribute('aria-disabled', String(!S.on || S.limit <= 1)); $('lim+').setAttribute('aria-disabled', String(!S.on || S.limit >= 4));
+    $('limgrp').style.opacity = S.on ? 1 : .55; $('limgrp').title = S.on ? '' : 'Not used while the queue is off';
+    if (fk) (document.querySelector(`#boardcard [data-job="${fk[0]}"]${fk[1]}`) || document.querySelector(`#boardcard [data-job="${fk[0]}"]`))?.focus({ preventScroll: true });
+    applyHL();
+  }
+  function live() {
+    document.querySelectorAll('.prog i').forEach(i => { const j = S.jobs.find(x => x.id == i.dataset.p); if (j && j.state === 'run') i.style.transform = `scaleX(${(S.now - j.start) / j.dur})`; });
+    document.querySelectorAll('[data-w]').forEach(s => { const j = S.jobs.find(x => x.id == s.dataset.w); if (j) s.textContent = Math.floor(S.now - j.arrive) + 's'; });
+  }
+
+  let lastVer = -1, lastDraw = 0;
+  function render(force) {
+    if (S.ver !== lastVer || force) { lastVer = S.ver; board(); }
+    live(); drawTL();
+  }
+
+  /* ---- polite live region: only after user actions ---- */
+  let t1; const say = m => { $('live').textContent = ''; clearTimeout(t1); t1 = setTimeout(() => { $('live').textContent = m; }, 60); };
+  const act = fn => { fn(); render(true); };
+
+  $('send').onclick = () => act(() => {
+    const j = add(true);
+    say(!j ? 'Too many jobs in flight. Wait for one to finish.' : j.state === 'run' ? `Ticket ${j.id} sent and starting at a counter.` : `Ticket ${j.id} sent. It waits its turn.`);
+  });
+  const setLimit = n => act(() => { S.limit = n; admit(); say(`Parallel limit ${n}. ${n < run().length ? 'Running jobs finish first.' : ''}`); });
+  $('lim-').onclick = () => { if (S.on && S.limit > 1) setLimit(S.limit - 1); };
+  $('lim+').onclick = () => { if (S.on && S.limit < 4) setLimit(S.limit + 1); };
+  $('sw').onclick = () => act(() => {
+    S.on = !S.on; $('sw').setAttribute('aria-checked', S.on); $('swt').textContent = S.on ? 'Queue on' : 'Queue off';
+    admit(); S.ver++;
+    say(S.on ? 'Queue on. Running jobs finish, new jobs wait for a counter.' : 'Queue off. Every job starts at once and the load can cross the overloaded line.');
+  });
+  $('pause').onclick = () => {
+    S.paused = !S.paused; $('pause').setAttribute('aria-pressed', S.paused); document.body.classList.toggle('paused', S.paused);
+    say(S.paused ? 'Paused.' : 'Resumed.');
+  };
+
+  /* ---- linked highlight: hover or focus on any ticket, counter or block ---- */
+  const wk = $('work'), pick = e => e.target.closest && e.target.closest('[data-job]');
+  const set = id => { if (id !== hlId) { hlId = id; applyHL(); } };
+  wk.addEventListener('pointerover', e => { const t = pick(e); if (t) set(t.dataset.job); });
+  const focused = () => { const t = pick({ target: document.activeElement }); return t && wk.contains(t) ? t.dataset.job : null; };
+  wk.addEventListener('pointerout', e => { if (!(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-job]'))) set(focused()); });
+  wk.addEventListener('focusin', e => { const t = pick(e); if (t) set(t.dataset.job); });
+  wk.addEventListener('focusout', () => setTimeout(() => set(focused())));
+
+  /* ---- go: warm up 30 s of history, then run ---- */
+  resize(); for (let i = 0; i < 600; i++) step(.05);
+  render(true);
+  addEventListener('resize', () => { resize(); render(true); });
+  let last = performance.now();
+  (function frame(ts) {
+    const dt = Math.min(.1, (ts - last) / 1000); last = ts;
+    if (!S.paused && !document.hidden) { step(dt); if (!reduce.matches || ts - lastDraw > 1000) { lastDraw = ts; render(); } }
+    requestAnimationFrame(frame);
+  })(last);
+})();
+</script>
+</body>
+</html>
