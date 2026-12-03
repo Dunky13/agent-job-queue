@@ -129,6 +129,22 @@ func TestNoThirdPartyOrigins(t *testing.T) {
 	}
 }
 
+func TestStylesheetReferencesResolve(t *testing.T) {
+	css, err := os.ReadFile(filepath.Join(siteDir, "style.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := regexp.MustCompile(`url\("([^"]+)"\)`).FindAllSubmatch(css, -1)
+	if len(refs) == 0 {
+		t.Fatal("no references found")
+	}
+	for _, ref := range refs {
+		if _, err := os.Stat(filepath.Join(siteDir, filepath.FromSlash(string(ref[1])))); err != nil {
+			t.Errorf("style.css: %q does not resolve: %v", ref[1], err)
+		}
+	}
+}
+
 func TestLocalReferencesResolve(t *testing.T) {
 	for _, page := range []string{"index.html", "404.html"} {
 		doc := parseHTML(t, page)

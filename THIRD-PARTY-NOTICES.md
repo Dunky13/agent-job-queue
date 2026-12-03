@@ -7,3 +7,5 @@ The Go executables include the Go runtime and the modules pinned in `go.mod` and
 GitHub Actions and JavaScript development tools are build and test dependencies; they are not embedded in the installer payload. The installed product does not require Pueue, Python, uv, a Caddy executable, or a Go toolchain. Legacy migration may inspect an existing private Pueue installation, which retains its own license.
 
 The app embeds Sparkle 2.10.1, which installs updates in place. Sparkle is released under the MIT license, and its license file also lists the licenses of the external code it bundles. That text is preserved as `source/licenses/Sparkle-LICENSE` in the app and installed support directory.
+
+The project homepage serves Bagel Fat One and Bricolage Grotesque, both under the SIL Open Font License 1.1. Their licenses are next to the fonts in `site/fonts`. The fonts are not part of the app or installer.

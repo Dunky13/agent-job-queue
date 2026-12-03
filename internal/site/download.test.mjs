@@ -83,7 +83,9 @@ test("enhance keeps the default link and note on every failure", async () => {
 
 test("enhance points the button at the DMG and keeps the requirements", async () => {
   const { button, note } = fresh();
-  await enhance(button, note, async () => response(valid()));
+  const other = { href: releases };
+  await enhance(button, note, async () => response(valid()), [other]);
   assert.equal(button.href, valid().dmgUrl);
+  assert.equal(other.href, valid().dmgUrl);
   assert.equal(note.textContent, "macOS 15 or later. Version 1.2.3 (build 45).");
 });
