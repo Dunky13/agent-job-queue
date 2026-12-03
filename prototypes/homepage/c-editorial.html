@@ -100,7 +100,7 @@ figcaption b{color:var(--ink);font-weight:600;letter-spacing:.04em}
 .step{display:inline-flex;align-items:center;gap:.5rem}
 .step button{width:2.5rem;height:2.5rem;border:1px solid var(--ink);background:transparent;color:var(--ink);font:500 1.15rem var(--ui);cursor:pointer;border-radius:2px}
 .step button:hover:not([aria-disabled=true]){background:var(--paper-2)}
-.step button[aria-disabled=true]{color:var(--muted);border-color:var(--muted);cursor:default}
+.step button[aria-disabled=true]{color:var(--muted);border:1px dashed var(--muted);background:none;cursor:default}
 .step output{min-width:1.5ch;text-align:center;font:600 1.1rem var(--display)}
 svg.diagram{width:100%;height:auto;display:block;overflow:visible}
 svg text{font-family:var(--ui)}
@@ -113,7 +113,7 @@ svg text{font-family:var(--ui)}
 .load{fill:none;stroke:var(--ink);stroke-width:1.75;stroke-linejoin:miter}
 .over{fill:var(--accent);fill-opacity:.22}
 .overline{stroke:var(--accent);stroke-width:2.5}
-.limit{stroke:var(--accent);stroke-width:1;stroke-dasharray:5 4}
+.limit{stroke:currentColor;stroke-width:1;stroke-dasharray:5 4}
 .job.hot{fill:var(--accent)}
 @media(prefers-reduced-motion:reduce){.job,.wait{transition:none}html{scroll-behavior:auto}.btn{transition:none}}
 .status{font:500 .95rem/1.5 var(--ui);margin:.8rem 0 0;max-width:42rem;color:var(--ink)}
@@ -262,7 +262,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
 <section class="chapter" aria-labelledby="h-agents">
   <div class="col wide">
   <h2 id="h-agents"><span class="num">VI.</span>Telling the agents, and giving them lanes</h2>
-  <p class="dropcap">Agents do not need to be taught by hand. Agent Queue can add its instructions for Codex and Claude Code, from the app or with <code>agent-heavy agents install</code>, so they wrap their own heavy commands.<span class="ref"></span><span class="note">Optional. The instructions guide agents; they do not intercept commands.</span></p>
+  <p class="dropcap">Agents do not need to be taught by hand. Agent Queue can add its instructions for Codex and Claude Code, from the app or with <code>agent-heavy agents install --runner codex</code>, so they wrap their own heavy commands.<span class="ref"></span><span class="note">Optional. The instructions guide agents; they do not intercept commands.</span></p>
   <p>Plugins can go further and add lanes: named queues, each with its own parallel limit and priority.</p>
   <dl class="lanes">
     <dt>Job</dt><dd>One wrapped heavy command, from start to exit status.</dd>
@@ -338,6 +338,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
   function schedule(){
     var out=[];
     JOBS.slice().map(function(j,i){return {i:i,a:j[0],d:j[1],len:j[2]}}).sort(function(p,q){return p.d-q.d}).forEach(function(j){
+      out.forEach(function(o){if(o&&o.a===j.a)j.d=Math.max(j.d,o.e)}); // an agent asks for its next job after its last one ended
       var t=j.d;
       if(state.queue){
         for(;;){
@@ -346,7 +347,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
           t=Math.min.apply(null,run.map(function(o){return o.e}));
         }
       }
-      out[j.i]={i:j.i,s:t,e:t+j.len,d:j.d};
+      out[j.i]={i:j.i,a:j.a,s:t,e:t+j.len,d:j.d};
     });
     return out;
   }
@@ -383,7 +384,7 @@ footer .sign{font:italic 300 1.5rem/1.2 var(--display);margin:0 0 1rem}
     });
     var waited=sch.filter(function(o){return o.s>o.d}).length;
     var msg=state.queue
-      ?"With Agent Queue at a parallel limit of "+L+": at most "+peak+" heavy job"+(peak===1?"":"s")+" run at once, never above the limit. "+waited+" of 8 jobs waited their turn, and every job still ran."+(peak>HEAVY?" At this limit the load still reaches the red band.":"")
+      ?"With Agent Queue at a parallel limit of "+L+": at most "+peak+" heavy job"+(peak===1?" runs":"s run")+" at once, never above the limit. "+waited+" of 8 jobs waited their turn, and every job still ran."+(peak>HEAVY?" At this limit the load still reaches the red band.":"")
       :"Without the queue there is no limit to set: up to "+peak+" heavy jobs run at once"+", so they overlap and the load line enters the red band of heavy load.";
     document.getElementById("status").textContent=msg;
     document.getElementById("lim-val").textContent=L;

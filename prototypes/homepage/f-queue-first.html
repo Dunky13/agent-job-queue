@@ -431,7 +431,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
 
   function render() {
     const run = running(), wt = waiting();
-    const shown = st.mine && wt.indexOf(st.mine) > 3 ? [...wt.slice(0, 3), st.mine] : wt.slice(0, 4);
+    const shown = wt.filter((j, i) => i < 4 || j.mine);
     sync($('line'), shown.map(j => j.el));
     $('more').hidden = wt.length <= shown.length; $('more').textContent = `+${wt.length - shown.length} more waiting`;
     cts.forEach((ct, i) => {

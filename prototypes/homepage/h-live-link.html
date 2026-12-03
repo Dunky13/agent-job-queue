@@ -35,7 +35,8 @@ body :focus-visible{outline:3px solid var(--ink);outline-offset:3px;box-shadow:0
 
 .btn{font:700 1rem/1 var(--body);padding:.9rem 1.2rem;min-height:48px;border:3px solid var(--ink);border-radius:999px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;
   background:var(--cream);color:var(--ink);box-shadow:4px 4px 0 var(--ink);transition:transform .12s ease-out}
-.btn:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--ink)}
+.btn:hover{transform:translate(-2px,-2px)}
+.btn:hover:not(:focus-visible){box-shadow:6px 6px 0 var(--ink)}
 .btn:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--ink)}
 .btn[aria-pressed=true]{background:var(--ink);color:var(--gold);border-color:var(--gold)}
 .btn-gold{background:var(--gold)} .btn-tom{background:var(--tom)}
@@ -71,10 +72,8 @@ h1 em{font-style:normal;color:var(--gold);text-shadow:.045em .05em 0 var(--ox2)}
 .step output{min-width:3ch;text-align:center;font:400 1.4rem/1 var(--display);color:var(--cream)}
 .sw{display:inline-flex;align-items:center;gap:.6rem;min-height:48px;padding:0 1rem 0 .4rem;border:3px solid var(--cream);border-radius:999px;background:var(--ink);color:var(--cream);font:700 1rem/1 var(--body);cursor:pointer}
 .sw .knob{width:30px;height:30px;border-radius:50%;background:var(--gold);border:3px solid var(--cream);}
-.sw[aria-checked=false] .knob{background:var(--tom)}
-.sw[aria-checked=true] .knob{background:var(--sage)}
-.ptag{display:none;font-weight:800;background:var(--gold);color:var(--ink);padding:.2rem .6rem;border:2px solid var(--ink);transform:rotate(-2deg)}
-.paused .ptag{display:inline-block}
+.sw[data-on=false] .knob{background:var(--tom)}
+.sw[data-on=true] .knob{background:var(--sage)}
 .why{font-size:.78rem;font-weight:700;text-transform:none;letter-spacing:0}
 .full{margin:0;font-weight:700;font-size:.85rem}
 .grid{display:grid;gap:1.3rem;width:min(1700px,100% - 1.5rem);margin:1.3rem auto 0}
@@ -175,7 +174,6 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
   #send{flex:1 1 auto;order:1;white-space:nowrap}
   #pause{order:2}
   #sw,#limgrp{order:3}
-  .ptag,.paused .ptag{display:none}
   .full{order:1;flex:1 1 100%}
   #sw{min-height:44px}
   .stamp{display:none}
@@ -224,7 +222,7 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
     <div class="in" role="group" aria-label="Simulation controls">
       <button class="btn btn-tom" id="send" type="button">Send a heavy job</button>
       <p class="full" id="full" hidden>The line is full. Send again when a job finishes.</p>
-      <button class="sw" id="sw" type="button" role="switch" aria-checked="true"><i class="knob" aria-hidden="true"></i><span id="swt">Queue on</span></button>
+      <button class="sw" id="sw" type="button" data-on="true"><i class="knob" aria-hidden="true"></i><span id="swt">Queue on</span></button>
       <div class="ctl" id="limgrp"><span class="lab" id="limlab">Parallel limit</span>
         <div class="step" role="group" aria-labelledby="limlab">
           <button type="button" id="lim-" aria-label="Lower the parallel limit">&minus;</button>
@@ -234,7 +232,6 @@ footer .wrap{display:flex;gap:1rem 2rem;flex-wrap:wrap;justify-content:space-bet
         <span class="why" id="why" hidden>Not used while the queue is off.</span>
       </div>
       <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
-      <span class="ptag" aria-hidden="true">Paused</span>
     </div>
   </div>
 
@@ -332,7 +329,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const LABELS = ['npm run build', 'go test ./...', 'tsc --noEmit', 'cargo build', 'vitest run', 'xcodebuild', 'pnpm test', 'gradle build'];
   const AG = [['tom', 'thinking'], ['pink', 'reading'], ['gold', 'editing'], ['sage', 'reasoning']];
-  const CAP = 7, ROWH = 24, LANEH = 114, RIDGE = 96, WIN = 36, NOWF = .74, OVER = 2, YMAX = 7;
+  const CAP = 10, ROWH = 24, LANEH = 114, RIDGE = 96, WIN = 36, NOWF = .74, OVER = 2, YMAX = 7;
   const TLH = LANEH + CAP * ROWH + 8 + RIDGE + 26;
   const S = { now: 0, on: true, limit: 2, jobs: [], seq: 0, ver: 0, spawnIn: 1, samples: [], paused: false };
   const rnd = (a, b) => a + Math.random() * (b - a);
@@ -357,8 +354,8 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   function step(dt) {
     S.now += dt;
     run().forEach(j => { if (S.now >= j.end) { j.state = 'done'; S.ver++; } });
-    // Auto arrivals stop early so a visitor's Send keeps room (the line holds 7).
-    if ((S.spawnIn -= dt) <= 0) { if (alive().length < Math.min(S.limit + 2, CAP - 3)) add(false); S.spawnIn = rnd(3, 5); }
+    // Auto arrivals stop early so a visitor's Send keeps room (the line holds CAP jobs).
+    if ((S.spawnIn -= dt) <= 0) { if (alive().length < S.limit + 3) add(false); S.spawnIn = rnd(.8, 1.6); }
     admit();
     const l = S.samples[S.samples.length - 1];
     if (!l || S.now - l.t >= .08) S.samples.push({ t: S.now, v: load() });
@@ -510,7 +507,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
   $('lim-').onclick = () => { if (S.on && S.limit > 1) setLimit(S.limit - 1); };
   $('lim+').onclick = () => { if (S.on && S.limit < 4) setLimit(S.limit + 1); };
   $('sw').onclick = () => act(() => {
-    S.on = !S.on; $('sw').setAttribute('aria-checked', S.on); $('swt').textContent = S.on ? 'Queue on' : 'Queue off';
+    S.on = !S.on; $('sw').dataset.on = S.on; $('swt').textContent = S.on ? 'Queue on' : 'Queue off';
     admit(); S.ver++;
     say(S.on ? 'Queue on. Running jobs finish, new jobs wait for a counter.' : 'Queue off. Every job starts at once and the load can cross the overloaded line.');
   });

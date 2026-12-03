@@ -334,7 +334,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     <div>
       <p class="kick">Agents and lanes</p>
       <h2 id="ag-h">Tell your agents. Give them lanes.</h2>
-      <p>In the app, open <b>Agent integration</b> to add queue instructions for Codex and Claude Code, or run <code>agent-heavy agents install</code>. It is optional. The instructions guide agents. They do not intercept commands.</p>
+      <p>In the app, open <b>Agent integration</b> to add queue instructions for Codex and Claude Code, or run <code>agent-heavy agents install --runner codex</code>. It is optional. The instructions guide agents. They do not intercept commands.</p>
       <p>Plugins can add lanes: named queues with their own parallel limit and priority. For recurring jobs the queue learns each workload's CPU and memory. There is no host memory quota.</p>
     </div>
     <figure class="pol" style="transform:rotate(1.6deg)"><img src="../../site/img/agent-integration.webp" width="533" height="640" loading="lazy" alt="The Agent integration screen, where queue instructions for Codex and Claude Code are added."><figcaption>Agent integration</figcaption></figure>
@@ -468,7 +468,7 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     if (animate && !reduce.matches && !S.paused) { ridge.style.opacity = 0; fadeT = setTimeout(paint, 330); } else paint();
     const waited = sch.filter(o => o.s > o.d).length;
     $('status').textContent = S.mode === 'turns'
-      ? `Taking turns, parallel limit ${S.limit}: at most ${peak} heavy job${peak === 1 ? '' : 's'} run at once, ${waited} of 7 waited, and every job still ran.` + (peak > OVER ? ' At this limit the load can still cross the overloaded line.' : ' The ridge stays under the overloaded line.')
+      ? `Taking turns, parallel limit ${S.limit}: at most ${peak} heavy job${peak === 1 ? ' runs' : 's run'} at once, ${waited} of 7 waited, and every job still ran.` + (peak > OVER ? ' At this limit the load can still cross the overloaded line.' : ' The ridge stays under the overloaded line.')
       : `Everyone at once: up to ${peak} heavy jobs overlap and the load ridge climbs into the red.`;
   }
 

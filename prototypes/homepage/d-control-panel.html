@@ -354,7 +354,7 @@ agent-heavy -- go test -p 2 ./...</code></pre>
     <h2 id="m6">Agent integration and lanes</h2>
     <div class="two">
       <div>
-        <p>It adds queue instructions for Codex and Claude Code, or run <code>agent-heavy agents install</code>. It is optional. The instructions guide agents to wrap heavy commands, they do not intercept anything.</p>
+        <p>It adds queue instructions for Codex and Claude Code, or run <code>agent-heavy agents install --runner codex</code>. It is optional. The instructions guide agents to wrap heavy commands, they do not intercept anything.</p>
         <h3>Lanes</h3>
         <ul class="lanes"><li>Plugins can add lanes: named queues.</li><li>Each lane has its own parallel limit and priority.</li></ul>
       </div>
