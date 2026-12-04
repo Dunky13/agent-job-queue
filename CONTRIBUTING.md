@@ -1,6 +1,6 @@
 # Contributing
 
-Use Go 1.26.11+, Node.js 26.12.1+, macOS 15+, and Xcode command-line tools. Building the native apps and the Darwin resource sampler requires the macOS SDK. The distributed app includes universal Apple Silicon and Intel binaries, so installed users need neither Xcode nor a Go toolchain. Python and uv are not used.
+Use Go 1.26.11+, Node.js 26.12.1+, macOS 15+, and Xcode command-line tools. Building the native apps and the Darwin resource sampler requires the macOS SDK. The distributed app includes universal Apple Silicon and Intel binaries, so installed users need neither Xcode nor a Go toolchain. Builds and tests do not use Python or uv; only optional asset generators, such as the README banner generator below, use Python 3.
 
 ```sh
 brew install go actionlint shellcheck
@@ -84,6 +84,10 @@ the dashboard header, browser favicon, and phone home-screen icon use the PNGs i
 no asset generation. After changing the identity, regenerate them on macOS with
 `bash scripts/generate-icons.sh`. The generator uses AppKit and `iconutil`, with
 no external image dependencies. See [icon consistency](docs/icon-consistency.md).
+
+The README banner and buttons in `docs/images/readme` are committed SVGs too. GitHub strips styles from
+README HTML, so the banner carries its own CSS, the homepage display font and the app icon. After changing
+the icon, the font or the banner, regenerate them with `python3 scripts/generate-readme-art.py`.
 
 ```sh
 bash scripts/build-go.sh

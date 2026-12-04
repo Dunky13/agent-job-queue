@@ -36,7 +36,7 @@ The screenshot uses sample jobs and comes from a test build whose stand-in backe
 2. Download `Agent-Queue-<version>-universal.dmg` (or the ZIP) from the [homepage](https://dunky13.github.io/agent-job-queue/) or the [Releases](https://github.com/Dunky13/agent-job-queue/releases) page.
 3. Open the DMG and drag **Agent Queue** onto **Applications**, then open it. It sets itself up silently and appears in the menu bar.
 
-Xcode, Go, Python, Pueue and Caddy are not required, and setup never uses `sudo`. Releases are signed and notarized and update themselves through **Check for Updates…**. Upgrading from the old installer, removing the app, Homebrew and Gatekeeper are covered in [Install, upgrade and remove](docs/install.md).
+Xcode, Go, Python, Pueue and Caddy are not required, and setup never uses `sudo`. Releases are signed and notarized, and **Check for Updates…** installs new versions in place. Upgrading from the old installer, removing the app, Homebrew and Gatekeeper are covered in [Install, upgrade and remove](docs/install.md).
 
 ## Connect your coding agents
 
