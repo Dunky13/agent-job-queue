@@ -21,6 +21,7 @@ const usage = `Usage: agent-heavy <command>
   pause|resume
   drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running]
   undrain [--force | --keep-paused]
+  idle --json
   daemon
   cancel|logs|start|next|last JOB_ID
   priority JOB_ID PRIORITY
@@ -98,7 +99,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "scheduler", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "scheduler", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -251,6 +252,8 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return DrainMain(g, rest)
 	case "undrain":
 		return UndrainMain(g, rest)
+	case "idle":
+		return IdleMain(g, rest)
 	case "pause", "resume":
 		if len(rest) != 0 {
 			return 125, errors.New("Usage: agent-heavy pause|resume")

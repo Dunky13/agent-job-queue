@@ -18,6 +18,7 @@ The deciding evidence is a SentinelOne test on the employer-managed Mac where Ag
 
   The previous checks were the GitHub manifest, the digest, the archive shape and quarantine on the copy.
 - The app checks for updates automatically after Sparkle's standard opt-in prompt. Before an update installs, the app opens a time-bounded drain so running callers survive the restart, and setup releases it after the relaunched queue is up.
+- [ADR 0004](0004-update-restarts-only-an-idle-queue.md) amends the drain-then-install consequence above: the app now restarts for an update only when the queue is idle.
 - Untracked (local and pull-request) builds, test-hook builds, preview mode and an incomplete installation never check or install updates.
 - Installations older than the first Sparkle build need one last manual download from the release page.
 - The EdDSA private key is a CI secret and the public key is in `Info.plist`. Losing the private key strands every installation on its current build until a manual download.

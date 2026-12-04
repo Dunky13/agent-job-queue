@@ -2286,3 +2286,37 @@ func TestSignalOfAGroupWhoseWorkerFinishedReadsTheRowAgain(t *testing.T) {
 		t.Fatalf("a signal was sent to a group that could not be verified: %v", exit)
 	}
 }
+
+func TestRealDaemonIdleReportsTheDrainWaitCondition(t *testing.T) {
+	f := daemonAcceptance(t)
+	idle := func(want string) {
+		t.Helper()
+		if got := f.cli("idle", "--json").wait(t, 0); got != want+"\n" {
+			t.Fatalf("idle: %q want %q", got, want)
+		}
+	}
+	idle(`{"cleanupPending":0,"idle":true,"unfinished":0}`)
+	job := f.launch("/bin/sh", "-c", "while [ ! -f release ]; do sleep .05; done")
+	f.waitJobs(1)
+	// A running job holds its own receipt, so only idle and unfinished are fixed.
+	if got := f.cli("idle", "--json").wait(t, 0); !strings.Contains(got, `"idle":false,"unfinished":1}`) {
+		t.Fatalf("running job: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(f.root, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job.wait(t, 0)
+	f.cli("drain", "--wait").wait(t, 0)
+	// A Done task is not enough while its cleanup receipt remains.
+	mustWrite(t, f.gate.ReceiptPath(999), Object{"task_id": 999, "token": token()})
+	idle(`{"cleanupPending":1,"idle":false,"unfinished":0}`)
+	if err := os.Remove(f.gate.ReceiptPath(999)); err != nil {
+		t.Fatal(err)
+	}
+	idle(`{"cleanupPending":0,"idle":true,"unfinished":0}`)
+	f.cli("idle").wait(t, 125)
+	f.stopDaemon()
+	if out := f.cli("idle", "--json").wait(t, 125); out != "" {
+		t.Fatalf("a failed check printed %q", out)
+	}
+}

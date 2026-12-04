@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -321,47 +322,81 @@ func cancelForDrain(g *Gate, options drainOptions) error {
 	return errors.Join(append(failures, unread)...)
 }
 
+// queueIdleState is one reading of the idle condition: every task is Done and
+// no cleanup receipt remains. The snapshot does not expose the outcome phase,
+// so receipts decide it. Drain waiting and `agent-heavy idle` share it.
+type queueIdleState struct {
+	snapshot, tasks Object
+	unfinished      int
+	receipts        int
+}
+
+func (s queueIdleState) idle() bool { return s.unfinished == 0 && s.receipts == 0 }
+
+func readQueueIdle(g *Gate) (queueIdleState, error) {
+	snapshot, err := g.ActiveSnapshot()
+	if err != nil {
+		return queueIdleState{}, err
+	}
+	tasks := obj(snapshot["tasks"])
+	receipts, err := os.ReadDir(g.Receipts)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return queueIdleState{}, err
+	}
+	state := queueIdleState{snapshot: snapshot, tasks: tasks, receipts: len(receipts)}
+	for _, raw := range tasks {
+		task := obj(raw)
+		if task == nil {
+			return queueIdleState{}, errors.New("Cannot safely inspect an existing Pueue task")
+		}
+		name, _, err := TaskStatus(task)
+		if err != nil {
+			return queueIdleState{}, err
+		}
+		if name != "Done" {
+			state.unfinished++
+		}
+	}
+	return state, nil
+}
+
+// IdleMain checks the idle condition once and prints it as JSON.
+func IdleMain(g *Gate, args []string) (int, error) {
+	if len(args) != 1 || args[0] != "--json" {
+		return 125, errors.New("Usage: agent-heavy idle --json")
+	}
+	state, err := readQueueIdle(g)
+	if err != nil {
+		return 125, err
+	}
+	return 0, json.NewEncoder(os.Stdout).Encode(map[string]any{"idle": state.idle(), "unfinished": state.unfinished, "cleanupPending": state.receipts})
+}
+
 // waitDrained returns once every task is Done and its cleanup receipt is gone.
-// The snapshot does not expose the outcome phase, so receipts decide it.
 func waitDrained(g *Gate) (int, error) {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	notice := time.Time{}
 	for {
-		snapshot, err := g.ActiveSnapshot()
+		state, err := readQueueIdle(g)
 		if err != nil {
 			return 125, err
 		}
-		tasks := obj(snapshot["tasks"])
-		receipts, err := os.ReadDir(g.Receipts)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return 125, err
-		}
-		var pending *installDrainPendingError
-		if err = installRequireDrained(tasks); err != nil && !errors.As(err, &pending) {
-			return 125, err
-		}
-		if pending == nil && len(receipts) == 0 {
+		snapshot, tasks, receipts := state.snapshot, state.tasks, state.receipts
+		if state.idle() {
 			fmt.Fprintln(os.Stderr, "agent-heavy: queue drained; every job and its cleanup is finished")
 			return 0, nil
 		}
 		if time.Since(notice) >= drainNoticePeriod {
-			unfinished, held := 0, []string{}
+			unfinished, held := state.unfinished, []string{}
 			for key, raw := range tasks {
-				name, _, err := TaskStatus(obj(raw))
-				if err != nil {
-					return 125, err
-				}
-				if name != "Done" {
-					unfinished++
-					if name == "Running" && taskIsLease(obj(raw)) {
-						held = append(held, fmt.Sprintf("lease %s (lane %s)", key, taskLane(obj(raw))))
-					}
+				if name, _, _ := TaskStatus(obj(raw)); name == "Running" && taskIsLease(obj(raw)) {
+					held = append(held, fmt.Sprintf("lease %s (lane %s)", key, taskLane(obj(raw))))
 				}
 			}
 			sort.Strings(held)
-			message := fmt.Sprintf("agent-heavy: waiting for the queue to empty: %d unfinished, %d cleanup receipt(s) pending", unfinished, len(receipts))
+			message := fmt.Sprintf("agent-heavy: waiting for the queue to empty: %d unfinished, %d cleanup receipt(s) pending", unfinished, receipts)
 			if len(held) > 0 {
 				message += "; held " + strings.Join(held, ", ") + " blocks it"
 			}
