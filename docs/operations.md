@@ -1,0 +1,23 @@
+# Local data and service operation
+
+The installation uses these intentional per-user locations:
+
+| Purpose | Location |
+| --- | --- |
+| App (everything runs from inside it) | `/Applications/Agent Queue.app` or `~/Applications/Agent Queue.app` |
+| CLI commands (wrappers that call the app's bundled tools) | `~/.local/bin/agent-heavy`, `~/.local/bin/agent-remote` |
+| Installation markers (`installation.json`, `build-info.json`), no binaries | `~/.local/share/agent-heavy/` |
+| Private configuration | `~/.config/agent-heavy/` |
+| Private jobs, receipts, logs and daemon state | `~/.local/state/agent-heavy/` |
+| Queue processes | Children of the menu bar app (`agent-heavy daemon`, `agent-heavy scheduler`, and `agent-remote serve` when phone access is on), logging to `daemon.log`, `resources.log` and `remote/service.log` under `~/.local/state/agent-heavy/`, each bounded to 1 MiB when the process starts |
+| Login item | The app's own login item, registered with Service Management (open at login) |
+
+No executables are copied out of the app bundle, and new installs write nothing to `~/Library/LaunchAgents`. When migrating from an earlier installer-based install, setup can retire and back up legacy `io.went.agent-*.plist` definitions found there. Setup also unregisters queue, resource and phone-access registrations from earlier app versions; `Agent Queue.app/Contents/Library/LaunchAgents` still holds their definitions in the bundle so that upgrades can do this.
+
+The dedicated Go daemon uses a private Unix socket and a durable SQLite database. The app restarts it after a failure, adopts a daemon that is already running instead of starting a second one, and the daemon's own lifetime locks refuse duplicate instances. Restart policy: the daemon and resource controller restart after any exit while the app runs; the phone-access service restarts after a failure or while its settings remain enabled, and a restart waits until 10 seconds after the previous start. The queue fails closed when its daemon, state, or process ownership cannot be verified. Do not clear a lock or kill a process to bypass an unknown owner.
+
+After an unclean daemon restart, including quitting the app while jobs are active, automatic scheduling remains paused while owned workers and their outcomes are reconciled. Inspect `agent-heavy status`, then choose **Resume** in the app’s paused banner or use `agent-heavy resume` to resume the queue. `agent-heavy pause` holds future automatic starts without stopping active jobs; see [Queue heavy commands](usage.md#queue-heavy-commands) for what a paused queue does to `agent-heavy run`. An uncertain command attempt is never automatically replayed.
+
+See [Phone access](phone-access.md) to set it up. `agent-remote status --json` reports the remote service. `agent-remote disable` stops it. Passwords are passed privately through the native settings form, not command-line arguments.
+
+For an optional migration bridge, `AGENT_HEAVY_LEGACY_SLOT` selects an existing external lease directory; otherwise the queue uses its private execution lease. `AGENT_HEAVY_STATE` selects an alternative private queue state directory. `AGENT_HEAVY_CONFIG` retains the legacy configuration location for migration. Set overrides consistently for both submitters and the daemon environment.
