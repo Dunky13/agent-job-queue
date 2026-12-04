@@ -8,4 +8,4 @@ GitHub Actions and JavaScript development tools are build and test dependencies;
 
 The app embeds Sparkle 2.10.1, which installs updates in place. Sparkle is released under the MIT license, and its license file also lists the licenses of the external code it bundles. That text is preserved as `source/licenses/Sparkle-LICENSE` in the app and installed support directory.
 
-The project homepage serves Bagel Fat One and Bricolage Grotesque, both under the SIL Open Font License 1.1. Their licenses are next to the fonts in `site/fonts`. The fonts are not part of the app or installer.
+The project homepage serves Bagel Fat One and Bricolage Grotesque, both under the SIL Open Font License 1.1. Their licenses are next to the fonts in `site/fonts`. The README banner in `docs/images/readme` embeds Bagel Fat One under the same license. The fonts are not part of the app or installer.

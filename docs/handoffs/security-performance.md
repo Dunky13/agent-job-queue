@@ -16,7 +16,7 @@ Requests use the actual socket peer IP, with IPv4-mapped addresses normalized. F
 | `max_peers` | 1024 | 1-65536 |
 | `peer_ttl_seconds` | 600 | 1-86400; at least burst / rate |
 
-Supply all five fields in optional `auth_admission` configuration JSON on private stdin to `agent-remote configure`, alongside its required password and optional port. Omitting the object retains existing limits; a new installation uses defaults. The native password form preserves custom limits. `agent-remote status --json` exposes the effective limits in `authAdmission`. Passwords remain absent from argv and status output. See the [operator documentation](../../README.md#phone-access).
+Supply all five fields in optional `auth_admission` configuration JSON on private stdin to `agent-remote configure`, alongside its required password and optional port. Omitting the object retains existing limits; a new installation uses defaults. The native password form preserves custom limits. `agent-remote status --json` exposes the effective limits in `authAdmission`. Passwords remain absent from argv and status output. See the [operator documentation](../phone-access.md).
 
 Concurrent distinct four-character guesses also reproduced a data race in the pinned Caddy v2.11.7 password-cache key construction. Its direct bcrypt-string provisioning left spare byte capacity, allowing concurrent append operations to share storage. Generated gateway configuration now uses Caddy's supported base64 hash representation, whose decoded bcrypt slice has exact capacity. Durable stored hashes remain unchanged. Neither Caddy source nor its authentication implementation was replaced. No authentication bypass was demonstrated.
 

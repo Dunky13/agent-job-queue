@@ -1,6 +1,6 @@
 # Contributing
 
-Use Go 1.26.11+, Node.js 26.12.1+, macOS 15+, and Xcode command-line tools. Building the native apps and the Darwin resource sampler requires the macOS SDK. The distributed app includes universal Apple Silicon and Intel binaries, so installed users need neither Xcode nor a Go toolchain. Python and uv are not used.
+Use Go 1.26.11+, Node.js 26.12.1+, macOS 15+, and Xcode command-line tools. Building the native apps and the Darwin resource sampler requires the macOS SDK. The distributed app includes universal Apple Silicon and Intel binaries, so installed users need neither Xcode nor a Go toolchain. Builds and tests do not use Python or uv; only optional asset generators, such as the README banner generator below, use Python 3.
 
 ```sh
 brew install go actionlint shellcheck
@@ -85,6 +85,10 @@ no asset generation. After changing the identity, regenerate them on macOS with
 `bash scripts/generate-icons.sh`. The generator uses AppKit and `iconutil`, with
 no external image dependencies. See [icon consistency](docs/icon-consistency.md).
 
+The README banner and buttons in `docs/images/readme` are committed SVGs too. GitHub strips styles from
+README HTML, so the banner carries its own CSS, the homepage display font and the app icon. After changing
+the icon, the font or the banner, regenerate them with `python3 scripts/generate-readme-art.py`.
+
 ```sh
 bash scripts/build-go.sh
 bash scripts/preview-screenshots.sh --bind YOUR_PRIVATE_LAN_IPV4 --port 8080
@@ -137,3 +141,13 @@ sh scripts/merge-pr.sh PR_NUMBER REVIEWED_HEAD SQUASH_BODY_FILE
 Replace the placeholders with the PR number, full reviewed commit SHA, and a prepared text file containing the squash body. The body must contain exactly one `Signed-off-by: Marc Went <marc@went.io>` trailer and no other maintainer alias; retain other contributors' certifications. The command accepts only a maintainer-owned PR targeting `main`, pins the reviewed head, and passes the primary author email and validated body together. GitHub still enforces required checks and branch protection. A changed head or CLI failure aborts the command; it never requests an administrator bypass or automatic merge. After merging, it verifies the actual squash author, single primary maintainer certification, and GitHub signature. A queued merge, missing result, metadata lookup failure, or invalid merge metadata returns failure and requires inspection; the command never rewrites main. Successful main CI remains a separate completion gate. The command does not grant merge authorization or intercept web merges.
 
 For a Dependabot-owned PR, recreating its commits under a maintainer identity and supplying `gh pr merge --author-email` does not guarantee that GitHub changes the squash author. PR 12 retained Dependabot's noreply author while carrying the maintainer's DCO trailer. When taking over a bot update with a maintainer certification, open a maintainer-owned replacement PR from the validated changes and close the bot PR. Preserve the actual certifier's sign-off; do not synthesize a bot certification. Verify the resulting merge author, trailer, and GitHub signature after merging.
+
+## CI and branch protection
+
+See the [CI workflow](.github/workflows/ci.yml) for exact hosted checks. The separate [distribution workflow](.github/workflows/distribution.yml) signs, notarizes, verifies and publishes retained main-build artifacts.
+
+Pull requests run Go formatting, vet, vulnerability scanning and race tests, JavaScript lint, shell and workflow checks, isolated Go daemon acceptance tests, embedded Caddy HTTPS/API tests, browser regression tests, native Swift regression tests, and universal app and disk image verification. The workflow runs macOS behavior on Apple Silicon and Intel runners. All validation jobs feed one required `ci-required` check; a failure, cancellation, or skipped required job fails that check.
+
+`main` requires a pull request, current passing checks, resolved review conversations, and verified commit signatures. Force pushes and deletion are blocked, including for administrators. Commits also require an author-matching DCO sign-off. The initial repository import bootstraps the branch; later changes use pull requests.
+
+Distribution requires a successful, verified `main` CI build. A manual distribution run can use corrected main automation with that same build's retained artifacts and notarization checkpoints, preserving its original commit, version and build number. See [Apple signing and notarization](docs/apple-signing.md) for recovery. Pull request code receives read-only repository permissions. Actions are pinned to immutable commit SHAs, npm dependencies use a lockfile, and Go dependencies are pinned in `go.mod` and `go.sum`.
