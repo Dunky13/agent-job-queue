@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -409,6 +410,75 @@ func TestManagedAppBundleStoppedDaemonWithUnfinishedJobsCompletes(t *testing.T) 
 			}
 		})
 	}
+}
+
+// An app that quits for an update stops its daemon mid-job and leaves that
+// job's receipt and lease markers. Only the restarted daemon clears them.
+func TestManagedAppBundleUpgradeAfterInterruptedJobCompletes(t *testing.T) {
+	for _, phase := range []string{"running", "outcome"} {
+		t.Run(phase, func(t *testing.T) {
+			m := managedAppBundleFixture(t)
+			managedSetupNotices(m)
+			i := m.installer
+			if err := m.run(t); err != nil {
+				t.Fatal(err)
+			}
+			managedSeedUnfinishedQueue(t, i, phase)
+			marker, retained := managedSeedJobMarkers(t, i)
+			i.queueSnapshot = func(context.Context) (Object, error) { return nil, errors.New("queue daemon unavailable") }
+			before := managedQueueRows(t, i)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if report := i.preflight(ctx); len(report.Issues) != 0 {
+				t.Fatalf("an interrupted job's markers blocked setup: %+v", report.Issues)
+			}
+			if err := i.repairAndExecute(ctx); err != nil {
+				t.Fatal("an interrupted job's markers blocked the upgrade", err)
+			}
+			managedRequireSetupComplete(t, i)
+			if after := managedQueueRows(t, i); after != before {
+				t.Fatalf("setup changed the queue rows:\nbefore %q\nafter  %q", before, after)
+			}
+			for _, filename := range retained {
+				if !bytes.Equal(marker, integrationTestRead(t, filename)) {
+					t.Fatalf("setup changed %s, which the restarted daemon owns", filename)
+				}
+			}
+		})
+	}
+}
+
+// managedSeedJobMarkers leaves the receipt and lease markers of job 41.
+func managedSeedJobMarkers(t *testing.T, i *installer) ([]byte, []string) {
+	t.Helper()
+	marker := []byte(`{"task_id":41,"token":"fixture-0"}`)
+	retained := []string{filepath.Join(i.state, "receipts/41.json"), filepath.Join(i.state, "execution.slot/agent-heavy-lease.json"), filepath.Join(i.state, "execution.slot/agent-heavy-jobs/41-fixture-0.json")}
+	for _, filename := range retained {
+		integrationTestWrite(t, filename, marker)
+	}
+	return marker, retained
+}
+
+// Removal retires the daemon for good, so nothing would clear retained markers.
+func TestManagedAppBundleRemovalRequiresCompletedCleanup(t *testing.T) {
+	m := managedAppBundleFixture(t)
+	managedSetupNotices(m)
+	if err := m.run(t); err != nil {
+		t.Fatal(err)
+	}
+	i := m.installer
+	managedSeedUnfinishedQueue(t, i)
+	managedSeedJobMarkers(t, i)
+	managedRemovalTarget(i)
+	before := installTreeWitness(t, i.home)
+	m.calls = nil
+	if err := m.run(t); !errors.Is(err, errInstallPendingCleanup) {
+		t.Fatalf("removal accepted retained cleanup markers: %v", err)
+	}
+	if !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
+		t.Fatal("refused removal changed installation or queue custody")
+	}
+	managedRequireNoServiceMutation(t, m.calls)
 }
 
 func TestManagedAppBundleRemovalRequiresStoppedQueueDrained(t *testing.T) {
