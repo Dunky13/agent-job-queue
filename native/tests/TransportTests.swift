@@ -296,6 +296,7 @@ struct TransportTests {
             ("limit", .limit(3), queue(["limit", "3"])),
             ("scheduling", .scheduling(.adaptive), queue(["scheduling", SchedulingMode.adaptive.rawValue])),
             ("version", .version, queue(["version", "--json"])),
+            ("idle", .idle, queue(["idle", "--json"], timeout: 8, cancellation: .discard)),
             ("update drain", .drain, queue(["drain", "--for", "4h"])),
             ("update undrain", .undrain, queue(["undrain"])),
             ("update undrain keep paused", .undrainKeepPaused, queue(["undrain", "--keep-paused"])),

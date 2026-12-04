@@ -97,6 +97,8 @@ final class QueueFixture {
         case (.heavy, "status") where command == .status:
             guard let snapshot else { throw ClientError.message(loadError ?? "The fixture has no queue snapshot.") }
             return try read(command, snapshot)
+        case (.heavy, "idle") where command == .idle:
+            return try read(command, QueueIdleReport(idle: true, unfinished: 0, cleanupPending: 0))
         case (.heavy, "version") where command == .version:
             return try read(command, installed)
         case (.heavy, "next"), (.heavy, "last"), (.heavy, "start"), (.heavy, "cancel"),

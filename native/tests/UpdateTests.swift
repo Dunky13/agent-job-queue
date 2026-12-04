@@ -10,8 +10,14 @@ actor DrainFixture {
     var failDrain = false
     var failUndrain = false
     var status: String?
+    /// Answers to `idle --json`: "idle", "busy" or "fail". The last one repeats.
+    var idleScript = ["idle"]
 
-    func reset() { calls = []; drainUntil = nil; paused = false; failDrain = false; failUndrain = false; status = nil }
+    func reset() { calls = []; drainUntil = nil; paused = false; failDrain = false; failUndrain = false; status = nil; idleScript = ["idle"] }
+    func setIdle(_ script: [String]) { idleScript = script }
+    /// The drain lapsed or was removed behind the flow's back.
+    func clearDrain() { drainUntil = nil }
+    var liveDrain: String? { drainUntil }
     func setStatus(_ value: String) { status = value }
     func setOperatorDrain(_ until: String = "2099-01-01T00:00:00Z") { drainUntil = until }
     func setPaused() { paused = true }
@@ -35,6 +41,10 @@ actor DrainFixture {
             if failUndrain { throw ClientError.message("Queue daemon is not running") }
             drainUntil = nil
             return Data()
+        case ["idle", "--json"]:
+            let answer = idleScript.count > 1 ? idleScript.removeFirst() : idleScript[0]
+            if answer == "fail" { throw ClientError.message("Queue daemon is not running") }
+            return Data("{\"idle\":\(answer == "idle"),\"unfinished\":\(answer == "idle" ? 0 : 2),\"cleanupPending\":0}".utf8)
         case ["version", "--json"]:
             return try JSONEncoder().encode(InstalledQueueVersion(version: "1.0.0", build: 100, bundleBuild: "100",
                 commit: nil, tracked: true, displayVersion: "1.0.0 (build 100)"))
@@ -51,6 +61,14 @@ struct UpdateTests {
         func check(_ value: Bool, _ name: String) throws {
             FileHandle.standardOutput.write(Data("\(value ? "PASS" : "FAIL") \(name)\n".utf8))
             if !value { throw ClientError.message(name) }
+        }
+        /// A wait that fails the test instead of hanging it.
+        func until(_ name: String, _ predicate: () async -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(20)
+            while !(await predicate()) {
+                if ContinuousClock.now > end { throw ClientError.message("Timed out waiting for \(name)") }
+                try await Task.sleep(for: .milliseconds(2))
+            }
         }
         let bundleURL = FileManager.default.temporaryDirectory.appendingPathComponent("queue-version-\(UUID().uuidString).bundle")
         try FileManager.default.createDirectory(at: bundleURL.appendingPathComponent("Contents"), withIntermediateDirectories: true)
@@ -123,7 +141,8 @@ struct UpdateTests {
         try QueueUpdatePolicy.requireCompleteInstallation(incomplete: false)
         let sparkleHost = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
         let drain = QueueUpdateDrain(marker: environment.updateDrainMarker, command: command)
-        let delegate = QueueUpdaterDelegate(drain: drain, installationIncomplete: { environment.installIncomplete })
+        let delegate = QueueUpdaterDelegate(gate: QueueUpdateGate(drain: drain, command: command, decide: { _ in .later }),
+            installationIncomplete: { environment.installIncomplete })
         var delegateRefused = false
         do { try delegate.updater(sparkleHost.updater, mayPerform: .updates) } catch { delegateRefused = true }
         try check(delegateRefused, "The updater delegate refuses a check while the marker exists")
@@ -148,15 +167,253 @@ struct UpdateTests {
         announcing.announce(nil)
         try check(announcing.availableUpdate == nil, "A cleared announcement removes the offer")
 
-        // The drain runs before the install block on a user-initiated relaunch.
+        // An idle queue installs at once, after the drain; the delegate still returns true synchronously.
         try? FileManager.default.removeItem(at: environment.updateDrainMarker)
         await drainFixture.reset()
         nonisolated(unsafe) var installed = false
         let postponed = delegate.updater(sparkleHost.updater, shouldPostponeRelaunchForUpdate: .empty(), untilInvokingBlock: { installed = true })
-        try check(postponed, "The relaunch path holds the install until the drain finishes")
-        while !installed { try await Task.sleep(for: .milliseconds(10)) }
-        try check(await drainFixture.calls == [["status", "--json"], ["drain", "--for", "4h"], ["status", "--json"]] && drain.hasMarker,
-            "The relaunch path drains once, then installs, and records that this flow drained")
+        try check(postponed, "The relaunch path holds Sparkle's install block")
+        // The delegate's own gate answers Later to a busy queue, so only the idle path can install here.
+        try await until("the delegate's install") { installed }
+        try check(await drainFixture.calls == [["idle", "--json"], ["status", "--json"], ["drain", "--for", "4h"], ["status", "--json"], ["idle", "--json"]]
+            && drain.hasMarker,
+            "An idle queue is drained, rechecked and then installed, and the flow records its drain")
+
+        // The gate: install only when the queue is idle.
+        func fresh() async { try? FileManager.default.removeItem(at: environment.updateDrainMarker); await drainFixture.reset() }
+        final class Journal: @unchecked Sendable {
+            private let lock = NSLock()
+            private var entries: [String] = []
+            func add(_ entry: String) { lock.lock(); entries.append(entry); lock.unlock() }
+            var all: [String] { lock.lock(); defer { lock.unlock() }; return entries }
+            func count(_ entry: String) -> Int { all.filter { $0 == entry }.count }
+        }
+        func journaled(_ journal: Journal) -> @Sendable (QueueClient.Command) async throws -> Data {
+            { command in
+                journal.add(command.arguments.first == "status" ? "status" : command.arguments.joined(separator: " "))
+                return try await drainFixture.load(command.arguments)
+            }
+        }
+        struct Run {
+            let gate: QueueUpdateGate
+            let drain: QueueUpdateDrain
+            let journal: Journal
+            let waits: WaitLog
+        }
+        final class WaitLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [QueueUpdateWait?] = []
+            func add(_ value: QueueUpdateWait?) { lock.lock(); values.append(value); lock.unlock() }
+            var all: [QueueUpdateWait?] { lock.lock(); defer { lock.unlock() }; return values }
+        }
+        nonisolated(unsafe) var decisions: [QueueIdleReport?] = []
+        func makeGate(_ script: [String], choice: QueueUpdateChoice) async -> Run {
+            await fresh()
+            await drainFixture.setIdle(script)
+            decisions = []
+            let journal = Journal(), waits = WaitLog()
+            let commandWithJournal = journaled(journal)
+            let drain = QueueUpdateDrain(marker: environment.updateDrainMarker, command: commandWithJournal)
+            let gate = QueueUpdateGate(drain: drain, command: commandWithJournal,
+                sleep: { _ in journal.add("sleep"); try await Task.sleep(for: .milliseconds(1)) },
+                decide: { decisions.append($0); return choice })
+            gate.changed = { waits.add($0) }
+            return Run(gate: gate, drain: drain, journal: journal, waits: waits)
+        }
+        func untilSleeps(_ run: Run, _ count: Int) async throws {
+            try await until("\(count) polls") { run.journal.count("sleep") >= count }
+        }
+        func finished(_ run: Run) async throws { try await until("the gate to settle") { run.gate.task == nil } }
+        nonisolated(unsafe) var installs = 0
+        let idleCheck = "idle --json", drainCall = "drain --for 4h"
+        func postponeGate(_ run: Run) {
+            let journal = run.journal
+            run.gate.postpone { journal.add("install"); installs += 1 }
+        }
+
+        var run = await makeGate(["idle"], choice: .later)
+        installs = 0
+        run.gate.postpone { installs += 100 }
+        postponeGate(run)
+        try await finished(run)
+        try check(run.journal.all == [idleCheck, "status", drainCall, "status", idleCheck, "install"] && installs == 1 && decisions.isEmpty
+            && run.gate.wait == nil,
+            "The newest postponed relaunch replaces an earlier one, and an idle queue installs it once after the drain and a second idle check")
+
+        run = await makeGate(["busy"], choice: .later)
+        installs = 0
+        postponeGate(run)
+        try await finished(run)
+        try check(installs == 0 && run.journal.all == [idleCheck] && decisions.count == 1 && decisions[0]?.unfinished == 2
+            && run.gate.wait == .deferred && run.gate.isDeferred,
+            "Later never installs or drains, and keeps the block held in a deferred state")
+        // A new Sparkle session after Later starts the gate over with its own block.
+        postponeGate(run)
+        try await finished(run)
+        try check(installs == 0 && decisions.count == 2 && run.gate.wait == .deferred,
+            "A new session while deferred replaces the dead block and asks again")
+        run.gate.reconsider()
+        try await finished(run)
+        try check(installs == 0 && decisions.count == 3 && run.gate.wait == .deferred && run.journal.count(drainCall) == 0,
+            "Install Update after Later asks again while the queue is busy")
+        await drainFixture.setIdle(["idle"])
+        run.gate.reconsider()
+        try await finished(run)
+        try check(installs == 1 && run.journal.all.suffix(6) == [idleCheck, "status", drainCall, "status", idleCheck, "install"],
+            "Install Update after Later installs through the gate once the queue is idle")
+
+        run = await makeGate(["busy", "busy", "idle", "idle"], choice: .updateWhenIdle)
+        installs = 0
+        postponeGate(run)
+        try await finished(run)
+        try check(run.journal.all == [idleCheck, "sleep", idleCheck, "sleep", idleCheck, "status", drainCall, "status", idleCheck, "install"]
+            && installs == 1 && run.waits.all == [.undrained, nil],
+            "Update When Idle does not drain while busy, and drains before it installs once the queue is idle")
+
+        run = await makeGate(["busy", "busy", "idle", "idle"], choice: .drainAndUpdate)
+        installs = 0
+        postponeGate(run)
+        try await finished(run)
+        try check(run.journal.all == [idleCheck, "status", drainCall, "status", "sleep", "status", idleCheck, "sleep", "status", idleCheck, "status", idleCheck, "install"]
+            && installs == 1 && run.waits.all == [.drained, nil],
+            "Drain and Update drains up front, keeps the drain while waiting and installs once")
+
+        run = await makeGate(["idle", "busy", "busy", "idle", "idle"], choice: .later)
+        installs = 0
+        postponeGate(run)
+        try await finished(run)
+        try check(run.journal.count(drainCall) == 1 && run.journal.count("install") == 1 && installs == 1
+            && run.journal.all.firstIndex(of: "install") == run.journal.all.count - 1 && run.waits.all == [.drained, nil] && decisions.isEmpty,
+            "A queue that is busy again after the drain keeps waiting, drained, and installs only when idle")
+
+        run = await makeGate(["busy", "fail", "fail", "idle", "idle"], choice: .updateWhenIdle)
+        installs = 0
+        postponeGate(run)
+        try await finished(run)
+        try check(installs == 1 && run.journal.count("sleep") == 3 && run.journal.count(drainCall) == 1,
+            "A failed idle check counts as not idle and polling continues")
+
+        run = await makeGate(["busy"], choice: .updateWhenIdle)
+        installs = 0
+        run.gate.postpone { installs += 100 }
+        try await untilSleeps(run, 1)
+        postponeGate(run)
+        try await until("the new session to ask") { decisions.count == 2 }
+        let restarted = run.journal.count("sleep")
+        try await untilSleeps(run, restarted + 2)
+        try check(installs == 0 && run.gate.wait == .undrained && run.journal.count(drainCall) == 0,
+            "A new session while waiting restarts the wait, and a busy queue never installs")
+        await run.gate.installNow()
+        await run.gate.installNow()
+        try await finished(run)
+        let installNowJournal = run.journal.all
+        try check(installs == 1 && installNowJournal.suffix(2) == ["status", "install"] && installNowJournal.contains(drainCall)
+            && run.gate.wait == nil,
+            "Install Now drains and installs once without asking whether the queue is idle")
+        try await Task.sleep(for: .milliseconds(50))
+        try check(run.journal.count("install") == 1 && installs == 1, "The install block never runs twice")
+
+        // Install Now during an in-flight begin waits for it: one drain, and a marker that matches it.
+        final class Hold: @unchecked Sendable {
+            private let lock = NSLock()
+            private var statuses = 0, held = true
+            func arrive() -> Bool { lock.lock(); defer { lock.unlock() }; statuses += 1; return statuses == 2 }
+            var isHeld: Bool { lock.lock(); defer { lock.unlock() }; return held }
+            var reached: Bool { lock.lock(); defer { lock.unlock() }; return statuses >= 2 }
+            func release() { lock.lock(); held = false; lock.unlock() }
+        }
+        await fresh()
+        let hold = Hold(), raceJournal = Journal()
+        let racing: @Sendable (QueueClient.Command) async throws -> Data = { command in
+            raceJournal.add(command.arguments.first == "status" ? "status" : command.arguments.joined(separator: " "))
+            if command.arguments.first == "status", hold.arrive() { while hold.isHeld { try await Task.sleep(for: .milliseconds(2)) } }
+            return try await drainFixture.load(command.arguments)
+        }
+        let racingDrain = QueueUpdateDrain(marker: environment.updateDrainMarker, command: racing)
+        let racingGate = QueueUpdateGate(drain: racingDrain, command: racing, sleep: { _ in try await Task.sleep(for: .milliseconds(1)) },
+            decide: { _ in .later })
+        installs = 0
+        racingGate.postpone { raceJournal.add("install"); installs += 1 }
+        try await until("the drain to be in flight") { raceJournal.count(drainCall) == 1 && hold.reached }
+        let pressed = Task { await racingGate.installNow() }
+        try await Task.sleep(for: .milliseconds(30))
+        try check(installs == 0, "Install Now waits for the begin that is already in flight")
+        hold.release()
+        await pressed.value
+        let raceLive = await drainFixture.liveDrain
+        try check(installs == 1 && raceJournal.count(drainCall) == 1 && raceLive != nil && racingDrain.record?.drainUntil == raceLive,
+            "Install Now during an in-flight begin leaves exactly one drain and a marker that matches it")
+        try await until("the cancelled gate task to end") { racingGate.task == nil }
+
+        // Drain and Update closes a lapsed drain again while it waits.
+        run = await makeGate(["busy"], choice: .drainAndUpdate)
+        installs = 0
+        postponeGate(run)
+        try await untilSleeps(run, 1)
+        try? FileManager.default.removeItem(at: environment.updateDrainMarker)
+        await drainFixture.clearDrain()
+        try await until("the lapsed drain to close again") { run.journal.count(drainCall) == 2 }
+        let reclosed = await drainFixture.liveDrain
+        try check(installs == 0 && reclosed != nil && run.drain.record?.drainUntil == reclosed,
+            "A lapsed drain is closed again while waiting, with a matching marker")
+        await drainFixture.setIdle(["idle"])
+        try await finished(run)
+        try check(installs == 1, "The drained wait installs once the queue is idle")
+
+        // A drain lifted before its expiry was undrained on purpose: it stays open while the wait goes on.
+        run = await makeGate(["busy"], choice: .drainAndUpdate)
+        installs = 0
+        postponeGate(run)
+        try await untilSleeps(run, 1)
+        await drainFixture.clearDrain()
+        try await until("the wait to go on undrained") { run.gate.wait == .undrained }
+        try await untilSleeps(run, run.journal.count("sleep") + 2)
+        let lifted = await drainFixture.liveDrain
+        try check(installs == 0 && run.journal.count(drainCall) == 1 && lifted == nil && !run.drain.hasMarker,
+            "An undrain while waiting is honoured: no new drain and no marker")
+        await drainFixture.setIdle(["idle"])
+        try await finished(run)
+        try check(installs == 1 && run.journal.count(drainCall) == 2, "The undrained wait still drains just before it installs")
+
+        // A Sparkle session that ends while held drops its dead block and releases the flow's drain.
+        run = await makeGate(["busy"], choice: .drainAndUpdate)
+        installs = 0
+        postponeGate(run)
+        try await untilSleeps(run, 1)
+        try check(run.drain.hasMarker, "Drain and Update records its drain")
+        run.gate.sessionEnded(failed: true)
+        try await until("the drain release") { run.journal.all.contains { $0.hasPrefix("undrain") } }
+        let endedDrain = await drainFixture.liveDrain
+        try check(run.gate.wait == nil && run.gate.task == nil && endedDrain == nil && !run.drain.hasMarker,
+            "An ended session stops waiting and releases its drain")
+        await run.gate.installNow()
+        try check(installs == 0, "A dead block is never called")
+
+        // An operator's drain is kept and never marked.
+        run = await makeGate(["busy"], choice: .drainAndUpdate)
+        installs = 0
+        await drainFixture.setOperatorDrain()
+        postponeGate(run)
+        try await untilSleeps(run, 2)
+        try check(run.journal.count(drainCall) == 0 && !run.drain.hasMarker && installs == 0,
+            "An operator's drain is kept while waiting and no marker is written")
+        await drainFixture.setIdle(["idle"])
+        try await finished(run)
+        try check(installs == 1 && run.journal.count(drainCall) == 0 && !run.drain.hasMarker, "An operator's drain is still never marked at install")
+
+        // A failed drain under Drain and Update keeps waiting and never installs a busy queue.
+        run = await makeGate(["busy"], choice: .drainAndUpdate)
+        installs = 0
+        await drainFixture.setFailures(drain: true)
+        postponeGate(run)
+        try await untilSleeps(run, 2)
+        try check(installs == 0 && run.journal.count(drainCall) >= 2 && run.gate.wait == .drained,
+            "A failed drain keeps waiting, retries and does not install while busy")
+        await drainFixture.setFailures(drain: false)
+        await drainFixture.setIdle(["idle"])
+        try await finished(run)
+        try check(installs == 1, "The wait installs once the drain works and the queue is idle")
+
         // Installing on quit never restarts the app mid-session and never drains.
         await drainFixture.reset()
         nonisolated(unsafe) var quitBlockRan = false
@@ -167,7 +424,6 @@ struct UpdateTests {
             "The install-on-quit path returns false, never runs the immediate block and never drains")
 
         // Only a drain this flow started is ever released.
-        func fresh() async { try? FileManager.default.removeItem(at: environment.updateDrainMarker); await drainFixture.reset() }
         await fresh()
         await drain.release()
         try check(await drainFixture.calls.isEmpty, "Undrain does not run without the flow's marker")
@@ -333,7 +589,8 @@ struct UpdateTests {
                 let command = QueueClient.Command.setup($0)
                 return command.timeout == 330 && command.cancellation == .retain
             }, "Native mutation and malformed arguments cannot inherit discardable read budgets")
-        try check(QueueClient.Command.status.timeout == 8 &&
+        try check(QueueClient.Command.status.timeout == 8 && QueueClient.Command.idle.arguments == ["idle", "--json"] &&
+            QueueClient.Command.idle.timeout == 8 && QueueClient.Command.idle.cancellation == .discard &&
             QueueClient.Command.jobAction("cancel", id: 1).timeout == 25 &&
             QueueClient.Command.remoteStatus.timeout == 8 &&
             QueueClient.Command.remoteConfigure(Data()).timeout == 125 &&

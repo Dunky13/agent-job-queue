@@ -143,7 +143,7 @@ enum QueueWindowKind: CaseIterable {
 
     func installUpdate() {
         menuBarController?.closePopover()
-        updateStore.checkForUpdates()
+        updateStore.installUpdate()
     }
 
     func tearDown() {
