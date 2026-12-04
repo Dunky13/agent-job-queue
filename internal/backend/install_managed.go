@@ -397,7 +397,8 @@ func (install *installer) managedRunningAppDrained(ctx context.Context) error {
 // stopped store to be drained: the app stops its daemon
 // when it quits, and only the app can start the daemon whose
 // dirty-restart recovery pauses and re-adopts unfinished jobs. A drain wait
-// could therefore never end. Only a running launchd daemon, which unregistering
+// could therefore never end. The same holds for cleanup markers that work
+// retained when the previous app quit. Only a running launchd daemon, which unregistering
 // would disconnect from its callers, is waited for (see managedDrain).
 // Removal and relocation always retain the full drain and attempt checks.
 func (install *installer) managedOfflineDrainHolding(ctx context.Context, p *managedPlan, locks ...string) error {
@@ -448,6 +449,13 @@ func (install *installer) managedOfflineDrainHolding(ctx context.Context, p *man
 	// the supervised daemon to reconcile. Removal and relocation retire custody
 	// that its original callers and workers may still need.
 	if p != nil && install.managedSupervised(p) && !install.unregisterServices && p.relocation == nil {
+		// A previous app stopped its daemon on quit, leaving that work's receipts
+		// and lease markers for the restarted daemon to clear: waiting on them
+		// could never end. Without an installation record, a stopped legacy
+		// LaunchAgent is offered repair-service instead.
+		if p.previous != nil {
+			return nil
+		}
 		return install.requireLegacyCleanup()
 	}
 	tasks, err := stoppedQueueTasks(ctx, db, filepath.Join(temporary, "queue.sqlite3"))
