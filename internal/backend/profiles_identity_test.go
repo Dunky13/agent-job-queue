@@ -138,7 +138,7 @@ esac
 func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 	directory := t.TempDir()
 	first := identityForTest(t, []string{"go", "test", "./..."}, directory, map[string]string{
-		"PATH": "/nonexistent", "CODEX_SESSION_ID": "session-a", "CODEX_THREAD_ID": "thread-a",
+		"PATH": "/private/fnm_multishells/100_1/bin:/nonexistent", "CODEX_SESSION_ID": "session-a", "CODEX_THREAD_ID": "thread-a",
 		"CODEX_TOOL_CALL_ID": "call-a", "SSH_AUTH_SOCK": "/private/socket-a", "GOMAXPROCS": "2",
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/private/messaging-a", "CLAUDE_CODE_MESSAGING_TOKEN": "token-a",
 		"CLAUDE_PID": "100", "T3CODE_THREAD_ID": "thread-a", "CLAUDECODE": "1", "AI_AGENT": "first",
@@ -147,19 +147,21 @@ func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 		"FNM_MULTISHELL_PATH": "/private/fnm_multishells/100_1", "GPG_TTY": "/dev/ttys001",
 		"HC_TERMINAL_ID": "t1", "HC_TERMINAL_SOCKET": "/private/hc-a", "HERDR_PANE": "a",
 		"OSC7577_TOKEN": "a", "LaunchInstanceID": "launch-a", "SECURITYSESSIONID": "186a1",
-		"TERM_PROGRAM_VERSION": "1.0", "COLORTERM": "truecolor", "TMUX_PANE": "%1",
+		"TERM_PROGRAM_VERSION": "1.0", "COLORTERM": "truecolor", "TMUX": "/private/tmux,1,0", "TMUX_PANE": "%1",
+		"ITERM_SESSION_ID": "w0t0p0:a", "WEZTERM_PANE": "1", "KITTY_WINDOW_ID": "1", "HC_SCOPE": "space-a",
 	})
 	// Another session, app launch and agent running the same command.
 	second := identityForTest(t, []string{"go", "test", "./..."}, directory, map[string]string{
-		"PATH": "/nonexistent", "CODEX_SESSION_ID": "session-b", "CODEX_THREAD_ID": "thread-b",
+		"PATH": "/private/fnm_multishells/200_2/bin:/nonexistent", "CODEX_SESSION_ID": "session-b", "CODEX_THREAD_ID": "thread-b",
 		"CODEX_TOOL_CALL_ID": "call-b", "SSH_AUTH_SOCK": "/private/socket-b", "GOMAXPROCS": "2",
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/private/messaging-b", "CLAUDE_CODE_MESSAGING_TOKEN": "token-b",
 		"CLAUDE_PID": "200", "T3CODE_THREAD_ID": "thread-b", "CODEX_SANDBOX": "seatbelt", "AI_AGENT": "second",
 		"XPC_SERVICE_NAME": "application.example.200.201", "__CFBundleIdentifier": "example.second",
-		"TRACEPARENT":         "00-15f97d3290d6b634ea1594fbb0047eba-e174b3b20a8dde3f-01",
+		"TRACEPARENT": "00-15f97d3290d6b634ea1594fbb0047eba-e174b3b20a8dde3f-01", "TRACESTATE": "b=2",
 		"FNM_MULTISHELL_PATH": "/private/fnm_multishells/200_2", "GPG_TTY": "/dev/ttys047",
-		"HC_TERMINAL_ID": "t2", "HC_SCOPE": "space", "OSC7577_TOKEN": "b", "LaunchInstanceID": "launch-b",
-		"SECURITYSESSIONID": "186b2", "TERM_PROGRAM_VERSION": "2.0", "TMUX": "/private/tmux,2,0",
+		"HC_TERMINAL_ID": "t2", "HC_SCOPE": "space-b", "OSC7577_TOKEN": "b", "LaunchInstanceID": "launch-b",
+		"SECURITYSESSIONID": "186b2", "TERM_PROGRAM_VERSION": "2.0", "TMUX": "/private/tmux,2,0", "TMUX_PANE": "%2",
+		"ITERM_SESSION_ID": "w0t1p0:b", "WEZTERM_PANE": "2", "KITTY_WINDOW_ID": "2", "HERDR_PANE": "b",
 	})
 	if first["family"] != second["family"] || first["variant"] != second["variant"] {
 		t.Fatal("Agent invocation metadata prevents repeated workload learning")
