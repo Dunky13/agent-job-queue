@@ -143,6 +143,11 @@ func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/private/messaging-a", "CLAUDE_CODE_MESSAGING_TOKEN": "token-a",
 		"CLAUDE_PID": "100", "T3CODE_THREAD_ID": "thread-a", "CLAUDECODE": "1", "AI_AGENT": "first",
 		"XPC_SERVICE_NAME": "application.example.100.101", "__CFBundleIdentifier": "example.first",
+		"TRACEPARENT": "00-15f97d3290d6b634ea1594fbb0047eba-37247a9064e6795c-01", "TRACESTATE": "a=1",
+		"FNM_MULTISHELL_PATH": "/private/fnm_multishells/100_1", "GPG_TTY": "/dev/ttys001",
+		"HC_TERMINAL_ID": "t1", "HC_TERMINAL_SOCKET": "/private/hc-a", "HERDR_PANE": "a",
+		"OSC7577_TOKEN": "a", "LaunchInstanceID": "launch-a", "SECURITYSESSIONID": "186a1",
+		"TERM_PROGRAM_VERSION": "1.0", "COLORTERM": "truecolor", "TMUX_PANE": "%1",
 	})
 	// Another session, app launch and agent running the same command.
 	second := identityForTest(t, []string{"go", "test", "./..."}, directory, map[string]string{
@@ -151,6 +156,10 @@ func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/private/messaging-b", "CLAUDE_CODE_MESSAGING_TOKEN": "token-b",
 		"CLAUDE_PID": "200", "T3CODE_THREAD_ID": "thread-b", "CODEX_SANDBOX": "seatbelt", "AI_AGENT": "second",
 		"XPC_SERVICE_NAME": "application.example.200.201", "__CFBundleIdentifier": "example.second",
+		"TRACEPARENT":         "00-15f97d3290d6b634ea1594fbb0047eba-e174b3b20a8dde3f-01",
+		"FNM_MULTISHELL_PATH": "/private/fnm_multishells/200_2", "GPG_TTY": "/dev/ttys047",
+		"HC_TERMINAL_ID": "t2", "HC_SCOPE": "space", "OSC7577_TOKEN": "b", "LaunchInstanceID": "launch-b",
+		"SECURITYSESSIONID": "186b2", "TERM_PROGRAM_VERSION": "2.0", "TMUX": "/private/tmux,2,0",
 	})
 	if first["family"] != second["family"] || first["variant"] != second["variant"] {
 		t.Fatal("Agent invocation metadata prevents repeated workload learning")

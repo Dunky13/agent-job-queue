@@ -485,10 +485,17 @@ func profileIncidentalEnvironment(key string) bool {
 		"SSH_AUTH_SOCK", "SSH_AGENT_PID", "CLAUDECODE", "AI_AGENT",
 		// macOS launch services: the service name carries per-launch process ids.
 		"XPC_SERVICE_NAME", "XPC_FLAGS", "__CFBundleIdentifier", "__CF_USER_TEXT_ENCODING",
+		"LaunchInstanceID", "SECURITYSESSIONID",
+		// W3C trace context: agents give every shell call a new span id.
+		"TRACEPARENT", "TRACESTATE",
+		// Per-shell and per-terminal handles: fnm links each shell's Node
+		// through its own directory, and GPG_TTY names the shell's tty.
+		"FNM_MULTISHELL_PATH", "GPG_TTY", "TERM_PROGRAM_VERSION", "COLORTERM",
+		"OSC7577_TOKEN", "ITERM_SESSION_ID", "TMUX", "TMUX_PANE", "WEZTERM_PANE", "KITTY_WINDOW_ID",
 	}, key) {
 		return true
 	}
-	for _, prefix := range []string{"AGENT_HEAVY_", "PUEUE_", "CLAUDE_", "CODEX_", "T3CODE_"} {
+	for _, prefix := range []string{"AGENT_HEAVY_", "PUEUE_", "CLAUDE_", "CODEX_", "T3CODE_", "HC_", "HERDR_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
