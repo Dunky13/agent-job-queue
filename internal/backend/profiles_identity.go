@@ -509,8 +509,8 @@ func profileIncidentalEnvironment(key string) bool {
 	return false
 }
 
-// profileStablePath hides the per-shell directory fnm puts on PATH. The
-// toolchain entry already records the Node that directory links to.
+// profileStablePath hides the per-shell directory fnm puts on PATH. Its name
+// is a process id and timestamp, so it never said which Node a job used.
 func profileStablePath(value string) string {
 	entries := filepath.SplitList(value)
 	for i, entry := range entries {

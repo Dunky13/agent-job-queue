@@ -172,4 +172,10 @@ func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 	if resourceChange["variant"] == second["variant"] {
 		t.Fatal("Resource controls were discarded with invocation metadata")
 	}
+	otherPath := identityForTest(t, []string{"go", "test", "./..."}, directory, map[string]string{
+		"PATH": "/private/fnm_multishells/300_3/bin:/opt/other/bin", "GOMAXPROCS": "2",
+	})
+	if otherPath["variant"] == second["variant"] {
+		t.Fatal("A PATH change outside fnm's shell directory was discarded")
+	}
 }
