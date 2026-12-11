@@ -17,7 +17,7 @@ A named queue; every job and lease belongs to exactly one. The built-in lane is 
 _Avoid_: Channel, pool
 
 **Parallel limit**:
-The number of jobs that may run at once across the lanes that share it. Start now may exceed it. In adaptive scheduling it is the guaranteed minimum while jobs wait, and admission may exceed it up to the adaptive ceiling.
+The number of jobs that may run at once across the lanes that share it. Start now may exceed it. In adaptive scheduling it is the guaranteed minimum while jobs wait, and confident jobs that fit the headroom may run beyond it.
 _Avoid_: Concurrency, slots
 
 **Workload**:
@@ -59,12 +59,8 @@ The share of memory and CPU that admission keeps free for the rest of the Mac, s
 _Avoid_: Reserve, buffer
 
 **Swap brake**:
-A hold on admissions above the parallel limit while the Mac is actively swapping.
+A hold on starting jobs beyond the parallel limit while the Mac is actively swapping.
 _Avoid_: Swap limit
-
-**Adaptive ceiling**:
-The most jobs adaptive scheduling may run at once when headroom allows.
-_Avoid_: Max parallel
 
 **Queue advice**:
 A recommendation to raise, lower or keep the parallel limit, drawn from waits, utilisation and pressure.
@@ -85,6 +81,14 @@ _Avoid_: Telemetry, prompt
 **Suggestion**:
 One proposed change from a harness or from queue advice, applied only when the operator chooses it.
 _Avoid_: Recommendation (for harness output), fix
+
+**Wire type**:
+The Go type in `internal/wire` that defines one API response's JSON. The Swift and dashboard schemas follow it.
+_Avoid_: DTO, payload shape
+
+**Contract fixture**:
+A JSON file the Go producers generate from the wire types and the Swift, dashboard and browser tests read, so a change in shape fails a test.
+_Avoid_: Mock, sample data
 
 ## Upgrades and setup
 
