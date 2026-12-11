@@ -94,7 +94,8 @@ test("learning schemas accept bounded numeric evidence and reject malformed prof
     memberPage: { total: 1, offset: 0, limit: 256, query: "" },
     prediction: null, predictionMachine: null, truncated: { members: false, variants: false, runs: false } };
   assert.deepEqual(profileDetailSchema.parse(detail), detail);
-  assert.equal(profileDetailSchema.safeParse(omit(detail, "memberPage")).success, false);
+  // Older backends omit the member page.
+  assert.equal(profileDetailSchema.safeParse(omit(detail, "memberPage")).success, true);
   for (const invalid of [{ ...catalog, limit: 101 }, { ...catalog, controllerAppliedRevision: -1 },
     { ...catalog, profiles: [{ ...profile, memoryFloorBytes: -1 }] }, { ...catalog, profiles: [{ ...profile, id: "not-a-hash" }] }]) {
     assert.equal(profileCatalogSchema.safeParse(invalid).success, false);

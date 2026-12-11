@@ -181,8 +181,9 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
         let reencoded = try JSONEncoder().encode(JSONDecoder().decode(type, from: data))
         let object = try JSONSerialization.jsonObject(with: data)
         let expected = keyPaths(object)
-        present.formUnion(expected)
-        nullable.formUnion(keyPaths(object, nulls: true))
+        // Prefix with the Swift type so catalog and detail paths do not mix.
+        present.formUnion(expected.map { "\(T.self).\($0)" })
+        nullable.formUnion(keyPaths(object, nulls: true).map { "\(T.self).\($0)" })
         let actual = keyPaths(try JSONSerialization.jsonObject(with: reencoded))
         try check(!expected.isEmpty && expected == actual,
             "learning-\(name).json keeps its keys through the Swift type (differing: \(expected.symmetricDifference(actual).sorted()))")
