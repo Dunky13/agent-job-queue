@@ -224,7 +224,7 @@ func (c *queueClient) wait(t *testing.T, expected int) string {
 		}
 		return c.out.String()
 	case <-time.After(20 * time.Second):
-		t.Fatal("private queue client did not finish")
+		t.Fatalf("private queue client did not finish; output=%q errors=%q", c.out.String(), c.errors.String())
 		return ""
 	}
 }

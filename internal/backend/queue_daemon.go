@@ -190,6 +190,9 @@ type queueDaemon struct {
 	now          func() time.Time
 	reported     map[int]bool
 	logOutput    io.Writer
+	// restartUntil is set from prepare-restart until cancel or timeout; dispatch is paused meanwhile.
+	restartUntil time.Time
+	adopted      map[int]bool
 }
 
 // queueAnsweredError is an error the daemon itself returned. It refused the
@@ -259,7 +262,15 @@ func ServeQueue(g *Gate) error {
 		return e
 	}
 	dirty, _ := integer(settings["dirty"])
-	if dirty != 0 && adoption == nil {
+	resuming := false
+	switch err := updateRestartAdoptable(g, time.Now(), installedBuild()); {
+	case err == nil:
+		resuming = true
+	case !errors.Is(err, os.ErrNotExist):
+		fmt.Fprintln(os.Stderr, "agent-heavy daemon: not resuming after an update:", err)
+		_ = os.Remove(updateRestartPath(g))
+	}
+	if dirty != 0 && adoption == nil && !resuming {
 		if _, e = store.db.Exec("UPDATE queue_settings SET status='Paused' WHERE id=1"); e != nil {
 			return e
 		}
@@ -296,6 +307,11 @@ func ServeQueue(g *Gate) error {
 	}
 	if adoption != nil {
 		if e = consumeQueueHandover(g, adoption); e != nil {
+			return e
+		}
+	}
+	if resuming {
+		if e = d.noteAdopted(); e != nil {
 			return e
 		}
 	}
@@ -394,6 +410,10 @@ func ServeQueue(g *Gate) error {
 		case <-ticker.C:
 			d.mu.Lock()
 			e = d.tick()
+			if e == nil && resuming {
+				resuming = false
+				d.finishAdoption()
+			}
 			d.mu.Unlock()
 			if e != nil {
 				fmt.Fprintln(os.Stderr, "agent-heavy daemon:", e)
@@ -494,6 +514,12 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 	}
 	if op == "prepare-handover" || op == "commit-handover" || op == "cancel-handover" {
 		return d.handoverControl(op, p)
+	}
+	if op == "prepare-restart" {
+		return d.prepareRestart()
+	}
+	if op == "cancel-restart" {
+		return Object{}, d.cancelRestart()
 	}
 	if op == "handover-status" {
 		// Retired: an older installer reads this refusal as "use the drained path".
@@ -596,6 +622,9 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 	case "start":
 		if name != "Queued" && name != "Stashed" {
 			return nil, errors.New("Only queued jobs can be started")
+		}
+		if !d.restartUntil.IsZero() {
+			return nil, errors.New("The queue is preparing an update restart; try again shortly")
 		}
 		if taskIsLease(j.task) {
 			e = d.grantLease(j)
@@ -971,6 +1000,11 @@ func (d *queueDaemon) tick() error {
 	if e := d.expireHandover(); e != nil {
 		return e
 	}
+	if !d.restartUntil.IsZero() && !d.clock().Before(d.restartUntil) {
+		if e := d.cancelRestart(); e != nil {
+			return e
+		}
+	}
 	jobs, e := d.store.unfinishedJobs()
 	if e != nil {
 		return e
@@ -1053,6 +1087,8 @@ func (d *queueDaemon) tick() error {
 			code := 125
 			if boolean(j.task["cancelled"]) {
 				code = 130
+			} else {
+				d.noteLostWorker(j)
 			}
 			if e = d.finish(j, code); e != nil && !errors.Is(e, errQueueChanged) {
 				return e
@@ -1116,7 +1152,7 @@ func (d *queueDaemon) tick() error {
 	if e != nil {
 		return e
 	}
-	if d.handover != nil {
+	if d.handover != nil || !d.restartUntil.IsZero() {
 		return nil
 	}
 	limit, _ := integer(settings["parallel_tasks"])

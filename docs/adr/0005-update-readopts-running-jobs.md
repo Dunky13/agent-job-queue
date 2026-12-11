@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Updates restart the daemon and re-adopt running jobs

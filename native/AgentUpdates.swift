@@ -270,55 +270,38 @@ final class QueueUpdaterDelegate: NSObject, SPUUpdaterDelegate {
     }
 }
 
-enum QueueUpdateChoice: Sendable { case drainAndUpdate, updateWhenIdle, later }
-
-/// What the gate waits for: an empty queue, or an empty queue that this flow also keeps closed to new work.
+/// What the menu shows while the gate has not yet been able to prepare the daemon.
 enum QueueUpdateWait: Equatable, Sendable {
-    case undrained, drained, deferred
+    case refused
 
-    var menuTitle: String {
-        switch self {
-        case .deferred: "Update ready: installs when you quit Agent Queue"
-        case .undrained: "Update ready: installs when the queue is empty"
-        case .drained: "Update ready: installs when the drained queue is empty"
-        }
-    }
+    var menuTitle: String { "Update ready: waiting for starting jobs before it restarts" }
 }
 
-/// One reading of `agent-heavy idle --json`.
-struct QueueIdleReport: Codable, Equatable, Sendable {
-    let idle: Bool
-    let unfinished: Int
-    let cleanupPending: Int
-}
-
-/// Restarts the app for an update only when the queue is idle. Sparkle's relaunch is held in `postpone`; the install
-/// block runs at most once, and only after a drain was begun and the queue was still idle. A failed check is not idle.
+/// Restarts the app for an update without waiting for the queue: it drains intake, asks the daemon to prepare a restart
+/// (running jobs are re-adopted by the new daemon) and then releases Sparkle's relaunch. The install block runs at most
+/// once, and only after a prepare succeeded. A refused prepare is retried once a minute.
 @MainActor
 final class QueueUpdateGate {
-    static let pollInterval: Duration = .seconds(10)
+    static let retryInterval: Duration = .seconds(60)
 
     private let drain: QueueUpdateDrain
     private let command: @Sendable (QueueClient.Command) async throws -> Data
     private let sleep: @Sendable (Duration) async throws -> Void
-    private let decide: @MainActor (QueueIdleReport?) async -> QueueUpdateChoice
     private var install: (() -> Void)?
     private var installed = false
     private var drainTask: Task<Bool, Never>?
     private var generation = 0
     private(set) var task: Task<Void, Never>?
-    /// Set while the gate waits for the queue; the menu shows it.
+    /// Set while a refused prepare waits for its retry; the menu shows it.
     private(set) var wait: QueueUpdateWait? { didSet { if wait != oldValue { changed(wait) } } }
     var changed: @MainActor (QueueUpdateWait?) -> Void = { _ in }
 
     init(drain: QueueUpdateDrain,
          command: @escaping @Sendable (QueueClient.Command) async throws -> Data,
-         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         decide: @escaping @MainActor (QueueIdleReport?) async -> QueueUpdateChoice) {
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.drain = drain
         self.command = command
         self.sleep = sleep
-        self.decide = decide
     }
 
     /// Sparkle asks once per session and runs one session at a time, so a new block means any earlier session is
@@ -329,12 +312,18 @@ final class QueueUpdateGate {
         start()
     }
 
-    /// The held session ended without a relaunch: drop its dead block and release a drain this flow began. A session
-    /// that ends cleanly after the install is the app quitting to relaunch, and the relaunched app releases the drain.
+    /// The held session ended without a relaunch: drop its dead block, resume the daemon's dispatch and release a drain
+    /// this flow began. A session that ends cleanly after the install is the app quitting to relaunch, and the relaunched
+    /// app releases the drain.
     func sessionEnded(failed: Bool) {
         guard install != nil || (installed && failed) else { return }
         stop()
-        Task { await serialDrain { await $0.release(); return true } }
+        let command = command
+        Task { await serialDrain { drain in
+            _ = try? await command(.cancelUpdateRestart)
+            await drain.release()
+            return true
+        } }
     }
 
     private func stop() {
@@ -343,23 +332,6 @@ final class QueueUpdateGate {
         install = nil
         installed = false
         wait = nil
-    }
-
-    /// After Later: asks again, checking idle first and showing the alert if the queue is busy.
-    func reconsider() {
-        guard install != nil, !installed, wait == .deferred, task == nil else { return }
-        wait = nil
-        start()
-    }
-
-    var isDeferred: Bool { wait == .deferred }
-
-    /// The menu's Install Now: drains and installs without asking whether the queue is idle.
-    func installNow() async {
-        guard install != nil, !installed else { return }
-        task?.cancel()
-        await begin()
-        _ = finish()
     }
 
     private func start() {
@@ -371,8 +343,6 @@ final class QueueUpdateGate {
             if generation == mine { task = nil }
         }
     }
-
-    private func begin() async { await serialDrain { await $0.begin(); return true } }
 
     /// One drain operation at a time, in a task the caller's cancellation cannot interrupt: a cancelled probe would
     /// leave a drain without its marker, and a second operation must wait for the first rather than race it.
@@ -390,107 +360,36 @@ final class QueueUpdateGate {
     }
 
     private func run() async {
-        guard !Task.isCancelled else { return }
-        let first = await check()
-        if first?.idle == true {
-            if await beginAndRecheck() { return }
-            await poll(drained: true)
-            return
-        }
-        let choice = await decide(first)
-        // A newer session may have replaced this one while the alert was open.
-        guard !Task.isCancelled else { return }
-        switch choice {
-        case .drainAndUpdate:
-            await begin()
-            await poll(drained: true)
-        case .updateWhenIdle:
-            await poll(drained: false)
-        case .later:
-            // The block stays held and uncalled: Sparkle installs at the next real quit, and the menu can ask again.
-            wait = .deferred
-        }
-    }
-
-    private func poll(drained: Bool) async {
-        // Install Now may have finished while this task was suspended.
-        guard !installed, !Task.isCancelled else { return }
-        var drained = drained
-        wait = drained ? .drained : .undrained
+        await serialDrain { await $0.begin(); return true }
         while !Task.isCancelled {
-            do { try await sleep(Self.pollInterval) } catch { return }
-            if Task.isCancelled { return }
-            // A lapsed drain closes again; one lifted on purpose stays open and the wait goes on undrained.
-            if drained, !(await serialDrain({ await $0.keepClosed() })) {
-                guard !Task.isCancelled else { return }
-                drained = false
-                wait = .undrained
+            if await prepare() {
+                wait = nil
+                _ = finish()
+                return
             }
-            let report = await check()
-            guard report?.idle == true, !Task.isCancelled else { continue }
-            if await beginAndRecheck() { return }
-            if installed || Task.isCancelled { return }
-            drained = true
-            wait = .drained
+            wait = .refused
+            do { try await sleep(Self.retryInterval) } catch { return }
+            // A lapsed drain closes again; one lifted on purpose stays open.
+            await serialDrain { _ = await $0.keepClosed(); return true }
         }
     }
 
-    /// Closes intake first, so a new submission cannot slip in, then installs only if the queue is still idle.
-    private func beginAndRecheck() async -> Bool {
-        await begin()
-        if Task.isCancelled { return false }
-        let report = await check()
-        return report?.idle == true && !Task.isCancelled && finish()
+    private func prepare() async -> Bool {
+        do {
+            _ = try await command(.prepareUpdateRestart)
+            return !Task.isCancelled
+        } catch {
+            NSLog("Agent Queue could not prepare the queue for an update restart, retrying: %@", error.localizedDescription)
+            return false
+        }
     }
 
     private func finish() -> Bool {
         guard !installed, let install else { return false }
         installed = true
         self.install = nil
-        wait = nil
         install()
         return true
-    }
-
-    private func check() async -> QueueIdleReport? {
-        do { return try JSONDecoder().decode(QueueIdleReport.self, from: try await command(.idle)) }
-        catch {
-            NSLog("Agent Queue could not check whether its queue is idle: %@", error.localizedDescription)
-            return nil
-        }
-    }
-}
-
-extension QueueUpdatePolicy {
-    static func busyMessage(_ report: QueueIdleReport?) -> String {
-        let state: String
-        if let report {
-            let jobs = report.unfinished == 1 ? "1 job is" : "\(report.unfinished) jobs are"
-            state = report.unfinished > 0 ? "\(jobs) still running or waiting."
-                : "Cleanup of \(report.cleanupPending) finished job\(report.cleanupPending == 1 ? "" : "s") is still pending."
-        } else {
-            state = "Agent Queue could not check whether its queue is empty."
-        }
-        return "\(state) Agent Queue restarts to update only when its queue is empty."
-    }
-}
-
-/// The real answer to a busy queue. A menu-bar app has no window in front, so it activates first.
-@MainActor
-func queueUpdateAlertChoice(_ report: QueueIdleReport?) async -> QueueUpdateChoice {
-    NSApp.activate()
-    let alert = NSAlert()
-    alert.messageText = "Update ready, but the queue is busy"
-    alert.informativeText = QueueUpdatePolicy.busyMessage(report)
-        + " Drain and Update also stops new jobs from starting while it waits. Later installs the update the next time you quit Agent Queue."
-    alert.addButton(withTitle: "Drain and Update")
-    alert.addButton(withTitle: "Update When Idle")
-    alert.addButton(withTitle: "Later")
-    alert.buttons[2].keyEquivalent = "\u{1b}"
-    switch alert.runModal() {
-    case .alertFirstButtonReturn: return .drainAndUpdate
-    case .alertSecondButtonReturn: return .updateWhenIdle
-    default: return .later
     }
 }
 
@@ -578,7 +477,7 @@ final class QueueUpdateStore: ObservableObject {
     /// Why this build never updates, or nil when it does.
     let unavailableReason: String?
     private let command: @Sendable (QueueClient.Command) async throws -> Data
-    /// The wait for an empty queue, while an update the user accepted is held back.
+    /// Set while the gate waits to retry a refused prepare.
     @Published private(set) var waitingToInstall: QueueUpdateWait?
     private let drain: QueueUpdateDrain
     private let gate: QueueUpdateGate?
@@ -597,7 +496,7 @@ final class QueueUpdateStore: ObservableObject {
         self.drain = drain
         unavailableReason = QueueUpdatePolicy.unavailableReason(running: running, testHooks: testHooks)
         if unavailableReason == nil {
-            let gate = QueueUpdateGate(drain: drain, command: command, decide: queueUpdateAlertChoice)
+            let gate = QueueUpdateGate(drain: drain, command: command)
             self.gate = gate
             let delegate = QueueUpdaterDelegate(gate: gate, installationIncomplete: { environment().installIncomplete })
             let announcer = QueueUpdateAnnouncer()
@@ -636,17 +535,8 @@ final class QueueUpdateStore: ObservableObject {
         controller.checkForUpdates(nil)
     }
 
-    /// The menu's Install Now while waiting; after Later, its Install Update… asks again.
-    func installNow() {
-        guard let gate else { return }
-        if gate.isDeferred { gate.reconsider(); return }
-        Task { await gate.installNow() }
-    }
-
-    /// The Install Update item: a held update goes back through the gate, never straight to Sparkle's relaunch.
-    func installUpdate() {
-        if let gate, gate.isDeferred { gate.reconsider() } else { checkForUpdates() }
-    }
+    /// The Install Update item opens Sparkle's dialog; its relaunch always goes through the gate.
+    func installUpdate() { checkForUpdates() }
 
     func announce(_ version: String?) {
         availableUpdate = version
@@ -727,7 +617,7 @@ struct QueueUpdatesSettings: View {
                                 .environment(\.openURL, OpenURLAction { desktop(.open($0)); return .handled })
                         }
                     } else {
-                        Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. When the queue has jobs, you choose to drain it, wait for it to empty or install later; the app restarts only when the queue is empty.")
+                        Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let error = store.error {

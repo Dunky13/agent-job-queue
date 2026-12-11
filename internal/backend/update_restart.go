@@ -1,0 +1,196 @@
+package backend
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
+)
+
+// An update restart keeps running jobs: the app drains intake, the daemon
+// prepares by writing a private marker, and the next daemon adopts the running
+// workers instead of pausing the queue. See ADR 0005 and the spec's section 10.
+const (
+	updateRestartVersion = 1
+	// updatePrepareWait bounds how long prepare waits for starting rows, which a restarted daemon would fail.
+	updatePrepareWait = 30 * time.Second
+	// updatePrepareTimeout resumes dispatch when the app never quits after a prepare.
+	updatePrepareTimeout = 10 * time.Minute
+)
+
+// minimumAdoptableBuild is the first build that writes the marker. Raise it
+// whenever a change breaks the compatibility rules in ADR 0005: additive queue
+// store migrations, backward compatible socket operations, retained bundles.
+const minimumAdoptableBuild = 95
+
+func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-restart.json") }
+
+// installedBuild is this daemon's own build number from the completed installation's
+// identity, or 0 when it is unknown (an untracked build or unreadable metadata).
+func installedBuild() int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0
+	}
+	info, err := installReadInfo(filepath.Join(home, ".local/share/agent-heavy/build-info.json"))
+	if err != nil || info.Build == nil {
+		return 0
+	}
+	return *info.Build
+}
+
+// updateRestartAdoptable returns nil only for a marker this daemon may resume from.
+// A missing marker returns os.ErrNotExist; every other error means the queue pauses.
+func updateRestartAdoptable(g *Gate, now time.Time, own int) error {
+	value, err := ReadPrivate(updateRestartPath(g))
+	if err != nil {
+		return err
+	}
+	version, _ := integer(value["version"])
+	pid, _ := integer(value["daemonPid"])
+	build, _ := integer(value["build"])
+	boot, birth := text(value["boot"]), text(value["daemonBirth"])
+	expires, parseErr := time.Parse(time.RFC3339Nano, text(value["expiresAt"]))
+	if _, preparedErr := time.Parse(time.RFC3339Nano, text(value["preparedAt"])); len(value) != 8 || version != updateRestartVersion ||
+		!validToken(text(value["token"])) || pid <= 1 || birth == "" || build < 1 || parseErr != nil || preparedErr != nil {
+		return errors.New("Invalid update restart marker")
+	}
+	if !expires.After(now) {
+		return errors.New("The update restart marker has expired")
+	}
+	snapshot, err := queueHandoverProcessSnapshot()
+	if err != nil {
+		return err
+	}
+	if snapshot.Boot != boot {
+		return errors.New("The update restart marker belongs to another boot")
+	}
+	if _, liveness := snapshot.Processes.Identify(pid, birth); liveness == census.Alive {
+		return errors.New("The daemon that prepared the update restart is still running")
+	}
+	if own < 1 || build < minimumAdoptableBuild || build > own {
+		return fmt.Errorf("Build %d is outside the adoptable range %d to %d", build, minimumAdoptableBuild, own)
+	}
+	return nil
+}
+
+// prepareRestart stops dispatching and, once no row is starting, writes the marker.
+// It never blocks: the caller polls, so the daemon's lock is never held for long.
+func (d *queueDaemon) prepareRestart() (Object, error) {
+	now := d.clock()
+	if d.restartUntil.IsZero() {
+		d.restartUntil = now.Add(updatePrepareTimeout)
+	}
+	jobs, e := d.store.unfinishedJobs()
+	if e != nil {
+		return nil, e
+	}
+	for _, j := range jobs {
+		if j.phase == "starting" && !taskIsLease(j.task) {
+			return Object{"ready": false}, nil
+		}
+	}
+	build := installedBuild()
+	if build == 0 {
+		// Without a known build nothing could adopt: the restart takes today's paused path.
+		return Object{"ready": true, "adoptable": false}, nil
+	}
+	identity, e := queueHandoverIdentity()
+	if e != nil {
+		return nil, e
+	}
+	expires := now.Add(updatePrepareTimeout)
+	if until, draining, e := drainUntil(d.g); e == nil && draining {
+		expires = until
+	}
+	value := token()
+	if e = WritePrivate(updateRestartPath(d.g), Object{"version": updateRestartVersion, "token": value, "boot": identity.BootUUID,
+		"daemonPid": identity.PID, "daemonBirth": identity.Birth, "build": build,
+		"preparedAt": now.UTC().Format(time.RFC3339Nano), "expiresAt": expires.UTC().Format(time.RFC3339Nano)}); e != nil {
+		return nil, e
+	}
+	return Object{"ready": true, "adoptable": true, "token": value}, nil
+}
+
+// cancelRestart resumes dispatch and removes the marker.
+func (d *queueDaemon) cancelRestart() error {
+	d.restartUntil = time.Time{}
+	if e := os.Remove(updateRestartPath(d.g)); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	return nil
+}
+
+// noteAdopted records the rows that survived the restart, so a worker that vanished
+// without publishing is reported as lost during the update.
+func (d *queueDaemon) noteAdopted() error {
+	jobs, e := d.store.unfinishedJobs()
+	if e != nil {
+		return e
+	}
+	d.adopted = map[int]bool{}
+	for _, j := range jobs {
+		if j.phase == "running" && !taskIsLease(j.task) {
+			d.adopted[j.id] = true
+		}
+	}
+	return nil
+}
+
+// finishAdoption runs after the first successful tick; a crash before it finds the marker again.
+func (d *queueDaemon) finishAdoption() {
+	if e := d.cancelRestart(); e != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot remove the update restart marker:", e)
+	}
+	fmt.Fprintf(os.Stderr, "agent-heavy daemon: Resumed after update: %d running jobs re-adopted\n", len(d.adopted))
+}
+
+// noteLostWorker tells the attached caller, through the job's own log, why it exits 125.
+func (d *queueDaemon) noteLostWorker(j queueJob) {
+	// A worker that published just after the snapshot was read is not lost.
+	if _, settled, e := d.store.settledAttempt(j); !d.adopted[j.id] || e != nil || settled {
+		return
+	}
+	file, e := os.OpenFile(d.g.LogPathFromTask(j.id, j.task), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if e != nil {
+		return
+	}
+	defer file.Close()
+	fmt.Fprintln(file, "agent-heavy: worker lost during update; its exit status is unknown, so the job is reported as 125")
+}
+
+const updateRestartUsage = "Usage: agent-heavy update-restart prepare --json | cancel"
+
+// UpdateRestartMain is the app's gate: prepare before Sparkle quits the app, cancel when the install does not happen.
+func UpdateRestartMain(g *Gate, args []string) (int, error) {
+	switch {
+	case len(args) == 2 && args[0] == "prepare" && args[1] == "--json":
+		deadline := time.Now().Add(updatePrepareWait)
+		for {
+			result, err := g.QueueControl("prepare-restart", nil)
+			if err != nil {
+				return 125, err
+			}
+			if ready, _ := result["ready"].(bool); ready {
+				return 0, json.NewEncoder(os.Stdout).Encode(result)
+			}
+			if time.Now().After(deadline) {
+				_, _ = g.QueueControl("cancel-restart", nil)
+				return 1, errors.New("Jobs are still starting; dispatch resumed, try again shortly")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	case len(args) == 1 && args[0] == "cancel":
+		_, err := g.QueueControl("cancel-restart", nil)
+		if err != nil {
+			return 125, err
+		}
+		return 0, nil
+	}
+	return 125, errors.New(updateRestartUsage)
+}
