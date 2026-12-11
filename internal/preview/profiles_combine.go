@@ -3,9 +3,11 @@ package preview
 import (
 	"errors"
 	"slices"
+
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
-func (q *fakeQueue) combineProfiles(targetID string, value map[string]any, arguments []string) (map[string]any, error) {
+func (q *fakeQueue) combineProfiles(targetID string, value map[string]any, arguments []string) (any, error) {
 	profiles := clone(q.profiles)
 	destination, exists := profiles[targetID]
 	if !exists {
@@ -13,13 +15,8 @@ func (q *fakeQueue) combineProfiles(targetID string, value map[string]any, argum
 	}
 	owners := map[string]string{}
 	for id, detail := range profiles {
-		all, err := members(detail["members"])
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range all {
-			family, _ := member["family"].(string)
-			owners[family] = id
+		for _, member := range detail.Members {
+			owners[member.Family] = id
 		}
 	}
 	groupIDs, err := fixtureSelectionIDs(value["profileIds"])
@@ -40,13 +37,8 @@ func (q *fakeQueue) combineProfiles(targetID string, value map[string]any, argum
 			return nil, errors.New("Invalid selected source group")
 		}
 		involved[raw] = true
-		all, err := members(source["members"])
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range all {
-			family, _ := member["family"].(string)
-			selected[family] = true
+		for _, member := range source.Members {
+			selected[member.Family] = true
 		}
 	}
 	for _, family := range familyIDs {
@@ -60,62 +52,40 @@ func (q *fakeQueue) combineProfiles(targetID string, value map[string]any, argum
 	if len(selected) == 0 {
 		return nil, errors.New("No merge sources were selected")
 	}
-	targetMembers, err := members(destination["members"])
-	if err != nil {
-		return nil, err
-	}
-	targetProfile, _ := object(destination["profile"])
+	target := &destination.Profile
 	for id := range involved {
 		source := profiles[id]
-		all, err := members(source["members"])
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range all {
-			family, _ := member["family"].(string)
-			if selected[family] {
-				targetMembers = append(targetMembers, member)
+		for _, member := range source.Members {
+			if selected[member.Family] {
+				destination.Members = append(destination.Members, member)
 			}
 		}
-		source["members"] = slices.DeleteFunc(all, func(member map[string]any) bool { family, _ := member["family"].(string); return selected[family] })
-		for _, key := range []string{"variants", "runs"} {
-			sourceRows, err := members(source[key])
-			if err != nil {
-				return nil, err
-			}
-			targetRows, err := members(destination[key])
-			if err != nil {
-				return nil, err
-			}
-			for _, row := range sourceRows {
-				family, _ := row["family"].(string)
-				if selected[family] {
-					targetRows = append(targetRows, row)
-				}
-			}
-			destination[key] = targetRows
-		}
-		sourceProfile, _ := object(source["profile"])
-		for _, key := range []string{"memoryFloorBytes", "cpuFloorCores"} {
-			floor, _ := sourceProfile[key].(float64)
-			current, _ := targetProfile[key].(float64)
-			if floor > current {
-				targetProfile[key] = floor
+		source.Members = slices.DeleteFunc(source.Members, func(member wire.Member) bool { return selected[member.Family] })
+		for _, variant := range source.Variants {
+			if selected[variant.Family] {
+				destination.Variants = append(destination.Variants, variant)
 			}
 		}
-		remaining, _ := members(source["members"])
-		sourceProfile["memberCount"] = len(remaining)
-		if len(remaining) == 0 {
+		for _, run := range source.Runs {
+			if selected[run.Family] {
+				destination.Runs = append(destination.Runs, run)
+			}
+		}
+		if floor := valueOf(source.Profile.MemoryFloorBytes); floor > valueOf(target.MemoryFloorBytes) {
+			target.MemoryFloorBytes = new(floor)
+		}
+		if floor := valueOf(source.Profile.CPUFloorCores); floor > valueOf(target.CPUFloorCores) {
+			target.CPUFloorCores = new(floor)
+		}
+		source.Profile.MemberCount = len(source.Members)
+		if len(source.Members) == 0 {
 			delete(profiles, id)
-		} else if err = retainProfileMembers(source); err != nil {
-			return nil, err
+		} else {
+			retainProfileMembers(source)
 		}
 	}
-	destination["members"] = targetMembers
-	targetProfile["memberCount"] = len(targetMembers)
-	if err = retainProfileMembers(destination); err != nil {
-		return nil, err
-	}
+	target.MemberCount = len(destination.Members)
+	retainProfileMembers(destination)
 	result, err := inspectProfile(destination, []string{"--json"})
 	if err != nil {
 		return nil, err
@@ -123,7 +93,7 @@ func (q *fakeQueue) combineProfiles(targetID string, value map[string]any, argum
 	q.profiles = profiles
 	q.profileRevision++
 	q.events = append(q.events, append([]string(nil), arguments...))
-	result["revision"] = q.profileRevision
+	result.Revision = q.profileRevision
 	return result, nil
 }
 func fixtureSelectionIDs(value any) ([]string, error) {

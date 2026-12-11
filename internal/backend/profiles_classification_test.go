@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -465,15 +466,15 @@ func TestProfileRegroupBackfillAliasesDeletedWorktreesAndKeepsAmbiguousUnknown(t
 	mustWrite(t, filepath.Join(g.Metadata, fmt.Sprintf("%032x.json", 1)), Object{"title": "Go regression tests", "project": "fixture", "executable": "go", "directory": filepath.Join(repository, "sub")})
 	runGit(t, repository, "worktree", "remove", "--force", worktree)
 	preview, e := LearningRegroup(g, false, nil)
-	if e != nil || metric(preview["profilesBefore"]) != 3 || metric(preview["profilesAfter"]) != 2 || metric(preview["familiesGrouped"]) != 2 {
+	if e != nil || preview.ProfilesBefore != 3 || preview.ProfilesAfter != 2 || preview.FamiliesGrouped != 2 {
 		t.Fatal("The preview missed the deleted worktree", preview, e)
 	}
-	saved, e := LearningRegroup(g, true, Object{"revision": preview["revision"]})
+	saved, e := LearningRegroup(g, true, Object{"revision": preview.Revision})
 	if e != nil {
 		t.Fatal(e)
 	}
 	catalog, _ := store.Catalog(0, 100, "")
-	if metric(catalog["total"]) != metric(preview["profilesAfter"]) || metric(saved["revision"]) != metric(preview["revision"])+1 {
+	if catalog.Total != preview.ProfilesAfter || saved.Revision != preview.Revision+1 {
 		t.Fatal("Preview and apply disagree", preview, catalog)
 	}
 	for identity, want := range map[string]string{text(live["family"]): liveRepository, text(retired["family"]): liveRepository, text(stranger["family"]): ""} {
@@ -692,7 +693,7 @@ func TestProfileRegroupRejectsStaleRevisionWithoutWriting(t *testing.T) {
 	if _, e = store.regroup(&profileHistory{descriptions: map[string]Object{}, aliases: map[string]string{}}, 5, true); e == nil {
 		t.Fatal("A stale revision was applied inside the transaction")
 	}
-	if preview, e := LearningRegroup(g, false, nil); e != nil || preview["applied"] != false {
+	if preview, e := LearningRegroup(g, false, nil); e != nil || preview.Applied {
 		t.Fatal(preview, e)
 	}
 	if after, _ := os.ReadFile(store.path); !bytes.Equal(before, after) {
@@ -745,10 +746,10 @@ func TestProfileReadonlyOldDatabaseWithoutClassificationNeverMigrates(t *testing
 		t.Fatal(e)
 	}
 	catalog, e := readonly.CatalogFiltered(0, 100, "", ProfileFilter{Operation: "tests"})
-	if e != nil || metric(catalog["total"]) != 0 {
+	if e != nil || catalog.Total != 0 {
 		t.Fatal("Unclassified families matched an operation filter", catalog, e)
 	}
-	if hierarchy, e := readonly.Hierarchy(10); e != nil || len(hierarchy["projects"].([]Object)) != 1 {
+	if hierarchy, e := readonly.Hierarchy(10); e != nil || len(hierarchy.Projects) != 1 {
 		t.Fatal("The hierarchy needs the classification table", hierarchy, e)
 	}
 	if _, e = readonly.Detail(text(identity["family"]), ""); e != nil {
@@ -777,34 +778,34 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	projects := hierarchy["projects"].([]Object)
-	if len(projects) != 2 || projects[0]["project"] != "big" || projects[0]["collapsed"] != false || projects[1]["collapsed"] != true {
+	projects := hierarchy.Projects
+	if len(projects) != 2 || projects[0].Project != "big" || projects[0].Collapsed || !projects[1].Collapsed {
 		t.Fatalf("Unexpected hierarchy %v", projects)
 	}
-	if metric(projects[0]["workloadCount"]) != 3 || metric(projects[0]["groupCount"]) != 2 {
+	if projects[0].WorkloadCount != 3 || projects[0].GroupCount != 2 {
 		t.Fatalf("big counts %v", projects[0])
 	}
-	operations := projects[0]["operations"].([]Object)
-	if len(operations) != 2 || operations[0]["operation"] != "tests" || metric(operations[0]["workloadCount"]) != 2 || metric(operations[0]["groupCount"]) != 1 {
+	operations := projects[0].Operations
+	if len(operations) != 2 || operations[0].Operation != "tests" || operations[0].WorkloadCount != 2 || operations[0].GroupCount != 1 {
 		t.Fatalf("big operations %v", operations)
 	}
-	if projects[1]["project"] != "Other projects" || metric(projects[1]["workloadCount"]) != 3 || metric(projects[1]["projectCount"]) != 2 {
+	if projects[1].Project != "Other projects" || projects[1].WorkloadCount != 3 || projects[1].ProjectCount != 2 {
 		t.Fatalf("collapsed row %v", projects[1])
 	}
 	// A real project literally named like the collapsed row folds like any other.
 	add("lookalike", "Other projects", "Go tests", "go", "lookalike")
 	hierarchy, _ = store.Hierarchy(100)
-	rows := hierarchy["projects"].([]Object)
+	rows := hierarchy.Projects
 	named := 0
 	for _, row := range rows {
-		if row["project"] == "Other projects" && row["collapsed"] == false {
+		if row.Project == "Other projects" && !row.Collapsed {
 			named++
 		}
 	}
 	if named != 0 {
 		t.Fatal("A one-workload project named like the collapsed row was not folded")
 	}
-	list := func(filter ProfileFilter) Object {
+	list := func(filter ProfileFilter) wire.Catalog {
 		t.Helper()
 		result, e := store.CatalogFiltered(0, 100, "", filter)
 		if e != nil {
@@ -812,48 +813,48 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 		}
 		return result
 	}
-	if r := list(ProfileFilter{Project: "big"}); metric(r["total"]) != 2 {
+	if r := list(ProfileFilter{Project: "big"}); r.Total != 2 {
 		t.Fatal("Project filter", r)
 	}
-	if r := list(ProfileFilter{Project: "big", Operation: "build"}); metric(r["total"]) != 1 {
+	if r := list(ProfileFilter{Project: "big", Operation: "build"}); r.Total != 1 {
 		t.Fatal("Project and operation filter", r)
 	}
-	if r := list(ProfileFilter{Operation: "tests"}); metric(r["total"]) != 3 {
+	if r := list(ProfileFilter{Operation: "tests"}); r.Total != 3 {
 		t.Fatal("Operation filter", r)
 	}
 	other := list(ProfileFilter{OtherProjects: true})
-	if metric(other["total"]) != 4 {
+	if other.Total != 4 {
 		t.Fatal("The collapsed set does not match the hierarchy row", other)
 	}
-	for _, p := range other["profiles"].([]Object) {
-		if p["project"] == "big" {
+	for _, p := range other.Profiles {
+		if p.Project == "big" {
 			t.Fatal("A named project leaked into the collapsed set")
 		}
 	}
-	if r := list(ProfileFilter{OtherProjects: true, Operation: "other"}); metric(r["total"]) != 1 {
+	if r := list(ProfileFilter{OtherProjects: true, Operation: "other"}); r.Total != 1 {
 		t.Fatal("Collapsed set and operation filter", r)
 	}
-	if page, e := store.CatalogFiltered(1, 1, "", ProfileFilter{Project: "big"}); e != nil || len(page["profiles"].([]Object)) != 1 || metric(page["total"]) != 2 {
+	if page, e := store.CatalogFiltered(1, 1, "", ProfileFilter{Project: "big"}); e != nil || len(page.Profiles) != 1 || page.Total != 2 {
 		t.Fatal("Filters apply after paging", page, e)
 	}
-	if r, e := store.CatalogFiltered(0, 100, "build", ProfileFilter{Project: "big"}); e != nil || metric(r["total"]) != 1 {
+	if r, e := store.CatalogFiltered(0, 100, "build", ProfileFilter{Project: "big"}); e != nil || r.Total != 1 {
 		t.Fatal("Search and filter do not combine", r, e)
 	}
 	// Search matches the member project name, case-insensitively, so groups of a project missing from the truncated list stay reachable.
-	if r, e := store.CatalogFiltered(0, 100, "SINGLE", ProfileFilter{}); e != nil || metric(r["total"]) != 1 || r["profiles"].([]Object)[0]["project"] != "single" || strings.Contains(strings.ToLower(text(r["profiles"].([]Object)[0]["label"])), "single") {
+	if r, e := store.CatalogFiltered(0, 100, "SINGLE", ProfileFilter{}); e != nil || r.Total != 1 || r.Profiles[0].Project != "single" || strings.Contains(strings.ToLower(r.Profiles[0].Label), "single") {
 		t.Fatal("Search does not match the project name", r, e)
 	}
-	if limited, _ := store.Hierarchy(1); len(limited["projects"].([]Object)) != 1 || metric(limited["total"]) != 1 {
+	if limited, _ := store.Hierarchy(1); len(limited.Projects) != 1 || limited.Total != 1 {
 		t.Fatal("The hierarchy limit counts the other-projects row", limited)
 	}
 	// Foundation's Process passes arguments decomposed (NFD); a precomposed stored name must still be found, and the reverse.
 	add("cafe one", "caf\u00e9", "Go tests", "go", "cafe")
 	add("cafe two", "caf\u00e9", "Go tests", "go", "cafe")
 	add("cafe three", "caf\u00e9", "Go build", "go", "cafe")
-	if r, e := store.CatalogFiltered(0, 100, "", ProfileFilter{Project: "caf\u00e9"}); e != nil || metric(r["total"]) == 0 {
+	if r, e := store.CatalogFiltered(0, 100, "", ProfileFilter{Project: "caf\u00e9"}); e != nil || r.Total == 0 {
 		t.Fatalf("Project was not found: %v %v", r, e)
 	}
-	if r, e := store.CatalogFiltered(0, 100, "CAFE\u0301", ProfileFilter{}); e != nil || metric(r["total"]) == 0 {
+	if r, e := store.CatalogFiltered(0, 100, "CAFE\u0301", ProfileFilter{}); e != nil || r.Total == 0 {
 		t.Fatal("A decomposed search does not match a precomposed project", r, e)
 	}
 	// The same project stored in both forms is one project: one row, one count, and no stray group in the other projects.
@@ -861,12 +862,12 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 	add("nfd one", "cafe\u0301", "Go tests", "go", "cafe-nfd")
 	add("nfd two", "cafe\u0301", "Go build", "go", "cafe-nfd")
 	hierarchy, _ = store.Hierarchy(100)
-	rows = hierarchy["projects"].([]Object)
+	rows = hierarchy.Projects
 	cafeRows := 0
 	for _, row := range rows {
-		if norm.NFC.String(text(row["project"])) == "caf\u00e9" {
+		if norm.NFC.String(row.Project) == "caf\u00e9" {
 			cafeRows++
-			if row["project"] != "caf\u00e9" || metric(row["groupCount"]) != metric(list(ProfileFilter{Project: "caf\u00e9"})["total"]) {
+			if row.Project != "caf\u00e9" || row.GroupCount != list(ProfileFilter{Project: "caf\u00e9"}).Total {
 				t.Fatal("The project row does not match the project filter", row)
 			}
 		}
@@ -874,8 +875,8 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 	if cafeRows != 1 {
 		t.Fatalf("A project stored in two forms has %d rows", cafeRows)
 	}
-	for _, p := range list(ProfileFilter{OtherProjects: true})["profiles"].([]Object) {
-		if norm.NFC.String(text(p["project"])) == "caf\u00e9" {
+	for _, p := range list(ProfileFilter{OtherProjects: true}).Profiles {
+		if norm.NFC.String(p.Project) == "caf\u00e9" {
 			t.Fatal("A named project also appears under other projects", p)
 		}
 	}
@@ -900,8 +901,8 @@ func TestProfileSearchRanksOwnLabelBeforeMemberProject(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	entries := r["profiles"].([]Object)
-	if len(entries) != 2 || text(entries[0]["label"]) != "Zebra crossing" || text(entries[1]["label"]) != "Aardvark" {
+	entries := r.Profiles
+	if len(entries) != 2 || entries[0].Label != "Zebra crossing" || entries[1].Label != "Aardvark" {
 		t.Fatal("A label match does not sort before a project-only match", entries)
 	}
 }
@@ -999,15 +1000,15 @@ func TestProfilePreviewMatchesAppliedCatalog(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	saved, e := LearningRegroup(g, true, Object{"revision": preview["revision"]})
+	saved, e := LearningRegroup(g, true, Object{"revision": preview.Revision})
 	if e != nil {
 		t.Fatal(e)
 	}
 	catalog, _ := store.Catalog(0, 100, "")
-	if metric(catalog["total"]) != metric(preview["profilesAfter"]) || metric(preview["profilesBefore"])-metric(preview["profilesAfter"]) != 1 {
+	if catalog.Total != preview.ProfilesAfter || preview.ProfilesBefore-preview.ProfilesAfter != 1 {
 		t.Fatal("Preview counts differ from the applied catalog", preview, catalog)
 	}
-	if !reflect.DeepEqual(saved["groups"], preview["groups"]) || saved["familiesGrouped"] != preview["familiesGrouped"] {
+	if !reflect.DeepEqual(saved.Groups, preview.Groups) || saved.FamiliesGrouped != preview.FamiliesGrouped {
 		t.Fatal("Applied plan differs from the preview", saved, preview)
 	}
 }
@@ -1322,10 +1323,10 @@ func TestProfileBackfillFillsRepositoryAndPreviewMatchesApply(t *testing.T) {
 		t.Fatal("Fixture: the family should be stored without a repository", class)
 	}
 	preview, e := LearningRegroup(g, false, nil)
-	if e != nil || metric(preview["profilesBefore"])-metric(preview["profilesAfter"]) != 1 {
+	if e != nil || preview.ProfilesBefore-preview.ProfilesAfter != 1 {
 		t.Fatal("The preview ignored the repository the backfill fills in", preview, e)
 	}
-	saved, e := LearningRegroup(g, true, Object{"revision": preview["revision"]})
+	saved, e := LearningRegroup(g, true, Object{"revision": preview.Revision})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -1333,7 +1334,7 @@ func TestProfileBackfillFillsRepositoryAndPreviewMatchesApply(t *testing.T) {
 		t.Fatal("The backfill did not fill the repository", class)
 	}
 	catalog, _ := store.Catalog(0, 100, "")
-	if metric(catalog["total"]) != metric(preview["profilesAfter"]) || !reflect.DeepEqual(saved["groups"], preview["groups"]) || matchID(t, store, unverified) != matchID(t, store, verified) {
+	if catalog.Total != preview.ProfilesAfter || !reflect.DeepEqual(saved.Groups, preview.Groups) || matchID(t, store, unverified) != matchID(t, store, verified) {
 		t.Fatal("Preview and apply disagree", preview, saved, catalog)
 	}
 }
@@ -1456,23 +1457,23 @@ func TestProfileSummaryProjectOperationAndMergeLabel(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	byProject := map[string]Object{}
-	for _, summary := range catalog["profiles"].([]Object) {
-		byProject[text(summary["project"])] = summary
+	byProject := map[string]wire.Profile{}
+	for _, summary := range catalog.Profiles {
+		byProject[summary.Project] = summary
 	}
-	if byProject["y"] == nil || metric(byProject["y"]["memberCount"]) != 3 || byProject["y"]["operation"] != "tests" || byProject["y"]["label"] != "y · go tests" {
+	if byProject["y"].ID == "" || byProject["y"].MemberCount != 3 || byProject["y"].Operation != "tests" || byProject["y"].Label != "y · go tests" {
 		t.Fatal("The merged group is mislabeled", byProject)
 	}
-	if byProject["Unknown project"] == nil || byProject["Unknown project"]["operation"] != "build" {
+	if byProject["Unknown project"].Operation != "build" {
 		t.Fatal("A group without a project is not unknown", byProject)
 	}
 	// Members with different operations share no operation.
 	revision, _ := store.Revision()
-	if e = store.Merge(text(byProject["y"]["id"]), text(byProject["Unknown project"]["id"]), revision); e != nil {
+	if e = store.Merge(byProject["y"].ID, byProject["Unknown project"].ID, revision); e != nil {
 		t.Fatal(e)
 	}
 	catalog, _ = store.Catalog(0, 100, "")
-	if len(catalog["profiles"].([]Object)) != 1 || catalog["profiles"].([]Object)[0]["operation"] != "other" {
+	if len(catalog.Profiles) != 1 || catalog.Profiles[0].Operation != "other" {
 		t.Fatal("A mixed group reported an operation", catalog)
 	}
 }
@@ -1494,35 +1495,35 @@ func TestProfileHierarchyLimitCountsAndOrder(t *testing.T) {
 	}
 	recordProfile(t, store, strings.Repeat("1", 32), alpha, GiB, 1, true, profileZero(), 0)
 	recordProfile(t, store, strings.Repeat("2", 32), alpha, GiB, 1, false, profileZero(), 0)
-	names := func(hierarchy Object) []string {
+	names := func(hierarchy wire.Hierarchy) []string {
 		result := []string{}
-		for _, row := range hierarchy["projects"].([]Object) {
-			result = append(result, text(row["project"]))
+		for _, row := range hierarchy.Projects {
+			result = append(result, row.Project)
 		}
 		return result
 	}
 	for limit, want := range map[int][]string{1: {"alpha"}, 2: {"alpha", "beta"}, 3: {"alpha", "beta", "gamma"}, 4: {"alpha", "beta", "gamma", "Other projects"}, 100: {"alpha", "beta", "gamma", "Other projects"}} {
 		hierarchy, e := store.Hierarchy(limit)
-		if e != nil || !reflect.DeepEqual(names(hierarchy), want) || metric(hierarchy["total"]) != 3 || metric(hierarchy["limit"]) != float64(limit) {
+		if e != nil || !reflect.DeepEqual(names(hierarchy), want) || hierarchy.Total != 3 || hierarchy.Limit != limit {
 			t.Fatalf("limit %d: %v %v", limit, names(hierarchy), e)
 		}
 	}
 	hierarchy, _ := store.Hierarchy(100)
-	rows := hierarchy["projects"].([]Object)
-	if metric(rows[0]["workloadCount"]) != 4 || metric(rows[0]["groupCount"]) != 3 || metric(rows[0]["runCount"]) != 2 || metric(rows[3]["projectCount"]) != 1 {
+	rows := hierarchy.Projects
+	if rows[0].WorkloadCount != 4 || rows[0].GroupCount != 3 || rows[0].RunCount != 2 || rows[3].ProjectCount != 1 {
 		t.Fatal("Unexpected alpha counts", rows[0], rows[3])
 	}
-	operations := rows[0]["operations"].([]Object)
-	beta := rows[1]["operations"].([]Object)
-	if len(beta) != 2 || beta[0]["operation"] != "build" || metric(beta[0]["workloadCount"]) != 2 || metric(beta[0]["groupCount"]) != 1 || beta[1]["operation"] != "tests" {
+	operations := rows[0].Operations
+	beta := rows[1].Operations
+	if len(beta) != 2 || beta[0].Operation != "build" || beta[0].WorkloadCount != 2 || beta[0].GroupCount != 1 || beta[1].Operation != "tests" {
 		t.Fatal("Operations are not ordered by workload count", beta)
 	}
-	if len(operations) != 3 || operations[0]["operation"] != "tests" || metric(operations[0]["runCount"]) != 2 || operations[1]["operation"] != "build" || metric(operations[1]["runCount"]) != 0 {
+	if len(operations) != 3 || operations[0].Operation != "tests" || operations[0].RunCount != 2 || operations[1].Operation != "build" || operations[1].RunCount != 0 {
 		t.Fatal("Unexpected alpha operations", operations)
 	}
 	for _, limit := range []int{1, 2, 100} {
-		if hierarchy, _ = store.Hierarchy(limit); len(hierarchy["projects"].([]Object)) > limit {
-			t.Fatalf("limit %d returned %d rows", limit, len(hierarchy["projects"].([]Object)))
+		if hierarchy, _ = store.Hierarchy(limit); len(hierarchy.Projects) > limit {
+			t.Fatalf("limit %d returned %d rows", limit, len(hierarchy.Projects))
 		}
 	}
 }

@@ -14,6 +14,9 @@ struct LearningProfile: Codable, Identifiable, Equatable, Sendable {
     let lastRunAt: Double?
     let memoryFloorBytes: Int64?
     let cpuFloorCores: Double?
+    /// Absent from daemons that predate project grouping.
+    var project: String? = nil
+    var operation: String? = nil
 }
 
 struct LearningCatalog: Codable, Sendable {
@@ -52,6 +55,23 @@ struct LearningHierarchy: Codable, Equatable, Sendable {
     let limit: Int
     var controllerAppliedRevision: Int? = nil
     var controllerStatus: String? = nil
+}
+
+/// The preview or result of regrouping workloads. The CLI prints it; no window shows it yet.
+struct LearningRegroup: Codable, Equatable, Sendable {
+    struct Group: Codable, Equatable, Sendable {
+        let id: String
+        let label: String
+        let memberCount: Int
+        let successCount: Int
+        let incompleteCount: Int
+    }
+    let revision: Int
+    let profilesBefore: Int
+    let profilesAfter: Int
+    let familiesGrouped: Int
+    let groups: [Group]
+    let applied: Bool
 }
 
 enum LearningLevel: Sendable { case projects, operations, groups }

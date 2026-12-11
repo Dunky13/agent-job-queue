@@ -38,8 +38,17 @@ func TestPreviewQueueAndProfileScenarios(t *testing.T) {
 	}
 	id := strings.Repeat("a", 64)
 	result, err := q.run(ctx, []string{"profiles", "edit", id, "--json"}, []byte(`{"revision":4,"label":"Renamed","memoryFloorBytes":1,"cpuFloorCores":1e-20}`))
-	if err != nil || result["revision"] != 5 {
+	if err != nil || result["revision"] != float64(5) {
 		t.Fatal(result, err)
+	}
+	// The dashboard schema requires every correction response to carry a member page of 1 to 256 rows.
+	page, ok := object(result["memberPage"])
+	limit, isNumber := page["limit"].(float64)
+	_, hasQuery := page["query"].(string)
+	_, hasTotal := page["total"].(float64)
+	_, hasOffset := page["offset"].(float64)
+	if !ok || !isNumber || limit < 1 || limit > 256 || !hasQuery || !hasTotal || !hasOffset {
+		t.Fatal("edit response lacks a valid member page", result)
 	}
 	if _, err := q.run(ctx, []string{"profiles", "reset", id, "--json"}, []byte(`{"revision":4,"confirm":true}`)); err == nil {
 		t.Fatal("accepted stale fixture revision")
@@ -224,7 +233,7 @@ func TestPreviewStateReplacesProfilesAndSchedulerRatherThanMerging(t *testing.T)
 		t.Fatal("fixture state retained replaced entries", response.Code, q.profiles, q.scheduler)
 	}
 	result, err := q.run(context.Background(), []string{"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--json"}, nil)
-	if err != nil || result["total"] != 0 {
+	if err != nil || result["total"] != float64(0) {
 		t.Fatal("cleared profiles remained visible", result, err)
 	}
 }
@@ -251,8 +260,8 @@ func TestPreviewMemberInspectionAndSplitKeepEvidenceWithItsOwner(t *testing.T) {
 	if profile["successCount"] != float64(0) || profile["peakMemoryBytes"] != float64(0) {
 		t.Fatal("Empty member inherited sibling measurements", result)
 	}
-	remaining, _ := object(q.profiles[id]["profile"])
-	if remaining["successCount"] != float64(5) {
+	remaining := q.profiles[id].Profile
+	if remaining.SuccessCount != 5 {
 		t.Fatal("Remaining group lost measurements", remaining)
 	}
 }
@@ -274,7 +283,7 @@ func TestPreviewLargeMemberFixtureUsesBoundedControlInput(t *testing.T) {
 	}
 	page, _ := object(detail["memberPage"])
 	all, err := members(detail["members"])
-	if err != nil || len(all) != 256 || page["total"] != 300 {
+	if err != nil || len(all) != 256 || page["total"] != float64(300) {
 		t.Fatal("Large fixture was not paged", detail, err)
 	}
 	detail, err = q.run(context.Background(), []string{"profiles", "show", id, "--members-query", "Member 299", "--json"}, nil)
@@ -298,12 +307,12 @@ func TestPreviewCombineGroupsAndWorkloadsRetainsSiblings(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile, _ := object(result["profile"])
-	if profile["id"] != destination || profile["memberCount"] != float64(2) || profile["successCount"] != float64(10) || result["revision"] != 5 {
+	if profile["id"] != destination || profile["memberCount"] != float64(2) || profile["successCount"] != float64(10) || result["revision"] != float64(5) {
 		t.Fatal("Fixture combine lost history or destination", result)
 	}
-	remaining, err := members(q.profiles[source]["members"])
-	if err != nil || len(remaining) != 1 || remaining[0]["family"] != strings.Repeat("d", 64) {
-		t.Fatal("Fixture moved an unselected sibling", remaining, err)
+	remaining := q.profiles[source].Members
+	if len(remaining) != 1 || remaining[0].Family != strings.Repeat("d", 64) {
+		t.Fatal("Fixture moved an unselected sibling", remaining)
 	}
 	before, _ := json.Marshal(q.profiles)
 	_, err = q.run(context.Background(), []string{"profiles", "combine", destination, "--json"}, []byte(`{"revision":5,"profileIds":["`+strings.Repeat("f", 64)+`"],"families":[]}`))
@@ -329,7 +338,7 @@ func TestPreviewHierarchyAndFiltersFollowTheBackendContract(t *testing.T) {
 	}
 	overview := list("--hierarchy", "--limit", "50")
 	rows, err := members(overview["projects"])
-	if err != nil || overview["total"] != 2 || len(rows) != 3 {
+	if err != nil || overview["total"] != float64(2) || len(rows) != 3 {
 		t.Fatal(overview, err)
 	}
 	var names []string
@@ -385,4 +394,19 @@ func TestPreviewHierarchyAndFiltersFollowTheBackendContract(t *testing.T) {
 	if len(q.events) != 0 {
 		t.Fatal("reads recorded events", q.events)
 	}
+}
+
+func object(value any) (map[string]any, bool) {
+	result, ok := value.(map[string]any)
+	return result, ok
+}
+
+// members reads a JSON list of objects back as plain values.
+func members(value any) ([]map[string]any, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var result []map[string]any
+	return result, json.Unmarshal(data, &result)
 }

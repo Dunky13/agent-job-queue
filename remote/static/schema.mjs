@@ -14,7 +14,7 @@ const hostSchema = z.object({
 export const predictionSchema = z.object({
   memoryBytes: integer.nonnegative(), cpuCores: nonnegative, durationSeconds: nonnegative.nullable(),
   samples: integer.nonnegative(), confidence: z.literal(["unknown", "low", "medium", "high"]),
-  source: z.literal(["variant", "family", "prior"]),
+  source: z.literal(["variant", "family", "prior"]), familySamples: integer.nonnegative().optional(),
 });
 const identitySchema = z.string().regex(/^[0-9a-f]{64}$/);
 const labelSchema = z.string().min(1).max(120);
@@ -125,4 +125,11 @@ export const profileDetailSchema = z.object({
     durationSeconds: nonnegative, success: z.boolean() })).max(100),
   prediction: predictionSchema.nullable(), predictionMachine: identitySchema.nullable(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
+});
+// The regroup preview or result the CLI prints; the dashboard does not call it yet.
+export const profileRegroupSchema = z.object({
+  revision: integer.nonnegative(), profilesBefore: integer.nonnegative(), profilesAfter: integer.nonnegative(),
+  familiesGrouped: integer.nonnegative(), applied: z.boolean(),
+  groups: z.array(z.object({ id: identitySchema, label: labelSchema, memberCount: integer.positive(),
+    successCount: integer.nonnegative(), incompleteCount: integer.nonnegative() })),
 });

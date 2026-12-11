@@ -102,6 +102,7 @@ struct ResourcePrediction: Codable, Sendable, Equatable {
     let samples: Int
     let confidence: String
     let source: String
+    var familySamples: Int? = nil
     var summary: String {
         "Estimate \(resourceBytes(memoryBytes)) · \(resourceCores(cpuCores)) · \(confidence) confidence (\(samples) runs, \(source))"
     }

@@ -1,0 +1,16 @@
+{
+  "applied": false,
+  "familiesGrouped": 3,
+  "groups": [
+    {
+      "id": "310d40fe214037cbe20fe4ea65366f077afa6229393fe6e973dcb761f77e47da",
+      "incompleteCount": 1,
+      "label": "legacy · go tests",
+      "memberCount": 3,
+      "successCount": 2
+    }
+  ],
+  "profilesAfter": 5,
+  "profilesBefore": 7,
+  "revision": 3
+}

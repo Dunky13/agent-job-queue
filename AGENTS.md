@@ -7,3 +7,30 @@ Run the applicable commands documented in CONTRIBUTING.md. Resource-intensive lo
 Commits require cryptographic signing and a DCO sign-off matching the author identity. Keep configured signing enabled. Use Conventional Commits. Install the repository's pre-push hook with `git config core.hooksPath .githooks`.
 
 Do not bypass required checks, branch protection, lint rules, tests, signatures, or ownership verification. Do not use em dashes.
+
+## API shape changes
+
+API shape changes start in `internal/wire` and regenerate the fixtures. The Go types there define the status and learning JSON. Regenerate the Swift, dashboard and browser fixtures with `go test -p 2 ./internal/backend -run '^Test(StatusContract|LearningContract)Golden$' -update`, then update `native/AgentLearning.swift`, `native/AgentQueue.swift` and `remote/static/schema.mjs` until their fixture tests pass. Do not hand-build `Object` maps for responses that have a wire type.
+
+## Naming map
+
+The code keeps older names where the product vocabulary in [GLOSSARY.md](GLOSSARY.md) changed. Use the glossary word in user-facing copy and the code word in code, API and CLI.
+
+| Glossary | Code, API and CLI |
+|---|---|
+| Workload group | profile (`profiles`, `internal/backend/profiles_*.go`, `wire.Profile`) |
+| Workload | family (job family) |
+| Variant | variant |
+| Run | run |
+| Harness | runner |
+
+## Where code lives
+
+- `cmd/`: the entry points: `agent-heavy` (CLI and queue daemon), `agent-remote` (phone access server), `queue-preview` (fixture dashboard) and release tools.
+- `internal/backend`: queue daemon, scheduler, learning store and CLI.
+- `internal/wire`: the typed JSON of the status and learning APIs.
+- `internal/remote`: phone access server. `remote/static`: its dashboard, including `schema.mjs`.
+- `internal/preview`: a fake queue that serves the dashboard with simulated data.
+- `native/`: the menu bar app in Swift. `native/tests/fixtures`: Go-generated API fixtures.
+- `internal/census`, `internal/lifeline`: process identity and lifetime checks that keep fail-closed ownership.
+- `docs/`: guides, ADRs (`docs/adr`) and specs (`docs/specs`).

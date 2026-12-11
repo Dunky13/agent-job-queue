@@ -17,7 +17,7 @@ A named queue; every job and lease belongs to exactly one. The built-in lane is 
 _Avoid_: Channel, pool
 
 **Parallel limit**:
-The number of jobs that may run at once across the lanes that share it. Start now may exceed it.
+The number of jobs that may run at once across the lanes that share it. Start now may exceed it. In adaptive scheduling it is the guaranteed minimum while jobs wait, and confident jobs that fit the headroom may run beyond it.
 _Avoid_: Concurrency, slots
 
 **Workload**:
@@ -27,6 +27,68 @@ _Avoid_: Profile, job type
 **Queue action**:
 An operator decision on the queue or one job, such as Run next, Start now, Cancel, Resume, or changing the parallel limit or scheduling mode.
 _Avoid_: Command, button, operation
+
+## Learning and scheduling
+
+**Workload group**:
+Workloads that share learning, such as one project's Go tests. The code and API call it a profile.
+_Avoid_: Profile (in user-facing copy), cluster
+
+**Variant**:
+One exact setup of a workload: its full arguments, dependency fingerprints, toolchain and environment.
+_Avoid_: Version, flavour
+
+**Run**:
+The learning record of one job attempt: its peaks, duration, outcome and tags.
+_Avoid_: Sample, execution
+
+**Tag**:
+A derived or operator-set attribute of a workload or run, shown as a chip: project, operation, tool, parameter set or cache state.
+_Avoid_: Label (a job's display name)
+
+**Parameter set**:
+The argument shape that tells sibling workloads in a group apart, such as a package path, a flag or a script name, stored without argument values.
+_Avoid_: Arguments, options
+
+**Significant parameter**:
+A tag value whose runs use measurably different memory, CPU or time than its siblings', so estimates stop borrowing across it.
+_Avoid_: Important flag
+
+**Headroom**:
+The share of memory and CPU that admission keeps free for the rest of the Mac, set by the operator.
+_Avoid_: Reserve, buffer
+
+**Swap brake**:
+A hold on starting jobs beyond the parallel limit while the Mac is actively swapping.
+_Avoid_: Swap limit
+
+**Queue advice**:
+A recommendation to raise, lower or keep the parallel limit, drawn from waits, utilisation and pressure.
+_Avoid_: Autoscaling
+
+**Resource hog**:
+An app outside the queue that uses a large share of memory or CPU while the queue lacks headroom.
+_Avoid_: Culprit
+
+**Harness**:
+An agent program, such as Claude Code or Codex, that submits jobs or runs the assist command. The code calls it a runner.
+_Avoid_: Model, provider
+
+**Assist report**:
+The redacted summary of learning and system state that the operator chooses to send to a harness.
+_Avoid_: Telemetry, prompt
+
+**Suggestion**:
+One proposed change from a harness or from queue advice, applied only when the operator chooses it.
+_Avoid_: Recommendation (for harness output), fix
+
+**Wire type**:
+The Go type in `internal/wire` that defines one API response's JSON. The Swift and dashboard schemas follow it.
+_Avoid_: DTO, payload shape
+
+**Contract fixture**:
+A JSON file the Go producers generate from the wire types and the Swift, dashboard and browser tests read, so a change in shape fails a test.
+_Avoid_: Mock, sample data
 
 ## Upgrades and setup
 

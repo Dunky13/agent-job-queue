@@ -191,11 +191,11 @@ func TestRealDaemonAdaptiveKnownOverlapLoweredCapAndLearningCorrection(t *testin
 	if acceptanceFileExists(starts[2]) {
 		t.Fatal("Lowered cap overlapped a waiting adaptive job")
 	}
-	detail, e := LearningInspect(f.gate, family, 0, 100, "")
+	detail, e := LearningInspect(f.gate, family)
 	if e != nil {
 		t.Fatal(e)
 	}
-	revision, _ := integer(detail["revision"])
+	revision, _ := integer(detail.Revision)
 	saved, e := LearningCorrect(f.gate, "edit", family, Object{"revision": revision, "label": "Operator corrected tests", "memoryFloorBytes": 20 * GiB, "cpuFloorCores": nil})
 	if e != nil {
 		t.Fatal(e)
@@ -209,7 +209,7 @@ func TestRealDaemonAdaptiveKnownOverlapLoweredCapAndLearningCorrection(t *testin
 			return false
 		}
 		applied, _ := integer(state["learningRevision"])
-		savedRevision, _ := integer(saved["revision"])
+		savedRevision, _ := integer(saved.Revision)
 		if applied != savedRevision {
 			return false
 		}
@@ -229,7 +229,7 @@ func TestRealDaemonAdaptiveKnownOverlapLoweredCapAndLearningCorrection(t *testin
 		t.Fatal("Learning correction stopped active work")
 	default:
 	}
-	savedRevision, _ := integer(saved["revision"])
+	savedRevision, _ := integer(saved.Revision)
 	if _, e = LearningCorrect(f.gate, "edit", family, Object{"revision": savedRevision, "label": "Operator corrected tests", "memoryFloorBytes": nil, "cpuFloorCores": nil}); e != nil {
 		t.Fatal(e)
 	}
