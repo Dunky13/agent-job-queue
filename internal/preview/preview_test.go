@@ -41,6 +41,15 @@ func TestPreviewQueueAndProfileScenarios(t *testing.T) {
 	if err != nil || result["revision"] != float64(5) {
 		t.Fatal(result, err)
 	}
+	// The dashboard schema requires every correction response to carry a member page of 1 to 256 rows.
+	page, ok := object(result["memberPage"])
+	limit, isNumber := page["limit"].(float64)
+	_, hasQuery := page["query"].(string)
+	_, hasTotal := page["total"].(float64)
+	_, hasOffset := page["offset"].(float64)
+	if !ok || !isNumber || limit < 1 || limit > 256 || !hasQuery || !hasTotal || !hasOffset {
+		t.Fatal("edit response lacks a valid member page", result)
+	}
 	if _, err := q.run(ctx, []string{"profiles", "reset", id, "--json"}, []byte(`{"revision":4,"confirm":true}`)); err == nil {
 		t.Fatal("accepted stale fixture revision")
 	}

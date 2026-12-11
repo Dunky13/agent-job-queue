@@ -153,18 +153,21 @@ private actor LearningFixture {
     }
 }
 
-/// Every key path of a JSON value. A null is skipped because Swift omits a nil optional when it
-/// encodes, and so is familySamples, the one key the app does not read.
-private func keyPaths(_ value: Any, _ prefix: String = "") -> Set<String> {
+/// Every key path of a JSON value. Swift omits a nil optional when it encodes, so keyPaths skips a
+/// null; keyPaths(nulls: true) lists them, and checkLearningFixtures requires each to be non-null in some fixture.
+private func keyPaths(_ value: Any, _ prefix: String = "", nulls: Bool = false) -> Set<String> {
     if let object = value as? [String: Any] {
         return object.reduce(into: Set<String>()) { paths, entry in
-            guard !(entry.value is NSNull), entry.key != "familySamples" else { return }
             let path = prefix.isEmpty ? entry.key : "\(prefix).\(entry.key)"
-            paths.insert(path)
-            paths.formUnion(keyPaths(entry.value, path))
+            if entry.value is NSNull {
+                if nulls { paths.insert(path) }
+                return
+            }
+            if !nulls { paths.insert(path) }
+            paths.formUnion(keyPaths(entry.value, path, nulls: nulls))
         }
     }
-    if let array = value as? [Any] { return array.reduce(into: Set<String>()) { $0.formUnion(keyPaths($1, prefix)) } }
+    if let array = value as? [Any] { return array.reduce(into: Set<String>()) { $0.formUnion(keyPaths($1, prefix, nulls: nulls)) } }
     return []
 }
 
@@ -172,10 +175,14 @@ private func keyPaths(_ value: Any, _ prefix: String = "") -> Set<String> {
 // shape; re-encoding must keep every key, so a field the Swift type lacks fails here.
 private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throws {
     let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures")
+    var present = Set<String>(), nullable = Set<String>()
     func verify<T: Codable>(_ name: String, as type: T.Type) throws {
         let data = try Data(contentsOf: directory.appendingPathComponent("learning-\(name).json"))
         let reencoded = try JSONEncoder().encode(JSONDecoder().decode(type, from: data))
-        let expected = keyPaths(try JSONSerialization.jsonObject(with: data))
+        let object = try JSONSerialization.jsonObject(with: data)
+        let expected = keyPaths(object)
+        present.formUnion(expected)
+        nullable.formUnion(keyPaths(object, nulls: true))
         let actual = keyPaths(try JSONSerialization.jsonObject(with: reencoded))
         try check(!expected.isEmpty && expected == actual,
             "learning-\(name).json keeps its keys through the Swift type (differing: \(expected.symmetricDifference(actual).sorted()))")
@@ -185,6 +192,12 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
     try verify("detail", as: LearningDetail.self)
     try verify("members", as: LearningDetail.self)
     try verify("regroup", as: LearningRegroup.self)
+    try verify("family", as: LearningDetail.self)
+    try verify("confident", as: LearningDetail.self)
+    try verify("pending", as: LearningDetail.self)
+    try verify("empty-catalog", as: LearningCatalog.self)
+    try verify("empty-hierarchy", as: LearningHierarchy.self)
+    try check(nullable.isSubset(of: present), "every nullable key is non-null in some fixture (null only: \(nullable.subtracting(present).sorted()))")
 }
 
 @main

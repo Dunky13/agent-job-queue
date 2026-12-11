@@ -517,7 +517,7 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 		if e != nil {
 			return e
 		}
-		result = wire.Detail{Revision: revision, Profile: summary, Members: members, MemberPage: &memberPage, Variants: variantList[:min(100, len(variantList))], Runs: runs, Prediction: prediction, PredictionMachine: hashedMachine, Truncated: wire.Truncated{Members: memberPage.Total > len(members), Variants: len(variantList) > 100, Runs: len(group.runs) > 30}, InspectedFamily: options.Family}
+		result = wire.Detail{Revision: revision, Profile: summary, Members: members, MemberPage: memberPage, Variants: variantList[:min(100, len(variantList))], Runs: runs, Prediction: prediction, PredictionMachine: hashedMachine, Truncated: wire.Truncated{Members: memberPage.Total > len(members), Variants: len(variantList) > 100, Runs: len(group.runs) > 30}, InspectedFamily: options.Family}
 		return nil
 	})
 	return result, e

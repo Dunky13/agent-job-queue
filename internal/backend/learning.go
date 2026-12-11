@@ -109,16 +109,13 @@ type ProfileCatalogOptions struct {
 	Hierarchy     bool
 }
 
-func LearningInspect(g *Gate, identity string, offset, limit int, query string, detailOptions ...ProfileDetailOptions) (wire.Detail, error) {
+// LearningInspect returns the detail of one workload group.
+func LearningInspect(g *Gate, identity string, detailOptions ...ProfileDetailOptions) (wire.Detail, error) {
 	detail := ProfileDetailOptions{MemberLimit: 256}
 	if len(detailOptions) > 0 {
 		detail = detailOptions[0]
 	}
-	result, e := learningInspect(g, identity, ProfileCatalogOptions{Offset: offset, Limit: limit, Query: query}, detail)
-	if e != nil {
-		return wire.Detail{}, e
-	}
-	return result.(wire.Detail), nil
+	return learningDetail(g, identity, detail)
 }
 
 // learningControllerFields is the controller state a response carries: the
@@ -136,20 +133,15 @@ func learningControllerFields(revision int, applied any, status string) (*int, s
 
 // learningInspect returns a wire.Detail, wire.Hierarchy or wire.Catalog.
 func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, options ProfileDetailOptions) (any, error) {
-	machine, applied, status := learningController(g)
+	if identity != "" {
+		return learningDetail(g, identity, options)
+	}
+	_, applied, status := learningController(g)
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {
 		return nil, e
 	}
 	defer store.Close()
-	if identity != "" {
-		if e = profileID(identity); e != nil {
-			return nil, e
-		}
-		result, e := store.Inspect(identity, machine, options)
-		result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
-		return result, e
-	}
 	if catalog.Hierarchy {
 		if catalog.Offset != 0 || catalog.Query != "" || catalog.Filter.any() {
 			return nil, fmt.Errorf("The project hierarchy takes no page, search or filter")
@@ -159,6 +151,22 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 		return result, e
 	}
 	result, e := store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
+	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+	return result, e
+}
+
+// learningDetail inspects one workload group with the controller state.
+func learningDetail(g *Gate, identity string, options ProfileDetailOptions) (wire.Detail, error) {
+	machine, applied, status := learningController(g)
+	store, e := NewProfileStore(g.State, true)
+	if e != nil {
+		return wire.Detail{}, e
+	}
+	defer store.Close()
+	if e = profileID(identity); e != nil {
+		return wire.Detail{}, e
+	}
+	result, e := store.Inspect(identity, machine, options)
 	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
 	return result, e
 }
@@ -241,7 +249,7 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.De
 	if e != nil {
 		return wire.Detail{}, e
 	}
-	return LearningInspect(g, identity, 0, 100, "")
+	return LearningInspect(g, identity, ProfileDetailOptions{MemberLimit: 256})
 }
 
 // Callers hold scheduling.lock and lease.lock, and have checked the revision.

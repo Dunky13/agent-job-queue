@@ -13,7 +13,7 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
-var updateStatusContract = flag.Bool("update", false, "rewrite the status snapshot golden files")
+var updateStatusContract = flag.Bool("update", false, "rewrite the contract golden fixtures")
 
 const (
 	statusGoldenPath   = "../../native/tests/fixtures/queue.json"

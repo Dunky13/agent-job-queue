@@ -14,7 +14,7 @@ const hostSchema = z.object({
 export const predictionSchema = z.object({
   memoryBytes: integer.nonnegative(), cpuCores: nonnegative, durationSeconds: nonnegative.nullable(),
   samples: integer.nonnegative(), confidence: z.literal(["unknown", "low", "medium", "high"]),
-  source: z.literal(["variant", "family", "prior"]),
+  source: z.literal(["variant", "family", "prior"]), familySamples: integer.nonnegative().optional(),
 });
 const identitySchema = z.string().regex(/^[0-9a-f]{64}$/);
 const labelSchema = z.string().min(1).max(120);
@@ -116,7 +116,7 @@ export const profileDetailSchema = z.object({
     measurements: z.object({ variantCount: integer.nonnegative(), successCount: integer.nonnegative(), incompleteCount: integer.nonnegative(),
       peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative, lastRunAt: nonnegative.nullable() }).optional(),
   })).max(256),
-  memberPage: z.object({ total: integer.nonnegative(), offset: integer.nonnegative(), limit: integer.min(1).max(256), query: z.string().max(120) }).optional(),
+  memberPage: z.object({ total: integer.nonnegative(), offset: integer.nonnegative(), limit: integer.min(1).max(256), query: z.string().max(120) }),
   inspectedFamily: identitySchema.optional(),
   variants: z.array(z.object({ id: identitySchema, family: identitySchema, successCount: integer.nonnegative(),
     incompleteCount: integer.nonnegative(), lastRunAt: nonnegative.nullable(), peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative })).max(256),

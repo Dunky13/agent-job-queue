@@ -41,7 +41,7 @@ bash scripts/test-dmg.sh "dist/Agent-Queue-$(cat VERSION)-universal.dmg"
 
 `TestStatusContractGolden` fails when the status fixtures shared by the Swift, dashboard and browser tests are stale. After an intended change to the [status contract](docs/plugins.md#status-json-contract), regenerate them with `go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update`.
 
-`TestLearningContractGolden` does the same for the learning fixtures (`native/tests/fixtures/learning-*.json`) that the Swift and dashboard tests read; `TestLearningCharacterization` holds the learning CLI to the output captured before the typed schema. After an intended change to `internal/wire/learning.go`, regenerate with `go test -p 2 ./internal/backend -run '^TestLearningContractGolden$' -update`.
+`TestLearningContractGolden` does the same for the learning fixtures (`native/tests/fixtures/learning-*.json`) that the Swift and dashboard tests read; `TestLearningCharacterization` holds the learning CLI to the output captured before the typed schema (the family, confident, pending and empty captures were taken from the typed code after the five original captures passed unchanged). After an intended change to `internal/wire/learning.go`, regenerate with `go test -p 2 ./internal/backend -run '^TestLearningContractGolden$' -update`.
 
 Apply the shared queue policy to broad tests, builds, analyzers, browser suites, and installers. Keep the Go package and test worker limits at two unless explicitly authorized otherwise. Do not nest queue wrappers. Persistent preview servers stay outside the queue.
 

@@ -89,12 +89,43 @@ func learningScenario(t *testing.T) map[string][]byte {
 			shared = profile.ID
 		}
 	}
-	return map[string][]byte{
+	outputs := map[string][]byte{
 		"catalog":   catalog,
 		"hierarchy": run("list", "--hierarchy"),
 		"detail":    run("show", shared),
 		"members":   run("show", shared, "--members-offset", "1", "--members-limit", "1"),
 		"regroup":   run("regroup"),
+		"family":    run("show", shared, "--family", text(big[0]["family"])),
+	}
+	// Runs on the controller's own machine make the prediction confident, so
+	// its duration is not null.
+	for i := 0; i < 3; i++ {
+		recordProfileOn(t, store, "confident-"+fmt.Sprint(i), big[0], "opaque-capacity", sampled+1000+float64(i))
+	}
+	outputs["confident"] = run("show", shared)
+	// A controller status without a learning revision has applied nothing yet.
+	delete(status, "learningRevision")
+	if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), status); e != nil {
+		t.Fatal(e)
+	}
+	outputs["pending"] = run("show", shared)
+	empty, _ := schedulerFixtureGate(t)
+	for name, args := range map[string][]string{"empty-catalog": {"list"}, "empty-hierarchy": {"list", "--hierarchy"}} {
+		var out, errs bytes.Buffer
+		if code := LearningCLI(empty, append(args, "--json"), nil, &out, &errs); code != 0 {
+			t.Fatalf("%v failed: %s%s", args, out.String(), errs.String())
+		}
+		outputs[name] = out.Bytes()
+	}
+	return outputs
+}
+
+// recordProfileOn records one successful run of an identity on a named machine.
+func recordProfileOn(t *testing.T, store *ProfileStore, token string, identity Object, machine string, sampled float64) {
+	t.Helper()
+	metrics := Object{"memoryBytes": GiB, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "sampledAt": sampled}
+	if e := store.Record(token, identity, machine, metrics, true, profileZero()); e != nil {
+		t.Fatal(e)
 	}
 }
 

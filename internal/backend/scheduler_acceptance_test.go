@@ -191,7 +191,7 @@ func TestRealDaemonAdaptiveKnownOverlapLoweredCapAndLearningCorrection(t *testin
 	if acceptanceFileExists(starts[2]) {
 		t.Fatal("Lowered cap overlapped a waiting adaptive job")
 	}
-	detail, e := LearningInspect(f.gate, family, 0, 100, "")
+	detail, e := LearningInspect(f.gate, family)
 	if e != nil {
 		t.Fatal(e)
 	}

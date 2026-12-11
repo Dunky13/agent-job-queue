@@ -314,9 +314,12 @@ func (q *fakeQueue) profilesCall(arguments []string, input []byte) (any, error) 
 		return nil, errors.New("Unknown fixture profile action")
 	}
 	q.profileRevision++
-	result := clone(detail)
+	result, err := inspectProfile(detail, nil)
+	if err != nil {
+		return nil, err
+	}
 	result.Revision = q.profileRevision
-	return *result, nil
+	return result, nil
 }
 
 func inspectProfile(detail *wire.Detail, arguments []string) (wire.Detail, error) {
@@ -365,7 +368,7 @@ func inspectProfile(detail *wire.Detail, arguments []string) (wire.Detail, error
 	start := min(offset, len(matching))
 	end := start + min(limit, len(matching)-start)
 	result.Members = matching[start:end]
-	result.MemberPage = &wire.MemberPage{Total: len(matching), Offset: offset, Limit: limit, Query: query}
+	result.MemberPage = wire.MemberPage{Total: len(matching), Offset: offset, Limit: limit, Query: query}
 	result.Truncated.Members = len(matching) > end-start
 	if family != "" {
 		result.Variants = slices.DeleteFunc(result.Variants, func(row wire.Variant) bool { return row.Family != family })
