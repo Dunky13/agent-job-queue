@@ -126,3 +126,10 @@ export const profileDetailSchema = z.object({
   prediction: predictionSchema.nullable(), predictionMachine: identitySchema.nullable(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
 });
+// The regroup preview or result the CLI prints; the dashboard does not call it yet.
+export const profileRegroupSchema = z.object({
+  revision: integer.nonnegative(), profilesBefore: integer.nonnegative(), profilesAfter: integer.nonnegative(),
+  familiesGrouped: integer.nonnegative(), applied: z.boolean(),
+  groups: z.array(z.object({ id: identitySchema, label: labelSchema, memberCount: integer.positive(),
+    successCount: integer.nonnegative(), incompleteCount: integer.nonnegative() })),
+});

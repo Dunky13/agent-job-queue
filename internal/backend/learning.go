@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -108,109 +109,121 @@ type ProfileCatalogOptions struct {
 	Hierarchy     bool
 }
 
-func LearningInspect(g *Gate, identity string, offset, limit int, query string, detailOptions ...ProfileDetailOptions) (Object, error) {
+func LearningInspect(g *Gate, identity string, offset, limit int, query string, detailOptions ...ProfileDetailOptions) (wire.Detail, error) {
 	detail := ProfileDetailOptions{MemberLimit: 256}
 	if len(detailOptions) > 0 {
 		detail = detailOptions[0]
 	}
-	return learningInspect(g, identity, ProfileCatalogOptions{Offset: offset, Limit: limit, Query: query}, detail)
+	result, e := learningInspect(g, identity, ProfileCatalogOptions{Offset: offset, Limit: limit, Query: query}, detail)
+	if e != nil {
+		return wire.Detail{}, e
+	}
+	return result.(wire.Detail), nil
 }
-func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, options ProfileDetailOptions) (Object, error) {
+
+// learningControllerFields is the controller state a response carries: the
+// revision the controller applied, and why saved learning may still be waiting.
+func learningControllerFields(revision int, applied any, status string) (*int, string) {
+	appliedRevision, ok := integer(applied)
+	if !ok || appliedRevision != revision {
+		status = "Saved learning is awaiting fresh controller predictions. " + status
+	}
+	if !ok {
+		return nil, status
+	}
+	return &appliedRevision, status
+}
+
+// learningInspect returns a wire.Detail, wire.Hierarchy or wire.Catalog.
+func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, options ProfileDetailOptions) (any, error) {
 	machine, applied, status := learningController(g)
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {
 		return nil, e
 	}
 	defer store.Close()
-	var result Object
 	if identity != "" {
 		if e = profileID(identity); e != nil {
 			return nil, e
 		}
-		result, e = store.Inspect(identity, machine, options)
-	} else if catalog.Hierarchy {
+		result, e := store.Inspect(identity, machine, options)
+		result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+		return result, e
+	}
+	if catalog.Hierarchy {
 		if catalog.Offset != 0 || catalog.Query != "" || catalog.Filter.any() {
 			return nil, fmt.Errorf("The project hierarchy takes no page, search or filter")
 		}
-		result, e = store.Hierarchy(catalog.Limit)
-	} else {
-		result, e = store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
+		result, e := store.Hierarchy(catalog.Limit)
+		result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+		return result, e
 	}
-	if e != nil {
-		return nil, e
-	}
-	revision, _ := integer(result["revision"])
-	appliedRevision, ok := integer(applied)
-	if !ok || appliedRevision != revision {
-		status = "Saved learning is awaiting fresh controller predictions. " + status
-	}
-	result["controllerAppliedRevision"] = applied
-	result["controllerStatus"] = status
-	return result, nil
+	result, e := store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
+	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+	return result, e
 }
-func LearningCorrect(g *Gate, operation, identity string, value Object) (Object, error) {
+func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.Detail, error) {
 	if e := profileID(identity); e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	request, e := ValidateLearningRequest(operation, value)
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	if e = g.Prepare(); e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	unlockScheduling, e := LockPrivate(g, "scheduling.lock")
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	defer unlockScheduling()
 	unlockLease, e := LockPrivate(g, "")
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	defer unlockLease()
 	store, e := NewProfileStore(g.State, false)
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	defer store.Close()
 	revision, _ := integer(request["revision"])
 	current, e := store.Revision()
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	if current != revision {
-		return nil, fmt.Errorf("Learning changed since you opened it; refresh before saving")
+		return wire.Detail{}, fmt.Errorf("Learning changed since you opened it; refresh before saving")
 	}
 	detail, e := store.Detail(identity, "")
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	if operation == "merge" {
 		if identity == text(request["targetId"]) {
-			return nil, fmt.Errorf("Choose a different profile to share learning with")
+			return wire.Detail{}, fmt.Errorf("Choose a different profile to share learning with")
 		}
 		if _, e = store.Detail(text(request["targetId"]), ""); e != nil {
-			return nil, e
+			return wire.Detail{}, e
 		}
 	}
 	if operation == "split" {
-		memberCount, _ := integer(obj(detail["profile"])["memberCount"])
 		found := false
-		for _, raw := range list(detail["members"]) {
-			found = found || text(obj(raw)["family"]) == text(request["family"])
+		for _, member := range detail.Members {
+			found = found || member.Family == text(request["family"])
 		}
-		if memberCount < 2 || (!boolean(obj(detail["truncated"])["members"]) && !found) {
-			return nil, fmt.Errorf("Choose a member family from a shared profile to separate")
+		if detail.Profile.MemberCount < 2 || (!detail.Truncated.Members && !found) {
+			return wire.Detail{}, fmt.Errorf("Choose a member family from a shared profile to separate")
 		}
 	}
 	if operation == "combine" {
 		if e = store.CheckCombine(identity, revision, request["profileIds"].([]string), request["families"].([]string)); e != nil {
-			return nil, e
+			return wire.Detail{}, e
 		}
 	}
 	if e = invalidateLearningAdmissions(g); e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	switch operation {
 	case "edit":
@@ -226,7 +239,7 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (Object,
 		e = store.Reset(identity, revision)
 	}
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	return LearningInspect(g, identity, 0, 100, "")
 }
@@ -490,7 +503,7 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 	if operation != "list" && operation != "regroup" && identity == "" {
 		return fail(fmt.Errorf("A workload profile identity is required"))
 	}
-	var result Object
+	var result any
 	var e error
 	if operation == "regroup" {
 		var request Object

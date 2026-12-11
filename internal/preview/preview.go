@@ -12,7 +12,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -38,7 +37,7 @@ type fakeQueue struct {
 	scheduler       *wire.Scheduler
 	snapshot        *wire.Snapshot
 	profileRevision int
-	profiles        map[string]map[string]any
+	profiles        map[string]*wire.Detail
 	jobs            []wire.Job
 }
 
@@ -80,510 +79,6 @@ func (q *fakeQueue) reset() error {
 	return nil
 }
 
-func learningProfiles() map[string]map[string]any {
-	detail := func(id, label, project, operation string, families []string) map[string]any {
-		members := make([]map[string]any, 0, len(families))
-		for index, family := range families {
-			measurements := map[string]any{"variantCount": 0, "successCount": 0, "incompleteCount": 0, "peakMemoryBytes": 0, "peakCpuCores": 0, "lastRunAt": nil}
-			if index == 0 {
-				measurements = map[string]any{"variantCount": 1, "successCount": 5, "incompleteCount": 1, "peakMemoryBytes": 1610612736, "peakCpuCores": 1.5, "lastRunAt": 1792404000}
-			}
-			members = append(members, map[string]any{"family": family, "label": fmt.Sprintf("%s task %d", label, index+1), "project": project, "executable": "go", "measurements": measurements})
-		}
-		return map[string]any{
-			"revision": 4,
-			"profile":  map[string]any{"id": id, "label": label, "project": project, "operation": operation, "memberCount": len(members), "variantCount": 1, "successCount": 5, "incompleteCount": 1, "peakMemoryBytes": 1610612736, "peakCpuCores": 1.5, "lastRunAt": 1792404000, "memoryFloorBytes": nil, "cpuFloorCores": nil},
-			"members":  members, "controllerAppliedRevision": 3, "controllerStatus": "Waiting for next fresh pass",
-			"variants":          []map[string]any{{"id": strings.Repeat("f", 64), "family": families[0], "successCount": 5, "incompleteCount": 1, "lastRunAt": 1792404000, "peakMemoryBytes": 1610612736, "peakCpuCores": 1.5}},
-			"runs":              []map[string]any{{"id": strings.Repeat("9", 64), "family": families[0], "variant": strings.Repeat("f", 64), "machine": strings.Repeat("2", 64), "sampledAt": 1792404000, "memoryBytes": 1610612736, "cpuCores": 1.5, "cpuSeconds": 20, "durationSeconds": 15, "success": false}},
-			"prediction":        map[string]any{"memoryBytes": 2147483648, "cpuCores": 2, "durationSeconds": 60, "samples": 0, "confidence": "unknown", "source": "family"},
-			"predictionMachine": strings.Repeat("2", 64), "truncated": map[string]any{"members": false, "variants": false, "runs": false},
-		}
-	}
-	profiles := map[string]map[string]any{
-		strings.Repeat("a", 64): detail(strings.Repeat("a", 64), "Browser tests", "Sample app", "browser-tests", []string{strings.Repeat("c", 64), strings.Repeat("d", 64)}),
-		strings.Repeat("b", 64): detail(strings.Repeat("b", 64), "Client build", "Sample app", "build", []string{strings.Repeat("e", 64)}),
-	}
-	// Two projects with several operations each, plus two small projects that fold into the other-projects row.
-	next := 0
-	for _, group := range []struct {
-		label, project, operation string
-		families                  int
-	}{
-		{"Unit tests", "Sample app", "tests", 3}, {"Component tests", "Sample app", "tests", 2}, {"Lint", "Sample app", "lint", 1}, {"Race tests", "Sample app", "race-tests", 2},
-		{"API tests", "Sample service", "tests", 3}, {"Service build", "Sample service", "build", 2}, {"Integration tests", "Sample service", "full-tests", 2},
-		{"Dependency update", "Sample service", "dependencies", 1}, {"Static checks", "Sample service", "checks", 1}, {"Service helper", "Sample service", "other", 1},
-		{"Docs build", "Docs site", "build", 1}, {"Script tests", "Tooling scripts", "tests", 1},
-	} {
-		next++
-		families := make([]string, group.families)
-		for index := range families {
-			families[index] = fmt.Sprintf("%064x", 0x10000+next*8+index)
-		}
-		id := fmt.Sprintf("%064x", 0x20000+next)
-		profiles[id] = detail(id, group.label, group.project, group.operation, families)
-	}
-	return profiles
-}
-
-func object(value any) (map[string]any, bool) {
-	result, ok := value.(map[string]any)
-	return result, ok
-}
-func members(value any) ([]map[string]any, error) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	var result []map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
-var previewOperations = []string{"tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"}
-
-type previewCounts struct{ workloads, groups, runs int }
-
-// previewCount reads a number that fixture code stores as int and JSON state decodes as float64.
-func previewCount(value any) int {
-	switch number := value.(type) {
-	case int:
-		return number
-	case float64:
-		return int(number)
-	}
-	return 0
-}
-func (c *previewCounts) add(profile map[string]any) {
-	c.workloads += previewCount(profile["memberCount"])
-	c.runs += previewCount(profile["successCount"]) + previewCount(profile["incompleteCount"])
-	c.groups++
-}
-func (c previewCounts) row() map[string]any {
-	return map[string]any{"workloadCount": c.workloads, "groupCount": c.groups, "runCount": c.runs}
-}
-func previewLabel(profile map[string]any, key, fallback string) string {
-	if value, _ := profile[key].(string); value != "" {
-		return value
-	}
-	return fallback
-}
-
-// previewFolded mirrors the backend rule: a project with two workloads or fewer joins the other-projects row.
-func previewFolded(profiles []map[string]any) map[string]bool {
-	totals := map[string]*previewCounts{}
-	for _, profile := range profiles {
-		project := previewLabel(profile, "project", "Unknown project")
-		if totals[project] == nil {
-			totals[project] = &previewCounts{}
-		}
-		totals[project].add(profile)
-	}
-	folded := map[string]bool{}
-	for project, total := range totals {
-		folded[project] = total.workloads <= 2
-	}
-	return folded
-}
-
-func (q *fakeQueue) listProfiles(arguments []string) (map[string]any, error) {
-	offset, limit, query, project, operation := 0, 100, "", "", ""
-	var other, hierarchy bool
-	seen := map[string]bool{}
-	for index := 0; index < len(arguments); index++ {
-		flag := arguments[index]
-		seen[flag] = true
-		switch flag {
-		case "--json":
-		case "--other-projects":
-			other = true
-		case "--hierarchy":
-			hierarchy = true
-		case "--offset", "--limit", "--query", "--project", "--operation":
-			if index+1 >= len(arguments) {
-				return nil, errors.New("Missing fixture profile filter value")
-			}
-			index++
-			value := arguments[index]
-			var err error
-			switch flag {
-			case "--offset":
-				offset, err = strconv.Atoi(value)
-			case "--limit":
-				limit, err = strconv.Atoi(value)
-			case "--query":
-				query = strings.ToLower(value)
-			case "--project":
-				project = value
-			case "--operation":
-				if !slices.Contains(previewOperations, value) {
-					err = errors.New("Invalid profile filter")
-				}
-				operation = value
-			}
-			if err != nil || offset < 0 || limit < 1 || limit > 100 {
-				return nil, errors.New("Invalid profile pagination or filter")
-			}
-		default:
-			return nil, errors.New("Unknown profile option")
-		}
-	}
-	if other && seen["--project"] {
-		return nil, errors.New("Invalid profile filter combination")
-	}
-	for flag := range seen {
-		if hierarchy && !slices.Contains([]string{"--hierarchy", "--limit", "--json"}, flag) {
-			return nil, errors.New("The project hierarchy takes only a limit")
-		}
-	}
-	ids := make([]string, 0, len(q.profiles))
-	for id := range q.profiles {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	all := make([]map[string]any, 0, len(ids))
-	memberProjects := map[string]string{}
-	for _, id := range ids {
-		profile, ok := object(q.profiles[id]["profile"])
-		if !ok {
-			return nil, errors.New("Invalid fixture profile")
-		}
-		all = append(all, profile)
-		fixtureMembers, err := members(q.profiles[id]["members"])
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range fixtureMembers {
-			memberProjects[id] += " " + strings.ToLower(fmt.Sprint(member["project"]))
-		}
-	}
-	status := map[string]any{"controllerAppliedRevision": 3, "controllerStatus": "Waiting for next fresh pass"}
-	if hierarchy {
-		return q.hierarchy(all, limit, status), nil
-	}
-	folded := previewFolded(all)
-	profiles := make([]map[string]any, 0)
-	for _, profile := range all {
-		name := previewLabel(profile, "project", "Unknown project")
-		label, _ := profile["label"].(string)
-		if project != "" && name != project || operation != "" && previewLabel(profile, "operation", "other") != operation || other && !folded[name] || !strings.Contains(strings.ToLower(label)+memberProjects[fmt.Sprint(profile["id"])], query) {
-			continue
-		}
-		profiles = append(profiles, clone(profile))
-	}
-	total := len(profiles)
-	start := min(offset, total)
-	end := min(start+limit, total)
-	result := map[string]any{"revision": q.profileRevision, "profiles": profiles[start:end], "total": total, "offset": offset, "limit": limit}
-	maps.Copy(result, status)
-	return result, nil
-}
-
-func (q *fakeQueue) hierarchy(all []map[string]any, limit int, status map[string]any) map[string]any {
-	folded := previewFolded(all)
-	byProject := map[string][]map[string]any{}
-	var foldedProfiles []map[string]any
-	for _, profile := range all {
-		name := previewLabel(profile, "project", "Unknown project")
-		if folded[name] {
-			foldedProfiles = append(foldedProfiles, profile)
-		} else {
-			byProject[name] = append(byProject[name], profile)
-		}
-	}
-	row := func(project string, collapsed bool, profiles []map[string]any) map[string]any {
-		total, byOperation := previewCounts{}, map[string]*previewCounts{}
-		for _, profile := range profiles {
-			operation := previewLabel(profile, "operation", "other")
-			if byOperation[operation] == nil {
-				byOperation[operation] = &previewCounts{}
-			}
-			byOperation[operation].add(profile)
-			total.add(profile)
-		}
-		operations := make([]map[string]any, 0, len(byOperation))
-		for _, operation := range previewOperations {
-			if counts := byOperation[operation]; counts != nil {
-				entry := counts.row()
-				entry["operation"] = operation
-				operations = append(operations, entry)
-			}
-		}
-		slices.SortStableFunc(operations, func(a, b map[string]any) int { return b["workloadCount"].(int) - a["workloadCount"].(int) })
-		result := total.row()
-		maps.Copy(result, map[string]any{"project": project, "collapsed": collapsed, "operations": operations})
-		return result
-	}
-	rows := make([]map[string]any, 0, len(byProject)+1)
-	for project, profiles := range byProject {
-		rows = append(rows, row(project, false, profiles))
-	}
-	slices.SortFunc(rows, func(a, b map[string]any) int {
-		if a["workloadCount"] != b["workloadCount"] {
-			return b["workloadCount"].(int) - a["workloadCount"].(int)
-		}
-		return strings.Compare(a["project"].(string), b["project"].(string))
-	})
-	total := len(rows)
-	if len(foldedProfiles) > 0 {
-		other := row("Other projects", true, foldedProfiles)
-		count := 0
-		for _, isFolded := range folded {
-			if isFolded {
-				count++
-			}
-		}
-		other["projectCount"] = count
-		rows = append(rows, other)
-	}
-	result := map[string]any{"revision": q.profileRevision, "projects": rows[:min(limit, len(rows))], "total": total, "limit": limit}
-	maps.Copy(result, status)
-	return result
-}
-
-func (q *fakeQueue) profilesCall(arguments []string, input []byte) (map[string]any, error) {
-	action := arguments[1]
-	if action == "list" {
-		return q.listProfiles(arguments[2:])
-	}
-	id := arguments[2]
-	detail, ok := q.profiles[id]
-	if !ok {
-		return nil, errors.New("Workload profile no longer exists; refresh learning")
-	}
-	if action == "show" {
-		result, err := inspectProfile(detail, arguments[3:])
-		if err != nil {
-			return nil, err
-		}
-		result["revision"] = q.profileRevision
-		return result, nil
-	}
-	var value map[string]any
-	if err := json.Unmarshal(input, &value); err != nil {
-		return nil, err
-	}
-	if value["revision"] != float64(q.profileRevision) {
-		return nil, errors.New("Learning changed; refresh before saving corrections")
-	}
-	if action == "combine" {
-		return q.combineProfiles(id, value, arguments)
-	}
-	q.events = append(q.events, append([]string(nil), arguments...))
-	profile, ok := object(detail["profile"])
-	if !ok {
-		return nil, errors.New("Invalid fixture profile")
-	}
-	switch action {
-	case "edit":
-		for _, key := range []string{"label", "memoryFloorBytes", "cpuFloorCores"} {
-			profile[key] = value[key]
-		}
-	case "reset":
-		detail["runs"] = []any{}
-		detail["variants"] = []any{}
-		for _, key := range []string{"successCount", "incompleteCount", "variantCount", "peakMemoryBytes", "peakCpuCores"} {
-			profile[key] = 0
-		}
-		profile["lastRunAt"] = nil
-		all, err := members(detail["members"])
-		if err != nil {
-			return nil, err
-		}
-		for _, member := range all {
-			member["measurements"] = map[string]any{"variantCount": 0, "successCount": 0, "incompleteCount": 0, "peakMemoryBytes": 0, "peakCpuCores": 0, "lastRunAt": nil}
-		}
-		detail["members"] = all
-	case "merge":
-		targetID, _ := value["targetId"].(string)
-		target, exists := q.profiles[targetID]
-		if !exists {
-			return nil, errors.New("Fixture merge target no longer exists")
-		}
-		merged, err := members(target["members"])
-		if err != nil {
-			return nil, err
-		}
-		added, err := members(detail["members"])
-		if err != nil {
-			return nil, err
-		}
-		merged = append(merged, added...)
-		target["members"] = merged
-		for _, key := range []string{"variants", "runs"} {
-			existing, err := members(target[key])
-			if err != nil {
-				return nil, err
-			}
-			added, err := members(detail[key])
-			if err != nil {
-				return nil, err
-			}
-			target[key] = append(existing, added...)
-		}
-		if err := retainProfileMembers(target); err != nil {
-			return nil, err
-		}
-		targetProfile, ok := object(target["profile"])
-		if !ok {
-			return nil, errors.New("Invalid fixture profile")
-		}
-		targetProfile["memberCount"] = len(merged)
-		delete(q.profiles, id)
-		detail = target
-	case "split":
-		all, err := members(detail["members"])
-		if err != nil {
-			return nil, err
-		}
-		index := slices.IndexFunc(all, func(member map[string]any) bool { return member["family"] == value["family"] })
-		if index < 0 {
-			return nil, errors.New("Fixture member no longer exists")
-		}
-		member := all[index]
-		separate := clone(detail)
-		all = slices.Delete(all, index, index+1)
-		detail["members"] = all
-		profile["memberCount"] = len(all)
-		separateProfile, ok := object(separate["profile"])
-		if !ok {
-			return nil, errors.New("Invalid fixture profile")
-		}
-		separateProfile["id"] = strings.Repeat("3", 64)
-		separateProfile["label"] = member["label"]
-		separateProfile["memberCount"] = 1
-		separate["members"] = []map[string]any{member}
-		for _, entry := range []map[string]any{detail, separate} {
-			if err := retainProfileMembers(entry); err != nil {
-				return nil, err
-			}
-		}
-		q.profiles[strings.Repeat("3", 64)] = separate
-		detail = separate
-	default:
-		return nil, errors.New("Unknown fixture profile action")
-	}
-	q.profileRevision++
-	result := clone(detail)
-	result["revision"] = q.profileRevision
-	return result, nil
-}
-
-func inspectProfile(detail map[string]any, arguments []string) (map[string]any, error) {
-	result := clone(detail)
-	family, query, offset, limit := "", "", 0, 256
-	for i := 0; i < len(arguments); i++ {
-		key := arguments[i]
-		if key == "--json" {
-			continue
-		}
-		i++
-		if i >= len(arguments) {
-			return nil, errors.New("Missing fixture inspection value")
-		}
-		switch key {
-		case "--family":
-			family = arguments[i]
-		case "--members-query":
-			query = arguments[i]
-		case "--members-offset":
-			offset, _ = strconv.Atoi(arguments[i])
-		case "--members-limit":
-			limit, _ = strconv.Atoi(arguments[i])
-		default:
-			return nil, errors.New("Unknown fixture inspection option")
-		}
-	}
-	if offset < 0 || limit < 1 || limit > 256 {
-		return nil, errors.New("Invalid fixture member page")
-	}
-	all, err := members(result["members"])
-	if err != nil {
-		return nil, err
-	}
-	matching := []map[string]any{}
-	for _, member := range all {
-		if family != "" && member["family"] != family {
-			continue
-		}
-		if family != "" || query == "" || strings.Contains(strings.ToLower(fmt.Sprint(member["label"], " ", member["project"], " ", member["executable"], " ", member["family"])), strings.ToLower(query)) {
-			matching = append(matching, member)
-		}
-	}
-	if family != "" {
-		if len(matching) != 1 {
-			return nil, errors.New("That workload does not belong to this group")
-		}
-		result["inspectedFamily"] = family
-	}
-	start := min(offset, len(matching))
-	end := start + min(limit, len(matching)-start)
-	result["members"] = matching[start:end]
-	result["memberPage"] = map[string]any{"total": len(matching), "offset": offset, "limit": limit, "query": query}
-	truncated := map[string]any{"members": len(matching) > end-start, "variants": false, "runs": false}
-	for key, maximum := range map[string]int{"variants": 100, "runs": 30} {
-		rows, err := members(result[key])
-		if err != nil {
-			return nil, err
-		}
-		if family != "" {
-			rows = slices.DeleteFunc(rows, func(row map[string]any) bool { return row["family"] != family })
-		}
-		truncated[key] = len(rows) > maximum
-		result[key] = rows[:min(maximum, len(rows))]
-	}
-	result["truncated"] = truncated
-	return result, nil
-}
-
-func retainProfileMembers(detail map[string]any) error {
-	all, err := members(detail["members"])
-	if err != nil {
-		return err
-	}
-	families := map[string]bool{}
-	for _, member := range all {
-		family, _ := member["family"].(string)
-		families[family] = true
-	}
-	for _, key := range []string{"variants", "runs"} {
-		rows, err := members(detail[key])
-		if err != nil {
-			return err
-		}
-		detail[key] = slices.DeleteFunc(rows, func(row map[string]any) bool { family, _ := row["family"].(string); return !families[family] })
-	}
-	profile, ok := object(detail["profile"])
-	if !ok {
-		return errors.New("Invalid fixture profile")
-	}
-	for _, key := range []string{"variantCount", "successCount", "incompleteCount", "peakMemoryBytes", "peakCpuCores"} {
-		profile[key] = float64(0)
-	}
-	profile["lastRunAt"] = nil
-	for _, member := range all {
-		measurements, ok := object(member["measurements"])
-		if !ok {
-			return errors.New("Fixture member has no measurements")
-		}
-		for _, key := range []string{"variantCount", "successCount", "incompleteCount"} {
-			value, _ := measurements[key].(float64)
-			current, _ := profile[key].(float64)
-			profile[key] = current + value
-		}
-		for _, key := range []string{"peakMemoryBytes", "peakCpuCores", "lastRunAt"} {
-			value, ok := measurements[key].(float64)
-			current, _ := profile[key].(float64)
-			if ok && value > current {
-				profile[key] = value
-			}
-		}
-	}
-	return nil
-}
-
 func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (map[string]any, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -591,7 +86,11 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 		return nil, errors.New("Fixture queue is offline")
 	}
 	if arguments[0] == "profiles" {
-		return q.profilesCall(arguments, input)
+		result, err := q.profilesCall(arguments, input)
+		if err != nil {
+			return nil, err
+		}
+		return plainObject(result)
 	}
 	if slices.Equal(arguments, []string{"status", "--json"}) {
 		if q.snapshot != nil {
@@ -670,13 +169,16 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 
 // statusObject gives the controller interface the same plain JSON values a real
 // controller's output decodes into.
-func statusObject(snapshot wire.Snapshot) (map[string]any, error) {
-	data, err := json.Marshal(snapshot)
+func statusObject(snapshot wire.Snapshot) (map[string]any, error) { return plainObject(snapshot) }
+
+// plainObject gives the controller interface the plain JSON values of any wire value.
+func plainObject(value any) (map[string]any, error) {
+	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	var value map[string]any
-	return value, json.Unmarshal(data, &value)
+	var object map[string]any
+	return object, json.Unmarshal(data, &object)
 }
 
 // fixtureValue rejects a field the wire contract does not declare, so a mistyped
@@ -732,16 +234,8 @@ func (q *fakeQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch key {
 		case "profileFloors":
-			var floors map[string]any
-			err = json.Unmarshal(value, &floors)
-			if err == nil {
-				if detail, ok := q.profiles[strings.Repeat("a", 64)]; ok {
-					if profile, ok := object(detail["profile"]); ok {
-						for field, floor := range floors {
-							profile[field] = floor
-						}
-					}
-				}
+			if detail, ok := q.profiles[strings.Repeat("a", 64)]; ok {
+				err = fixtureValue(value, &detail.Profile)
 			}
 		case "profileRevision":
 			err = json.Unmarshal(value, &q.profileRevision)
@@ -753,38 +247,28 @@ func (q *fakeQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if err == nil {
 				template := learningProfiles()[strings.Repeat("a", 64)]
-				q.profiles = make(map[string]map[string]any, count)
+				q.profiles = make(map[string]*wire.Detail, count)
 				for index := range count {
 					id := fmt.Sprintf("%064x", index)
 					detail := clone(template)
-					profile, _ := object(detail["profile"])
-					profile["id"] = id
-					profile["label"] = fmt.Sprintf("Workload %d", index)
-					all, memberErr := members(detail["members"])
-					if memberErr != nil {
-						err = memberErr
-						break
-					}
-					for memberIndex, member := range all {
-						oldFamily := member["family"]
-						family := fmt.Sprintf("%064x", 1000000+index*2+memberIndex)
-						member["family"] = family
-						member["label"] = fmt.Sprintf("Workload %d task %d", index, memberIndex+1)
-						for _, key := range []string{"variants", "runs"} {
-							rows, rowErr := members(detail[key])
-							if rowErr != nil {
-								err = rowErr
-								break
+					detail.Profile.ID = id
+					detail.Profile.Label = fmt.Sprintf("Workload %d", index)
+					for memberIndex := range detail.Members {
+						member := &detail.Members[memberIndex]
+						oldFamily := member.Family
+						member.Family = fmt.Sprintf("%064x", 1000000+index*2+memberIndex)
+						member.Label = fmt.Sprintf("Workload %d task %d", index, memberIndex+1)
+						for row := range detail.Variants {
+							if detail.Variants[row].Family == oldFamily {
+								detail.Variants[row].Family = member.Family
 							}
-							for _, row := range rows {
-								if row["family"] == oldFamily {
-									row["family"] = family
-								}
+						}
+						for row := range detail.Runs {
+							if detail.Runs[row].Family == oldFamily {
+								detail.Runs[row].Family = member.Family
 							}
-							detail[key] = rows
 						}
 					}
-					detail["members"] = all
 					q.profiles[id] = detail
 				}
 			}
@@ -800,19 +284,25 @@ func (q *fakeQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					err = errors.New("Missing fixture profile")
 					break
 				}
-				all := make([]map[string]any, 0, count)
+				detail.Members = make([]wire.Member, 0, count)
 				for index := range count {
-					all = append(all, map[string]any{"family": fmt.Sprintf("%064x", index), "label": fmt.Sprintf("Member %03d", index), "project": "example-project", "executable": "go", "measurements": map[string]any{"variantCount": 0, "successCount": 0, "incompleteCount": 0, "peakMemoryBytes": 0, "peakCpuCores": 0, "lastRunAt": nil}})
+					detail.Members = append(detail.Members, wire.Member{Family: fmt.Sprintf("%064x", index), Label: fmt.Sprintf("Member %03d", index), Project: "example-project", Executable: "go"})
 				}
-				detail["members"] = all
-				profile, _ := object(detail["profile"])
-				profile["memberCount"] = count
-				err = retainProfileMembers(detail)
+				detail.Profile.MemberCount = count
+				retainProfileMembers(detail)
 			}
 		case "profiles":
-			var profiles map[string]map[string]any
-			err = json.Unmarshal(value, &profiles)
+			var profiles map[string]*wire.Detail
+			err = fixtureValue(value, &profiles)
 			if err == nil {
+				for _, detail := range profiles {
+					if detail == nil {
+						err = errors.New("Invalid fixture profile")
+						break
+					}
+					// A partial fixture still lists empty arrays, as the real API does.
+					detail.Members, detail.Variants, detail.Runs = orEmpty(detail.Members), orEmpty(detail.Variants), orEmpty(detail.Runs)
+				}
 				q.profiles = profiles
 			}
 		case "offline":

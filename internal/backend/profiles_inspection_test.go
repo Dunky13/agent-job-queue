@@ -33,11 +33,11 @@ func TestProfileMemberInspectionFindsOlderEvidenceAndUngroupsWithoutLoss(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !boolean(obj(before["truncated"])["runs"]) {
+	if !before.Truncated.Runs {
 		t.Fatal("Fixture must overflow the group run limit")
 	}
-	for _, row := range before["runs"].([]Object) {
-		if row["family"] == older["family"] {
+	for _, row := range before.Runs {
+		if row.Family == older["family"] {
 			t.Fatal("Fixture did not hide older member from group history")
 		}
 	}
@@ -49,18 +49,24 @@ func TestProfileMemberInspectionFindsOlderEvidenceAndUngroupsWithoutLoss(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	members := inspected["members"].([]Object)
-	runs := inspected["runs"].([]Object)
-	if len(members) != 1 || len(runs) != 2 || inspected["inspectedFamily"] != older["family"] || !reflect.DeepEqual(inspected["profile"], before["profile"]) {
+	members, runs := inspected.Members, inspected.Runs
+	if len(members) != 1 || len(runs) != 2 || inspected.InspectedFamily != older["family"] || !reflect.DeepEqual(inspected.Profile, before.Profile) {
 		t.Fatal("Member inspection did not isolate complete evidence", inspected)
 	}
-	measurements := obj(members[0]["measurements"])
-	if metric(measurements["successCount"]) != 1 || metric(measurements["incompleteCount"]) != 1 || metric(measurements["peakMemoryBytes"]) != 6*GiB || metric(measurements["variantCount"]) != 1 {
+	measurements := members[0].Measurements
+	if measurements.SuccessCount != 1 || measurements.IncompleteCount != 1 || measurements.PeakMemoryBytes != 6*GiB || measurements.VariantCount != 1 {
 		t.Fatal("Member summary borrowed sibling measurements", measurements)
 	}
-	for _, row := range append(inspected["variants"].([]Object), runs...) {
-		if row["family"] != older["family"] {
-			t.Fatal("Sibling evidence leaked into inspection", row)
+	families := []string{}
+	for _, variant := range inspected.Variants {
+		families = append(families, variant.Family)
+	}
+	for _, run := range runs {
+		families = append(families, run.Family)
+	}
+	for _, family := range families {
+		if family != older["family"] {
+			t.Fatal("Sibling evidence leaked into inspection", family)
 		}
 	}
 	if _, err = store.Inspect(id, "", ProfileDetailOptions{Family: strings.Repeat("e", 64), MemberLimit: 256}); err == nil {
@@ -83,7 +89,7 @@ func TestProfileMemberInspectionFindsOlderEvidenceAndUngroupsWithoutLoss(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(after["runs"], inspected["runs"]) || !reflect.DeepEqual(after["variants"], inspected["variants"]) || metric(obj(remaining["profile"])["successCount"]) != 35 {
+	if !reflect.DeepEqual(after.Runs, inspected.Runs) || !reflect.DeepEqual(after.Variants, inspected.Variants) || remaining.Profile.SuccessCount != 35 {
 		t.Fatal("Ungrouping lost or reassigned evidence", after, remaining)
 	}
 	for _, identity := range []Object{older, newer} {
@@ -107,11 +113,11 @@ func TestProfileMemberPagesSearchAllMembersAndRetainOwnStats(t *testing.T) {
 	last := text(group.members[299]["family"])
 	group.envelopes = []Object{{"family": last, "variant": strings.Repeat("a", 64), "memory": 7 * GiB, "cpu": 2, "sampled": 123.0}}
 	page, info, err := profileMemberPage(group, ProfileDetailOptions{MemberOffset: 256, MemberLimit: 256})
-	if err != nil || len(page) != 44 || metric(info["total"]) != 300 || metric(obj(page[43]["measurements"])["peakMemoryBytes"]) != 7*GiB || metric(obj(page[43]["measurements"])["successCount"]) != 0 {
+	if err != nil || len(page) != 44 || info.Total != 300 || page[43].Measurements.PeakMemoryBytes != 7*GiB || page[43].Measurements.SuccessCount != 0 {
 		t.Fatal("Paged members lost retained peaks or invented runs", page, info, err)
 	}
 	page, info, err = profileMemberPage(group, ProfileDetailOptions{MemberQuery: "tASK 299", MemberLimit: 256})
-	if err != nil || len(page) != 1 || page[0]["family"] != last || metric(info["total"]) != 1 {
+	if err != nil || len(page) != 1 || page[0].Family != last || info.Total != 1 {
 		t.Fatal("Search only searched visible members", page, info, err)
 	}
 }
@@ -119,7 +125,7 @@ func TestProfileMemberPagesSearchAllMembersAndRetainOwnStats(t *testing.T) {
 func TestProfileMemberSearchFoldsDecomposedText(t *testing.T) {
 	group := &profileGroup{members: []Object{{"family": strings.Repeat("a", 64), "title": "Caf\u00e9 build", "project": "fixture", "executable": "go"}}}
 	page, info, err := profileMemberPage(group, ProfileDetailOptions{MemberQuery: "CAFE\u0301", MemberLimit: 256})
-	if err != nil || len(page) != 1 || metric(info["total"]) != 1 {
+	if err != nil || len(page) != 1 || info.Total != 1 {
 		t.Fatal("A decomposed member search missed a precomposed member", page, info, err)
 	}
 }

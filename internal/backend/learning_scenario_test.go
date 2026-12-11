@@ -127,3 +127,41 @@ func TestLearningCharacterization(t *testing.T) {
 		}
 	}
 }
+
+// valueOf reads an optional wire value, zero when it is null.
+func valueOf[T any](p *T) (v T) {
+	if p != nil {
+		v = *p
+	}
+	return
+}
+
+const learningFixtureDirectory = "../../native/tests/fixtures"
+
+// TestLearningContractGolden fails when the learning fixtures that the Swift,
+// dashboard and browser tests read no longer match what the Go producers
+// print. After an intended change to internal/wire/learning.go, regenerate
+// them with `go test -p 2 ./internal/backend -run '^TestLearningContractGolden$' -update`.
+func TestLearningContractGolden(t *testing.T) {
+	for name, output := range learningScenario(t) {
+		var indented bytes.Buffer
+		if e := json.Indent(&indented, bytes.TrimSpace(output), "", "  "); e != nil {
+			t.Fatal(e)
+		}
+		indented.WriteByte('\n')
+		path := filepath.Join(learningFixtureDirectory, "learning-"+name+".json")
+		if *updateStatusContract {
+			if e := os.WriteFile(path, indented.Bytes(), 0644); e != nil {
+				t.Fatal(e)
+			}
+			continue
+		}
+		want, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !bytes.Equal(want, indented.Bytes()) {
+			t.Errorf("%s is stale; regenerate it with -update:\n got %s\nwant %s", path, indented.Bytes(), want)
+		}
+	}
+}

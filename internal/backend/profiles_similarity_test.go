@@ -49,7 +49,7 @@ func TestProfileSimilaritySharesConservativeLearningWithoutExactSuccesses(t *tes
 		t.Fatal("Automatic grouping is not explained", match, e)
 	}
 	detail, e := store.Detail(text(match["id"]), "fixture-machine")
-	if e != nil || metric(obj(detail["profile"])["memberCount"]) != 2 || metric(obj(detail["prediction"])["samples"]) != 0 {
+	if e != nil || detail.Profile.MemberCount != 2 || detail.Prediction.Samples != 0 {
 		t.Fatal("Group detail invented exact runs", detail, e)
 	}
 	collection := mustProfileCollection(t, store, []profileRequest{{b, similarityDescription("Issue 3 tests", "same-package", "go:tests")}})
@@ -141,7 +141,7 @@ func TestProfileSimilarityUnusualSiblingDoesNotSetALargeGroupsEstimate(t *testin
 		t.Fatal(e)
 	}
 	detail, e := store.Detail(text(match["id"]), "fixture-machine")
-	if e != nil || metric(obj(detail["prediction"])["memoryBytes"]) != 3*GiB || metric(obj(detail["profile"])["peakMemoryBytes"]) != 60*GiB {
+	if e != nil || detail.Prediction.MemoryBytes != 3*GiB || detail.Profile.PeakMemoryBytes != 60*GiB {
 		t.Fatal("Group estimate or measured peak is wrong", detail, e)
 	}
 }
@@ -160,7 +160,7 @@ func TestProfileSimilaritySeparatesScopeOperationsAndOperatorCorrections(t *test
 		}
 	}
 	catalog, e := store.Catalog(0, 100, "")
-	if e != nil || metric(catalog["total"]) != 4 {
+	if e != nil || catalog.Total != 4 {
 		t.Fatal("Different packages or operations grouped", catalog, e)
 	}
 	match, _ := store.Match(identities[0])
@@ -243,7 +243,7 @@ func TestProfileSimilarityRetroactivePlanPreservesRunsAndIsIdempotent(t *testing
 	before, _ := os.ReadFile(store.path)
 	plan, e := LearningRegroup(g, false, nil)
 	after, _ := os.ReadFile(store.path)
-	if e != nil || !bytes.Equal(before, after) || metric(plan["profilesBefore"]) != 4 || metric(plan["profilesAfter"]) != 2 || boolean(plan["applied"]) {
+	if e != nil || !bytes.Equal(before, after) || plan.ProfilesBefore != 4 || plan.ProfilesAfter != 2 || plan.Applied {
 		t.Fatal("Retroactive preview changed history or missed compatible families", plan, e)
 	}
 	var originalRuns, originalEnvelopes []Object
@@ -257,7 +257,7 @@ func TestProfileSimilarityRetroactivePlanPreservesRunsAndIsIdempotent(t *testing
 		t.Fatal(e)
 	}
 	saved, e := LearningRegroup(g, true, Object{"revision": 1})
-	if e != nil || !boolean(saved["applied"]) || metric(saved["revision"]) != 2 {
+	if e != nil || !saved.Applied || saved.Revision != 2 {
 		t.Fatal("Retroactive grouping failed", saved, e)
 	}
 	if e = store.connection(false, func(c profileSQL) error {
@@ -277,7 +277,7 @@ func TestProfileSimilarityRetroactivePlanPreservesRunsAndIsIdempotent(t *testing
 		t.Fatal("Stale retrospective correction succeeded")
 	}
 	again, e := LearningRegroup(g, true, Object{"revision": 2})
-	if e != nil || metric(again["profilesBefore"]) != 2 || metric(again["profilesAfter"]) != 2 || metric(again["revision"]) != 2 {
+	if e != nil || again.ProfilesBefore != 2 || again.ProfilesAfter != 2 || again.Revision != 2 {
 		t.Fatal("Retrospective grouping is not idempotent", again, e)
 	}
 	if metric(predictProfile(t, store, pinned)["memoryBytes"]) < 8*GiB {
@@ -296,7 +296,7 @@ func TestProfileSimilarityRetroactivePlanPreservesRunsAndIsIdempotent(t *testing
 		t.Fatal(e)
 	}
 	catalog, e := store.Catalog(0, 100, "")
-	if e != nil || metric(catalog["total"]) != 2 || metric(catalog["revision"]) != 3 {
+	if e != nil || catalog.Total != 2 || catalog.Revision != 3 {
 		t.Fatal("Explicit regroup prematurely marked the controller backfill complete", catalog, e)
 	}
 	beforeSecondStart, _ := os.ReadFile(store.path)
@@ -329,7 +329,7 @@ func TestProfileSimilarityFailedMigrationRollsBackEveryMembership(t *testing.T) 
 		t.Fatal("Injected migration interruption did not fail")
 	}
 	catalog, e := store.Catalog(0, 100, "")
-	if e != nil || metric(catalog["total"]) != 3 || metric(catalog["revision"]) != 0 {
+	if e != nil || catalog.Total != 3 || catalog.Revision != 0 {
 		t.Fatal("Failed grouping committed partial membership or a revision", catalog, e)
 	}
 	if e = store.connection(false, func(c profileSQL) error {

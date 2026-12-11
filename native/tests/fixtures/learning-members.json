@@ -1,0 +1,151 @@
+{
+  "controllerAppliedRevision": 3,
+  "controllerStatus": "Current controller predictions include these corrections",
+  "memberPage": {
+    "limit": 1,
+    "offset": 1,
+    "query": "",
+    "total": 2
+  },
+  "members": [
+    {
+      "executable": "go",
+      "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "label": "Go tests",
+      "measurements": {
+        "incompleteCount": 1,
+        "lastRunAt": 1790000002,
+        "peakCpuCores": 0.5,
+        "peakMemoryBytes": 536870912,
+        "successCount": 2,
+        "variantCount": 1
+      },
+      "project": "big"
+    }
+  ],
+  "prediction": {
+    "confidence": "unknown",
+    "cpuCores": 3.5,
+    "durationSeconds": null,
+    "familySamples": 0,
+    "memoryBytes": 4294967296,
+    "samples": 0,
+    "source": "prior"
+  },
+  "predictionMachine": "60db8f56debe0f074fc40a0702c94b3125398d2a2509392ec998e6373d23d998",
+  "profile": {
+    "cpuFloorCores": 3.5,
+    "id": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+    "incompleteCount": 2,
+    "label": "Edited tests",
+    "lastRunAt": 1790000102,
+    "memberCount": 2,
+    "memoryFloorBytes": 4294967296,
+    "operation": "tests",
+    "peakCpuCores": 1,
+    "peakMemoryBytes": 1073741824,
+    "project": "big",
+    "successCount": 4,
+    "variantCount": 2
+  },
+  "revision": 3,
+  "runs": [
+    {
+      "cpuCores": 1,
+      "cpuSeconds": 10,
+      "durationSeconds": 10,
+      "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "id": "d11243fd11e19e66225f0f5d4d76378550f32c3afef7c29feefbb7e1369d9469",
+      "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
+      "memoryBytes": 1073741824,
+      "sampledAt": 1790000102,
+      "success": false,
+      "variant": "1745044322f5824cfb42b20a11e98c542fac32022fa96c5865f7d27035a020f0"
+    },
+    {
+      "cpuCores": 1,
+      "cpuSeconds": 10,
+      "durationSeconds": 10,
+      "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "id": "5ebe053bdfc388ee650eb7a6769c67e0397fe350f7933d09a4d35d06a95538aa",
+      "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
+      "memoryBytes": 1073741824,
+      "sampledAt": 1790000101,
+      "success": true,
+      "variant": "1745044322f5824cfb42b20a11e98c542fac32022fa96c5865f7d27035a020f0"
+    },
+    {
+      "cpuCores": 1,
+      "cpuSeconds": 10,
+      "durationSeconds": 10,
+      "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "id": "fe524468c52b2611129da18b5f13708ec448bd91dae998c04c1f8983dc873a26",
+      "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
+      "memoryBytes": 1073741824,
+      "sampledAt": 1790000100,
+      "success": true,
+      "variant": "1745044322f5824cfb42b20a11e98c542fac32022fa96c5865f7d27035a020f0"
+    },
+    {
+      "cpuCores": 0.5,
+      "cpuSeconds": 5,
+      "durationSeconds": 10,
+      "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "id": "637a12c1da86dcdc511e0e708c00cdcec1bad00998db2f5af07ee22a6cc9f9eb",
+      "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
+      "memoryBytes": 536870912,
+      "sampledAt": 1790000002,
+      "success": false,
+      "variant": "77dbc6d2eb164e098e33eea47566f62bf5d08a8d720c8079c7a5409dc177cb2d"
+    },
+    {
+      "cpuCores": 0.5,
+      "cpuSeconds": 5,
+      "durationSeconds": 10,
+      "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "id": "6de937b79eaed6737ebc1b06194ef969da0bbd2cae982273ede78083d00c7456",
+      "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
+      "memoryBytes": 536870912,
+      "sampledAt": 1790000001,
+      "success": true,
+      "variant": "77dbc6d2eb164e098e33eea47566f62bf5d08a8d720c8079c7a5409dc177cb2d"
+    },
+    {
+      "cpuCores": 0.5,
+      "cpuSeconds": 5,
+      "durationSeconds": 10,
+      "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "id": "ca76811357abc4d173123bdf69fc5ff9bde06467e27095a91436a2c05d159828",
+      "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
+      "memoryBytes": 536870912,
+      "sampledAt": 1790000000,
+      "success": true,
+      "variant": "77dbc6d2eb164e098e33eea47566f62bf5d08a8d720c8079c7a5409dc177cb2d"
+    }
+  ],
+  "truncated": {
+    "members": true,
+    "runs": false,
+    "variants": false
+  },
+  "variants": [
+    {
+      "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "id": "1745044322f5824cfb42b20a11e98c542fac32022fa96c5865f7d27035a020f0",
+      "incompleteCount": 1,
+      "lastRunAt": 1790000102,
+      "peakCpuCores": 1,
+      "peakMemoryBytes": 1073741824,
+      "successCount": 2
+    },
+    {
+      "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "id": "77dbc6d2eb164e098e33eea47566f62bf5d08a8d720c8079c7a5409dc177cb2d",
+      "incompleteCount": 1,
+      "lastRunAt": 1790000002,
+      "peakCpuCores": 0.5,
+      "peakMemoryBytes": 536870912,
+      "successCount": 2
+    }
+  ]
+}

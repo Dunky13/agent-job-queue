@@ -266,7 +266,7 @@ func TestLearningCorrectionInvalidatesGrantsAndRequiresFreshAppliedRevision(t *t
 	if e != nil {
 		t.Fatal(e)
 	}
-	if metric(result["revision"]) != 1 || metric(obj(result["profile"])["memoryFloorBytes"]) != 4*GiB {
+	if result.Revision != 1 || valueOf(result.Profile.MemoryFloorBytes) != 4*GiB {
 		t.Fatalf("Save did not return committed correction: %v", result)
 	}
 	settings, e := SchedulingSettings(g)

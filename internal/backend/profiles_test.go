@@ -203,7 +203,7 @@ func TestProfileReadonlyAbsentAndLegacySchemaNeverMigrate(t *testing.T) {
 		t.Fatal(e)
 	}
 	catalog, e := store.Catalog(0, 100, "")
-	if e != nil || metric(catalog["total"]) != 0 {
+	if e != nil || catalog.Total != 0 {
 		t.Fatal("Empty readonly catalog unavailable")
 	}
 	if _, e = os.Stat(state); !os.IsNotExist(e) {
@@ -228,7 +228,7 @@ func TestProfileReadonlyAbsentAndLegacySchemaNeverMigrate(t *testing.T) {
 		t.Fatal(e)
 	}
 	detail, e := readonly.Detail(text(identity["family"]), "fixture-machine")
-	if e != nil || metric(obj(detail["profile"])["successCount"]) != 1 {
+	if e != nil || detail.Profile.SuccessCount != 1 {
 		t.Fatalf("Legacy catalog unreadable: %v %v", detail, e)
 	}
 	if _, e = readonly.Prediction(identity, "fixture-machine"); e != nil {
@@ -261,7 +261,7 @@ func TestProfileCorrectionsMergeSplitResetAndRevisionCAS(t *testing.T) {
 		t.Fatal(e)
 	}
 	detail, e := store.Detail(bID, "fixture-machine")
-	if e != nil || metric(obj(detail["profile"])["memberCount"]) != 2 || metric(obj(detail["profile"])["memoryFloorBytes"]) != 4*GiB {
+	if e != nil || detail.Profile.MemberCount != 2 || valueOf(detail.Profile.MemoryFloorBytes) != 4*GiB {
 		t.Fatalf("Merge lost families/floors: %v %v", detail, e)
 	}
 	if metric(predictProfile(t, store, b)["samples"]) != 1 {
@@ -383,7 +383,7 @@ func TestProfileUnicodeSearchAndLargePredictionsRemainSafe(t *testing.T) {
 		t.Fatal(e)
 	}
 	catalog, e := store.Catalog(0, 100, "STRASSE")
-	if e != nil || metric(catalog["total"]) != 1 {
+	if e != nil || catalog.Total != 1 {
 		t.Fatalf("Unicode casefold compatibility changed: %v %v", catalog, e)
 	}
 	if e = store.connection(true, func(c profileSQL) error {
@@ -458,7 +458,7 @@ func TestProfileCatalogHugeOffsetDoesNotOverflow(t *testing.T) {
 		t.Fatal(e)
 	}
 	result, e := store.Catalog(math.MaxInt, 100, "")
-	if e != nil || len(list(result["profiles"])) != 0 || metric(result["total"]) != 1 {
+	if e != nil || len(result.Profiles) != 0 || result.Total != 1 {
 		t.Fatalf("Huge offset failed safely: %v %v", result, e)
 	}
 }
