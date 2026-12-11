@@ -272,7 +272,7 @@ func IntegrationSnapshot() Object {
 		rows = append(rows, row)
 	}
 	if registryErr != nil {
-		rows = append(rows, Object{"id": "runners-json", "name": "Runner registry", "path": integrationRegistryPath(), "configured": false, "error": registryErr.Error()})
+		rows = append(rows, Object{"id": integrationRegistryErrorID, "name": "Runner registry", "path": integrationRegistryPath(), "configured": false, "error": registryErr.Error()})
 	}
 	return Object{"runners": rows, "instruction": IntegrationInstruction()}
 }

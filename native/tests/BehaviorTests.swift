@@ -319,6 +319,13 @@ struct BehaviorTests {
         await integration.save()?.value
         try check(integration.error != nil && integration.notice == nil && !integration.isBusy, "Partial failure is explained without a success notice")
         try check(integration.snapshot?.runners.first?.configured == true && integration.snapshot?.runners[1].configured == false, "Partial failure reconciles actual per-runner state")
+        for ids in [[], ["codex", "codex"], ["Codex"], ["1x"], ["codex", "runners.json"]] {
+            let payload = try JSONEncoder().encode(AgentIntegrationSnapshot(
+                runners: ids.map { AgentRunnerConfiguration(id: $0, name: $0, path: nil, configured: false, error: nil) }, instruction: ""))
+            let rejecting = AgentIntegrationStore(command: { _ in payload })
+            await rejecting.refresh()
+            try check((ids == ["codex", "runners.json"]) == (rejecting.error == nil), "Runner list \(ids) is judged by the CLI id rules")
+        }
         let preview = coordinator.integrationStore
         await preview.refresh()
         preview.select("codex", enabled: true)

@@ -78,7 +78,9 @@ final class AgentIntegrationStore: ObservableObject {
 
     private func decode(_ data: Data) throws -> AgentIntegrationSnapshot {
         let result = try JSONDecoder().decode(AgentIntegrationSnapshot.self, from: data)
-        guard !result.runners.isEmpty, Set(result.runners.map(\.id)).count == result.runners.count else {
+        // Ids follow the CLI pattern; "runners.json" is the registry error row's reserved id.
+        let validIds = result.runners.allSatisfy { $0.id == "runners.json" || $0.id.range(of: "^[a-z][a-z0-9-]{0,31}$", options: .regularExpression) != nil }
+        guard !result.runners.isEmpty, validIds, Set(result.runners.map(\.id)).count == result.runners.count else {
             throw ClientError.message("Agent integration returned an unexpected runner list.")
         }
         return result

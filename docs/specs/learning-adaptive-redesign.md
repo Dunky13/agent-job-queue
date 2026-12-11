@@ -416,8 +416,9 @@ Today the runner list is hard-coded. `internal/backend/integration.go` names `co
   - `codex`: `CODEX_HOME`, `AGENTS.md` or `AGENTS.override.md`, and its size limit.
   - `claude`: `CLAUDE_CONFIG_DIR` and `CLAUDE.md`.
 
-  Each also carries its hog path patterns and assist preset.
-- **User entries** live in `~/.config/agent-heavy/runners.json`. Each has an `id`, `name` and `instructionFile`, plus an optional `homeVariable`, `processPatterns` and `assistCommand` argv.
+  Each later also carries its hog path patterns (PR 4a) and assist preset (PR 4c).
+- **User entries** live in `~/.config/agent-heavy/runners.json`. Each has an `id`, `name` and `instructionFile`, plus an optional `homeVariable`. The reader is the private integration reader (no symlinks, owned by the user, not group or world writable, 1 MiB limit), decoding is strict (unknown fields, trailing data and `null` are errors), validation runs at load time, and any error exposes only the built-ins plus a reserved `runners.json` error row.
+- **Deferral.** `processPatterns` and `assistCommand` are not accepted yet. The built-in hog patterns and assist presets, and these user fields with their validation, arrive with their consumers in PR 4a and PR 4c.
 - `agents install|remove|status --runner ID` works for any entry, and the Swift decoder accepts any list.
 - A generic "Other harness" row shows copy-paste instructions (`docs/agents.md`).
 
@@ -798,19 +799,19 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 ### PR 4a: `feat(system): resource hogs`
 
-- **Scope**: section 7.
+- **Scope**: section 7, including the runner registry's hog path patterns (built-in and user `processPatterns` with validation).
 - **Tests**: synthetic fixtures per category, and the real sanitised capture.
 - **Risks**: path patterns drift as apps change, but the table is data and the "Other" category stays correct.
 
 ### PR 4b: `feat(agents): runner registry`
 
-- **Scope**: section 8.7.
-- **Tests**: an unknown runner round trip, a user registry entry, and Swift decoding of more than two runners.
+- **Scope**: section 8.7, without the hog patterns and assist command fields.
+- **Tests**: an unknown runner round trip, a user registry entry, registry trust and strict-decoding rejections, and Swift decoding of more than two runners.
 - **Risks**: existing instruction blocks must keep their markers.
 
 ### PR 4c: `feat(assist): consented agent report and suggestions`
 
-- **Scope**: sections 8.1 to 8.6. ADR 0007 is accepted.
+- **Scope**: sections 8.1 to 8.6, including the runner registry's assist presets (built-in and user `assistCommand` with validation). ADR 0007 is accepted.
 - **Tests**:
   - A fake harness: valid output, invalid JSON, unknown fields, timeout, oversized output and a nonzero exit.
   - The redaction test, including labels.

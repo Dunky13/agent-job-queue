@@ -396,10 +396,10 @@ func TestIntegrationLockAndConcurrentMutationProtection(t *testing.T) {
 
 func TestIntegrationUserRegistryRunnerRoundTrip(t *testing.T) {
 	f := integrationTestFixture(t)
-	t.Setenv("GEMINI_HOME", "")
-	os.Unsetenv("GEMINI_HOME")
+	t.Setenv("EXAMPLE_HARNESS_HOME", "")
+	os.Unsetenv("EXAMPLE_HARNESS_HOME")
 	integrationTestWrite(t, filepath.Join(f.home, ".config/agent-heavy/runners.json"),
-		[]byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"GEMINI_HOME","processPatterns":["gemini"],"assistCommand":["gemini","-p"]}]`))
+		[]byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME"}]`))
 	row := integrationTestRow(t, "gemini")
 	want := filepath.Join(f.home, ".gemini/GEMINI.md")
 	if row["path"] != want || row["configured"] != false || row["error"] != nil {
@@ -412,11 +412,11 @@ func TestIntegrationUserRegistryRunnerRoundTrip(t *testing.T) {
 		t.Fatal("install did not add the marked block")
 	}
 	custom := filepath.Join(f.home, "gemini-home")
-	t.Setenv("GEMINI_HOME", custom)
+	t.Setenv("EXAMPLE_HARNESS_HOME", custom)
 	if integrationTestRow(t, "gemini")["path"] != filepath.Join(custom, "GEMINI.md") {
 		t.Fatal("home variable ignored")
 	}
-	t.Setenv("GEMINI_HOME", filepath.Dir(want))
+	t.Setenv("EXAMPLE_HARNESS_HOME", filepath.Dir(want))
 	if err := IntegrationChange("gemini", "remove"); err != nil || integrationTestRow(t, "gemini")["configured"] != false {
 		t.Fatalf("remove failed: %v", err)
 	}
@@ -428,22 +428,97 @@ func TestIntegrationUserRegistryRunnerRoundTrip(t *testing.T) {
 func TestIntegrationRejectsInvalidRegistry(t *testing.T) {
 	f := integrationTestFixture(t)
 	path := filepath.Join(f.home, ".config/agent-heavy/runners.json")
-	for _, content := range []string{
-		`{"id":"x"}`,
-		`[{"id":"x","name":"X","instructionFile":"a.md","extra":1}]`,
-		`[{"id":"codex","name":"X","instructionFile":"a.md"}]`,
-		`[{"id":"Bad Id","name":"X","instructionFile":"a.md"}]`,
+	good := `{"id":"ok","name":"Ok","instructionFile":"a.md"}`
+	entry := func(field, value string) string {
+		fields := map[string]string{"id": `"x"`, "name": `"X"`, "instructionFile": `"a.md"`}
+		fields[field] = value
+		out := `[{"id":` + fields["id"] + `,"name":` + fields["name"] + `,"instructionFile":` + fields["instructionFile"]
+		if field == "homeVariable" {
+			out += `,"homeVariable":` + value
+		}
+		return out + `}]`
+	}
+	for name, content := range map[string]string{
+		"object":          `{"id":"x"}`,
+		"null":            `null`,
+		"trailing":        `[] []`,
+		"trailing junk":   `[]x`,
+		"unknown field":   `[{"id":"x","name":"X","instructionFile":"a.md","extra":1}]`,
+		"process pattern": `[{"id":"x","name":"X","instructionFile":"a.md","processPatterns":["x"]}]`,
+		"assist command":  `[{"id":"x","name":"X","instructionFile":"a.md","assistCommand":["x"]}]`,
+		"built-in id":     `[{"id":"codex","name":"X","instructionFile":"a.md"}]`,
+		"duplicate":       `[` + good + `,` + good + `]`,
+		"bad id":          entry("id", `"Bad Id"`),
+		"digit id":        entry("id", `"1x"`),
+		"long id":         entry("id", `"`+strings.Repeat("a", 33)+`"`),
+		"empty name":      entry("name", `""`),
+		"control name":    entry("name", `"a\u0007b"`),
+		"long name":       entry("name", `"`+strings.Repeat("n", 65)+`"`),
+		"lowercase var":   entry("homeVariable", `"home_x"`),
+		"HOME":            entry("homeVariable", `"HOME"`),
+		"codex var":       entry("homeVariable", `"CODEX_HOME"`),
+		"claude var":      entry("homeVariable", `"CLAUDE_CONFIG_DIR"`),
+		"dotdot":          entry("instructionFile", `"../a.md"`),
+		"embedded dotdot": entry("instructionFile", `"a/../b.md"`),
+		"tilde":           entry("instructionFile", `"~/a.md"`),
+		"uncleaned":       entry("instructionFile", `"a//b.md"`),
+		"not markdown":    entry("instructionFile", `"a.txt"`),
+		"empty file":      entry("instructionFile", `""`),
 	} {
-		integrationTestWrite(t, path, []byte(content))
-		if err := IntegrationChange("claude", "remove"); err != nil {
-			t.Fatalf("built-ins must still work: %v", err)
-		}
-		if integrationTestRow(t, "runners-json")["error"] == nil {
-			t.Fatalf("accepted %s", content)
+		t.Run(name, func(t *testing.T) {
+			// A valid first entry must not be exposed when a later one is invalid.
+			if name != "object" && name != "null" && name != "trailing" && name != "trailing junk" && name != "duplicate" {
+				content = `[` + good + `,` + content[1:]
+			}
+			integrationTestWrite(t, path, []byte(content))
+			if err := IntegrationChange("claude", "remove"); err != nil {
+				t.Fatalf("built-ins must still work: %v", err)
+			}
+			rows := IntegrationSnapshot()["runners"].([]Object)
+			if len(rows) != 3 || rows[2]["id"] != integrationRegistryErrorID || rows[2]["error"] == nil || integrationRunnerID.MatchString(integrationRegistryErrorID) {
+				t.Fatalf("accepted %s: %v", content, rows)
+			}
+			if err := IntegrationChange("ok", "install"); err == nil {
+				t.Fatal("partially loaded entry is usable")
+			}
+		})
+	}
+}
+
+func TestIntegrationRegistryReadIsPrivate(t *testing.T) {
+	f := integrationTestFixture(t)
+	path := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	body := []byte(`[{"id":"ok","name":"Ok","instructionFile":"a.md"}]`)
+	assertRejected := func(label string) {
+		t.Helper()
+		rows := IntegrationSnapshot()["runners"].([]Object)
+		if len(rows) != 3 || rows[2]["id"] != integrationRegistryErrorID {
+			t.Fatalf("%s accepted: %v", label, rows)
 		}
 	}
-	integrationTestWrite(t, path, []byte(`[{"id":"x","name":"X","instructionFile":"../a.md"}]`))
-	if integrationTestRow(t, "x")["error"] == nil {
-		t.Fatal("accepted parent traversal")
+	integrationTestWrite(t, path, body)
+	if err := os.Chmod(path, 0666); err != nil {
+		t.Fatal(err)
 	}
+	assertRejected("world-writable file")
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(IntegrationSnapshot()["runners"].([]Object)) != 3 || integrationTestRow(t, "ok")["error"] != nil {
+		t.Fatal("private file rejected")
+	}
+	target := filepath.Join(f.home, "real.json")
+	integrationTestWrite(t, target, body)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	assertRejected("symlink")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	integrationTestWrite(t, path, append([]byte("["), bytes.Repeat([]byte(" "), integrationMaxBytes)...))
+	assertRejected("oversized file")
 }
