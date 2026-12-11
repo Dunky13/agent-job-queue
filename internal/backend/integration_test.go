@@ -393,3 +393,57 @@ func TestIntegrationLockAndConcurrentMutationProtection(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationUserRegistryRunnerRoundTrip(t *testing.T) {
+	f := integrationTestFixture(t)
+	t.Setenv("GEMINI_HOME", "")
+	os.Unsetenv("GEMINI_HOME")
+	integrationTestWrite(t, filepath.Join(f.home, ".config/agent-heavy/runners.json"),
+		[]byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"GEMINI_HOME","processPatterns":["gemini"],"assistCommand":["gemini","-p"]}]`))
+	row := integrationTestRow(t, "gemini")
+	want := filepath.Join(f.home, ".gemini/GEMINI.md")
+	if row["path"] != want || row["configured"] != false || row["error"] != nil {
+		t.Fatalf("user runner row: %v", row)
+	}
+	if err := IntegrationChange("gemini", "install"); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(integrationTestRead(t, want), []byte("<!-- agent-job-queue:begin v1")) || integrationTestRow(t, "gemini")["configured"] != true {
+		t.Fatal("install did not add the marked block")
+	}
+	custom := filepath.Join(f.home, "gemini-home")
+	t.Setenv("GEMINI_HOME", custom)
+	if integrationTestRow(t, "gemini")["path"] != filepath.Join(custom, "GEMINI.md") {
+		t.Fatal("home variable ignored")
+	}
+	t.Setenv("GEMINI_HOME", filepath.Dir(want))
+	if err := IntegrationChange("gemini", "remove"); err != nil || integrationTestRow(t, "gemini")["configured"] != false {
+		t.Fatalf("remove failed: %v", err)
+	}
+	if err := IntegrationChange("unknown", "install"); err == nil {
+		t.Fatal("unknown runner accepted")
+	}
+}
+
+func TestIntegrationRejectsInvalidRegistry(t *testing.T) {
+	f := integrationTestFixture(t)
+	path := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	for _, content := range []string{
+		`{"id":"x"}`,
+		`[{"id":"x","name":"X","instructionFile":"a.md","extra":1}]`,
+		`[{"id":"codex","name":"X","instructionFile":"a.md"}]`,
+		`[{"id":"Bad Id","name":"X","instructionFile":"a.md"}]`,
+	} {
+		integrationTestWrite(t, path, []byte(content))
+		if err := IntegrationChange("claude", "remove"); err != nil {
+			t.Fatalf("built-ins must still work: %v", err)
+		}
+		if integrationTestRow(t, "runners-json")["error"] == nil {
+			t.Fatalf("accepted %s", content)
+		}
+	}
+	integrationTestWrite(t, path, []byte(`[{"id":"x","name":"X","instructionFile":"../a.md"}]`))
+	if integrationTestRow(t, "x")["error"] == nil {
+		t.Fatal("accepted parent traversal")
+	}
+}

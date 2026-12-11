@@ -35,7 +35,8 @@ actor IntegrationFixture {
         }
         return try JSONEncoder().encode(AgentIntegrationSnapshot(runners: [
             AgentRunnerConfiguration(id: "codex", name: "Codex", path: "~/.codex/AGENTS.md", configured: configured.contains("codex"), error: nil),
-            AgentRunnerConfiguration(id: "claude", name: "Claude Code", path: "~/.claude/CLAUDE.md", configured: configured.contains("claude"), error: nil)
+            AgentRunnerConfiguration(id: "claude", name: "Claude Code", path: "~/.claude/CLAUDE.md", configured: configured.contains("claude"), error: nil),
+            AgentRunnerConfiguration(id: "gemini", name: "Gemini CLI", path: "~/.gemini/GEMINI.md", configured: configured.contains("gemini"), error: nil)
         ], instruction: "Shared queue instructions"))
     }
 }
@@ -295,6 +296,7 @@ struct BehaviorTests {
             "Agent integration remains opt-in through settings and performs no implicit I/O")
         await integration.refresh()
         try check(integration.selected.isEmpty && !integration.canSave, "Integration starts with no runners selected")
+        try check(integration.snapshot?.runners.map(\.id) == ["codex", "claude", "gemini"], "Integration accepts any runner list")
         integration.select("codex", enabled: true)
         await integrationFixture.holdNextMutation()
         let saving = integration.save()
@@ -316,7 +318,7 @@ struct BehaviorTests {
         await integrationFixture.failSecondRunner()
         await integration.save()?.value
         try check(integration.error != nil && integration.notice == nil && !integration.isBusy, "Partial failure is explained without a success notice")
-        try check(integration.snapshot?.runners.first?.configured == true && integration.snapshot?.runners.last?.configured == false, "Partial failure reconciles actual per-runner state")
+        try check(integration.snapshot?.runners.first?.configured == true && integration.snapshot?.runners[1].configured == false, "Partial failure reconciles actual per-runner state")
         let preview = coordinator.integrationStore
         await preview.refresh()
         preview.select("codex", enabled: true)

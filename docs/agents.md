@@ -20,6 +20,14 @@ agent-heavy agents install --runner claude
 agent-heavy agents remove --runner codex
 ```
 
+Any harness can be listed in `~/.config/agent-heavy/runners.json`, a JSON array. Each entry has an `id` (lowercase letters, digits and hyphens), a `name` and an `instructionFile`, plus optional `homeVariable`, `processPatterns` and `assistCommand` (an argv array). `instructionFile` is absolute or relative to your home directory; when `homeVariable` names a set environment variable, its directory is used with the file's base name instead.
+
+```json
+[{"id": "gemini", "name": "Gemini CLI", "instructionFile": ".gemini/GEMINI.md", "homeVariable": "GEMINI_CLI_HOME"}]
+```
+
+Then `agent-heavy agents install --runner gemini` works like the built-in entries, and the app lists it in Agent integration. An invalid registry file shows an error row and leaves Codex and Claude Code unaffected.
+
 Codex uses its global `AGENTS.md`, or its existing nonempty `AGENTS.override.md` when that takes precedence. Claude Code uses its user `CLAUDE.md`. The CLI honors `CODEX_HOME` and `CLAUDE_CONFIG_DIR`; run it from the runner's shell when using a custom profile. The app shows the paths visible in its own environment. See the official [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [Claude Code memory](https://code.claude.com/docs/en/memory) documentation.
 
 These instructions guide agents; they do not intercept commands or enforce queue usage. Other runners can use the shared rule below. Installation and upgrades do not change agent instructions until you explicitly save your selections.

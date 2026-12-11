@@ -202,22 +202,38 @@ func integrationReadPath(path string) ([]byte, *integrationIdentity, error) {
 	return integrationRead(parent, filepath.Base(path))
 }
 
-func integrationTarget(runner string) (string, error) {
-	variable, directory, filename := "CODEX_HOME", ".codex", "AGENTS.md"
-	if runner == "claude" {
-		variable, directory, filename = "CLAUDE_CONFIG_DIR", ".claude", "CLAUDE.md"
-	} else if runner != "codex" {
-		return "", errors.New("Unknown agent runner")
+func integrationTarget(id string) (string, error) {
+	runner, err := integrationLookup(id)
+	if err != nil {
+		return "", err
 	}
-	home, configured := os.LookupEnv(variable)
+	return runner.target()
+}
+
+func (runner integrationRunner) target() (string, error) {
+	home, configured := "", false
+	if runner.HomeVariable != "" {
+		home, configured = os.LookupEnv(runner.HomeVariable)
+	}
+	if !configured && runner.directory == "" {
+		// User entry without a configured home variable: the file is absolute or relative to the user's home.
+		path := runner.InstructionFile
+		if !filepath.IsAbs(path) {
+			path = integrationHome() + "/" + path
+		}
+		if !integrationValidPath(path) {
+			return "", fmt.Errorf("%s instruction file must be a path without '..'", runner.Name)
+		}
+		return filepath.Clean(path), nil
+	}
 	if !configured {
-		home = filepath.Join(integrationHome(), directory)
+		home = filepath.Join(integrationHome(), runner.directory)
 	}
 	if !integrationValidPath(home) {
-		return "", fmt.Errorf("%s must be an absolute directory without '..'", variable)
+		return "", fmt.Errorf("%s must be an absolute directory without '..'", runner.HomeVariable)
 	}
-	if runner == "codex" {
-		override := filepath.Join(home, "AGENTS.override.md")
+	if runner.override != "" {
+		override := filepath.Join(home, runner.override)
 		content, info, err := integrationReadPath(override)
 		if err != nil {
 			return "", err
@@ -227,14 +243,15 @@ func integrationTarget(runner string) (string, error) {
 			return override, nil
 		}
 	}
-	return filepath.Join(home, filename), nil
+	return filepath.Join(home, filepath.Base(runner.InstructionFile)), nil
 }
 
 func IntegrationSnapshot() Object {
 	rows := []Object{}
-	for _, runner := range []struct{ id, name string }{{"codex", "Codex"}, {"claude", "Claude Code"}} {
-		row := Object{"id": runner.id, "name": runner.name, "path": nil, "configured": false, "error": nil}
-		path, err := integrationTarget(runner.id)
+	runners, registryErr := integrationRunners()
+	for _, runner := range runners {
+		row := Object{"id": runner.ID, "name": runner.Name, "path": nil, "configured": false, "error": nil}
+		path, err := runner.target()
 		if err == nil {
 			row["path"] = path
 			var content []byte
@@ -243,9 +260,9 @@ func IntegrationSnapshot() Object {
 				var managed bool
 				_, _, managed, err = integrationManaged(content)
 				row["configured"] = managed
-				if runner.id == "codex" && managed && len(content) > integrationCodexMaxBytes {
+				if runner.maxBytes > 0 && managed && len(content) > runner.maxBytes {
 					row["configured"] = false
-					err = errors.New("Codex instructions exceed its default 32 KiB instruction budget")
+					err = fmt.Errorf("%s instructions exceed its default %d KiB instruction budget", runner.Name, runner.maxBytes/1024)
 				}
 			}
 		}
@@ -253,6 +270,9 @@ func IntegrationSnapshot() Object {
 			row["error"] = err.Error()
 		}
 		rows = append(rows, row)
+	}
+	if registryErr != nil {
+		rows = append(rows, Object{"id": "runners-json", "name": "Runner registry", "path": integrationRegistryPath(), "configured": false, "error": registryErr.Error()})
 	}
 	return Object{"runners": rows, "instruction": IntegrationInstruction()}
 }
@@ -309,7 +329,11 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 	if action != "install" && action != "remove" {
 		return errors.New("Unknown integration action")
 	}
-	path, err := integrationTarget(runner)
+	spec, err := integrationLookup(runner)
+	if err != nil {
+		return err
+	}
+	path, err := spec.target()
 	if err != nil {
 		return err
 	}
@@ -377,8 +401,8 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 	if len(replacement) > integrationMaxBytes {
 		return errors.New("Resulting instructions exceed the 1 MiB safety limit")
 	}
-	if action == "install" && runner == "codex" && len(replacement) > integrationCodexMaxBytes {
-		return errors.New("Codex instructions would exceed its default 32 KiB instruction budget")
+	if action == "install" && spec.maxBytes > 0 && len(replacement) > spec.maxBytes {
+		return fmt.Errorf("%s instructions would exceed its default %d KiB instruction budget", spec.Name, spec.maxBytes/1024)
 	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
@@ -409,7 +433,7 @@ func integrationChange(runner, action string, hooks integrationHooks) error {
 	if err := integrationSameFile(parent, path, data, before); err != nil {
 		return err
 	}
-	currentTarget, err := integrationTarget(runner)
+	currentTarget, err := spec.target()
 	if err != nil {
 		return err
 	}
@@ -438,7 +462,7 @@ func IntegrationMain(args []string) int {
 			jsonOutput = true
 		case "--runner":
 			index++
-			if index >= len(args) || (args[index] != "codex" && args[index] != "claude") {
+			if index >= len(args) || !integrationRunnerID.MatchString(args[index]) {
 				fmt.Fprintln(os.Stderr, "Agent integration: invalid --runner")
 				return 2
 			}
