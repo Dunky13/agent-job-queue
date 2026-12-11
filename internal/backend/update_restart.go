@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -26,7 +27,8 @@ const (
 // minimumAdoptableBuild is the first build that writes the marker. Raise it
 // whenever a change breaks the compatibility rules in ADR 0005: additive queue
 // store migrations, backward compatible socket operations, retained bundles.
-const minimumAdoptableBuild = 95
+// First main build that can write the marker; must be <= that build.
+const minimumAdoptableBuild = 390
 
 func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-restart.json") }
 
@@ -56,8 +58,8 @@ func updateRestartAdoptable(g *Gate, now time.Time, own int) error {
 	build, _ := integer(value["build"])
 	boot, birth := text(value["boot"]), text(value["daemonBirth"])
 	expires, parseErr := time.Parse(time.RFC3339Nano, text(value["expiresAt"]))
-	if _, preparedErr := time.Parse(time.RFC3339Nano, text(value["preparedAt"])); len(value) != 8 || version != updateRestartVersion ||
-		!validToken(text(value["token"])) || pid <= 1 || birth == "" || build < 1 || parseErr != nil || preparedErr != nil {
+	if _, preparedErr := time.Parse(time.RFC3339Nano, text(value["preparedAt"])); len(value) != 7 || version != updateRestartVersion ||
+		pid <= 1 || birth == "" || build < 1 || parseErr != nil || preparedErr != nil {
 		return errors.New("Invalid update restart marker")
 	}
 	if !expires.After(now) {
@@ -108,13 +110,12 @@ func (d *queueDaemon) prepareRestart() (Object, error) {
 	if until, draining, e := drainUntil(d.g); e == nil && draining {
 		expires = until
 	}
-	value := token()
-	if e = WritePrivate(updateRestartPath(d.g), Object{"version": updateRestartVersion, "token": value, "boot": identity.BootUUID,
+	if e = WritePrivate(updateRestartPath(d.g), Object{"version": updateRestartVersion, "boot": identity.BootUUID,
 		"daemonPid": identity.PID, "daemonBirth": identity.Birth, "build": build,
 		"preparedAt": now.UTC().Format(time.RFC3339Nano), "expiresAt": expires.UTC().Format(time.RFC3339Nano)}); e != nil {
 		return nil, e
 	}
-	return Object{"ready": true, "adoptable": true, "token": value}, nil
+	return Object{"ready": true, "adoptable": true}, nil
 }
 
 // cancelRestart resumes dispatch and removes the marker.
@@ -148,6 +149,8 @@ func (d *queueDaemon) finishAdoption() {
 		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot remove the update restart marker:", e)
 	}
 	fmt.Fprintf(os.Stderr, "agent-heavy daemon: Resumed after update: %d running jobs re-adopted\n", len(d.adopted))
+	// Only workers that vanished during the gap are "lost during update"; a later death is an ordinary one.
+	d.adopted = nil
 }
 
 // noteLostWorker tells the attached caller, through the job's own log, why it exits 125.
@@ -158,6 +161,7 @@ func (d *queueDaemon) noteLostWorker(j queueJob) {
 	}
 	file, e := os.OpenFile(d.g.LogPathFromTask(j.id, j.task), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if e != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot note the lost worker in the job log:", e)
 		return
 	}
 	defer file.Close()
@@ -168,29 +172,44 @@ const updateRestartUsage = "Usage: agent-heavy update-restart prepare --json | c
 
 // UpdateRestartMain is the app's gate: prepare before Sparkle quits the app, cancel when the install does not happen.
 func UpdateRestartMain(g *Gate, args []string) (int, error) {
+	control := func(op string) (Object, error) { return g.QueueControl(op, nil) }
 	switch {
 	case len(args) == 2 && args[0] == "prepare" && args[1] == "--json":
-		deadline := time.Now().Add(updatePrepareWait)
-		for {
-			result, err := g.QueueControl("prepare-restart", nil)
-			if err != nil {
-				return 125, err
-			}
-			if ready, _ := result["ready"].(bool); ready {
-				return 0, json.NewEncoder(os.Stdout).Encode(result)
-			}
-			if time.Now().After(deadline) {
-				_, _ = g.QueueControl("cancel-restart", nil)
-				return 1, errors.New("Jobs are still starting; dispatch resumed, try again shortly")
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
+		return prepareUntilReady(control, updatePrepareWait, os.Stdout)
 	case len(args) == 1 && args[0] == "cancel":
-		_, err := g.QueueControl("cancel-restart", nil)
-		if err != nil {
+		if _, err := control("cancel-restart"); err != nil {
 			return 125, err
 		}
 		return 0, nil
 	}
 	return 125, errors.New(updateRestartUsage)
+}
+
+// prepareUntilReady polls prepare-restart every 200 ms for up to wait. Whenever it gives up it cancels,
+// so dispatch resumes, and says so only if the cancel worked.
+func prepareUntilReady(control func(op string) (Object, error), wait time.Duration, out io.Writer) (int, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		result, err := control("prepare-restart")
+		if err != nil {
+			return 125, errors.Join(err, cancelAfterRefusal(control))
+		}
+		if ready, _ := result["ready"].(bool); ready {
+			return 0, json.NewEncoder(out).Encode(result)
+		}
+		if time.Now().After(deadline) {
+			if cancelErr := cancelAfterRefusal(control); cancelErr != nil {
+				return 1, cancelErr
+			}
+			return 1, errors.New("Jobs are still starting; dispatch resumed, try again shortly")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func cancelAfterRefusal(control func(op string) (Object, error)) error {
+	if _, err := control("cancel-restart"); err != nil {
+		return fmt.Errorf("could not cancel the update restart, so dispatch stays stopped until it times out: %w", err)
+	}
+	return nil
 }

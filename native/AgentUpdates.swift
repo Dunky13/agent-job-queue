@@ -320,7 +320,9 @@ final class QueueUpdateGate {
         stop()
         let command = command
         Task { await serialDrain { drain in
-            _ = try? await command(.cancelUpdateRestart)
+            do { _ = try await command(.cancelUpdateRestart) } catch {
+                NSLog("Agent Queue could not cancel the update restart; dispatch resumes on its own after ten minutes: %@", error.localizedDescription)
+            }
             await drain.release()
             return true
         } }

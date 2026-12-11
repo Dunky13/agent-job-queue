@@ -268,7 +268,9 @@ func ServeQueue(g *Gate) error {
 		resuming = true
 	case !errors.Is(err, os.ErrNotExist):
 		fmt.Fprintln(os.Stderr, "agent-heavy daemon: not resuming after an update:", err)
-		_ = os.Remove(updateRestartPath(g))
+		if removeErr := os.Remove(updateRestartPath(g)); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot remove the update restart marker:", removeErr)
+		}
 	}
 	if dirty != 0 && adoption == nil && !resuming {
 		if _, e = store.db.Exec("UPDATE queue_settings SET status='Paused' WHERE id=1"); e != nil {

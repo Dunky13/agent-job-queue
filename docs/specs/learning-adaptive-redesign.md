@@ -596,13 +596,13 @@ The daemon tick already re-verifies running rows with `VerifyGroupIdentity` ever
 
 ### 10.1 Sequence
 
-1. **Gate.** Sparkle downloads and verifies the update. `shouldPostponeRelaunchForUpdate` calls the gate in `native/AgentUpdates.swift`. Install Now and install-on-quit take the same path.
+1. **Gate.** Sparkle downloads and verifies the update. `shouldPostponeRelaunchForUpdate` calls the gate in `native/AgentUpdates.swift`. Only the user-initiated relaunch takes this path. Install-on-quit takes the paused restart instead: `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)` declines Sparkle's immediate-install offer, so there is no drain or prepare and the next daemon comes up paused. The app may stay closed longer than the marker's expiry, so a marker written for an install on quit would be expired or stale by the time a daemon could use it.
 2. **Drain.** The gate runs the existing `QueueUpdateDrain.begin()`. This closes intake, and the `update-drain.json` marker binds the drain to this flow.
 3. **Prepare.** The gate runs `agent-heavy update-restart prepare --json`, which sends a new `prepare-restart` op to the daemon. The daemon:
    - Stops dispatching new attempts. This is an in-memory flag, not the persisted Paused status.
    - Waits up to 30 s until no row is in phase `starting`, because `recover()` fails `starting` rows with 125.
-   - Writes `state/update-restart.json` with `WritePrivate`: `{version: 1, token, boot, daemonPid, daemonBirth, build, preparedAt, expiresAt}`. `build` is the daemon's own build number, and `expiresAt` equals the drain expiry.
-   - Returns the token. If rows are still `starting` after 30 s, it resumes dispatching and refuses, and the gate retries once a minute.
+   - Writes `state/update-restart.json` with `WritePrivate`: `{version: 1, boot, daemonPid, daemonBirth, build, preparedAt, expiresAt}`. `build` is the daemon's own build number, and `expiresAt` equals the drain expiry.
+   - Returns `ready` once no row is starting. The CLI (`update-restart prepare --json`) polls `prepare-restart` every 200 ms for up to 30 s, because the daemon never blocks. If rows are still `starting` after 30 s, the CLI sends `cancel-restart`, which resumes dispatching, and refuses, and the gate retries once a minute. `build` is read from the installed `~/.local/share/agent-heavy/build-info.json`; when it is unknown the daemon reports `adoptable: false` and writes no marker, so the restart takes the paused path.
    - Resumes dispatching and deletes the marker when the gate calls `update-restart cancel`, or by itself after 10 minutes without exiting. This lets the queue continue when Sparkle's install is cancelled or fails (`sessionEnded(failed: true)`) or the app never quits.
 4. **Quit.** Sparkle terminates the app. The supervisor sends SIGTERM to the daemon and scheduler as today. The daemon leaves `dirty=1` because jobs are active.
 5. **Relaunch.** Sparkle replaces the bundle and relaunches. Setup (`install --app-bundle`) finds no running daemon and completes; PR #116 keeps it from blocking on interrupted-job markers.
