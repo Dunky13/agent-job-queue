@@ -365,7 +365,7 @@ func inspectProfile(detail *wire.Detail, arguments []string) (wire.Detail, error
 	start := min(offset, len(matching))
 	end := start + min(limit, len(matching)-start)
 	result.Members = matching[start:end]
-	result.MemberPage = wire.MemberPage{Total: len(matching), Offset: offset, Limit: limit, Query: query}
+	result.MemberPage = &wire.MemberPage{Total: len(matching), Offset: offset, Limit: limit, Query: query}
 	result.Truncated.Members = len(matching) > end-start
 	if family != "" {
 		result.Variants = slices.DeleteFunc(result.Variants, func(row wire.Variant) bool { return row.Family != family })

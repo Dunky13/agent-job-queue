@@ -138,12 +138,13 @@ type Truncated struct {
 
 // Detail is one workload group with a page of its members, variants and
 // recent runs. Prediction and PredictionMachine are null without a machine.
+// MemberPage is absent from details a fixture stores before any member listing.
 // InspectedFamily is set only when one member was inspected.
 type Detail struct {
 	ControllerAppliedRevision *int             `json:"controllerAppliedRevision"`
 	ControllerStatus          string           `json:"controllerStatus"`
 	InspectedFamily           string           `json:"inspectedFamily,omitempty"`
-	MemberPage                MemberPage       `json:"memberPage"`
+	MemberPage                *MemberPage      `json:"memberPage,omitempty"`
 	Members                   []Member         `json:"members"`
 	Prediction                *GroupPrediction `json:"prediction"`
 	PredictionMachine         *string          `json:"predictionMachine"`
