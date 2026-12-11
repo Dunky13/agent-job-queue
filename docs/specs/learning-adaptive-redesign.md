@@ -23,7 +23,7 @@ Every requirement maps to a section, a PR and an acceptance check. A PR in brack
 | R1 | Learning precedes adaptive | 4 | 3a, 3b | In fixed mode a finished job adds a `runs` row, tags and a shadow decision; switching to adaptive uses that history with no warm-up. Go test. |
 | R2 | Adaptive still learns | 4 | 3a | The same job in adaptive mode writes the identical row set. Go test comparing both modes. |
 | R3 | Identify runs with slightly different parameters | 3.1 to 3.3 | 3b (5b) | Two commands differing only in a path argument or a flag land in one workload group as two workloads with distinct parameter-set tags. Go test on `IdentifyWorkload` plus the store. |
-| R4 | Admit a queued job when its confident prediction fits headroom | 5 | 3a | The decision-table test covers fit, no fit, unknown candidate, unknown active and active-job growth. A real-daemon test admits a third job above limit 2 only when it fits. |
+| R4 | Admit a queued job when its confident prediction fits headroom | 5 | 3a | The decision-table test covers fit, no fit, a candidate that is not confident, an unmeasured active and active jobs' predicted peaks. A real-daemon test admits jobs above limit 2 only when they fit, with no count cap. |
 | R5 | User-set headroom | 5.1 | 3a (5b) | `agent-heavy settings set headroom.memory 10` changes the reserve used by the next decision. Go and CLI tests. |
 | R6 | Swap | 5.4 | 3a | Simulated host samples engage and release the brake with the stated thresholds and hysteresis, including the restart case; swap used never counts as free memory. Go test. |
 | R7 | Browse and filter learning, merge and split | 9.4 | 5b, 5c | Native UI test: filter by project, operation, tool, tag and confidence; dragging a workload onto a group merges after confirmation; dragging one out splits; keyboard paths exist. Playwright: the dashboard does the same with buttons. |
@@ -167,6 +167,8 @@ Learning is always on. The resource controller (`agent-heavy scheduler`, `schedu
 
 ## 5. Admission (R4, R5, R6, R11, D1)
 
+**How jobs start.** The floor is fixed mode: the daemon runs up to the parallel limit, with no resource checks. Extras are confident jobs that fit. Above the limit, adaptive starts a waiting job only when the queue is confident about that job and the remaining headroom holds it. Nothing else caps extras. Twenty small known jobs that fit all run, one start every controller interval. Unknown and low-confidence jobs never run as extras; they wait for a floor slot.
+
 ### 5.1 Settings
 
 A new Go-owned file `state/resource-settings.json` holds these settings. It is private, has strict keys, and a missing file means defaults. The controller and the worker permit read it, and it changes only through `agent-heavy settings get|set`.
@@ -175,29 +177,34 @@ A new Go-owned file `state/resource-settings.json` holds these settings. It is p
 |---|---|---|---|
 | `headroom.memory` | 10 | 5 to 50 | Percent of physical memory kept free, never below 1 GiB. |
 | `headroom.cpu` | 10 | 5 to 50 | Percent of cores kept idle. |
-| `adaptive.ceiling` | unset, meaning `min(8, limit + 2)` | limit to 8 | Most limit-sharing jobs adaptive may run at once. |
 
 `scheduling.json` keeps its two strict keys, so an older worker's permit check still parses it. Today's hard-coded reserve is 15 percent of memory and an 80 percent CPU budget (`newHostHeadroom`, `scheduler.go:255`). The 10 percent defaults follow the owner's example, and ADR 0006 records the change.
 
-### 5.2 Prediction and margin
+### 5.2 Prediction, margin and confidence
 
-`profileEstimate` stays the source of the predicted peak, with today's margins unchanged: 1.25 for exact estimates and 1.5 otherwise (`profiles_prediction.go:188`). Confidence enters admission through the known-workload rule in section 5.5, not through the margin. Active jobs keep today's growth reservation: predicted minus observed, raised to at least 1.2 times the observed peak while running.
+`profileEstimate` stays the source of the predicted peak, with today's margins unchanged: 1.25 for exact estimates and 1.5 otherwise (`profiles_prediction.go:188`). The margined peak is the value every fit check uses. The prediction gains a `confident` flag, which is true in either of two cases:
 
-### 5.3 Floor and ceiling (R11)
+- **Exact.** The source is `variant` and the confidence is medium or high. Today's rules for that are at least 5 successful exact runs in the last 30 days, with the latest run successful.
+- **Family.** The source is `family`, the estimate borrows from at least 5 successful parameter-matched sibling runs (section 3.4) from the last 30 days, and the candidate workload's latest run did not fail.
+
+Every other estimate, including the prior, is not confident. An active job's reservation is its margined predicted peak, raised while it runs to at least 1.2 times its observed peak, as today.
+
+### 5.3 Floor and extras (R11)
 
 In adaptive mode the parallel limit becomes a guaranteed floor.
 
 - **Below the limit**, the daemon dispatches queued jobs itself, exactly as in fixed mode. Adaptive mode stops stashing queued jobs, so the hold and re-hold code in `SetSchedulingMode` (`scheduler.go:600`) and `Tick` (`scheduler_controller.go:521`) is deleted. Jobs stashed by an older build are re-enqueued once, on the first tick.
-- **At or above the limit**, when jobs still wait, the controller may start one more limit-sharing job per tick through the existing `start` op, with an expiring grant, up to the ceiling.
-- **The worker permit** (`schedulingPermit`, `scheduler.go:432`) changes to match. Without a grant, it applies the fixed rule: fewer sharing members than the limit. With an automatic grant, it rechecks the above-floor rule against the ceiling instead of the limit.
+- **At or above the limit**, when jobs still wait, the controller may start an extra limit-sharing job through the existing `start` op, with an expiring grant, when section 5.6 admits it. There is no fixed upper bound on extras, apart from the queue's existing job and lane bounds.
+- **Pacing.** The controller starts at most one extra job per controller interval (about 2 s). The next decision then sees the started job in a fresh sample and in the active reservations. This is pacing, not a cap: it never limits how many extras run, only how fast they start.
+- **The worker permit** (`schedulingPermit`, `scheduler.go:432`) changes to match. Without a grant, it applies the fixed rule: fewer sharing members than the limit. With an automatic grant, it rechecks the extra-job rule in section 5.6 instead of the limit.
 
-Justification: limit 2 must run at least two jobs. Fixed mode at the same limit already runs them without resource checks, so adaptive must never do less. Headroom, the swap brake and memory pressure therefore gate only the extra jobs above the limit.
+Justification: limit 2 must run at least two jobs. Fixed mode at the same limit already runs them without resource checks, so adaptive must never do less. Above the limit, the only question is whether the Mac can take a job the queue knows; confidence and measured headroom answer it, so a count cap would only turn away jobs that fit.
 
-When the controller is down or telemetry is stale, adaptive degrades to fixed instead of holding every job. The floor also runs under critical pressure (section 14). The UI then shows the brake and pressure state, and the advisor recommends a lower limit when it recurs.
+When the controller is down or telemetry is stale, adaptive degrades to fixed instead of holding every job. The floor also runs when it breaches the headroom or the Mac is under critical pressure (section 14). The UI then shows "Running over headroom" or the brake and pressure state, and the advisor recommends a lower limit when it recurs.
 
 ### 5.4 Swap brake (D1, R6)
 
-Swap is never counted as free memory: available memory stays free plus inactive pages (`monitor_darwin.go:150`). Swap acts as a brake on above-floor admissions only. The controller evaluates it on every 2 s host sample.
+Swap is never counted as free memory: available memory stays free plus inactive pages (`monitor_darwin.go:150`). Swap acts as a brake on extras only. The controller evaluates it on every 2 s host sample.
 
 **Engage** when any of these holds:
 
@@ -211,15 +218,17 @@ Swap is never counted as free memory: available memory stays free plus inactive 
 
 The 30 s release replaces the 10 s `resourceRecoverySeconds` for swap. Memory pressure other than normal keeps its own existing hold and 10 s recovery. The absolute level of swap used is not a trigger, because macOS keeps stale swap long after pressure ends. The brake state is published in `resource-status.json` and recorded in `host_minutes`.
 
-### 5.5 Unknown jobs
+### 5.5 Unknown and low-confidence jobs
 
-Below the floor, unknown and low-confidence jobs run as in fixed mode. Above the floor, today's rule stays (`scheduler.go:308-321`):
+Unknown and low-confidence jobs run only within the floor, exactly as in fixed mode. They are never extras. Extras also need the jobs already running to be measured, because their reservations would otherwise be guesses:
 
-- The candidate needs at least 3 successful samples for its own workload, or for parameter-matched siblings in its group (section 3.4).
-- **Every** active job needs a complete measurement **and** at least 3 samples.
-- If the head waiting job, the first in priority order among limit-sharing candidates, is unknown, no extra job starts behind it. That job waits for a floor slot and then starts by the fixed rule. Starting known jobs past it above the limit would keep it waiting longer and would delay its learning.
+- **Every** active job needs a complete measurement.
+- An active job that is not confident also needs at least 3 samples. This keeps today's rule (`scheduler.go:308-321`), under which an unfamiliar job runs alone above the floor.
+- If the head waiting job, the first in priority order among limit-sharing candidates, is not confident, no extra job starts behind it. That job waits for a floor slot and then starts by the fixed rule. Starting confident jobs past it would keep it waiting longer and would delay its learning.
 
 ### 5.6 Pseudocode
+
+An extra is admitted only when every check below passes.
 
 ```text
 decide(candidate, host, active, settings, mode):
@@ -228,33 +237,40 @@ decide(candidate, host, active, settings, mode):
   occupied = sharingRunning + pendingGrants + heldSharingLeases
   if occupied < limit:
     return DAEMON_DISPATCHES                         # floor: fixed rules
-  ceiling = settings.ceiling or min(8, limit + 2)
-  if occupied >= ceiling: return WAIT("adaptive ceiling")
-  if not known(headWaitingSharingJob): return WAIT("an unfamiliar job is next; it starts in the next free slot")
+  # extras
+  if startedExtraThisInterval: return WAIT("pacing: next start after a fresh sample")
+  if not headWaitingSharingJob.prediction.confident: return WAIT("an unfamiliar job is next; it starts in the next free slot")
+  if not candidate.prediction.confident: return WAIT("not confident enough to run above the limit")
   if not hostFresh or not host.complete: return WAIT("fresh sample")
   if brake.engaged: return WAIT("swap brake")
   if host.pressure != normal or recovering: return WAIT("memory pressure")
-  if not known(candidate): return WAIT("unfamiliar above limit")
-  if any(a in active: not (a.observed.complete and a.samples >= 3)): return WAIT("active jobs not yet measured")
+  if any(a in active: not a.observed.complete or (not a.prediction.confident and a.samples < 3)):
+    return WAIT("active jobs not yet measured")
   memReserve = max(1 GiB, settings.headroom.memory% * host.totalMemory)
   cpuBudget  = host.cores * (1 - settings.headroom.cpu%)
-  growthMem  = sum(max(0, a.predicted.memory - a.observed.memory) for a in active) + heldLeaseMemory
-  growthCPU  = sum(max(0, min(cpuBudget, a.predicted.cpu) - a.observed.cpu) for a in active) + heldLeaseCPU
-  if host.available - growthMem - candidate.memory < memReserve: return WAIT("would leave less than H% memory free")
-  if host.busyCores + growthCPU + candidate.cpu > cpuBudget:   return WAIT("would leave less than H% CPU idle")
+  # Reserve the full predicted peak of every active job, not only what it uses now.
+  otherMem   = host.totalMemory - host.available - sum(a.observed.memory for a in active)
+  activeMem  = sum(max(a.predicted.memory, a.observed.memory) for a in active) + heldLeaseMemory
+  otherCPU   = host.busyCores - sum(a.observed.cpu for a in active)
+  activeCPU  = sum(max(min(cpuBudget, a.predicted.cpu), a.observed.cpu) for a in active) + heldLeaseCPU
+  if host.totalMemory - otherMem - activeMem - candidate.predicted.memory < memReserve:
+    return WAIT("would leave less than H% memory free")
+  if otherCPU + activeCPU + candidate.predicted.cpu > cpuBudget:
+    return WAIT("would leave less than H% CPU idle")
   if host.diskFree < max(1 GiB, memReserve): return WAIT("disk")
   return mode == adaptive ? ADMIT : SHADOW_ADMIT
 ```
 
-Ordering, lane priority, head-of-line fairness and the 60 s starvation rule in `admit` (`scheduler_controller.go:646`) are unchanged. Leases keep `leaseDecision`, using the new reserve and budget. Required tests include one where an unknown head job blocks a fitting known job behind it, and then starts when a floor slot frees.
+The memory check is today's `memoryFits` with growth written out (`scheduler.go:259-279`): free memory minus each active job's remaining growth to its predicted peak. Ordering, lane priority, head-of-line fairness and the 60 s starvation rule in `admit` (`scheduler_controller.go:646`) are unchanged. Leases keep `leaseDecision`, using the new reserve and budget.
 
 ### 5.7 Code touched
 
 - `internal/backend/scheduler.go`: `hostHeadroom`, `resourceDecision`, `schedulingPermit`, `SetSchedulingMode`.
-- `scheduler_controller.go`: `Tick`, `admit`, the brake state and `host_minutes`.
+- `scheduler_controller.go`: `Tick`, `admit`, the brake state, pacing and `host_minutes`.
+- `profiles_prediction.go`: the `confident` flag.
 - New `resource_settings.go`, plus `settings` in `cli.go`.
 - `ResourceDecision` is removed with the signature change. It is exported but used only by `scheduler_test.go`.
-- `docs/adaptive-scheduling.md` drops "does not autonomously raise concurrency limits" and documents the floor and ceiling.
+- `docs/adaptive-scheduling.md` drops "does not autonomously raise concurrency limits" and documents the floor and extras.
 
 ## 6. Queue-length advisor (R12)
 
@@ -323,7 +339,7 @@ Within a category, processes are grouped by the outermost `*.app` bundle name, o
 
 `agent-heavy assist report --json` builds the assist report from the typed wire data. It contains:
 
-- **Machine**: memory, cores, headroom settings, parallel limit, ceiling and mode.
+- **Machine**: memory, cores, headroom settings, parallel limit and mode.
 - **Advisor**: the signals and current advice.
 - **Pressure history**: brake and pressure minute counts for 7 days.
 - **Hogs**: categories and sizes, only when hogs are currently shown.
@@ -525,7 +541,7 @@ The inspector shows the command summary, timing, prediction against observed pea
 Settings opens with Command-comma, from the panel gear and from the palette. Groups:
 
 - **General**: launch at login, and the Dock icon while the window is open.
-- **Queue**: parallel limit, scheduling mode (Fixed or Adaptive), adaptive ceiling, and headroom sliders for memory and CPU.
+- **Queue**: parallel limit, scheduling mode (Fixed or Adaptive), and headroom sliders for memory and CPU.
 - **Agents**: the runner registry, with install or remove of instructions per harness and the assist command per runner.
 - **Phone access**: the existing `RemoteAccessSettings`.
 - **Updates and About**: the existing `QueueUpdatesSettings`.
@@ -560,7 +576,7 @@ The app requests nothing at launch. Settings > Permissions shows:
 - **Queue** adds drain, undrain and resume, which closes today's parity gap.
 - **Learning** merges and splits with selection plus **Merge into...** and **Split out** buttons. There is no drag and drop on the web.
 - **System** shows the meters, advice, hogs and suggestions, each suggestion with its source as plain text. Apply is limited as in section 8.5.
-- **Settings** exposes only the limit, mode, ceiling and headroom.
+- **Settings** exposes only the limit, mode and headroom.
 
 The assist command, the runner registry and Ask agent are absent, because a remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
 
@@ -730,7 +746,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 | 1a | `main` | 1b, 2, 4b, 5a (shell only) | Typed learning wire schema, glossary entries, `AGENTS.md` rule and map |
 | 1b | 1a | 1a, 2 | Bounded cut pass, lint glob, em dash check, Swift test support |
 | 2 | 1b | 1a, 1b | Update re-adopt |
-| 3a | 2 | 3b | Admission: settings, floor, ceiling, headroom, swap brake, retire `shadow` |
+| 3a | 2 | 3b | Admission: settings, floor, confident extras, headroom, swap brake, retire `shadow` |
 | 3b | 3a | 3a | Tags, features, cache state, significance, `split-by` |
 | 3c | 3b | 4a | Queue advisor |
 | 4a | 3c | 3c, 4b | Resource hogs |
@@ -778,7 +794,12 @@ The stack merges in table order. "Parallel with" means development can start at 
 - **Tests**:
   - The decision table, rewritten from `scheduler_test.go`, covering unknown actives and an unknown head job.
   - The brake state machine with timed samples, including restart.
-  - Real-daemon tests for the floor under pressure, for admission above the limit when the job fits, for the ceiling default `min(8, limit + 2)`, and for an unknown head job.
+  - Real-daemon tests:
+    - the floor runs under pressure and when its jobs alone breach the headroom;
+    - a confident job above the limit starts only when its margined peak fits after the active jobs' predicted peaks;
+    - more than ten small confident jobs all start above limit 2, at most one per controller interval;
+    - a low-confidence job never starts above the limit and runs in the next floor slot;
+    - an unknown head job blocks extras behind it.
 - **Evidence**: test logs, plus a 30-minute local run with real builds showing the decisions.
 - **Risks**: underestimated peaks above the floor, and the change of the default reserve from 15 to 10 percent.
 
@@ -852,8 +873,8 @@ The stack merges in table order. "Parallel with" means development can start at 
 Resolved by the manager after the advisor review:
 
 1. **"Learn only" is retired.** Fixed mode records the same shadow decisions, and the UI shows Fixed and Adaptive plus an always-on learning status.
-2. **The adaptive ceiling** defaults to `min(8, limit + 2)` while unset. The operator can set it from the limit up to 8.
-3. **The floor runs under critical memory pressure**, like fixed mode. The status pill, panel and System section show the brake and pressure state, and the advisor recommends a lower limit when queue jobs cause it.
+2. **No adaptive ceiling.** The owner overruled the ceiling. Extras have no fixed upper bound. They start only when every check in section 5.6 holds: the job is confident, its margined peak fits the remaining RAM and CPU headroom after the active jobs' predicted peaks, every active job is measured, and the swap brake is released. One extra starts per controller interval, as pacing.
+3. **The floor wins over headroom.** R5 ("keep 10% free at all times") and R11 ("at least the limit in parallel") conflict when the floor jobs alone breach the headroom, or the Mac is under critical pressure. The floor behaves as fixed mode and keeps running. Headroom and the swap brake govern only extras. The status pill, panel and System section show "Running over headroom" and the brake and pressure state, and the advisor recommends a lower limit when queue jobs cause it.
 4. **MCP is deferred** to a follow-up. The read-only CLI surface (section 8.6) ships now.
 5. **Materials now, Liquid Glass later**, after a toolchain bump past Xcode 16.4.
 6. **The assist report is pseudonymous by default**, covering project names, group labels and workload titles, with one per-run toggle.

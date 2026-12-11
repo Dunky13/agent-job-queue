@@ -11,11 +11,14 @@ The decision:
 - **Headroom.** The operator sets a percentage of memory and of CPU that admission keeps free. Both default to 10 percent, and memory never drops below 1 GiB. Swap is never counted as free memory.
 - **Swap brake (D1).** Swap is a separate brake. It engages on a swap-out rate above 1 MiB/s, a sustained swap-in rate above 4 MiB/s, or swap growth of 256 MiB within a minute. It releases after 30 calm seconds, and it starts engaged until the controller has observed a full minute.
 - **Floor.** The parallel limit is a floor. Below it the daemon dispatches exactly as in fixed mode, and adaptive no longer stashes queued jobs.
-- **Extra capacity.** Above the floor, the controller starts one more job per tick, up to an adaptive ceiling. The ceiling defaults to `min(8, limit + 2)`.
-  - The job must be a known workload, and every active job must be fully measured with at least 3 samples.
-  - An unknown job at the head of the queue blocks extra starts behind it, so it takes the next floor slot.
-  - The host sample must be fresh, pressure normal and the brake released.
-  - The job's predicted peak, with today's 1.25 or 1.5 margin, must leave the headroom free.
+- **Extras.** Above the floor, adaptive runs extra jobs only when it is confident the Mac can handle them. It is fixed mode plus whatever fits in the remaining headroom, with no count cap. An extra starts only when all of these hold:
+  - The job is confident: an exact estimate at medium or high confidence, or a family estimate borrowed from at least 5 recent parameter-matched sibling runs.
+  - Its predicted peak, with today's 1.25 or 1.5 margin, fits the remaining RAM and CPU headroom after reserving the predicted peaks of all active jobs.
+  - Every active job is measured, and any active job that is not confident has at least 3 samples.
+  - The swap brake is released, memory pressure is normal and the host sample is fresh.
+  - The head waiting job is confident. An unconfident head job blocks extras, so it takes the next floor slot.
+- **Pacing.** At most one extra starts per controller interval (about 2 s), so each start shows in the samples before the next decision. This is pacing, not a cap.
+- **Unknown jobs.** Unknown and low-confidence jobs run only within the floor, exactly as in fixed mode.
 - **Learning in every mode.** Fixed mode records the decisions adaptive would have made, and the separate "Learn only" mode is retired.
 
 The thresholds and pseudocode are in the [spec](../specs/learning-adaptive-redesign.md#5-admission-r4-r5-r6-r11-d1).
@@ -23,9 +26,9 @@ The thresholds and pseudocode are in the [spec](../specs/learning-adaptive-redes
 ## Consequences
 
 - Adaptive scheduling never runs fewer jobs than fixed scheduling at the same limit. When the controller is down, adaptive degrades to fixed instead of holding everything.
-- Adaptive may now raise concurrency above the operator's limit, up to the ceiling. This reverses the old contract in `docs/adaptive-scheduling.md` that the controller "does not autonomously raise concurrency limits".
+- Adaptive may now run more jobs than the operator's limit, with no fixed upper bound; only confidence and measured headroom limit extras. This reverses the old contract in `docs/adaptive-scheduling.md` that the controller "does not autonomously raise concurrency limits".
 - The default memory reserve drops from 15 to 10 percent and the CPU budget rises from 80 to 90 percent, matching the owner's example. Operators who want the old margins set them.
-- The floor runs even under critical memory pressure. The app shows the brake and pressure state, and queue advice recommends a lower limit when queue jobs cause it. Queue advice only suggests; it never changes the limit itself.
+- R5 (keep the headroom free at all times) and R11 (run at least the limit) conflict when the floor's jobs alone breach the headroom. The floor wins and behaves as fixed mode, and the app shows when the floor is running over headroom. The floor also runs under critical memory pressure. The app shows the brake and pressure state, and queue advice recommends a lower limit when queue jobs cause it. Queue advice only suggests; it never changes the limit itself.
 - New settings live in `state/resource-settings.json`. `scheduling.json` keeps its two keys so an older worker can still read it.
 - A `scheduling.json` written as `shadow` reads as `fixed`.
 
@@ -33,4 +36,5 @@ The thresholds and pseudocode are in the [spec](../specs/learning-adaptive-redes
 
 - **Count swap as available memory, or subtract swap used from headroom.** macOS keeps stale swap for hours, so the level says little about current pressure, while rates and growth do.
 - **Keep the limit as a hard ceiling and only hold jobs back.** This contradicts R11 and gives no way to use spare capacity, which R4 asks for.
+- **Cap extras with an adaptive ceiling, such as `min(8, limit + 2)`.** The owner rejected it: a count cap turns away small known jobs that clearly fit, and confidence plus measured headroom already bound the risk.
 - **Apply headroom and the brake to every job, including the floor.** This is safer under pressure, but adaptive could then run fewer jobs than fixed, which the owner ruled out.
