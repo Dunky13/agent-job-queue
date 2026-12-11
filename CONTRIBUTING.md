@@ -1,6 +1,6 @@
 # Contributing
 
-Use Go 1.26.11+, Node.js 26.12.1+, macOS 15+, and Xcode command-line tools. Building the native apps and the Darwin resource sampler requires the macOS SDK. The distributed app includes universal Apple Silicon and Intel binaries, so installed users need neither Xcode nor a Go toolchain. Builds and tests do not use Python or uv; only optional asset generators, such as the README banner generator below, use Python 3.
+Use Go 1.26.12+, Node.js 26.12.1+, macOS 15+, and Xcode command-line tools. Building the native apps and the Darwin resource sampler requires the macOS SDK. The distributed app includes universal Apple Silicon and Intel binaries, so installed users need neither Xcode nor a Go toolchain. Builds and tests do not use Python or uv; only optional asset generators, such as the README banner generator below, use Python 3.
 
 ```sh
 brew install go actionlint shellcheck
