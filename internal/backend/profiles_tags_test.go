@@ -335,6 +335,11 @@ func TestCatalogFiltersByToolConfidenceAndFindings(t *testing.T) {
 	if e != nil || catalog.Profiles[0].ID != group || !slices.Equal(catalog.Profiles[0].SignificantFeatures, []string{"scope:all", "scope:subset"}) {
 		t.Fatalf("summary: %+v %v", catalog, e)
 	}
+	// A member's own title, such as a --label, finds its group.
+	labelled := observeClassified(t, store, "labelled", "project", "Nightly smoke", "pnpm", "repository")
+	if found, e := store.CatalogFiltered(0, 10, "smoke", ProfileFilter{}); e != nil || found.Total != 1 || found.Profiles[0].ID != matchID(t, store, labelled) {
+		t.Fatalf("title search: %+v %v", found, e)
+	}
 	var out, errs bytes.Buffer
 	if code := LearningCLI(g, []string{"list", "--tool", "go", "--confidence=unknown", "--significant", "--json"}, nil, &out, &errs); code != 0 {
 		t.Fatal(out.String(), errs.String())

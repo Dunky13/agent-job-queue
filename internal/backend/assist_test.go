@@ -60,7 +60,7 @@ func TestAssistReportRedactsSecrets(t *testing.T) {
 	revealed := []string{"deploy-alice-prod", "customer-acme", "acme-secret-project", "other-private-repo", "LABELSECRET", "ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "private", "bob", "/srv"}
 	longHash := regexp.MustCompile(`[0-9a-f]{9,}`)
 	for _, names := range []bool{false, true} {
-		report, groups, workloads, e := assistReportOf(store, "fixture-machine", assistSnapshot(), wire.Settings{HeadroomCPU: 10, HeadroomMemory: 20}, advice, names)
+		report, groups, workloads, _, e := assistReportOf(store, "fixture-machine", assistSnapshot(), wire.Settings{HeadroomCPU: 10, HeadroomMemory: 20}, advice, names)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -142,6 +142,17 @@ func TestAssistReportTextState(t *testing.T) {
 	}
 }
 
+func TestAssistToolKeepsTheLearningVocabulary(t *testing.T) {
+	for _, tool := range []string{"javascript", "swift", "shell", "go", "docker", "xcode"} {
+		if got := assistTool(tool); got != tool {
+			t.Errorf("%s reported as %s", tool, got)
+		}
+	}
+	if got := assistTool("curl"); got != "other" {
+		t.Error("an unknown tool reached the report:", got)
+	}
+}
+
 func TestAssistParse(t *testing.T) {
 	valid := `{"version":1,"summary":"Two groups look alike.","suggestions":[
 		{"kind":"merge","title":"Share","rationale":"Same peak.","groups":["g1","g2"]},
@@ -157,6 +168,23 @@ func TestAssistParse(t *testing.T) {
 	fenced := "Here you go:\n```json\n{\"version\":1,\"summary\":\"old\",\"suggestions\":[]}\n```\nBetter:\n```json\n" + valid + "\n```\nDone."
 	if result, e = ParseAssistOutput([]byte(fenced)); e != nil || result.Summary != "Two groups look alike." {
 		t.Fatalf("the last fenced block must win: %v %+v", e, result)
+	}
+	answer := `{"version":1,"summary":"ok","suggestions":[{"kind":"note","title":"T","rationale":"Use {braces}.","groups":[]}]}`
+	for name, raw := range map[string]string{
+		"prose before":      "Here is my answer {as asked}:\n" + answer,
+		"text after":        answer + "\nHope this helps.",
+		"bare fence":        "```\n" + answer + "\n```",
+		"uppercase fence":   "```JSON\n" + answer + "\n```\nDone.",
+		"fence after shell": "```sh\necho {}\n```\n```json\n" + answer + "\n```",
+		"unclosed fence":    "```json\n" + answer,
+	} {
+		if result, e = ParseAssistOutput([]byte(raw)); e != nil || result.Summary != "ok" || result.Suggestions[0].Groups != nil && len(result.Suggestions[0].Groups) > 0 {
+			t.Errorf("%s: %v %+v", name, e, result)
+		}
+	}
+	pin := `{"version":1,"summary":"","suggestions":[{"kind":"pin","title":"T","rationale":"R","groups":["g1"],"feature":"flag:flag-2","pin":"ignored"},{"kind":"pin","title":"T","rationale":"R","groups":["g1"],"feature":"flag:-race","pin":"significant","workload":""}]}`
+	if result, e = ParseAssistOutput([]byte(pin)); e != nil || result.Suggestions[0].Feature != "flag:flag-2" || result.Suggestions[1].Pin != pinSignificant {
+		t.Fatalf("pin answer: %v %+v", e, result)
 	}
 	suggestion := func(fields string) string {
 		return `{"version":1,"summary":"","suggestions":[{"title":"T","rationale":"R",` + fields + `}]}`
@@ -194,6 +222,14 @@ func TestAssistParse(t *testing.T) {
 		"headroom none":    suggestion(`"kind":"headroom"`),
 		"headroom high":    suggestion(`"kind":"headroom","cpuPercent":90`),
 		"headroom groups":  suggestion(`"kind":"headroom","memoryPercent":20,"groups":["g1"]`),
+		"two objects":      "{}\n" + valid,
+		"two in a fence":   "```json\n" + valid + " {}\n```",
+		"merge none":       suggestion(`"kind":"merge","groups":[]`),
+		"pin no feature":   suggestion(`"kind":"pin","groups":["g1"],"pin":"ignored"`),
+		"pin bad feature":  suggestion(`"kind":"pin","groups":["g1"],"feature":"--token=abc","pin":"ignored"`),
+		"pin bad value":    suggestion(`"kind":"pin","groups":["g1"],"feature":"flag:-race","pin":"maybe"`),
+		"pin two groups":   suggestion(`"kind":"pin","groups":["g1","g2"],"feature":"flag:-race","pin":"ignored"`),
+		"note with pin":    suggestion(`"kind":"note","pin":"ignored"`),
 	} {
 		if _, e := ParseAssistOutput([]byte(raw)); e == nil {
 			t.Errorf("%s: accepted %s", name, raw)
@@ -284,7 +320,7 @@ func TestAssistCommands(t *testing.T) {
 
 // TestAssistContractGolden writes the prepare and parse output the Swift tests decode.
 func TestAssistContractGolden(t *testing.T) {
-	report, groups, workloads, e := assistReportOf(assistSecretStore(t), "fixture-machine", assistSnapshot(), wire.Settings{HeadroomCPU: 10, HeadroomMemory: 20}, wire.Advice{Action: "keep", Reason: "The limit fits."}, false)
+	report, groups, workloads, features, e := assistReportOf(assistSecretStore(t), "fixture-machine", assistSnapshot(), wire.Settings{HeadroomCPU: 10, HeadroomMemory: 20}, wire.Advice{Action: "keep", Reason: "The limit fits."}, false)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -293,7 +329,7 @@ func TestAssistContractGolden(t *testing.T) {
 		t.Fatal(e)
 	}
 	claude, _ := integrationLookup("claude")
-	prepared := wire.AssistPrepared{Command: append([]string{"/usr/local/bin/claude"}, claude.assistPreset...), Groups: groups, Machine: report.Machine, Preset: true, Prompt: prompt, Revision: report.Revision,
+	prepared := wire.AssistPrepared{Command: append([]string{"/usr/local/bin/claude"}, claude.assistPreset...), Features: features, Groups: groups, Machine: report.Machine, Preset: true, Prompt: prompt, Revision: report.Revision,
 		Runner: "claude", Runners: []wire.AssistRunner{{ID: "codex", Name: "Codex"}, {ID: "claude", Name: "Claude Code"}}, Workloads: workloads}
 	result, e := ParseAssistOutput([]byte(`{"version":1,"summary":"Two groups look alike.","suggestions":[
 		{"kind":"merge","title":"Share learning","rationale":"Same peak memory.","groups":["g1","g2"]},
@@ -301,7 +337,8 @@ func TestAssistContractGolden(t *testing.T) {
 		{"kind":"label","title":"Rename","rationale":"Clearer.","groups":["g3"],"label":"Go tests"},
 		{"kind":"limit","title":"Lower the limit","rationale":"Memory pressure.","limit":2},
 		{"kind":"headroom","title":"Keep more free","rationale":"Swap.","memoryPercent":25,"cpuPercent":15},
-		{"kind":"note","title":"<b>Browser</b>","rationale":"Close tabs."}]}`))
+		{"kind":"note","title":"<b>Browser</b>","rationale":"Close tabs."},
+		{"kind":"pin","title":"Size apart","rationale":"Uses more memory.","groups":["g1"],"feature":"script:script-1","pin":"significant"}]}`))
 	if e != nil {
 		t.Fatal(e)
 	}

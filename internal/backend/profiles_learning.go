@@ -267,7 +267,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			return e
 		}
 		all := []wire.Profile{}
-		memberProjects := map[string][]string{}
+		memberNames := map[string][]string{}
 		for id, profile := range profiles {
 			summary, e := profileSummary(profile, groups[id])
 			if e != nil {
@@ -278,7 +278,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			}
 			all = append(all, summary)
 			for _, member := range groups[id].members {
-				memberProjects[id] = append(memberProjects[id], profileFold(text(member["project"])))
+				memberNames[id] = append(memberNames[id], profileFold(text(member["project"])), profileFold(text(member["title"])))
 			}
 		}
 		collapsed := map[string]bool{}
@@ -292,12 +292,12 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			if filter.Project != "" && summary.Project != filter.Project || filter.Operation != "" && summary.Operation != filter.Operation || filter.OtherProjects && !collapsed[summary.Project] || filter.Tool != "" && summary.Tool != filter.Tool || filter.Confidence != "" && summary.Confidence != filter.Confidence || filter.Significant && len(summary.SignificantFeatures) == 0 {
 				continue
 			}
-			// Search also matches any member project, so groups behind a truncated project list stay reachable.
-			if needle == "" || strings.Contains(profileFold(summary.Label), needle) || strings.Contains(id, needle) || profileAnyContains(memberProjects[id], needle) {
+			// Search also matches member projects and titles, such as a --label.
+			if needle == "" || strings.Contains(profileFold(summary.Label), needle) || strings.Contains(id, needle) || profileAnyContains(memberNames[id], needle) {
 				entries = append(entries, summary)
 			}
 		}
-		// With a search, groups whose own label or id matches come before those matched only through a member project.
+		// With a search, groups whose own label or id matches come before those matched only through a member.
 		direct := func(entry wire.Profile) bool {
 			return needle == "" || strings.Contains(profileFold(entry.Label), needle) || strings.Contains(entry.ID, needle)
 		}

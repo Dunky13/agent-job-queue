@@ -268,7 +268,7 @@ struct LearningEdit: Encodable, Sendable {
 private struct LearningSplit: Encodable { let revision: Int; let family: String }
 private struct LearningReset: Encodable { let revision: Int; let confirm: Bool }
 /// Clearing a pin sends an explicit null.
-private struct LearningPin: Encodable {
+struct LearningPin: Encodable {
     let revision: Int
     let feature: String
     let pin: LearningSignificance.Pin?

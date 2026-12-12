@@ -359,7 +359,7 @@ Nothing is sent without that click, every time. The app starts the harness itsel
 
 ### 8.4 Output contract
 
-The harness must print one JSON object, optionally inside a fenced `json` block; the last such block wins. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes it strictly into `wire.AssistResult`, with unknown fields and trailing data refused:
+The harness is asked for one JSON object. It may be bare or in a code fence, with text around it; with fences, the last block holding an object wins, and without them the answer must hold exactly one object. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes that object strictly into `wire.AssistResult`, with unknown fields refused and empty arrays treated as absent:
 
 ```json
 {
@@ -367,7 +367,7 @@ The harness must print one JSON object, optionally inside a fenced `json` block;
   "summary": "plain text, at most 2000 characters",
   "suggestions": [
     {
-      "kind": "merge | split | label | limit | headroom | note",
+      "kind": "merge | split | label | limit | headroom | pin | note",
       "title": "at most 120 characters, one line",
       "rationale": "1 to 1000 characters",
       "groups": ["g1", "g2"],
@@ -375,14 +375,16 @@ The harness must print one JSON object, optionally inside a fenced `json` block;
       "label": "Go tests",
       "limit": 2,
       "memoryPercent": 25,
-      "cpuPercent": 15
+      "cpuPercent": 15,
+      "feature": "flag:-race",
+      "pin": "significant"
     }
   ]
 }
 ```
 
 - At most 20 suggestions.
-- Each kind carries exactly its own fields: merge `groups` [from, into]; split `groups` [group] and `workload`; label `groups` [group] and `label`; limit `limit` (1 to 8); headroom `memoryPercent`, `cpuPercent` or both (5 to 50); note nothing else.
+- Each kind carries exactly its own fields: merge `groups` [from, into]; split `groups` [group] and `workload`; label `groups` [group] and `label`; limit `limit` (1 to 8); headroom `memoryPercent`, `cpuPercent` or both (5 to 50); pin `groups` [group], `feature` and `pin` (`significant` or `ignored`); note nothing else.
 - Ids must have the short-id form. They map back to real ids only inside the app, through the `assist prepare` result; an id the report did not hold cannot be applied.
 - A `note` is display-only.
 - Invalid output is shown as an error, with the first 2 KiB of the raw answer as plain text. Nothing is applied or stored.
@@ -395,7 +397,8 @@ Each valid suggestion shows its source (the harness name) and, unless it is a no
 - split: `profiles split GROUP` with `{revision, family}`;
 - label: `profiles edit GROUP` with `{revision, label}` and the group's current floors;
 - limit: `agent-heavy limit N`;
-- headroom: `agent-heavy settings set headroom.memory|headroom.cpu PERCENT`.
+- headroom: `agent-heavy settings set headroom.memory|headroom.cpu PERCENT`;
+- pin: `profiles significance GROUP` with `{revision, feature, pin}`. A pseudonymised script or flag feature maps back to the real one through the `features` map of `assist prepare`.
 
 Learning changes carry the report's revision, so a change made elsewhere since the report refuses as stale. The sheet advances its revision only when a response shows exactly its own change (revision plus one). Each suggestion is applied by its own click and once; there is no apply-all. The phone dashboard shows no suggestions and applies none.
 
