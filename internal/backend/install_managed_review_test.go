@@ -340,7 +340,7 @@ func TestManagedMenuJobWithoutDefinitionIsRefused(t *testing.T) {
 		return original(label)
 	}
 	before := installTreeWitness(t, i.home)
-	if err := m.run(t); err == nil || !strings.Contains(err.Error(), "restart your Mac") || !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
+	if err := m.run(t); err == nil || !strings.Contains(err.Error(), "Log out or restart your Mac") || !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
 		t.Fatal("orphaned menu job was not refused unchanged", err)
 	}
 	managedRequireNoServiceMutation(t, m.calls)

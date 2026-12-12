@@ -1376,25 +1376,6 @@ func (install *installer) quiesceManaged(ctx context.Context, p *managedPlan) er
 	return install.managedStopped(ctx)
 }
 
-// Disabling phone access only unblocks an upgrade that must still wait for the
-// queue to drain, so doing it earlier would only cut phone control of live jobs.
-func (install *installer) requirePhoneAccessDrained(ctx context.Context) error {
-	if !install.embeddedDefinition() {
-		return errors.New("Setup can only disable phone access for an installed queue service; disable it in the app's settings")
-	}
-	snapshot, err := install.managedSnapshot(ctx)
-	if err != nil {
-		return err
-	}
-	if obj(snapshot["tasks"]) == nil {
-		return errors.New("Invalid queue snapshot during phone access recovery")
-	}
-	if err := installRequireDrained(obj(snapshot["tasks"])); err != nil {
-		return err
-	}
-	return install.requireLegacyCleanup()
-}
-
 func (install *installer) executeManaged(ctx context.Context) error {
 	if err := install.managedPublicationAccess(); err != nil {
 		return err

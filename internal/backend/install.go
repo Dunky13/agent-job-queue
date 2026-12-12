@@ -169,7 +169,6 @@ func installCommandContext(ctx context.Context, args []string) (context.Context,
 func (install *installer) commandEnvironment(args []string) []string {
 	environment := envMap()
 	environment["PATH"] = install.path
-
 	managedRemote := len(args) == 2 && (args[1] == "disable" || args[1] == "migrate") && args[0] == filepath.Join(install.app, "Contents/MacOS/agent-remote")
 	if managedRemote {
 		// Recovery targets this installation, including when launched from a
@@ -995,7 +994,6 @@ func installReportFailure(output io.Writer, err error) {
 		fmt.Fprintln(output, "AGENT_QUEUE_SETUP_STATE:requires-review")
 	}
 	fmt.Fprintf(output, "Agent Queue setup: %v\n", err)
-
 }
 
 const installTestLayoutRequired = "Installer test mode requires a private test home: HOME must be \"User With Spaces\" in a canonical agent-queue-install-test-* folder, AGENT_QUEUE_INSTALL_TEST_TOOLS must be its tools sibling, and all three folders must be yours with mode 0700"

@@ -172,34 +172,6 @@ func TestInstallerAutomaticManagedCleanupUsesBundleOwnership(t *testing.T) {
 	}
 }
 
-func TestInstallerAutomaticRepairWaitsBeforeChangingPhoneAccess(t *testing.T) {
-	for _, action := range []string{"disable-phone-access"} {
-		t.Run(action, func(t *testing.T) {
-			stage, waits, repairs, installs := 0, 0, 0, 0
-			err := installRunApprovedRepair(context.Background(), func(context.Context) installPreflightReport {
-				report := approvedTestReport()
-				if stage < 2 {
-					report.Issues = append(report.Issues, approvedTestIssue("remote-migration", action))
-				}
-				if stage == 0 {
-					report.Issues = append(report.Issues, approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 7, Status: "Running"}))
-				}
-				return report
-			}, func(_ context.Context, got string, _ *int) error {
-				if stage != 1 || got != action {
-					t.Fatal("automatic repair changed state before drain")
-				}
-				repairs++
-				stage++
-				return nil
-			}, func(context.Context) error { installs++; return nil }, func(context.Context) error { waits++; stage++; return nil }, func(string) {})
-			if err != nil || waits != 1 || repairs != 1 || installs != 1 {
-				t.Fatalf("automatic repair failed: waits=%d repairs=%d installs=%d err=%v", waits, repairs, installs, err)
-			}
-		})
-	}
-}
-
 func TestInstallerApprovedRepairOptions(t *testing.T) {
 	args := []string{"--app-bundle", "/Applications/Agent Queue.app", "--repair-and-continue"}
 	if _, err := installParseOptions(args); err != nil {
@@ -245,7 +217,6 @@ func TestInstallerApprovedRepairKnownIssueContract(t *testing.T) {
 		{"pending-unavailable", approvedTestIssue("pending-installation", "reveal"), false},
 		{"pending-foreign-action", approvedTestIssue("service-definitions-missing", installFinishPending), false},
 		{"running app", installPreflightIssue{ID: "app-running", Title: "Agent Queue is running"}, false},
-		{"remote-migration", approvedTestIssue("remote-migration", "disable-phone-access"), true},
 		{"start", approvedTestIssue("service-not-ready", "repair-service"), true},
 		{"service-wait", approvedTestIssue("service-not-ready", "wait"), true},
 		{"cleanup", approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: 7, Status: "Cleanup pending"}), true},
@@ -294,7 +265,6 @@ func TestInstallerApprovedRepairSequencesThenInstalls(t *testing.T) {
 	reports := []installPreflightReport{
 		approvedTestReport(approvedTestIssue("service-definitions-missing", installRestoreServices)),
 		approvedTestReport(approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: 7, Status: "Done"})),
-		approvedTestReport(approvedTestIssue("remote-migration", "disable-phone-access")),
 		approvedTestReport(approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 8, Status: "Running"})),
 		approvedTestReport(),
 	}
@@ -319,7 +289,7 @@ func TestInstallerApprovedRepairSequencesThenInstalls(t *testing.T) {
 		}
 		return nil
 	}, func(string) {})
-	if err != nil || installs != 1 || waits != 3 || !reflect.DeepEqual(actions, []string{installRestoreServices, "cleanup-job", "disable-phone-access"}) {
+	if err != nil || installs != 1 || waits != 3 || !reflect.DeepEqual(actions, []string{installRestoreServices, "cleanup-job"}) {
 		t.Fatalf("unexpected automatic setup actions=%v waits=%d installs=%d error=%v", actions, waits, installs, err)
 	}
 }
@@ -446,12 +416,11 @@ func TestInstallerApprovedRepairRealMissingFilesAndDefaultConsent(t *testing.T) 
 
 func TestInstallerApprovedRepairPriorityAndLimit(t *testing.T) {
 	issues := []installPreflightIssue{
-		approvedTestIssue("remote-migration", "disable-phone-access"),
 		approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: 7, Status: "Done"}),
 		approvedTestIssue("service-not-ready", "repair-service"),
 		approvedTestIssue("service-definitions-missing", installRestoreServices),
 	}
-	for _, expected := range []string{installRestoreServices, "repair-service", "cleanup-job", "disable-phone-access"} {
+	for _, expected := range []string{installRestoreServices, "repair-service", "cleanup-job"} {
 		step, err := installApprovedNext(approvedTestReport(issues...))
 		if err != nil || step.action != expected {
 			t.Fatalf("priority=%s, want=%s, error=%v", step.action, expected, err)

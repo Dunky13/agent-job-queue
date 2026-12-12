@@ -117,7 +117,7 @@ func installParseOptions(args []string) (installOptions, error) {
 	if options.repairAndContinue && (options.preflight || options.recovery != "") {
 		return options, usage
 	}
-	if options.recovery != "" && !slices.Contains([]string{"cleanup-job", "repair-service", "disable-phone-access", installRestoreServices, installFinishPending}, options.recovery) {
+	if options.recovery != "" && !slices.Contains([]string{"cleanup-job", "repair-service", installRestoreServices, installFinishPending}, options.recovery) {
 		return options, usage
 	}
 	if options.recovery != "" && (options.recovery == "cleanup-job") != (options.jobID != nil) {
@@ -135,7 +135,6 @@ func installAction(id string) installRecoveryAction {
 		"repair-service":       {ID: "repair-service", Title: "Start verified service"},
 		installRestoreServices: {ID: installRestoreServices, Title: "Restore verified service files", Destructive: true},
 		installFinishPending:   {ID: installFinishPending, Title: "Finish the retained pending installation", Destructive: true},
-		"disable-phone-access": {ID: "disable-phone-access", Title: "Disable phone access and continue"},
 
 		"review-configuration": {ID: "review-configuration", Title: "Review configuration"},
 		"reveal":               {ID: "reveal", Title: "Show affected file"},
@@ -325,8 +324,11 @@ func (install *installer) preflight(ctx context.Context) installPreflightReport 
 		return report
 	}
 	var preGo *installPreGoError
-	if errors.As(install.refusePreGo(), &preGo) {
+	if err := install.refusePreGo(); errors.As(err, &preGo) {
 		report.add("pre-go-install", "Remove the old install, then reinstall", preGo.Error(), preGo.trace, "download-release", "reveal")
+		return report
+	} else if err != nil {
+		report.add("configuration-invalid", "Cannot check for a pre-Go install", err.Error(), install.launch, "reveal")
 		return report
 	}
 	identity, err := install.validateBundle()
@@ -418,7 +420,7 @@ func (install *installer) preflightServices(ctx context.Context, report installP
 			report.add("service-configuration", "Review loaded background service ownership", detail, install.launch, "reveal")
 		}
 	}
-	if enabled, err := install.remoteEnabled(); err != nil {
+	if _, err := install.remoteEnabled(); err != nil {
 		report.add("configuration-invalid", "Review phone access configuration", err.Error(), filepath.Join(install.config, "remote.json"), "reveal")
 	} else {
 		_, loaded, inspectErr := install.inspectService(ctx, "io.went.agent-remote")
@@ -428,10 +430,6 @@ func (install *installer) preflightServices(ctx context.Context, report installP
 			// The explicit service-file recovery must finish before phone recovery.
 		} else if loaded && install.validatePhoneAccessRecovery(ctx) != nil {
 			report.add("service-configuration", "Review loaded phone access ownership", "The loaded phone access service does not match a safe canonical definition. Setup will not stop it or replace its configuration.", filepath.Join(install.launch, "io.went.agent-remote.plist"), "reveal")
-		} else if enabled {
-			if exists, _ := pathExists(filepath.Join(install.state, "remote/error.json")); exists {
-				report.add("remote-migration", "Phone access needs attention", "Review phone service diagnostics, or disable phone access and finish upgrading. Credentials and trusted certificates will be preserved. Disabling is allowed only after jobs and cleanup have finished.", filepath.Join(install.state, "remote/error.json"), "reveal", "disable-phone-access")
-			}
 		}
 	}
 	if install.embeddedDefinition() && servicesSafe {
@@ -554,7 +552,7 @@ func installValidateRecoveryFiles(g *Gate, id int) error {
 }
 
 func (install *installer) recover(ctx context.Context, action string, jobID *int) error {
-	if !slices.Contains([]string{"cleanup-job", "repair-service", "disable-phone-access", installRestoreServices, installFinishPending}, action) {
+	if !slices.Contains([]string{"cleanup-job", "repair-service", installRestoreServices, installFinishPending}, action) {
 		return errors.New("Unsupported installation recovery action")
 	}
 	if (action == "cleanup-job") != (jobID != nil) {
@@ -632,14 +630,6 @@ func (install *installer) recover(ctx context.Context, action string, jobID *int
 		return errors.New("The selected recovery is no longer offered; check the current installation again")
 	}
 	switch action {
-	case "disable-phone-access":
-		if err := install.validatePhoneAccessRecovery(ctx); err != nil {
-			return err
-		}
-		if err := install.requirePhoneAccessDrained(ctx); err != nil {
-			return err
-		}
-		return install.runRemote(ctx, "disable")
 	case "repair-service":
 		if !install.embeddedDefinition() {
 			return errors.New("Only an installed Go service can be started by this recovery")

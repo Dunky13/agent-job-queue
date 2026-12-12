@@ -56,11 +56,11 @@ func TestInstallerPreflightCollectsIndependentBlockersWithoutMutation(t *testing
 	f := installTestFixture(t)
 	installOlderEmbeddedBlocked(t, f.installer)
 	integrationTestWrite(t, filepath.Join(f.installer.config, "remote.json"), []byte(`{"enabled":true}`))
-	integrationTestWrite(t, filepath.Join(f.installer.state, "remote/error.json"), []byte(`{"error":"fixture"}`))
+	holdInstallLock(t, f.installer.state, "install.lock")
 	before := installTreeWitness(t, f.installer.home)
 	report := f.installer.preflight(context.Background())
 	ids := preflightIDs(report)
-	for _, id := range []string{"remote-migration", "service-not-ready"} {
+	for _, id := range []string{"installer-busy", "service-not-ready"} {
 		if !ids[id] {
 			t.Errorf("missing independent blocker %s: %+v", id, report)
 		}
@@ -164,12 +164,12 @@ func TestInstallerPreflightOffersStoppedServiceStart(t *testing.T) {
 }
 
 func TestInstallerRecoveryArgumentParserRejectsAmbiguity(t *testing.T) {
-	for _, suffix := range [][]string{{"--preflight"}, {"--json"}, {"--recover", ""}, {"--recover", "unknown"}, {"--recover", "wait"}, {"--recover", "cleanup-job"}, {"--recover", "repair-service", "--job-id", "1"}, {"--recover", "cancel-job", "--job-id", "1"}, {"--recover", "reset-callback"}, {"--disable-phone-access"}, {"--keep-custom-callback"}, {"--recover", "cleanup-job", "--job-id", "1", "--job-id", "2"}} {
+	for _, suffix := range [][]string{{"--preflight"}, {"--json"}, {"--recover", ""}, {"--recover", "unknown"}, {"--recover", "wait"}, {"--recover", "cleanup-job"}, {"--recover", "repair-service", "--job-id", "1"}, {"--recover", "cancel-job", "--job-id", "1"}, {"--recover", "reset-callback"}, {"--disable-phone-access"}, {"--recover", "disable-phone-access"}, {"--keep-custom-callback"}, {"--recover", "cleanup-job", "--job-id", "1", "--job-id", "2"}} {
 		if _, err := installParseOptions(append([]string{"--app-bundle", "/Applications/Agent Queue.app"}, suffix...)); err == nil {
 			t.Fatalf("ambiguous recovery accepted: %v", suffix)
 		}
 	}
-	for _, suffix := range [][]string{{"--preflight", "--json"}, {"--recover", "cleanup-job", "--job-id", "7"}, {"--recover", "repair-service"}, {"--recover", "disable-phone-access"}} {
+	for _, suffix := range [][]string{{"--preflight", "--json"}, {"--recover", "cleanup-job", "--job-id", "7"}, {"--recover", "repair-service"}} {
 		if _, err := installParseOptions(append([]string{"--app-bundle", "/Applications/Agent Queue.app"}, suffix...)); err != nil {
 			t.Fatalf("valid recovery rejected: %v", err)
 		}
@@ -263,66 +263,5 @@ func TestInstallerPreflightSharedNativeWireFixture(t *testing.T) {
 	}
 	if !reflect.DeepEqual(expected, actual) {
 		t.Fatalf("Go encoding changed the native contract:\n%s\n%s", raw, encoded)
-	}
-}
-
-func TestInstallerRecoveryPhoneAccessPreservesCredentials(t *testing.T) {
-	f := installTestFixture(t)
-	installOlderEmbeddedBlocked(t, f.installer)
-	path := filepath.Join(f.installer.config, "remote.json")
-	integrationTestWrite(t, path, []byte(`{"enabled":true,"password_hash":"retained hash","secret_key":"retained secret","port":8743}`))
-	certificate := filepath.Join(f.installer.state, "remote/caddy/pki/authorities/local/root.crt")
-	integrationTestWrite(t, certificate, []byte("retained CA"))
-	calls := 0
-	command := f.installer.command
-	f.installer.command = func(ctx context.Context, args []string) ([]byte, error) {
-		if args[0] == filepath.Join(f.installer.app, "Contents/MacOS/agent-remote") {
-			calls++
-			if len(args) != 2 || args[1] != "disable" {
-				t.Fatalf("unexpected remote recovery command: %v", args)
-			}
-			settings, err := ReadPrivate(path)
-			if err != nil {
-				return nil, err
-			}
-			settings["enabled"] = false
-			integrationTestWrite(t, path, mustMetadataJSON(t, settings))
-			return nil, nil
-		}
-		return command(ctx, args)
-	}
-	{
-		if err := f.installer.recover(context.Background(), "disable-phone-access", nil); err == nil || calls != 0 {
-			t.Fatalf("healthy access could be disabled as a workaround: %v", err)
-		}
-		integrationTestWrite(t, filepath.Join(f.installer.state, "remote/error.json"), []byte(`{"error":"fixture remote migration failure"}`))
-	}
-	f.tasks = Object{"4": Object{"id": 4, "status": Object{"Running": Object{}}}}
-	var drain *installDrainPendingError
-	if err := f.installer.recover(context.Background(), "disable-phone-access", nil); !errors.As(err, &drain) || calls != 0 {
-		t.Fatalf("phone access was disabled while jobs drain: %v", err)
-	}
-	f.tasks = Object{}
-	var cleanup *installCleanupPendingError
-	if err := f.installer.recover(context.Background(), "disable-phone-access", nil); !errors.As(err, &cleanup) || calls != 0 {
-		t.Fatalf("phone access was disabled before job cleanup: %v", err)
-	}
-	// Cleanup finishing between the review and the disable lets it proceed.
-	f.installer.queueSnapshot = func(context.Context) (Object, error) {
-		return f.snapshot(), os.Remove(filepath.Join(f.installer.state, "receipts/9.json"))
-	}
-	if err := f.installer.recover(context.Background(), "disable-phone-access", nil); err != nil {
-		t.Fatal(err)
-	}
-	settings, err := ReadPrivate(path)
-	if err != nil || settings["enabled"] != false || settings["password_hash"] != "retained hash" || settings["secret_key"] != "retained secret" || calls != 1 || string(integrationTestRead(t, certificate)) != "retained CA" {
-		t.Fatalf("remote recovery changed credentials or CA: %+v %v", settings, err)
-	}
-}
-
-func TestInstallerPhoneAccessDrainRefusesWithoutInstalledService(t *testing.T) {
-	f := installTestFixture(t)
-	if err := f.installer.requirePhoneAccessDrained(context.Background()); err == nil || !strings.Contains(err.Error(), "installed queue service") {
-		t.Fatalf("phone access drain was assumed without a queue service: %v", err)
 	}
 }

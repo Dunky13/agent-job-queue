@@ -116,8 +116,6 @@ func TestInstallerPreflightReviewsStateBesideAnInvalidBundle(t *testing.T) {
 			f := installTestFixture(t)
 			i := f.installer
 			f.older(t)
-			integrationTestWrite(t, filepath.Join(i.config, "remote.json"), []byte(`{"enabled":true}`))
-			integrationTestWrite(t, filepath.Join(i.state, "remote/error.json"), []byte(`{"error":"fixture"}`))
 			if kind == "unmarked" {
 				info, err := readBundlePlist(filepath.Join(i.app, "Contents/Info.plist"))
 				if err != nil {
@@ -136,7 +134,7 @@ func TestInstallerPreflightReviewsStateBesideAnInvalidBundle(t *testing.T) {
 			f.calls = nil
 			report := i.preflight(context.Background())
 			ids := preflightIDs(report)
-			if !ids["payload-invalid"] || !ids["remote-migration"] || ids["managed-setup-blocked"] {
+			if !ids["payload-invalid"] || !ids["service-not-ready"] || ids["managed-setup-blocked"] {
 				t.Fatalf("invalid bundle did not get the detailed review: %+v", report)
 			}
 			wantMove := kind != "unmarked"

@@ -166,7 +166,7 @@ func TestManagedLifecycleOptionParsing(t *testing.T) {
 	if err != nil || !options.unregisterServices || options.preflight || options.recovery != "" {
 		t.Fatalf("valid lifecycle request %v: %+v %v", args, options, err)
 	}
-	for _, extra := range [][]string{{"--preflight", "--json"}, {"--preflight"}, {"--json"}, {"--recover", "disable-phone-access"}, {"--disable-phone-access"}, {"--repair-and-continue"}, {"--unregister-services"}} {
+	for _, extra := range [][]string{{"--preflight", "--json"}, {"--preflight"}, {"--json"}, {"--recover", "repair-service"}, {"--disable-phone-access"}, {"--repair-and-continue"}, {"--unregister-services"}} {
 		if _, err := installParseOptions(append(slices.Clone(args), extra...)); err == nil {
 			t.Fatal("invalid lifecycle combination accepted", args, extra)
 		}

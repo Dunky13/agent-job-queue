@@ -543,12 +543,12 @@ struct BootstrapTests {
                       .init(id: "cleanup-job", title: "Run verified cleanup", destructive: false),
                       .init(id: "wait", title: "Wait and continue", destructive: false)],
             jobs: [.init(id: 7, label: "Private fixture job", status: "Paused")])
-        let phoneIssue = QueueBootstrapIssue(id: "remote-migration", title: "Disable phone access", detail: "Credentials and certificates will be preserved.",
-            actions: [.init(id: "disable-phone-access", title: "Disable phone access and continue", destructive: false)])
-        let multiple = QueueBootstrapReport(schemaVersion: 1, issues: [jobIssue, phoneIssue])
+        let stoppedIssue = QueueBootstrapIssue(id: "service-not-ready", title: "Queue service is stopped", detail: "Credentials and certificates will be preserved.",
+            actions: [.init(id: "repair-service", title: "Start verified service", destructive: false)])
+        let multiple = QueueBootstrapReport(schemaVersion: 1, issues: [jobIssue, stoppedIssue])
         let summaryFixture = try fixture()
         let summaryExecutor = BootstrapPreflightExecutorFixture(summaryFixture, report: multiple,
-            afterRecovery: .init(schemaVersion: 1, issues: [phoneIssue]))
+            afterRecovery: .init(schemaVersion: 1, issues: [stoppedIssue]))
         var summaryCompletions = 0
         let summary = QueueBootstrapModel(environment: summaryFixture.environment, execute: { request, output in
             try await summaryExecutor.execute(request, output: output)
@@ -563,25 +563,25 @@ struct BootstrapTests {
         await summary.perform(actionID: "cleanup-job", issueID: jobIssue.id, jobID: 7)?.value
         let summaryRequests = await summaryExecutor.requests
         let summaryInstalls = await summaryExecutor.installations
-        try check(summary.phase == .reviewing && summary.issues == [phoneIssue] && summaryInstalls == 0 &&
+        try check(summary.phase == .reviewing && summary.issues == [stoppedIssue] && summaryInstalls == 0 &&
             summaryRequests.contains(where: { $0.arguments.suffix(4) == ["--recover", "cleanup-job", "--job-id", "7"] }),
             "Explicit job cleanup is followed by an independent preflight and leaves remaining blockers visible")
-        await summary.perform(actionID: "disable-phone-access", issueID: phoneIssue.id)?.value
+        await summary.perform(actionID: "repair-service", issueID: stoppedIssue.id)?.value
         // This fixture deliberately retains its phone blocker, proving actions do
         // not infer permission to install from process success alone.
         try check(summary.phase == .reviewing && summaryCompletions == 0,
             "Successful recovery with a remaining blocker never starts the queue")
 
         let staleFixture = try fixture()
-        let staleExecutor = BootstrapPreflightExecutorFixture(staleFixture, report: .init(schemaVersion: 1, issues: [phoneIssue]))
+        let staleExecutor = BootstrapPreflightExecutorFixture(staleFixture, report: .init(schemaVersion: 1, issues: [stoppedIssue]))
         await staleExecutor.setStaleRecovery()
         let stale = QueueBootstrapModel(environment: staleFixture.environment, execute: { request, output in
             try await staleExecutor.execute(request, output: output)
         }) { summaryCompletions += 1 }
         await stale.start()?.value
-        await stale.perform(actionID: "disable-phone-access", issueID: phoneIssue.id)?.value
+        await stale.perform(actionID: "repair-service", issueID: stoppedIssue.id)?.value
         let staleInstalls = await staleExecutor.installations
-        try check(stale.phase == .reviewing && stale.issues == [phoneIssue] && staleInstalls == 0,
+        try check(stale.phase == .reviewing && stale.issues == [stoppedIssue] && staleInstalls == 0,
             "An empty recovery response cannot bypass a fresh preflight that still reports a blocker")
 
         let configIssue = QueueBootstrapIssue(id: "service-configuration", title: "Review background service configuration", detail: "Review the file before setup continues.",
@@ -609,7 +609,7 @@ struct BootstrapTests {
         let restoreFixture = try fixture()
         let restoreExecutor = BootstrapPreflightExecutorFixture(restoreFixture,
             report: .init(schemaVersion: 1, issues: [missingDefinitions]),
-            afterRecovery: .init(schemaVersion: 1, issues: [phoneIssue]))
+            afterRecovery: .init(schemaVersion: 1, issues: [stoppedIssue]))
         let restoreModel = QueueBootstrapModel(environment: restoreFixture.environment, execute: { request, output in
             try await restoreExecutor.execute(request, output: output)
         }) { summaryCompletions += 1 }
@@ -620,7 +620,7 @@ struct BootstrapTests {
         let restoreRequests = await restoreExecutor.requests
         let restoreInstalls = await restoreExecutor.installations
         try check(restoreRequests.contains(where: { $0.arguments.suffix(2) == ["--recover", "restore-service-definitions"] }) &&
-            restoreModel.phase == .reviewing && restoreModel.issues == [phoneIssue] && restoreInstalls == 0,
+            restoreModel.phase == .reviewing && restoreModel.issues == [stoppedIssue] && restoreInstalls == 0,
             "Confirmed service file restoration rechecks remaining migration requirements before installing")
 
         let repairIssue = QueueBootstrapIssue(id: "service-not-ready", title: "Queue service could not start", detail: "Review diagnostics and repair the stopped service.",
@@ -671,7 +671,7 @@ struct BootstrapTests {
             "A single approval runs the controller's repair-and-continue once, without a separate plain install, and continues normal startup")
 
         let acceptedFixture = try fixture()
-        let acceptedExecutor = BootstrapPreflightExecutorFixture(acceptedFixture, report: .init(schemaVersion: 1, issues: [phoneIssue]))
+        let acceptedExecutor = BootstrapPreflightExecutorFixture(acceptedFixture, report: .init(schemaVersion: 1, issues: [stoppedIssue]))
         let accepted = QueueBootstrapModel(environment: acceptedFixture.environment, execute: { request, output in
             try await acceptedExecutor.execute(request, output: output)
         }) { approvedCompletions += 1 }
@@ -765,7 +765,7 @@ struct BootstrapTests {
             "Stopping the controller's wait revokes approval without installing")
 
         let repairErrorFixture = try fixture()
-        let repairErrorExecutor = BootstrapPreflightExecutorFixture(repairErrorFixture, report: .init(schemaVersion: 1, issues: [phoneIssue]))
+        let repairErrorExecutor = BootstrapPreflightExecutorFixture(repairErrorFixture, report: .init(schemaVersion: 1, issues: [stoppedIssue]))
         let repairError = QueueBootstrapModel(environment: repairErrorFixture.environment, execute: { request, output in
             try await repairErrorExecutor.execute(request, output: output)
         }) { approvedCompletions += 1 }
@@ -838,7 +838,7 @@ struct BootstrapTests {
             .appendingPathComponent("fixtures/bootstrap-preflight.json")
         let wireReport = try QueueBootstrapReport.decode(Data(contentsOf: wireFixture))
         try check(wireReport.issues.count == 2 && wireReport.issues.first?.jobs?.first?.id == 8 &&
-            wireReport.issues.last?.actions.last?.id == "disable-phone-access",
+            wireReport.issues.last?.actions.last?.id == "repair-service",
             "The shared backend wire fixture decodes into native job and requirement actions")
         let unicodeReport = QueueBootstrapReport(schemaVersion: 1, issues: [.init(id: "unicode-jobs", title: "Jobs",
             detail: "Review the selected job.", actions: [], jobs: [.init(id: 8, label: String(repeating: "😀", count: 120), status: "Paused")])])

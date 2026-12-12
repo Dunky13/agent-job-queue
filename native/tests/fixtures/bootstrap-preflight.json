@@ -26,9 +26,9 @@
       ]
     },
     {
-      "id": "remote-migration",
-      "title": "Phone access needs attention",
-      "detail": "Review phone service diagnostics, or disable phone access and finish upgrading.",
+      "id": "service-not-ready",
+      "title": "The queue service is stopped",
+      "detail": "Start the verified installed service before continuing.",
       "actions": [
         {
           "id": "reveal",
@@ -36,8 +36,8 @@
           "destructive": false
         },
         {
-          "id": "disable-phone-access",
-          "title": "Disable phone access and continue",
+          "id": "repair-service",
+          "title": "Start verified service",
           "destructive": false
         }
       ]

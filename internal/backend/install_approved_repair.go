@@ -37,8 +37,6 @@ func installApprovedIssue(issue installPreflightIssue) (installApprovedStep, boo
 		return installApprovedStep{action: installFinishPending}, has(installFinishPending)
 	case "service-definitions-missing":
 		return installApprovedStep{action: installRestoreServices}, has(installRestoreServices)
-	case "remote-migration":
-		return installApprovedStep{action: "disable-phone-access"}, has("disable-phone-access")
 	case "service-not-ready":
 		if has("repair-service") {
 			return installApprovedStep{action: "repair-service"}, true
@@ -87,10 +85,9 @@ func installApprovedNext(report installPreflightReport) (installApprovedStep, er
 		draining = draining || (step.action == "" && slices.Contains([]string{"managed-jobs", "pending-cleanup", "service-approval"}, issue.ID))
 	}
 	if !busy {
-		for _, action := range []string{installFinishPending, installRestoreServices, "repair-service", "cleanup-job", "disable-phone-access"} {
+		for _, action := range []string{installFinishPending, installRestoreServices, "repair-service", "cleanup-job"} {
 			// Restoring a verified service and cleaning a completed job can help
-			// the queue drain. Configuration and phone changes require that drain
-			// to finish first, just as their authoritative recovery paths do.
+			// the queue drain. Finishing a pending installation waits for it.
 			if draining && !slices.Contains([]string{installRestoreServices, "repair-service", "cleanup-job"}, action) {
 				continue
 			}

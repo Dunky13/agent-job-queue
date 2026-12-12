@@ -451,7 +451,7 @@ struct QueueBootstrapAction: Codable, Equatable, Sendable, Identifiable {
     let id: String
     let title: String
     let destructive: Bool
-    static let executable = Set(["cleanup-job", "repair-service", "restore-service-definitions", "disable-phone-access", "finish-pending-installation"])
+    static let executable = Set(["cleanup-job", "repair-service", "restore-service-definitions", "finish-pending-installation"])
     static let navigation = Set(["wait", "review-jobs", "review-configuration", "reveal", "download-release", "move-app"])
     var needsConfirmation: Bool { destructive || ["restore-service-definitions", "finish-pending-installation"].contains(id) }
 }
@@ -1003,12 +1003,11 @@ struct QueueBootstrapView: View {
 
     private func confirmation(_ selected: QueueBootstrapPendingAction) -> String {
         if case .repairInstallation = selected {
-            return "Approve the verified repairs required for this installation? Setup can finish the exact retained pending installation before upgrading, restore missing standard service files, run verified cleanup for completed jobs, start a verified stopped service and disable phone access when migration requires it. Lost custom startup settings cannot be recovered. Credentials and trusted certificates will be preserved; phone access can be enabled again in settings. Active jobs will finish normally, and setup will wait and then continue automatically."
+            return "Approve the verified repairs required for this installation? Setup can finish the exact retained pending installation before upgrading, restore missing standard service files, run verified cleanup for completed jobs and start a verified stopped service. Lost custom startup settings cannot be recovered. Credentials and trusted certificates will be preserved. Active jobs will finish normally, and setup will wait and then continue automatically."
         }
         guard case let .individual(issue, action, _) = selected else { return "" }
         switch action.id {
         case "restore-service-definitions": return "Restore missing service files using verified loaded commands and standard startup settings? Any lost custom startup settings cannot be recovered. Running services and jobs will stay active. Setup will check all requirements again before continuing."
-        case "disable-phone-access": return "Disable phone access and continue setup? Credentials, configuration, and trusted certificates will be preserved. You can enable access again after setup."
         default: return issue.detail
         }
     }

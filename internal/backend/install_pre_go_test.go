@@ -59,6 +59,15 @@ func TestInstallerRefusesPreGoInstallWithoutChanges(t *testing.T) {
 	}
 }
 
+func TestInstallerReportsUnreadablePreGoEvidence(t *testing.T) {
+	f := installTestFixture(t)
+	integrationTestWrite(t, filepath.Join(f.installer.launch, "io.went.agent-heavy.plist"), []byte("not a property list"))
+	report := f.installer.preflight(context.Background())
+	if len(report.Issues) != 1 || report.Issues[0].ID != "configuration-invalid" {
+		t.Fatalf("unreadable launch agent was ignored: %+v", report)
+	}
+}
+
 // Older Go builds kept these files after moving a queue off Pueue.
 func TestInstallerIgnoresPueueLeftoversOfGoInstalls(t *testing.T) {
 	for _, current := range []string{"queue store", "installation record"} {
