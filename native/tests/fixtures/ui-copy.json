@@ -26,6 +26,12 @@
     { "jobs": [{ "state": "held", "kind": "lease" }, { "state": "held", "kind": "lease" }], "text": "0 running · 2 leases" },
     { "jobs": [], "text": "0 running" }
   ],
+  "moreWaiting": [[4, "Show 4 more waiting"], [1, "Show 1 more waiting"]],
+  "topApp": [{ "name": "Docker", "memoryBytes": 4294967296, "text": "Using the most: Docker 4 GiB" }, { "name": "Music", "memoryBytes": 1288490188, "text": "Using the most: Music 1.2 GiB" }],
+  "memoryHeadroom": [
+    { "percent": 10, "total": 8589934592, "share": 0.125, "text": "Headroom 10%, at least 1 GiB" },
+    { "percent": 10, "total": 17179869184, "share": 0.1, "text": "Headroom 10%" }
+  ],
   "advice": [
     { "action": "lower", "limit": 2, "current": 2, "text": "Advice: lower to 1" },
     { "action": "raise", "limit": 2, "current": 2, "text": "Advice: raise to 3" },
@@ -77,6 +83,7 @@
     "Variants", "Recent runs", "No retained runs.",
     "Reset Measurements…", "Reset measured runs?", "Reset", "Reload Group"
   ],
+  "queue": ["Run next", "Start now", "Cancel", "Show fewer"],
   "system": [
     "Resources", "Scheduler now", "Swap brake", "Holding extra jobs", "Not needed", "Off in Fixed",
     "Queue advice", "From the last 7 days at the current limit", "Advice only; nothing changes by itself.",

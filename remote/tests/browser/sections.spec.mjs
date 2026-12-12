@@ -37,12 +37,12 @@ test("System reports headroom, the swap brake, hogs and advice without changing 
   await expect(content).toContainText("Adaptive · Resource monitoring active");
   await expect(content).toContainText("Memory Pressure high");
   await expect(content).toContainText("Headroom 10%");
-  await expect(content).toContainText("Queue jobs 1 GiB · other apps 11 GiB · 4 GiB free of 16 GiB");
+  await expect(content).toContainText("Queue jobs 1 GiB · other apps 13.8 GiB · 1.2 GiB free of 16 GiB");
   await expect(content).toContainText("other apps 1 CPU core · 8 cores");
   await expect(content).toContainText("Holding extra jobs Paused extra jobs: the Mac is swapping");
   await expect(content).toContainText("The jobs your limit guarantees keep running; no extra job starts until it clears.");
   // The controller says memory is over, so the notice speaks of memory.
-  await expect(content).toContainText("Over headroom: 2 queue jobs are running and 4 GiB of memory is free (25%), less than your 10% headroom.");
+  await expect(content).toContainText("Over headroom: 2 queue jobs are running and 1.2 GiB of memory is free (7%), less than your 10% headroom.");
   await expect(content.getByRole("link", { name: "Lower the limit or the headroom in Settings" })).toHaveAttribute("href", "#settings");
   // The controller is available, so its reason would only repeat the brake and the notice.
   await expect(content).not.toContainText("Scheduler now");

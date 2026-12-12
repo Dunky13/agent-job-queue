@@ -132,8 +132,11 @@ struct MenuBarPanelView: View {
     }
 
     /// Failures that finished in the last hour; older ones stay in Finished without calling for a glance.
-    static func recentFailures(_ finished: [QueueJob], now: Date = Date()) -> Int {
-        finished.filter { job in job.isFailed && job.finishedAt.flatMap(parseDate).map { now.timeIntervalSince($0) < 3600 } == true }.count
+    /// A Cancel ends a running job as killed (137) or stopped (143), so those are not the command failing.
+    nonisolated static func recentFailures(_ finished: [QueueJob], now: Date = Date()) -> Int {
+        finished.filter { job in
+            job.isFailed && ![137, 143].contains(job.exitCode) && job.finishedAt.flatMap(parseDate).map { now.timeIntervalSince($0) < 3600 } == true
+        }.count
     }
 
     private func countRow(symbol: String, color: Color, text: String) -> some View {

@@ -93,7 +93,7 @@ summary { cursor: pointer; min-height: 44px; padding-block: 11px; font-weight: 6
 .row-main > h4 { display: flex; align-items: baseline; gap: var(--space-1); }
 .row-main > h4::after { content: "›" / ""; color: var(--secondary); font-weight: 400; }
 .rows > .more { list-style: none; }
-.pill-notes { font-weight: 650; text-decoration: none; }
+.pill-notes { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; text-decoration: none; }
 /* Its own line under the controls, so the menus keep their width on a phone. */
 .advice-hint { flex-basis: 100%; order: 1; font-size: 13px; font-weight: 650; }
 .host-meters .hog { flex-basis: 100%; }

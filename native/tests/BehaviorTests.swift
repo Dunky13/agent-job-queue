@@ -448,7 +448,7 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
         let fixed = QueueScheduler(mode: .fixed, available: true, reason: "", updatedAt: nil, host: nil, brake: scheduler.brake, floorOverHeadroom: false)
         try check(fixed.notes.isEmpty && other != fixed, "The brake only shows in adaptive mode, and a calm floor shows nothing")
         let pressed = QueueStatusPresentation(snapshot: snapshot, error: nil)
-        try check(scheduler.overHeadroom == "memory" && pressed.mark == .running && pressed.icon == .attention
+        try check(scheduler.overHeadroom == .memory && pressed.mark == .running && pressed.icon == .attention
             && pressed.accessibilityLabel.hasSuffix(", over headroom, swap brake"),
                   "The status item shows attention and says why while the floor is over the headroom or the brake holds")
         var calm = snapshot
@@ -481,8 +481,9 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
             exitCode: exitCode, logPath: "", canReorder: false, canCancel: false, phase: "Done")
     }
     try check(MenuBarPanelView.recentFailures([finished(1, exitCode: 137, minutesAgo: 5), finished(2, exitCode: 0, minutesAgo: 5),
-                                               finished(3, exitCode: 7, minutesAgo: 90), finished(4, exitCode: 143, minutesAgo: 59)]) == 2,
-              "The panel counts failures of the last hour, not successes or older failures")
+                                               finished(3, exitCode: 7, minutesAgo: 90), finished(4, exitCode: 143, minutesAgo: 59),
+                                               finished(5, exitCode: 1, minutesAgo: 10), finished(6, exitCode: 125, minutesAgo: 59)]) == 2,
+              "The panel counts failures of the last hour, not successes, older failures or the kills and stops a Cancel leaves")
     var tagged = stateJob(1, "running")
     tagged.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0, confidence: "low", source: "family"),
         observed: nil, decision: nil, learning: JobLearningReference(id: "a", label: "Go build", reason: "", operation: "tests", features: ["flag:--race"]))

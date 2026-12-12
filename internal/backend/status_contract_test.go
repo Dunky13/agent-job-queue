@@ -83,6 +83,8 @@ func statusScenarios() []statusScenario {
 		statusRunningToken: Object{"prediction": statusPrediction(), "observed": Object{"memoryBytes": 1073741824, "peakMemoryBytes": 1610612736, "cpuSeconds": 20, "cpuCores": 1.5, "durationSeconds": 15, "samples": 5, "complete": false}, "decision": nil, "learning": Object{"id": strings.Repeat("a", 64), "label": "Browser tests", "reason": "Operator shared these job families", "operation": "browser-tests", "features": []any{"flag:--headed", "scope:subset"}}},
 		statusQueuedToken:  Object{"prediction": statusPrediction(), "observed": nil, "decision": Object{"allowed": false, "reason": "Waiting for memory headroom"}},
 	}, Object{})
+	// Over the memory headroom: 1.2 GiB of 16 GiB free is under 10%.
+	obj(current["host"])["availableMemoryBytes"] = 1288490188
 	current["hogs"] = []any{
 		Object{"category": "containers", "cpuCores": 1.25, "memoryBytes": 4294967296, "name": "Docker", "processes": 5, "suggestion": hogCategories[0].suggestion},
 		Object{"category": "other", "cpuCores": 0, "memoryBytes": 2147483648, "name": "Music", "processes": 1},

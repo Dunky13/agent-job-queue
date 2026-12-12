@@ -183,6 +183,8 @@ test("the Go snapshot renders with the Mac app's status words, durations and tag
   // The pill counts the Running list by kind, and its pressure notes are one link to System.
   await expect(page.locator("#status-pill")).toHaveText("1 running · 1 lease · 1 waitingOver headroom · Swap brake ›");
   await expect(page.locator("#status-pill a")).toHaveAttribute("href", "#system");
+  // A tap target like the other controls.
+  expect((await page.locator("#status-pill a").boundingBox()).height).toBeGreaterThanOrEqual(44);
   await expect(page.locator("#host-meters")).toContainText("2.5/8 cores");
   await expect(page.locator("#host-meters")).toContainText("Using the most: Docker 4 GiB");
   // A running job's word is for screen readers only; the section and its mark already say it.
@@ -222,7 +224,7 @@ test("resource telemetry, admission reasons and mode changes stay quiet between 
   await openQueue(page);
   await expect(mode(page)).toHaveValue("fixed");
   await expect(mode(page).locator("option")).toHaveText(["Fixed", "Adaptive"]);
-  await expect(page.locator("#host-meters")).toContainText("4 GiB free · pressure high");
+  await expect(page.locator("#host-meters")).toContainText("1.2 GiB free · pressure high");
   await expect(row(page, 102).locator(".row-detail")).toContainText("Waiting for memory headroom");
   await mode(page).selectOption("adaptive");
   await expect(page.locator("#announcement")).toHaveText("Scheduling set to Adaptive.");

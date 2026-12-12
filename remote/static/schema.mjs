@@ -18,12 +18,15 @@ export const predictionSchema = z.object({
 });
 const identitySchema = z.string().regex(/^[0-9a-f]{64}$/);
 const labelSchema = z.string().min(1).max(120);
+const operationSchema = z.literal(["tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"]);
+const featureSchema = z.string().regex(/^(flag:-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}|scope:(all|subset)|script:[A-Za-z0-9:_.-]{1,40}|cache:(cold|warm))$/);
+const featuresSchema = z.array(featureSchema).max(32);
 const resourcesSchema = z.object({
   prediction: predictionSchema,
   learning: z.object({
     id: identitySchema, label: labelSchema, reason: z.string().max(4096),
     // The job's own learned operation and parameters; absent from controllers that predate them.
-    operation: z.string().max(32).optional(), features: z.array(z.string().max(64)).max(32).optional(),
+    operation: operationSchema.optional(), features: featuresSchema.optional(),
   }).optional(),
   observed: z.object({
     memoryBytes: integer.nonnegative(), peakMemoryBytes: integer.nonnegative(), cpuSeconds: nonnegative,
@@ -101,9 +104,6 @@ export function eligible(job, action) {
   return action === "cancel" && job.canCancel;
 }
 
-const operationSchema = z.literal(["tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"]);
-const featureSchema = z.string().regex(/^(flag:-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}|scope:(all|subset)|script:[A-Za-z0-9:_.-]{1,40}|cache:(cold|warm))$/);
-const featuresSchema = z.array(featureSchema).max(32);
 const significanceSchema = z.object({
   feature: featureSchema, significant: z.boolean(), oneWorkload: z.boolean(), pinned: z.literal(["significant", "ignored"]).nullable(),
   differences: z.array(z.object({ metric: z.literal(["memory", "cpu", "duration"]), ratio: z.number().positive(),

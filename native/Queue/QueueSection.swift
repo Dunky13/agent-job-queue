@@ -55,6 +55,9 @@ struct ConfirmationOverlay: View {
     }
 }
 
+/// The fold's button while it hides waiting jobs.
+func moreWaitingText(_ hidden: Int) -> String { "Show \(hidden) more waiting" }
+
 /// The three lists. Past a few waiting jobs the rest fold away, so Finished and its failures stay in reach.
 struct QueueJobList: View {
     @ObservedObject var store: QueueStore
@@ -89,7 +92,7 @@ struct QueueJobList: View {
                 let waiting = store.waiting
                 ForEach(showsAllWaiting ? waiting : Array(waiting.prefix(Self.waitingPreview))) { row($0).id("waiting-\($0.id)") }
                 if waiting.count > Self.waitingPreview {
-                    Button(showsAllWaiting ? "Show fewer" : "Show \(waiting.count - Self.waitingPreview) more waiting") { showsAllWaiting.toggle() }
+                    Button(showsAllWaiting ? "Show fewer" : moreWaitingText(waiting.count - Self.waitingPreview)) { showsAllWaiting.toggle() }
                         .linkStyle().font(.caption).padding(.horizontal, Theme.space2).padding(.vertical, Theme.space1)
                 }
                 header("Finished", "Newest first", store.finished.count).id(QueueNavigation.finished)

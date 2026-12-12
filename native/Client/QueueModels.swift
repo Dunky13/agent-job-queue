@@ -68,8 +68,9 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     // Absent from controllers that predate the swap brake.
     var brake: QueueBrake? = nil
     var floorOverHeadroom: Bool? = nil
-    /// While the floor runs over the headroom: "memory", "cpu" or "both".
-    var overHeadroom: String? = nil
+    /// The resource the floor runs over while it does.
+    enum OverHeadroom: String, Codable, Sendable { case memory, cpu, both }
+    var overHeadroom: OverHeadroom? = nil
     /// What the Queue header and the panel add to the status pill: the floor running over the headroom,
     /// and, in adaptive mode, the swap brake holding back extra jobs.
     var notes: [SchedulerNote] {

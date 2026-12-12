@@ -1,6 +1,6 @@
 import { setupProfiles } from "./profiles.js";
 import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, waiting, running, eligible } from "./schema.mjs";
-import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, statusWord, activeText, adviceHint, overHeadroomText, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, statusWord, activeText, adviceHint, overHeadroomText, moreWaitingText, topAppText, memoryHeadroomShare, memoryHeadroomLabel, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
 
 const POLL_MS = 5000;
 const STALE_MS = 20000;
@@ -291,7 +291,7 @@ function renderLists(jobs, paused) {
     paused ? "Resume the queue to start waiting jobs." : queued.length ? "Waiting jobs start when the queue has room." : "Agents add heavy commands by running them through the queue:",
     !paused && !queued.length && el("code", { text: "agent-heavy run -- <command>" })));
   const folded = queued.length > WAITING_PREVIEW;
-  const more = folded && button(state.allWaiting ? "Show fewer" : `Show ${queued.length - WAITING_PREVIEW} more waiting`, () => {
+  const more = folded && button(state.allWaiting ? "Show fewer" : moreWaitingText(queued.length - WAITING_PREVIEW), () => {
     state.allWaiting = !state.allWaiting;
     state.listKey = "";
     render();
@@ -339,7 +339,7 @@ function renderPill(queue, scheduler, jobs) {
 
 const pressureWords = { normal: ["Pressure normal", "green"], warning: ["Pressure high", "orange"], critical: ["Pressure critical", "red"] };
 
-// A bar is decoration: the text beside it says the same numbers.
+// A bar is decoration: the text beside it says the same numbers. The mark sits where the kept-free share starts.
 function bar(headroom, ...segments) {
   const track = el("span", { class: "bar", "aria-hidden": "true" });
   for (const [kind, fraction] of segments) {
@@ -349,7 +349,7 @@ function bar(headroom, ...segments) {
   }
   if (headroom !== undefined) {
     const mark = el("span", { class: "headroom-mark" });
-    mark.style.left = `${100 - headroom}%`;
+    mark.style.left = `${(1 - Math.min(headroom.share, 1)) * 100}%`;
     track.append(mark);
   }
   return track;
@@ -365,13 +365,13 @@ function renderHostMeters(scheduler) {
   byId("host-meters").replaceChildren(
     el("span", {}, "Memory ", bar(undefined, [`fill ${tone}`, 1 - host.availableMemoryBytes / host.totalMemoryBytes]), ` ${bytes(host.availableMemoryBytes)} free`, host.memoryPressure !== "normal" && el("span", { class: tone, text: ` · ${pressure.toLowerCase()}` })),
     el("span", {}, "CPU ", bar(undefined, ["fill", host.cpuBusyCores / host.cpuCores]), ` ${cpuLoad(host.cpuBusyCores, host.cpuCores)}`),
-    ...(scheduler.hogs?.length ? [el("span", { class: "hog", text: `Using the most: ${scheduler.hogs[0].name} ${bytes(scheduler.hogs[0].memoryBytes)}` })] : []));
+    ...(scheduler.hogs?.length ? [el("span", { class: "hog", text: topAppText(scheduler.hogs[0]) })] : []));
 }
 
 function capacity(title, stateWords, headroom, queueShare, otherShare, legend) {
   return el("div", { class: "meter" },
     el("p", {}, el("strong", { text: title }), " ", stateWords && el("span", { class: stateWords[1], text: stateWords[0] }),
-      headroom !== undefined && el("span", { class: "secondary meter-headroom", text: `Headroom ${headroom}%` })),
+      headroom !== undefined && el("span", { class: "secondary meter-headroom", text: headroom.label })),
     bar(headroom, ["queue", queueShare], ["other", Math.min(otherShare, 1 - queueShare)]),
     el("p", { class: "secondary", text: legend }));
 }
@@ -386,9 +386,10 @@ function resourcesCard(scheduler, jobs) {
     const queueCPU = observed.reduce((sum, sample) => sum + sample.cpuCores, 0);
     const otherCPU = Math.max(host.cpuBusyCores - queueCPU, 0);
     content.push(
-      capacity("Memory", pressureWords[host.memoryPressure], state.settings?.["headroom.memory"], queueMemory / host.totalMemoryBytes, otherMemory / host.totalMemoryBytes,
+      capacity("Memory", pressureWords[host.memoryPressure], state.settings ? { label: memoryHeadroomLabel(state.settings["headroom.memory"], host.totalMemoryBytes),
+        share: memoryHeadroomShare(state.settings["headroom.memory"], host.totalMemoryBytes) } : undefined, queueMemory / host.totalMemoryBytes, otherMemory / host.totalMemoryBytes,
         `Queue jobs ${bytes(queueMemory)} · other apps ${bytes(otherMemory)} · ${bytes(host.availableMemoryBytes)} free of ${bytes(host.totalMemoryBytes)}`),
-      capacity("CPU", null, state.settings?.["headroom.cpu"], queueCPU / host.cpuCores, otherCPU / host.cpuCores,
+      capacity("CPU", null, state.settings ? { label: `Headroom ${state.settings["headroom.cpu"]}%`, share: state.settings["headroom.cpu"] / 100 } : undefined, queueCPU / host.cpuCores, otherCPU / host.cpuCores,
         `Queue jobs ${cores(queueCPU)} · other apps ${cores(otherCPU)} · ${host.cpuCores} cores`));
     const brake = !scheduler.brake ? ["Unknown", "The resource controller has not reported the swap brake.", "secondary"]
       : scheduler.mode === "fixed" ? ["Off in Fixed", "The swap brake only holds back the extra jobs Adaptive adds.", "secondary"]

@@ -110,6 +110,9 @@ func pressureWords(_ pressure: String) -> (String, Color) {
     }
 }
 
+/// The app using the most, as the meters' caption names it.
+func topAppText(_ hog: ResourceHog) -> String { "Using the most: \(hog.name) \(resourceBytes(hog.memoryBytes))" }
+
 /// Memory and CPU use of the Mac, with the pressure as the memory colour and, while it is not normal, a word,
 /// and the app using the most while the Mac is short.
 struct HostMeters: View {
@@ -126,13 +129,11 @@ struct HostMeters: View {
                         GridRow { cpu(host) }
                     }
                 }
-                if let hog = scheduler.hogs?.first {
-                    Text("Using the most: \(hog.name) \(resourceBytes(hog.memoryBytes))")
-                }
+                if let hog = scheduler.hogs?.first { Text(topAppText(hog)) }
             }
             .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([host.summary, scheduler.hogs?.first.map { "Using the most: \($0.name) \(resourceBytes($0.memoryBytes))" }, scheduler.reason]
+            .accessibilityLabel([host.summary, scheduler.hogs?.first.map(topAppText), scheduler.reason]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
         }
     }
@@ -275,11 +276,14 @@ struct RowAction: View {
     var role: ButtonRole?
     let action: () -> Void
 
+    /// Set by a narrow row, where labels would leave the row's own text no room; the icon then stands alone.
+    @Environment(\.compactRowActions) private var compact
+
     var body: some View {
         Button(role: role, action: action) {
             HStack(spacing: 3) {
                 Image(systemName: symbol)
-                if let label { Text(label).font(.caption) }
+                if let label, !compact { Text(label).font(.caption) }
             }
             .frame(minWidth: 22, minHeight: 22).contentShape(Rectangle())
         }
@@ -287,6 +291,11 @@ struct RowAction: View {
             .foregroundStyle(role == .destructive ? AnyShapeStyle(Theme.red) : AnyShapeStyle(Theme.secondary))
             .help(title).accessibilityLabel(title)
     }
+}
+
+extension EnvironmentValues {
+    /// Row actions show their icons without labels.
+    @Entry var compactRowActions = false
 }
 
 /// The press feedback of a clickable row: it scales down slightly while held.
@@ -307,6 +316,10 @@ struct ClickableRow<Content: View, Actions: View>: View {
     @ViewBuilder let content: Content
     @ViewBuilder var actions: Actions
     @State private var hovering = false
+    @State private var width: CGFloat = .infinity
+    /// Below this row width the trailing actions drop their labels, as in a narrow window beside the inspector.
+    /// A width, not ViewThatFits: a job's name can always shrink, so a per-row fit would flip with name length.
+    static var labelledActionsWidth: CGFloat { 560 }
 
     var body: some View {
         HStack(spacing: Theme.space1) {
@@ -315,14 +328,14 @@ struct ClickableRow<Content: View, Actions: View>: View {
             }
             .buttonStyle(RowPressStyle())
             .help(help)
-            actions
-            // A faint chevron at the row's end says it opens something before the pointer finds it; it opens it too.
-            Button(action: action) {
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    .frame(width: 14, height: 22).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).help(help).accessibilityHidden(true)
+            actions.environment(\.compactRowActions, width < Self.labelledActionsWidth)
+            // A faint chevron at the row's end says it opens something before the pointer finds it. It is decoration:
+            // a click on it opens the row, but it takes no keyboard focus and VoiceOver skips it.
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                .frame(width: 14, height: 22).contentShape(Rectangle())
+                .onTapGesture(perform: action).accessibilityHidden(true)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .padding(.horizontal, Theme.space2).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(Theme.rowFill(hovering: hovering, selected: selected)))
         .onHover { hovering = $0 }

@@ -206,13 +206,22 @@ func overHeadroomText(_ scheduler: QueueScheduler, settings: ResourceSettings?, 
     }
     let cpu = "\(percent(idle)) of the CPU is idle\(settings.map { ", less than your \($0.cpu)% headroom" } ?? "")"
     let state = switch scheduler.overHeadroom {
-    case "memory": memory
-    case "cpu": cpu
-    case "both": "\(memory), and \(cpu)"
+    case .memory: memory
+    case .cpu: cpu
+    case .both: "\(memory), and \(cpu)"
     // A controller that does not say which resource is over: claim neither.
-    default: "less than your headroom is free"
+    case nil: "less than your headroom is free"
     }
     return "Over headroom: \(jobs) running and \(state). The jobs your limit guarantees keep running; no extra job starts until it clears."
+}
+
+/// The share of memory the controller keeps free: the operator's headroom, at least 1 GiB.
+func memoryHeadroomShare(percent: Int, total: Int64) -> Double {
+    max(Double(percent) / 100, 1_073_741_824 / Double(max(total, 1)))
+}
+/// The memory headroom's label, naming the 1 GiB minimum while it is the larger.
+func memoryHeadroomLabel(percent: Int, total: Int64) -> String {
+    memoryHeadroomShare(percent: percent, total: total) > Double(percent) / 100 ? "Headroom \(percent)%, at least 1 GiB" : "Headroom \(percent)%"
 }
 
 /// The queue advice in a few words beside the Parallel menu, while it says to change the current limit.

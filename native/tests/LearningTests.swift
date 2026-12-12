@@ -181,8 +181,14 @@ private struct SharedCopy: Decodable {
         struct Host: Decodable { let totalMemoryBytes: Int64; let availableMemoryBytes: Int64; let cpuCores: Int; let cpuBusyCores: Double }
         let over: String?; let running: Int; let settings: ResourceSettings?; let host: Host; let text: String
     }
+    struct TopApp: Decodable { let name: String; let memoryBytes: Int64; let text: String }
+    struct MemoryHeadroom: Decodable { let percent: Int; let total: Int64; let share: Double; let text: String }
     let jobs: [Case]
     let cpuLoads: [[Example]]
+    let moreWaiting: [[Example]]
+    let topApp: [TopApp]
+    let memoryHeadroom: [MemoryHeadroom]
+    let queue: [String]
     let active: [Active]
     let advice: [Advice]
     let overHeadroom: [OverHeadroom]
@@ -219,6 +225,19 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     for example in copy.active {
         try check(activeText(example.jobs.map(job)) == example.text, "Shared active count: \(activeText(example.jobs.map(job))) is \(example.text)")
     }
+    for example in copy.moreWaiting {
+        guard example.count == 2, case .number(let hidden) = example[0], case .text(let text) = example[1] else { throw ClientError.message("Malformed fold example") }
+        try check(moreWaitingText(Int(hidden)) == text, "Shared fold label: \(moreWaitingText(Int(hidden))) is \(text)")
+    }
+    for example in copy.topApp {
+        let shown = pointed(topAppText(ResourceHog(category: "other", cpuCores: 0, memoryBytes: example.memoryBytes, name: example.name, processes: 1)))
+        try check(shown == example.text, "Shared top app caption: \(shown) is \(example.text)")
+    }
+    for example in copy.memoryHeadroom {
+        try check(memoryHeadroomShare(percent: example.percent, total: example.total) == example.share
+            && memoryHeadroomLabel(percent: example.percent, total: example.total) == example.text,
+                  "Shared memory headroom: \(memoryHeadroomLabel(percent: example.percent, total: example.total)) is \(example.text)")
+    }
     for example in copy.advice {
         let advice = QueueAdvice(action: example.action, limit: example.limit, otherAppsPressure: false, reason: "",
             signals: .init(finishedJobs: 0, fullShare: 0, kills: 0, minutesAtLimit: 0, otherPressureShare: 0, queueKills: 0, queuePressureShare: 0, waitSeconds: 0))
@@ -228,7 +247,8 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
         let host = HostResources(sampledAt: 0, totalMemoryBytes: example.host.totalMemoryBytes, availableMemoryBytes: example.host.availableMemoryBytes,
             cpuCores: example.host.cpuCores, cpuBusyCores: example.host.cpuBusyCores, memoryPressure: "warning", swapUsedBytes: 0,
             swapInBytesPerSecond: 0, swapOutBytesPerSecond: 0, diskFreeBytes: 0, machine: "arm64")
-        let scheduler = QueueScheduler(mode: .adaptive, available: true, reason: "", updatedAt: nil, host: host, floorOverHeadroom: true, overHeadroom: example.over)
+        let scheduler = QueueScheduler(mode: .adaptive, available: true, reason: "", updatedAt: nil, host: host, floorOverHeadroom: true,
+                                       overHeadroom: example.over.flatMap(QueueScheduler.OverHeadroom.init))
         let text = overHeadroomText(scheduler, settings: example.settings, running: example.running).map(pointed)
         try check(text == example.text, "Shared over-headroom notice: \(text ?? "none") is \(example.text)")
     }
@@ -246,7 +266,8 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     }
     // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
     let native = tests.deletingLastPathComponent()
-    for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system)] {
+    for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system),
+                                        ("Queue", ["Queue", "MenuBar"], copy.queue)] {
         let sources = try directories.flatMap { try FileManager.default.contentsOfDirectory(at: native.appendingPathComponent($0), includingPropertiesForKeys: nil) }
             .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
         for label in labels {
