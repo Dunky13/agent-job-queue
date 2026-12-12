@@ -93,12 +93,11 @@ func learningScenario(t *testing.T) map[string][]byte {
 		}
 	}
 	outputs := map[string][]byte{
-		"catalog":   catalog,
-		"hierarchy": run("list", "--hierarchy"),
-		"detail":    run("show", shared),
-		"members":   run("show", shared, "--members-offset", "1", "--members-limit", "1"),
-		"regroup":   run("regroup"),
-		"family":    run("show", shared, "--family", text(big[0]["family"])),
+		"catalog": catalog,
+		"detail":  run("show", shared),
+		"members": run("show", shared, "--members-offset", "1", "--members-limit", "1"),
+		"regroup": run("regroup"),
+		"family":  run("show", shared, "--family", text(big[0]["family"])),
 	}
 	// Runs on the controller's own machine make the prediction confident, so
 	// its duration is not null.
@@ -113,7 +112,7 @@ func learningScenario(t *testing.T) map[string][]byte {
 	}
 	outputs["pending"] = run("show", shared)
 	empty, _ := schedulerFixtureGate(t)
-	for name, args := range map[string][]string{"empty-catalog": {"list"}, "empty-hierarchy": {"list", "--hierarchy"}} {
+	for name, args := range map[string][]string{"empty-catalog": {"list"}} {
 		var out, errs bytes.Buffer
 		if code := LearningCLI(empty, append(args, "--json"), nil, &out, &errs); code != 0 {
 			t.Fatalf("%v failed: %s%s", args, out.String(), errs.String())
@@ -184,6 +183,7 @@ func withoutAddedTags(t *testing.T, data []byte) []byte {
 	}
 	rows := func(key string) []any { list, _ := value[key].([]any); return list }
 	drop(value, "significance", `[]`)
+	drop(value, "projects", `["big","legacy","small"]`, `[]`)
 	profile(value["profile"])
 	for _, row := range rows("profiles") {
 		profile(row)
@@ -214,7 +214,8 @@ func significanceScenario(t *testing.T) []byte {
 	group := matchID(t, store, full)
 	// The pinned flag needs a run that carries it.
 	metrics := Object{"memoryBytes": 8 * GiB, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "features": []any{"flag:-race", "scope:all"}}
-	if e := store.Record("race", full, "fixture-machine", metrics, true, profileZero()); e != nil {
+	race := Object{"family": full["family"], "variant": profileDigest("race variant"), "context": full["context"]}
+	if e := store.Record("race", race, "fixture-machine", metrics, true, profileZero()); e != nil {
 		t.Fatal(e)
 	}
 	revision, e := store.Revision()

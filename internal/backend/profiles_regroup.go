@@ -363,8 +363,7 @@ func (s *ProfileStore) backfillSimilarity(g *Gate) error {
 	if e != nil {
 		return e
 	}
-	// Only the updated controller marks its backfill complete. An explicit CLI
-	// regroup can precede a runtime upgrade while old clients still add families.
+	// Only the backfill marks itself complete.
 	return s.connection(true, func(c profileSQL) error {
 		return profileExec(c, "UPDATE learning_similarity_state SET version=? WHERE id=1", profileClassificationVersion)
 	})

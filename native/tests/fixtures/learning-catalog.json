@@ -131,6 +131,11 @@
       "variantCount": 1
     }
   ],
+  "projects": [
+    "big",
+    "legacy",
+    "small"
+  ],
   "revision": 3,
   "total": 7
 }

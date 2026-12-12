@@ -189,11 +189,7 @@ func (q *fakeQueue) profilesCall(arguments []string, input []byte) (map[string]a
 	var err error
 	switch action := arguments[1]; action {
 	case "list":
-		if filters := options(arguments[2:]); filters["--hierarchy"] != "" {
-			result = golden[wire.Hierarchy]("learning-hierarchy.json")
-		} else {
-			result = q.learning.list(filters)
-		}
+		result = q.learning.list(options(arguments[2:]))
 	case "show":
 		result, err = q.learning.show(arguments[2], options(arguments[3:]))
 	default:

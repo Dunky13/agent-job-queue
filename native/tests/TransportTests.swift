@@ -305,7 +305,6 @@ struct TransportTests {
                 filter: LearningFilter(project: "Sample app", tool: "go", confidence: "high", significant: true)),
              profiles(["list", "--offset", "0", "--limit", "50", "--query", "", "--project", "Sample app", "--tool", "go",
                        "--confidence", "high", "--significant"], cancellation: .discard)),
-            ("profiles hierarchy", .profilesHierarchy(limit: 100), profiles(["list", "--hierarchy", "--limit", "100"], cancellation: .discard)),
             ("profiles show", .profilesShow("id"), profiles(["show", "id"], cancellation: .discard)),
             ("profiles show members", .profilesShow("id", membersQuery: "q", membersOffset: 2),
              profiles(["show", "id", "--members-query", "q", "--members-offset", "2"], cancellation: .discard)),

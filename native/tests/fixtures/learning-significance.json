@@ -39,7 +39,7 @@
   },
   "predictionMachine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
   "profile": {
-    "confidence": "medium",
+    "confidence": "low",
     "cpuFloorCores": null,
     "id": "11186adb5849555f168b8fe74f688d3e276c592f2943f2d51f90b897d4c87c38",
     "incompleteCount": 0,
@@ -58,7 +58,7 @@
     ],
     "successCount": 17,
     "tool": "go",
-    "variantCount": 4
+    "variantCount": 5
   },
   "revision": 4,
   "runs": [
@@ -76,7 +76,7 @@
       "memoryBytes": 8589934592,
       "sampledAt": 1790000000,
       "success": true,
-      "variant": "6777eb31bb0bbbc40e539ce45f973d1ed77f35f3bd93fa570bc388340745e820"
+      "variant": "b6a01e82a85c8309f8964585c1f7e8eca006a824412f750da8d32d72059d11ee"
     },
     {
       "cpuCores": 1,
@@ -368,12 +368,12 @@
   "variants": [
     {
       "family": "e4c14a3d2492a6f0e6e40173ce1ec9a1962879e8a6400003a533f925f50fa766",
-      "id": "6777eb31bb0bbbc40e539ce45f973d1ed77f35f3bd93fa570bc388340745e820",
+      "id": "b6a01e82a85c8309f8964585c1f7e8eca006a824412f750da8d32d72059d11ee",
       "incompleteCount": 0,
       "lastRunAt": 1790000000,
       "peakCpuCores": 1,
       "peakMemoryBytes": 8589934592,
-      "successCount": 5
+      "successCount": 1
     },
     {
       "family": "ca38ae368c2bd451b2b815d047da048c2aa376532c61b88ba2dfa2c0cdaaeb59",
@@ -396,6 +396,15 @@
     {
       "family": "11186adb5849555f168b8fe74f688d3e276c592f2943f2d51f90b897d4c87c38",
       "id": "d5ef69c669629d1be94e94064afe994c9b7b31cbff209aad92964e6ccdcbf563",
+      "incompleteCount": 0,
+      "lastRunAt": 1790000000,
+      "peakCpuCores": 1,
+      "peakMemoryBytes": 8589934592,
+      "successCount": 4
+    },
+    {
+      "family": "e4c14a3d2492a6f0e6e40173ce1ec9a1962879e8a6400003a533f925f50fa766",
+      "id": "6777eb31bb0bbbc40e539ce45f973d1ed77f35f3bd93fa570bc388340745e820",
       "incompleteCount": 0,
       "lastRunAt": 1790000000,
       "peakCpuCores": 1,

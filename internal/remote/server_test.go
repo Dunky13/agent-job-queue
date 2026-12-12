@@ -200,9 +200,6 @@ func TestAPIProfilesReadOnlyBounds(t *testing.T) {
 	}
 	filtered := map[string][]string{
 		"project=my%20app&operation=race-tests":              {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--project", "my app", "--operation", "race-tests", "--json"},
-		"otherProjects=true&operation=other":                 {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--operation", "other", "--other-projects", "--json"},
-		"hierarchy=true&limit=20":                            {"profiles", "list", "--hierarchy", "--limit", "20", "--json"},
-		"hierarchy=true":                                     {"profiles", "list", "--hierarchy", "--limit", "100", "--json"},
 		"tool=go&confidence=high&significant=true&project=a": {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--project", "a", "--tool", "go", "--confidence", "high", "--significant", "--json"},
 	}
 	for query, want := range filtered {

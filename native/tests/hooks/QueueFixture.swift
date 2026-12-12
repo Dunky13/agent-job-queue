@@ -187,8 +187,6 @@ final class QueueFixture {
             return arguments[index + 1]
         }
         switch arguments[1] {
-        case "list" where arguments.contains("--hierarchy"):
-            return try read(command, Self.previewHierarchy())
         case "list":
             let offset = value("--offset").flatMap(Int.init) ?? 0
             let query = value("--query") ?? ""
@@ -200,7 +198,7 @@ final class QueueFixture {
                     && (!arguments.contains("--significant") || profile.significantFeatures?.isEmpty == false)
             }
             return try read(command, LearningCatalog(revision: sample.revision, profiles: Array(matches.dropFirst(offset).prefix(50)),
-                total: matches.count, offset: offset, limit: 50,
+                total: matches.count, offset: offset, limit: 50, projects: learningEmpty ? [] : ["Sample app", "Sample project", "Sample service"],
                 controllerAppliedRevision: sample.revision, controllerStatus: "applied"))
         case "show":
             if let query = value("--members-query"), let offset = value("--members-offset").flatMap(Int.init) {
@@ -288,20 +286,6 @@ final class QueueFixture {
         reason: "Lower the limit to 1: queue jobs put memory under pressure for 20% of the time at the limit.",
         signals: .init(finishedJobs: 40, fullShare: 0.15, kills: 0, minutesAtLimit: 160, otherPressureShare: 0,
                        queueKills: 0, queuePressureShare: 0.2, waitSeconds: 300))
-
-    nonisolated static func previewHierarchy() -> LearningHierarchy {
-        func operations(_ rows: [(String, Int, Int, Int)]) -> [LearningOperationRow] {
-            rows.map { LearningOperationRow(operation: $0.0, workloadCount: $0.1, groupCount: $0.2, runCount: $0.3) }
-        }
-        return LearningHierarchy(revision: 4, projects: [
-            LearningProjectRow(project: "Sample project", collapsed: false, workloadCount: 9, groupCount: 3, runCount: 44,
-                operations: operations([("tests", 1, 1, 20), ("build", 6, 1, 16), ("lint", 2, 1, 8)])),
-            LearningProjectRow(project: "Sample service", collapsed: false, workloadCount: 5, groupCount: 2, runCount: 30,
-                operations: operations([("tests", 4, 1, 22), ("race-tests", 1, 1, 8)])),
-            LearningProjectRow(project: "Other projects", collapsed: true, projectCount: 3, workloadCount: 3, groupCount: 3, runCount: 9,
-                operations: operations([("build", 2, 2, 6), ("other", 1, 1, 3)])),
-        ], total: 2, limit: 100, controllerAppliedRevision: 4, controllerStatus: "applied")
-    }
 
     nonisolated static func previewDetail() -> LearningDetail {
         let family = String(repeating: "b", count: 64)
