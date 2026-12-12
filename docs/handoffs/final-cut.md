@@ -44,7 +44,7 @@ Swift production counts include code the stack moved into the new directories an
 - Swift properties that are decoded and never read (advice signals, learning detail fields, lease fields). They mirror the wire types, and `LearningTests` compares the learning ones key path by key path.
 - `LearningRegroup` and `native/tests/fixtures/learning-regroup.json`: no window runs `profiles regroup`, but spec section 11 requires both clients to decode every contract fixture.
 - `secondaryAction(enabled:)` has one caller; inlining it would repeat the button.
-- `run-resume-ui-tests.sh` still names `AgentQueue.swift` and `QueuePanel`. That is its `--before-ref` path, which CI uses to build a historical commit.
+- `run-resume-ui-tests.sh` still named `AgentQueue.swift` and `QueuePanel` in its `--before-ref` path. Merging the cut pass (PR #128) removed that path and the `ResumeUITests` markers it used.
 - Trust-boundary validation, ownership and fail-closed checks, and behaviour tests are untouched.
 
 ## Seen, not changed

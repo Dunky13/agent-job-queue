@@ -38,6 +38,8 @@ The screenshot uses sample jobs and comes from a test build whose stand-in backe
 
 Xcode, Go, Python, Pueue and Caddy are not required, and setup never uses `sudo`. Releases are signed and notarized, and **Check for Updates…** installs new versions in place. Upgrading from the old installer, removing the app, Homebrew and Gatekeeper are covered in [Install, upgrade and remove](docs/install.md).
 
+Installs from before the Go rewrite (the Python and Pueue versions) cannot be upgraded. [Remove the old install](docs/install.md#remove-a-pre-go-install), then install from the DMG.
+
 ## Connect your coding agents
 
 Open **Agent integration** from the queue's gear menu, select **Codex** and/or **Claude Code**, review the instructions and choose **Save instructions**. Start new agent sessions afterward. From a terminal:

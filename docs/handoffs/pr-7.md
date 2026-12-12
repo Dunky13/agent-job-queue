@@ -16,7 +16,7 @@ Choose **Learned workloads** in the gear menu or phone navigation. Search profil
 
 ![Phone learning view using artificial measurements](../screenshots/phone-learning.png)
 
-The CLI exposes the same behavior through agent-heavy version, updates and profiles. The full supported flows and request schemas are in [Updates](../updates.md) and [Learning](../learning.md). Each guide has a matching self-contained offline HTML file. This handoff is the single entry point for the combined change.
+The CLI exposes the same behavior through agent-heavy version, updates and profiles. The full supported flows and request schemas are in [Updates](../updates.md) and [Learning](../learning.md). This handoff is the single entry point for the combined change.
 
 ## Learning behavior and safety
 

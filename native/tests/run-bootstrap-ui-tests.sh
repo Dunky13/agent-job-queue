@@ -36,11 +36,6 @@ HOME="$temporary/home" CFFIXED_USER_HOME="$temporary/home" \
   "$app/Contents/MacOS/BootstrapUITests" --fixture "$root/native/tests/fixtures/queue.json" \
     --temporary "$temporary" --output "$output"
 [[ "$(plutil -extract passed raw -o - "$output/verification.json")" == "true" ]]
-mkdir -p -- "$output/generic-retry"
-HOME="$temporary/home" CFFIXED_USER_HOME="$temporary/home" \
-  "$app/Contents/MacOS/BootstrapUITests" --fixture "$root/native/tests/fixtures/queue.json" \
-    --temporary "$temporary" --output "$output/generic-retry" --generic-retry
-[[ "$(plutil -extract passed raw -o - "$output/generic-retry/verification.json")" == "true" ]]
 mkdir -p -- "$output/preflight-summary"
 HOME="$temporary/home" CFFIXED_USER_HOME="$temporary/home" \
   "$app/Contents/MacOS/BootstrapUITests" --fixture "$root/native/tests/fixtures/queue.json" \

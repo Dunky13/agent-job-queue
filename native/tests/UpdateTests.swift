@@ -58,10 +58,6 @@ actor DrainFixture {
 @main
 struct UpdateTests {
     @MainActor static func main() async throws {
-        func check(_ value: Bool, _ name: String) throws {
-            FileHandle.standardOutput.write(Data("\(value ? "PASS" : "FAIL") \(name)\n".utf8))
-            if !value { throw ClientError.message(name) }
-        }
         /// A wait that fails the test instead of hanging it.
         func until(_ name: String, _ predicate: () async -> Bool) async throws {
             let end = ContinuousClock.now + .seconds(20)

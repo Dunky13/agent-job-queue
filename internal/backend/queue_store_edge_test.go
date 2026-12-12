@@ -119,7 +119,8 @@ func TestQueueEdgeVersionAloneDoesNotEstablishValidSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.close()
-	if err := ValidateQueueState(g.State); err == nil {
+	if reopened, err := openQueueStore(g.State, false); err == nil {
+		reopened.close()
 		t.Fatal("database with missing lifecycle table reported healthy")
 	}
 }
@@ -134,81 +135,6 @@ func TestQueueEdgeHistoricalIDOverflowFailsClosed(t *testing.T) {
 				t.Fatalf("exhausted numeric ID space accepted; next=%d", next)
 			}
 		})
-	}
-}
-
-func TestQueueEdgeLegacyImportRequiresDefaultGroupSettings(t *testing.T) {
-	for _, groups := range []any{nil, Object{}, Object{"other": Object{"parallel_tasks": 1, "status": "Running"}}} {
-		t.Run(fmt.Sprint(groups), func(t *testing.T) {
-			g, s := edgeQueueStore(t)
-			mustWrite(t, filepath.Join(g.State, "legacy-queue-import.json"), Object{"tasks": Object{}, "groups": groups})
-			if err := s.importLegacy(); err == nil {
-				t.Fatal("legacy import invented a running queue instead of requiring retained settings")
-			}
-			settings, err := s.settings()
-			if err != nil || settings["imported"] != 0 {
-				t.Fatalf("invalid legacy snapshot was committed: %v %v", settings, err)
-			}
-		})
-	}
-}
-
-func TestQueueEdgeLegacyImportPreservesSettingsAndHistory(t *testing.T) {
-	g, s := edgeQueueStore(t)
-	logPath := filepath.Join(g.State, "original-logs", "41.log")
-	snapshot := Object{
-		"tasks": Object{"41": Object{
-			"token": strings.Repeat("a", 32), "priority": 17, "logPath": logPath,
-			"status": Object{"Done": Object{"start": "2026-10-20T10:00:00Z", "end": "2026-10-20T10:01:00Z", "result": Object{"Failed": 7}}},
-		}},
-		"groups": Object{"default": Object{"parallel_tasks": 4, "status": "Paused"}},
-	}
-	mustWrite(t, filepath.Join(g.State, "legacy-queue-import.json"), snapshot)
-	mustWrite(t, filepath.Join(g.Cancelled, "80.json"), Object{"task_id": 80, "exit_code": 130})
-	for range 2 {
-		if err := s.importLegacy(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	settings, err := s.settings()
-	if err != nil || settings["parallel_tasks"] != 4 || settings["status"] != "Paused" || settings["next_id"] != 81 || settings["imported"] != 1 {
-		t.Fatalf("legacy settings or retained ID range changed: %v %v", settings, err)
-	}
-	jobs, err := s.jobs()
-	if err != nil || len(jobs) != 1 || jobs[0].id != 41 || jobs[0].phase != "done" {
-		t.Fatalf("history was lost or duplicated: %+v %v", jobs, err)
-	}
-	state, details, err := TaskStatus(jobs[0].task)
-	code, codeErr := ResultCode(details["result"])
-	priority, validPriority := integer(jobs[0].task["priority"])
-	if err != nil || codeErr != nil || state != "Done" || code != 7 || !validPriority || priority != 17 || jobs[0].task["logPath"] != logPath {
-		t.Fatalf("completed result, order or original log changed: %v %v %v", jobs[0].task, err, codeErr)
-	}
-	retained, err := ReadPrivate(filepath.Join(g.State, "legacy-queue-import.json"))
-	if err != nil || !jsonEqual(retained, snapshot) {
-		t.Fatal("import rewrote its retained legacy source", err)
-	}
-}
-
-func TestQueueEdgeLegacyImportMaximumIDIsAtomic(t *testing.T) {
-	g, s := edgeQueueStore(t)
-	mustWrite(t, filepath.Join(g.State, "legacy-queue-import.json"), testSnapshot(Object{fmt.Sprint(math.MaxInt): Object{"priority": 0, "status": Object{"Done": Object{"result": "Success"}}}}))
-	if err := s.importLegacy(); err == nil {
-		t.Fatal("legacy maximum ID imported despite no representable next ID")
-	}
-	var count int
-	if err := s.db.QueryRow("SELECT count(*) FROM queue_jobs").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 0 {
-		t.Fatalf("failed import committed %d rows", count)
-	}
-	settings, err := s.settings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if settings["imported"] != 0 {
-		t.Fatalf("failed import marked completed: %v", settings)
 	}
 }
 
@@ -315,7 +241,7 @@ func TestQueueEdgeLostSubmitResponseRetainsCommittedPayload(t *testing.T) {
 		}
 		return nil, fmt.Errorf("unexpected operation %s", op)
 	}
-	_, err := Run(g, []string{"/usr/bin/true"}, "lost acknowledgement")
+	_, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "lost acknowledgement", "", drainWait)
 	if !errors.Is(err, lost) {
 		t.Fatalf("submission error=%v", err)
 	}
@@ -358,7 +284,7 @@ func TestQueueEdgeLostAcknowledgementReconcilesSameJobAndExecutesOnce(t *testing
 		return result, nil
 	}
 	marker := filepath.Join(f.root, "executed-once")
-	code, err := Run(f.gate, []string{"/bin/sh", "-c", "printf x >> \"$1\"", "sh", marker}, "lost response")
+	code, err := RunInLaneOnDrain(f.gate, []string{"/bin/sh", "-c", "printf x >> \"$1\"", "sh", marker}, "lost response", "", drainWait)
 	if err != nil || code != 0 {
 		t.Fatalf("lost acknowledgement not reconciled: code=%d err=%v", code, err)
 	}

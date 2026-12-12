@@ -44,5 +44,3 @@ The source also requires byte parity for six trusted tap files. They are copied 
 The source repository still needs its owner to register/install the restricted GitHub App and configure the Client ID variable and private-key secret before merge. The prepared setup procedure sends the PEM directly to GitHub. Live cross-repository dispatch, main release publication, Homebrew publication and operator installation remain unperformed until those gates are satisfied.
 
 The target is the latest successfully published main build. Failed CI must leave the prior Homebrew build available. Once the repaired main release and tap are verified, use the Homebrew upgrade path for this installation. The version appears in the app gear menu under **About and updates** after the new app is installed and running.
-
-This handoff also has a complete standalone [HTML version](pr-7-ci-22.html).

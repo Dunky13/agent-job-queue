@@ -452,70 +452,6 @@ func TestManagedCustomFinderLocationIsReadBackByUpdater(t *testing.T) {
 	}
 }
 
-func TestManagedPueuePythonMigrationPreservesImportAndRetiresRuntime(t *testing.T) {
-	m := managedTestFixture(t)
-	m.legacy(t)
-	i := m.installer
-	filename := filepath.Join(i.launch, "io.went.agent-resources.plist")
-	definition, err := readBundlePlist(filename)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(definition, "EnvironmentVariables") // Only the fixture's custom setting is unsupported.
-	if err := i.writePlist(filename, definition); err != nil {
-		t.Fatal(err)
-	}
-	m.tasks["41"] = Object{"id": 41, "status": Object{"Done": Object{"result": "Success"}}}
-	if err := m.run(t); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(i.state, "legacy-queue-import.json")); err != nil {
-		t.Fatal("legacy import lost", err)
-	}
-	for _, name := range []string{"agent_heavy.py", ".venv"} {
-		if _, err := os.Lstat(filepath.Join(i.root, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("legacy runtime retained", name, err)
-		}
-	}
-	node, err := installConfig(filepath.Join(i.config, "pueue.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	callback, err := installConfigCallback(node)
-	if err != nil || callback != installQuote(filepath.Join(i.home, ".local/bin/agent-heavy"))+" cleanup {{ id }}" {
-		t.Fatal(callback, err)
-	}
-}
-
-func TestManagedExplicitPhoneRecoveryStillRequiresDrainedQueue(t *testing.T) {
-	m := managedTestFixture(t)
-	m.legacy(t)
-	i := m.installer
-	i.disablePhoneAccess = true
-	definition, err := readBundlePlist(filepath.Join(i.launch, "io.went.agent-resources.plist"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(definition, "EnvironmentVariables")
-	if err := i.writePlist(filepath.Join(i.launch, "io.went.agent-resources.plist"), definition); err != nil {
-		t.Fatal(err)
-	}
-	integrationTestWrite(t, filepath.Join(i.config, "remote.json"), []byte(`{"enabled":true}`))
-	m.tasks["41"] = Object{"id": 41, "status": Object{"Running": Object{}}}
-	before := installTreeWitness(t, i.home)
-	if err := m.run(t); err == nil || !strings.Contains(err.Error(), "drained") {
-		t.Fatal("phone recovery bypassed drain", err)
-	}
-	if !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
-		t.Fatal("phone recovery mutated active installation")
-	}
-	for _, args := range m.calls {
-		if len(args) > 1 && args[1] == "disable" {
-			t.Fatal("phone recovery ran before drain", args)
-		}
-	}
-}
-
 func TestManagedRejectsEmbeddedExecutableCopiesAndWrongStaticArguments(t *testing.T) {
 	for _, kind := range []string{"bin", "arguments", "helper-symlink", "support-identity"} {
 		t.Run(kind, func(t *testing.T) {
@@ -553,19 +489,6 @@ func TestManagedRejectsEmbeddedExecutableCopiesAndWrongStaticArguments(t *testin
 				t.Fatal("invalid package started installation", err)
 			}
 		})
-	}
-}
-
-func TestManagedRetainedLegacyStateRequiresConfiguration(t *testing.T) {
-	m := managedTestFixture(t)
-	i := m.installer
-	integrationTestWrite(t, filepath.Join(i.state, "pueue/state.json"), mustMetadataJSON(t, m.snapshot()))
-	before := installTreeWitness(t, i.home)
-	if err := m.run(t); err == nil || !strings.Contains(err.Error(), "configuration") {
-		t.Fatal("legacy custody gate missing", err)
-	}
-	if !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
-		t.Fatal("legacy custody refusal modified state")
 	}
 }
 

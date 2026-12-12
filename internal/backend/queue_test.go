@@ -190,7 +190,6 @@ func TestPrivateLockRejectsSymlinkAndHardlink(t *testing.T) {
 }
 func TestMissingDaemonNeverFallsBack(t *testing.T) {
 	g := testGate(t)
-	g.ControlEnv["AGENT_HEAVY_PUEUE"] = "/bin/true"
 	if _, err := g.Snapshot(); err == nil {
 		t.Fatal("missing embedded daemon accepted")
 	}
@@ -513,7 +512,7 @@ func TestInvalidLimitsAndPrioritiesFailBeforeQueueMutation(t *testing.T) {
 		}
 	}
 	t.Setenv("AGENT_HEAVY_ACTIVE", "parent")
-	if _, err := Run(g, []string{"/bin/true"}, ""); err == nil || !strings.Contains(err.Error(), "Nested") {
+	if _, err := RunInLaneOnDrain(g, []string{"/bin/true"}, "", "", drainWait); err == nil || !strings.Contains(err.Error(), "Nested") {
 		t.Fatal("nested submission", err)
 	}
 }
@@ -553,13 +552,13 @@ func TestRunArgumentFormsPreserveArgv(t *testing.T) {
 		label string
 		argv  []string
 	}{{[]string{"--label", "Build", "--", "sh", "-c", "literal --label"}, "Build", []string{"sh", "-c", "literal --label"}}, {[]string{"--label=Build", "--", "sh"}, "Build", []string{"sh"}}, {[]string{"--label", "first", "--label=second", "sh"}, "second", []string{"sh"}}, {[]string{"--", "sh", "--label=target"}, "", []string{"sh", "--label=target"}}} {
-		argv, label, err := runArguments(test.input)
+		argv, label, _, _, err := runLaneArguments(test.input, false)
 		if err != nil || label != test.label || !jsonEqual(argv, test.argv) {
 			t.Fatalf("%v: argv=%v label=%q err=%v", test.input, argv, label, err)
 		}
 	}
 	for _, input := range [][]string{{"--label"}, {"--label="}, {"--label", " "}} {
-		if _, _, err := runArguments(input); err == nil {
+		if _, _, _, _, err := runLaneArguments(input, false); err == nil {
 			t.Fatalf("accepted malformed label %v", input)
 		}
 	}

@@ -14,10 +14,9 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
-func Drain(path string, offset int64) (int64, error) {
+func readLogFrom(path string, offset int64) (int64, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return offset, nil
@@ -124,9 +123,6 @@ func waitCleanupWithToken(g *Gate, id int, expectedToken string, signals <-chan 
 		}
 	}
 }
-func Follow(g *Gate, id int, signals <-chan os.Signal) (int, error) {
-	return followWithToken(g, id, signals, "", nil)
-}
 
 // followWithToken is the only place that rides out a queue outage. One outage
 // budget covers every step of a continuous outage: reading the job, delivering a
@@ -199,7 +195,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			code, err := runWithdrawn(sig)
 			return code, err, true
 		}
-		if _, err := Drain(path, offset); err != nil {
+		if _, err := readLogFrom(path, offset); err != nil {
 			return 125, err, true
 		}
 		fmt.Fprintf(os.Stderr, "agent-heavy: queue daemon not answering; job %d finished with exit status %d (read from the queue store); its cleanup completes when the daemon answers\n", id, code)
@@ -287,7 +283,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 	}
 	for {
 		var err error
-		offset, err = Drain(path, offset)
+		offset, err = readLogFrom(path, offset)
 		if err != nil {
 			return 125, err
 		}
@@ -335,7 +331,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			if rpcAvailable {
 				outage.recover() // a finished job needs no mutation, so this read is recovery
 			}
-			offset, err = Drain(path, offset)
+			offset, err = readLogFrom(path, offset)
 			if err != nil {
 				return 125, err
 			}
@@ -346,7 +342,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			if err = cleanupNote(waitCleanupWithToken(g, id, expectedToken, signals), code); err != nil {
 				return 125, err
 			}
-			_, err = Drain(path, offset)
+			_, err = readLogFrom(path, offset)
 			if err != nil {
 				return 125, err
 			}
@@ -399,7 +395,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			if err = cleanupNote(waitCleanupWithToken(g, id, expectedToken, signals), code); err != nil {
 				return 125, err
 			}
-			_, err = Drain(path, offset)
+			_, err = readLogFrom(path, offset)
 			if err != nil {
 				return 125, err
 			}
@@ -602,6 +598,10 @@ func cancelJob(g *Gate, id int, expectedToken string, sentAt *time.Time) (*int, 
 	}
 	return nil, fmt.Errorf("Cancellation of job %d did not finish; its exclusion lock is retained", id)
 }
+func isTerminal(fd int) bool {
+	_, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
+	return err == nil
+}
 func RejectPipedInput() error {
 	fd := int(os.Stdin.Fd())
 	events := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
@@ -617,7 +617,7 @@ func RejectPipedInput() error {
 	}
 	// A terminal remains available for ordinary shell use. Queued workers always
 	// receive EOF; a readable pipe with data is rejected without blocking.
-	if term.IsTerminal(fd) {
+	if isTerminal(fd) {
 		return nil
 	}
 	flags, err := unix.FcntlInt(os.Stdin.Fd(), unix.F_GETFL, 0)
@@ -641,17 +641,9 @@ func RejectPipedInput() error {
 	}
 	return nil
 }
-func Run(g *Gate, argv []string, label string) (code int, err error) {
-	return RunInLane(g, argv, label, "")
-}
 
-// RunInLane is Run in a plugin lane. Without a lane it is exactly Run.
-func RunInLane(g *Gate, argv []string, label, lane string) (code int, err error) {
-	return RunInLaneOnDrain(g, argv, label, lane, drainWait)
-}
-
-// RunInLaneOnDrain is RunInLane with the caller's choice (wait, fail or direct)
-// for a submission that meets an active drain.
+// RunInLaneOnDrain runs argv through the queue, in the default lane when lane is
+// empty. onDrain (wait, fail or direct) applies to a submission that meets a drain.
 func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code int, err error) {
 	if lane == defaultLaneName {
 		lane = ""
@@ -972,9 +964,6 @@ func submissionPrecheck(g *Gate, lane string) (Object, int, error) {
 		}
 	}
 	return snapshot, 0, nil
-}
-func Execute(g *Gate, value string) (int, error) {
-	return executeWithAttempt(g, value, "")
 }
 func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	if err := g.Prepare(); err != nil {

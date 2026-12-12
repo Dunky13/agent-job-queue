@@ -270,10 +270,6 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
 @main
 struct LearningTests {
     @MainActor static func main() async throws {
-        func check(_ value: Bool, _ name: String) throws {
-            FileHandle.standardOutput.write(Data("\(value ? "PASS" : "FAIL") \(name)\n".utf8))
-            if !value { throw ClientError.message(name) }
-        }
         try checkLearningFixtures(check)
         try checkSharedCopy(check)
         guard let transparent = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,

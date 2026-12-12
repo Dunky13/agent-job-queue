@@ -84,6 +84,3 @@ These checks do not establish a hosted distribution execution, real Apple
 submission or fresh ARM/Intel acceptance through the new workflow. Those gates
 remain required after merge. No live release or installed queue was changed by
 local validation.
-
-A complete standalone [HTML version](distribution-workflow.html) accompanies
-this handoff.

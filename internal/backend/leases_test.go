@@ -530,7 +530,7 @@ func TestLaneCommandsRejectDaemonWithoutLanes(t *testing.T) {
 	if code := PluginsMain(g, []string{"reload"}, &stdout, &stderr); code != laneExitRefused {
 		t.Fatalf("plugins reload on an older daemon: %d", code)
 	}
-	code, err := RunInLane(g, []string{"/usr/bin/true"}, "", "qa")
+	code, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "qa", drainWait)
 	if err != nil || code != laneExitUsage {
 		t.Fatalf("run --lane on an older daemon: %d %v", code, err)
 	}
@@ -550,7 +550,7 @@ func TestLaneCommandUsageErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, want 2 (%s%s)", args, code, stdout.String(), stderr.String())
 		}
 	}
-	if code, err := RunInLane(g, []string{"/usr/bin/true"}, "", "missing"); err != nil || code != laneExitUsage {
+	if code, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "missing", drainWait); err != nil || code != laneExitUsage {
 		t.Fatalf("run --lane with an unknown lane: %d %v", code, err)
 	}
 	for _, args := range [][]string{{"run", "--lane"}, {"run", "--lane", "Bad Lane", "--", "true"}} {
@@ -565,7 +565,7 @@ func TestLaneCommandUsageErrors(t *testing.T) {
 	if !commandHelp([]string{"run", "--lane", "qa", "--help"}) || commandHelp([]string{"run", "--lane", "--help", "sh"}) {
 		t.Fatal("run --lane help detection")
 	}
-	if argv, _, err := runArguments([]string{"--lane", "qa"}); err != nil || strings.Join(argv, " ") != "--lane qa" {
+	if argv, _, _, _, err := runLaneArguments([]string{"--lane", "qa"}, false); err != nil || strings.Join(argv, " ") != "--lane qa" {
 		t.Fatalf("plain run arguments changed: %v %v", argv, err)
 	}
 }

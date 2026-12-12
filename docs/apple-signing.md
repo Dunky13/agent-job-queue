@@ -34,24 +34,25 @@ assembled around it, so the app itself is the notarized unit and the DMG is an
 additional container that receives its own ticket. Notarization has two stages,
 `app` then `dmg`:
 
-1. Sign the two Go helpers in the app's `Contents/MacOS`, then sign the app. The agent definitions remain in the app's `Contents/Library/LaunchAgents` and use `BundleProgram` so upgrades can unregister registrations from earlier versions; the app itself no longer registers them. Submit the app as a ZIP (`ditto -c -k --sequesterRsrc --keepParent`).
-2. Require acceptance, fetch the log, then staple and validate the app.
+1. Sign Sparkle's code and the two Go helpers in the app's `Contents/MacOS`, then sign the app. The agent definitions remain in the app's `Contents/Library/LaunchAgents` and use `BundleProgram` so upgrades can unregister registrations from earlier versions; the app itself no longer registers them. Submit the app as a ZIP (`ditto -c -k --sequesterRsrc --keepParent`).
+2. Submit it with `xcrun notarytool submit`, then `notarytool wait` on the returned ID, require `Accepted`, print the log, then staple and validate the app.
 3. Recreate the distribution ZIP from the stapled app. It contains only `Agent Queue.app` at its top level.
-4. Package the stapled app, an `Applications` symlink and the committed Finder layout (`packaging/dmg/DS_Store`, from `packaging/dmg/generate-layout.py`) in the DMG, sign the DMG, notarize it, and staple it. The layout opens a plain window with the app on the left and the link on the right. `scripts/test-dmg.sh --finder-layout` requires that exact layout for freshly built images; release verification and recovery omit the flag, so images built before the layout existed or changed stay verifiable.
-5. Generate final checksums and the release manifest after all byte changes.
+4. Package the stapled app, an `Applications` symlink and the committed Finder layout (`packaging/dmg/DS_Store`, from `packaging/dmg/generate-layout.py`) in the DMG, sign the DMG, notarize it the same way, and staple it. The layout opens a plain window with the app on the left and the link on the right. `scripts/test-dmg.sh --finder-layout` requires that exact layout for freshly built images; release verification omits the flag, so images built before the layout existed or changed stay verifiable.
+5. Generate final checksums, `apple-notarization.json` and the release manifest after all byte changes.
 
 Final release assets are `Agent-Queue-VERSION-universal.zip` and
 `Agent-Queue-VERSION-universal.dmg`, each with a `.sha256` file, plus
 `agent-job-queue.json` and `apple-notarization.json`.
-Hosted Apple submissions are named `Agent-Queue-VERSION-build-N-SHA-universal.zip`
-(app stage) and `Agent-Queue-VERSION-build-N-SHA-universal.dmg` (dmg stage). `N` is the original
-CI build number and `SHA` is its seven-character source prefix. Local packaging
-keeps version-only names. Product, version, build and stage are visible before upload. Resumable checkpoints retain their
-existing internal filenames; submission copies preserve the exact archive bytes
-and SHA-256. Already recorded submissions are resumed by ID without resubmitting.
+The hosted app submission is named `Agent-Queue-VERSION-build-N-SHA-universal.zip`,
+where `N` is the original CI build number and `SHA` is its seven-character
+source prefix; local packaging keeps version-only names. The DMG is submitted
+under its release name.
 
-Record each submission ID before waiting. A timeout leaves a submission at
-Apple; inspect it before retrying. Read successful logs for warnings too.
+The submission ID is printed and written to the diagnostics directory as soon
+as Apple returns it, before the wait starts. A timeout leaves the submission at
+Apple; inspect it with `notarytool info` or `log`, and resume the app stage with
+its ID rather than submitting again (see [CI notarization](#ci-notarization)).
+Read successful logs for warnings too.
 ZIPs and standalone executables cannot themselves carry stapled tickets. Bare
 Go helpers can require access to Apple's service on first launch, so offline
 first launch of the complete installed product remains a separate test.
@@ -77,8 +78,8 @@ the following secrets there, with no repository-scoped Apple secret copies:
 
 Its non-secret variables are `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`,
 `APPLE_NOTARY_KEY_ID`, and `APPLE_NOTARY_ISSUER_ID`. Optional
-`APPLE_NOTARY_TIMEOUT` defaults to `5m` per submission. The signing job has a
-45-minute outer budget for two submissions, checkpoint transfers and packaging. This is a bounded
+`APPLE_NOTARY_TIMEOUT` defaults to `20m` per submission. The signing job has a
+60-minute outer budget for two submissions and packaging. This is a bounded
 wait, not a claim about Apple's turnaround time.
 
 PRs build and test ad hoc development artifacts without Apple credentials.
@@ -103,8 +104,7 @@ child's exit status. This check establishes identity selection, while the
 subsequent signature and Apple-chain verification remain required.
 
 Signing and verification operations emit fixed begin/success/failure markers
-with the original tool exit status. Preparation also marks credential
-configuration and app restoration, so a failure can be attributed to
+with the original tool exit status, so a failure can be attributed to
 one operation without tracing command arguments. The markers do not include
 paths, credential selectors or command arguments. Inventory `ready` means
 one valid matching identity was enumerated; it does not establish successful
@@ -148,51 +148,63 @@ conditions, as described in
 [managing environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
 The existing main protection and signed-commit policy continue to apply.
 
-Public submission receipts and exact signed intermediate archives are retained
-in CI checkpoints, separately from release downloads. Private keys and exported
-identities are excluded. Local credentials stay outside the checkout.
+Apple submission responses and logs are uploaded as a 90-day workflow artifact
+(`Apple-notarization-logs-...`) even when the job fails. Private keys and
+exported identities are excluded. Local credentials stay outside the checkout.
 
-## CI notarization client
+## CI notarization
 
-The resumable CI path uses a prebuilt Go client for Apple's
-[Notary API](https://developer.apple.com/documentation/notaryapi/submitting-software-for-notarization-over-the-web).
-It creates a submission, records the returned ID durably, then uploads the exact
-prepared archive using Apple's temporary S3 credentials. JWT signing uses
-`go-jose`; S3 upload uses the official AWS Go SDK. API authentication is checked
-with a read-only history request before signing or recording submission intent.
-History contents, JWTs, private keys and S3 credentials are never printed.
+The protected `notarize` job runs one command:
 
-CI builds `queue-tool` before loading credentials and passes its absolute
-executable path in `QUEUE_NOTARY_TOOL`. The resumable engine requires that
-binary for every operation on existing state, because `queue-tool notarize
-record` alone parses, validates and advances stage records. Direct API-key
-authentication also requires a team key with an issuer ID. There is no
-native-client fallback. Local Keychain-profile commands keep their existing
-`notarytool` upload path, and one-shot packaging needs no state or client.
+```sh
+scripts/with-apple-signing.sh scripts/macos-signing.sh package 'prepared-app/Agent Queue.app' dist "$BUILD_VERSION"
+```
 
-Each job that reads stage records builds the tool from its own checkout:
-`notarize` on macOS and `publish` on Linux. The tool never crosses jobs or
-architectures as an artifact. The recovery observer has no Go toolchain, so its
-`recovery.json` checks stay in `jq`, and a test keeps them aligned with the record
-module.
+The wrapper imports the identity into a disposable Keychain, writes the App
+Store Connect key to a private file, and exports `NOTARY_KEY_FILE`,
+`NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. `macos-signing.sh` then, for the app and
+then the DMG:
 
-The REST engine accepts bare-second timeout values such as `300` and explicit
-`s`, `m` or `h` units, with a maximum of 24 hours. It validates this budget before
-signing or creating a submission. The CI job's outer budget still applies.
+1. Signs inside out and verifies the signature against the team requirement.
+2. Runs `xcrun notarytool submit ARCHIVE --key KEY --key-id ID --issuer ISSUER --output-format json`
+   and prints the returned submission ID at once. Only a submit that returned no ID
+   is tried a second time.
+3. Runs `xcrun notarytool wait SUBMISSION_ID --timeout NOTARY_TIMEOUT`. A wait that
+   exits without any status (a crash or lost connection) is retried up to twice; a
+   timeout or a final status is not. All attempts share one `NOTARY_TIMEOUT`
+   budget from the first wait, and none starts after it runs out.
+4. Runs `xcrun notarytool log SUBMISSION_ID` and prints the log, whether or not Apple accepted it.
+5. Fails the job unless the submission status is `Accepted`, the log is
+   retrievable, and the log's `jobId` and `sha256` match the submission ID and
+   the submitted archive.
+6. Runs `xcrun stapler staple`, then `xcrun stapler validate`, then `syspolicy_check distribution` and `spctl --assess` (app) or `spctl --assess --type open` and `hdiutil verify` (DMG).
 
-Each create request is attempted once. Before it, the client validates the
-stage, current attempt and archive hash, then records upload intent. Once
-Apple returns a valid ID, the client saves it before S3 upload. A failed upload
-with a recorded ID can only query that submission; it never creates another.
-An interrupted create request can still have an unknown result without an ID.
-That state requires manual reconciliation and refuses automatic resubmission.
-The local synced record becomes recoverable on another runner after the
-immutable checkpoint upload succeeds. Loss of the entire runner before that
-upload can still require reconciliation. Temporary S3 credentials are never
-checkpointed; an incomplete upload with a known ID may require operator
-resolution rather than an automatic retry.
+Any non-`Accepted` status (`Invalid`, `Rejected`, or `In Progress` after the
+timeout) fails the job and publishes nothing. There is no automatic resume.
 
-## Resuming a pending CI submission
+On a slow Apple day the app stage can be resumed by hand. Take the app
+submission ID from the failed job's log (or `app.submission-id` in the
+`Apple-notarization-logs-...` artifact), then dispatch a new distribution run
+that waits on it instead of submitting again:
+
+```sh
+gh workflow run distribution.yml --repo Dunky13/agent-job-queue \
+  --ref main -f build_run_id=BUILD_RUN_ID -f app_submission_id=APP_SUBMISSION_ID
+```
+
+The rerun signs the same app again, which keeps its code directory hashes, so
+the earlier ticket still staples; stapling fails loudly if it does not. The
+log's archive hash is then the earlier upload's, so only the ID and `Accepted`
+status are checked for that stage. The DMG has no such input: a rebuilt DMG has
+different bytes, so an earlier DMG ticket can never staple to it, and a DMG
+timeout means a fresh DMG submission. Do not resubmit the same build repeatedly
+to try to speed Apple up.
+
+`apple-notarization.json` is the permanent public record. It lists, for each
+stage, the Apple submission ID, the `Accepted` status, the submitted archive's
+SHA-256 (from Apple's log) and the final stapled asset's SHA-256, plus the team
+and version. `distribution-publish.sh` refuses a candidate whose record does not
+match this shape or the final assets.
 
 Ticket stapling and validation retry only a positively identified CloudKit connection loss:
 stapler exit 68 together with `NSURLErrorDomain -1005` and the exact Apple ticket lookup
@@ -201,10 +213,9 @@ endpoint in that error's own fields. Each operation permits six attempts, with
 revoked, missing, or otherwise failed ticket checks remain fatal, as does an
 exhausted retry. Stapling retries attach the ticket to the same working copy;
 they never sign or submit code. A successful staple still requires a separate
-successful validation. Validation retries remain read-only and never substitute
-a local ticket for the required successful validation. If retries are exhausted,
-the accepted receipt and immutable submitted archive remain recoverable through
-the existing checkpoints. The 45-minute signing job budget still applies.
+successful validation.
+
+## Builds, reruns and provenance
 
 Build CI and distribution run independently. `ci.yml` validates and retains the
 universal app (artifact `Agent-Queue-App-N`). `distribution.yml` automatically follows a successful
@@ -219,7 +230,8 @@ job and the effective successful required validation gate for the same run and
 source commit, the outer GitHub artifact digest, ZIP/DMG checksums and the
 embedded build identities before credentials are used. The app may come
 from an earlier attempt when a failed-job retry passed the remaining checks. It reads the version from the original
-artifact, even when current main has a different `VERSION`.
+artifact, even when current main has a different `VERSION`. The job then
+extracts the app into `prepared-app/` and checks it with `queue-tool verify-app --app`.
 
 Manual recovery also supports a completed legacy CI run whose app and
 required validation passed before its old distribution jobs failed. It does not
@@ -231,22 +243,7 @@ tags, manifests and target commits keep the original build identity. Changing
 application source requires a new CI build; changing distribution automation can
 reuse the existing artifact.
 
-The protected signing job uses `scripts/macos-resume.sh`; local one-shot
-`macos-signing.sh package` remains available. Each app and DMG
-stage persists an immutable checkpoint before uploading, immediately after
-recording its submission ID, and after every attempted preparation, including
-failures before submission and failed waits. Checkpoint slots are ordered: `s00` is the initial state, `01` to `03` are the app stage (prepared, submitted, finished), `07` to `09` are the dmg stage, and `s10` is the final candidate (`04` to `06` are unused). The last snapshot retains the
-latest available state even when preparation never reaches its first upload.
-Missing required checkpoints still stop recovery; this does not authorize an
-older state after an uncertain attempt. An
-initial `s00` checkpoint precedes credential setup and signing. Checkpoints
-contain the original prepared app, exact signed upload archives, their
-SHA-256 values, stage records and public Apple receipts. ZIP wrapping preserves
-executable modes and macOS resource forks.
-
-If Apple remains pending after the finite wait, publication stops. Once the
-existing submission is ready, rerun failed jobs on the **distribution run** to
-reuse unchanged automation:
+To retry with unchanged automation, rerun failed jobs on the **distribution run**:
 
 ```sh
 gh run rerun DISTRIBUTION_RUN_ID --failed --repo Dunky13/agent-job-queue
@@ -267,44 +264,11 @@ corrected automation and the original source artifact. Inspect it with:
 gh run list --repo Dunky13/agent-job-queue --workflow distribution.yml --limit 5
 ```
 
-Distribution executions share the original CI run's concurrency lock, including
-legacy signing retries, without cancelling an active signing job. Recovery
-discovers earlier executions for that build and
-includes the original CI run's legacy checkpoints. New checkpoint names include
-build run ID, distribution run ID, attempt and stage slot. Recovery verifies run
-provenance, the source artifact binding, both archive digests, team, version and
-stage receipts. Numeric attempt and slot order select state within an execution;
-verified checkpoint creation times order separate executions. Artifact IDs are
-opaque. Missing, malformed or tied creation times stop recovery. A prepared
-stage also records its execution run ID, so a new
-run with attempt number `1` cannot accidentally repeat an uncertain upload from
-an older run's attempt `1`.
-
-Checkpoint obligations follow actual signing jobs across attempts. A retry of
-acceptance or publication can retain an earlier successful signing checkpoint;
-a complete job history proving both signing stages were skipped does not
-require a new one, including setup failures before the initial checkpoint.
-Missing state after signing could have begun still stops recovery.
-
-Recovery continues accepted stages and existing submission IDs without signing
-or uploading them again. Accepted Apple logs must match the submission ID and
-exact archive hash. Only the two completed stages (app and dmg) can export release assets. The final distribution artifact is `Agent-Queue-Notarized-App-N`; the workflow extracts its ZIP into `prepared-app/` and checks it with `queue-tool verify-app --app`. Installer-era checkpoints and builds (payload or installer stages, or a non-self-contained app layout) are refused by this automation and cannot be resumed or published.
-Fresh Apple Silicon and Intel acceptance jobs still precede publication and
-Pages delivery. Final artifacts use execution-specific names; downstream
-jobs consume the successful signing job's exact artifact.
-
-Checkpoints and original CI artifacts are retained for 90 days. Independent small
-receipt/diagnostic artifacts are also retained for 90 days. Successful releases
-include permanent `apple-notarization.json` evidence binding both Accepted
-logs, submitted hashes, source metadata and final hashes. Missing or
-expired latest state, invalid provenance, corruption, a changed source artifact
-or signing team, rejection and an uncertain upload stop recovery. There is no
-fallback to older state or a fresh upload. Whole-runner loss before durable
-persistence can require provider reconciliation. Legacy checkpoints with an
-unknown upload outcome remain blocked; a new distribution run does not clear
-that uncertainty. Inspect preserved receipts and Apple's submission history
-with the original credentials before deciding how to recover. Unknown uploads require operator reconciliation; automatic receipt import and
-duplicate resubmission are not provided.
+Distribution executions share the original CI run's concurrency lock without
+cancelling an active signing job. Fresh Apple Silicon and Intel acceptance jobs
+still precede publication and Pages delivery. Final artifacts use
+execution-specific names; downstream jobs consume the successful signing job's
+exact artifact.
 
 GitHub failed-job retries retain the original automation revision, ref and
 actor privileges, and are available for 30 days with at most 50 attempts.
@@ -313,50 +277,15 @@ See GitHub's [rerun rules](https://docs.github.com/en/actions/how-tos/manage-wor
 [workflow-run trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
 and [artifact API](https://docs.github.com/en/rest/actions/artifacts).
 
-## Automatic continuation and publication
-
-`Distribution recovery` observes completed distribution workflows and runs every
-15 minutes. It uses Actions write access to request a same-run failed-job retry;
-it has no Apple secrets or publication permission. A valid GitHub artifact
-digest, exact source/build/execution binding, newest checkpoint, and matching
-UUID/status/logs are required. Pending status must come from a finite REST wait
-timeout in the current invocation. The outer signing wrapper must separately
-prove that its temporary credentials were cleaned up successfully. Preparation
-clears inherited retry status before accessing credentials. Malformed or
-mismatched later polls cannot retain an earlier pending result. Only explicit pending provider status or the
-classified CloudKit connection-loss failure can retry signing. Rejection,
-missing or ambiguous custody, malformed evidence and acceptance failures stop.
-Delivery-only failures can retry after both architecture acceptance jobs passed.
-The first continuation can run immediately; later attempts wait at least 15
-minutes after completion. Automatic recovery stops at attempt 48 or a candidate
-age of seven days, with exact refusal details in the observer log and summary. The original build lock and UUID are retained through every retry. Export-time ticket verification has its
-own final checkpoint and classified continuation while preserving completed bytes.
-
-Build and signing jobs explicitly select Xcode 16.4 (16F6), verify that selection
-before credentials, and retain the actual SDK, Swift, Go, notary client and runner
-image identity. Hosted qualification is required for this pin; a local receipt
-from another Xcode is not its proof.
-
-Each required toolchain probe must exit successfully and return an identity
-before a receipt is written. A legacy checkpoint receives schema-2 artifact
-binding only after its existing source/run/team metadata is verified and the
-trusted verifier proves its initial archive matches the original CI archive's
-contents, modes and resource metadata. This upgrade changes neither signed
-archives nor submission records. Missing or mismatched origin proof blocks it.
+Build and signing jobs explicitly select Xcode 16.4 (16F6) and verify that
+selection with `scripts/apple-toolchain.sh` before credentials. Hosted
+qualification is required for this pin; a local run on another Xcode is not its
+proof.
 
 The channel remains numbered main-build prereleases, with `VERSION` as the
 product version and `build-N-SHA` as the immutable release identity. No stable
 version or updater trust authority changes. `ci-required` remains the aggregate
 CI gate. The protected environment stays main-only without recurring reviewers.
-
-The final candidate checkpoint retains `publication.json` before export. That
-file records the first finalization execution and toolchain, and later executions
-verify and reuse its exact bytes as `apple-notarization.json`. Per-attempt
-toolchain receipts remain separate. A whole-workflow rerun therefore preserves
-every public asset instead of regenerating execution-dependent audit bytes.
-Retained audit evidence must match the producer's sorted JSON serialization;
-unknown fields, multiple documents, incomplete toolchains and duplicate-key
-ambiguities fail verification before publication.
 
 Publication creates a private draft, binds its entire candidate inventory in the
 draft notes, and uploads without overwriting assets. It verifies exact remote

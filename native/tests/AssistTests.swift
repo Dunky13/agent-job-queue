@@ -1,13 +1,6 @@
 @testable import AgentQueueCore
 import Foundation
 
-private func check(_ condition: Bool, _ message: String) {
-    if !condition {
-        FileHandle.standardError.write(Data("FAIL: \(message)\n".utf8))
-        exit(1)
-    }
-}
-
 private let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures")
 
 private func fixture<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
@@ -52,15 +45,15 @@ struct AssistTests {
     }
 
     static func checkDecoding(_ prepared: AssistPrepared, _ result: AssistResult) throws {
-        check(prepared.preset && prepared.runner == "claude" && prepared.command.first == "/usr/local/bin/claude", "prepared command")
-        check(prepared.command.contains("--tools") && prepared.command[prepared.command.firstIndex(of: "--tools")! + 1].isEmpty, "the no-tools flag decodes")
-        check(prepared.groups.count == 3 && prepared.workloads["w1"]?.group == "g1", "short id maps decode")
-        check(prepared.prompt.contains("\"group-1\"") && !prepared.prompt.contains("LABELSECRET"), "the prompt is pseudonymised")
-        check(result.version == 1 && result.suggestions.map(\.kind) == ["merge", "split", "label", "limit", "headroom", "note"], "suggestion kinds decode")
-        check(result.suggestions[4].memoryPercent == 25 && result.suggestions[4].cpuPercent == 15 && result.suggestions[1].workload == "w1", "suggestion fields decode")
+        try check(prepared.preset && prepared.runner == "claude" && prepared.command.first == "/usr/local/bin/claude", "prepared command")
+        try check(prepared.command.contains("--tools") && prepared.command[prepared.command.firstIndex(of: "--tools")! + 1].isEmpty, "the no-tools flag decodes")
+        try check(prepared.groups.count == 3 && prepared.workloads["w1"]?.group == "g1", "short id maps decode")
+        try check(prepared.prompt.contains("\"group-1\"") && !prepared.prompt.contains("LABELSECRET"), "the prompt is pseudonymised")
+        try check(result.version == 1 && result.suggestions.map(\.kind) == ["merge", "split", "label", "limit", "headroom", "note"], "suggestion kinds decode")
+        try check(result.suggestions[4].memoryPercent == 25 && result.suggestions[4].cpuPercent == 15 && result.suggestions[1].workload == "w1", "suggestion fields decode")
         // An unknown kind decodes, but maps to no operation.
         let unknown = try JSONDecoder().decode(AssistSuggestion.self, from: Data(#"{"kind":"shell","title":"T","rationale":"R"}"#.utf8))
-        check((try? AssistApply.commands(unknown, prepared: prepared, revision: 1)) == nil, "an unknown kind applies nothing")
+        try check((try? AssistApply.commands(unknown, prepared: prepared, revision: 1)) == nil, "an unknown kind applies nothing")
     }
 
     static func checkApply(_ prepared: AssistPrepared, _ result: AssistResult) throws {
@@ -69,39 +62,39 @@ struct AssistTests {
         let g1 = prepared.groups["g1"]!, g2 = prepared.groups["g2"]!, g3 = prepared.groups["g3"]!
         let merge = try AssistApply.commands(result.suggestions[0], prepared: prepared, revision: revision)
         let mergePayload = try payload(merge[0])
-        check(merge.count == 1 && merge[0].arguments == ["profiles", "merge", g1.id, "--json"] && mergePayload.targetId == g2.id
+        try check(merge.count == 1 && merge[0].arguments == ["profiles", "merge", g1.id, "--json"] && mergePayload.targetId == g2.id
               && mergePayload.revision == revision, "merge maps to profiles merge into the second group")
         let split = try AssistApply.commands(result.suggestions[1], prepared: prepared, revision: revision)
         let splitPayload = try payload(split[0])
-        check(split[0].arguments == ["profiles", "split", g1.id, "--json"] && splitPayload.family == prepared.workloads["w1"]!.family,
+        try check(split[0].arguments == ["profiles", "split", g1.id, "--json"] && splitPayload.family == prepared.workloads["w1"]!.family,
               "split maps to profiles split with the workload's family")
         let label = try AssistApply.commands(result.suggestions[2], prepared: prepared, revision: revision)
         let edit = try JSONSerialization.jsonObject(with: label[0].input ?? Data()) as? [String: Any]
-        check(label[0].arguments == ["profiles", "edit", g3.id, "--json"] && edit?["label"] as? String == "Go tests"
+        try check(label[0].arguments == ["profiles", "edit", g3.id, "--json"] && edit?["label"] as? String == "Go tests"
               && edit?.keys.sorted() == ["cpuFloorCores", "label", "memoryFloorBytes", "revision"] && edit?["memoryFloorBytes"] is NSNull,
               "label maps to profiles edit and keeps the floors, explicitly null")
         let limit = try AssistApply.commands(result.suggestions[3], prepared: prepared, revision: revision)
-        check(limit == [.limit(2)], "limit maps to agent-heavy limit")
+        try check(limit == [.limit(2)], "limit maps to agent-heavy limit")
         let headroom = try AssistApply.commands(result.suggestions[4], prepared: prepared, revision: revision)
-        check(headroom == [.init(arguments: ["settings", "set", "headroom.memory", "25"]), .init(arguments: ["settings", "set", "headroom.cpu", "15"])],
+        try check(headroom == [.init(arguments: ["settings", "set", "headroom.memory", "25"]), .init(arguments: ["settings", "set", "headroom.cpu", "15"])],
               "headroom maps to settings set for each given percent")
-        check((try? AssistApply.commands(result.suggestions[5], prepared: prepared, revision: revision)) == nil, "a note applies nothing")
+        try check((try? AssistApply.commands(result.suggestions[5], prepared: prepared, revision: revision)) == nil, "a note applies nothing")
         // The card says what changes in the report's real names, never the harness's title.
         let effects = result.suggestions.map { try? AssistApply.effect($0, prepared: prepared) }
         let w1 = prepared.workloads["w1"]!.label
-        check(effects[0] == "Merge ‘\(g1.label)’ (\(g1.project)) into ‘\(g2.label)’ (\(g2.project))", "merge effect: \(effects[0] ?? "nil")")
-        check(effects[1] == "Split ‘\(w1)’ out of ‘\(g1.label)’ (\(g1.project))", "split effect: \(effects[1] ?? "nil")")
-        check(effects[2] == "Rename ‘\(g3.label)’ (\(g3.project)) to ‘Go tests’", "label effect: \(effects[2] ?? "nil")")
-        check(effects[3] == "Limit 3 → 2" && effects[4] == "Headroom memory 20% → 25%, CPU 10% → 15%" && effects[5] == nil, "settings effects: \(effects)")
-        check(AssistApply.confirmation(result.suggestions[0], prepared: prepared)?.action == "Share learning"
+        try check(effects[0] == "Merge ‘\(g1.label)’ (\(g1.project)) into ‘\(g2.label)’ (\(g2.project))", "merge effect: \(effects[0] ?? "nil")")
+        try check(effects[1] == "Split ‘\(w1)’ out of ‘\(g1.label)’ (\(g1.project))", "split effect: \(effects[1] ?? "nil")")
+        try check(effects[2] == "Rename ‘\(g3.label)’ (\(g3.project)) to ‘Go tests’", "label effect: \(effects[2] ?? "nil")")
+        try check(effects[3] == "Limit 3 → 2" && effects[4] == "Headroom memory 20% → 25%, CPU 10% → 15%" && effects[5] == nil, "settings effects: \(effects)")
+        try check(AssistApply.confirmation(result.suggestions[0], prepared: prepared)?.action == "Share learning"
               && AssistApply.confirmation(result.suggestions[1], prepared: prepared)?.message.contains(w1) == true
               && AssistApply.confirmation(result.suggestions[2], prepared: prepared) == nil, "merge and split confirm as in Learning")
         var unknown = result.suggestions[0]
         unknown.groups = ["g1", "g99"]
-        check((try? AssistApply.commands(unknown, prepared: prepared, revision: revision)) == nil, "an id outside the report applies nothing")
+        try check((try? AssistApply.commands(unknown, prepared: prepared, revision: revision)) == nil, "an id outside the report applies nothing")
         var elsewhere = result.suggestions[1]
         elsewhere.groups = ["g2"]
-        check((try? AssistApply.commands(elsewhere, prepared: prepared, revision: revision)) == nil, "a workload of another group applies nothing")
+        try check((try? AssistApply.commands(elsewhere, prepared: prepared, revision: revision)) == nil, "a workload of another group applies nothing")
     }
 
     static func checkHarness() async throws {
@@ -114,34 +107,34 @@ struct AssistTests {
             #"printf 'pwd=%s\n' "$(ls -A | wc -l | tr -d ' ')"; env | sort; cat"#)
         let output = String(decoding: try await AssistHarness.run(AssistRun(command: [echo, "$(touch \(marker.path))"], prompt: Data("the prompt".utf8)),
                                                                 timeout: 10, environment: environment), as: UTF8.self)
-        check(output.hasPrefix("pwd=0\n") && output.hasSuffix("the prompt"), "the harness gets the prompt on stdin in an empty directory: \(output)")
-        check(output.contains("USER=tester") && !output.contains("SECRET_TOKEN") && !output.contains("AGENT_HEAVY_STATE"), "the environment is the allowlist: \(output)")
-        check(output.contains("PATH=\(directory.path):/usr/bin:/bin:/usr/sbin:/sbin"), "PATH starts with the harness directory")
-        check(!FileManager.default.fileExists(atPath: marker.path), "an argument is never run by a shell")
+        try check(output.hasPrefix("pwd=0\n") && output.hasSuffix("the prompt"), "the harness gets the prompt on stdin in an empty directory: \(output)")
+        try check(output.contains("USER=tester") && !output.contains("SECRET_TOKEN") && !output.contains("AGENT_HEAVY_STATE"), "the environment is the allowlist: \(output)")
+        try check(output.contains("PATH=\(directory.path):/usr/bin:/bin:/usr/sbin:/sbin"), "PATH starts with the harness directory")
+        try check(!FileManager.default.fileExists(atPath: marker.path), "an argument is never run by a shell")
         let slow = try script(directory, "slow-harness", "sleep 30 & sleep 30")
         let started = Date()
         let timeout = await failure { try await AssistHarness.run(AssistRun(command: [slow], prompt: Data()), timeout: 1, environment: environment) }
-        check(timeout?.contains("did not answer") == true && Date().timeIntervalSince(started) < 3, "a timeout stops the harness and its children: \(timeout ?? "none")")
+        try check(timeout?.contains("did not answer") == true && Date().timeIntervalSince(started) < 3, "a timeout stops the harness and its children: \(timeout ?? "none")")
         let big = try script(directory, "big-harness", "head -c 2000000 /dev/zero; sleep 30")
         let overflow = await failure { try await AssistHarness.run(AssistRun(command: [big], prompt: Data()), timeout: 20, environment: environment) }
-        check(overflow?.contains("1 MiB") == true, "oversized output stops the harness: \(overflow ?? "none")")
+        try check(overflow?.contains("1 MiB") == true, "oversized output stops the harness: \(overflow ?? "none")")
         let failing = try script(directory, "failing-harness", "echo 'not logged in' >&2; exit 3")
         let failed = await failure { try await AssistHarness.run(AssistRun(command: [failing], prompt: Data()), timeout: 10, environment: environment) }
-        check(failed?.contains("status 3") == true && failed?.contains("not logged in") == true, "a failure shows its stderr: \(failed ?? "none")")
+        try check(failed?.contains("status 3") == true && failed?.contains("not logged in") == true, "a failure shows its stderr: \(failed ?? "none")")
         let relative = await failure { try await AssistHarness.run(AssistRun(command: ["claude"], prompt: Data()), timeout: 10, environment: environment) }
-        check(relative != nil, "a relative executable is refused")
+        try check(relative != nil, "a relative executable is refused")
         // Stopping a run kills it.
         let task = Task { try await AssistHarness.run(AssistRun(command: [slow], prompt: Data()), timeout: 60, environment: environment) }
         try await Task.sleep(for: .milliseconds(300))
         task.cancel()
         let stopStarted = Date()
-        check(await failure { try await task.value } != nil && Date().timeIntervalSince(stopStarted) < 3, "a stopped run ends")
+        try check(await failure { try await task.value } != nil && Date().timeIntervalSince(stopStarted) < 3, "a stopped run ends")
         // A harness that closes its output and keeps running still meets the deadline.
         let quiet = try script(directory, "quiet-harness", "exec >&- 2>&-; sleep 30")
         let quietStarted = Date()
         let silent = await failure { try await AssistHarness.run(AssistRun(command: [quiet], prompt: Data()), timeout: 1, environment: environment) }
-        check(silent?.contains("did not answer") == true && Date().timeIntervalSince(quietStarted) < 3, "a closed-output harness is stopped at the deadline: \(silent ?? "none")")
-        check(AssistHarness.display(["/bin/h", "-p", "", "a b", "it's", "$(x)", "--x=y"]) == #"/bin/h -p '' 'a b' 'it'\''s' '$(x)' --x=y"#, "command display quotes unambiguously")
+        try check(silent?.contains("did not answer") == true && Date().timeIntervalSince(quietStarted) < 3, "a closed-output harness is stopped at the deadline: \(silent ?? "none")")
+        try check(AssistHarness.display(["/bin/h", "-p", "", "a b", "it's", "$(x)", "--x=y"]) == #"/bin/h -p '' 'a b' 'it'\''s' '$(x)' --x=y"#, "command display quotes unambiguously")
     }
 
     @MainActor
@@ -163,36 +156,36 @@ struct AssistTests {
             }
         }, harness: { run in
             await MainActor.run { recorder.calls.append(.init(arguments: ["harness"] + run.command)) }
-            check(String(decoding: run.prompt, as: UTF8.self) == prepared.prompt, "the harness gets exactly the shown text")
+            try check(String(decoding: run.prompt, as: UTF8.self) == prepared.prompt, "the harness gets exactly the shown text")
             return await MainActor.run { recorder.answer }
         })
         func settle() async { for _ in 0..<200 where store.phase != .idle { try? await Task.sleep(for: .milliseconds(10)) } }
         store.open()
         await settle()
-        check(store.prepared == prepared && recorder.calls.last?.arguments == ["assist", "prepare", "--json"], "opening prepares a pseudonymised report")
-        check(!recorder.calls.contains { $0.arguments.first == "harness" }, "nothing is sent before Send")
+        try check(store.prepared == prepared && recorder.calls.last?.arguments == ["assist", "prepare", "--json"], "opening prepares a pseudonymised report")
+        try check(!recorder.calls.contains { $0.arguments.first == "harness" }, "nothing is sent before Send")
         store.setIncludeNames(true)
         await settle()
-        check(recorder.calls.last?.arguments == ["assist", "prepare", "--runner", "claude", "--names", "--json"], "the names toggle prepares again")
+        try check(recorder.calls.last?.arguments == ["assist", "prepare", "--runner", "claude", "--names", "--json"], "the names toggle prepares again")
         store.send()
         await settle()
-        check(recorder.calls.contains { $0.arguments == ["harness"] + prepared.command }, "Send runs exactly the shown command")
-        check(store.result?.suggestions.count == 2 && store.error == nil, "a valid answer shows suggestions: \(store.error ?? "")")
+        try check(recorder.calls.contains { $0.arguments == ["harness"] + prepared.command }, "Send runs exactly the shown command")
+        try check(store.result?.suggestions.count == 2 && store.error == nil, "a valid answer shows suggestions: \(store.error ?? "")")
         store.apply(0)
         await settle()
         store.apply(1)
         await settle()
         let edits = recorder.calls.filter { $0.arguments.first == "profiles" }
         let second = try JSONDecoder().decode(Payload.self, from: edits.last?.input ?? Data())
-        check(store.outcomes[0] == "Applied." && store.outcomes[1] == "Applied." && second.revision == revision + 1,
+        try check(store.outcomes[0] == "Applied." && store.outcomes[1] == "Applied." && second.revision == revision + 1,
               "a second apply uses the revision this sheet's own change produced")
         store.apply(0)
         await settle()
-        check(recorder.calls.filter { $0.arguments.first == "profiles" }.count == 2, "a suggestion applies once")
+        try check(recorder.calls.filter { $0.arguments.first == "profiles" }.count == 2, "a suggestion applies once")
         recorder.answer = Data("<script>rm -rf ~</script>".utf8)
         store.send()
         await settle()
-        check(store.result == nil && store.error?.contains("nothing can be applied") == true && store.rawOutput == "<script>rm -rf ~</script>",
+        try check(store.result == nil && store.error?.contains("nothing can be applied") == true && store.rawOutput == "<script>rm -rf ~</script>",
               "an invalid answer is an error with its raw start as plain text")
     }
 }

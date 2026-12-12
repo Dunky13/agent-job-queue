@@ -7,7 +7,7 @@
 :root{
   color-scheme:light;
   --ox:#4a0e1a; --ox2:#33080f; --gold:#e9b53c; --cream:#f5ead2; --paper:#ecdcb8;
-  --tom:#e5503a; --tomd:#a3281b; --pink:#f1a7b6; --ink:#1e0a0e; --sage:#8fb08a;
+  --tom:#e5503a; --tomd:#a3281b; --pink:#f1a7b6; --ink:#1e0a0e;
   --display:"Bagel Fat One","Display stand-in","Arial Black","Impact",sans-serif;
   --body:"Bricolage Grotesque","Body stand-in","Avenir Next","Segoe UI",system-ui,sans-serif;
   --code:ui-monospace,"SF Mono",Menlo,Consolas,monospace;

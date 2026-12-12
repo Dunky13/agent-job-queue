@@ -10,8 +10,7 @@ import (
 // Job state lives twice: the phase column the daemon schedules on, and the
 // Pueue-shaped task["status"] callers read. Every write to a live job row goes
 // through this file, so legal edges, matching writes and compare-and-swap guards
-// have one owner. The one other writer is importLegacy, which inserts drained
-// history. Reads never validate: snapshots must still show a corrupt row.
+// have one owner. Reads never validate: snapshots must still show a corrupt row.
 //
 // The overwrite methods at the end of this file are the deliberate exception: the
 // daemon uses them to settle a corrupted row and log it. Nothing else may call
