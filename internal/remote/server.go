@@ -174,19 +174,33 @@ func (api *queueAPI) status(w http.ResponseWriter, r *http.Request) {
 	if scheduler, ok := value["scheduler"].(map[string]any); ok {
 		// An absent list means the Mac has room; an empty one stays empty.
 		if hogs, present := scheduler["hogs"]; present {
-			scheduler["hogs"] = phoneHogs(hogs)
+			kept, valid := phoneHogs(hogs)
+			if !valid {
+				jsonError(w, 502, "Queue controller returned invalid status")
+				return
+			}
+			scheduler["hogs"] = kept
 		}
 	}
 	jsonResponse(w, 200, value)
 }
 
+// The dashboard schema takes at most this many hogs.
+const phoneHogLimit = 8
+
 // phoneHogs keeps the wire.Hog fields and drops a row whose name is missing or
-// looks like a path.
-func phoneHogs(value any) []any {
-	rows, _ := value.([]any)
+// looks like a path. A list of another shape is invalid, not empty.
+func phoneHogs(value any) ([]any, bool) {
+	rows, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
 	kept := []any{}
 	for _, row := range rows {
-		hog, _ := row.(map[string]any)
+		hog, ok := row.(map[string]any)
+		if !ok {
+			return nil, false
+		}
 		if name, _ := hog["name"].(string); name == "" || strings.ContainsAny(name, `/\`) {
 			continue
 		}
@@ -198,7 +212,7 @@ func phoneHogs(value any) []any {
 		}
 		kept = append(kept, clean)
 	}
-	return kept
+	return kept[:min(len(kept), phoneHogLimit)], true
 }
 
 func (api *queueAPI) mutate(w http.ResponseWriter, r *http.Request, arguments []string) {

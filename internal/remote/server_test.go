@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -487,12 +488,26 @@ func TestPhoneStatusHogsCarryNoPathsOrArguments(t *testing.T) {
 		map[string]any{"name": "Music", "category": "other", "memoryBytes": 1, "cpuCores": 0, "processes": 1, "path": "/Applications/Music.app", "arguments": []any{"--token"}},
 		map[string]any{"name": "/opt/private/tool", "category": "other"},
 		map[string]any{"category": "other"},
-		"Docker",
 	}}}
 	w := f.request("GET", "/api/status", "", nil)
 	want := `{"jobs":[],"scheduler":{"hogs":[{"category":"other","cpuCores":0,"memoryBytes":1,"name":"Music","processes":1}],"mode":"fixed"}}`
 	if body := strings.TrimSpace(w.Body.String()); w.Code != 200 || body != want {
 		t.Fatal(w.Code, body)
+	}
+	many := make([]any, 11)
+	for index := range many {
+		many[index] = map[string]any{"name": fmt.Sprintf("App %d", index)}
+	}
+	f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"hogs": many}}
+	if body := f.request("GET", "/api/status", "", nil).Body.String(); strings.Count(body, `"name"`) != 8 || strings.Contains(body, "App 8") {
+		t.Fatal(body)
+	}
+	// Another shape is a broken controller, not a Mac with nothing to point at.
+	for _, hogs := range []any{"Docker", map[string]any{"name": "Docker"}, nil, []any{"Docker"}, []any{map[string]any{"name": "Docker"}, 1}} {
+		f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"hogs": hogs}}
+		if w := f.request("GET", "/api/status", "", nil); w.Code != 502 || strings.Contains(w.Body.String(), "Docker") {
+			t.Fatal(hogs, w.Code, w.Body.String())
+		}
 	}
 	// No list means the Mac has room, and none is invented.
 	f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"mode": "fixed"}}
@@ -540,6 +555,12 @@ func TestAPISettingsAdviceAndQueueActions(t *testing.T) {
 	}
 	if w := f.request("POST", "/api/drain", `{"minutes":30}`, map[string]string{"X-CSRFToken": ""}); w.Code != 400 {
 		t.Fatal("drain skipped CSRF", w.Code)
+	}
+	if w := f.request("GET", "/api/drain", "", nil); w.Code != 404 {
+		t.Fatal("a read reached a change route", w.Code)
+	}
+	if w := f.request("POST", "/api/drain", `{"minutes":30}`, map[string]string{"Content-Type": "text/plain"}); w.Code != 415 {
+		t.Fatal("accepted a non-JSON body", w.Code)
 	}
 	if len(f.calls) != calls {
 		t.Fatal("invalid request invoked backend")
