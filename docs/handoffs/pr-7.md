@@ -8,13 +8,7 @@
 
 Choose **About and updates** in the native app's gear menu to see the running bundle and installed controller identities. **Check for updates** contacts public project releases only when requested. **Download and open installer** verifies the selected build and opens the existing installer for its final **Install** action. Legacy and local builds remain visibly untracked. Consecutive published builds can have the same semantic version and different build numbers.
 
-![About and updates using artificial versions](../screenshots/app-updates.png)
-
 Choose **Learned workloads** in the gear menu or phone navigation. Search profiles, inspect measured peaks, successful and incomplete observations, variants and recent numeric runs, then correct the name or minimum RAM/CPU reservations. **Share learning** combines similar families; **Separate family** restores independent lookup using that family's original observations. **Reset measurements** permanently removes obsolete evidence while preserving names, grouping and reservations. A job's detail view links to its current profile.
-
-![Packaged native learning view using inert artificial profiles](../screenshots/mac-learning.png)
-
-![Phone learning view using artificial measurements](../screenshots/phone-learning.png)
 
 The CLI exposes the same behavior through agent-heavy version, updates and profiles. The full supported flows and request schemas are in [Updates](../updates.md) and [Learning](../learning.md). This handoff is the single entry point for the combined change.
 
