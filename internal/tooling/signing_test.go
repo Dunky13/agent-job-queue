@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -202,6 +203,11 @@ func signingProductionEnvironment() []string {
 	return []string{"SIGNING_MODE=developer-id", "APPLE_SIGNING_IDENTITY=Developer ID Application: Fixture (" + signingTestTeam + ")", "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture-profile"}
 }
 
+func eventsOrEmpty(path string) string {
+	data, _ := os.ReadFile(path)
+	return string(data)
+}
+
 func (f signingFixture) recorded(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(f.events)
@@ -355,11 +361,11 @@ func TestMacOSSigningPackagesInsideOutAndHashesStapledBytes(t *testing.T) {
 	assertNotarySubmissionNames(t, record, "1.2.3")
 	ordered := []string{
 		"codesign|--force|--sign|Developer ID Application: Fixture (" + signingTestTeam + ")|--timestamp|--options|runtime|--keychain|" + keychain + "|" + f.app + "\n",
-		"xcrun|notarytool|submit|", "|--wait|--timeout|7m|",
+		"xcrun|notarytool|submit|", "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000001|", "|--timeout|7m|",
 		"xcrun|notarytool|log|00000000-0000-0000-0000-000000000001", "xcrun|stapler|staple|" + f.app + "\n",
 		"syspolicy_check|distribution|" + f.app + "|--verbose\n",
 		"hdiutil|create|", "xcrun|notarytool|submit|",
-		"xcrun|notarytool|log|00000000-0000-0000-0000-000000000002", "xcrun|stapler|staple|",
+		"xcrun|notarytool|wait|00000000-0000-0000-0000-000000000002|", "xcrun|stapler|staple|",
 		"spctl|--assess|--type|open|--context|context:primary-signature", "shasum|-a|256|Agent-Queue-1.2.3-universal.zip",
 		"shasum|-a|256|Agent-Queue-1.2.3-universal.dmg",
 	}
@@ -536,7 +542,7 @@ func TestMacOSSigningRejectsPrivatePathsInsideAppOrArtifacts(t *testing.T) {
 }
 
 func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *testing.T) {
-	for _, failure := range []string{"app-rejected", "dmg-rejected", "app-timeout", "app-malformed-status", "app-malformed-id", "app-upload", "app-log", "app-log-hash", "dmg-log-hash", "app-staple", "app-validate", "helper-signature", "intel-team", "missing-runtime", "missing-timestamp", "syspolicy", "gatekeeper", "dmg-signature"} {
+	for _, failure := range []string{"app-rejected", "dmg-rejected", "app-timeout", "app-malformed-status", "app-malformed-id", "app-upload", "app-wait-crash", "app-log", "app-log-hash", "dmg-log-hash", "app-staple", "app-validate", "helper-signature", "intel-team", "missing-runtime", "missing-timestamp", "syspolicy", "gatekeeper", "dmg-signature"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newSigningFixture(t)
 			environment := append(signingProductionEnvironment(), "SIGNING_TEST_FAILURE="+failure)
@@ -555,6 +561,13 @@ func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *test
 			if strings.HasPrefix(failure, "app-") && strings.Contains(record, "hdiutil|create|") {
 				t.Fatalf("app failure proceeded to disk image creation:\n%s", record)
 			}
+			if failure == "app-upload" && strings.Count(record, "xcrun|notarytool|submit|") != 2 {
+				t.Fatalf("a submission without an identifier must be retried exactly once:\n%s", record)
+			}
+			if failure == "app-wait-crash" && (!strings.Contains(output, "Apple submission 00000000-0000-0000-0000-000000000001") ||
+				strings.Count(record, "xcrun|notarytool|wait|") != 3 || strings.Count(record, "xcrun|notarytool|submit|") != 1) {
+				t.Fatalf("a crashing wait must print the identifier first, retry twice and never resubmit: %s\n%s", output, record)
+			}
 			if failure == "app-timeout" {
 				if !strings.Contains(output, "00000000-0000-0000-0000-000000000001") || !strings.Contains(record, "xcrun|notarytool|log|") {
 					t.Fatalf("timeout lost the recovery identifier or did not attempt diagnostics: %s\n%s", output, record)
@@ -569,6 +582,44 @@ func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *test
 				t.Fatalf("failed packaging retained unpublished archives: %v: %v", staging, err)
 			}
 		})
+	}
+}
+
+func TestMacOSSigningRetriesTransientNotarytoolFailuresAndResumesTheApp(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		extra   []string
+		submits int
+		waits   int
+	}{
+		{"submit-flake", []string{"SIGNING_TEST_FAILURE=app-submit-flake"}, 3, 2},
+		{"wait-flake", []string{"SIGNING_TEST_FAILURE=app-wait-flake"}, 2, 3},
+		{"resume", []string{"NOTARY_APP_SUBMISSION_ID=00000000-0000-0000-0000-000000000007"}, 1, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newSigningFixture(t)
+			output, err := f.run(t, append(signingProductionEnvironment(), test.extra...), "package", f.app, f.destination, "1.2.3")
+			if err != nil {
+				t.Fatalf("packaging failed: %v: %s", err, output)
+			}
+			record := f.recorded(t)
+			if strings.Count(record, "xcrun|notarytool|submit|") != test.submits || strings.Count(record, "xcrun|notarytool|wait|") != test.waits {
+				t.Fatalf("want %d submits and %d waits:\n%s", test.submits, test.waits, record)
+			}
+			if test.name == "resume" {
+				evidence, _ := os.ReadFile(filepath.Join(f.destination, "apple-notarization.json"))
+				if !strings.Contains(record, "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000007|") ||
+					regexp.MustCompile(`notarytool\|submit\|[^\n]*universal\.zip\|`).MatchString(record) ||
+					!strings.Contains(string(evidence), "00000000-0000-0000-0000-000000000007") {
+					t.Fatalf("resume must wait on the given app submission without submitting the app: %s\n%s", evidence, record)
+				}
+			}
+		})
+	}
+	f := newSigningFixture(t)
+	if output, err := f.run(t, append(signingProductionEnvironment(), "NOTARY_APP_SUBMISSION_ID=not-a-uuid"), "package", f.app, f.destination, "1.2.3"); err == nil ||
+		!strings.Contains(output, "NOTARY_APP_SUBMISSION_ID must be an Apple submission UUID.") || strings.Contains(eventsOrEmpty(f.events), "codesign|--force") {
+		t.Fatalf("an invalid resume identifier must stop before signing: %v: %s", err, output)
 	}
 }
 
@@ -671,26 +722,33 @@ case "$tool" in
     case "$1:$2" in
       notarytool:submit)
         case "$3" in */Agent-Queue-*-universal.zip) number=1; stage=app;; *.dmg) number=2; stage=dmg;; *) exit 92;; esac
+        [[ " $* " != *' --wait '* ]] || exit 93
         [[ $failure != "$stage-upload" ]] || exit 18
-        [[ " $* " == *' --wait '* ]] || exit 93
+        if [[ $failure == "$stage-submit-flake" && ! -e $SIGNING_TEST_EVENTS.submit-flake ]]; then
+          touch "$SIGNING_TEST_EVENTS.submit-flake"; exit 134
+        fi
         /usr/bin/shasum -a 256 "$3" | cut -d ' ' -f 1 > "$SIGNING_TEST_EVENTS.$number"
-        id=$(printf '00000000-0000-0000-0000-%012d' "$number")
+        if [[ $failure == "$stage-malformed-id" ]]; then printf '{}\n'; else printf '{"id":"00000000-0000-0000-0000-%012d"}\n' "$number"; fi
+        ;;
+      notarytool:wait)
+        stage=app; [[ $3 != *002 ]] || stage=dmg
+        [[ $failure != "$stage-wait-crash" ]] || exit 133
+        if [[ $failure == "$stage-wait-flake" && ! -e $SIGNING_TEST_EVENTS.wait-flake ]]; then
+          touch "$SIGNING_TEST_EVENTS.wait-flake"; exit 133
+        fi
+        if [[ $failure == "$stage-malformed-status" ]]; then printf '{"id":"%s"}\n' "$3"; exit 0; fi
         status=Accepted
         [[ $failure != "$stage-rejected" ]] || status=Invalid
         [[ $failure != "$stage-timeout" ]] || status='In Progress'
-        case "$failure" in
-          "$stage-malformed-id") printf '{"status":"%s"}\n' "$status";;
-          "$stage-malformed-status") printf '{"id":"%s"}\n' "$id";;
-          *) printf '{"id":"%s","status":"%s","message":"fixture"}\n' "$id" "$status";;
-        esac
+        printf '{"id":"%s","status":"%s","message":"fixture"}\n' "$3" "$status"
         [[ $failure != "$stage-timeout" ]] || exit 75
         ;;
       notarytool:log)
-        case "$3" in *001) number=1; stage=app;; *002) number=2; stage=dmg;; *) exit 92;; esac
+        number=$((10#${3##*-})); stage=app; [[ $number != 2 ]] || stage=dmg
         [[ $failure != "$stage-log" ]] || exit 19
         status=Accepted
         [[ $failure != "$stage-rejected" ]] || status=Invalid
-        hash=$(cat "$SIGNING_TEST_EVENTS.$number")
+        hash=$(cat "$SIGNING_TEST_EVENTS.$number" 2>/dev/null || printf '%064d' "$number")
         [[ $failure != "$stage-log-hash" ]] || hash=0000000000000000000000000000000000000000000000000000000000000000
         printf '{"jobId":"%s","status":"%s","sha256":"%s","issues":[]}\n' "$3" "$status" "$hash" > "$last"
         ;;

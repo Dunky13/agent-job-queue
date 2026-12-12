@@ -12,6 +12,10 @@ on:
         description: Original main-push CI run ID (never a distribution run ID)
         required: true
         type: string
+      app_submission_id:
+        description: Optional Apple submission ID of an earlier app upload to wait on instead of submitting again
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -132,6 +136,7 @@ jobs:
           APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
           APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
           NOTARY_LOG_DIR: ${{ runner.temp }}/notarization
+          NOTARY_APP_SUBMISSION_ID: ${{ inputs.app_submission_id }}
         run: scripts/with-apple-signing.sh scripts/macos-signing.sh package 'prepared-app/Agent Queue.app' dist "$BUILD_VERSION"
       - name: Retain Apple submission responses and logs
         if: always()

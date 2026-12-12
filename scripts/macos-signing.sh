@@ -45,7 +45,7 @@ macos_signing_configure() {
     adhoc)
       local name
       for name in APPLE_SIGNING_IDENTITY APPLE_SIGNING_KEYCHAIN APPLE_TEAM_ID NOTARY_KEYCHAIN_PROFILE NOTARY_KEYCHAIN \
-        NOTARY_KEY_FILE NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_TIMEOUT NOTARY_LOG_DIR; do
+        NOTARY_KEY_FILE NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_TIMEOUT NOTARY_LOG_DIR NOTARY_APP_SUBMISSION_ID; do
         if [[ -n ${!name:-} ]]; then
           macos_signing_error "$name requires SIGNING_MODE=developer-id; refusing an ad hoc fallback."
           return 1
@@ -98,6 +98,10 @@ macos_signing_configure() {
       }
       MACOS_NOTARY_AUTH+=(--issuer "$NOTARY_ISSUER_ID")
     fi
+  fi
+  local submission_pattern='^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$'
+  if [[ -n ${NOTARY_APP_SUBMISSION_ID:-} && ! $NOTARY_APP_SUBMISSION_ID =~ $submission_pattern ]]; then
+    macos_signing_error 'NOTARY_APP_SUBMISSION_ID must be an Apple submission UUID.'; return 1
   fi
   NOTARY_TIMEOUT=${NOTARY_TIMEOUT:-30m}
   local timeout_pattern='^[1-9][0-9]*[smh]?$'
@@ -229,20 +233,43 @@ macos_sign_code() {
 }
 
 macos_notarize() {
-  local stage=$1 archive=$2 prefix="$MACOS_NOTARY_LOG_DIR/$1" submission status hash
-  local submit_result=0 log_result=0
-  printf 'Submitting %s for Apple notarization; waiting up to %s.\n' "$stage" "$NOTARY_TIMEOUT" >&2
-  (umask 077; xcrun notarytool submit "$archive" "${MACOS_NOTARY_AUTH[@]}" --wait --timeout "$NOTARY_TIMEOUT" \
-    --output-format json --no-progress > "$prefix.submission.json" 2> "$prefix.submit.stderr") || submit_result=$?
-  submission=$(plutil -extract id raw -expect string -o - "$prefix.submission.json" 2>/dev/null) || {
-    cat "$prefix.submit.stderr" >&2
-    macos_signing_error "$stage upload did not return a submission identifier (exit $submit_result); inspect $prefix.submit.stderr and $prefix.submission.json"; return 1;
-  }
+  local stage=$1 archive=$2 prefix="$MACOS_NOTARY_LOG_DIR/$1" submission='' status hash attempt
+  local submit_result wait_result log_result=0 resumed=0
   local id_pattern='^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$'
+  if [[ $stage == app && -n ${NOTARY_APP_SUBMISSION_ID:-} ]]; then
+    # Manual resume of a slow app submission. Re-signing unchanged code keeps its cdhash, so the ticket still staples.
+    submission=$NOTARY_APP_SUBMISSION_ID resumed=1
+    printf 'Resuming Apple submission %s (%s) without submitting.\n' "$submission" "$stage" >&2
+  else
+    # Submit without waiting, so the identifier is printed before anything can crash during the wait.
+    # Resubmit only when no identifier came back at all.
+    for attempt in 1 2; do
+      submit_result=0
+      (umask 077; xcrun notarytool submit "$archive" "${MACOS_NOTARY_AUTH[@]}" --output-format json --no-progress \
+        > "$prefix.submission.json" 2> "$prefix.submit.stderr") || submit_result=$?
+      submission=$(plutil -extract id raw -expect string -o - "$prefix.submission.json" 2>/dev/null) && break
+      cat "$prefix.submit.stderr" >&2
+      printf 'Apple %s submission attempt %s returned no identifier (exit %s).\n' "$stage" "$attempt" "$submit_result" >&2
+    done
+    [[ -n $submission ]] || {
+      macos_signing_error "$stage upload did not return a submission identifier; inspect $prefix.submit.stderr and $prefix.submission.json"; return 1;
+    }
+  fi
   [[ $submission =~ $id_pattern ]] || {
-    macos_signing_error "$stage returned an invalid submission identifier; inspect $prefix.submission.json"; return 1;
+    macos_signing_error "$stage has an invalid submission identifier; inspect $prefix.submission.json"; return 1;
   }
-  printf 'Apple submission %s (%s) finished waiting with exit %s.\n' "$submission" "$stage" "$submit_result" >&2
+  printf '%s\n' "$submission" > "$prefix.submission-id"
+  printf 'Apple submission %s (%s); waiting up to %s.\n' "$submission" "$stage" "$NOTARY_TIMEOUT" >&2
+  for attempt in 1 2 3; do
+    wait_result=0
+    (umask 077; xcrun notarytool wait "$submission" "${MACOS_NOTARY_AUTH[@]}" --timeout "$NOTARY_TIMEOUT" \
+      --output-format json > "$prefix.status.json" 2> "$prefix.wait.stderr") || wait_result=$?
+    status=$(plutil -extract status raw -expect string -o - "$prefix.status.json" 2>/dev/null) || status=
+    # A timeout or final status reports one; only a wait that died without a status is retried.
+    [[ $wait_result != 0 && -z $status ]] || break
+    cat "$prefix.wait.stderr" >&2
+    printf 'Waiting on Apple submission %s failed without a status (exit %s, attempt %s of 3).\n' "$submission" "$wait_result" "$attempt" >&2
+  done
   # Rejections explain themselves only in the log, and accepted submissions can carry warnings.
   (umask 077; xcrun notarytool log "$submission" "${MACOS_NOTARY_AUTH[@]}" "$prefix.log.json" \
     > "$prefix.log.stdout" 2> "$prefix.log.stderr") || log_result=$?
@@ -250,17 +277,17 @@ macos_notarize() {
     printf 'Apple notarization log for %s (%s):\n' "$stage" "$submission" >&2
     cat "$prefix.log.json" >&2 && printf '\n' >&2
   fi
-  status=$(plutil -extract status raw -expect string -o - "$prefix.submission.json" 2>/dev/null) || status=
-  [[ $submit_result == 0 && $status == Accepted ]] || {
-    cat "$prefix.submit.stderr" >&2
-    macos_signing_error "$stage was not Accepted (status '${status:-unknown}', exit $submit_result); submission $submission. Inspect $prefix.submission.json and $prefix.log.json"; return 1;
+  [[ $wait_result == 0 && $status == Accepted ]] || {
+    cat "$prefix.wait.stderr" >&2
+    macos_signing_error "$stage was not Accepted (status '${status:-unknown}', exit $wait_result); submission $submission. Inspect $prefix.status.json and $prefix.log.json"; return 1;
   }
   [[ $log_result == 0 ]] || {
     macos_signing_error "$stage was Accepted but its diagnostic log could not be retrieved; inspect $prefix.log.stderr"; return 1;
   }
   hash=$(shasum -a 256 "$archive") || return
-  jq -e --arg id "$submission" --arg hash "${hash%% *}" '.status == "Accepted" and .jobId == $id and .sha256 == $hash' \
-    "$prefix.log.json" >/dev/null || {
+  # A resumed submission carries the earlier archive's hash; its ticket is checked by stapling instead.
+  jq -e --arg id "$submission" --arg hash "${hash%% *}" --argjson resumed "$resumed" \
+    '.status == "Accepted" and .jobId == $id and ($resumed == 1 or .sha256 == $hash)' "$prefix.log.json" >/dev/null || {
     macos_signing_error "$stage log does not bind Accepted to submission $submission and the submitted archive."; return 1;
   }
   jq -S --arg stage "$stage" '{stage:$stage, submission_id:.jobId, status, archive_sha256:.sha256}' \
@@ -573,9 +600,10 @@ macos_package_app() (
   local evidence=()
   if [[ $SIGNING_MODE == developer-id ]]; then
     # Public record that Apple accepted each submission, bound to the final stapled bytes.
-    local stage asset hash
-    for stage in app dmg; do
-      [[ -f $MACOS_NOTARY_LOG_DIR/$stage.evidence.json ]] || continue
+    local stage asset hash stages=(app)
+    [[ $build_dmg == 0 ]] || stages+=(dmg)
+    for stage in "${stages[@]}"; do
+      [[ -f $MACOS_NOTARY_LOG_DIR/$stage.evidence.json ]] || { macos_signing_error "Missing $stage notarization evidence."; return 1; }
       asset="$base.zip"; [[ $stage == app ]] || asset="$base.dmg"
       hash=$(cd "$staging" && shasum -a 256 "$asset") || return
       jq -S --arg hash "${hash%% *}" '. + {completed_sha256:$hash}' "$MACOS_NOTARY_LOG_DIR/$stage.evidence.json" \

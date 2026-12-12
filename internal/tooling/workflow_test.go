@@ -304,6 +304,9 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 			}
 		}
 		if strings.Contains(step.Run, "macos-signing.sh package") {
+			if step.Env["NOTARY_APP_SUBMISSION_ID"] != "${{ inputs.app_submission_id }}" {
+				t.Fatal("the optional app submission ID must reach packaging through the environment")
+			}
 			if !verified || step.If != "" {
 				t.Fatal("packaging must follow app verification and run unconditionally")
 			}
