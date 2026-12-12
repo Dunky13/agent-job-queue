@@ -276,7 +276,7 @@ func TestGoRuntimeCoreHTTPSAndInstallerCoverOriginalScopeExactlyOnce(t *testing.
 }
 
 func TestGoRuntimeRejectsInvalidSelectionBeforeEnumeration(t *testing.T) {
-	for _, selection := range [][]string{{""}, {"unknown"}, {"core-0"}, {"core-3"}, {"--run=Nothing"}, {"core", "https"}} {
+	for _, selection := range [][]string{{""}, {"unknown"}, {"core-0"}, {"core-4"}, {"--run=Nothing"}, {"core", "https"}} {
 		root, err, output := goRuntimeFixture(t, "unused", "0", "0", selection...)
 		if err == nil || !strings.Contains(output, "Usage:") {
 			t.Fatalf("invalid selection accepted: %q: %v: %s", selection, err, output)
@@ -296,6 +296,7 @@ func TestGoRuntimeRejectsIncompleteSelectedScope(t *testing.T) {
 		{"installer", goRuntimeModule + "/internal/tooling\n" + goRuntimeModule + "/internal/remote"},
 		{"core-1", goRuntimeModule + "/internal/tooling\n" + goRuntimeModule + "/internal/remote"},
 		{"core-2", goRuntimeModule + "/internal/tooling\n" + goRuntimeModule + "/internal/backend"},
+		{"core-3", goRuntimeModule + "/internal/tooling\n" + goRuntimeModule + "/internal/backend"},
 	} {
 		root, err, output := goRuntimeFixture(t, suite.packages, "0", "0", suite.name)
 		if err == nil || !strings.Contains(output, "nonempty runtime suite") {
@@ -340,7 +341,7 @@ func TestGoRuntimeFailsBeforeTestingInvalidEnumeration(t *testing.T) {
 		{"trailing slash", valid + runtime + "/", "0", "Unsafe Go package"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			for _, scope := range []string{"all", "core", "core-1", "core-2", "https", "installer"} {
+			for _, scope := range []string{"all", "core", "core-1", "core-2", "core-3", "https", "installer"} {
 				t.Run(scope, func(t *testing.T) {
 					root, err, output := goRuntimeFixture(t, test.packages, test.status, "0", scope)
 					var exit *exec.ExitError
@@ -452,7 +453,7 @@ func TestGoRuntimeCoreShardsCoverInventoryAndPackagesExactlyOnce(t *testing.T) {
 	config := goRuntimeDefaultConfig(strings.Join(packages, "\n"), "0", "0")
 	config.inventory = strings.Join(names, "\n") + "\nBenchmarkFuture\n" + goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary
 	selected := map[string]int{}
-	for _, scope := range []string{"core-1", "core-2", "https", "installer"} {
+	for _, scope := range []string{"core-1", "core-2", "core-3", "https", "installer"} {
 		fixture := config
 		if scope == "installer" {
 			fixture.inventory = goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary
@@ -474,10 +475,11 @@ func TestGoRuntimeCoreShardsCoverInventoryAndPackagesExactlyOnce(t *testing.T) {
 			if got := goRuntimeArguments(t, root, "inventory"); !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s must discover the complete race-built inventory: %q", scope, got)
 			}
-			pattern := "^(ExampleFuture|TestAlpha|" + goRuntimeInstallerTest + "Suffix)$"
-			if scope == "core-2" {
-				pattern = "^(FuzzFuture|TestFuture|TestZulu)$"
-			}
+			pattern := map[string]string{
+				"core-1": "^(ExampleFuture|TestFuture)$",
+				"core-2": "^(FuzzFuture|" + goRuntimeInstallerTest + "Suffix)$",
+				"core-3": "^(TestAlpha|TestZulu)$",
+			}[scope]
 			want = []string{"test", "-p", "2", "-parallel", "2", "-race", "-v", packages[1], "-run", pattern, "-timeout", "12m"}
 			if !reflect.DeepEqual(calls[0], want) {
 				t.Fatalf("%s changed deterministic selection, timings or budgets: %q", scope, calls[0])
@@ -529,7 +531,7 @@ func TestGoRuntimeCoreShardsRefuseIncompleteInventory(t *testing.T) {
 		{"empty shard", "TestOnly\n" + goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary, "0"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			for _, scope := range []string{"core-1", "core-2"} {
+			for _, scope := range []string{"core-1", "core-2", "core-3"} {
 				config := goRuntimeDefaultConfig(packages, "0", "0")
 				config.inventory, config.inventoryStatus = test.inventory, test.status
 				root, err, output := goRuntimeConfiguredFixture(t, config, scope)
@@ -547,9 +549,9 @@ func TestGoRuntimeCoreShardsRefuseIncompleteInventory(t *testing.T) {
 
 func TestGoRuntimeCoreShardsPreserveFailures(t *testing.T) {
 	packages := goRuntimeModule + "/internal/tooling\n" + goRuntimeModule + "/internal/backend\n" + goRuntimeModule + "/internal/remote\n" + goRuntimeModule + "/cmd/future\n"
-	for _, scope := range []string{"core-1", "core-2"} {
+	for _, scope := range []string{"core-1", "core-2", "core-3"} {
 		config := goRuntimeDefaultConfig(packages, "0", "37")
-		config.inventory = "TestAlpha\nTestBeta\n" + goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary
+		config.inventory = "TestAlpha\nTestBeta\nTestGamma\n" + goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary
 		root, err, output := goRuntimeConfiguredFixture(t, config, scope)
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 37 || len(goRuntimeTestCalls(t, root)) != 1 {
@@ -565,8 +567,9 @@ func TestGoRuntimeCoreShardsBalanceMeasuredWeights(t *testing.T) {
 	config.inventory = "TestA\nTestB\nTestC\nTestD\nTestHeavy\nTestNew\n" + goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary
 	config.weights = "# comment\n\nTestHeavy\t9000\nTestA\t1000\nTestB\t1000\nTestC\t1000\nTestD\t500\nTestStale\t99999\n"
 	for _, shard := range []struct{ scope, pattern, weights string }{
-		{"core-1", "^(TestHeavy)$", "Backend shard weights: 9000 ms and 4500 ms; 0 selected tests unweighted"},
-		{"core-2", "^(TestA|TestB|TestC|TestD|TestNew)$", "Backend shard weights: 9000 ms and 4500 ms; 1 selected tests unweighted"},
+		{"core-1", "^(TestHeavy)$", "Backend shard weights: 9000 ms, 2500 ms and 2000 ms; 0 selected tests unweighted"},
+		{"core-2", "^(TestA|TestC|TestD)$", "Backend shard weights: 9000 ms, 2500 ms and 2000 ms; 0 selected tests unweighted"},
+		{"core-3", "^(TestB|TestNew)$", "Backend shard weights: 9000 ms, 2500 ms and 2000 ms; 1 selected tests unweighted"},
 	} {
 		root, err, output := goRuntimeConfiguredFixture(t, config, shard.scope)
 		if err != nil {
@@ -596,9 +599,9 @@ func TestGoRuntimeCoreShardsRefuseInvalidWeights(t *testing.T) {
 		{"unsafe name", "TestAlpha|TestBeta\t10\n", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			for _, scope := range []string{"core-1", "core-2"} {
+			for _, scope := range []string{"core-1", "core-2", "core-3"} {
 				config := goRuntimeDefaultConfig(packages, "0", "0")
-				config.inventory = "TestAlpha\nTestBeta\n" + goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary
+				config.inventory = "TestAlpha\nTestBeta\nTestGamma\n" + goRuntimeInstallerTest + "\n" + goRuntimeInstallerSummary
 				config.weights, config.missingWeights = test.weights, test.missing
 				root, err, output := goRuntimeConfiguredFixture(t, config, scope)
 				var exit *exec.ExitError

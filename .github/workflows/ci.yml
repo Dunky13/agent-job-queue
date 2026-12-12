@@ -141,7 +141,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]
-        scope: [core-1, core-2, https, installer]
+        scope: [core-1, core-2, core-3, https, installer]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -175,12 +175,12 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   tooling-tests:
-    name: Tooling tests (${{ matrix.os }}, shard ${{ matrix.shard }}/2)
+    name: Tooling tests (${{ matrix.os }}, shard ${{ matrix.shard }}/3)
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

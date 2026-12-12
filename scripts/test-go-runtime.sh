@@ -3,13 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $# -gt 1 ]]; then
-  printf 'Usage: %s [all|core|core-1|core-2|https|installer]\n' "$0" >&2
+  printf 'Usage: %s [all|core|core-1|core-2|core-3|https|installer]\n' "$0" >&2
   exit 1
 fi
 scope=${1-all}
 case "$scope" in
-  all|core|core-1|core-2|https|installer) ;;
-  *) printf 'Usage: %s [all|core|core-1|core-2|https|installer]\n' "$0" >&2; exit 1 ;;
+  all|core|core-1|core-2|core-3|https|installer) ;;
+  *) printf 'Usage: %s [all|core|core-1|core-2|core-3|https|installer]\n' "$0" >&2; exit 1 ;;
 esac
 
 # Race instrumentation makes cost-14 bcrypt about ten times slower, which pushes
@@ -108,7 +108,7 @@ if [[ "$scope" == installer ]]; then
   go test -p 2 -parallel 2 -race "$backend" -run "$installer_pattern" -timeout 12m
   exit
 fi
-if [[ "$scope" == core || "$scope" == core-1 || "$scope" == core-2 ]]; then
+if [[ "$scope" == core || "$scope" == core-1 || "$scope" == core-2 || "$scope" == core-3 ]]; then
   if [[ "$scope" == core ]]; then
     go test -p 2 -parallel 2 -race "$backend" -skip "$installer_pattern" -timeout 12m
   else
@@ -140,8 +140,8 @@ if [[ "$scope" == core || "$scope" == core-1 || "$scope" == core-2 ]]; then
         summary=true
       fi
     done <<< "$inventory"
-    [[ $summary == true && $found_installer == true && ${#tests[@]} -ge 2 ]] || {
-      printf 'Backend inventory requires a complete installer and nonempty two-shard suite.\n' >&2
+    [[ $summary == true && $found_installer == true && ${#tests[@]} -ge 3 ]] || {
+      printf 'Backend inventory requires a complete installer and nonempty three-shard suite.\n' >&2
       exit 1
     }
     shard=${scope#core-}
@@ -167,23 +167,23 @@ if [[ "$scope" == core || "$scope" == core-1 || "$scope" == core-2 ]]; then
         printf "Backend weights: %d recorded tests are no longer listed\n", stale > "/dev/stderr"
       }' |
       LC_ALL=C sort -t "$tab" -k1,1nr -k2,2 |
-      LC_ALL=C awk -F '\t' '{ if (first <= second) { first += $1; part = 1 } else { second += $1; part = 2 }; print part "\t" $2 "\t" $3 }
-        END { printf "sums\t%d\t%d\n", first, second }')
+      LC_ALL=C awk -F '\t' '{ part = 1; for (i = 2; i <= 3; i++) if (sum[i] < sum[part]) part = i; sum[part] += $1; print part "\t" $2 "\t" $3 }
+        END { printf "sums\t%d\t%d\t%d\n", sum[1], sum[2], sum[3] }')
     selected=()
     sums=()
     unweighted=0
-    # Records are "shard, test, unweighted marker", then "sums, first, second".
-    while IFS="$tab" read -r first second third; do
+    # Records are "shard, test, unweighted marker", then "sums, first, second, third".
+    while IFS="$tab" read -r first second third fourth; do
       if [[ "$first" == sums ]]; then
-        sums=("$second" "$third")
+        sums=("$second" "$third" "$fourth")
       elif [[ "$first" == "$shard" ]]; then
         selected+=("$second")
         if [[ "$third" == unweighted ]]; then unweighted=$((unweighted + 1)); fi
       fi
     done <<< "$weighted"
-    [[ ${#selected[@]} -gt 0 && ${#sums[@]} -eq 2 ]] || { printf 'Empty backend inventory shard.\n' >&2; exit 1; }
-    printf 'Backend shard %s/2: %s of %s tests, examples and fuzz seeds\n' "$shard" "${#selected[@]}" "${#tests[@]}"
-    printf 'Backend shard weights: %s ms and %s ms; %s selected tests unweighted\n' "${sums[0]}" "${sums[1]}" "$unweighted"
+    [[ ${#selected[@]} -gt 0 && ${#sums[@]} -eq 3 ]] || { printf 'Empty backend inventory shard.\n' >&2; exit 1; }
+    printf 'Backend shard %s/3: %s of %s tests, examples and fuzz seeds\n' "$shard" "${#selected[@]}" "${#tests[@]}"
+    printf 'Backend shard weights: %s ms, %s ms and %s ms; %s selected tests unweighted\n' "${sums[0]}" "${sums[1]}" "${sums[2]}" "$unweighted"
     pattern=$(printf '%s\n' "${selected[@]}" | LC_ALL=C sort | paste -sd '|' -)
     go test -p 2 -parallel 2 -race -v "$backend" -run "^($pattern)$" -timeout 12m
   fi
