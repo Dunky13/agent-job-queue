@@ -63,7 +63,7 @@ test("search and the tool, confidence, project and significant filters combine s
   const queries = [];
   page.on("request", (request) => { if (request.url().includes("/api/profiles?offset")) queries.push(Object.fromEntries(new URL(request.url()).searchParams)); });
   await openLearning(page);
-  await expect(page.getByLabel("Project filter").locator("option")).toHaveText(["Any project", "big", "legacy"]);
+  await expect(page.getByLabel("Project filter").locator("option")).toHaveText(["Any project", "big", "legacy", "small"]);
   await page.getByLabel("Project filter").selectOption("big");
   await expect(groups(page)).toHaveCount(3);
   await page.getByLabel("Tool filter").selectOption("go");

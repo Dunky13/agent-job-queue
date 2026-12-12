@@ -212,10 +212,11 @@ func significanceScenario(t *testing.T) []byte {
 	g, _ := schedulerFixtureGate(t)
 	store, full, _ := featureStore(t, g)
 	group := matchID(t, store, full)
-	// The pinned flag needs a run that carries it.
-	metrics := Object{"memoryBytes": 8 * GiB, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "features": []any{"flag:-race", "scope:all"}}
-	race := Object{"family": full["family"], "variant": profileDigest("race variant"), "context": full["context"]}
-	if e := store.Record("race", race, "fixture-machine", metrics, true, profileZero()); e != nil {
+	// The pinned flag needs a run that carries it. Tagging the first run in place
+	// keeps the counts that the Swift and browser tests read.
+	if e := store.connection(true, func(c profileSQL) error {
+		return profileExec(c, `UPDATE run_details SET features='["flag:-race","scope:all"]' WHERE rowid=(SELECT MIN(rowid) FROM run_details)`)
+	}); e != nil {
 		t.Fatal(e)
 	}
 	revision, e := store.Revision()
