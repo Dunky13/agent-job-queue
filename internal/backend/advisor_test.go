@@ -165,11 +165,14 @@ func TestAdvicePressureShareOfUsedMemory(t *testing.T) {
 			minute.pressure, minute.queueMemory = "warning", 2*GiB-1
 		case 3:
 			minute.pressure, minute.occupied = "warning", 1 // Not at the limit.
+		case 4:
+			// A quarter of the Mac, though under half of the 14 GiB in use.
+			minute.pressure, minute.available, minute.queueMemory = "warning", 2*GiB, 4*GiB
 		}
 		adviceMinute(t, store, n+1, minute)
 	}
 	signals := mustAdvice(t, store).Signals
-	if signals.MinutesAtLimit != 9 || math.Abs(signals.QueuePressureShare-2.0/9) > 1e-9 || math.Abs(signals.OtherPressureShare-1.0/9) > 1e-9 {
+	if signals.MinutesAtLimit != 9 || math.Abs(signals.QueuePressureShare-3.0/9) > 1e-9 || math.Abs(signals.OtherPressureShare-1.0/9) > 1e-9 {
 		t.Fatalf("shares: %+v", signals)
 	}
 }
@@ -184,7 +187,8 @@ func TestAdviceCountsOnlyWhatHappenedAtThisLimitThisWeek(t *testing.T) {
 	}{
 		{week + 5, hostMinute{occupied: 2, pressure: "warning"}},
 		{40, hostMinute{limit: 3, occupied: 3, pressure: "warning"}},
-		{30, hostMinute{occupied: 2, pressure: "warning", available: 8 * GiB, queueMemory: 4 * GiB}},
+		// The queue kill here rests on the quarter of the Mac alone.
+		{30, hostMinute{occupied: 2, pressure: "warning", available: 2 * GiB, queueMemory: 4 * GiB}},
 		{20, hostMinute{occupied: 2}},
 		{15, hostMinute{occupied: 2, brake: true, available: 8 * GiB, queueMemory: 4*GiB - 1}},
 		{10, hostMinute{occupied: 2, pressure: "critical"}},

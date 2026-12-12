@@ -270,7 +270,7 @@ Physical memory comes from the controller's last host sample in `resource-status
 
 **Output** (`wire.Advice`): `action` (`raise`, `lower`, `keep`), `limit` (the limit judged, null without history), a plain-words `reason`, the `signals` (both kill counts), and `otherAppsPressure`, true in the cases of rule 3, also when the queue's own evidence lowers the limit. That flag is how a surface points to the resource hogs of section 7.
 
-**Known limits.** Memory is measured per job process group, so work a job hands to another process (a Docker build in its VM) counts as other apps.
+**Known limits.** Memory is measured per job process group, so work a job hands to another process (a Docker build in its VM) counts as other apps. Leases count at their reservation, not at what they use.
 
 **Cut** from the draft, per the manager amendments and as smaller than R12 needs: the Slowdown and Fit signals, the hourly run, the confidence label, the report of how often adaptive ran above the limit, the 7-day dismiss memory and inbox entries. PR 5b shows the advice.
 
