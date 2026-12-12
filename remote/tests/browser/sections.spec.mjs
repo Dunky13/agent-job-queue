@@ -39,11 +39,15 @@ test("System reports headroom, the swap brake, hogs and advice without changing 
   await expect(content).toContainText("Queue jobs 1 GiB · other apps 11 GiB · 4 GiB free of 16 GiB");
   await expect(content).toContainText("other apps 1 CPU core · 8 cores");
   await expect(content).toContainText("Holding extra jobs Paused extra jobs: the Mac is swapping");
-  await expect(content).toContainText("Over headroom:");
+  await expect(content).toContainText("The jobs your limit guarantees keep running; no extra job starts until it clears.");
+  await expect(content).toContainText("Over headroom: 2 queue jobs are running and ");
+  await expect(content.getByRole("link", { name: "Lower the limit or the headroom in Settings" })).toHaveAttribute("href", "#settings");
+  await expect(content).toContainText("Scheduler now Fixture resource controller");
   await expect(content).toContainText("Docker Containers");
   await expect(content).toContainText("4 GiB · 1.3 CPU cores · 5 processes");
   await expect(content).toContainText("Stop idle containers");
   await expect(content).toContainText("Lower Lower the limit to 1");
+  await expect(content).toContainText("Advice only; nothing changes by itself.");
   await expect(content).toContainText("40 finished jobs · at the limit 15% of the time · 5m waiting · 0 kills");
   // Read-only: no assist, apply or other control.
   await expect(content.locator("button, input, select")).toHaveCount(0);

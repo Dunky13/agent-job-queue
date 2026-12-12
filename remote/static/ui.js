@@ -35,6 +35,8 @@ export const plural = (count, word) => `${count.toLocaleString()} ${word}${count
 // One date format everywhere, as in the Mac app: abbreviated date and short time, no seconds.
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 export const dateTime = (value) => dateFormat.format(new Date(value));
+const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+export const day = (value) => dayFormat.format(new Date(value));
 export const capitalized = (value) => value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
 
 // The same word on a row, its detail and the Mac app: the state while running, Waiting while it
@@ -68,9 +70,9 @@ export function durationText(seconds) {
 /** A short label. The accent marks a learned group or a significant parameter. */
 export const chip = (text, accent = false) => el("span", { class: accent ? "chip accent" : "chip", text });
 
-/** A parameter that changes the cost, marked by a symbol as well as the accent. */
+/** A parameter that changes the cost, marked by a weight as well as the accent; never a warning sign. */
 export const featureChip = (feature, significant) => significant
-  ? el("span", { class: "chip accent" }, el("span", { "aria-hidden": "true", text: "! " }), el("span", { class: "visually-hidden", text: "Significant parameter " }), feature)
+  ? el("span", { class: "chip accent" }, el("span", { "aria-hidden": "true", text: "\u2696\ufe0e " }), el("span", { class: "visually-hidden", text: "Significant parameter " }), feature)
   : chip(feature);
 
 export const card = (title, subtitle, ...children) => el("section", { class: "card" },

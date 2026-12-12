@@ -19,15 +19,31 @@
   "durations": [[0, "0s"], [0.4, "0s"], [59.6, "1m"], [275, "4m 35s"], [360, "6m"], [3875, "1h 5m"], [3599.6, "1h"], [90000, "1d 1h"]],
   "cores": [[0, "0 CPU cores"], [1, "1 CPU core"], [1.5, "1.5 CPU cores"], [8, "8 CPU cores"]],
   "learning": [
-    "Search workloads", "No learned workloads", "No matching workloads",
-    "Merge selected…", "Merge selected items?", "Merge selected items", "Clear selection", "Review selected items",
-    "Ungroup workload…", "Ungroup this workload?", "Ungroup workload",
-    "Reset measurements…", "Reset measured history?", "Reset measurements",
-    "Save corrections", "Reload selected",
+    "Search groups, workloads and projects", "Significant", "Any project", "Any tool", "Any confidence",
+    "No matching groups", "Clear a filter or the search to see more groups.",
+    "Nothing learned yet", "Learning fills as jobs run through the queue with resource monitoring on.",
+    "No learned workloads", "Previous page", "Next page", "Loading group…",
+    "Clear", "Merge…", "Merge", "Keep", "Add to merge selection", "Remove from merge selection",
+    "Add the group to keep to the selection first.",
+    "Group unavailable", "Reload the group to try again.",
     "Controller has applied these corrections.",
-    "Measured history", "Group estimate on this Mac", "Corrections for future jobs", "Group members",
-    "Find a member in this group", "Search members", "Previous members", "Next members",
-    "Recent measured runs", "No retained measurements."
+    "Estimate on this Mac", "No estimate until this Mac is identified. Nothing is invented meanwhile.",
+    "Runs", "Successful", "Incomplete or failed", "Peak memory", "Peak CPU", "Last run",
+    "Parameters", "None yet. One counts once 8 runs with it and 8 without differ by half again or more.",
+    "Pinned as significant", "Ignored", "Not significant",
+    "Workloads", "Find a workload in this group", "Previous workloads", "Next workloads", "No workload matches this search.",
+    "Split into its own group", "Split this workload out?", "Split",
+    "Corrections", "Name", "Minimum RAM", "Minimum CPU", "cores", "Minimums only raise the learned reservation. Leave a field blank for automatic.", "Save Corrections",
+    "Variants", "Recent runs", "No retained runs.",
+    "Reset Measurements…", "Reset measured runs?", "Reset", "Reload Group"
   ],
-  "learningNotYetNative": ["Significant"]
+  "system": [
+    "Resources", "Scheduler now", "Swap brake", "Holding extra jobs", "Not needed", "Off in Fixed",
+    "Queue advice", "From the last 7 days at the current limit", "Advice only; nothing changes by itself.",
+    "Using the most", "Listed while the Mac is short of memory or CPU", "Nothing to point at", "No single app stands out",
+    "Parallel jobs", "Always allowed to run", "Limit", "That many jobs may always run, whatever the Mac has free. Lowering it lets active jobs finish.",
+    "Mode", "Whether extra jobs may start", "Scheduling",
+    "Fixed runs the limit. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically.",
+    "Headroom", "Kept free when Adaptive adds jobs", "Memory", "CPU"
+  ]
 }

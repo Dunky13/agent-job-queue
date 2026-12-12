@@ -170,11 +170,12 @@ test("accepts the headroom settings and rejects a value outside 5 to 50", () => 
   assert.equal(settingsSchema.safeParse({ "headroom.memory": 10 }).success, false);
 });
 // The Swift tests read the same file.
-test("the dashboard uses the Mac app's shared status words, formats and Learning labels", () => {
+test("the dashboard uses the Mac app's shared status words, formats and labels", () => {
   const copy = fixture("ui-copy.json");
   for (const { job, word } of copy.jobs) assert.equal(statusWord(job), word, JSON.stringify(job));
   for (const [seconds, text] of copy.durations) assert.equal(durationText(seconds), text, String(seconds));
   for (const [count, text] of copy.cores) assert.equal(cores(count), text, String(count));
-  const source = ["profiles.js", "index.html"].map((name) => readFileSync(new URL(name, import.meta.url), "utf8")).join("");
-  for (const label of [...copy.learning, ...copy.learningNotYetNative]) assert.ok(source.includes(label), label);
+  const read = (...names) => names.map((name) => readFileSync(new URL(name, import.meta.url), "utf8")).join("");
+  for (const label of copy.learning) assert.ok(read("profiles.js", "index.html").includes(label), label);
+  for (const label of copy.system) assert.ok(read("app.js", "index.html").includes(label), label);
 });

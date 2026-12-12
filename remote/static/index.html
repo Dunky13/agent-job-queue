@@ -61,11 +61,11 @@
       <section id="learning" aria-labelledby="learning-title" hidden>
         <div class="page-header"><h2 id="learning-title" tabindex="-1">Learning</h2><p>Measured costs, and how future jobs share them.</p></div>
         <p id="profiles-error" class="notice error" role="alert" hidden></p>
-        <div id="selection" class="selection" hidden><p id="selection-summary" role="status"></p><div class="button-row"><button id="selection-clear" type="button">Clear selection</button><button id="selection-merge" type="button" class="primary">Merge selected…</button></div><details><summary>Review selected items</summary><ul id="selection-list" class="plain"></ul></details></div>
+        <div id="selection" class="selection" hidden><p id="selection-summary" role="status"></p><div class="button-row"><button id="selection-clear" type="button">Clear</button><button id="selection-merge" type="button" class="primary">Merge…</button></div></div>
         <div id="profiles-catalog">
           <search class="filters">
             <form id="profiles-search">
-              <label for="profiles-query">Search workloads</label>
+              <label for="profiles-query">Search groups, workloads and projects</label>
               <div class="search-row"><input id="profiles-query" type="search" maxlength="120" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="submit">Search</button></div>
             </form>
             <div class="controls">
@@ -76,7 +76,7 @@
             </div>
           </search>
           <ul id="profiles-list" class="rows" role="list" aria-label="Workload groups"></ul>
-          <div class="pager"><button id="profiles-previous" type="button">Previous</button><p id="profiles-count" class="secondary"></p><button id="profiles-next" type="button">Next</button></div>
+          <div class="pager"><button id="profiles-previous" type="button">Previous page</button><p id="profiles-count" class="secondary"></p><button id="profiles-next" type="button">Next page</button></div>
         </div>
         <div id="profile-detail" hidden></div>
       </section>
@@ -92,11 +92,13 @@
         <p id="settings-error" class="notice error" role="alert" hidden></p>
         <section class="card">
           <div class="section-header"><h3>Parallel jobs</h3><p>Always allowed to run</p></div>
-          <div class="controls">
-            <label>Parallel <select class="limit" aria-label="Parallel job limit" disabled></select></label>
-            <label class="mode-control">Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label>
-          </div>
-          <p class="secondary">The limit is the floor: that many jobs may always run. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically.</p>
+          <div class="controls"><label>Limit <select class="limit" aria-label="Parallel job limit" disabled></select></label></div>
+          <p class="secondary">That many jobs may always run, whatever the Mac has free. Lowering it lets active jobs finish.</p>
+        </section>
+        <section class="card mode-control">
+          <div class="section-header"><h3>Mode</h3><p>Whether extra jobs may start</p></div>
+          <div class="controls"><label>Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label></div>
+          <p class="secondary">Fixed runs the limit. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically.</p>
         </section>
         <section class="card">
           <div class="section-header"><h3>Headroom</h3><p>Kept free when Adaptive adds jobs</p></div>
@@ -105,12 +107,12 @@
               <label>Memory headroom (%) <input id="headroom-memory" type="number" inputmode="numeric" min="5" max="50" step="1" required aria-describedby="headroom-hint" disabled></label>
               <label>CPU headroom (%) <input id="headroom-cpu" type="number" inputmode="numeric" min="5" max="50" step="1" required aria-describedby="headroom-hint" disabled></label>
             </div>
-            <p id="headroom-hint" class="secondary">Extra jobs above the limit start only while this much stays free. It never holds back the jobs the limit allows. From 5 to 50 percent.</p>
+            <p id="headroom-hint" class="secondary">Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. From 5 to 50 percent.</p>
             <p id="headroom-error" class="notice error" role="alert" hidden></p>
             <button id="headroom-save" type="submit" class="primary" disabled>Save headroom</button>
           </form>
         </section>
-        <p id="settings-over" class="notice warning" hidden>Over headroom: the jobs your parallel limit guarantees leave less than this headroom free. They keep running; lower the limit or the headroom to clear it.</p>
+        <p id="settings-over" class="notice warning" hidden></p>
       </section>
     </main>
     <footer><span>Private access · Wi-Fi &amp; VPN</span><span>Your Mac needs to stay awake.</span></footer>

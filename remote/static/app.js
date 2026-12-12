@@ -377,7 +377,8 @@ function resourcesCard(scheduler, jobs) {
     content.push(el("p", {}, el("strong", { text: "Swap brake " }), el("strong", { class: brake[2], text: brake[0] }), ` ${brake[1]}`),
       el("p", { class: "secondary", text: `Swap ${bytes(host.swapUsedBytes)} used · disk ${bytes(host.diskFreeBytes)} free${host.complete === false ? " · collecting rates" : ""}` }));
   } else content.push(el("p", { class: "secondary", text: "Host measurements unavailable." }));
-  if (scheduler.reason) content.push(el("p", { class: scheduler.available ? "secondary" : "orange", text: scheduler.reason }));
+  // Labelled, so the controller's word on this moment is not read as the 7-day advice.
+  if (scheduler.reason) content.push(el("p", {}, el("strong", { text: "Scheduler now " }), el("span", { class: scheduler.available ? "secondary" : "orange", text: scheduler.reason })));
   return card("Resources", `${capitalized(scheduler.mode)} · Resource monitoring ${scheduler.available ? "active" : "unavailable"}`, ...content);
 }
 
@@ -398,17 +399,34 @@ function adviceCard() {
   return card("Queue advice", "From the last 7 days at the current limit",
     el("p", {}, el("strong", { class: advice.action === "keep" ? "green" : "orange", text: capitalized(advice.action) }), ` ${advice.reason}`),
     el("p", { class: "secondary", text: `${signals.finishedJobs} finished jobs · at the limit ${Math.round(signals.fullShare * 100)}% of the time · ${durationText(signals.waitSeconds)} waiting · ${plural(signals.kills, "kill")}` }),
-    advice.otherAppsPressure && el("p", { class: "secondary", text: "The pressure came from other apps, not the queue. The apps using the most are listed while the Mac is short." }),
-    el("p", { class: "secondary", text: "Advice only: change the limit in Settings if you agree." }));
+    advice.otherAppsPressure && el("p", { class: "secondary", text: "The pressure came from other apps, not the queue. The apps using the most are below while the Mac is short." }),
+    el("p", { class: "secondary" }, "Advice only; nothing changes by itself. ", el("a", { href: "#settings", text: "Change the limit in Settings" })));
+}
+
+// The floor running over the headroom, in numbers, as the Mac app says it; empty while it does not.
+function overHeadroomText() {
+  const scheduler = state.snapshot?.scheduler;
+  const host = scheduler?.host;
+  if (!scheduler?.floorOverHeadroom || !host) return "";
+  const settings = state.settings;
+  const free = host.availableMemoryBytes / host.totalMemoryBytes;
+  const percent = (share) => `${Math.round(share * 100)}%`;
+  const jobs = state.snapshot.queue.running === 1 ? "1 queue job is" : `${state.snapshot.queue.running} queue jobs are`;
+  const short = (key) => settings ? `, less than your ${settings[key]}% headroom` : "";
+  const now = !settings || free * 100 < settings["headroom.memory"]
+    ? `${bytes(host.availableMemoryBytes)} of memory is free (${percent(free)})${short("headroom.memory")}`
+    : `${percent(1 - host.cpuBusyCores / host.cpuCores)} of the CPU is idle${short("headroom.cpu")}`;
+  return `Over headroom: ${jobs} running and ${now}. The jobs your limit guarantees keep running; no extra job starts until it clears.`;
 }
 
 function renderSystem() {
   const scheduler = state.snapshot?.scheduler;
+  const over = overHeadroomText();
   byId("system-error").textContent = state.extrasError;
   byId("system-error").hidden = !state.extrasError;
   byId("system-content").replaceChildren(...(scheduler ? [
     resourcesCard(scheduler, state.snapshot.jobs),
-    ...(scheduler.floorOverHeadroom ? [el("p", { class: "notice warning", text: "Over headroom: the jobs your parallel limit guarantees leave less than your headroom free. They keep running. Lower the limit or the headroom in Settings to clear this." })] : []),
+    ...(over ? [el("div", { class: "notice warning" }, el("p", { text: over }), el("a", { href: "#settings", text: "Lower the limit or the headroom in Settings" }))] : []),
     hogsCard(scheduler.hogs),
     adviceCard(),
   ] : [emptyState("Resource monitoring unavailable", state.snapshot ? "Update the queue controller to enable resource monitoring." : "The queue cannot be read right now.")]));
@@ -423,7 +441,9 @@ function renderSettings(disabled) {
     if (state.settings && !state.headroomDirty) input.value = String(state.settings[`headroom.${key}`]);
   }
   byId("headroom-save").disabled = disabled || !state.settings;
-  byId("settings-over").hidden = !state.snapshot?.scheduler?.floorOverHeadroom;
+  const over = overHeadroomText();
+  byId("settings-over").hidden = !over;
+  byId("settings-over").textContent = over;
 }
 
 async function loadExtras() {

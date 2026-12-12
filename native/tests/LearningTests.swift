@@ -194,6 +194,7 @@ private struct SharedCopy: Decodable {
     let durations: [[Example]]
     let cores: [[Example]]
     let learning: [String]
+    let system: [String]
 }
 
 private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
@@ -213,13 +214,15 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
             try check(shown == text, "Shared format of \(value): \(shown) is \(text)")
         }
     }
-    // Most labels sit inline in views, so the check is that each still appears as a literal in Learning.
-    let learning = tests.deletingLastPathComponent().appendingPathComponent("Learning")
-    let sources = try FileManager.default.contentsOfDirectory(at: learning, includingPropertiesForKeys: nil)
-        .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
-    for label in copy.learning {
-        // A disclosure title carries its count, so it opens a literal without closing it.
-        try check(sources.contains("\"\(label)\"") || sources.contains("\"\(label) ("), "Shared Learning label \(label)")
+    // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
+    let native = tests.deletingLastPathComponent()
+    for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system)] {
+        let sources = try directories.flatMap { try FileManager.default.contentsOfDirectory(at: native.appendingPathComponent($0), includingPropertiesForKeys: nil) }
+            .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        for label in labels {
+            // A disclosure title carries its count, so it opens a literal without closing it.
+            try check(sources.contains("\"\(label)\"") || sources.contains("\"\(label) ("), "Shared \(area) label \(label)")
+        }
     }
 }
 
