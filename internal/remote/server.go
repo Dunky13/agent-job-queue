@@ -125,7 +125,12 @@ func NewHandler(settings Settings, runner Runner, options APIOptions) (http.Hand
 				}
 			}
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		limit := int64(4096)
+		// An injected fixture takes whole status snapshots, which outgrow a request body.
+		if options.FixtureHandler != nil && strings.HasPrefix(r.URL.Path, "/__fixture/") {
+			limit = 64 << 10
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if scheme == "http" {
 			r = csrf.PlaintextHTTPRequest(r)
 		}
