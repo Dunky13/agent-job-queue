@@ -14,12 +14,17 @@ import (
 var profileBenchmarkHook sync.Once
 var profileBenchmarkConnections atomic.Uint64
 
-// Run finite rounds with -run '^$' -bench BenchmarkProfileCollection -benchtime
-// 100x -count 3. Connections are measured by the driver's actual open hook.
-func BenchmarkProfileCollection(b *testing.B) {
+// countProfileConnections returns the connections opened so far in this process.
+func countProfileConnections() uint64 {
 	profileBenchmarkHook.Do(func() {
 		sqlite.RegisterConnectionHook(func(sqlite.ExecQuerierContext, string) error { profileBenchmarkConnections.Add(1); return nil })
 	})
+	return profileBenchmarkConnections.Load()
+}
+
+// Run finite rounds with -run '^$' -bench BenchmarkProfileCollection -benchtime
+// 100x -count 3. Connections are measured by the driver's actual open hook.
+func BenchmarkProfileCollection(b *testing.B) {
 	for _, fixture := range []struct {
 		name     string
 		count    int
@@ -61,7 +66,7 @@ func BenchmarkProfileCollection(b *testing.B) {
 				}
 				b.ReportAllocs()
 				b.ResetTimer()
-				opened := profileBenchmarkConnections.Load()
+				opened := countProfileConnections()
 				for range b.N {
 					if batched {
 						c, e := store.collectProfiles(requests, "fixture-machine")

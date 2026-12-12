@@ -360,6 +360,50 @@ func TestControllerPublishesGrantAndReservesPendingStart(t *testing.T) {
 		t.Fatal("Pending start capacity spent twice")
 	}
 }
+
+// Every open costs file locks and page reads, so a long queue must not add any.
+func TestControllerTickOpensHistoryOnceForAnyQueueLength(t *testing.T) {
+	g, snapshot := schedulerFixtureGate(t)
+	tasks := obj(snapshot["tasks"])
+	for _, id := range []string{"1", "2", "3"} {
+		value := strings.Repeat(id, 32)
+		identity := fixtureIdentity()
+		identity["family"] = strings.Repeat(id, 64)
+		if e := WritePrivate(filepath.Join(g.State, "workloads", value+".json"), identity); e != nil {
+			t.Fatal(e)
+		}
+		tasks[id] = Object{"command": "agent-heavy execute " + value, "status": Object{"Queued": Object{}}, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "priority": 0}
+	}
+	writeSchedulerSnapshot(t, g, snapshot)
+	s, b, now, _ := resourceFixture()
+	s.wallClock = resourceNow
+	epoch := time.Now()
+	s.clock = func() float64 { return time.Since(epoch).Seconds() }
+	mustHost(t, s)
+	*now += 2
+	b.raw["cpuTicks"] = []any{110, 100, 290, 100}
+	controller, e := NewController(g, s, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer controller.Close()
+	before := countProfileConnections()
+	if _, e = controller.Tick(); e != nil {
+		t.Fatal(e)
+	}
+	if opened := countProfileConnections() - before; opened != 1 {
+		t.Fatalf("Tick opened the history %d times", opened)
+	}
+	if e = controller.store.connection(false, func(c profileSQL) error {
+		row, err := profileRow(c, "SELECT (SELECT count(*) FROM decisions) AS decisions,(SELECT count(*) FROM host_minutes) AS minutes")
+		if err == nil && (metric(row["decisions"]) != 3 || metric(row["minutes"]) != 1) {
+			err = fmt.Errorf("Unrecorded history: %v", row)
+		}
+		return err
+	}); e != nil {
+		t.Fatal(e)
+	}
+}
 func TestControllerRunBaselineRestartGapAndFinalization(t *testing.T) {
 	g, _ := schedulerFixtureGate(t)
 	sampler, backend, now, _ := resourceFixture()

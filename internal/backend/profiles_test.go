@@ -11,6 +11,16 @@ import (
 	"testing"
 )
 
+// The controller writes these through its tick's connection; tests write one at
+// a time.
+func (s *ProfileStore) RecordHostMinute(m hostMinute) error { return s.connection(true, m.write) }
+func (s *ProfileStore) RecordDecision(token, mode string, prediction Object, allowed bool, reason string, sampledAt float64) error {
+	write, e := profileDecisionWrite(token, mode, prediction, allowed, reason, sampledAt)
+	if e != nil {
+		return e
+	}
+	return s.connection(true, write)
+}
 func fixtureIdentity() Object {
 	return Object{"family": strings.Repeat("a", 64), "variant": strings.Repeat("b", 64), "context": strings.Repeat("c", 64)}
 }
