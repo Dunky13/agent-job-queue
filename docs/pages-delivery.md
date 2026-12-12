@@ -73,9 +73,9 @@ Existing releases remain immutable. Setup can retire and back up legacy `~/Libra
 
 ## Recovery
 
-Inspect the failed distribution **Publish Sparkle feed and homepage** job. Rerun failed distribution jobs to retry unchanged automation: a repeated run reads the live site first and deploys nothing when it is already current. A red delivery job with signing and acceptance green is classed as `delivery` and retried automatically by `scripts/distribution-recover.sh`, first immediately and then at least 15 minutes apart, up to attempt 48 or 7 days for each run. The observer requests at most five reruns per pass and reaches older builds first. It still recognises the earlier job names, so runs started before this change recover as before.
+Inspect the failed distribution **Publish Sparkle feed and homepage** job. Rerun failed distribution jobs to retry unchanged automation: a repeated run reads the live site first and deploys nothing when it is already current. Nothing retries a failed delivery automatically; rerun it with `gh run rerun DISTRIBUTION_RUN_ID --failed`.
 
-If the automation itself needs a fix, merge the repair and dispatch distribution against the original build run ID as documented in [Apple signing and notarization](apple-signing.md#resuming-a-pending-ci-submission). A matching immutable release is verified rather than overwritten.
+If the automation itself needs a fix, merge the repair and dispatch distribution against the original build run ID as documented in [Apple signing and notarization](apple-signing.md#builds-reruns-and-provenance). A matching immutable release is verified rather than overwritten.
 
 Common failures:
 

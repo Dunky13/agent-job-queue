@@ -13,7 +13,7 @@ This work ships as stacked pull requests, merged in this order:
 - Follow `AGENTS.md` and `CONTRIBUTING.md`: Conventional Commits, signed commits with DCO sign-off, no em dashes, and no machine-local paths.
 - Run heavy validation through `agent-heavy run --label '...' -- <cmd>`, with at most 2 Go workers (`-p 2`).
 - Keep `agent-job-queue.json` and the ZIP and DMG asset names unchanged; only `agent-job-queue.rb` is dropped from the publish script's `names=(...)` list. Installed builds use them for their last manual hop to the first Sparkle build.
-- Keep the signing, notarization, checkpoint and resume flow fail-closed. Don't weaken any existing test or check. Update tests that pin shapes you deliberately change, such as `internal/tooling/workflow_test.go`.
+- Keep the signing, notarization, checkpoint and resume flow fail-closed. Don't weaken any existing test or check. Update tests that pin shapes you deliberately change, such as `internal/tooling/workflow_test.go`. (Superseded by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md): the checkpoint, resume and recovery tooling is gone.)
 - Where docs or tests contradict this spec, update them to match. That includes every statement that the updater never writes into Applications, that it quarantines its copy, that it delivers to Downloads, or that `agent-heavy updates` exists.
 
 ## A: Sparkle in the app
@@ -41,6 +41,8 @@ This work ships as stacked pull requests, merged in this order:
 
 ### Signing (`scripts/macos-signing.sh` and resume/checkpoint state)
 
+The resume and checkpoint state named here was removed by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md).
+
 - Sign inside-out, with hardened runtime and a timestamp and without `--deep`. The order is:
   1. `Sparkle.framework/Versions/B/Autoupdate`.
   2. `Sparkle.framework/Versions/B/Updater.app`.
@@ -48,7 +50,7 @@ This work ships as stacked pull requests, merged in this order:
   4. The existing helpers.
   5. The app.
 - Ad hoc local signing follows the same order.
-- If the checkpoint or resume state lists signed executables, add these entries.
+- If the checkpoint or resume state lists signed executables, add these entries. (Superseded by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md): the checkpoint, resume and recovery tooling is gone.)
 
 ### Verification (`queue-tool verify-app` and its tests)
 
@@ -119,7 +121,7 @@ This work ships as stacked pull requests, merged in this order:
 6. Deploy with SHA-pinned `actions/upload-pages-artifact` and `actions/deploy-pages`. Use job permissions `pages: write` and `id-token: write`, plus `contents: read`, in the `github-pages` environment. Pass the Sparkle secret only to the signing step.
 7. Read back: the live `latest.json` names this build, and the live `appcast.xml` parses and verifies against the public key. Retry the readback for a bounded time to allow for Pages propagation.
 
-- `scripts/distribution-recover.sh` classifies the renamed job as `delivery` and keeps accepting the old job names for historical runs.
+- `scripts/distribution-recover.sh` classifies the renamed job as `delivery` and keeps accepting the old job names for historical runs. (Superseded by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md): the checkpoint, resume and recovery tooling is gone.)
 - The workflow-shape and secret-leak tests are updated for the new job.
 
 ### Docs

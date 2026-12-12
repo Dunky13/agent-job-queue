@@ -1,7 +1,6 @@
 package tooling
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -107,7 +106,7 @@ fi
 		"APPLE_SIGNING_IDENTITY=" + appleSigningTestName,
 		"APPLE_TEAM_ID=TESTTEAM01",
 		"APPLE_NOTARY_KEY_ID=TESTKEY",
-		"APPLE_NOTARY_ISSUER_ID=test-issuer",
+		"APPLE_NOTARY_ISSUER_ID=00000000-0000-0000-0000-000000000004",
 	}
 	return root, env
 }
@@ -326,7 +325,7 @@ set -eu
 [ "$SIGNING_MODE" = developer-id ]
 [ "$APPLE_SIGNING_IDENTITY" = 0123456789ABCDEF0123456789ABCDEF01234567 ]
 [ "$APPLE_SIGNING_KEYCHAIN" = "$(cat "$KEYCHAIN_TEST_ROOT/keychain")" ]
-[ "$NOTARY_KEY_ID" = TESTKEY ] && [ "$NOTARY_ISSUER_ID" = test-issuer ]
+[ "$NOTARY_KEY_ID" = TESTKEY ] && [ "$NOTARY_ISSUER_ID" = 00000000-0000-0000-0000-000000000004 ]
 [ "$(cat "$NOTARY_KEY_FILE")" = test-api-private-key ]
 [ -z "${APPLE_DEVELOPER_ID_P12_BASE64+x}" ]
 [ -z "${APPLE_DEVELOPER_ID_P12_PASSWORD+x}" ]
@@ -349,41 +348,6 @@ exit "$KEYCHAIN_TEST_CHILD_STATUS"
 			}
 			if (test.failure == "" || test.failure == "delete-keychain") && childErr != nil {
 				t.Fatalf("child environment verification did not finish: %v", childErr)
-			}
-			assertAppleSigningRemoved(t, root)
-		})
-	}
-}
-
-func TestAppleSigningReportsOutcomeOnlyAfterCredentialCleanup(t *testing.T) {
-	for _, cleanup := range []string{"success", "failed"} {
-		t.Run(cleanup, func(t *testing.T) {
-			root, env := appleSigningFixture(t)
-			path := filepath.Join(root, "outcome.json")
-			env = append(env, "APPLE_SIGNING_RESULT_FILE="+path, "APPLE_SIGNING_OPERATION=app-finish", "GITHUB_RUN_ID=1234", "GITHUB_RUN_ATTEMPT=2")
-			if cleanup == "failed" {
-				env = append(env, "KEYCHAIN_TEST_FAIL=delete-keychain")
-			}
-			code, output := appleSigningExitCode(t, appleSigningCommand(t, env, "/bin/bash", "-c", `exit 23`))
-			want := 23
-			if cleanup == "failed" {
-				want = 1
-			}
-			if code != want {
-				t.Fatalf("wrapper exit=%d, want=%d: %s", code, want, output)
-			}
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var outcome struct {
-				Cleanup, Operation string
-				Run                string `json:"execution_id"`
-				Attempt            string `json:"execution_attempt"`
-				CommandStatus      int    `json:"command_status"`
-			}
-			if err := json.Unmarshal(body, &outcome); err != nil || outcome.Cleanup != cleanup || outcome.Operation != "app-finish" || outcome.Run != "1234" || outcome.Attempt != "2" || outcome.CommandStatus != 23 {
-				t.Fatalf("incorrect cleanup outcome: %s (%v)", body, err)
 			}
 			assertAppleSigningRemoved(t, root)
 		})
@@ -502,20 +466,20 @@ printf '%s' "$!" > "$KEYCHAIN_TEST_ROOT/grandchild"
 	assertAppleSigningProcessStopped(t, grandchild)
 }
 
-func TestAppleSigningDistributionWrapperReachesResume(t *testing.T) {
+func TestAppleSigningDistributionWrapperReachesPackaging(t *testing.T) {
 	for _, event := range []string{"workflow_run", "workflow_dispatch"} {
 		t.Run(event, func(t *testing.T) {
 			root, env := appleSigningFixture(t)
 			env = append(env, appleSigningDistributionContext(event)...)
-			resume, err := filepath.Abs("../../scripts/macos-resume.sh")
+			signing, err := filepath.Abs("../../scripts/macos-signing.sh")
 			if err != nil {
 				t.Fatal(err)
 			}
-			code, output := appleSigningExitCode(t, appleSigningCommand(t, env, "/bin/bash", resume,
-				"verify-state", filepath.Join(root, "absent-private-state"), "0.1.0"))
-			if code != 1 || !strings.Contains(output, "State directory is missing or is a symlink") ||
+			code, output := appleSigningExitCode(t, appleSigningCommand(t, env, "/bin/bash", signing,
+				"package", filepath.Join(root, "absent.app"), filepath.Join(root, "dist"), "0.1.0"))
+			if code != 1 || !strings.Contains(output, "The prepared app and its bundled helpers are required.") ||
 				!strings.Contains(output, "phase=preflight classification=ready") {
-				t.Fatalf("trusted distribution did not reach real resume private-state guard: %d %s", code, output)
+				t.Fatalf("trusted distribution did not reach the configured packaging guard: %d %s", code, output)
 			}
 			assertAppleSigningRemoved(t, root)
 		})
@@ -528,7 +492,7 @@ func appleSigningDistributionContext(event string) []string {
 		"GITHUB_REF_PROTECTED=true", "GITHUB_WORKFLOW_REF=owner/project/.github/workflows/distribution.yml@refs/heads/main",
 		"GITHUB_REPOSITORY=owner/project", "GITHUB_SHA=" + strings.Repeat("b", 40),
 		"GITHUB_RUN_ID=999", "GITHUB_RUN_NUMBER=101", "GITHUB_RUN_ATTEMPT=1", "RUNNER_ENVIRONMENT=github-hosted",
-		"BUILD_RUN_ID=123", "BUILD_RUN_NUMBER=45", "BUILD_RUN_ATTEMPT=1", "BUILD_SHA=" + checkpointSHA,
+		"BUILD_RUN_ID=123", "BUILD_RUN_NUMBER=45", "BUILD_RUN_ATTEMPT=1", "BUILD_SHA=" + sourceSHA,
 		"BUILD_ARTIFACT_ID=800", "BUILD_ARTIFACT_DIGEST=sha256:" + strings.Repeat("c", 64),
 		"BUILD_VERSION=0.1.0", "BUILD_TAG=build-45-1111111", "AUTOMATION_SHA=" + strings.Repeat("b", 40),
 	}
@@ -541,7 +505,7 @@ func TestAppleSigningDistributionRejectsInvalidContextBeforeCredentials(t *testi
 			"GITHUB_REF_PROTECTED=false", "GITHUB_WORKFLOW_REF=owner/project/.github/workflows/evil.yml@refs/heads/main",
 			"RUNNER_ENVIRONMENT=self-hosted", "GITHUB_RUN_ID=0999", "GITHUB_SHA=invalid", "GITHUB_REPOSITORY=fork/project",
 			"BUILD_RUN_ID=", "BUILD_RUN_NUMBER=0", "BUILD_RUN_ATTEMPT=bad", "BUILD_SHA=invalid", "BUILD_ARTIFACT_ID=0800",
-			"BUILD_ARTIFACT_DIGEST=invalid", "BUILD_VERSION=", "BUILD_TAG=build-101-bbbbbbb", "AUTOMATION_SHA=" + checkpointSHA,
+			"BUILD_ARTIFACT_DIGEST=invalid", "BUILD_VERSION=", "BUILD_TAG=build-101-bbbbbbb", "AUTOMATION_SHA=" + sourceSHA,
 		} {
 			t.Run(event+"/"+override, func(t *testing.T) {
 				root, env := appleSigningFixture(t)
