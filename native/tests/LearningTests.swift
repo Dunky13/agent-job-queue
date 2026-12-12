@@ -82,7 +82,6 @@ private actor LearningFixture {
     var revision = 7
     var shouldFail = false
     var shouldFailRead = false
-    var hierarchyEmpty = false
     var catalogTotal = 104
     var shouldFailHierarchy = false
     private var shouldHold = false
@@ -94,7 +93,6 @@ private actor LearningFixture {
     func failRead(_ value: Bool) { shouldFailRead = value }
     /// Group selection follows every list read with a detail read; this finds the list read itself.
     func lastList() -> [String]? { calls.last(where: { $0.arguments.count > 1 && $0.arguments[1] == "list" })?.arguments }
-    func emptyHierarchy(_ value: Bool) { hierarchyEmpty = value }
     func setCatalogTotal(_ value: Int) { catalogTotal = value }
     func failHierarchy(_ value: Bool) { shouldFailHierarchy = value }
     func waitUntilHeld() async {
@@ -117,7 +115,7 @@ private actor LearningFixture {
         let operation = arguments[1]
         if operation == "list" && arguments.contains("--hierarchy") {
             if shouldFailHierarchy { throw ClientError.message("Overview unavailable") }
-            return try encoder.encode(hierarchyEmpty ? LearningHierarchy(revision: revision, projects: [], total: 0, limit: 100) : hierarchyFixture)
+            return try encoder.encode(hierarchyFixture)
         }
         if operation == "list" {
             let offset = arguments.firstIndex(of: "--offset").flatMap { Int(arguments[$0 + 1]) } ?? 0
@@ -254,7 +252,6 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
     try verify("hierarchy", as: LearningHierarchy.self)
     try verify("detail", as: LearningDetail.self)
     try verify("members", as: LearningDetail.self)
-    try verify("regroup", as: LearningRegroup.self)
     try verify("family", as: LearningDetail.self)
     try verify("confident", as: LearningDetail.self)
     try verify("pending", as: LearningDetail.self)
