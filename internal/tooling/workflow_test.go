@@ -28,10 +28,13 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {
 			If              string
-			ContinueOnError bool `yaml:"continue-on-error"`
+			RunsOn          string `yaml:"runs-on"`
+			Timeout         int    `yaml:"timeout-minutes"`
+			ContinueOnError bool   `yaml:"continue-on-error"`
 			Needs           []string
 			Strategy        struct {
-				Matrix struct {
+				FailFast *bool `yaml:"fail-fast"`
+				Matrix   struct {
 					OS    []string
 					Shard []int
 					Scope []string
@@ -78,10 +81,17 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			}
 		}
 	}
+	for _, name := range []string{"macos-tests", "tooling-tests", "native-tests"} {
+		job := workflow.Jobs[name]
+		if job.Timeout != 20 || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
+			t.Errorf("%s must keep its 20-minute budget and run every matrix entry", name)
+		}
+	}
 	// The app ships for Apple Silicon and Intel, and no partition may drop out.
 	for _, name := range []string{"macos-tests", "native-tests"} {
-		if got := workflow.Jobs[name].Strategy.Matrix.OS; !slices.Equal(got, []string{"macos-15", "macos-15-intel"}) {
-			t.Errorf("%s must run on both architectures: %v", name, got)
+		job := workflow.Jobs[name]
+		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, []string{"macos-15", "macos-15-intel"}) {
+			t.Errorf("%s must run on both architectures: %s %v", name, job.RunsOn, job.Strategy.Matrix.OS)
 		}
 	}
 	if !slices.Equal(workflow.Jobs["macos-tests"].Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) ||
@@ -107,31 +117,123 @@ func TestWorkflowActionsArePinnedByCommit(t *testing.T) {
 	}
 }
 
-// Pull requests and notarized release tests must never write Go caches.
-func TestGoCachesAreSavedOnlyFromMain(t *testing.T) {
-	type workflow struct {
+// Pull requests must never write Go caches, and a cache save must not be able to
+// skip or follow a validation step.
+func TestGoCachesAreRestoredPerJobAndSavedOnlyFromMain(t *testing.T) {
+	var workflow struct {
 		Jobs map[string]struct {
 			Steps []struct {
-				Uses, If string
-				With     map[string]string
+				ID, Uses, If string
+				With         map[string]string
 			}
 		}
 	}
+	readWorkflow(t, "ci.yml", &workflow)
+	const save = "actions/cache/save@"
 	const mainOnly = "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'"
-	var ci, release workflow
-	readWorkflow(t, "ci.yml", &ci)
-	readWorkflow(t, "distribution.yml", &release)
-	jobs := ci.Jobs
-	jobs["notarized-tests"] = release.Jobs["notarized-tests"]
-	for name, job := range jobs {
-		for _, step := range job.Steps {
+	goJobs := 0
+	for name, job := range workflow.Jobs {
+		usesGo, restored := false, false
+		for index, step := range job.Steps {
 			switch {
-			case strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["cache"] != "false":
-				t.Errorf("%s lets setup-go write a shared cache", name)
+			case strings.HasPrefix(step.Uses, "actions/setup-go@"):
+				usesGo = true
+				if step.With["cache"] != "false" {
+					t.Errorf("%s lets setup-go write a shared cache from any branch", name)
+				}
 			case strings.HasPrefix(step.Uses, "actions/cache@"):
 				t.Errorf("%s saves a cache implicitly", name)
-			case strings.HasPrefix(step.Uses, "actions/cache/save@") && (name == "notarized-tests" || step.If != mainOnly):
-				t.Errorf("%s saves a Go cache outside main", name)
+			case strings.HasPrefix(step.Uses, "actions/cache/restore@"):
+				restored = step.ID == "go-cache" && step.If == "" && strings.HasSuffix(step.With["key"], "-${{ github.sha }}")
+			case strings.HasPrefix(step.Uses, save):
+				if step.If != mainOnly || index != len(job.Steps)-1 || step.With["key"] != "${{ steps.go-cache.outputs.cache-primary-key }}" {
+					t.Errorf("%s saves a Go cache outside main or before validation finishes", name)
+				}
+			}
+		}
+		if usesGo {
+			goJobs++
+			if !restored || !strings.HasPrefix(job.Steps[len(job.Steps)-1].Uses, save) {
+				t.Errorf("%s must restore its own Go cache and save it last", name)
+			}
+		}
+	}
+	if goJobs == 0 {
+		t.Fatal("no Go jobs found")
+	}
+}
+
+// No setup-go cache is saved, so notarized tests reuse CI's backend cache from
+// main, read-only, before running them.
+func TestNotarizedTestsRestoreTheBackendCacheReadOnly(t *testing.T) {
+	type workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Uses string            `yaml:"uses"`
+				Run  string            `yaml:"run"`
+				With map[string]string `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	var release, ci workflow
+	readWorkflow(t, "distribution.yml", &release)
+	readWorkflow(t, "ci.yml", &ci)
+	var saved map[string]string
+	var action string
+	for _, step := range ci.Jobs["macos-tests"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/cache/restore@") {
+			saved, action = step.With, step.Uses
+		}
+	}
+	backend := func(key string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(key, "${{ matrix.scope }}", "core-1"), "${{ github.sha }}", "${{ needs.source.outputs.automation_sha }}")
+	}
+	restores, tested := 0, false
+	for _, step := range release.Jobs["notarized-tests"].Steps {
+		switch {
+		case strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["cache"] != "false":
+			t.Fatal("notarized tests must not use setup-go's cache, which nothing saves")
+		case strings.HasPrefix(step.Uses, "actions/cache@"), strings.HasPrefix(step.Uses, "actions/cache/save@"):
+			t.Fatal("notarized tests must not write a Go cache")
+		case strings.HasPrefix(step.Uses, "actions/cache/restore@"):
+			// The cache version hashes the paths and the action's compression, so both must match CI's.
+			if tested || saved == nil || step.Uses != action || step.With["path"] != saved["path"] ||
+				step.With["key"] != backend(saved["key"]) || step.With["restore-keys"] != backend(saved["restore-keys"]) {
+				t.Fatalf("notarized tests must restore CI's backend cache before testing, with CI's action, paths and keys: %v", step.With)
+			}
+			restores++
+		case strings.Contains(step.Run, "scripts/test-"):
+			tested = true
+		}
+	}
+	if restores != 1 || !tested {
+		t.Fatalf("notarized tests restore %d Go caches and test=%v, want exactly one before the tests", restores, tested)
+	}
+}
+
+// A path filter would leave the required check pending, and an App token or an
+// API commit would bypass job permissions.
+func TestWorkflowsHaveNoPathFiltersOrAppTokens(t *testing.T) {
+	for _, name := range []string{"ci.yml", "distribution.yml"} {
+		var workflow struct {
+			On map[string]struct {
+				Paths       []string
+				PathsIgnore []string `yaml:"paths-ignore"`
+			}
+		}
+		readWorkflow(t, name, &workflow)
+		for event, filter := range workflow.On {
+			if len(filter.Paths)+len(filter.PathsIgnore) != 0 {
+				t.Errorf("%s filters %s by path", name, event)
+			}
+		}
+		data, err := os.ReadFile("../../.github/workflows/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{"create-github-app-token", "HOMEBREW_SYNC", "createCommitOnBranch"} {
+			if strings.Contains(string(data), banned) {
+				t.Errorf("%s uses %s", name, banned)
 			}
 		}
 	}
