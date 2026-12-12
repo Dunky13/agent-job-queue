@@ -152,6 +152,10 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 	// A group estimate has no family, so it describes every sibling.
 	if narrowing := profileNarrowing(runs, significant, candidate); len(narrowing) > 0 && family != "" {
 		matched := profileMatchedRuns(runs, narrowing, candidate)
+		// Each feature has two workloads behind it, but their intersection may not.
+		if profileGuarded(significant, narrowing) && profileFamilies(matched) < 2 {
+			matched = nil
+		}
 		familySamples = 0
 		for _, row := range matched {
 			if metric(row["sampled"]) >= now-30*profileDay {

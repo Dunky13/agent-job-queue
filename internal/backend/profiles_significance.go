@@ -143,14 +143,14 @@ func profileCacheFeature(name string) bool { return strings.HasPrefix(name, "cac
 // profileWorkloads counts the workloads among the successful runs that carry the
 // feature, or that lack it when carrying is false.
 func profileWorkloads(runs []Object, feature string, carrying bool) int {
-	families := map[string]bool{}
+	rows := []Object{}
 	for _, row := range runs {
 		features, known := row["features"].([]string)
 		if known && metric(row["success"]) != 0 && slices.Contains(features, feature) == carrying {
-			families[text(row["family"])] = true
+			rows = append(rows, row)
 		}
 	}
-	return len(families)
+	return profileFamilies(rows)
 }
 
 // profileSignificance lists the group's significant, pinned and measured features. runs
@@ -242,6 +242,22 @@ func profileNarrowing(runs []Object, significant []wire.Significance, candidate 
 		names = append(names, entry.Feature)
 	}
 	return names
+}
+
+// profileGuarded reports that a detected argument feature is among the
+// narrowing ones, so one workload's runs must not set the estimate.
+func profileGuarded(significant []wire.Significance, narrowing []string) bool {
+	return slices.ContainsFunc(significant, func(entry wire.Significance) bool {
+		return entry.Pinned == nil && !profileCacheFeature(entry.Feature) && slices.Contains(narrowing, entry.Feature)
+	})
+}
+
+func profileFamilies(rows []Object) int {
+	families := map[string]bool{}
+	for _, row := range rows {
+		families[text(row["family"])] = true
+	}
+	return len(families)
 }
 
 // profileMatchedRuns are the successful runs that share the candidate's value

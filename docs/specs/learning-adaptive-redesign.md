@@ -86,7 +86,7 @@ Each `Profile` also summarizes what is measured on this Mac: `confidence`, the b
 
 **Features** are derived at submission by `profileFeatures` (`internal/backend/profiles_features.go`) from the command, its directory and its tool. `MakeDescription` writes them to the job's private metadata file, and the controller stores them with the finalized run. The workload identity file keeps its three keys, because a daemon from an earlier build rejects any other shape while it adopts jobs (section 10.3). `env` and `fnm` wrappers are unwrapped first.
 
-- `flag:<name>` for each flag, with its value dropped. A double-dash name matches `[A-Za-z0-9][A-Za-z0-9-]{0,39}`; a single dash takes one letter, so a value glued to a short flag (`-phunter`, `-uroot`) is never stored. Only `go` also keeps a single-dash lowercase word (`-race`). Worker-count flags are removed. At most 16.
+- `flag:<name>` for each flag, with its value dropped. A double-dash name matches `[A-Za-z0-9][A-Za-z0-9-]{0,39}`; a single dash takes one letter, so a value glued to a short flag (`-phunter`, `-uroot`) is never stored. Only `go` also keeps a single-dash lowercase word (`-race`). Worker-count flags are removed. At most 16. A program's own command line is not read: parsing stops after the package of `go run`, and after `-args` or `--` for `go`.
 - `scope:subset` when a positional argument names an existing path below the workload directory (a Go `/...` suffix and a pytest `::` selector are ignored), else `scope:all`. A leading subcommand or program word (`go test`, `npm run x`, `bash x.sh`) is not a path, and neither is the value of a known value flag such as `-o` or `--config`. `make` and `just` positionals are targets, never paths. A bare test runner (`vitest`, `jest`, `mocha`, `ava`, `playwright`) is classified as JavaScript, so `npm test` and `vitest path` share a group. An inline shell program yields no features of its own.
 - `script:<name>` for `npm|pnpm|yarn|bun test|start|run <name>`, for each `make` target and for the `just` recipe, when it matches `[A-Za-z0-9:_.-]{1,40}`. Only the first positional after `just` is read, because recipe parameters can be secrets; a `make VAR=value` argument is skipped whole.
 - `cache:cold` or `cache:warm`. **Cold** when the command has `--no-cache`, `--force`, `--clean` or `-count=1`, or when its tool keeps a build cache in the workload directory and none exists. **Warm** when one exists. No cache feature otherwise. The directories are `node_modules`, `.next` and `.turbo` for JavaScript, `.venv` and `.pytest_cache` for Python, `target` for cargo and `.build` for Swift. Go's build cache is global. Cargo incremental compilation is not detected: a warm `target` says nothing about how much is rebuilt. Settings that change it, such as `CARGO_INCREMENTAL` or a manifest, make separate variants, so exact estimates stay separate.
@@ -108,7 +108,7 @@ Significance is computed on every read and never stored (`internal/backend/profi
 
 A feature is significant when any metric separates, unless the operator ignored it; a pinned feature is significant without any.
 
-**One-workload guard.** A `flag:`, `scope:` or `script:` feature seen in only one workload is not significant: the difference may be that workload's own, so it must not let a new job borrow from the light ones only. For the same reason, a detected argument feature narrows borrowing for a job *without* it only when at least two workloads lack it. Cache features and operator pins are exempt, which keeps a `--no-cache` difference between two commands effective.
+**One-workload guard.** A `flag:`, `scope:` or `script:` feature seen in only one workload is not significant: the difference may be that workload's own, so it must not let a new job borrow from the light ones only. For the same reason, a detected argument feature narrows borrowing for a job *without* it only when at least two workloads lack it, and the matched runs themselves must come from at least two workloads, unless every narrowing feature is a cache state or a pin; otherwise the job borrows from the whole group and is not confident. Cache features and operator pins are exempt, which keeps a `--no-cache` difference between two commands effective.
 
 The detail lists each feature that separates or is pinned with, per metric, both medians, both run counts and the ratio; `oneWorkload` marks one that was seen in a single workload.
 
@@ -839,7 +839,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 ### PR 5c: `feat(dashboard): mirror the four sections`
 
-- **Scope**: section 9.9.
+- **Scope**: section 9.9. `GET /api/profiles` gains the `tool`, `confidence` and `significant` query parameters for the catalog filters PR 3b added to the CLI.
 - **Tests**: Playwright across the sections, merge and split buttons, suggestion apply limits, no assist controls, and plain-text rendering.
 - **Evidence**: desktop and 390-point mobile screenshots.
 

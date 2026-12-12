@@ -118,6 +118,10 @@ func profileFeatures(argv []string, directory, tool string) []string {
 			if !attached && containsString(profileValueFlags, name) {
 				i++
 			}
+			// What follows -args, or -- for go, belongs to the test binary.
+			if executable == "go" && (name == "-args" || name == "--args" || name == "--") {
+				break
+			}
 			// just --set takes a variable and its value.
 			if executable == "just" && name == "--set" {
 				i += 2
@@ -140,6 +144,10 @@ func profileFeatures(argv []string, directory, tool string) []string {
 		}
 		if positional == 2 && run && scripted && profileScriptName.MatchString(arg) {
 			scripts = append(scripts, "script:"+arg)
+		}
+		// What follows go run's package is the program's own command line.
+		if executable == "go" && positional == 2 && skipped == 2 {
+			break
 		}
 		if positional <= skipped {
 			if positional == 1 && containsString([]string{"run", "exec", "dlx"}, arg) {
