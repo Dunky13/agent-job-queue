@@ -162,6 +162,39 @@ func TestManagedAppBundleLoginApprovalNeverBlocksSetup(t *testing.T) {
 	}
 }
 
+// Turning "open at login" off in Settings writes the declined marker. Setup,
+// repair and update runs then neither register the login item again nor
+// refuse to finish because it is not registered.
+func TestManagedAppBundleKeepsDeclinedLoginItemOff(t *testing.T) {
+	m := managedAppBundleFixture(t)
+	managedSetupNotices(m)
+	if err := os.MkdirAll(m.installer.state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.installer.state, loginDeclinedMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for run := 1; run <= 2; run++ {
+		m.calls = nil
+		if err := m.run(t); err != nil {
+			t.Fatalf("setup run %d refused a declined login item: %v", run, err)
+		}
+		if got := managedServiceCalls(m, "register"); len(got) != 0 {
+			t.Fatalf("setup run %d registered %v despite the declined marker", run, got)
+		}
+		if m.statuses["login"] != "notRegistered" {
+			t.Fatalf("setup run %d left login %s", run, m.statuses["login"])
+		}
+	}
+	// Turning it on again removes the marker, and the next setup registers it.
+	if err := os.Remove(filepath.Join(m.installer.state, loginDeclinedMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.run(t); err != nil || m.statuses["login"] != "enabled" {
+		t.Fatalf("setup without the marker left login %s: %v", m.statuses["login"], err)
+	}
+}
+
 func TestManagedAppBundleRepairAndContinueCompletesWithPendingLogin(t *testing.T) {
 	m := managedAppBundleFixture(t)
 	managedSetupNotices(m)

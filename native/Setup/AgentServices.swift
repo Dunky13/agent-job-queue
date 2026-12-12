@@ -60,11 +60,11 @@ enum QueueServiceManagement {
     }
 
     /// Tests supply all three operations. No test needs an SMAppService instance.
-    // Its closures wrap SMAppService calls that are safe from any thread; unregister blocks, so callers run it off the main actor.
-    struct Adapter: @unchecked Sendable {
-        let status: () throws -> Status
-        let register: () throws -> Void
-        let unregister: () throws -> Void
+    /// Unregister blocks until the system confirms, so callers run it off the main actor.
+    struct Adapter: Sendable {
+        let status: @Sendable () throws -> Status
+        let register: @Sendable () throws -> Void
+        let unregister: @Sendable () throws -> Void
     }
 
     struct Record: Encodable, Equatable, Sendable {
@@ -184,18 +184,36 @@ enum QueueServiceManagement {
     }
 
     static func systemAdapter(_ identity: Identity) -> Adapter {
-        let service: SMAppService
-        switch identity {
-        case .agent(let plistName): service = SMAppService.agent(plistName: plistName)
-        case .mainApp: service = SMAppService.mainApp
+        // Each call looks the service up again: SMAppService is not Sendable, its identity is.
+        @Sendable func service() -> SMAppService {
+            switch identity {
+            case .agent(let plistName): SMAppService.agent(plistName: plistName)
+            case .mainApp: SMAppService.mainApp
+            }
         }
-        return Adapter(status: { try mapStatus(service.status) },
-                       register: { try service.register() },
+        return Adapter(status: { try mapStatus(service().status) },
+                       register: { try service().register() },
                        unregister: {
                            try waitForUnregistration { completion in
-                               service.unregister(completionHandler: completion)
+                               service().unregister(completionHandler: completion)
                            }
                        })
+    }
+
+    /// The Settings > General login switch. Turning it off writes setup's `login-declined` marker first, so a later
+    /// setup, repair or update run leaves the login item off; turning it on removes the marker first.
+    static func loginItemAdapter(declinedMarker: URL, system: Adapter) -> Adapter {
+        Adapter(status: system.status, register: {
+            if FileManager.default.fileExists(atPath: declinedMarker.path) { try FileManager.default.removeItem(at: declinedMarker) }
+            try system.register()
+        }, unregister: {
+            try FileManager.default.createDirectory(at: declinedMarker.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            guard FileManager.default.createFile(atPath: declinedMarker.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: declinedMarker.path])
+            }
+            try system.unregister()
+        })
     }
 
     // Apple's SDK documents this callback as the safe re-registration point.
