@@ -107,7 +107,7 @@ struct LearningFilter: Equatable, Sendable {
     var confidence: String?
     var significant = false
     /// The values the backend accepts, in the order the menus list them.
-    static let tools = ["go", "javascript", "python", "swift", "cargo", "make", "gmake", "shell", "other"]
+    static let tools = ["go", "javascript", "python", "swift", "cargo", "make", "gmake", "just", "docker", "gradle", "maven", "xcode", "shell", "other"]
     static let confidences = ["high", "medium", "low", "unknown"]
 }
 

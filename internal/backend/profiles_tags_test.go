@@ -28,7 +28,7 @@ func featureWorkspace(t *testing.T, directories ...string) string {
 }
 
 func TestProfileFeaturesFromCommandShapes(t *testing.T) {
-	bare, installed := featureWorkspace(t), featureWorkspace(t, "node_modules")
+	bare, installed := featureWorkspace(t, "build", "integration", "App"), featureWorkspace(t, ".turbo")
 	for _, entry := range []struct {
 		directory, command, want string
 	}{
@@ -44,28 +44,51 @@ func TestProfileFeaturesFromCommandShapes(t *testing.T) {
 		{installed, "npx vitest run src/foo.test.ts", "cache:warm scope:subset"},
 		{installed, "pnpm exec vitest --config vite.config.ts", "cache:warm flag:--config scope:all"},
 		{installed, "npm run test:unit -- src/foo.test.ts", "cache:warm scope:subset script:test:unit"},
-		{bare, "npm run build", "cache:cold scope:all script:build"},
+		{bare, "npm run build", "scope:all script:build"},
 		{bare, "pytest src/foo.test.ts::test_one -n 4", "cache:cold scope:subset"},
-		{bare, "docker build .", "scope:all"},
-		{bare, "docker build --no-cache .", "cache:cold flag:--no-cache scope:all"},
-		{bare, "make -j8 test lint", "scope:all script:lint script:test"},
-		{bare, "bash test", "scope:all"},
+		{bare, "docker build .", ""},
+		{bare, "docker build --no-cache .", "cache:cold flag:--no-cache"},
+		{bare, "make -j8 test lint", "script:lint script:test"},
+		{bare, "bash test", ""},
 		// A value glued to a flag is never stored.
-		{bare, "mysql -pSecret123 --token=abc", "flag:--token scope:all"},
-		{bare, "mysql -uroot -phunter", "scope:all"},
+		{bare, "mysql -pSecret123 --token=abc", "flag:--token"},
+		{bare, "mysql -uroot -phunter", ""},
 		// A program's own arguments are never read.
 		{bare, "go run ./cmd/x -uroot -phunter", "scope:all"},
 		{bare, "go run -race . --tokenabc src", "flag:-race scope:all"},
 		{bare, "go test ./... -args -tokenabc", "flag:-args scope:all"},
 		{bare, "go test ./... -- -tokenabc", "scope:all"},
-		{bare, "rsync -av src", "scope:subset"},
+		{bare, "rsync -av src", ""},
 		// A recipe's parameters and a make variable's value are not stored.
-		{bare, "just login s3cr3tToken", "scope:all script:login"},
-		{bare, "just --set token s3cr3t build prod", "flag:--set scope:all script:build"},
-		{bare, "make deploy TOKEN=s3cr3t", "scope:all script:deploy"},
-		{bare, "bash --norc bin/app src", "flag:--norc scope:subset"},
+		{bare, "just login s3cr3tToken", "script:login"},
+		{bare, "just --set token s3cr3t build prod", "flag:--set script:build"},
+		{bare, "make deploy TOKEN=s3cr3t", "script:deploy"},
+		{bare, "bash --norc bin/app src", "flag:--norc"},
 		{installed, "vitest src/foo.test.ts", "cache:warm scope:subset"},
 		{installed, "jest src/foo.test.ts", "cache:warm scope:subset"},
+		// A flag's value or a task name is not a path, even when one has its name.
+		{bare, "go test -tags integration ./...", "flag:-tags scope:all"},
+		{bare, "go build -tags src ./...", "flag:-tags scope:all"},
+		{bare, "go test -count 1 -run src ./...", "cache:cold flag:-count flag:-run scope:all"},
+		{bare, "go test -c ./internal/backend", "flag:-c scope:subset"},
+		{bare, "pytest -m integration", "cache:cold flag:-m scope:all"},
+		{bare, "pytest -k test src", "cache:cold flag:-k scope:subset"},
+		{bare, "python -m pytest test", "cache:cold flag:-m scope:subset"},
+		{bare, "pnpm --filter src test", "flag:--filter scope:all script:test"},
+		{bare, "turbo run build", ""},
+		{bare, "./gradlew test", ""},
+		{bare, "mvn test", ""},
+		{bare, "docker compose build", ""},
+		{bare, "xcodebuild -scheme App", ""},
+		{bare, "cargo test src", "cache:cold"},
+		{bare, "swift test --filter src", "cache:cold flag:--filter"},
+		{bare, "make -k test", "flag:-k script:test"},
+		// Cold builds that leave their cache directory in place.
+		{installed, "npx next build --no-build-cache", "cache:cold flag:--no-build-cache scope:all"},
+		{installed, "npx nx test --skip-nx-cache", "cache:cold flag:--skip-nx-cache scope:subset"},
+		{bare, "gradle build --rerun-tasks", "cache:cold flag:--rerun-tasks"},
+		{bare, "make -B build", "cache:cold flag:-B script:build"},
+		{bare, "go build -a ./...", "cache:cold flag:-a scope:all"},
 	} {
 		argv := strings.Fields(entry.command)
 		tool, _ := profileClassify(argv, "", argv[0])
@@ -74,7 +97,7 @@ func TestProfileFeaturesFromCommandShapes(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", entry.command, got, entry.want)
 		}
 	}
-	if got := profileFeatures([]string{"sh", "-c", "curl -H 'Authorization: x' ."}, bare, "shell"); !slices.Equal(got, []string{"scope:all"}) {
+	if got := profileFeatures([]string{"sh", "-c", "curl -H 'Authorization: x' ."}, bare, "shell"); len(got) != 0 {
 		t.Fatalf("an inline program leaked features: %q", got)
 	}
 	// A bare test runner shares a group with the package script that runs it.
@@ -93,6 +116,46 @@ func TestProfileFeaturesFromCommandShapes(t *testing.T) {
 	}
 	if got := profileFeatureList(description["learningFeatures"]); !slices.Equal(got, []string{"flag:-race", "scope:all"}) {
 		t.Fatalf("description features: %q", got)
+	}
+}
+
+func TestProfileClassifiesToolSubcommands(t *testing.T) {
+	for command, want := range map[string]string{
+		"swift build": "swift build", "swift test": "swift tests", "swift build -c release": "swift build",
+		"pnpm --filter web run build": "javascript build", "turbo run build": "javascript build", "npm ci": "javascript dependencies",
+		"pnpm install": "javascript dependencies", "npm run test:e2e": "javascript browser-tests",
+		"cargo clippy": "cargo lint", "cargo nextest run": "cargo tests",
+		"make test-unit": "make tests", "make -C test build": "make build", "make install": "make other",
+		"docker build .": "docker build", "docker compose build": "docker build", "docker compose -f ci.yml build": "docker build",
+		"docker buildx bake": "docker build", "docker run image build": "docker other",
+		"./gradlew test": "gradle tests", "gradle :app:assembleDebug": "gradle build", "mvn test": "maven tests", "./mvnw clean package": "maven build",
+		"xcodebuild -scheme App": "xcode build", "xcodebuild -scheme App test": "xcode tests",
+		"just test": "just tests", "just build-web": "just build",
+	} {
+		argv := strings.Fields(command)
+		title, executable := SafeSummary(argv)
+		if tool, operation := profileClassify(argv, title, executable); tool+" "+operation != want {
+			t.Errorf("%q classified as %s %s, want %s", command, tool, operation, want)
+		}
+		if kind := profileCommandKind(argv, title, executable); kind != "" && !validProfileSimilarityKind(kind) {
+			t.Errorf("%q wrote a kind older clients reject: %s", command, kind)
+		}
+	}
+}
+
+func TestProfileCacheStateSearchesUpToTheRepositoryRoot(t *testing.T) {
+	root := featureWorkspace(t, ".git", "target", "packages/member", "outside/.build", "outside/plain")
+	member := filepath.Join(root, "packages", "member")
+	if got := profileCacheState("cargo", member, false); got != "cache:warm" {
+		t.Fatal("a workspace member missed the root cache:", got)
+	}
+	if got := profileCacheState("javascript", member, false); got != "" {
+		t.Fatal("a project without a build cache was called", got)
+	}
+	// Outside a repository only the directory itself counts.
+	loose := featureWorkspace(t, ".build", "plain")
+	if got := profileCacheState("swift", filepath.Join(loose, "plain"), false); got != "cache:cold" {
+		t.Fatal("a cache above a loose directory counted:", got)
 	}
 }
 

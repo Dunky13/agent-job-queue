@@ -123,13 +123,13 @@ func TestProfileClassifyTable(t *testing.T) {
 		{[]string{"/repo/run-build.sh"}, "Build", "shell", "build"},
 		{[]string{"env", "FOO=1", "./tool"}, "Lint", "other", "lint"},
 		{[]string{"env", "FOO=1", "mystery-tool"}, "Lint", "other", "lint"},
-		{[]string{"env", "X=1", "xcodebuild", "build"}, "Build", "other", "build"},
+		{[]string{"env", "X=1", "xcodebuild", "build"}, "Build", "xcode", "build"},
 		{[]string{"env", "X=1", "go", "test", "./x"}, "Tests", "go", "tests"},
 		{[]string{"fnm", "exec", "--", "mystery-tool"}, "Tests", "other", "tests"},
 		{[]string{"fnm", "exec", "--", "node", "x"}, "Tests", "javascript", "tests"},
 		{[]string{"fnm", "use", "20"}, "Tests", "other", "tests"},
 		{[]string{"bash", "/private/batch.sh"}, "Issue 19 browser regression tests", "shell", "browser-tests"},
-		{[]string{"xcodebuild", "build"}, "Build", "other", "build"},
+		{[]string{"xcodebuild", "build"}, "Build", "xcode", "build"},
 		{[]string{"mystery"}, "Unclassified batch 123", "other", "other"},
 		{[]string{"bash", "-c", "go test ./internal/a"}, "Shell batch", "shell", "tests"},
 		{[]string{"sh", "-lc", "cd web && " + sentinel + "=1 npm run lint"}, "Shell batch", "shell", "lint"},
@@ -175,7 +175,7 @@ func TestProfileInlineProgramIsBounded(t *testing.T) {
 func TestProfileVocabularyMatchesLegacyKinds(t *testing.T) {
 	for _, tool := range profileTools {
 		for _, operation := range profileOperations {
-			legal := tool != "other" && operation != "other"
+			legal := tool != "other" && operation != "other" && !containsString(profileClassificationOnlyTools, tool)
 			if validProfileSimilarityKind(tool+":"+operation) != legal {
 				t.Errorf("%s:%s: legacy validity disagrees with the classification vocabulary", tool, operation)
 			}
@@ -277,8 +277,8 @@ func TestProfileGroupsSubdirectoriesAndSeparatesEverythingElse(t *testing.T) {
 		"another tool":        observeIn(t, store, "pnpm", repository, "Tests", "pnpm"),
 		"not a repository":    observeIn(t, store, "plain", plain, "Go tests", "go"),
 		"second plain":        observeIn(t, store, "plain two", plain, "Go tests", "go"),
-		"unrecognized tool":   observeIn(t, store, "xcode", repository, "Tests", "xcodebuild"),
-		"second unrecognized": observeIn(t, store, "xcode two", repository, "Tests", "xcodebuild"),
+		"unrecognized tool":   observeIn(t, store, "zig", repository, "Tests", "zig"),
+		"second unrecognized": observeIn(t, store, "zig two", repository, "Tests", "zig"),
 		"other operation":     observeIn(t, store, "other one", repository, "Mystery batch", "go"),
 		"other in a repo":     observeIn(t, store, "other elsewhere", other, "Mystery batch", "go"),
 	}

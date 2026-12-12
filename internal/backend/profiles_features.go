@@ -25,7 +25,28 @@ const maxProfileFeatures = 32
 
 // Flags whose separate value may name an existing file without narrowing the run.
 // shortcut: a fixed list; a value flag missing here can report scope:subset, extend it when seen.
-var profileValueFlags = []string{"-o", "-c", "-C", "-f", "--config", "--project", "--outdir", "--outDir", "--out-dir", "--out", "--output", "--cwd", "--prefix", "--file", "--rootdir", "--tsconfig"}
+var profileValueFlags = []string{"-o", "-c", "-C", "-f", "--config", "--project", "--outdir", "--outDir", "--out-dir", "--out", "--output", "--cwd", "--prefix", "--file", "--rootdir", "--tsconfig",
+	"-tags", "-run", "-skip", "-bench", "-timeout", "-count", "-m", "-k", "-t", "--filter", "--tests", "-scheme", "--workspace"}
+
+// xcodebuild spells its flags with one dash.
+var profileXcodeValueFlags = []string{"-scheme", "-destination", "-configuration", "-workspace", "-project", "-target", "-sdk", "-derivedDataPath"}
+
+// profileTakesValue reports that the flag's value is the next argument.
+func profileTakesValue(executable, flag string) bool {
+	switch executable {
+	case "xcodebuild":
+		return containsString(profileXcodeValueFlags, flag)
+	case "make", "gmake", "just":
+		if flag == "-k" || flag == "-m" || flag == "-t" {
+			return false
+		}
+	case "go":
+		if flag == "-c" {
+			return false
+		}
+	}
+	return containsString(profileValueFlags, flag)
+}
 
 // profileWorkerFlags are the flags that only set how parallel a tool runs.
 func profileWorkerFlags(executable string) map[string]bool {
@@ -90,11 +111,16 @@ func profileFeatures(argv []string, directory, tool string) []string {
 	}
 	executable := filepath.Base(command[0])
 	shell := containsString([]string{"bash", "sh", "zsh", "dash", "fish", "ksh"}, executable)
+	python := pythonInterpreter.MatchString(executable)
+	makes := executable == "make" || executable == "gmake"
+	// Positional arguments are paths that narrow a run only for these. Elsewhere
+	// they are tasks, targets, images or test names, so no scope is claimed.
+	scoped := (tool == "go" || tool == "javascript" || tool == "python") && executable != "turbo"
 	args := profileWithoutWorkers(executable, command[1:], false)
 	// How many leading positionals name a subcommand or program rather than a path.
 	skipped := 0
 	switch {
-	case containsString([]string{"go", "cargo", "swift", "npm", "pnpm", "yarn", "bun", "uv", "npx", "docker", "node", "deno", "playwright"}, executable), shell, pythonInterpreter.MatchString(executable):
+	case containsString([]string{"go", "cargo", "swift", "npm", "pnpm", "yarn", "bun", "uv", "npx", "docker", "node", "deno", "playwright"}, executable), shell, python:
 		skipped = 1
 	}
 	targets := containsString([]string{"make", "gmake", "just"}, executable)
@@ -110,13 +136,19 @@ func profileFeatures(argv []string, directory, tool string) []string {
 		}
 		if strings.HasPrefix(arg, "-") {
 			name, value, attached := strings.Cut(arg, "=")
-			noCache = noCache || containsString([]string{"--no-cache", "--force", "--clean"}, name) || name == "-count" && (value == "1" || !attached && i+1 < len(args) && args[i+1] == "1")
+			noCache = noCache || containsString([]string{"--no-cache", "--no-build-cache", "--rerun-tasks", "--skip-nx-cache", "--force", "--clean"}, name) ||
+				makes && (name == "-B" || name == "--always-make") || executable == "go" && name == "-a" ||
+				name == "-count" && (value == "1" || !attached && i+1 < len(args) && args[i+1] == "1")
 			if (profileFlagName.MatchString(name) || executable == "go" && profileGoFlagName.MatchString(name)) && flags < maxProfileFlags && !slices.Contains(features, "flag:"+name) {
 				features = append(features, "flag:"+name)
 				flags++
 			}
-			if !attached && containsString(profileValueFlags, name) {
+			if !attached && profileTakesValue(executable, name) {
 				i++
+				// python -m names the program, so every positional is its own.
+				if python && name == "-m" {
+					skipped = 0
+				}
 			}
 			// What follows -args, or -- for go, belongs to the test binary.
 			if executable == "go" && (name == "-args" || name == "--args" || name == "--") {
@@ -158,11 +190,14 @@ func profileFeatures(argv []string, directory, tool string) []string {
 		}
 		subset = subset || profileNarrows(arg, directory)
 	}
-	scope := "scope:all"
-	if subset {
-		scope = "scope:subset"
+	features = append(features, scripts[:min(len(scripts), maxProfileFeatures-maxProfileFlags-2)]...)
+	if scoped {
+		scope := "scope:all"
+		if subset {
+			scope = "scope:subset"
+		}
+		features = append(features, scope)
 	}
-	features = append(append(features, scripts[:min(len(scripts), maxProfileFeatures-maxProfileFlags-2)]...), scope)
 	if cache := profileCacheState(tool, directory, noCache); cache != "" {
 		features = append(features, cache)
 	}
@@ -194,12 +229,31 @@ func profileNarrows(arg, directory string) bool {
 }
 
 // profileCacheDirectories are the build caches each tool keeps in its workload
-// directory. Go's build cache is global, so go has none.
+// directory or repository root. Go's build cache is global, so go has none.
 var profileCacheDirectories = map[string][]string{
-	"javascript": {"node_modules", ".next", ".turbo"},
-	"python":     {".venv", ".pytest_cache"},
+	"javascript": {".next", ".turbo"},
+	"python":     {".pytest_cache"},
 	"cargo":      {"target"},
 	"swift":      {".build"},
+}
+
+// Most JavaScript tools keep no build cache, so a missing one means cold only
+// where Next or Turborepo is set up.
+var profileCacheMarkers = []string{"turbo.json", "next.config.js", "next.config.mjs", "next.config.ts"}
+
+// profileCacheSearch lists the directory and its parents up to the repository
+// root, or the directory alone outside a repository.
+func profileCacheSearch(directory string) []string {
+	directories := []string{}
+	for current := filepath.Clean(directory); ; current = filepath.Dir(current) {
+		directories = append(directories, current)
+		if _, e := os.Stat(filepath.Join(current, ".git")); e == nil {
+			return directories
+		}
+		if filepath.Dir(current) == current {
+			return directories[:1]
+		}
+	}
 }
 
 // profileCacheState is cache:cold, cache:warm or "" when it cannot be told.
@@ -208,12 +262,23 @@ func profileCacheState(tool, directory string, noCache bool) string {
 		return "cache:cold"
 	}
 	names := profileCacheDirectories[tool]
-	for _, name := range names {
-		if info, e := os.Stat(filepath.Join(directory, name)); e == nil && info.IsDir() {
-			return "cache:warm"
+	if len(names) == 0 {
+		return ""
+	}
+	used := tool != "javascript"
+	for _, current := range profileCacheSearch(directory) {
+		for _, name := range names {
+			if info, e := os.Stat(filepath.Join(current, name)); e == nil && info.IsDir() {
+				return "cache:warm"
+			}
+		}
+		for _, marker := range profileCacheMarkers {
+			if _, e := os.Stat(filepath.Join(current, marker)); e == nil {
+				used = true
+			}
 		}
 	}
-	if len(names) > 0 {
+	if used {
 		return "cache:cold"
 	}
 	return ""

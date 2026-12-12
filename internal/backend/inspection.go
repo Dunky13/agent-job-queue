@@ -54,7 +54,6 @@ func SafeSummary(argv []string) (string, string) {
 	if strings.HasPrefix(base, "python") {
 		return "Python batch", executable
 	}
-	verbs := map[string]string{"typecheck": "Typecheck", "type-check": "Typecheck", "tsc": "Typecheck", "tsgo": "Typecheck", "test": "Tests", "tests": "Tests", "vitest": "Tests", "jest": "Tests", "mocha": "Tests", "ava": "Tests", "pytest": "Tests", "playwright": "Browser tests", "build": "Build", "lint": "Lint", "check": "Checks", "vet": "Go vet"}
 	if base == "go" && len(argv) > 1 {
 		title := map[string]string{"test": "Go tests", "build": "Go build", "vet": "Go vet"}[argv[1]]
 		if title == "" {
@@ -62,23 +61,101 @@ func SafeSummary(argv []string) (string, string) {
 		}
 		return title, executable
 	}
-	for _, tool := range []string{"npm", "pnpm", "yarn", "bun", "node", "npx", "uv", "cargo", "make"} {
-		if base == tool {
-			for _, arg := range argv[1:min(4, len(argv))] {
-				if title := verbs[arg]; title != "" {
-					return title, executable
-				}
-			}
-			return executable + " batch", executable
+	if len(argv) > 0 {
+		if title := commandTitle(base, argv[1:]); title != "" {
+			return title, executable
 		}
 	}
-	if title := verbs[base]; title != "" {
+	if containsString([]string{"npm", "pnpm", "yarn", "bun", "node", "npx", "uv", "cargo", "swift", "make"}, base) {
+		return executable + " batch", executable
+	}
+	if title := verbTitles[base]; title != "" {
 		return title, executable
 	}
 	if executable == "" {
 		return "Validation batch", ""
 	}
 	return executable, executable
+}
+
+var verbTitles = map[string]string{"typecheck": "Typecheck", "type-check": "Typecheck", "tsc": "Typecheck", "tsgo": "Typecheck", "test": "Tests", "tests": "Tests", "vitest": "Tests", "jest": "Tests", "mocha": "Tests", "ava": "Tests", "pytest": "Tests", "nextest": "Tests", "playwright": "Browser tests", "build": "Build", "lint": "Lint", "clippy": "Lint", "check": "Checks", "vet": "Go vet"}
+
+// operationTitles are titles that read back as the same operation.
+var operationTitles = map[string]string{"tests": "Tests", "browser-tests": "Browser tests", "native-tests": "Native tests", "race-tests": "Race tests", "full-tests": "Full tests", "build": "Build", "lint": "Lint", "typecheck": "Typecheck", "dependencies": "Dependencies", "benchmark": "Benchmark", "checks": "Checks"}
+
+// commandTitle names what a tool with subcommands, tasks or targets was asked
+// to do, or returns "".
+func commandTitle(tool string, args []string) string {
+	words := []string{}
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		if arg := args[i]; strings.HasPrefix(arg, "-") {
+			if profileTakesValue(tool, arg) {
+				i++
+			}
+		} else if !strings.Contains(arg, "=") {
+			words = append(words, arg)
+		}
+	}
+	switch tool {
+	case "docker", "docker-compose":
+		if len(words) > 1 && (words[0] == "compose" || words[0] == "buildx") {
+			words = words[1:]
+		}
+		if len(words) > 0 && (words[0] == "build" || words[0] == "bake") {
+			return "Build"
+		}
+	case "mvn", "mvnw":
+		// Maven runs every phase up to the last one named.
+		title := ""
+		for _, word := range words {
+			if phase := map[string]string{"compile": "Build", "test": "Tests", "package": "Build", "integration-test": "Tests", "verify": "Checks", "install": "Build", "deploy": "Build"}[word]; phase != "" {
+				title = phase
+			}
+		}
+		return title
+	case "gradle", "gradlew":
+		for _, word := range words {
+			task := word[strings.LastIndex(word, ":")+1:]
+			switch {
+			case strings.HasPrefix(task, "test") || strings.HasSuffix(task, "Test"):
+				return "Tests"
+			case task == "build" || strings.HasPrefix(task, "assemble") || strings.HasPrefix(task, "compile"):
+				return "Build"
+			case strings.HasPrefix(task, "lint"):
+				return "Lint"
+			case task == "check":
+				return "Checks"
+			}
+		}
+	case "xcodebuild":
+		for _, word := range words {
+			if action := map[string]string{"test": "Tests", "test-without-building": "Tests", "build": "Build", "build-for-testing": "Build", "archive": "Build", "analyze": "Lint"}[word]; action != "" {
+				return action
+			}
+		}
+		// Building is the default action.
+		if containsString(args, "-scheme") || containsString(args, "-target") {
+			return "Build"
+		}
+	case "npm", "pnpm", "yarn", "bun", "node", "npx", "turbo", "uv", "cargo", "swift", "make", "gmake", "just":
+		targets := containsString([]string{"make", "gmake", "just"}, tool)
+		manager := containsString([]string{"npm", "pnpm", "yarn", "bun"}, tool)
+		if manager && len(words) > 0 && (words[0] == "ci" || words[0] == "install") {
+			return "Dependencies"
+		}
+		for _, word := range words[:min(3, len(words))] {
+			if title := verbTitles[word]; title != "" {
+				return title
+			}
+			// A compound target or script, such as test-unit or test:e2e.
+			if (targets || manager) && strings.ContainsAny(word, "-_:") {
+				if title := operationTitles[profileOperation(word)]; title != "" {
+					return title
+				}
+			}
+		}
+	}
+	return ""
 }
 func ProjectDescription(g *Gate, directory string) Object {
 	if value, ok := g.ProjectCache[directory]; ok {

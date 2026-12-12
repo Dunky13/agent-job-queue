@@ -23,7 +23,10 @@ var profileOperations = []string{"tests", "browser-tests", "native-tests", "race
 // validate it without opening the database.
 func ProfileOperations() []string { return append([]string{}, profileOperations...) }
 
-var profileTools = []string{"python", "shell", "javascript", "go", "cargo", "swift", "make", "gmake", "other"}
+var profileTools = []string{"python", "shell", "javascript", "go", "cargo", "swift", "make", "gmake", "just", "docker", "gradle", "maven", "xcode", "other"}
+
+// Old clients reject these, so they are never written as legacy kinds.
+var profileClassificationOnlyTools = []string{"just", "docker", "gradle", "maven", "xcode"}
 
 // ProfileTools is the fixed tool vocabulary, as ProfileOperations.
 func ProfileTools() []string { return append([]string{}, profileTools...) }
@@ -56,6 +59,18 @@ func profileToolOf(executable string) string {
 	}
 	if tool := profileToolClass(executable); tool != "" {
 		return tool
+	}
+	switch name := filepath.Base(executable); name {
+	case "just":
+		return name
+	case "docker", "docker-compose":
+		return "docker"
+	case "gradle", "gradlew":
+		return "gradle"
+	case "mvn", "mvnw":
+		return "maven"
+	case "xcodebuild":
+		return "xcode"
 	}
 	if strings.HasSuffix(filepath.Base(executable), ".sh") {
 		return "shell"
