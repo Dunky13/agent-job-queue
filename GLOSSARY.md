@@ -63,7 +63,7 @@ A hold on starting jobs beyond the parallel limit while the Mac is actively swap
 _Avoid_: Swap limit
 
 **Queue advice**:
-A recommendation to raise, lower or keep the parallel limit, drawn from waits, utilisation and pressure.
+A recommendation to raise, lower or keep the parallel limit, drawn from how often the queue is full, how long jobs wait, memory pressure its own jobs cause and jobs killed under pressure.
 _Avoid_: Autoscaling
 
 **Resource hog**:

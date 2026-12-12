@@ -1,0 +1,15 @@
+{
+  "action": "keep",
+  "limit": null,
+  "otherAppsPressure": false,
+  "reason": "No queue history yet. It is recorded while Agent Queue runs.",
+  "signals": {
+    "finishedJobs": 0,
+    "fullShare": 0,
+    "kills": 0,
+    "minutesAtLimit": 0,
+    "otherPressureShare": 0,
+    "queuePressureShare": 0,
+    "waitSeconds": 0
+  }
+}

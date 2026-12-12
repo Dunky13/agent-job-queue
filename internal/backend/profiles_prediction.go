@@ -303,7 +303,8 @@ func (s *ProfileStore) Record(runToken string, identity Object, machine string, 
 		return nil
 	}
 	var code any
-	if exitCode != nil {
+	// A forced cancel also ends with 137; queue advice must not read it as a kill.
+	if exitCode != nil && metrics["cancelled"] != true {
 		code = *exitCode
 	}
 	return s.connection(true, func(c profileSQL) error {

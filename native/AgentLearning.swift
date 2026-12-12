@@ -32,6 +32,26 @@ struct LearningCatalog: Codable, Sendable {
     var controllerStatus: String? = nil
 }
 
+/// What `agent-heavy advice --json` prints. It only suggests a parallel limit.
+struct QueueAdvice: Codable, Equatable, Sendable {
+    struct Signals: Codable, Equatable, Sendable {
+        let finishedJobs: Int
+        let fullShare: Double
+        let kills: Int
+        let minutesAtLimit: Int
+        let otherPressureShare: Double
+        let queuePressureShare: Double
+        let waitSeconds: Double
+    }
+    let action: String
+    /// Nil before the queue has any history.
+    let limit: Int?
+    /// Memory pressure at the limit came from outside the queue.
+    let otherAppsPressure: Bool
+    let reason: String
+    let signals: Signals
+}
+
 struct LearningOperationRow: Codable, Identifiable, Equatable, Sendable {
     let operation: String
     let workloadCount: Int

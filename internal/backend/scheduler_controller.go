@@ -389,9 +389,11 @@ func (c *Controller) Tick() (Object, error) {
 					run["durationSeconds"] = ended - metric(run["started"])
 				}
 				metrics := Object{"memoryBytes": run["peakMemoryBytes"], "cpuSeconds": run["cpuSeconds"], "cpuCores": run["peakCpuCores"], "durationSeconds": run["durationSeconds"], "sampledAt": observedAt, "features": description["learningFeatures"], "started": run["started"]}
-				if created, ok := resourceTimestamp(task["created_at"]); ok {
+				// Queue advice reads waits for the parallel limit only.
+				if created, ok := resourceTimestamp(task["created_at"]); ok && snapshotSharesLimit(snapshot, taskLane(task)) {
 					metrics["created"] = created
 				}
+				metrics["cancelled"] = task["cancelled"]
 				if !c.finalized[value] {
 					code, codeError := ResultCode(details["result"])
 					var codePtr *int

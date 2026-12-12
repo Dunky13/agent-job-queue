@@ -1,0 +1,15 @@
+{
+  "action": "lower",
+  "limit": 2,
+  "otherAppsPressure": false,
+  "reason": "Lower the limit to 1: queue jobs put memory under pressure for 20% of the time at the limit.",
+  "signals": {
+    "finishedJobs": 40,
+    "fullShare": 0.15384615384615385,
+    "kills": 0,
+    "minutesAtLimit": 160,
+    "otherPressureShare": 0,
+    "queuePressureShare": 0.2,
+    "waitSeconds": 300
+  }
+}

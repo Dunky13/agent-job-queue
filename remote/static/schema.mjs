@@ -139,6 +139,16 @@ export const profileDetailSchema = z.object({
   significance: z.array(significanceSchema).max(256).optional(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
 });
+// `agent-heavy advice --json`; the dashboard does not show it yet.
+export const adviceSchema = z.object({
+  action: z.literal(["raise", "lower", "keep"]), limit: integer.min(1).max(8).nullable(),
+  otherAppsPressure: z.boolean(), reason: z.string().max(4096),
+  signals: z.object({
+    finishedJobs: integer.nonnegative(), fullShare: nonnegative.max(1), kills: integer.nonnegative(),
+    minutesAtLimit: integer.nonnegative(), otherPressureShare: nonnegative.max(1),
+    queuePressureShare: nonnegative.max(1), waitSeconds: nonnegative,
+  }),
+});
 // The regroup preview or result the CLI prints; the dashboard does not call it yet.
 export const profileRegroupSchema = z.object({
   revision: integer.nonnegative(), profilesBefore: integer.nonnegative(), profilesAfter: integer.nonnegative(),

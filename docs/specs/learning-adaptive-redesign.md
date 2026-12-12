@@ -31,7 +31,7 @@ Every requirement maps to a section, a PR and an acceptance check. A PR in brack
 | R9 | Project as a grouping | 3.2 | 3b (5b) | The same command in two repositories never auto-groups; project is a tag and a filter. Go test. |
 | R10 | Detect parameters that change resource use | 3.4 | 3b (5b) | Synthetic histories are flagged or not per the rule at its boundaries. Estimates stop borrowing across a significant feature. Go tests. |
 | R11 | Adaptive runs at least the parallel limit | 5.3 | 3a | With limit 2, memory pressure critical and the swap brake engaged, two queued jobs both start. Real-daemon test. |
-| R12 | Queue-length advice in every mode | 6 | 3c (5b) | Synthetic observation windows produce raise, lower and keep advice, and the hogs pointer, per the rule. No code path changes the limit by itself. Go tests. |
+| R12 | Queue-length advice in every mode | 6 | 3c (5b) | Synthetic observation windows produce raise, lower and keep advice, and the other-apps flag, per the rule. No code path changes the limit by itself. Go tests. |
 | R13 | Identify apps using resources and suggest actions | 7 | 4a (5b) | Fixture and real captured, sanitised `ps` output group into the documented categories with their suggestions; no arguments leave the parser. Go tests. |
 | R14 | Consented LLM help | 8 | 4c (5b) | A fake harness round trip: preview, consent, run, strict parse, apply one suggestion through a revision-checked mutation. Redaction test. No-tools presets verified. A non-TTY `assist run` refuses. |
 | R15 | Clearer recent list | 9.3 | 5a | The Finished section has a subtitle, outcome words and filters. Screenshot and UI test. |
@@ -137,7 +137,7 @@ Learning is always on. The resource controller (`agent-heavy scheduler`, `schedu
 
 - Learning writes runs, features, `host_minutes` and a decision for every candidate in every mode; significance is computed when read.
 - The scheduling mode only decides whether the controller may start jobs above the parallel limit. **Fixed** never does. **Adaptive** does when headroom allows (section 5).
-- Fixed mode records the decision adaptive would have made, as today's shadow decision. That powers "Adaptive could have started 3 more jobs today" and feeds the advisor.
+- Fixed mode records the decision adaptive would have made, as today's shadow decision. That powers "Adaptive could have started 3 more jobs today".
 - The `shadow` ("Learn only") mode is retired (section 14). `scheduling.json` containing `shadow` reads as `fixed`, because that is existing data. The CLI rejects `shadow` with a message that names `fixed`.
 
 ## 5. Admission (R4, R5, R6, R11, D1)
@@ -249,27 +249,30 @@ The memory check is today's `memoryFits` with growth written out (`scheduler.go:
 
 ## 6. Queue-length advisor (R12)
 
-The advisor identifies and suggests. It never changes the limit itself. It runs in the resource controller in every mode, once per hour and on demand, over the last 7 days at the current parallel limit. Intervals at another limit are ignored.
+The advisor identifies and suggests. It never changes the limit itself. `agent-heavy advice [--json]` works it out when asked, from the history the controller records in every mode; nothing runs on a schedule and no advice is stored. It reads the last 7 days at the most recently recorded parallel limit, and ignores time and jobs at another limit. In adaptive mode that limit is the floor, and the rules are the same.
 
-**Signals**, from `host_minutes`, `run_details` and the decisions table:
+**Signals**, from `host_minutes` and `run_details`:
 
-- **Full**: the share of minutes with the limit reached and at least one job waiting.
-- **Wait**: the 75th percentile wait (`started - created`) of limit-sharing jobs.
-- **Fit**: the share of full minutes in which the head waiting job's shadow decision was admit.
-- **Queue pressure**: the share of minutes at the limit with memory pressure not normal or the brake engaged, **and** queue jobs holding a material share of memory. Material means `queue_memory_max` is at least 25 percent of physical memory, or at least half of the memory in use that minute.
-- **Outside pressure**: pressure minutes at the limit where queue jobs did not hold a material share.
-- **Kills**: jobs ending with status 137 or SIGKILL while pressure was not normal.
-- **Slowdown**: the median ratio of a workload's duration when overlapped to its duration alone, for workloads with at least 5 runs each way.
+- **Full**: of the minutes with queue work, the share with the limit reached and at least one job waiting.
+- **Wait**: the 75th percentile (nearest rank) of `started - created` over finished limit-sharing jobs that started at this limit. Only limit-sharing jobs store `created`. A job with neither a sample nor exit usage has no run and is not counted.
+- **Queue pressure**: of the minutes at the limit, the share with memory pressure not normal or the brake engaged, **and** queue jobs holding a material share of memory. Material means `queue_memory_max` is at least 25 percent of physical memory, or at least half of the memory in use that minute. The other pressured minutes at the limit are pressure from other apps.
+- **Kills**: jobs ending with status 137 (including SIGKILL) while pressure was not normal. A cancelled job is not a kill.
 
-**Rule.** It needs at least 30 finished limit-sharing jobs and 2 hours of full minutes.
+Physical memory comes from the controller's last host sample in `resource-status.json`.
 
-- **Raise by 1**, to at most 8, when Full is at least 20 percent, Wait is at least 60 s, Fit is at least 70 percent, Queue pressure plus Outside pressure is under 2 percent, and Kills is 0.
-- **Lower by 1**, to at least 1, when Queue pressure is at least 10 percent, or Kills is at least 2, or Slowdown is at least 1.5.
-- **Point to hogs** when Outside pressure is at least 10 percent. The advice is to keep the limit and free memory elsewhere, and it links the System section's resource hogs.
-- **Keep** otherwise. Confidence is high with at least 100 jobs, else medium.
-- In adaptive mode the advice targets the floor. It also reports how often adaptive ran above the limit without pressure.
+**Rule**, first match wins:
 
-**Surfacing.** `agent-heavy advice --json` ships in PR 3c. PR 5b adds a System card and a one-line hint in the Queue header, each with its reasons in plain words and **Apply** and **Dismiss**. Apply runs `agent-heavy limit N` as an operator action. A dismissed direction is not suggested again for 7 days.
+1. **Keep**, not enough data, under 30 finished limit-sharing jobs or under 2 hours at the limit.
+2. **Lower by 1**, to at least 1, when Queue pressure is at least 10 percent or Kills is at least 2.
+3. **Keep** and free memory elsewhere when pressure from other apps is at least 10 percent of the time at the limit.
+4. **Raise by 1**, to at most 8, when Full is at least 20 percent, Wait is at least 60 s, all pressure together is under 2 percent, and Kills is 0.
+5. **Keep** otherwise.
+
+**Output** (`wire.Advice`): `action` (`raise`, `lower`, `keep`), `limit` (the limit judged, null without history), a plain-words `reason`, the four `signals`, and `otherAppsPressure`, true when pressure from other apps reached 10 percent. That flag is how a surface points to the resource hogs of section 7.
+
+**Known limits.** Memory is measured per job process group, so work a job hands to another process (a Docker build in its VM) and lease holders count as other apps.
+
+**Cut** from the draft, per the manager amendments and as smaller than R12 needs: the Slowdown and Fit signals, the hourly run, the confidence label, the report of how often adaptive ran above the limit, the 7-day dismiss memory and inbox entries. PR 5b shows the advice.
 
 ## 7. Resource hogs (R13)
 
@@ -790,7 +793,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 ### PR 3c: `feat(scheduler): queue-length advice`
 
 - **Scope**: section 6.
-- **Tests**: the advisor rule table, including outside pressure pointing to hogs, and dismissal muting.
+- **Tests**: the advisor rule table and each signal, including pressure from other apps, no data, and both modes.
 - **Risks**: thin data on new installs, gated by the minimums.
 
 ### PR 4a: `feat(system): resource hogs`
