@@ -15,8 +15,6 @@ actor DrainFixture {
 
     func reset() { calls = []; drainUntil = nil; paused = false; failDrain = false; failUndrain = false; status = nil; prepareScript = ["ok"] }
     func setPrepare(_ script: [String]) { prepareScript = script }
-    /// The drain lapsed or was removed behind the flow's back.
-    func clearDrain() { drainUntil = nil }
     var liveDrain: String? { drainUntil }
     func setStatus(_ value: String) { status = value }
     func setOperatorDrain(_ until: String = "2099-01-01T00:00:00Z") { drainUntil = until }

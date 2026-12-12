@@ -591,40 +591,29 @@ struct QueueUpdatesSettings: View {
     let desktop: QueueDesktop
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    // One version when the app and its controller agree, both when an update left them apart.
-                    // The two display strings are formatted differently, so compare the values.
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(Self.versionRows(running: store.running, installed: store.installed), id: \.0) { versionRow($0.0, value: $0.1) }
-                        if let installed = store.installed, !installed.tracked {
-                            Text("This installation has no published build number.")
-                                .font(.caption).foregroundStyle(Theme.secondary)
-                        }
-                    }
-                    if let reason = store.unavailableReason {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label(reason, systemImage: "info.circle").font(.callout)
-                            Link("Open the releases page", destination: QueueUpdatePolicy.releasesPage)
-                                .environment(\.openURL, OpenURLAction { desktop(.open($0)); return .handled })
-                        }
-                    } else {
-                        Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")
-                            .font(.caption).foregroundStyle(Theme.secondary)
-                    }
-                    if let error = store.error {
-                        Label(error, systemImage: "exclamationmark.triangle").font(.callout)
-                            .foregroundStyle(Theme.orange).textSelection(.enabled)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(Theme.space5)
+        PageScroll {
+            Card(title: "About") {
+                // One version when the app and its controller agree, both when an update left them apart.
+                // The two display strings are formatted differently, so compare the values.
+                ForEach(Self.versionRows(running: store.running, installed: store.installed), id: \.0) { versionRow($0.0, value: $0.1) }
+                if let installed = store.installed, !installed.tracked {
+                    Text("This installation has no published build number.")
+                        .font(.caption).foregroundStyle(Theme.secondary)
+                }
             }
-            Divider()
-            HStack {
-                Spacer()
+            Card(title: "Updates") {
+                if let reason = store.unavailableReason {
+                    Label(reason, systemImage: "info.circle").font(.callout)
+                    Link("Open the releases page", destination: QueueUpdatePolicy.releasesPage).foregroundStyle(Theme.link)
+                        .environment(\.openURL, OpenURLAction { desktop(.open($0)); return .handled })
+                } else {
+                    Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")
+                        .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Check for Updates…") { store.checkForUpdates() }
-                    .buttonStyle(.borderedProminent).disabled(!store.canCheckForUpdates)
-            }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
+                    .primaryAction(enabled: store.canCheckForUpdates)
+            }
+            if let error = store.error { NoticeLine(text: error) }
         }
     }
 
@@ -636,9 +625,6 @@ struct QueueUpdatesSettings: View {
     }
 
     private func versionRow(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption).foregroundStyle(Theme.secondary)
-            Text(value).font(.headline).textSelection(.enabled)
-        }
+        LabeledContent(title) { Text(value).textSelection(.enabled) }
     }
 }

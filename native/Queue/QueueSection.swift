@@ -113,9 +113,6 @@ struct QueueJobList: View {
 /// The queue's state and controls above the lists: parallel limit, scheduling, drain and refresh.
 struct QueueControls: View {
     @ObservedObject var store: QueueStore
-    // The requested value shows until the queue reports it, so a menu never snaps back mid-change.
-    @State private var pendingLimit: Int?
-    @State private var pendingMode: SchedulingMode?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
@@ -130,9 +127,6 @@ struct QueueControls: View {
             }
         }
         .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
-        .onChange(of: store.snapshot?.queue.limit) { pendingLimit = nil }
-        .onChange(of: store.snapshot?.scheduler?.mode) { pendingMode = nil }
-        .onChange(of: store.error) { pendingLimit = nil; pendingMode = nil }
     }
 
     private var status: some View { StatusPill(snapshot: store.snapshot, error: store.error).fixedSize() }
@@ -140,19 +134,7 @@ struct QueueControls: View {
     /// Menus apply on selection. They are disabled while an action runs, so no choice is silently refused.
     private var controls: some View {
             HStack(spacing: Theme.space3) {
-                Picker("Parallel", selection: limitSelection) {
-                    ForEach(QueueAction.limits, id: \.self) { Text(String($0)).tag($0) }
-                }
-                .fixedSize()
-                .help("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.")
-                .accessibilityLabel("Parallel job limit")
-                if store.snapshot?.scheduler != nil {
-                    Picker("Scheduling", selection: modeSelection) {
-                        ForEach(SchedulingMode.allCases, id: \.self) { mode in Text(mode.label).tag(mode) }
-                    }
-                    .fixedSize()
-                    .help("Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.")
-                }
+                QueueSchedulingPickers(store: store)
                 Menu("Drain") {
                     // Durations count from now, so a new choice replaces the current end time.
                     Section(store.snapshot?.queue.drainUntil == nil ? "Close intake for" : "Restart the drain for") {
@@ -167,6 +149,47 @@ struct QueueControls: View {
             }
             .pickerStyle(.menu).controlSize(.small).font(.caption)
             .disabled(store.snapshot == nil || store.actionsDisabled)
+    }
+}
+
+/// The parallel limit and scheduling mode, shared by the Queue controls and Settings > Scheduling.
+struct QueueSchedulingPickers: View {
+    @ObservedObject var store: QueueStore
+    /// The Queue header packs them small with their labels; Settings shows them full size under its own labels.
+    var compact = true
+    var showsLimit = true
+    var showsMode = true
+    // The requested value shows until the queue reports it, so a menu never snaps back mid-change.
+    @State private var pendingLimit: Int?
+    @State private var pendingMode: SchedulingMode?
+
+    var body: some View {
+        Group { if compact { pickers } else { pickers.labelsHidden() } }
+        .onChange(of: store.snapshot?.queue.limit) { pendingLimit = nil }
+        .onChange(of: store.snapshot?.scheduler?.mode) { pendingMode = nil }
+        .onChange(of: store.error) { pendingLimit = nil; pendingMode = nil }
+    }
+
+    private var pickers: some View {
+        Group {
+            if showsLimit {
+                Picker("Parallel", selection: limitSelection) {
+                    ForEach(QueueAction.limits, id: \.self) { Text(String($0)).tag($0) }
+                }
+                .fixedSize()
+                .help("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.")
+                .accessibilityLabel("Parallel job limit")
+            }
+            if showsMode, store.snapshot?.scheduler != nil {
+                Picker("Scheduling", selection: modeSelection) {
+                    ForEach(SchedulingMode.allCases, id: \.self) { mode in Text(mode.label).tag(mode) }
+                }
+                .fixedSize()
+                .help("Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.")
+            }
+        }
+        .pickerStyle(.menu).controlSize(compact ? .small : .regular).font(compact ? .caption : .body)
+        .disabled(store.snapshot == nil || store.actionsDisabled)
     }
 
     private var limitSelection: Binding<Int> {
@@ -206,25 +229,17 @@ struct QueueFooter: View {
     }
 }
 
-/// The selected job's detail, shown in the main window's inspector column beside the whole page.
-struct JobInspector: ViewModifier {
+/// The selected job's detail, shown in the main window's inspector column beside the whole page (see `AppShell`).
+struct JobInspector: View {
     @ObservedObject var store: QueueStore
     @ObservedObject var navigation: QueueNavigation
     let app: QueueAppRoutes
-    let isActive: Bool
 
-    func body(content: Content) -> some View {
-        content
-            .inspector(isPresented: Binding(get: { isActive && navigation.selected != nil }, set: { if !$0 { navigation.back() } })) {
-                Group {
-                    if let job = navigation.selected {
-                        JobDetail(job: store.snapshot?.jobs.first(where: { $0.id == job.id }) ?? job, logTail: app.logTail,
-                                  desktop: app.desktop, openLearning: app.openLearning, onClose: navigation.back)
-                            .id(job.id)
-                    }
-                }
-                .inspectorColumnWidth(min: 320, ideal: 380, max: 560)
-            }
-            .queueMotion(navigation.selected?.id)
+    var body: some View {
+        if let job = navigation.selected {
+            JobDetail(job: store.snapshot?.jobs.first(where: { $0.id == job.id }) ?? job, logTail: app.logTail,
+                      desktop: app.desktop, openLearning: app.openLearning, onClose: navigation.back)
+                .id(job.id)
+        }
     }
 }

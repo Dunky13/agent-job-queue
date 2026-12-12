@@ -71,6 +71,8 @@ final class AgentIntegrationStore: ObservableObject {
                 self.error = "\(error.localizedDescription) Refresh status before retrying; some changes may have been saved."
                 if let data = try? await command(.agentsStatus), let latest = try? decode(data) {
                     self.snapshot = latest
+                    // The switches show what is installed, not what failed to save.
+                    selected = Set(latest.runners.filter(\.configured).map(\.id))
                 }
             }
         }
@@ -92,59 +94,56 @@ struct AgentIntegrationSettings: View {
     @State private var showInstructions = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("Select the agents that should receive queue instructions for this macOS account.")
-                    if let snapshot = store.snapshot {
-                        ForEach(snapshot.runners) { runner in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Toggle(runner.name, isOn: Binding(
-                                    get: { store.selected.contains(runner.id) },
-                                    set: { store.select(runner.id, enabled: $0) }))
-                                    .font(.headline).disabled(store.isBusy || runner.error != nil)
-                                Label(runner.configured ? "Instructions installed" : "Not configured by this app",
-                                      systemImage: runner.configured ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption).foregroundStyle(runner.configured ? Theme.green : Theme.secondary)
-                                Text(runner.path ?? "Instruction path unavailable").font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(Theme.secondary).textSelection(.enabled)
-                                if let error = runner.error {
-                                    Label(error, systemImage: "exclamationmark.triangle")
-                                        .font(.caption).foregroundStyle(Theme.orange).textSelection(.enabled)
-                                }
-                            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.quaternary.opacity(0.35)).clipShape(RoundedRectangle(cornerRadius: 10))
-                        }
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Other harness").font(.headline)
-                            Text("Copy the queue instructions below into the harness's shared instructions, or list it in ~/.config/agent-heavy/runners.json to manage it here.")
-                                .font(.caption).foregroundStyle(Theme.secondary)
-                        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.quaternary.opacity(0.35)).clipShape(RoundedRectangle(cornerRadius: 10))
-                        DisclosureGroup("Preview queue instructions", isExpanded: $showInstructions) {
-                            Text(snapshot.instruction).font(.system(.caption, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.top, 8)
-                        }
-                    } else if store.isBusy { ProgressView("Checking instruction files…") }
-                    Text("Existing instructions stay in place. Saving adds a marked queue section and backs up existing files. Deselecting an agent removes only the section added by this app.")
-                        .font(.caption).foregroundStyle(Theme.secondary)
-                    Text("These are instructions, not enforcement. Agents can still run commands directly. Start new sessions after saving.")
-                        .font(.caption).foregroundStyle(Theme.secondary)
-                    if let error = store.error {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .font(.callout).foregroundStyle(Theme.orange).textSelection(.enabled)
+        PageScroll {
+            Card(title: "Queue instructions", subtitle: "For this macOS account") {
+                if let snapshot = store.snapshot {
+                    ForEach(Array(snapshot.runners.enumerated()), id: \.element.id) { index, runner in
+                        if index > 0 { Divider() }
+                        runnerRow(runner)
                     }
-                    if let notice = store.notice {
-                        Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(Theme.green)
-                    }
-                }.padding(Theme.space5)
+                } else if store.isBusy {
+                    ProgressView("Checking instruction files…").controlSize(.small)
+                }
+                if store.isBusy {
+                    HStack(spacing: Theme.space2) { ProgressView().controlSize(.small); Text("Updating…").font(.caption).foregroundStyle(Theme.secondary) }
+                }
+                Text("Turning an agent on adds a marked queue section to its instructions and backs up the file; existing instructions stay in place. Turning it off removes only that section. These are instructions, not enforcement: agents can still run commands directly. Start new sessions afterwards.")
+                    .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            HStack {
-                if store.isBusy { ProgressView().controlSize(.small); Text("Updating…").font(.caption) }
-                Spacer()
-                Button("Save instructions") { store.save() }.buttonStyle(.borderedProminent).disabled(!store.canSave)
-            }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
+            if let error = store.error { NoticeLine(text: error) }
+            if let notice = store.notice { NoticeLine(text: notice, symbol: "checkmark.circle", color: Theme.green) }
+            if let snapshot = store.snapshot {
+                Card(title: "Other harness") {
+                    Text("Copy the queue instructions into the harness's shared instructions, or list it in ~/.config/agent-heavy/runners.json to manage it here.")
+                        .font(.callout).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                    DisclosureGroup("Queue instructions", isExpanded: $showInstructions) {
+                        Text(snapshot.instruction).font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.top, Theme.space2)
+                    }
+                }
+            }
         }
+    }
+
+    /// One switch per agent: on installs the instructions when saved. The state is a word, so nothing else looks clickable.
+    private func runnerRow(_ runner: AgentRunnerConfiguration) -> some View {
+        // Applies on toggle, like Phone access.
+        Toggle(isOn: Binding(get: { store.selected.contains(runner.id) }, set: { store.select(runner.id, enabled: $0); store.save() })) {
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
+                    Text(runner.name).font(.callout.weight(.medium))
+                    Text(runner.configured ? "Installed" : "Not installed").font(.caption.weight(.medium))
+                        .foregroundStyle(runner.configured ? Theme.green : Theme.secondary)
+                }
+                Text(runner.path ?? "Instruction path unavailable").font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(Theme.secondary).textSelection(.enabled)
+                if let error = runner.error {
+                    Text(error).font(.caption).foregroundStyle(Theme.orange).textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .disabled(store.isBusy || runner.error != nil)
     }
 }

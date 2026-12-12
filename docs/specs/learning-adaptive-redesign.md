@@ -435,8 +435,8 @@ The app stays AppKit-hosted SwiftUI built with plain `xcrun swiftc` (`native/bui
 One main window replaces the queue, learning, updates, integration and remote windows.
 
 - **Chrome**: a full-size content view, a unified title bar that SwiftUI fills through `NSHostingController` scene bridging, and frame autosave.
-- **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning** and **System**, and a **Settings** group with Agents, Phone access, About and updates, and Permissions. Queue shows the selected job's detail in an inspector column.
-- **Pages**: every page starts with the same header: the sidebar name as its title, one line on what it holds and a refresh button (Command-R) that shows progress while its store is busy, at the same inset as the page's content. The window title is hidden, so each page is titled once. Hosted views drop their own titles and Done buttons. Opening a page, or the window again, loads its data once.
+- **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning** and **System**, and a **Settings** group with General, Scheduling, Agents, Phone access, About and updates, and Permissions. Queue and Learning show the selected job or group in the window's one inspector column.
+- **Pages**: every page starts with the same header: the sidebar name as its title, one line on what it holds and a refresh button (Command-R) that shows progress while its store is busy, at the same inset and width as the page's content. Permissions has no refresh button: it reads nothing. The window title is hidden, so each page is titled once. Hosted views drop their own titles and Done buttons. Opening a page, or the window again, loads its data once.
 - **Queue controls**: the status pill (running, paused, draining or unavailable, with the counts), the parallel limit, scheduling mode, drain and refresh sit above the Queue lists, with the memory and CPU meters. Resume and Stop draining are banners in the list, as in the panel.
 - **Setup window**: the setup diagnostic window (`Setup/AgentBootstrap.swift`) stays separate, because it runs before the queue exists.
 
@@ -445,7 +445,7 @@ Behaviour:
 - **Activation**: the app stays `.accessory` while no main window is open. Opening the main window first calls `setActivationPolicy(.regular)`, then explicitly calls `NSApp.activate()` and `makeKeyAndOrderFront`. The policy switch alone neither activates the app nor brings the window forward, and without these calls the window can open behind the frontmost app. Closing the last titled window switches back to `.accessory`, which takes no activation call, so a Sparkle or setup window keeps the Dock icon while it is open.
 - **Reopen**: a reopen from Finder or the Dock (`applicationShouldHandleReopen`) shows the main window, and so does a launch whose open-application event comes from Finder, the Dock or `open`. A launch as a login item (its event carries `keyAELaunchedAsLogInItem`), a direct exec as in the test fixtures, and a relaunch after an update (a pending update drain, or a build that differs from the last launch) stay menu-bar-only.
 - **Motion**: one shared spring (`Theme.motion`, `.snappy(duration: 0.25)`), disabled under Reduce Motion. It animates row insertion and removal, banners, the inspector and meters. Counts use `.contentTransition(.numericText())`.
-- **Actions**: `QueueAppAction` (Open Agent Queue, Settings…, Quit) builds the status item's menu and the main menu, so names and shortcuts match. Settings opens with Command-comma, from the panel gear and from both menus.
+- **Actions**: `QueueAppAction` (Open Agent Queue, Settings…, Quit) builds the status item's menu and the main menu, so names and shortcuts match. Settings opens with Command-comma, from the panel gear and from both menus, at the Settings page last shown or General.
 
 **Owner walkthrough.** PR 5a's acceptance includes a walkthrough by the owner of a 5a build, installed locally. It covers:
 
@@ -467,6 +467,7 @@ Every list uses one click model (R23):
 - **Status words**: a row and its inspector say the same word: the state while a job runs (Leased for a lease holding its slot), Waiting while it waits (the row adds the reason: "Waiting for memory headroom"), the outcome once it finished. `StatusWord` holds these words for every surface. Status colours come only from `Theme.green`, `Theme.orange` and `Theme.red`, tuned per appearance to keep 4.5:1 on the window, the panel and their hover and selection fills; the panel's background is opaque for the same reason. Every duration goes through one formatter ("4m 35s").
 - **Empty states**: every list section that is empty, and the panel, shows the same `EmptyState`: a symbol in the rows' glyph column, what is missing and how it fills.
 - **Drag and drop** exists only in native Learning (section 9.4), always with a keyboard equivalent.
+- **Settings and System pages** share one layout (`PageScroll`): the page inset, content no wider than `Theme.contentWidth` (720 points), and titled `Card`s. Switches trail their row and apply on toggle, and a state is a word in a status colour, never a second circle beside a control. A page's main button is prominent while it can run; while it cannot, it shows secondary text on a quiet fill, because the system's faded disabled buttons measured under 3:1. Links use `Theme.link`, darker than the system blue in light mode, which measured 3.8:1 on cards. Tag chips wrap onto further rows instead of being cut off. A mention of another page is a link that opens it.
 
 Shared code lives in `native/Components/`:
 
@@ -493,40 +494,44 @@ The inspector shows the existing `JobDetail`: the command summary, timing, predi
 
 ### 9.4 Learning section (R7, R16)
 
-**Filter bar.** Search, plus chips for project, operation, tool, confidence and "has significant parameters". Each maps to a server-side list filter from PR 3b: `agent-heavy profiles list --project --operation --tool --confidence --significant`. A pinned chip is not built.
+**Filter bar.** A search field (applied on Return) beside a **Significant** toggle, and menus for project, tool and confidence below it. Each maps to a catalog option from PR 3b (`agent-heavy profiles list --query --project --tool --confidence --significant`), they combine, and changing one lists the first page and keeps the open group. The project menu lists the overview's named projects (`profiles list --hierarchy`); smaller projects are found by search. The project, operation and group drill-down is gone: the filters replace it.
 
-**List.** Workload groups with tag chips, run count, typical and peak memory, and confidence. Selecting a group shows the inspector:
+**List.** One row per workload group (`LearningGroupRow`): its name and confidence word, its tags as chips (project, tool, operation, then each significant parameter as an accented chip with a neutral weight marker, never a warning sign), and its runs, incomplete runs, peak memory and CPU and the date of its last run. Rows follow the click rule: a row click opens the group in the inspector; the trailing button adds it to or removes it from the merge selection; the context menu has the same actions and **Merge Selection into This Group…**. Command-click is the keyboard-and-mouse shortcut for the trailing button. Paging is below the list.
 
-- its members (workloads), with their parameter-set chips;
-- significance findings, one sentence each, with **Pin** and **Ignore**;
-- its variants;
-- a Swift Charts scatter of peak memory per run, colored by a chosen tag;
-- the editor for the label and minimums.
+**Inspector.** The window's inspector column, as in Queue:
 
-**Drag and drop.** Native only.
+- the name, confidence, workload and variant counts, the tags and the controller's state;
+- the estimate on this Mac, with its confidence, the group's successful runs on this Mac in the last 30 days behind it, and the operator's minimums;
+- the runs: successful, incomplete or failed, peak memory and CPU, the last run;
+- **Parameters**: one caption on what significance does (jobs with and without the parameter are estimated separately) and why to pin or ignore; then each finding in one sentence ("Runs with it use 2.5× more memory than runs without it (9 against 11 runs)."), its state word in primary text (Significant, Not significant, Pinned as significant, Ignored), and **Pin** and **Ignore**, **Unpin** or **Stop Ignoring** (`profiles significance`);
+- the workloads, each with its parameter chips (significant ones marked), its runs and peak, and trailing **Add to merge selection** and **Split into its own group** buttons; a search and paging appear only when the group has more workloads than one page;
+- the corrections editor (name and minimums), variants and recent runs in disclosures, **Reset Measurements…** and **Reload Group**.
 
-- Dragging a workload or group onto another group shows a `ConfirmSheet` with the effect, then calls combine.
-- Dragging a workload onto the "New group" drop zone calls split.
-- The keyboard equivalent is multi-select plus **Merge into...** and **Split out**.
-- The existing 32-item selection limit and revision checks apply.
+**Merge and split.** The selection holds groups and workloads across pages, filters and groups. A bar over the list counts it ("To merge: 2 groups and 1 workload") with the rows' own check mark, **Clear** and **Merge…**. Merge opens a sheet that names what moves, asks which selected group to keep and calls `profiles combine` with the reviewed selection. The store refuses a destination that is not in the selection, and sends a workload once when its own group is merged too, neither counting it on its own and marking it as moving with its group. Split and reset confirm in the same sheet. The 32-item limit and the revision checks apply.
+
+**Drag and drop** is a thin layer over the same actions. Dropping a group or workload on a group row, or **Merge Selection into This Group…** in its context menu, adds the items and that group to the selection and opens the merge sheet with that group kept, only once both joined. Dropping a workload on the group's "split it into its own group" zone opens the split confirmation.
+
+**On the phone.** The dashboard mirrors the filters, the group row, the inspector's facts and merge and split, as buttons only and without pins (section 9.9).
+
+**Not built.** The Swift Charts scatter (manager amendment), per-workload drill-in (each workload row already shows its runs and peak), and the single-group "Share learning with…" picker (the selection's merge covers it).
 
 ### 9.5 System section (R5, R6, R12, R13, R14)
 
-- **Memory meter**: queue jobs, other apps, free memory, and a marked headroom line. The CPU meter shows the same breakdown.
-- **Swap card**: swap used, a sparkline of swap-in and swap-out rates, and the brake state in plain words, for example "Paused extra jobs: the Mac is swapping".
-- **Queue advice card** (section 6).
-- **Resource hogs**, with their suggestions (section 7).
-- **Ask agent**, which opens the sheet that shows each suggestion's source (section 8).
+- **Resources card**: a memory bar and a CPU bar, each split into queue jobs (accent), other apps (grey) and free, with a mark where the headroom starts and the amounts in words below. Memory adds its pressure as a word. The **swap brake** is one line in plain words: "Holding extra jobs" with the controller's reason, "Not needed" while the Mac is not swapping, or "Off in Fixed"; swap used and free disk follow. There is no sparkline. The controller's current reason is labelled **Scheduler now**, so it is not read as the 7-day advice.
+- **Over headroom**: while the floor runs over the headroom, a notice says it in numbers ("2 queue jobs are running and 1.2 GiB of memory is free (7%), less than your 10% headroom"), that the guaranteed jobs keep running, and links to Scheduling.
+- **Using the most**: the hogs with their category, memory, CPU, process count and suggestion. Rows open nothing, so they are not buttons. While the Mac has room, an empty state says why nothing is listed.
+- **Queue advice**: Raise, Lower or Keep with the reason, the 7-day signals in one line, and a pointer to Settings > Scheduling. It suggests only.
+- **Ask agent** (PR 4c) sits in the page header before refresh and opens the sheet that shows each suggestion's source (section 8). The suggestions inbox is cut (manager amendment).
 
 ### 9.6 Settings section (R21)
 
-Settings opens with Command-comma, from the panel gear and from both menus. Groups:
+Settings opens with Command-comma, from the panel gear and from both menus. Pages, each with the shared header and layout:
 
-- **General**: launch at login.
-- **Queue**: parallel limit, scheduling mode (Fixed or Adaptive), and headroom sliders for memory and CPU.
-- **Agents**: the runner registry, with install or remove of instructions per harness and the assist command per runner.
-- **Phone access**: the existing `RemoteAccessSettings`.
-- **About and updates**: the existing `QueueUpdatesSettings`.
+- **General**: open at login, a switch over the main app's login item (`SMAppService.mainApp`, through `QueueBackend.loginItem`), with its state in words and, while approval is pending, a button to Login Items settings. Turning it off writes `login-declined` in the state directory before unregistering, and turning it on removes it first; while the marker exists, setup, repair and update runs neither register the login item nor require it. General reads only the login item.
+- **Scheduling**: the parallel limit, the scheduling mode in its own card (the same pickers as the Queue header) and the memory and CPU headroom, with every control in one column, whole percents from 5 to 50 in steppers; the store refuses anything else before the backend. The over-headroom notice shows here too. The page is named Scheduling so the sidebar never shows Queue twice.
+- **Agents**: the runner registry, one switch per harness with its state as a word (Installed, Not installed) and its instruction path. A switch installs or removes the instructions at once. The 5a page showed a checkbox beside a radio-like status circle.
+- **Phone access**: the remote access switch with its state word, the sign-in card with a bordered password field (the 5a grouped form showed no visible input), and the connection steps.
+- **About and updates**: the version and the update check.
 - **Permissions** (section 9.8).
 
 Every control calls `agent-heavy settings`, `limit`, `scheduling`, `agents` or `agent-remote`, as today.
@@ -546,18 +551,22 @@ The right-click `NSMenu` with the update items stays. `verifySettingsFirstClick`
 
 The app requests nothing at launch. Settings > Permissions explains that macOS may attribute privacy prompts from queued commands to Agent Queue and opens Privacy & Security.
 
-`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, removable and network volumes, and Apple Events. Downloads keeps no usage string, because `verify-app` refuses one (the app no longer writes there); macOS still asks with its own wording. The app gets no `com.apple.security.automation.apple-events` entitlement: an ad hoc signed, hardened-runtime probe app without it, launched through Launch Services, spawned `osascript` to query Finder, and macOS showed the consent prompt naming the probe app with its usage string. Whether Allow then lets the command through is an owner walkthrough check. Notifications are not added. The login item state moves into Settings in PR 5b.
+`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, removable and network volumes, and Apple Events. Downloads keeps no usage string, because `verify-app` refuses one (the app no longer writes there); macOS still asks with its own wording. The app gets no `com.apple.security.automation.apple-events` entitlement: an ad hoc signed, hardened-runtime probe app without it, launched through Launch Services, spawned `osascript` to query Finder, and macOS showed the consent prompt naming the probe app with its usage string. Whether Allow then lets the command through is an owner walkthrough check. Notifications are not added. The login item state is in Settings > General.
 
 ### 9.9 Web dashboard (PR 5c)
 
-`remote/static` mirrors the same four sections, the same copy and the same click rule:
+`remote/static` mirrors the Mac app's information architecture and copy: the sections **Queue**, **Learning**, **System** and **Settings** as four links in a sticky bar, each with the Mac page's title and one-line subtitle. The address holds the view (`#queue`, `#job/<id>`, `#learning`, `#learning/<id>`, `#system`, `#settings`), so Back and a reload stay in place, and moving closes an open confirmation. A job address without a job number shows **Job not found**, a state the Mac app has no need for. The row model matches section 9.2, dates show an abbreviated date and short time (a group row's last run shows the date only), and `native/tests/fixtures/ui-copy.json` holds the status and outcome words, duration and core formats and the Learning, System and Settings labels that the Swift and dashboard tests both assert. Where the Mac app names its Scheduling page, the dashboard names Settings. The header's **Refresh** reloads the queue and the open section. It uses the layout tokens of section 9.2 as CSS custom properties, keeps text at 4.5:1 or better in light and dark, and confirms in a modal `dialog`.
 
-- **Queue** adds drain, undrain and resume, which closes today's parity gap.
-- **Learning** merges and splits with selection plus **Merge into...** and **Split out** buttons. There is no drag and drop on the web.
-- **System** shows the meters, advice and hogs only, with no suggestions and no Apply (section 8.5).
-- **Settings** exposes only the limit, mode and headroom.
+- **Queue**: the status pill (with "Over headroom" and "Swap brake"), the parallel limit, scheduling mode and drain menus, which apply on choice, memory and CPU meters, the pause, drain and legacy banners with **Resume queue** and **Stop draining**, then Running, Waiting and Finished. A tap anywhere on a row opens the job: its facts, **Run next**, **Move to end**, **Start now** and **Cancel**, the learned group and the log tail. Finished rows have no separate **Open log**, because the row opens it.
+- **Learning**: search and the project, tool, confidence and significant filters, applied by the server. `GET /api/profiles` takes `tool`, `confidence` and `significant=true` beside `project` and `query`. A group row shows what the Mac's row shows (section 9.4) and opens the group: the controller's state, the estimate, the runs, parameter findings (read only, with the neutral weight marker), workloads with **Split into its own group**, the name and minimums editor, variants, recent runs, **Reset Measurements…** and **Reload Group**. **Add to merge selection** builds the selection, counted in a bar with **Clear** and **Merge…**; merge asks which selected group to keep and sends a workload once when its own group is merged too. Labels and messages are the Mac app's. There is no drag and drop.
+- **System**: read only. Memory and CPU bars split into queue jobs, other apps and free with the headroom mark, the swap brake in plain words, **Scheduler now** with the controller's reason, the over-headroom notice in numbers, "Using the most" and the queue advice. The notice and the advice link to Settings.
+- **Settings**: the Scheduling page's cards: **Parallel jobs**, **Mode** and **Headroom** (whole percents from 5 to 50, checked in the page and on the server, saved with **Save headroom**).
 
-The assist command, the runner registry and Ask agent are absent, because a remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+The server adds `GET /api/settings`, `GET /api/advice`, and `POST /api/settings`, `/api/drain` (30, 60, 120 or 240 minutes), `/api/undrain` (keeps a pause) and `/api/resume`, each a fixed controller command. `GET /api/status` now carries `scheduler.hogs` for the System view: the declared hog fields only, and no row whose name holds a path separator. A name is an app or executable name or a category label, never a path or an argument.
+
+Not on the web: assist, **Ask agent**, suggestion apply, significance pins, split-by, the runner registry, phone access settings and the per-workload drill-in. A remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+
+The dashboard preview serves the Go golden learning fixtures (`native/tests/fixtures`) in place of its own simulation; merge and split only move groups and workloads enough to show a result.
 
 ### 9.10 Source layout
 
@@ -835,16 +844,18 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 ### PR 5b: `feat(app): Learning, System and Settings sections`
 
-- **Scope**: sections 9.4 to 9.6. The catalog filters and the `confidence` and `significantFeatures` summary fields come from PR 3b.
-- **Tests**: drag and drop and its keyboard paths, settings round trips, and suggestion source display.
-- **Required fixes carried from the 5a review**, on the pages 5b rebuilds: content widths on Learning, System, Agents and Phone access; the bare merge checkbox in Learning's list; the Agents checkbox shown next to a radio-like status circle; and the Phone access password field, which shows no visible input.
-- **Evidence**: screenshots of learning with significance, system under pressure with hogs, and settings.
+- **Scope**: sections 9.4 to 9.6. The catalog filters and the `confidence` and `significantFeatures` summary fields come from PR 3b; the advice from 3c; hogs and the brake from 4a; the headroom from 3a.
+- **Tests**: the filter options and their combination with search, drag and drop's and the context menu's path into the same combine, its revision and destination checks and the workload de-duplication, pin and clear, settings round trips (headroom read and write, out-of-range refusal, failed save, login item on, off and failed, General reading only the login item), the declined login marker in the app and in setup, chip wrapping and the sidebar's pages.
+- **Fixed from the 5a review**: content widths on System and every Settings page (`Theme.contentWidth`); the bare merge checkbox in Learning's list, now a trailing button inside the row; the Agents checkbox beside a radio-like circle, now one switch and a state word; and the Phone access password field, now bordered and labelled.
+- **Not built**: the Swift Charts scatter, the swap sparkline, the suggestions inbox and suggestion source display (4c amendment), per-workload drill-in and the single-group share picker.
+- **Evidence**: before and after screenshots, light and dark, of Learning (list, filter, selection, merge sheet, inspector with significance), System (normal and under pressure with hogs and advice) and each Settings page, in the PR description, not Git.
 
 ### PR 5c: `feat(dashboard): mirror the four sections`
 
 - **Scope**: section 9.9. `GET /api/profiles` gains the `tool`, `confidence` and `significant` query parameters for the catalog filters PR 3b added to the CLI.
-- **Tests**: Playwright across the sections, merge and split buttons, suggestion apply limits, no assist controls, and plain-text rendering.
-- **Evidence**: desktop and 390-point mobile screenshots.
+- **Cut**: phone suggestion apply, significance pins and split-by (manager amendment); the project and operation drill-down and the per-workload drill-in, as in 5b; the preview's own learning simulation.
+- **Tests**: Playwright across the four sections, the filters, merge and split, settings validation, error states, no assist controls, plain-text rendering and contrast; Go tests for the query parameters, the new routes and the hog fields.
+- **Evidence**: 390-point screenshots in light and dark, before and after.
 
 ## 14. Decisions
 

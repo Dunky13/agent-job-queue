@@ -79,7 +79,6 @@ extension QueueClient.Command {
               cancellation: .discard)
     }
     static func assistParse(_ path: String) -> Self { .init(arguments: ["assist", "parse", path, "--json"], cancellation: .discard) }
-    static func setting(_ key: String, _ value: Int) -> Self { .init(arguments: ["settings", "set", key, String(value)]) }
 }
 
 enum AssistApply {
@@ -162,8 +161,8 @@ enum AssistApply {
             guard let limit = suggestion.limit else { throw ClientError.message("This suggestion has no limit.") }
             return [.limit(limit)]
         case "headroom":
-            let commands = [suggestion.memoryPercent.map { QueueClient.Command.setting("headroom.memory", $0) },
-                            suggestion.cpuPercent.map { QueueClient.Command.setting("headroom.cpu", $0) }].compactMap { $0 }
+            let commands = [suggestion.memoryPercent.map { QueueClient.Command.setting(.memory, percent: $0) },
+                            suggestion.cpuPercent.map { QueueClient.Command.setting(.cpu, percent: $0) }].compactMap { $0 }
             guard !commands.isEmpty else { throw ClientError.message("This suggestion has no headroom.") }
             return commands
         default:
@@ -477,8 +476,13 @@ struct AssistSheet: View {
                 if store.phase == .running { Button("Stop") { store.stop() } }
                 Button("Close") { store.close() }.keyboardShortcut(.cancelAction)
                 // Once answers show, Return must not ask again.
-                Button("Send") { store.send() }.keyboardShortcut(store.result == nil ? .defaultAction : nil)
-                    .disabled(store.phase != .idle || store.prepared == nil)
+                let canSend = store.phase == .idle && store.prepared != nil
+                if store.result == nil {
+                    // The main action until answers arrive: prominent, or legible while it cannot run yet.
+                    Button("Send") { store.send() }.keyboardShortcut(.defaultAction).primaryAction(enabled: canSend)
+                } else {
+                    Button("Send") { store.send() }.disabled(!canSend)
+                }
             }
         }
         .padding(Theme.space5)

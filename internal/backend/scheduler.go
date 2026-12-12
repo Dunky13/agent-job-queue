@@ -707,5 +707,3 @@ func resourceTimestamp(value any) (float64, bool) {
 	}
 	return float64(parsed.UnixNano()) / 1e9, true
 }
-
-func mustSchedulerID(value string) int { id, _ := strconv.Atoi(value); return id }
