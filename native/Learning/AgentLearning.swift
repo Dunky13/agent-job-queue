@@ -316,6 +316,8 @@ final class LearningStore: ObservableObject {
     @Published var memoryUnit = LearningMemoryUnit.gib
     /// The merge, split or reset waiting for the operator's confirmation.
     @Published var confirmation: LearningConfirmation?
+    /// Whether the inspector's recent runs are open; kept here so it survives switching groups.
+    @Published var showsRecentRuns = false
     let pageSize = 50
     private var selectionGeneration = 0
     private var selectionTask: Task<Void, Never>?
@@ -525,11 +527,11 @@ final class LearningStore: ObservableObject {
         }
         mergeSelection.append(item)
     }
-    /// Drag and drop's way into the same merge: the dragged item and the drop target join the selection,
-    /// and the caller confirms with the reviewed selection. False when either could not join.
-    func prepareDrop(_ dragged: LearningMergeItem, onto target: LearningMergeItem) -> Bool {
-        for item in [dragged, target] where !isSelected(item) { toggleMergeItem(item) }
-        return isSelected(dragged) && isSelected(target)
+    /// The way into a merge kept by `target`, for a drop or the context menu: the items join the selection,
+    /// and the caller confirms with the reviewed selection. False when any could not join.
+    func prepareMerge(_ items: [LearningMergeItem], into target: LearningMergeItem) -> Bool {
+        for item in items + [target] where !isSelected(item) { toggleMergeItem(item) }
+        return (items + [target]).allSatisfy(isSelected)
     }
     func clearMergeSelection() { mergeSelection = [] }
     @discardableResult
@@ -538,12 +540,14 @@ final class LearningStore: ObservableObject {
         guard !hasUnsavedCorrections else { error = "Save your correction draft before merging the selection."; return nil }
         guard reviewed == nil || reviewed == mergeSelection else { error = "The merge selection changed. Review it again before confirming."; return nil }
         guard targetID.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { return nil }
-        let profiles = mergeSelection.filter { $0.isGroup && $0.identity != targetID }.map(\.identity)
-        let families = mergeSelection.filter { !$0.isGroup }.map(\.identity)
-        guard !profiles.isEmpty || !families.isEmpty else { error = "Select another group or workload for this destination."; return nil }
-        guard !mergeSelection.contains(where: { !$0.isGroup && $0.sourceGroup == targetID }) else {
-            error = "A selected workload already belongs to this destination. Remove it from the selection first."; return nil
+        guard mergeTargets.contains(where: { $0.identity == targetID }) else {
+            error = "Add the group to keep to the selection first."; return nil
         }
+        let profiles = mergeSelection.filter { $0.isGroup && $0.identity != targetID }.map(\.identity)
+        // A workload moves with its own group when that group is selected too, so it is sent once.
+        let groups = Set(mergeTargets.map(\.identity))
+        let families = mergeSelection.filter { !$0.isGroup && !groups.contains($0.sourceGroup) }.map(\.identity)
+        guard !profiles.isEmpty || !families.isEmpty else { error = "Select another group or workload for this destination."; return nil }
         do {
             return mutate("combine", payload: try JSONEncoder().encode(LearningCombine(revision: revision, profileIds: profiles, families: families)),
                 success: "Selected groups and workloads merged. History and minimum reservations are preserved.", changesSelection: true,

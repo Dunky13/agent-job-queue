@@ -5,7 +5,8 @@ import Foundation
 /// A login item that only records: the store calls it off the main actor, so a lock guards it.
 final class LoginItemFixture: @unchecked Sendable {
     private let lock = NSLock()
-    private var state = QueueServiceManagement.Status.enabled
+    private var state: QueueServiceManagement.Status
+    init(_ state: QueueServiceManagement.Status = .enabled) { self.state = state }
     private var recorded: [Bool] = []
     var status: QueueServiceManagement.Status { lock.withLock { state } }
     var changes: [Bool] { lock.withLock { recorded } }
@@ -34,7 +35,9 @@ final class QueueFixture {
     private(set) var logPaths: [String] = []
     private(set) var desktopRequests: [QueueDesktopRequest] = []
     /// The login item as Settings > General sees it; changes only flip this value.
-    let loginItem = LoginItemFixture()
+    let loginItem: LoginItemFixture
+    /// `--fixture-learning-empty` answers every Learning list with nothing learned.
+    private let learningEmpty: Bool
     /// What `settings get` answers; `settings set` changes it.
     private(set) var resourceSettings = ResourceSettings(memory: 10, cpu: 10)
     private let remoteStopFailure: Bool
@@ -52,6 +55,8 @@ final class QueueFixture {
     init(arguments: [String]) {
         remoteStopFailure = arguments.contains("--snapshot-remote-stop-failure")
             || arguments.contains("--verify-remote-stop-state")
+        loginItem = LoginItemFixture(arguments.contains("--fixture-login-pending") ? .requiresApproval : .enabled)
+        learningEmpty = arguments.contains("--fixture-learning-empty")
         do {
             guard let index = arguments.firstIndex(of: "--fixture"), arguments.indices.contains(index + 1) else {
                 throw ClientError.message("--fixture requires a JSONFILE argument.")
@@ -187,7 +192,7 @@ final class QueueFixture {
         case "list":
             let offset = value("--offset").flatMap(Int.init) ?? 0
             let query = value("--query") ?? ""
-            let matches = Self.previewCatalog().filter { profile in
+            let matches = (learningEmpty ? [] : Self.previewCatalog()).filter { profile in
                 (query.isEmpty || profile.label.localizedCaseInsensitiveContains(query))
                     && value("--project").map { $0 == profile.project } ?? true
                     && value("--tool").map { $0 == profile.tool } ?? true
@@ -203,6 +208,9 @@ final class QueueFixture {
                 var page = detail(members: Array(matches.dropFirst(offset)))
                 page.memberPage = LearningMemberPage(total: matches.count, offset: offset, limit: 50, query: query)
                 return try read(command, page)
+            }
+            if arguments[2] != sample.profile.id, let profile = Self.previewCatalog().first(where: { $0.id == arguments[2] }) {
+                return try read(command, Self.previewGroup(profile))
             }
             return try read(command, sample)
         case "edit", "reset", "combine", "significance":
@@ -248,6 +256,32 @@ final class QueueFixture {
                   runs: 64, memory: 805_306_368, cpu: 2.1),
             group("4", "Cargo tests", project: "Sample service", operation: "tests", tool: "cargo", confidence: "unknown",
                   runs: 3, memory: 2_147_483_648, cpu: 3.0)]
+    }
+
+    /// Any other listed group: two workloads, so it can be split, and a pinned parameter.
+    nonisolated static func previewGroup(_ profile: LearningProfile) -> LearningDetail {
+        let sample = previewDetail()
+        let families = [String(repeating: "7", count: 64), String(repeating: "8", count: 64)]
+        func member(_ index: Int, _ label: String, _ features: [String], runs: Int, memory: Int64) -> LearningMember {
+            LearningMember(family: families[index], label: label, project: profile.project ?? "", executable: profile.tool ?? "",
+                measurements: LearningMeasurements(variantCount: 1, successCount: runs, incompleteCount: 0,
+                    peakMemoryBytes: memory, peakCpuCores: profile.peakCpuCores, lastRunAt: profile.lastRunAt),
+                features: features, operation: profile.operation, tool: profile.tool)
+        }
+        let runs = sample.runs.enumerated().map { index, run in
+            LearningRun(id: run.id, family: families[index % 2], variant: run.variant, machine: run.machine, sampledAt: run.sampledAt,
+                        memoryBytes: run.memoryBytes, cpuCores: run.cpuCores, cpuSeconds: run.cpuSeconds,
+                        durationSeconds: run.durationSeconds, success: run.success)
+        }
+        return LearningDetail(revision: sample.revision, profile: profile,
+            members: [member(0, "\(profile.label) with -race", ["flag:-race", "scope:all"], runs: 12, memory: profile.peakMemoryBytes),
+                      member(1, "\(profile.label), one package", ["scope:subset"], runs: 10, memory: profile.peakMemoryBytes / 4)],
+            variants: sample.variants, runs: runs, prediction: sample.prediction, predictionMachine: sample.predictionMachine,
+            truncated: sample.truncated, controllerAppliedRevision: sample.controllerAppliedRevision, controllerStatus: sample.controllerStatus,
+            significance: [
+                LearningSignificance(feature: "flag:-race", significant: true, oneWorkload: true, pinned: .significant, differences: [
+                    LearningDifference(metric: "memory", ratio: 4, runs: 12, median: 6_442_450_944, otherRuns: 10, otherMedian: 1_610_612_736)]),
+                LearningSignificance(feature: "scope:subset", significant: false, oneWorkload: true, pinned: nil, differences: [])])
     }
 
     nonisolated static let previewAdvice = QueueAdvice(action: .lower, limit: 2, otherAppsPressure: false,

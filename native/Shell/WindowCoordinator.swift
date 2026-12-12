@@ -53,7 +53,8 @@ struct QueueBackend {
                     NSPasteboard.general.setString(text, forType: .string)
                 }
             }, runningVersion: { .current() }, environment: { .current() }, assist: { try await AssistHarness.run($0) },
-            loginItem: QueueServiceManagement.systemAdapter(.mainApp))
+            loginItem: QueueServiceManagement.loginItemAdapter(declinedMarker: QueueBootstrapEnvironment.current().loginDeclinedMarker,
+                                                               system: QueueServiceManagement.systemAdapter(.mainApp)))
     }
 }
 
@@ -126,6 +127,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .permissions: "What macOS may ask about, and why."
         }
     }
+    /// Pages laid out by `PageScroll`, whose header stops at the same content width.
+    var usesContentWidth: Bool { ![.queue, .learning].contains(self) }
     var symbol: String {
         switch self {
         case .queue: "list.bullet.rectangle"
@@ -272,9 +275,10 @@ enum AppDestination: String, CaseIterable, Identifiable {
         guard mainWindow?.isVisible == true else { return }
         switch destination {
         case .queue: store.appear()
-        case .system, .general, .scheduling:
-            if destination != .general { store.appear() }
+        case .system, .scheduling:
+            store.appear()
             Task { await settingsStore.refresh() }
+        case .general: Task { await settingsStore.refreshLogin() }
         case .phoneAccess: remoteStore.startPolling()
         case .agents: Task { await integrationStore.refresh() }
         case .updates: Task { await updateStore.refreshInstalled() }
@@ -289,7 +293,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .system, .scheduling:
             Task { await store.refresh(manual: true) }
             Task { await settingsStore.refresh() }
-        case .general: Task { await settingsStore.refresh() }
+        case .general: Task { await settingsStore.refreshLogin() }
         case .learning: learningStore.reloadPage(preserveSelection: true)
         case .agents: Task { await integrationStore.refresh() }
         case .phoneAccess: Task { await remoteStore.refresh() }

@@ -158,7 +158,7 @@ struct QueueBanners: View {
 
     private func banner<Action: View>(_ text: String, symbol: String, @ViewBuilder action: () -> Action) -> some View {
         HStack(spacing: Theme.space3) {
-            Label(text, systemImage: symbol).foregroundStyle(Theme.orange).fixedSize(horizontal: false, vertical: true)
+            NoticeLine(text: text, symbol: symbol)
             Spacer(minLength: 0)
             action().fixedSize()
         }

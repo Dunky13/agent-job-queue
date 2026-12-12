@@ -37,6 +37,7 @@ struct AppShell: View {
             let destination = shell.destination
             VStack(spacing: 0) {
                 PageHeader(title: destination.title, subtitle: destination.subtitle, busy: busy(destination),
+                           maxWidth: destination.usesContentWidth ? Theme.contentWidth : nil,
                            refresh: destination == .permissions ? nil : { refresh(destination) }) {
                     if destination == .system { AssistButton() }
                 }
@@ -80,7 +81,7 @@ struct AppShell: View {
         switch destination {
         case .queue: store.isRefreshing || store.isMutating
         case .system, .scheduling: store.isRefreshing || store.isMutating || settingsStore.isBusy
-        case .general: settingsStore.isBusy
+        case .general: settingsStore.isChangingLogin
         case .learning: learningStore.isLoading || learningStore.isMutating
         case .agents: integrationStore.isBusy
         case .phoneAccess: remoteStore.isBusy || remoteStore.isRefreshing
@@ -93,7 +94,7 @@ struct AppShell: View {
         switch shell.destination {
         case .queue: QueueSection(store: store, navigation: navigation, app: routes)
         case .learning: LearningSection(store: learningStore)
-        case .system: SystemSection(store: store, settings: settingsStore)
+        case .system: SystemSection(store: store, settings: settingsStore, openScheduling: { shell.destination = .scheduling })
         case .general: GeneralSettings(store: settingsStore, desktop: routes.desktop)
         case .scheduling: SchedulingSettings(queue: store, store: settingsStore)
         case .agents: AgentIntegrationSettings(store: integrationStore)

@@ -43,13 +43,47 @@ struct TagRow: View {
     var body: some View {
         let tags = job.tags
         if !tags.isEmpty {
-            HStack(spacing: Theme.space1) {
+            FlowLayout(spacing: Theme.space1) {
                 ForEach(Array(tags.enumerated()), id: \.offset) { index, tag in
                     TagChip(text: tag, prominent: index == 0 && job.resources?.learning != nil)
                 }
             }
             .accessibilityElement(children: .combine)
         }
+    }
+}
+
+/// Lays chips out in rows, wrapping to the next row when one is full, so no chip is cut off.
+struct FlowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = place(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, place(subviews, width: bounds.width)) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func place(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+        Self.frames(subviews.map { $0.sizeThatFits(.unspecified) }, width: width, spacing: spacing)
+    }
+
+    static func frames(_ sizes: [CGSize], width: CGFloat, spacing: CGFloat) -> [CGRect] {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
+        for var size in sizes {
+            // A chip wider than the row is clamped to it and truncates.
+            size.width = min(size.width, width)
+            if x > 0 && x + size.width > width { x = 0; y += row + spacing; row = 0 }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
+        return frames
     }
 }
 
@@ -231,6 +265,8 @@ struct PageHeader<Accessory: View>: View {
     let subtitle: String
     /// While the page's store is busy the button is disabled and shows progress.
     var busy = false
+    /// The page content's width, so the refresh button ends at the content's edge; nil spans the window.
+    var maxWidth: CGFloat?
     var refresh: (() -> Void)?
     /// A page's own trailing button, before refresh, such as System's Ask agent.
     @ViewBuilder let accessory: Accessory
@@ -255,6 +291,8 @@ struct PageHeader<Accessory: View>: View {
             }
         }
         .padding(.horizontal, Theme.space5).padding(.top, Theme.space4).padding(.bottom, Theme.space3)
+        .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -289,14 +327,28 @@ struct Card<Content: View>: View {
     }
 }
 
+extension View {
+    /// A page's main action: prominent while it can run, plain while disabled, where the faded prominent fill measured under 3:1.
+    @ViewBuilder func primaryAction(enabled: Bool) -> some View {
+        if enabled { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered).disabled(true) }
+    }
+}
+
 /// One line of a notice: an icon and a sentence in a status colour, or secondary text.
 struct NoticeLine: View {
     let text: String
     var symbol = "exclamationmark.triangle"
     var color: Color = Theme.orange
+    /// A link under the sentence, aligned with its text, that leads to where the notice can be acted on.
+    var link: (title: String, action: () -> Void)?
 
     var body: some View {
-        Label(text, systemImage: symbol).font(.callout).foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        Label {
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text(text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if let link { Button(link.title, action: link.action).buttonStyle(.link).font(.caption) }
+            }
+        } icon: { Image(systemName: symbol) }
+        .font(.callout).foregroundStyle(color)
     }
 }

@@ -354,15 +354,24 @@ struct LearningTests {
         }
         let combined = try JSONDecoder().decode(CombineInput.self, from: combineData)
         try check(combineCall.arguments == ["profiles", "combine", targetID, "--json"] && combined.revision == 7 &&
-            combined.profileIds == [sourceID] && combined.families == [familyID] && bulk.mergeSelection.isEmpty &&
+            combined.profileIds == [sourceID] && combined.families.isEmpty && bulk.mergeSelection.isEmpty &&
             bulk.detail?.profile.id == targetID && bulk.detail?.profile.label == "Combined destination",
-            "One private mutation merges groups and run workloads, excludes the chosen destination, and follows its identity")
+            "One private mutation merges the groups, sends a workload once when its own group moves too, excludes the destination and follows its identity")
         bulk.toggleMergeItem(selectedGroup)
         bulk.toggleMergeItem(LearningMergeItem(identity: splitID, label: "Newer group", isGroup: true, sourceGroup: splitID, revision: 8))
         try check(bulk.mergeSelection.count == 1 && bulk.error?.contains("Learning changed") == true,
             "Selections from different learning revisions cannot be silently combined")
         bulk.clearMergeSelection()
         try check(bulk.mergeSelection.isEmpty, "Clearing the bulk selection removes stale items")
+        bulk.toggleMergeItem(LearningMergeItem(identity: sourceID, label: "Web group", isGroup: true, sourceGroup: sourceID, revision: 9))
+        let callsBeforeMissingTarget = await bulkFixture.calls.count
+        try check(bulk.combine(into: targetID) == nil && bulk.error?.contains("group to keep") == true,
+            "A merge sheet whose destination is not selected sends nothing")
+        try check(await bulkFixture.calls.count == callsBeforeMissingTarget, "The refused merge reached no command")
+        try check(!bulk.prepareMerge([], into: LearningMergeItem(identity: targetID, label: "Build group", isGroup: true, sourceGroup: targetID, revision: 7))
+            && !bulk.mergeTargets.contains { $0.identity == targetID },
+            "The context menu cannot open a merge into a group that could not join the selection")
+        bulk.clearMergeSelection()
 
         let browseFixture = LearningFixture()
         let browse = LearningStore(command: { try await browseFixture.load($0.arguments, $0.input) })
@@ -433,10 +442,10 @@ struct LearningTests {
         await drop.loadPage()?.value
         let dragged = LearningMergeItem(identity: familyID, label: "Web tests", isGroup: false, sourceGroup: sourceID, revision: 7)
         let destination = LearningMergeItem(identity: targetID, label: "Build tests", isGroup: true, sourceGroup: targetID, revision: 7)
-        try check(drop.prepareDrop(dragged, onto: destination) && drop.mergeSelection == [dragged, destination] &&
+        try check(drop.prepareMerge([dragged], into: destination) && drop.mergeSelection == [dragged, destination] &&
             drop.mergeTargets == [destination],
             "Dropping a workload on a group selects both, and the group is the merge destination")
-        try check(drop.prepareDrop(dragged, onto: destination) && drop.mergeSelection.count == 2,
+        try check(drop.prepareMerge([dragged], into: destination) && drop.mergeSelection.count == 2,
             "Dropping again does not toggle an item out of the selection")
         await drop.combine(into: targetID, reviewed: drop.mergeSelection)?.value
         let dropCalls = await dropFixture.calls
@@ -446,7 +455,7 @@ struct LearningTests {
             "A drop's merge sends the same combine as the Merge button and opens the destination")
         let stale = LearningMergeItem(identity: splitID, label: "Newer group", isGroup: true, sourceGroup: splitID, revision: 9)
         drop.toggleMergeItem(destination)
-        try check(!drop.prepareDrop(stale, onto: destination) && drop.error?.contains("Learning changed") == true,
+        try check(!drop.prepareMerge([stale], into: destination) && drop.error?.contains("Learning changed") == true,
             "A drop from another learning revision is refused, as the button path refuses it")
         drop.clearMergeSelection()
 
@@ -594,6 +603,8 @@ struct LearningTests {
         try check(preview.error == nil && preview.notice != nil, "Fixture pin completes")
         preview.toggleMergeItem(LearningMergeItem(identity: sample.profile.id, label: "Web test suite", isGroup: true,
             sourceGroup: sample.profile.id, revision: sample.revision))
+        preview.toggleMergeItem(LearningMergeItem(identity: targetID, label: "Destination", isGroup: true,
+            sourceGroup: targetID, revision: sample.revision))
         await preview.combine(into: targetID)?.value
         try check(preview.error == nil && preview.mergeSelection.isEmpty && preview.selectedID == targetID, "Fixture combine completes")
         try check(recorder.changes.map { Array($0.arguments.prefix(3)) } == [["profiles", "edit", sample.profile.id],

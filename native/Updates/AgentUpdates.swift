@@ -611,7 +611,7 @@ struct QueueUpdatesSettings: View {
                         .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Button("Check for Updates…") { store.checkForUpdates() }
-                    .buttonStyle(.borderedProminent).disabled(!store.canCheckForUpdates)
+                    .primaryAction(enabled: store.canCheckForUpdates)
             }
             if let error = store.error { NoticeLine(text: error) }
         }

@@ -192,7 +192,7 @@ struct RemoteAccessSettings: View {
                     if store.configure(password: submittedPassword, enable: store.status?.enabled != true) {
                         password = ""
                     }
-                }.buttonStyle(.borderedProminent).disabled(!canSave)
+                }.primaryAction(enabled: canSave)
             }
             Card(title: "Connect from your phone") {
                 if let remoteURL {

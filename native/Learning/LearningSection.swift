@@ -122,12 +122,13 @@ struct LearningSelectionBar: View {
 
     var body: some View {
         HStack(spacing: Theme.space2) {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor).accessibilityHidden(true)
-            Text(summary).font(.callout).lineLimit(1).truncationMode(.tail)
+            // The same mark as a picked row's button.
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.secondary).accessibilityHidden(true)
+            Text(summary).font(.callout).lineLimit(1)
             Spacer(minLength: Theme.space2)
             Button("Clear") { store.clearMergeSelection() }.disabled(store.isMutating)
             Button("Merge…") { store.confirmation = .merge(target: nil) }
-                .buttonStyle(.borderedProminent).disabled(!store.canMergeSelection)
+                .primaryAction(enabled: store.canMergeSelection)
                 .help("Choose the group to keep and merge the rest of the selection into it")
         }
         .controlSize(.small)
@@ -138,9 +139,9 @@ struct LearningSelectionBar: View {
     private var summary: String {
         let groups = store.mergeSelection.filter(\.isGroup).count
         let workloads = store.mergeSelection.count - groups
-        let parts = [groups > 0 ? "\(groups) \(groups == 1 ? "group" : "groups")" : nil,
-                     workloads > 0 ? "\(workloads) \(workloads == 1 ? "workload" : "workloads")" : nil].compactMap { $0 }
-        return "Selected: " + parts.joined(separator: " and ") + " · " + store.mergeSelection.map(\.label).joined(separator: ", ")
+        let parts = [groups > 0 ? learningPlural(groups, "group") : nil,
+                     workloads > 0 ? learningPlural(workloads, "workload") : nil].compactMap { $0 }
+        return "To merge: " + parts.joined(separator: " and ")
     }
 }
 
@@ -168,7 +169,7 @@ struct LearningGroupRow: View {
         .draggable(LearningDrag.group(profile.id))
         .dropDestination(for: String.self) { payloads, _ in
             guard let payload = payloads.first, let dragged = LearningDrag.item(payload, in: store), dragged.id != item.id,
-                  store.prepareDrop(dragged, onto: item) else { return false }
+                  store.prepareMerge([dragged], into: item) else { return false }
             store.confirmation = .merge(target: profile.id)
             return true
         } isTargeted: { targeted = $0 }
@@ -177,8 +178,8 @@ struct LearningGroupRow: View {
             Button(picked ? "Remove from Merge Selection" : "Add to Merge Selection") { store.toggleMergeItem(item) }
             if store.mergeSelection.contains(where: { $0.id != item.id }) {
                 Button("Merge Selection into This Group…") {
-                    if !picked { store.toggleMergeItem(item) }
-                    store.confirmation = .merge(target: profile.id)
+                    // Opens only once this group is in the selection, so the sheet never offers a destination it cannot keep.
+                    if store.prepareMerge([], into: item) { store.confirmation = .merge(target: profile.id) }
                 }
             }
         }
@@ -201,7 +202,7 @@ struct LearningGroupSummary: View {
                 }
             }
             LearningTags(profile: profile)
-            Text("\(learningPlural(profile.successCount, "run")) · \(profile.incompleteCount) incomplete · peak \(resourceBytes(profile.peakMemoryBytes)) · \(resourceCores(profile.peakCpuCores))")
+            Text("\(learningPlural(profile.successCount, "run")) · \(profile.incompleteCount) incomplete · peak \(resourceBytes(profile.peakMemoryBytes)) · \(resourceCores(profile.peakCpuCores))\(profile.lastRunAt.map { " · last run \(Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .omitted))" } ?? "")")
                 .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
         }
     }
@@ -215,10 +216,10 @@ struct LearningTags: View {
         let tags = [profile.project, profile.tool.map(learningToolName), profile.operation].compactMap { $0 }.filter { !$0.isEmpty }
         let significant = profile.significantFeatures ?? []
         if !tags.isEmpty || !significant.isEmpty {
-            HStack(spacing: Theme.space1) {
+            FlowLayout(spacing: Theme.space1) {
                 ForEach(tags, id: \.self) { TagChip(text: $0) }
                 ForEach(significant, id: \.self) { feature in
-                    TagChip(text: feature, prominent: true, symbol: "exclamationmark.circle")
+                    TagChip(text: feature, prominent: true, symbol: learningSignificantSymbol)
                         .help("This parameter changes the cost, so jobs with and without it are estimated apart")
                         .accessibilityLabel("Significant parameter \(feature)")
                 }
@@ -337,7 +338,7 @@ struct LearningDetailView: View {
             if let prediction = detail.prediction {
                 Text("\(resourceBytes(prediction.memoryBytes)) · \(resourceCores(prediction.cpuCores))\(prediction.durationSeconds.map { " · about \(durationText($0))" } ?? "")")
                     .font(.callout.monospacedDigit())
-                Text("\(prediction.confidence.capitalized) confidence from \(learningPlural(prediction.samples, "matching run")). A new workload in this group borrows this estimate.")
+                Text("\(prediction.confidence.capitalized) confidence: \(learningPlural(prediction.samples, "successful run")) of this exact command, \((prediction.familySamples ?? detail.profile.successCount).formatted()) in the whole group. A workload new to the group borrows this estimate.")
                     .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("No estimate until this Mac is identified. Nothing is invented meanwhile.").font(.callout).foregroundStyle(Theme.secondary)
@@ -362,8 +363,10 @@ struct LearningDetailView: View {
     private var parameters: some View {
         section("Parameters") {
             let findings = detail.significance ?? []
+            Text("A significant parameter, such as a flag or a test scope, changes the cost, so jobs with and without it are estimated separately. Pin one to keep it separate before the runs show it; ignore one to keep a single estimate.")
+                .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             if findings.isEmpty {
-                Text("No parameter changes the cost yet. One counts once 8 runs with it and 8 without differ by half again or more.")
+                Text("None yet. One counts once 8 runs with it and 8 without differ by half again or more.")
                     .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(findings, id: \.feature) { finding in
@@ -371,22 +374,31 @@ struct LearningDetailView: View {
                     VStack(alignment: .leading, spacing: Theme.space1) {
                         HStack(spacing: Theme.space2) {
                             TagChip(text: finding.feature, prominent: finding.significant,
-                                    symbol: finding.significant ? "exclamationmark.circle" : nil)
+                                    symbol: finding.significant ? learningSignificantSymbol : nil)
+                            // A state, not a warning: primary text beside the accented chip.
                             Text(learningFindingWord(finding)).font(.caption.weight(.medium))
-                                .foregroundStyle(finding.significant && finding.pinned == nil ? Theme.orange : Theme.secondary)
+                                .foregroundStyle(finding.significant ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.secondary))
                         }
                         Text(learningFinding(finding)).font(.caption).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)
                     Spacer(minLength: 0)
-                    if finding.pinned != nil {
-                        RowAction(title: "Clear pin", symbol: "pin.slash") { store.pin(feature: finding.feature, as: nil) }
-                    } else {
-                        RowAction(title: "Pin as significant", symbol: "pin") { store.pin(feature: finding.feature, as: .significant) }
-                        RowAction(title: "Ignore this parameter", symbol: "eye.slash") { store.pin(feature: finding.feature, as: .ignored) }
+                    switch finding.pinned {
+                    case .ignored:
+                        Button("Stop Ignoring") { store.pin(feature: finding.feature, as: nil) }
+                            .help("Let the measured runs decide again")
+                    case .significant:
+                        Button("Unpin") { store.pin(feature: finding.feature, as: nil) }
+                            .help("Let the measured runs decide again")
+                    case nil:
+                        Button("Pin") { store.pin(feature: finding.feature, as: .significant) }
+                            .help("Always estimate jobs with this parameter separately")
+                        Button("Ignore") { store.pin(feature: finding.feature, as: .ignored) }
+                            .help("Never estimate jobs with this parameter separately")
                     }
                 }
+                .controlSize(.small)
                 .disabled(!store.canSave)
             }
         }
@@ -442,7 +454,7 @@ struct LearningDetailView: View {
                     HStack(spacing: Theme.space1) {
                         ForEach(features, id: \.self) { feature in
                             TagChip(text: feature, prominent: significant.contains(feature),
-                                    symbol: significant.contains(feature) ? "exclamationmark.circle" : nil)
+                                    symbol: significant.contains(feature) ? learningSignificantSymbol : nil)
                         }
                     }
                 }
@@ -520,7 +532,7 @@ struct LearningDetailView: View {
                     if detail.truncated.variants { truncated("variants") }
                 }.padding(.top, Theme.space1).frame(maxWidth: .infinity, alignment: .leading)
             }
-            DisclosureGroup("Recent runs (\(detail.runs.count))") {
+            DisclosureGroup("Recent runs (\(detail.runs.count))", isExpanded: $store.showsRecentRuns) {
                 VStack(alignment: .leading, spacing: Theme.space2) {
                     ForEach(detail.runs) { run in
                         VStack(alignment: .leading, spacing: 2) {
@@ -643,6 +655,9 @@ struct LearningConfirmSheet: View {
     }
 }
 
+/// Marks a significant parameter's chip: it weighs on the cost. Neutral, so it never reads as a warning.
+let learningSignificantSymbol = "scalemass"
+
 /// One phrase for a parameter's state.
 func learningFindingWord(_ finding: LearningSignificance) -> String {
     switch finding.pinned {
@@ -672,8 +687,10 @@ func learningFinding(_ finding: LearningSignificance) -> String {
     return sentence
 }
 
-/// "1 run", "3 runs".
-func learningPlural(_ count: Int, _ word: String) -> String { "\(count.formatted()) \(word)\(count == 1 ? "" : "s")" }
+/// "1 run", "3 runs"; `plural` for words that take more than an s.
+func learningPlural(_ count: Int, _ word: String, plural: String? = nil) -> String {
+    "\(count.formatted()) \(count == 1 ? word : plural ?? word + "s")"
+}
 
 func learningDate(_ timestamp: Double) -> String {
     Date(timeIntervalSince1970: timestamp).formatted(date: .abbreviated, time: .shortened)

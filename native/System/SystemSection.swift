@@ -5,13 +5,14 @@ import SwiftUI
 struct SystemSection: View {
     @ObservedObject var store: QueueStore
     @ObservedObject var settings: QueueSettingsStore
+    let openScheduling: () -> Void
 
     var body: some View {
         PageScroll {
             if let scheduler = store.snapshot?.scheduler {
                 resources(scheduler)
-                if scheduler.floorOverHeadroom == true {
-                    NoticeLine(text: "Over headroom: the jobs your parallel limit guarantees leave less than your headroom free. They keep running. Lower the limit or the headroom in Settings > Scheduling to clear this.")
+                if let text = overHeadroomText(scheduler, settings: settings.settings, running: store.snapshot?.queue.running ?? 0) {
+                    NoticeLine(text: text, link: ("Lower the limit or the headroom in Scheduling", openScheduling))
                 }
                 hogs(scheduler.hogs)
                 advice
@@ -47,8 +48,13 @@ struct SystemSection: View {
                 Text("Host measurements unavailable.").font(.callout).foregroundStyle(Theme.secondary)
             }
             if !scheduler.reason.isEmpty {
-                Text(scheduler.reason).font(.callout).foregroundStyle(scheduler.available ? Theme.secondary : Theme.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Labelled, so the controller's word on this moment is not read as the 7-day advice.
+                HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
+                    Text("Scheduler now").font(.callout.weight(.medium))
+                    Text(scheduler.reason).font(.callout).foregroundStyle(scheduler.available ? Theme.secondary : Theme.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -81,14 +87,16 @@ struct SystemSection: View {
                 }
                 .accessibilityElement(children: .combine)
                 let signals = advice.signals
-                Text("\(signals.finishedJobs) finished jobs · at the limit \(percent(signals.fullShare)) of the time · \(durationText(signals.waitSeconds)) waiting · \(signals.kills) \(signals.kills == 1 ? "kill" : "kills")")
+                Text("\(signals.finishedJobs) finished jobs · at the limit \(percent(signals.fullShare)) of the time · \(durationText(signals.waitSeconds)) waiting · \(learningPlural(signals.kills, "kill"))")
                     .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                 if advice.otherAppsPressure {
                     Text("The pressure came from other apps, not the queue. The apps using the most are below while the Mac is short.")
                         .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Advice only: change the limit in Settings > Scheduling if you agree.")
-                    .font(.caption).foregroundStyle(Theme.secondary)
+                HStack(spacing: Theme.space1) {
+                    Text("Advice only; nothing changes by itself.").font(.caption).foregroundStyle(Theme.secondary)
+                    schedulingLink("Change the limit in Scheduling")
+                }
             } else {
                 Text(settings.isBusy ? "Reading the advice…" : "No advice yet. Use Refresh to read it.").font(.callout).foregroundStyle(Theme.secondary)
             }
@@ -107,6 +115,11 @@ struct SystemSection: View {
                     message: hogs == nil ? "The Mac has room, so no app is named." : "The Mac is short, but no one app is large enough to name.")
             }
         }
+    }
+
+    /// A mention of the Scheduling page, as a link that opens it.
+    private func schedulingLink(_ title: String) -> some View {
+        Button(title, action: openScheduling).buttonStyle(.link).font(.caption)
     }
 
     private func pressureWords(_ pressure: String) -> (String, Color) {
@@ -177,7 +190,7 @@ struct HogRow: View {
                 Text(hog.name).font(.callout.weight(.medium))
                 TagChip(text: categoryName)
                 Spacer()
-                Text("\(resourceBytes(hog.memoryBytes)) · \(resourceCores(hog.cpuCores)) · \(hog.processes) \(hog.processes == 1 ? "process" : "processes")")
+                Text("\(resourceBytes(hog.memoryBytes)) · \(resourceCores(hog.cpuCores)) · \(learningPlural(hog.processes, "process", plural: "processes"))")
                     .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
             }
             if let suggestion = hog.suggestion {

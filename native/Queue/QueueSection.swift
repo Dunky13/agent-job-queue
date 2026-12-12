@@ -155,21 +155,32 @@ struct QueueControls: View {
 /// The parallel limit and scheduling mode, shared by the Queue controls and Settings > Scheduling.
 struct QueueSchedulingPickers: View {
     @ObservedObject var store: QueueStore
-    /// The Queue header packs them small; Settings shows them at full size.
+    /// The Queue header packs them small with their labels; Settings shows them full size under its own labels.
     var compact = true
+    var showsLimit = true
+    var showsMode = true
     // The requested value shows until the queue reports it, so a menu never snaps back mid-change.
     @State private var pendingLimit: Int?
     @State private var pendingMode: SchedulingMode?
 
     var body: some View {
+        Group { if compact { pickers } else { pickers.labelsHidden() } }
+        .onChange(of: store.snapshot?.queue.limit) { pendingLimit = nil }
+        .onChange(of: store.snapshot?.scheduler?.mode) { pendingMode = nil }
+        .onChange(of: store.error) { pendingLimit = nil; pendingMode = nil }
+    }
+
+    private var pickers: some View {
         Group {
-            Picker("Parallel", selection: limitSelection) {
-                ForEach(QueueAction.limits, id: \.self) { Text(String($0)).tag($0) }
+            if showsLimit {
+                Picker("Parallel", selection: limitSelection) {
+                    ForEach(QueueAction.limits, id: \.self) { Text(String($0)).tag($0) }
+                }
+                .fixedSize()
+                .help("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.")
+                .accessibilityLabel("Parallel job limit")
             }
-            .fixedSize()
-            .help("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.")
-            .accessibilityLabel("Parallel job limit")
-            if store.snapshot?.scheduler != nil {
+            if showsMode, store.snapshot?.scheduler != nil {
                 Picker("Scheduling", selection: modeSelection) {
                     ForEach(SchedulingMode.allCases, id: \.self) { mode in Text(mode.label).tag(mode) }
                 }
@@ -179,9 +190,6 @@ struct QueueSchedulingPickers: View {
         }
         .pickerStyle(.menu).controlSize(compact ? .small : .regular).font(compact ? .caption : .body)
         .disabled(store.snapshot == nil || store.actionsDisabled)
-        .onChange(of: store.snapshot?.queue.limit) { pendingLimit = nil }
-        .onChange(of: store.snapshot?.scheduler?.mode) { pendingMode = nil }
-        .onChange(of: store.error) { pendingLimit = nil; pendingMode = nil }
     }
 
     private var limitSelection: Binding<Int> {

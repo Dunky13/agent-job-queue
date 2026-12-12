@@ -71,6 +71,8 @@ final class AgentIntegrationStore: ObservableObject {
                 self.error = "\(error.localizedDescription) Refresh status before retrying; some changes may have been saved."
                 if let data = try? await command(.agentsStatus), let latest = try? decode(data) {
                     self.snapshot = latest
+                    // The switches show what is installed, not what failed to save.
+                    selected = Set(latest.runners.filter(\.configured).map(\.id))
                 }
             }
         }
@@ -102,11 +104,10 @@ struct AgentIntegrationSettings: View {
                 } else if store.isBusy {
                     ProgressView("Checking instruction files…").controlSize(.small)
                 }
-                HStack(spacing: Theme.space2) {
-                    Button("Save instructions") { store.save() }.buttonStyle(.borderedProminent).disabled(!store.canSave)
-                    if store.isBusy { ProgressView().controlSize(.small); Text("Updating…").font(.caption).foregroundStyle(Theme.secondary) }
+                if store.isBusy {
+                    HStack(spacing: Theme.space2) { ProgressView().controlSize(.small); Text("Updating…").font(.caption).foregroundStyle(Theme.secondary) }
                 }
-                Text("Saving adds a marked queue section and backs up existing files; existing instructions stay in place. Turning an agent off removes only the section this app added. These are instructions, not enforcement: agents can still run commands directly. Start new sessions after saving.")
+                Text("Turning an agent on adds a marked queue section to its instructions and backs up the file; existing instructions stay in place. Turning it off removes only that section. These are instructions, not enforcement: agents can still run commands directly. Start new sessions afterwards.")
                     .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let error = store.error { NoticeLine(text: error) }
@@ -126,7 +127,8 @@ struct AgentIntegrationSettings: View {
 
     /// One switch per agent: on installs the instructions when saved. The state is a word, so nothing else looks clickable.
     private func runnerRow(_ runner: AgentRunnerConfiguration) -> some View {
-        Toggle(isOn: Binding(get: { store.selected.contains(runner.id) }, set: { store.select(runner.id, enabled: $0) })) {
+        // Applies on toggle, like Phone access.
+        Toggle(isOn: Binding(get: { store.selected.contains(runner.id) }, set: { store.select(runner.id, enabled: $0); store.save() })) {
             VStack(alignment: .leading, spacing: Theme.space1) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
                     Text(runner.name).font(.callout.weight(.medium))

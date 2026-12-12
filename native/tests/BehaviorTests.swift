@@ -64,6 +64,7 @@ struct BehaviorTests {
         try checkLaneStatusDecoding(check)
         try checkQueueRowSummaries(check)
         try checkJobStates(check)
+        try checkFlowLayout(check)
         let fixture = QueueFixture(arguments: CommandLine.arguments)
         let coordinator = fixture.coordinator()
         let store = coordinator.store
@@ -555,14 +556,30 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     coordinator.mainWindow?.close()
 }
 
+// Chips wrap to a new row instead of running past the edge.
+@MainActor func checkFlowLayout(_ check: (Bool, String) throws -> Void) throws {
+    let chip = CGSize(width: 40, height: 10)
+    let frames = FlowLayout.frames([chip, chip, chip, CGSize(width: 500, height: 10)], width: 100, spacing: 4)
+    try check(frames.map(\.origin) == [CGPoint(x: 0, y: 0), CGPoint(x: 44, y: 0), CGPoint(x: 0, y: 14), CGPoint(x: 0, y: 28)]
+              && frames.last?.width == 100, "Tag chips wrap to the next row, and an over-wide chip is clamped to the row")
+}
+
 // Settings > General and Scheduling read and write through the backend, and refuse bad values before it.
 @MainActor func checkSettingsRoundTrip(_ fixture: QueueFixture, _ coordinator: WindowCoordinator,
                                        _ check: (Bool, String) throws -> Void) async throws {
     let settings = coordinator.settingsStore
+    await settings.refreshLogin()
+    try check(settings.loginItem == .enabled && settings.settings == nil && settings.advice == nil && fixture.reads.isEmpty,
+              "General reads only the login item, never the headroom or the advice")
     await settings.refresh()
-    try check(settings.settings == ResourceSettings(memory: 10, cpu: 10) && settings.advice?.action == .lower
-              && settings.loginItem == .enabled && settings.error == nil,
-              "Settings read the headroom, the advice and the login item through the backend")
+    try check(settings.settings == ResourceSettings(memory: 10, cpu: 10) && settings.advice?.action == .lower && settings.error == nil,
+              "System and Scheduling read the headroom and the advice through the backend")
+    // A slow headroom save never holds the login switch.
+    let saving = settings.setHeadroom(.memory, percent: 10)
+    let loginDuringSave = settings.setLoginItem(true)
+    try check(saving != nil && loginDuringSave != nil, "The login switch works while a headroom change is in flight")
+    await saving?.value
+    await loginDuringSave?.value
     let before = fixture.changes.count
     try check(settings.setHeadroom(.cpu, percent: 51) == nil && settings.setHeadroom(.memory, percent: 4) == nil
               && fixture.changes.count == before && settings.error?.contains("5 to 50") == true,
@@ -573,9 +590,24 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
               && settings.settings == ResourceSettings(memory: 25, cpu: 5) && settings.error == nil && settings.notice != nil,
               "Headroom changes go through settings set and are read back")
     await settings.setLoginItem(false)?.value
-    try check(settings.loginItem == .notRegistered && fixture.loginItem.changes == [false], "Turning the login item off unregisters it")
+    try check(settings.loginItem == .notRegistered && fixture.loginItem.changes == [true, false], "Turning the login item off unregisters it")
     await settings.setLoginItem(true)?.value
-    try check(settings.loginItem == .enabled && fixture.loginItem.changes == [false, true], "Turning the login item on registers it again")
+    try check(settings.loginItem == .enabled && fixture.loginItem.changes == [true, false, true], "Turning the login item on registers it again")
+
+    // Failures say what failed and keep the shown state honest.
+    struct Refused: Error, LocalizedError { var errorDescription: String? { "refused" } }
+    let failing = QueueSettingsStore(command: { command in
+        if command.arguments.starts(with: ["settings", "set"]) { throw Refused() }
+        return try await fixture.respond(command)
+    }, loginItem: QueueServiceManagement.Adapter(status: { .enabled }, register: { throw Refused() }, unregister: { throw Refused() }))
+    await failing.refresh()
+    await failing.setHeadroom(.cpu, percent: 30)?.value
+    try check(failing.error?.contains("Could not save the headroom") == true && failing.settings?.cpu == 5 && failing.notice == nil,
+              "A failed headroom save says so and keeps the saved value")
+    await failing.refreshLogin()
+    await failing.setLoginItem(false)?.value
+    try check(failing.error?.contains("Could not change the login item") == true && failing.loginItem == .enabled && !failing.isChangingLogin,
+              "A failed login change says so and shows the real state")
     try check(fixture.loginItem.status == .enabled && QueueServiceManagement.Status.requiresApproval.loginWords.contains("Login Items"),
               "A pending login item says where to approve it")
 }
