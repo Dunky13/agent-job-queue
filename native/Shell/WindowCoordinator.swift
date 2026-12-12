@@ -182,6 +182,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
             DispatchQueue.main.async {
                 // The hidden title still names the window in the Window menu and Mission Control.
                 self?.mainWindow?.title = destination.title
+                // Re-asserted after every navigation so no page switch can bring the title back.
+                self?.mainWindow?.titleVisibility = .hidden
                 self?.arrived(at: destination)
             }
         }

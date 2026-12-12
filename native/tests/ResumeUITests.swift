@@ -117,6 +117,10 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
             window.setContentSize(size)
             window.orderFront(nil)
             windows.append(window)
+            let loadDeadline = ContinuousClock.now + .seconds(5)
+            while store.snapshot?.queue.status != "paused" && ContinuousClock.now < loadDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             try await Task.sleep(for: .milliseconds(400))
             try check(store.snapshot?.queue.status == "paused", "\(name): paused fixture loaded")
             try capture(view, to: output.appendingPathComponent("paused-\(name).png"))

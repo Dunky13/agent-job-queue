@@ -537,15 +537,19 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
 // Each page is titled once, by its header: the window title stays hidden across page switches.
 @MainActor func checkPageTitles(_ coordinator: WindowCoordinator, _ check: (Bool, String) throws -> Void) async throws {
     coordinator.show(.system)
-    var hidden: [Bool] = []
     for destination in AppDestination.allCases {
         coordinator.shell.destination = destination
-        try await Task.sleep(for: .milliseconds(150))
-        hidden.append(coordinator.mainWindow?.titleVisibility == .hidden && coordinator.mainWindow?.title == destination.title)
+        // The coordinator applies the title on the next main-queue turn; wait for it instead of guessing a delay.
+        let deadline = ContinuousClock.now + .seconds(5)
+        func settled() -> Bool {
+            coordinator.mainWindow?.titleVisibility == .hidden && coordinator.mainWindow?.title == destination.title
+        }
+        while !settled() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try check(settled(), "Every page keeps the window title hidden and names the window for the Window menu "
+                  + "(\(destination)): visibility \(String(describing: coordinator.mainWindow?.titleVisibility)), "
+                  + "title \(coordinator.mainWindow?.title ?? "nil"), expected \(destination.title)")
     }
     coordinator.mainWindow?.close()
-    try check(hidden.count == AppDestination.allCases.count && hidden.allSatisfy { $0 },
-              "Every page keeps the window title hidden and names the window for the Window menu")
 }
 
 // A row that changes section must look the same as one drawn there from the start.
