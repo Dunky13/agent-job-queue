@@ -493,25 +493,6 @@ func profileObserve(c profileSQL, family string, clean Object) error {
 	}
 	return profileChanged(c)
 }
-func (s *ProfileStore) Observe(identity, description Object) error {
-	clean, e := profileDescription(identity, description)
-	if e != nil {
-		return e
-	}
-	if s.readonly {
-		return fmt.Errorf("Resource history was opened read-only")
-	}
-	family := text(identity["family"])
-	changed := false
-	if e = s.connection(false, func(c profileSQL) error {
-		prior, err := profileMember(c, family)
-		changed = profileDescriptionChanged(prior, clean)
-		return err
-	}); e != nil || !changed {
-		return e
-	}
-	return s.connection(true, func(c profileSQL) error { return profileObserve(c, family, clean) })
-}
 func profileLabel(family string, member Object) string {
 	for _, key := range []string{"title", "project", "executable"} {
 		if v := text(member[key]); v != "" {
@@ -531,38 +512,4 @@ func profileGroupLabel(profile Object, members []Object) string {
 		}
 	}
 	return profileLabel(text(chosen["family"]), chosen)
-}
-func (s *ProfileStore) Match(identity Object) (Object, error) {
-	if !validProfileIdentity(identity) {
-		return nil, fmt.Errorf("Invalid workload identity")
-	}
-	family := text(identity["family"])
-	result := Object{"id": family, "label": profileLabel(family, nil), "reason": "Automatic workload family"}
-	if s.empty {
-		return result, nil
-	}
-	e := s.connection(false, func(c profileSQL) error {
-		has, e := hasProfileLearning(c)
-		if e != nil || !has {
-			return e
-		}
-		row, e := profileRow(c, "SELECT m.*,p.label,p.pinned FROM learning_members m JOIN learning_profiles p ON p.id=m.profile WHERE family=?", family)
-		if e != nil || row == nil {
-			return e
-		}
-		members, e := profileRows(c, "SELECT * FROM learning_members WHERE profile=?", row["profile"])
-		if e != nil {
-			return e
-		}
-		reason := "Automatic workload family"
-		if len(members) > 1 || text(row["profile"]) != family {
-			reason = "Operator grouping"
-			if metric(row["pinned"]) == 0 {
-				reason = "Automatic similar workloads"
-			}
-		}
-		result = Object{"id": row["profile"], "label": profileGroupLabel(Object{"id": row["profile"], "label": row["label"]}, members), "reason": reason}
-		return nil
-	})
-	return result, e
 }

@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	assets "github.com/Dunky13/agent-job-queue/remote/static"
 	"github.com/gorilla/csrf"
 )
@@ -506,13 +508,6 @@ func (api *queueAPI) profileDetail(w http.ResponseWriter, r *http.Request, id st
 	api.invoke(w, r, append(arguments, "--json"), nil)
 }
 
-// Kept in step with backend.ProfileOperations by a test; this package does not link the backend.
-var profileOperation = regexp.MustCompile(`^(tests|browser-tests|native-tests|race-tests|full-tests|build|lint|typecheck|dependencies|benchmark|checks|other)$`)
-
-// Kept in step with backend.ProfileTools and backend.ProfileConfidences in the same way.
-var profileTool = regexp.MustCompile(`^(python|shell|javascript|go|cargo|swift|make|gmake|just|docker|gradle|maven|xcode|other)$`)
-var profileConfidence = regexp.MustCompile(`^(unknown|low|medium|high)$`)
-
 func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
@@ -543,8 +538,8 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 	}
 	project, operation := query.Get("project"), query.Get("operation")
 	if query.Has("project") && (project == "" || utf8.RuneCountInString(project) > 120 || !printable(project) || strings.TrimSpace(project) != project) ||
-		query.Has("operation") && !profileOperation.MatchString(operation) ||
-		query.Has("tool") && !profileTool.MatchString(query.Get("tool")) || query.Has("confidence") && !profileConfidence.MatchString(query.Get("confidence")) {
+		query.Has("operation") && !slices.Contains(wire.ProfileOperations, operation) ||
+		query.Has("tool") && !slices.Contains(wire.ProfileTools, query.Get("tool")) || query.Has("confidence") && !slices.Contains(wire.ProfileConfidences, query.Get("confidence")) {
 		jsonError(w, 400, "Invalid profile filter")
 		return
 	}

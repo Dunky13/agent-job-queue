@@ -666,14 +666,6 @@ func prepareConfiguration(value map[string]json.RawMessage) (*preparedConfigurat
 	return &preparedConfiguration{passwordHash: hash, port: int(port), authAdmission: admission}, nil
 }
 
-func (c *controller) configure(value map[string]json.RawMessage) error {
-	prepared, err := prepareConfiguration(value)
-	if err != nil {
-		return err
-	}
-	return c.applyConfiguration(prepared)
-}
-
 func (c *controller) applyConfiguration(prepared *preparedConfiguration) error {
 	if err := c.p.prepare(); err != nil {
 		return err

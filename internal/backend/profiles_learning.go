@@ -136,11 +136,6 @@ type ProfileFilter struct {
 	Significant                                   bool
 }
 
-var profileConfidences = []string{"unknown", "low", "medium", "high"}
-
-// ProfileConfidences is the fixed confidence vocabulary, as ProfileOperations.
-func ProfileConfidences() []string { return append([]string{}, profileConfidences...) }
-
 // profileAnnotate adds what is measured on this Mac to a group summary.
 func profileAnnotate(c profileSQL, summary *wire.Profile, runs []Object, machine string) error {
 	local := []Object{}
@@ -167,7 +162,7 @@ func profileAnnotate(c profileSQL, summary *wire.Profile, runs []Object, machine
 		if metric(row["success"]) != 0 {
 			grade = profileExactConfidence(recent[key])
 		}
-		if slices.Index(profileConfidences, grade) > slices.Index(profileConfidences, summary.Confidence) {
+		if slices.Index(wire.ProfileConfidences, grade) > slices.Index(wire.ProfileConfidences, summary.Confidence) {
 			summary.Confidence = grade
 		}
 	}
@@ -187,13 +182,13 @@ func (f ProfileFilter) validate() error {
 	if f.Project != "" && (len([]rune(f.Project)) > 120 || !profilePrintable(f.Project) || strings.TrimSpace(f.Project) != f.Project) {
 		return fmt.Errorf("Invalid workload project filter")
 	}
-	if f.Operation != "" && !containsString(profileOperations, f.Operation) {
+	if f.Operation != "" && !containsString(wire.ProfileOperations, f.Operation) {
 		return fmt.Errorf("Invalid workload operation filter")
 	}
-	if f.Tool != "" && !containsString(profileTools, f.Tool) {
+	if f.Tool != "" && !containsString(wire.ProfileTools, f.Tool) {
 		return fmt.Errorf("Invalid workload tool filter")
 	}
-	if f.Confidence != "" && !containsString(profileConfidences, f.Confidence) {
+	if f.Confidence != "" && !containsString(wire.ProfileConfidences, f.Confidence) {
 		return fmt.Errorf("Invalid workload confidence filter")
 	}
 	return nil
@@ -234,10 +229,6 @@ func profileShared(members []Object, column string) string {
 		shared = value
 	}
 	return profileDefault(shared)
-}
-
-func (s *ProfileStore) Catalog(offset, limit int, query string) (wire.Catalog, error) {
-	return s.CatalogFiltered(offset, limit, query, ProfileFilter{})
 }
 
 func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter ProfileFilter) (wire.Catalog, error) {

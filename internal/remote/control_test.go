@@ -88,6 +88,15 @@ func TestRemoteDependencyAndPrivateSettings(t *testing.T) {
 	}
 }
 
+// configure composes the two production steps as runMain does.
+func (c *controller) configure(value map[string]json.RawMessage) error {
+	prepared, err := prepareConfiguration(value)
+	if err != nil {
+		return err
+	}
+	return c.applyConfiguration(prepared)
+}
+
 func TestRemoteConfigureRejectsInvalidInputBeforeWriting(t *testing.T) {
 	c := fixtureController(t)
 	_ = os.RemoveAll(c.p.state)

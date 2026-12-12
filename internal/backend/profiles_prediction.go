@@ -42,24 +42,6 @@ func profilePredictionGroup(c profileSQL, family string) ([]string, Object, erro
 	}
 	return families, operator, nil
 }
-func (s *ProfileStore) Prediction(identity Object, machine string) (Object, error) {
-	if !validProfileIdentity(identity) {
-		return nil, fmt.Errorf("Invalid workload identity")
-	}
-	if machine == "" {
-		return nil, fmt.Errorf("A prediction needs a machine identity")
-	}
-	if s.empty {
-		return Object{"memoryBytes": GiB, "cpuCores": 2.0, "durationSeconds": nil, "samples": 0, "familySamples": 0, "confidence": "unknown", "confident": false, "source": "prior"}, nil
-	}
-	var result Object
-	e := s.connection(false, func(c profileSQL) error {
-		var err error
-		result, err = profilePrediction(c, text(identity["family"]), text(identity["family"]), text(identity["variant"]), profileDigest([]any{"machine-v1", machine}), nil)
-		return err
-	})
-	return result, e
-}
 
 // profilePrediction estimates family within member's group. An empty family is
 // a workload the group has not seen, which is what a group estimate describes.

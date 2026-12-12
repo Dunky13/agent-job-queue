@@ -16,7 +16,7 @@ func combineFixture(t *testing.T) (*ProfileStore, []Object) {
 	for i := 0; i < 6; i++ {
 		id := similarityIdentity(fmt.Sprint("combine", i))
 		ids = append(ids, id)
-		if err := s.Observe(id, similarityDescription(fmt.Sprintf("Task %d", i), fmt.Sprintf("scope-%d", i), "go:tests")); err != nil {
+		if err := observeProfile(s, id, similarityDescription(fmt.Sprintf("Task %d", i), fmt.Sprintf("scope-%d", i), "go:tests")); err != nil {
 			t.Fatal(err)
 		}
 		recordProfile(t, s, fmt.Sprintf("combine-run-%d", i), id, (i+1)*GiB, float64(i+1), true, profileZero(), 0)
@@ -83,7 +83,7 @@ func TestProfileCombineGroupsAndRunWorkloadsAtomicallyPreservesHistory(t *testin
 		t.Fatal("Merge rewrote numeric history or changed revision more than once")
 	}
 	for _, i := range []int{0, 1, 2, 4, 5} {
-		match, err := s.Match(ids[i])
+		_, match, err := readProfile(s, ids[i], "fixture-machine")
 		if err != nil || match["id"] != family(5) {
 			t.Fatal("Matching future runs did not follow their family", i, match, err)
 		}
@@ -92,10 +92,10 @@ func TestProfileCombineGroupsAndRunWorkloadsAtomicallyPreservesHistory(t *testin
 		t.Fatal("Consumed group survived")
 	}
 	// A subsequent observation cannot undo the operator's selection.
-	if err = s.Observe(ids[4], similarityDescription("Tests again", "scope-3", "go:tests")); err != nil {
+	if err = observeProfile(s, ids[4], similarityDescription("Tests again", "scope-3", "go:tests")); err != nil {
 		t.Fatal(err)
 	}
-	match, _ := s.Match(ids[4])
+	_, match, _ := readProfile(s, ids[4], "fixture-machine")
 	if match["id"] != family(5) {
 		t.Fatal("Automatic learning undid a manual combination")
 	}
@@ -157,27 +157,27 @@ func TestProfileCombinePinsAnAutomaticGroupRemainder(t *testing.T) {
 	store := fixtureProfileStore(t)
 	a, b, target, newSibling := similarityIdentity("automatic-a"), similarityIdentity("automatic-b"), similarityIdentity("destination"), similarityIdentity("new-sibling")
 	for _, identity := range []Object{a, b} {
-		if err := store.Observe(identity, similarityDescription("Tests", "same-package", "go:tests")); err != nil {
+		if err := observeProfile(store, identity, similarityDescription("Tests", "same-package", "go:tests")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := store.Observe(target, similarityDescription("Build", "different-package", "go:build")); err != nil {
+	if err := observeProfile(store, target, similarityDescription("Build", "different-package", "go:build")); err != nil {
 		t.Fatal(err)
 	}
-	original, _ := store.Match(a)
-	destination, _ := store.Match(target)
+	_, original, _ := readProfile(store, a, "fixture-machine")
+	_, destination, _ := readProfile(store, target, "fixture-machine")
 	revision, _ := store.Revision()
 	if err := store.Combine(text(destination["id"]), revision, nil, []string{text(a["family"])}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Observe(newSibling, similarityDescription("Another test", "same-package", "go:tests")); err != nil {
+	if err := observeProfile(store, newSibling, similarityDescription("Another test", "same-package", "go:tests")); err != nil {
 		t.Fatal(err)
 	}
 	remainder, err := store.Detail(text(original["id"]), "")
 	if err != nil || remainder.Profile.MemberCount != 1 {
 		t.Fatal("Automatic learning added a new member to the corrected remainder", remainder, err)
 	}
-	sibling, _ := store.Match(newSibling)
+	_, sibling, _ := readProfile(store, newSibling, "fixture-machine")
 	if sibling["id"] == original["id"] || sibling["id"] == destination["id"] {
 		t.Fatal("Automatic grouping undid a manual mixed selection", sibling)
 	}

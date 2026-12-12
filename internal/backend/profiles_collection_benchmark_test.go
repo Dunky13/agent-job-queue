@@ -30,74 +30,54 @@ func BenchmarkProfileCollection(b *testing.B) {
 		count    int
 		distinct bool
 	}{{"same1", 1, false}, {"same30", 30, false}, {"distinct30", 30, true}} {
-		for _, batched := range []bool{false, true} {
-			mode := "individual"
-			if batched {
-				mode = "collection"
+		b.Run(fixture.name, func(b *testing.B) {
+			store, e := NewProfileStore(filepath.Join(b.TempDir(), "state"), false)
+			if e != nil {
+				b.Fatal(e)
 			}
-			b.Run(fixture.name+"/"+mode, func(b *testing.B) {
-				store, e := NewProfileStore(filepath.Join(b.TempDir(), "state"), false)
+			defer store.Close()
+			requests := []profileRequest{}
+			seeded := map[string]bool{}
+			for i := 0; i < fixture.count; i++ {
+				identity := fixtureIdentity()
+				if fixture.distinct {
+					identity["family"] = fmt.Sprintf("%064x", i+1)
+				}
+				request := profileRequest{identity, Object{"title": "fixture compile", "project": "fixture", "executable": "go"}}
+				requests = append(requests, request)
+				family := text(identity["family"])
+				if seeded[family] {
+					continue
+				}
+				seeded[family] = true
+				if e = observeProfile(store, identity, request.description); e != nil {
+					b.Fatal(e)
+				}
+				for j := 0; j < 6; j++ {
+					if e = store.Record(fmt.Sprintf("%d-%d", i, j), identity, "fixture-machine", Object{"memoryBytes": 128 * 1024 * 1024, "cpuCores": .5, "durationSeconds": 10}, true, profileZero()); e != nil {
+						b.Fatal(e)
+					}
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			opened := countProfileConnections()
+			for range b.N {
+				c, e := store.collectProfiles(requests, "fixture-machine")
 				if e != nil {
 					b.Fatal(e)
 				}
-				defer store.Close()
-				requests := []profileRequest{}
-				seeded := map[string]bool{}
-				for i := 0; i < fixture.count; i++ {
-					identity := fixtureIdentity()
-					if fixture.distinct {
-						identity["family"] = fmt.Sprintf("%064x", i+1)
-					}
-					request := profileRequest{identity, Object{"title": "fixture compile", "project": "fixture", "executable": "go"}}
-					requests = append(requests, request)
-					family := text(identity["family"])
-					if seeded[family] {
-						continue
-					}
-					seeded[family] = true
-					if e = store.Observe(identity, request.description); e != nil {
-						b.Fatal(e)
-					}
-					for j := 0; j < 6; j++ {
-						if e = store.Record(fmt.Sprintf("%d-%d", i, j), identity, "fixture-machine", Object{"memoryBytes": 128 * 1024 * 1024, "cpuCores": .5, "durationSeconds": 10}, true, profileZero()); e != nil {
-							b.Fatal(e)
-						}
-					}
+				valid, release, e := c.Validate()
+				if e != nil || !valid {
+					c.Close()
+					b.Fatalf("Collection validation failed: %v %v", valid, e)
 				}
-				b.ReportAllocs()
-				b.ResetTimer()
-				opened := countProfileConnections()
-				for range b.N {
-					if batched {
-						c, e := store.collectProfiles(requests, "fixture-machine")
-						if e != nil {
-							b.Fatal(e)
-						}
-						valid, release, e := c.Validate()
-						if e != nil || !valid {
-							c.Close()
-							b.Fatalf("Collection validation failed: %v %v", valid, e)
-						}
-						release()
-						c.Close()
-					} else {
-						for _, request := range requests {
-							if e = store.Observe(request.identity, request.description); e != nil {
-								b.Fatal(e)
-							}
-							if _, e = store.Prediction(request.identity, "fixture-machine"); e != nil {
-								b.Fatal(e)
-							}
-							if _, e = store.Match(request.identity); e != nil {
-								b.Fatal(e)
-							}
-						}
-					}
-				}
-				b.StopTimer()
-				b.ReportMetric(float64(profileBenchmarkConnections.Load()-opened)/float64(b.N), "connections/op")
-			})
-		}
+				release()
+				c.Close()
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(profileBenchmarkConnections.Load()-opened)/float64(b.N), "connections/op")
+		})
 	}
 }
 

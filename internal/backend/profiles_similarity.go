@@ -2,6 +2,7 @@ package backend
 
 import (
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"os"
 	"path/filepath"
 	"strings"
@@ -320,7 +321,7 @@ func profileSimilarityDescription(description Object, identities map[string]prof
 	// New jobs carry the tool and operation seen at submission, where the
 	// arguments were available. Older metadata falls back to what survives.
 	tool, operation := text(description["learningTool"]), text(description["learningOperation"])
-	if !containsString(profileTools, tool) || !containsString(profileOperations, operation) {
+	if !containsString(wire.ProfileTools, tool) || !containsString(wire.ProfileOperations, operation) {
 		if result["title"] == nil && result["project"] == nil && result["executable"] == nil {
 			return result // Nothing survives to classify.
 		}

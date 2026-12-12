@@ -5,6 +5,14 @@ package wire
 // order so the output keeps the sorted keys consumers have always seen.
 // "Profile" is the code name for a workload group.
 
+// The fixed workload vocabularies, shared by the store and by adapters that
+// validate them without opening the database.
+var (
+	ProfileOperations  = []string{"tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"}
+	ProfileTools       = []string{"python", "shell", "javascript", "go", "cargo", "swift", "make", "gmake", "just", "docker", "gradle", "maven", "xcode", "other"}
+	ProfileConfidences = []string{"unknown", "low", "medium", "high"}
+)
+
 // Profile summarizes one workload group. LastRunAt, MemoryFloorBytes and
 // CPUFloorCores are null until a run or an operator sets them. Confidence is
 // the best exact-variant confidence on this Mac ("unknown", "low", "medium" or

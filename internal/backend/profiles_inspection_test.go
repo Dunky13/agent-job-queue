@@ -14,7 +14,7 @@ func TestProfileMemberInspectionFindsOlderEvidenceAndUngroupsWithoutLoss(t *test
 	store := fixtureProfileStore(t)
 	older, newer := similarityIdentity("older member"), similarityIdentity("busy member")
 	for _, identity := range []Object{older, newer} {
-		if err := store.Observe(identity, similarityDescription("Tests", "same-package", "go:tests")); err != nil {
+		if err := observeProfile(store, identity, similarityDescription("Tests", "same-package", "go:tests")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -24,7 +24,7 @@ func TestProfileMemberInspectionFindsOlderEvidenceAndUngroupsWithoutLoss(t *test
 	for i := 0; i < 35; i++ {
 		recordProfile(t, store, fmt.Sprintf("busy-%d", i), newer, GiB, 1, true, profileZero(), now-float64(i))
 	}
-	match, err := store.Match(older)
+	_, match, err := readProfile(store, older, "fixture-machine")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,12 +93,12 @@ func TestProfileMemberInspectionFindsOlderEvidenceAndUngroupsWithoutLoss(t *test
 		t.Fatal("Ungrouping lost or reassigned evidence", after, remaining)
 	}
 	for _, identity := range []Object{older, newer} {
-		if err = store.Observe(identity, similarityDescription("Tests again", "same-package", "go:tests")); err != nil {
+		if err = observeProfile(store, identity, similarityDescription("Tests again", "same-package", "go:tests")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	a, _ := store.Match(older)
-	b, _ := store.Match(newer)
+	_, a, _ := readProfile(store, older, "fixture-machine")
+	_, b, _ := readProfile(store, newer, "fixture-machine")
 	if a["id"] == b["id"] {
 		t.Fatal("Automatic grouping undid mismatch correction")
 	}

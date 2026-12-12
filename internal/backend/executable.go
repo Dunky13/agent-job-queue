@@ -9,19 +9,14 @@ import (
 	"syscall"
 )
 
-// runExecutableForEnvironment matches subprocess's exec search. A failed Start
-// cannot have run the command, so another PATH candidate is safe to try. Once a
-// child starts, Wait's result is final, including command exit codes 126 and 127.
-func runExecutableForEnvironment(argv []string, cwd string, environment map[string]string, stdout, stderr io.Writer) error {
-	return runExecutableObserved(argv, cwd, environment, stdout, stderr, nil)
-}
-
 // executableHooks let a caller own its child: prepare runs before each start
 // attempt and started after each child that did start.
 // waited runs after Wait has reaped the child, when its exit usage is known.
 type executableHooks struct{ prepare, started, waited func(*exec.Cmd) }
 
-// runExecutableObserved is runExecutableForEnvironment with optional hooks.
+// runExecutableObserved matches subprocess's exec search. A failed Start cannot
+// have run the command, so another PATH candidate is safe to try. Once a child
+// starts, Wait's result is final, including command exit codes 126 and 127.
 func runExecutableObserved(argv []string, cwd string, environment map[string]string, stdout, stderr io.Writer, hooks *executableHooks) error {
 	candidates := []string{argv[0]}
 	if !strings.ContainsRune(argv[0], os.PathSeparator) {

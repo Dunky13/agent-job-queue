@@ -44,7 +44,7 @@ func recordProfile(t *testing.T, store *ProfileStore, token string, identity Obj
 }
 func predictProfile(t *testing.T, store *ProfileStore, identity Object) Object {
 	t.Helper()
-	result, e := store.Prediction(identity, "fixture-machine")
+	result, _, e := readProfile(store, identity, "fixture-machine")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -112,7 +112,7 @@ func TestProfileBorrowedFamilyCensoredPeaksAndMachineIsolation(t *testing.T) {
 	if exact["source"] != "variant" || exact["confidence"] != "medium" || metric(exact["memoryBytes"]) >= metric(borrowed["memoryBytes"]) {
 		t.Fatalf("Repeat exact successes did not separate: %v", exact)
 	}
-	other, e := store.Prediction(changed, "other-machine")
+	other, _, e := readProfile(store, changed, "other-machine")
 	if e != nil || other["source"] != "prior" {
 		t.Fatal("History crossed machine capacity identity")
 	}
@@ -212,7 +212,7 @@ func TestProfileReadonlyAbsentAndLegacySchemaNeverMigrate(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	catalog, e := store.Catalog(0, 100, "")
+	catalog, e := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if e != nil || catalog.Total != 0 {
 		t.Fatal("Empty readonly catalog unavailable")
 	}
@@ -241,7 +241,7 @@ func TestProfileReadonlyAbsentAndLegacySchemaNeverMigrate(t *testing.T) {
 	if e != nil || detail.Profile.SuccessCount != 1 {
 		t.Fatalf("Legacy catalog unreadable: %v %v", detail, e)
 	}
-	if _, e = readonly.Prediction(identity, "fixture-machine"); e != nil {
+	if _, _, e = readProfile(readonly, identity, "fixture-machine"); e != nil {
 		t.Fatal(e)
 	}
 	after, _ := os.ReadFile(store.path)
@@ -258,7 +258,7 @@ func TestProfileCorrectionsMergeSplitResetAndRevisionCAS(t *testing.T) {
 	b := cloneResourceObject(a)
 	b["family"] = strings.Repeat("d", 64)
 	for _, id := range []Object{a, b} {
-		if e := store.Observe(id, Object{"title": "Fixture workload", "project": "project", "executable": "go"}); e != nil {
+		if e := observeProfile(store, id, Object{"title": "Fixture workload", "project": "project", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		recordProfile(t, store, "run-"+text(id["family"]), id, 3*GiB, 2, true, profileZero(), 0)
@@ -389,10 +389,10 @@ func TestProfileRetentionPreservesFamilyUpperEvidence(t *testing.T) {
 func TestProfileUnicodeSearchAndLargePredictionsRemainSafe(t *testing.T) {
 	store := fixtureProfileStore(t)
 	identity := fixtureIdentity()
-	if e := store.Observe(identity, Object{"title": "Straße tests"}); e != nil {
+	if e := observeProfile(store, identity, Object{"title": "Straße tests"}); e != nil {
 		t.Fatal(e)
 	}
-	catalog, e := store.Catalog(0, 100, "STRASSE")
+	catalog, e := store.CatalogFiltered(0, 100, "STRASSE", ProfileFilter{})
 	if e != nil || catalog.Total != 1 {
 		t.Fatalf("Unicode casefold compatibility changed: %v %v", catalog, e)
 	}
@@ -417,7 +417,7 @@ func TestProfileOuterRetentionForgetsTheOldestHistory(t *testing.T) {
 	store := fixtureProfileStore(t)
 	identity := fixtureIdentity()
 	machine := profileDigest([]any{"machine-v1", "fixture-machine"})
-	if e := store.Observe(identity, Object{"title": "Forgotten workload"}); e != nil {
+	if e := observeProfile(store, identity, Object{"title": "Forgotten workload"}); e != nil {
 		t.Fatal(e)
 	}
 	if e := store.connection(true, func(c profileSQL) error {
@@ -464,10 +464,10 @@ func TestProfileOuterRetentionForgetsTheOldestHistory(t *testing.T) {
 func TestProfileCatalogHugeOffsetDoesNotOverflow(t *testing.T) {
 	store := fixtureProfileStore(t)
 	identity := fixtureIdentity()
-	if e := store.Observe(identity, Object{}); e != nil {
+	if e := observeProfile(store, identity, Object{}); e != nil {
 		t.Fatal(e)
 	}
-	result, e := store.Catalog(math.MaxInt, 100, "")
+	result, e := store.CatalogFiltered(math.MaxInt, 100, "", ProfileFilter{})
 	if e != nil || len(result.Profiles) != 0 || result.Total != 1 {
 		t.Fatalf("Huge offset failed safely: %v %v", result, e)
 	}
