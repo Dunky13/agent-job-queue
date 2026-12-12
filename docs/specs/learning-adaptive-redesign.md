@@ -324,13 +324,13 @@ PR 4c built the smallest version of D2: (a) a consented **Ask agent** in the nat
 
 `agent-heavy assist report [--json] [--names]` prints the assist report (`wire.AssistReport`, `internal/backend/assist.go`). Text is the default; `--json` prints the typed object. It holds:
 
-- **Machine**: CPU cores, memory, scheduling mode, parallel limit, and the memory and CPU headroom.
+- **Machine**: CPU cores and memory (0 and "unknown" in the text form while the resource controller is down), scheduling mode, parallel limit, the memory and CPU headroom, the swap brake (engaged and its reason), whether the floor is over the headroom, and the running and waiting job counts.
 - **Advice**: the queue advice with its signals (section 6), without hog names.
 - **Hogs**: only categories, summed per category: memory, CPU and process count. No app names.
-- **Groups**: the 40 busiest workload groups on the controller's machine. Each has a short id (`g1`), label, project, tool (a known tool or `other`), operation (a short word or `other`), confidence, run counts, peak memory and CPU, operator floors and significant features. Each group lists up to 10 workloads with a short id (`w1`), label, features, run counts and peaks.
+- **Groups**: the 40 groups with the most runs on the controller's machine. Each has a short id (`g1`), label, project, tool (a known tool or `other`), operation (a short word or `other`), confidence, run and incomplete counts, peak memory and CPU, operator floors and significant features. Each group lists up to 10 workloads with a short id (`w1`), label, features, run counts and peaks.
 - **Learning revision.**
 
-**Redaction.** The report copies only the fields named above, so it never holds arguments, paths, environment, executables, usernames, hog names or hashes longer than 8 characters. Features pass only when they match the feature grammar (`flag:-race`, `scope:subset`, `script:test`, `cache:cold`), which has no values. Unless names are included, projects, group labels and workload labels are pseudonyms (`project-1`, `group-3`, `workload-7`). The pseudonyms and short ids exist only for that report; nothing stores them. `TestAssistReportRedactsSecrets` seeds secrets in argv, paths, environment values, usernames, projects, labels and hog names, and asserts that none reaches the default report, its text form or the prompt, and that names reveal only projects and labels.
+**Redaction.** The report copies only the fields named above, so it never holds arguments, paths, environment, executables, usernames, hog names or hashes longer than 8 characters. Features pass only when they match the feature grammar (`flag:-race`, `scope:subset`, `script:test`, `cache:cold`), which has no values. A `script:` feature names a make target or package script, which can name anything, so unless names are included only common names (such as `test`, `build`, `lint`, `start`, `check` and `dev`) pass and others become `script:script-1`. Unless names are included, projects, group labels and workload labels are pseudonyms (`project-1`, `group-3`, `workload-7`). The pseudonyms and short ids exist only for that report; nothing stores them. `TestAssistReportRedactsSecrets` seeds secrets in argv, paths, environment values, usernames, projects, labels, make targets, run scripts and hog names, and asserts that none reaches the default report, its text form or the prompt, and that names reveal only projects and labels.
 
 ### 8.2 Consent and who may run it
 
@@ -349,8 +349,8 @@ Nothing is sent without that click, every time. The app starts the harness itsel
 
 - **Command.** Each runner's assist command is an argv array whose executable is an absolute path. No shell is involved: arguments are passed as they are, so shell syntax in one stays text.
 - **Presets.** Built-in runners carry no-tools presets, pinned against the CLIs' `--help` on the author's Mac. The harness is found by name in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `PATH`; a runner whose harness is missing is not offered.
-  - Claude Code 2.1.346: `claude -p --tools "" --strict-mcp-config --disable-slash-commands --permission-mode dontAsk --no-session-persistence --output-format text`. `--tools ""` makes no built-in tool available, no MCP server or slash command loads, `dontAsk` denies anything not preapproved, and the session is not saved. `--bare` is not used because it skips OAuth and keychain sign-in.
-  - Codex 0.172.0: `codex exec --sandbox read-only --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --color never --disable shell_tool --disable apps --disable plugins --disable browser_use --disable computer_use --disable in_app_browser -`. The shell tool, connectors, plugins, browser and computer use are off; without the user config no MCP server loads; the sandbox stays read-only for anything left.
+  - Claude Code 2.1.346: `claude -p --tools "" --safe-mode --strict-mcp-config --disable-slash-commands --permission-mode dontAsk --no-session-persistence --output-format text`. `--tools ""` makes no built-in tool available, `--safe-mode` skips CLAUDE.md, skills, plugins, hooks, MCP servers and custom agents while sign-in keeps working, no MCP server or slash command loads, `dontAsk` denies anything not preapproved, and the session is not saved. `--bare` is not used because it skips OAuth and keychain sign-in.
+  - Codex 0.172.0: `codex exec --sandbox read-only --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --color never --disable shell_tool --disable unified_exec --disable code_mode_host --disable view_image --disable image_generation --disable apps --disable plugins --disable browser_use --disable computer_use --disable in_app_browser --disable multi_agent --disable memories --disable hooks -`. Every feature `codex features list` shows enabled that runs commands or code, reads images, makes images, reaches connectors, plugins, a browser, other agents, memories or hooks is off; without the user config no MCP server loads; the sandbox stays read-only for anything left.
 - **User commands.** A `runners.json` entry may set `assistCommand`: 1 to 32 entries of printable text, each at most 1024 bytes, starting with a cleaned absolute path that is not a shell or launcher (`sh`, `bash`, `zsh`, `dash`, `ksh`, `csh`, `tcsh`, `fish`, `env`, `osascript`, `xargs`, `sudo`). Validation runs when the registry loads; whether the file is an executable is checked when Ask agent prepares, so an uninstalled harness does not break the registry.
 - **Input.** The prompt goes to stdin. It holds fixed instructions, the output contract and the report.
 - **Environment.** The working directory is a new private temporary directory, removed afterwards. The environment is the supervisor allowlist (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`), with `PATH` set to the harness's directory followed by `/usr/bin:/bin:/usr/sbin:/sbin`.
@@ -389,7 +389,7 @@ The harness must print one JSON object, optionally inside a fenced `json` block;
 
 ### 8.5 Apply
 
-Each valid suggestion shows its source (the harness name) and, unless it is a note, an **Apply** button. Title, rationale and summary render with `Text(verbatim:)`. Apply maps each kind to an existing operation the app already calls through the CLI:
+Each valid suggestion shows its source (the harness name) and, unless it is a note, its effect and an **Apply** button. The effect is built from the suggestion's fields and the report's real labels, projects and settings, never from the harness's words: "Merge ‘A’ (project) into ‘B’ (project)", "Split ‘workload’ out of ‘group’", "Rename ‘group’ to ‘new’", "Limit 4 → 6", "Headroom memory 10% → 15%". A short id the report did not hold shows as an error with no Apply. Merge and split ask the same confirmation as Learning. Each Apply has an icon, help text and a unique accessible name. Title, rationale and summary render with `Text(verbatim:)`. Apply maps each kind to an existing operation the app already calls through the CLI:
 
 - merge: `profiles merge FROM` with `{revision, targetId}`;
 - split: `profiles split GROUP` with `{revision, family}`;
@@ -516,7 +516,7 @@ The inspector shows the existing `JobDetail`: the command summary, timing, predi
 - **Swap card**: swap used, a sparkline of swap-in and swap-out rates, and the brake state in plain words, for example "Paused extra jobs: the Mac is swapping".
 - **Queue advice card** (section 6).
 - **Resource hogs**, with their suggestions (section 7).
-- **Ask agent** and the **Suggestions** inbox, which shows each suggestion's source (section 8).
+- **Ask agent**, which opens the sheet that shows each suggestion's source (section 8).
 
 ### 9.6 Settings section (R21)
 
@@ -554,7 +554,7 @@ The app requests nothing at launch. Settings > Permissions explains that macOS m
 
 - **Queue** adds drain, undrain and resume, which closes today's parity gap.
 - **Learning** merges and splits with selection plus **Merge into...** and **Split out** buttons. There is no drag and drop on the web.
-- **System** shows the meters, advice, hogs and suggestions, each suggestion with its source as plain text. Apply is limited as in section 8.5.
+- **System** shows the meters, advice and hogs only, with no suggestions and no Apply (section 8.5).
 - **Settings** exposes only the limit, mode and headroom.
 
 The assist command, the runner registry and Ask agent are absent, because a remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
@@ -853,7 +853,7 @@ Resolved by the manager after the advisor review:
 1. **"Learn only" is retired.** Fixed mode records the same shadow decisions, and the UI shows Fixed and Adaptive plus an always-on learning status.
 2. **No adaptive ceiling.** The owner overruled the ceiling. Extras have no fixed upper bound. They start only when every check in section 5.6 holds: the job is confident, its margined peak fits the remaining RAM and CPU headroom after the active jobs' predicted peaks, every active job is measured, and the swap brake is released. One extra starts per controller interval, as pacing.
 3. **The floor wins over headroom.** R5 ("keep 10% free at all times") and R11 ("at least the limit in parallel") conflict when the floor jobs alone breach the headroom, or the Mac is under critical pressure. The floor behaves as fixed mode and keeps running. Headroom and the swap brake govern only extras. The status pill, panel and System section show "Running over headroom" and the brake and pressure state, and the advisor recommends a lower limit when queue jobs cause it.
-4. **MCP is deferred** to a follow-up. The read-only CLI surface (section 8.6) ships now.
+4. **MCP is cut.** The read-only CLI surface (section 8.6) serves every harness that can run a shell.
 5. **Materials now, Liquid Glass later**, after a toolchain bump past Xcode 16.4.
 6. **The assist report is pseudonymous by default**, covering project names, group labels and workload titles, with one per-run toggle.
 7. **Optional cuts are accepted**: no web drag and drop (buttons instead), no drag-to-split-by, no `{promptFile}` argument, no read and write byte columns, and no first-frame cache.

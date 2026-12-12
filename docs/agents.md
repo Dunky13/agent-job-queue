@@ -63,4 +63,14 @@ agent-heavy system --json          # queue, resources, hogs, advice and headroom
 agent-heavy profiles list --json
 ```
 
-To propose a change, an agent prints the existing command, such as `agent-heavy limit 3`, for you to run.
+The short ids in the assist report (`g1`, `w1`) and its pseudonyms exist only in that report; no command accepts them. Take group ids from `agent-heavy profiles list --json` and workload families and the current `revision` from `agent-heavy profiles show ID --json`. To propose a change, an agent prints the exact command for you to run. Learning changes read one JSON object on stdin and refuse a stale `revision`:
+
+```sh
+echo '{"revision": 42, "targetId": "INTO_GROUP_ID"}' | agent-heavy profiles merge FROM_GROUP_ID --json
+echo '{"revision": 42, "family": "WORKLOAD_FAMILY_ID"}' | agent-heavy profiles split GROUP_ID --json
+echo '{"revision": 42, "label": "Go tests", "memoryFloorBytes": null, "cpuFloorCores": null}' | agent-heavy profiles edit GROUP_ID --json
+agent-heavy limit 3
+agent-heavy settings set headroom.memory 15
+```
+
+`edit` replaces both floors, so copy the group's current `memoryFloorBytes` and `cpuFloorCores` from `profiles show` unless you mean to clear them.
