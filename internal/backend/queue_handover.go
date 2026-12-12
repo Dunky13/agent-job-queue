@@ -12,12 +12,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
-	"github.com/google/uuid"
 )
 
 const queueHandoverProtocol = 1
@@ -27,6 +27,9 @@ const queueHandoverReleaseLifetime = 5 * time.Minute
 
 var errQueueTransportUnavailable = errors.New("Queue daemon temporarily unavailable")
 var errQueueHandoverBusy = errors.New("Queue handover is in progress; no new mutation was accepted")
+
+// Boot identities are recorded in the canonical lowercase form and compared as text.
+var bootUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func queueTransportError(err error) error {
 	var network net.Error
@@ -134,8 +137,7 @@ func queueHandoverIdentity() (queueHandoverDaemon, error) {
 	return result, nil
 }
 func validateQueueHandoverIdentity(identity queueHandoverDaemon) error {
-	id, err := uuid.Parse(identity.BootUUID)
-	if identity.PID <= 1 || identity.PGID <= 1 || strings.TrimSpace(identity.Birth) == "" || err != nil || id.String() != identity.BootUUID {
+	if identity.PID <= 1 || identity.PGID <= 1 || strings.TrimSpace(identity.Birth) == "" || !bootUUIDPattern.MatchString(identity.BootUUID) {
 		return errors.New("Invalid queue handover process identity")
 	}
 	return nil
