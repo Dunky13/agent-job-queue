@@ -33,7 +33,7 @@ Every requirement maps to a section, a PR and an acceptance check. A PR in brack
 | R11 | Adaptive runs at least the parallel limit | 5.3 | 3a | With limit 2, memory pressure critical and the swap brake engaged, two queued jobs both start. Real-daemon test. |
 | R12 | Queue-length advice in every mode | 6 | 3c (5b) | Synthetic observation windows produce raise, lower and keep advice, and the other-apps flag, per the rule. No code path changes the limit by itself. Go tests. |
 | R13 | Identify apps using resources and suggest actions | 7 | 4a (5b) | Fixture and real captured, sanitised `ps` output group into the documented categories with their suggestions; no arguments leave the parser. Go tests. |
-| R14 | Consented LLM help | 8 | 4c (5b) | A fake harness round trip: preview, consent, run, strict parse, apply one suggestion through a revision-checked mutation. Redaction test. No-tools presets verified. A non-TTY `assist run` refuses. |
+| R14 | Consented LLM help | 8 | 4c (5b) | A fake harness round trip: preview, consent, run, strict parse, apply one suggestion through a revision-checked mutation. Redaction test. No-tools presets pinned from each CLI's help. No CLI command runs a harness. |
 | R15 | Clearer recent list | 9.3 | 5a | The Finished section has a subtitle, outcome words, run time and finish time, newest first. Screenshot and native snapshot test. |
 | R16 | Show learned tags | 9.3, 9.4 | 5a, 5b (wire 1a, 3b) | Job and workload rows render tag chips from the wire fixture. Snapshot and Playwright tests. |
 | R17 | Cog menu flashes on first click | 9.7 | 5a | Verified fixed by #112 (build 382+). 5a replaces the popover with a non-activating panel whose gear is a button; `verifySettingsFirstClick` retargeted to the panel passes. |
@@ -318,100 +318,97 @@ Within a category, processes are grouped by the outermost `*.app` bundle name, o
 
 ## 8. Agent assist and the agent surface (R14, R28, D2)
 
+PR 4c built the smallest version of D2: (a) a consented **Ask agent** in the native app and (b) a read-only CLI surface. There is no suggestions inbox, no `learning_suggestions` table, no `suggestions submit|list`, no terminal `assist run` and no MCP server. Results live in the sheet for that run only.
+
 ### 8.1 Report
 
-`agent-heavy assist report --json` builds the assist report from the typed wire data. It contains:
+`agent-heavy assist report [--json] [--names]` prints the assist report (`wire.AssistReport`, `internal/backend/assist.go`). Text is the default; `--json` prints the typed object. It holds:
 
-- **Machine**: memory, cores, headroom settings, parallel limit and mode.
-- **Advisor**: the signals and current advice.
-- **Pressure history**: brake and pressure minute counts for 7 days.
-- **Hogs**: categories and sizes, only when hogs are currently shown.
-- **Per workload group**: an opaque short id, label, project, tool, operation, feature tags, run counts, median and peak memory, CPU and duration, confidence, significance findings, operator floors and pins.
+- **Machine**: CPU cores, memory, scheduling mode, parallel limit, and the memory and CPU headroom.
+- **Advice**: the queue advice with its signals (section 6), without hog names.
+- **Hogs**: only categories, summed per category: memory, CPU and process count. No app names.
+- **Groups**: the 40 busiest workload groups on the controller's machine. Each has a short id (`g1`), label, project, tool (a known tool or `other`), operation (a short word or `other`), confidence, run counts, peak memory and CPU, operator floors and significant features. Each group lists up to 10 workloads with a short id (`w1`), label, features, run counts and peaks.
 - **Learning revision.**
 
-**Redaction.**
-
-- No argv values, paths, environment, or hashes longer than 8 characters.
-- Project names, group labels and workload titles are pseudonymised by default (`project-1`, `group-3`, `workload-7`).
-- One "Include names" toggle in the consent sheet reveals all three for that run.
-- A test seeds secrets in argv, environment, paths, repository names and labels, and asserts that none appears in the default report.
+**Redaction.** The report copies only the fields named above, so it never holds arguments, paths, environment, executables, usernames, hog names or hashes longer than 8 characters. Features pass only when they match the feature grammar (`flag:-race`, `scope:subset`, `script:test`, `cache:cold`), which has no values. Unless names are included, projects, group labels and workload labels are pseudonyms (`project-1`, `group-3`, `workload-7`). The pseudonyms and short ids exist only for that report; nothing stores them. `TestAssistReportRedactsSecrets` seeds secrets in argv, paths, environment values, usernames, projects, labels and hog names, and asserts that none reaches the default report, its text form or the prompt, and that names reveal only projects and labels.
 
 ### 8.2 Consent and who may run it
 
-**Ask agent** runs only from the native app. It opens a sheet that shows:
+**Ask agent** runs only from the native app. Its button sits in the System section. The sheet (`native/Assist/Assist.swift`) shows:
 
-- the exact report text and its size;
-- the harness and the exact command line that will run;
-- the "Include names" toggle;
-- a warning when the command is not an unmodified preset ("This is a custom command. It runs with your account's permissions and could change files.");
+- the harness picker, when more than one runner has an assist command;
+- the exact command line that will run;
+- the warning "This is a custom command. It runs with your account's permissions and could change files." for any command that is not a built-in preset;
+- the **Include names** toggle, off by default, which prepares the report again;
+- the exact text that goes to the harness and its size;
 - **Send**.
 
-Nothing is sent without that click, every time. The app itself starts the harness process after Send; `assist run` is not one of the operations it calls through the CLI.
-
-The CLI's `agent-heavy assist run` is for a person at a terminal. It prints the same preview and asks for confirmation on the controlling terminal (`/dev/tty`). It refuses when no terminal is attached, and it has no `--yes` flag, so an agent session cannot trigger a run. The phone dashboard cannot start a run.
+Nothing is sent without that click, every time. The app starts the harness itself after Send. The CLI has no command that runs a harness, so an agent session cannot start a run, and the phone dashboard has no assist control.
 
 ### 8.3 Harness command
 
-- **Command.** Each runner's assist command is an argv array whose executable is an absolute path. No shell is involved.
+- **Command.** Each runner's assist command is an argv array whose executable is an absolute path. No shell is involved: arguments are passed as they are, so shell syntax in one stays text.
+- **Presets.** Built-in runners carry no-tools presets, pinned against the CLIs' `--help` on the author's Mac. The harness is found by name in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `PATH`; a runner whose harness is missing is not offered.
+  - Claude Code 2.1.346: `claude -p --tools "" --strict-mcp-config --disable-slash-commands --permission-mode dontAsk --no-session-persistence --output-format text`. `--tools ""` makes no built-in tool available, no MCP server or slash command loads, `dontAsk` denies anything not preapproved, and the session is not saved. `--bare` is not used because it skips OAuth and keychain sign-in.
+  - Codex 0.172.0: `codex exec --sandbox read-only --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --color never --disable shell_tool --disable apps --disable plugins --disable browser_use --disable computer_use --disable in_app_browser -`. The shell tool, connectors, plugins, browser and computer use are off; without the user config no MCP server loads; the sandbox stays read-only for anything left.
+- **User commands.** A `runners.json` entry may set `assistCommand`: 1 to 32 entries of printable text, each at most 1024 bytes, starting with a cleaned absolute path that is not a shell or launcher (`sh`, `bash`, `zsh`, `dash`, `ksh`, `csh`, `tcsh`, `fish`, `env`, `osascript`, `xargs`, `sudo`). Validation runs when the registry loads; whether the file is an executable is checked when Ask agent prepares, so an uninstalled harness does not break the registry.
 - **Input.** The prompt goes to stdin. It holds fixed instructions, the output contract and the report.
-- **Environment.** The working directory is an empty private temporary directory. The environment is the supervisor allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`.
-- **Limits.** A 5 minute timeout and a 1 MiB stdout cap. stderr is kept for the error message. On timeout the process group is killed.
+- **Environment.** The working directory is a new private temporary directory, removed afterwards. The environment is the supervisor allowlist (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`), with `PATH` set to the harness's directory followed by `/usr/bin:/bin:/usr/sbin:/sbin`.
+- **Limits.** A 5 minute timeout and a 1 MiB stdout cap. The last 2 KiB of stderr is kept for the error message. On timeout, overflow or Stop, the harness's process group is killed.
 - **Credentials.** The app stores no API keys. Authentication belongs to the harness.
-- **Presets.** Each preset runs its harness with tools disabled or read-only, for example Claude Code print mode with no tools allowed and Codex exec with a read-only sandbox. PR 4c pins the exact flags against the then-current CLIs, and verifies them with a probe prompt that asks the harness to create a file in its working directory. The run must leave the directory empty. A preset that cannot be made no-tools is not shipped.
 
 ### 8.4 Output contract
 
-The harness must print one JSON object, optionally inside a fenced `json` block; the last such block wins. Go decodes it strictly into `internal/wire` types, with `DisallowUnknownFields` and size and count limits:
+The harness must print one JSON object, optionally inside a fenced `json` block; the last such block wins. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes it strictly into `wire.AssistResult`, with unknown fields and trailing data refused:
 
 ```json
 {
   "version": 1,
-  "summary": "string, at most 2000 characters",
+  "summary": "plain text, at most 2000 characters",
   "suggestions": [
     {
-      "kind": "merge | split | label | floor | parallel-limit | headroom | note",
-      "title": "at most 120 characters",
-      "rationale": "at most 1000 characters",
-      "target": { "groups": ["short id"], "workload": "short id", "feature": "flag:-race" },
-      "change": { "label": "", "memoryFloorBytes": 0, "cpuFloor": 0, "limit": 0, "memoryPercent": 0, "cpuPercent": 0, "significant": true }
+      "kind": "merge | split | label | limit | headroom | note",
+      "title": "at most 120 characters, one line",
+      "rationale": "1 to 1000 characters",
+      "groups": ["g1", "g2"],
+      "workload": "w3",
+      "label": "Go tests",
+      "limit": 2,
+      "memoryPercent": 25,
+      "cpuPercent": 15
     }
   ]
 }
 ```
 
 - At most 20 suggestions.
-- Each kind requires exactly its own fields.
-- Short ids must resolve in the report's revision, and pseudonyms map back only inside the app.
+- Each kind carries exactly its own fields: merge `groups` [from, into]; split `groups` [group] and `workload`; label `groups` [group] and `label`; limit `limit` (1 to 8); headroom `memoryPercent`, `cpuPercent` or both (5 to 50); note nothing else.
+- Ids must have the short-id form. They map back to real ids only inside the app, through the `assist prepare` result; an id the report did not hold cannot be applied.
 - A `note` is display-only.
-- Invalid output is shown as an error with the first 2 KiB of raw output, as plain text. Nothing is stored.
+- Invalid output is shown as an error, with the first 2 KiB of the raw answer as plain text. Nothing is applied or stored.
 
 ### 8.5 Apply
 
-Valid suggestions go to `learning_suggestions` with the report's revision and their **source**:
+Each valid suggestion shows its source (the harness name) and, unless it is a note, an **Apply** button. Title, rationale and summary render with `Text(verbatim:)`. Apply maps each kind to an existing operation the app already calls through the CLI:
 
-- `harness:<runner id>` for Ask agent;
-- `agent-session` for `suggestions submit`;
-- `advisor` for queue advice.
+- merge: `profiles merge FROM` with `{revision, targetId}`;
+- split: `profiles split GROUP` with `{revision, family}`;
+- label: `profiles edit GROUP` with `{revision, label}` and the group's current floors;
+- limit: `agent-heavy limit N`;
+- headroom: `agent-heavy settings set headroom.memory|headroom.cpu PERCENT`.
 
-Every surface shows the source on each suggestion. The title, rationale and summary are rendered as plain text only: the dashboard uses `textContent`, never `innerHTML`, and SwiftUI uses `Text(verbatim:)`.
-
-**Apply** maps each kind to an existing revision-checked mutation: `LearningCorrect`; `profiles edit`, `merge`, `split` and `combine`; `profiles significance`; `agent-heavy limit`; and `agent-heavy settings`. A changed revision refuses with "Learning changed since this suggestion; ask again". Each suggestion is applied by its own operator click; there is no apply-all.
-
-The phone dashboard may apply only learning-shape kinds: merge, split, label and significance. It shows `parallel-limit`, `headroom` and `floor` suggestions as "Apply on the Mac", and the server refuses those kinds on its routes.
+Learning changes carry the report's revision, so a change made elsewhere since the report refuses as stale. The sheet advances its revision only when a response shows exactly its own change (revision plus one). Each suggestion is applied by its own click and once; there is no apply-all. The phone dashboard shows no suggestions and applies none.
 
 ### 8.6 Read-only CLI surface
 
 Any harness that can run a shell can use:
 
 - `agent-heavy profiles list|show` (existing);
-- `agent-heavy assist report --json`;
-- `agent-heavy advice --json`;
-- `agent-heavy system --json`;
-- `agent-heavy suggestions list --json`.
+- `agent-heavy assist report [--json] [--names]`;
+- `agent-heavy advice [--json]`;
+- `agent-heavy system --json`: the queue, the resource controller (with hogs while resources are short), the advice with hog names and the headroom settings (`wire.System`).
 
-`agent-heavy suggestions submit < file.json` lets an agent session propose changes in the same contract. It only adds to the inbox with source `agent-session`, and it never mutates learning.
-
-An MCP server is deferred to a follow-up (section 14).
+An agent session proposes changes by printing the existing `agent-heavy profiles ...`, `limit` or `settings set` commands for the operator. `assist prepare` and `assist parse` are reads the app uses; neither runs a harness.
 
 ### 8.7 Runner registry (R28)
 
@@ -423,7 +420,7 @@ Today the runner list is hard-coded. `internal/backend/integration.go` names `co
 
   Each later also carries its hog path patterns (PR 4a) and assist preset (PR 4c).
 - **User entries** live in `~/.config/agent-heavy/runners.json`. Each has an `id`, `name` and `instructionFile`, plus an optional `homeVariable` and `processPatterns`. The reader is the private integration reader (no symlinks, owned by the user, not group or world writable, 1 MiB limit), decoding is strict (unknown fields, trailing data and `null` are errors), validation runs at load time, and any error exposes only the built-ins plus a reserved `runners.json` error row.
-- **Deferral.** `assistCommand` is not accepted yet. The built-in assist presets and this user field with its validation arrive with their consumer in PR 4c.
+- **Assist command.** PR 4c added the built-in assist presets and the optional user `assistCommand` with its validation (section 8.3).
 - `agents install|remove|status --runner ID` works for any entry, and the Swift decoder accepts any list.
 - A generic "Other harness" row shows copy-paste instructions (`docs/agents.md`).
 
@@ -733,7 +730,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 | 3c | 3b | 4a | Queue advisor |
 | 4a | 3c | 3c, 4b | Resource hogs |
 | 4b | 1a (rebased into the stack after 4a) | anything after 1a | Runner registry |
-| 4c | 4b | 5a | Assist report, consent, harness run, suggestions inbox, read CLI |
+| 4c | 4b | 5a | Assist report, consent, harness run, suggestions in the sheet, read CLI |
 | 5a | 4c | from 1a onward against fixtures | Shell, tokens, components, Queue section, menu bar panel, permissions |
 | 5b | 5a | 5c | Learning, System and Settings sections |
 | 5c | 5b | 5b | Web dashboard mirror |
@@ -816,17 +813,12 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 ### PR 4c: `feat(assist): consented agent report and suggestions`
 
-- **Scope**: sections 8.1 to 8.6, including the runner registry's assist presets (built-in and user `assistCommand` with validation). ADR 0007 is accepted.
+- **Scope**: sections 8.1 to 8.6, including the runner registry's assist presets (built-in and user `assistCommand` with validation). ADR 0007 is accepted. Cut by the owner's amendments: the suggestions inbox, `suggestions submit|list`, the terminal `assist run`, phone suggestions and the floor and significance kinds.
 - **Tests**:
-  - A fake harness: valid output, invalid JSON, unknown fields, timeout, oversized output and a nonzero exit.
-  - The redaction test, including labels.
-  - A non-TTY `assist run` refuses.
-  - A stale revision refuses.
-  - Phone routes refuse the limit, headroom and floor kinds.
-  - Plain-text rendering of a suggestion containing HTML.
-  - The no-tools preset probe for each shipped preset.
-- **Evidence**: one real run per preset, recording the command and the parsed suggestions.
-- **Risks**: harness flags change, so presets are pinned and probed. Prompt injection through report data is limited because the output is data only and each change needs a click.
+  - Go (`internal/backend/assist_test.go`, `integration_test.go`): the redaction table; the strict parse (valid answers, the last fenced block, invalid JSON, unknown fields, trailing data, oversized output, every kind's field and range rules); `assistCommand` validation including shell, launcher, control-character, relative-path and length attacks; preset resolution; `assist` usage refusals; the prepare and parse golden fixtures.
+  - Swift (`native/tests/AssistTests.swift`): decoding the Go fixtures; the Apply mapping of every kind, and refusal of notes, unknown kinds and ids outside the report; the harness with fake scripts (stdin, empty directory, environment allowlist, no shell, timeout with a child process, oversized output, nonzero exit with stderr, Stop); the store flow (nothing sent before Send, names toggle, revision advance, apply once, invalid answer shown as plain text).
+- **Not verified in CI**: a real run of each preset. The presets were read from `claude --help`, `codex exec --help` and `codex features list` only; the probe prompt (ask the harness to create a file, expect an empty directory) is an operator check before release.
+- **Risks**: harness flags change, so presets are pinned to the versions above. Prompt injection through report data is limited because the output is data only and each change needs a click.
 
 ### PR 5a: `feat(app): single-window shell, Queue and menu bar panel`
 

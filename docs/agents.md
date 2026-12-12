@@ -27,6 +27,7 @@ Any harness can be listed in `~/.config/agent-heavy/runners.json`, a JSON array 
 - `instructionFile`: a cleaned path, absolute or relative to your home directory, with no `..` and no leading `~`, whose file name ends in `.md`.
 - `homeVariable` (optional): an environment variable name such as `MY_HARNESS_HOME`, not `HOME`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. When it is set, its directory holds the instruction file's base name.
 - `processPatterns` (optional): 1 to 16 patterns, each at most 256 characters, that match the executable path of the harness's running sessions, such as `*/bin/my-harness`. `*` matches any run of characters, slashes included, and each pattern needs at least three letters or digits. Matching processes, and what they start, count as agent sessions in the resource hog list that `agent-heavy status` shows while the Mac is short of resources.
+- `assistCommand` (optional): the argv **Ask agent** runs, such as `["/opt/homebrew/bin/my-harness", "--print"]`. It gets the prompt on stdin and must print the suggestion JSON. The first entry is the cleaned absolute path of the harness itself, not a shell or launcher such as `sh`, `bash`, `zsh`, `env` or `sudo`; at most 32 entries of printable text, each at most 1024 bytes. Nothing passes through a shell. The app warns that a custom command runs with your permissions, so disable the harness's tools in its arguments.
 
 The `.config/agent-heavy` directory and every directory above it must be real directories: a symlink there (a common dotfiles setup) makes the registry unreadable and the error row names the link, so keep the registry in a real directory. The file must be a regular file you own, not a symlink, not group or world writable and under 1 MiB. Unknown fields, trailing data and `null` are rejected. An entry whose file is already managed by a built-in runner or another entry is an error. Any error shows one `runners.json` error row, loads none of your entries and leaves Codex and Claude Code unaffected; `agents install|remove --runner codex` still succeeds and exits 0, while `agents status` exits 1.
 
@@ -50,3 +51,16 @@ expensive generators through agent-heavy -- <command> [arguments...].
 Use the same shared queue across repositories and worktrees. Keep each tool's
 internal worker count conservative. Run small focused checks directly.
 ```
+
+## Ask agent and the read-only surface
+
+In the app, **System > Ask agent** sends a redacted report to Claude Code or Codex (or a runner with an `assistCommand`) after you see the exact text and command and click Send. The built-in presets run each harness without tools. Each suggestion is applied by its own click. Agent sessions can read the same data, but cannot start a run:
+
+```sh
+agent-heavy assist report          # add --json for the typed report, --names to include project and group names
+agent-heavy advice --json
+agent-heavy system --json          # queue, resources, hogs, advice and headroom
+agent-heavy profiles list --json
+```
+
+To propose a change, an agent prints the existing command, such as `agent-heavy limit 3`, for you to run.
