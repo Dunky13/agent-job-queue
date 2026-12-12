@@ -47,7 +47,8 @@ export const test = base.extend({
     }
   }, { scope: "worker" }],
   baseURL: async ({ fixtureURL }, use) => { await use(fixtureURL); },
-  queueFixture: async ({ request, fixtureURL }, use) => {
+  // Automatic: every test starts from a reset preview, whether or not it drives it.
+  queueFixture: [async ({ request, fixtureURL }, use) => {
     const response = await request.get(`${fixtureURL}/api/csrf`);
     expect(response.ok()).toBeTruthy();
     const { token } = csrfSchema.parse(await response.json());
@@ -67,7 +68,7 @@ export const test = base.extend({
         return eventsSchema.parse(await result.json()).events;
       },
     });
-  },
+  }, { auto: true }],
 });
 
 export { expect };

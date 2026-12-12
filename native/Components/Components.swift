@@ -17,9 +17,14 @@ struct StatusGlyph: View {
 struct TagChip: View {
     let text: String
     var prominent = false
+    /// Marks a chip, such as a significant parameter, with a small leading symbol.
+    var symbol: String?
 
     var body: some View {
-        Text(text)
+        HStack(spacing: 3) {
+            if let symbol { Image(systemName: symbol).imageScale(.small).accessibilityHidden(true) }
+            Text(text)
+        }
             .font(.caption)
             .lineLimit(1)
             .truncationMode(.middle)
@@ -38,13 +43,47 @@ struct TagRow: View {
     var body: some View {
         let tags = job.tags
         if !tags.isEmpty {
-            HStack(spacing: Theme.space1) {
+            FlowLayout(spacing: Theme.space1) {
                 ForEach(Array(tags.enumerated()), id: \.offset) { index, tag in
                     TagChip(text: tag, prominent: index == 0 && job.resources?.learning != nil)
                 }
             }
             .accessibilityElement(children: .combine)
         }
+    }
+}
+
+/// Lays chips out in rows, wrapping to the next row when one is full, so no chip is cut off.
+struct FlowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = place(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, place(subviews, width: bounds.width)) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func place(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+        Self.frames(subviews.map { $0.sizeThatFits(.unspecified) }, width: width, spacing: spacing)
+    }
+
+    static func frames(_ sizes: [CGSize], width: CGFloat, spacing: CGFloat) -> [CGRect] {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0
+        for var size in sizes {
+            // A chip wider than the row is clamped to it and truncates.
+            size.width = min(size.width, width)
+            if x > 0 && x + size.width > width { x = 0; y += row + spacing; row = 0 }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
+        return frames
     }
 }
 
@@ -221,12 +260,16 @@ extension ClickableRow where Actions == EmptyView {
 }
 
 /// The top of every main window page: its sidebar name, one line on what it holds and its refresh button.
-struct PageHeader: View {
+struct PageHeader<Accessory: View>: View {
     let title: String
     let subtitle: String
     /// While the page's store is busy the button is disabled and shows progress.
     var busy = false
+    /// The page content's width, so the refresh button ends at the content's edge; nil spans the window.
+    var maxWidth: CGFloat?
     var refresh: (() -> Void)?
+    /// A page's own trailing button, before refresh, such as System's Ask agent.
+    @ViewBuilder let accessory: Accessory
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.space3) {
@@ -236,6 +279,7 @@ struct PageHeader: View {
                 Text(subtitle).font(.callout).foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: Theme.space3)
+            accessory
             if let refresh {
                 Button(action: refresh) {
                     Group {
@@ -247,5 +291,84 @@ struct PageHeader: View {
             }
         }
         .padding(.horizontal, Theme.space5).padding(.top, Theme.space4).padding(.bottom, Theme.space3)
+        .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A System or Settings page: it scrolls, keeps the page inset and stops at the shared content width.
+struct PageScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.space4) { content }
+                .padding(Theme.space5)
+                .frame(maxWidth: Theme.contentWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// A titled group on a page: a section header over its content on a quiet fill.
+struct Card<Content: View>: View {
+    let title: String
+    var subtitle = ""
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space3) {
+            SectionHeader(title: title, subtitle: subtitle)
+            content
+        }
+        .padding(Theme.space4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusM).fill(.quaternary.opacity(0.5)))
+    }
+}
+
+extension View {
+    /// A page's main action: prominent while it can run; while it cannot, plain secondary text on a quiet fill,
+    /// because the system's faded disabled buttons measured under 3:1.
+    @ViewBuilder func primaryAction(enabled: Bool) -> some View {
+        if enabled { buttonStyle(.borderedProminent) } else { buttonStyle(UnavailableActionStyle()).disabled(true) }
+    }
+
+    /// A secondary action with the same legible look while it cannot run.
+    @ViewBuilder func secondaryAction(enabled: Bool) -> some View {
+        if enabled { self } else { buttonStyle(UnavailableActionStyle()).disabled(true) }
+    }
+
+    /// A link in the app's link colour, which keeps 4.5:1 on the window and on cards.
+    func linkStyle() -> some View { buttonStyle(.link).foregroundStyle(Theme.link) }
+}
+
+/// A main action that cannot run yet: legible, but flat, so it does not invite a click.
+struct UnavailableActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Theme.secondary)
+            .padding(.horizontal, Theme.space3).padding(.vertical, Theme.space1)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(.quaternary.opacity(0.6)))
+    }
+}
+
+/// One line of a notice: an icon and a sentence in a status colour, or secondary text.
+struct NoticeLine: View {
+    let text: String
+    var symbol = "exclamationmark.triangle"
+    var color: Color = Theme.orange
+    /// A link under the sentence, aligned with its text, that leads to where the notice can be acted on.
+    var link: (title: String, action: () -> Void)?
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text(text).foregroundStyle(color).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                // In the link colour, not the notice's, so it reads as something to click.
+                if let link { Button(link.title, action: link.action).linkStyle().font(.caption) }
+            }
+        } icon: { Image(systemName: symbol).foregroundStyle(color) }
+        .font(.callout)
     }
 }

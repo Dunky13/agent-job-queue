@@ -315,6 +315,12 @@ extension QueueClient.Command {
     static func limit(_ limit: Int) -> Self { .init(arguments: ["limit", String(limit)]) }
     static func scheduling(_ mode: SchedulingMode) -> Self { .init(arguments: ["scheduling", mode.rawValue]) }
     static let version = Self(arguments: ["version", "--json"])
+    // Admission settings and the queue-length advice. Both reads are discardable.
+    static let settingsGet = Self(arguments: ["settings", "get"], timeout: 8, cancellation: .discard)
+    static func setting(_ key: ResourceSettings.Key, percent: Int) -> Self {
+        .init(arguments: ["settings", "set", key.rawValue, String(percent)])
+    }
+    static let advice = Self(arguments: ["advice", "--json"], timeout: 8, cancellation: .discard)
 
     // Agent instructions. Their status read is not discardable.
     static let agentsStatus = Self(arguments: ["agents", "status", "--json"])
@@ -326,17 +332,16 @@ extension QueueClient.Command {
     private static func profilesRead(_ arguments: [String]) -> Self {
         .init(arguments: ["profiles"] + arguments + ["--json"], cancellation: .discard, decodesStructuredErrors: true)
     }
-    static func profilesList(offset: Int, limit: Int, query: String, project: String? = nil,
-                             operation: String? = nil, otherProjects: Bool = false) -> Self {
+    static func profilesList(offset: Int, limit: Int, query: String, filter: LearningFilter = LearningFilter()) -> Self {
         var arguments = ["list", "--offset", String(offset), "--limit", String(limit), "--query", query]
-        if let project { arguments += ["--project", project] }
-        if let operation { arguments += ["--operation", operation] }
-        if otherProjects { arguments.append("--other-projects") }
+        if let project = filter.project { arguments += ["--project", project] }
+        if let tool = filter.tool { arguments += ["--tool", tool] }
+        if let confidence = filter.confidence { arguments += ["--confidence", confidence] }
+        if filter.significant { arguments.append("--significant") }
         return profilesRead(arguments)
     }
     static func profilesHierarchy(limit: Int) -> Self { profilesRead(["list", "--hierarchy", "--limit", String(limit)]) }
     static func profilesShow(_ id: String) -> Self { profilesRead(["show", id]) }
-    static func profilesShow(_ id: String, family: String) -> Self { profilesRead(["show", id, "--family", family]) }
     static func profilesShow(_ id: String, membersQuery: String, membersOffset: Int) -> Self {
         profilesRead(["show", id, "--members-query", membersQuery, "--members-offset", String(membersOffset)])
     }

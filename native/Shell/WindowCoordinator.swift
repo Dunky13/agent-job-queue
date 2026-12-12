@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 
-/// A popover or window that shows live data. Stores ask each tracked surface on every poll,
+/// A window or the menu bar panel that shows live data. Stores ask each tracked surface on every poll,
 /// so closing, miniaturising or hiding one needs no notification.
 @MainActor protocol QueueSurface: AnyObject { var isVisible: Bool { get } }
 extension NSWindow: QueueSurface {}
@@ -36,6 +36,10 @@ struct QueueBackend {
     var runningVersion: @MainActor () -> RunningQueueVersion
     /// Where the update flow finds setup's markers, including the drain it may release.
     var environment: @Sendable () -> QueueBootstrapEnvironment
+    /// Starts an Ask agent harness; only the operator's Send reaches it.
+    var assist: @Sendable (AssistRun) async throws -> Data
+    /// Whether the app opens at login (Settings > General).
+    var loginItem: QueueServiceManagement.Adapter
 
     /// The installed controllers and this Mac.
     @MainActor static var live: QueueBackend {
@@ -48,7 +52,9 @@ struct QueueBackend {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                 }
-            }, runningVersion: { .current() }, environment: { .current() })
+            }, runningVersion: { .current() }, environment: { .current() }, assist: { try await AssistHarness.run($0) },
+            loginItem: QueueServiceManagement.loginItemAdapter(declinedMarker: QueueBootstrapEnvironment.current().loginDeclinedMarker,
+                                                               system: QueueServiceManagement.systemAdapter(.mainApp)))
     }
 }
 
@@ -90,16 +96,18 @@ extension NSWindow {
 
 /// Where the main window's sidebar can go: three sections and the settings groups.
 enum AppDestination: String, CaseIterable, Identifiable {
-    case queue, learning, system, agents, phoneAccess, updates, permissions
+    case queue, learning, system, general, scheduling, agents, phoneAccess, updates, permissions
     var id: String { rawValue }
     static let sections: [Self] = [.queue, .learning, .system]
-    static let settings: [Self] = [.agents, .phoneAccess, .updates, .permissions]
+    static let settings: [Self] = [.general, .scheduling, .agents, .phoneAccess, .updates, .permissions]
 
     var title: String {
         switch self {
         case .queue: "Queue"
         case .learning: "Learning"
         case .system: "System"
+        case .general: "General"
+        case .scheduling: "Scheduling"
         case .agents: "Agents"
         case .phoneAccess: "Phone access"
         case .updates: "About and updates"
@@ -111,17 +119,23 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .queue: "Heavy commands your agents run through the queue."
         case .learning: "Measured costs, and how future jobs share them."
         case .system: "This Mac's memory and CPU as the scheduler sees them."
+        case .general: "How Agent Queue starts."
+        case .scheduling: "How many jobs run, and how much of the Mac stays free."
         case .agents: "Help your coding agents share the heavy-command queue."
         case .phoneAccess: "Open the queue from your phone over your home network or existing VPN."
         case .updates: "The running version and its updates."
         case .permissions: "What macOS may ask about, and why."
         }
     }
+    /// Pages laid out by `PageScroll`, whose header stops at the same content width.
+    var usesContentWidth: Bool { ![.queue, .learning].contains(self) }
     var symbol: String {
         switch self {
         case .queue: "list.bullet.rectangle"
         case .learning: "chart.bar.doc.horizontal"
         case .system: "gauge.with.dots.needle.50percent"
+        case .general: "gearshape"
+        case .scheduling: "slider.horizontal.3"
         case .agents: "terminal"
         case .phoneAccess: "iphone"
         case .updates: "info.circle"
@@ -154,6 +168,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
     private(set) lazy var updateStore = QueueUpdateStore(running: backend.runningVersion(),
         environment: backend.environment, command: backend.command)
     private(set) lazy var learningStore = LearningStore(command: backend.command)
+    private(set) lazy var assistStore = AssistStore(command: backend.command, harness: backend.assist)
+    private(set) lazy var settingsStore = QueueSettingsStore(command: backend.command, loginItem: backend.loginItem)
     /// The Queue section's selection and confirmation.
     let navigation = QueueNavigation()
     let shell = AppShellModel()
@@ -215,7 +231,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         menuBarController?.closePanel()
         switch action {
         case .openWindow: show()
-        case .settings: show(AppDestination.settings.contains(shell.destination) ? shell.destination : .agents)
+        case .settings: show(AppDestination.settings.contains(shell.destination) ? shell.destination : .general)
         case .quit: NSApp.terminate(nil)
         }
     }
@@ -258,7 +274,11 @@ enum AppDestination: String, CaseIterable, Identifiable {
     private func arrived(at destination: AppDestination) {
         guard mainWindow?.isVisible == true else { return }
         switch destination {
-        case .queue, .system: store.appear()
+        case .queue: store.appear()
+        case .system, .scheduling:
+            store.appear()
+            Task { await settingsStore.refresh() }
+        case .general: Task { await settingsStore.refreshLogin() }
         case .phoneAccess: remoteStore.startPolling()
         case .agents: Task { await integrationStore.refresh() }
         case .updates: Task { await updateStore.refreshInstalled() }
@@ -269,7 +289,11 @@ enum AppDestination: String, CaseIterable, Identifiable {
     /// A page's refresh button.
     func refresh(_ destination: AppDestination) {
         switch destination {
-        case .queue, .system: Task { await store.refresh(manual: true) }
+        case .queue: Task { await store.refresh(manual: true) }
+        case .system, .scheduling:
+            Task { await store.refresh(manual: true) }
+            Task { await settingsStore.refresh() }
+        case .general: Task { await settingsStore.refreshLogin() }
         case .learning: learningStore.reloadPage(preserveSelection: true)
         case .agents: Task { await integrationStore.refresh() }
         case .phoneAccess: Task { await remoteStore.refresh() }
@@ -288,8 +312,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
 
     private func makeMainWindow() -> NSWindow {
         let host = NSHostingController(rootView: AppShell(shell: shell, store: store, navigation: navigation, routes: routes,
-            learningStore: learningStore, integrationStore: integrationStore, remoteStore: remoteStore, updateStore: updateStore,
-            refresh: { [weak self] in self?.refresh($0) }))
+            learningStore: learningStore, settingsStore: settingsStore, integrationStore: integrationStore, remoteStore: remoteStore, updateStore: updateStore,
+            refresh: { [weak self] in self?.refresh($0) }).environmentObject(assistStore))
         // Toolbars only: a bridged navigation title made the hidden window title visible again on every page switch.
         host.sceneBridgingOptions = [.toolbars]
         host.sizingOptions = [.minSize]
