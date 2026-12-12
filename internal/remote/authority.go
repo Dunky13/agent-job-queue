@@ -256,7 +256,8 @@ func (a *authority) certificate() (*tls.Certificate, error) {
 	}
 	leaf, key, err := sign(template, a.inter, a.interKey)
 	if err != nil {
-		return nil, errors.New("Remote leaf certificate could not be issued")
+		a.logf(now, "leaf issuance failed: %v", err)
+		return nil, fmt.Errorf("Remote leaf certificate could not be issued: %w", err)
 	}
 	a.leaf = &tls.Certificate{Certificate: [][]byte{leaf.Raw, a.inter.Raw}, PrivateKey: key, Leaf: leaf}
 	return a.leaf, nil
