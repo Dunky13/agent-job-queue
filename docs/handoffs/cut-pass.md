@@ -20,13 +20,40 @@ Greps ran at the base commit over `internal cmd scripts native remote site .gith
 | `DrainFixture.clearDrain` (`UpdateTests.swift`) | 2 | `clearDrain` matches only the definition |
 | Eight identical suite `check` helpers into `tests/TestSupport.swift` | about 33 net | `func check\(_` matched 11 definitions; 8 only printed and threw |
 
+A second round asked of each tool, script, CI step and doc whether the queue, the DMG installer or the updater needs it:
+
+| Cut | Lines removed | Grep evidence |
+|---|---|---|
+| `queue-tool verify-release` and `VerifyRelease` | 48 | `verify-release\|VerifyRelease` matches only the command and the function; `distribution-publish.sh` compares release bytes itself (`verify_remote_bytes`) |
+| Five HTML copies of guides in `docs/` | 279 | only each other and history notes linked them; links now point at the Markdown |
+| Four `docs/images/complete-installation` screenshots and `phone-queue.png` | binary | each file name matches nothing in the repository |
+| `scripts/preview-screenshots.sh` | 9 | one reference, in `CONTRIBUTING.md`, which now gives the command it ran |
+| `TestPrePush` step in the commit policy job | 2 | both `tooling-tests` shards run the test and `ci-required` needs them |
+| `run-resume-ui-tests.sh --before-ref`, `--capture-only` and the job's full-history checkout | about 55 | `before-ref\|capture-only` matched only the runner, the test and the one CI step; the historical run asserted nothing about current code |
+
 `Drain(path, offset)` is now `readLogFrom`, so it no longer reads as part of the queue drain.
 
 ## Size
 
-`git diff --shortstat <base> -- . ':!docs'`: 22 files changed, 80 insertions, 80 deletions. Line count of the code under the backend, tooling, pages, notaryapi, site, census, lifeline, `cmd`, `scripts`, `site` and Swift test directories: 87070 before, 87070 after. The cuts remove about as much as the em dash check and its test add.
+`git diff --shortstat <base>`: 47 files changed. Outside `docs/`: 27 files, 103 insertions, 214 deletions.
 
-`deadcode`, staticcheck `U1000` and `unparam` found nothing to cut in the installer, tooling, notary, census or lifeline code.
+## Recommended removals
+
+Larger, riskier or the owner's call, so none of these were made.
+
+| Candidate | What goes | Evidence and risk |
+|---|---|---|
+| `aws-sdk-go-v2` in the notary client | 12 of `queue-tool`'s 29 modules | used for one `PutObject` (`notaryapi/submit.go`). The whole client (1008 lines, 1955 test lines, plus `go-jose`) exists because `notarytool submit` crashed (`notary-api-recovery.md`). Retry `notarytool` on a current Xcode; do not hand-write request signing |
+| Go test sharding | `test-go-runtime.sh` (204), `backend-test-weights.tsv` (722), `test-go-tooling.sh` (48), their tests (755) | exists to fit a 12-minute budget. Re-measure once Caddy is gone |
+| Intel tooling shards | two CI jobs per run | every release job in `distribution*.yml` runs on Apple Silicon; check `ci-required` expectations in `workflow_test.go` first |
+| Recovery schedule | `distribution-recovery.yml` cron, every 15 minutes (96 runs a day) | it also runs after each distribution run; a slow notarization still needs some schedule, so hourly is the smaller step |
+| `scripts/configure-repository.sh`, `repository/main-protection.json` | 43 lines | nothing references them; they are the only record of branch protection |
+| `native/install.sh` | 14 lines | nothing references it; it replaces the installed app without draining. It is named like the installer, which is never cut |
+| `scripts/generate-readme-art.py` | 110 lines of Python | keep the three SVGs; loses regeneration |
+| Native screenshot capture | `capture-native-screenshots.sh`, `shift-fixture` (56 lines), `native-fixture.json` | regenerates three doc images; decide when the UI rewrite lands |
+| HTML twins of handoffs | 20 files | the working style keeps HTML out of git, but this pass was told to keep handoffs |
+| Six screenshots only old handoffs link | `adaptive-*.png`, `app-updates.png`, `mac-learning.png`, `phone-learning.png` | would break links in `pr-6.md` and `pr-7.md` |
+| `docs/specs/sparkle-updates.md`, `docs/learning-grouping.md` | a shipped spec and an unlinked note | `updates.md` and `learning.md` cover current behaviour; merge with the learning work |
 
 ## Left on purpose
 
