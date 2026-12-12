@@ -1871,7 +1871,7 @@ struct RemoteAccessSettings: View {
                         }
                     } else { Text("The phone address appears after setup.").font(.caption).foregroundStyle(.secondary) }
                     VStack(alignment: .leading, spacing: 14) {
-                        instruction(1, "Transfer the certificate to Android", "Send public root.crt to Android over USB or your preferred file transfer. Use Share certificate or Show in Finder below.")
+                        instruction(1, "Transfer the certificate to your phone", "Send public root.crt to Android over USB or your preferred file transfer, or to iPhone with AirDrop or Files. Use Share certificate or Show in Finder below.")
                         if let path = store.status?.certificatePath, !path.isEmpty {
                             HStack {
                                 ShareLink(item: URL(fileURLWithPath: path)) { Label("Share certificate", systemImage: "square.and.arrow.up") }
@@ -1880,8 +1880,9 @@ struct RemoteAccessSettings: View {
                                 }
                             }
                         }
-                        instruction(2, "Install it as a CA certificate", "Go to Settings > Security & privacy > More security settings > Encryption & credentials > Install a certificate > CA certificate. Select root.crt and confirm your PIN. Labels vary by device; search Settings for CA certificate. Choose CA certificate for HTTPS.")
-                        instruction(3, "Open the address and sign in", "Open the address above in Chrome or your browser. Sign in as agent with your saved password.")
+                        instruction(2, "On Android, install it as a CA certificate", "Go to Settings > Security & privacy > More security settings > Encryption & credentials > Install a certificate > CA certificate. Select root.crt and confirm your PIN. Labels vary by device; search Settings for CA certificate. Choose CA certificate for HTTPS.")
+                        instruction(3, "On iPhone, install and trust the profile", "Open root.crt from AirDrop or Files. Install the downloaded profile under Settings > General > VPN & Device Management, then turn on full trust for it under Settings > General > About > Certificate Trust Settings.")
+                        instruction(4, "Open the address and sign in", "Open the address above in Chrome, Safari or your browser. Sign in as agent with your saved password.")
                     }
                     Text("Your existing VPN must route to the home LAN. Use the same address while connected to that VPN.")
                         .font(.caption).foregroundStyle(.secondary)
