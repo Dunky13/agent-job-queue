@@ -36,6 +36,8 @@ struct QueueBackend {
     var runningVersion: @MainActor () -> RunningQueueVersion
     /// Where the update flow finds setup's markers, including the drain it may release.
     var environment: @Sendable () -> QueueBootstrapEnvironment
+    /// Starts an Ask agent harness; only the operator's Send reaches it.
+    var assist: @Sendable (AssistRun) async throws -> Data
 
     /// The installed controllers and this Mac.
     @MainActor static var live: QueueBackend {
@@ -48,7 +50,7 @@ struct QueueBackend {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                 }
-            }, runningVersion: { .current() }, environment: { .current() })
+            }, runningVersion: { .current() }, environment: { .current() }, assist: { try await AssistHarness.run($0) })
     }
 }
 
@@ -154,6 +156,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
     private(set) lazy var updateStore = QueueUpdateStore(running: backend.runningVersion(),
         environment: backend.environment, command: backend.command)
     private(set) lazy var learningStore = LearningStore(command: backend.command)
+    private(set) lazy var assistStore = AssistStore(command: backend.command, harness: backend.assist)
     /// The Queue section's selection and confirmation.
     let navigation = QueueNavigation()
     let shell = AppShellModel()
@@ -289,7 +292,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
     private func makeMainWindow() -> NSWindow {
         let host = NSHostingController(rootView: AppShell(shell: shell, store: store, navigation: navigation, routes: routes,
             learningStore: learningStore, integrationStore: integrationStore, remoteStore: remoteStore, updateStore: updateStore,
-            refresh: { [weak self] in self?.refresh($0) }))
+            refresh: { [weak self] in self?.refresh($0) }).environmentObject(assistStore))
         // Toolbars only: a bridged navigation title made the hidden window title visible again on every page switch.
         host.sceneBridgingOptions = [.toolbars]
         host.sizingOptions = [.minSize]

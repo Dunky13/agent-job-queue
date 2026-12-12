@@ -31,6 +31,8 @@ const usage = `Usage: agent-heavy <command>
   settings get | set headroom.memory|headroom.cpu PERCENT
   scheduler [--once]
   advice [--json]
+  system --json
+  assist report [--json] [--names] | prepare [--runner ID] [--names] --json | parse FILE --json
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner ID] [--json]
   version [--json]
@@ -102,7 +104,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -299,6 +301,10 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return 0, nil
 	case "advice":
 		return 0, AdviceMain(g, rest, os.Stdout)
+	case "system":
+		return 0, SystemMain(g, rest, os.Stdout)
+	case "assist":
+		return 0, AssistMain(g, rest, os.Stdout)
 	case "settings":
 		return 0, SettingsMain(g, rest, os.Stdout)
 	case "priority":
