@@ -46,6 +46,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Main and Homebrew CI recovery](main-homebrew-ci-recovery.md)
 - [Notarization stage record owned by Go](notarization-record.md)
 - [Notary API recovery repair](notary-api-recovery.md)
+- [Notarize only with notarytool](notarytool-only.md)
 - [GitHub Pages delivery handoff](pages-delivery.md)
 - [A paused queue passes commands through](paused-queue-passthrough.md)
 - [Phone access recovery refuses until the queue drains](phone-recovery-drain.md)

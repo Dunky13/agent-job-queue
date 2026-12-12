@@ -11,7 +11,6 @@ hash() { shasum -a 256 "$1" | awk '{print $1}'; }
   ${BUILD_SHA:-} =~ ^[a-f0-9]{40}$ && ${BUILD_RUN_NUMBER:-} =~ ^[1-9][0-9]{0,8}$ &&
   ${BUILD_TAG:-} == "build-$BUILD_RUN_NUMBER-${BUILD_SHA:0:7}" ]] || fail 'Invalid release source identity.'
 [[ -n ${GH_TOKEN:-} ]] || fail 'GH_TOKEN is required.'
-[[ ${QUEUE_NOTARY_TOOL:-} == /* && -f ${QUEUE_NOTARY_TOOL:-} && -x ${QUEUE_NOTARY_TOOL:-} ]] || fail 'An executable prebuilt QUEUE_NOTARY_TOOL is required.'
 assets=$(cd -- "$1" && pwd)
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
@@ -59,31 +58,16 @@ for extension in zip dmg; do
 done
 archive_hash=$(hash "$candidate/$base.zip")
 [[ $archive_hash == "$(jq -r '.sha256' "$manifest")" ]] || fail 'Candidate archive does not match its manifest.'
-jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$BUILD_SHA" --arg version "$version" \
-  --arg run "${BUILD_RUN_ID:?}" --arg number "$BUILD_RUN_NUMBER" --arg attempt "${BUILD_RUN_ATTEMPT:?}" \
-  --arg artifact "${BUILD_ARTIFACT_ID:?}" --arg digest "${BUILD_ARTIFACT_DIGEST:?}" \
-  --arg zip "$archive_hash" --arg dmg "$(hash "$candidate/$base.dmg")" '
-  . as $evidence |
-  .schema == 1 and .metadata.repository == $repo and .metadata.source_sha == $sha and
-  .metadata.run_id == $run and .metadata.run_number == $number and .metadata.version == $version and
-  (.metadata.team | test("^[A-Z0-9]{10}$")) and
-  (.metadata.schema == 1 or (.metadata.schema == 2 and .metadata.build_attempt == $attempt and
-    .metadata.artifact_id == $artifact and .metadata.artifact_digest == $digest)) and
-  ([.stages[].stage] == ["app", "dmg"]) and (.logs | length) == 2 and
-  all(range(0;2); . as $i |
-    $evidence.stages[$i].phase == "finished" and $evidence.logs[$i].status == "Accepted" and
-    $evidence.logs[$i].jobId == $evidence.stages[$i].submission_id and
-    $evidence.logs[$i].sha256 == $evidence.stages[$i].archive_sha256) and
+jq -e --arg version "$version" --arg zip "$archive_hash" --arg dmg "$(hash "$candidate/$base.dmg")" '
+  def hash: type == "string" and test("^[a-f0-9]{64}$");
+  def uuid: type == "string" and test("^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$");
+  keys == ["schema", "stages", "team", "version"] and .schema == 2 and .version == $version and
+  (.team | type == "string" and test("^[A-Z0-9]{10}$")) and
+  (.stages | type == "array") and ([.stages[].stage] == ["app", "dmg"]) and
+  all(.stages[]; keys == ["archive_sha256", "completed_sha256", "stage", "status", "submission_id"] and
+    .status == "Accepted" and (.submission_id | uuid) and (.archive_sha256 | hash)) and
   .stages[0].completed_sha256 == $zip and .stages[1].completed_sha256 == $dmg
-' "$candidate/apple-notarization.json" >/dev/null || fail 'Public Apple evidence does not bind Accepted stages to this source and final candidate.'
-# The jq above binds the stages to their logs and assets; their shape is the record module's.
-index=0
-for stage in app dmg; do
-  jq ".stages[$index]" "$candidate/apple-notarization.json" > "$temporary/stage.json"
-  env -u GH_TOKEN "$QUEUE_NOTARY_TOOL" notarize record validate --record "$temporary/stage.json" --stage "$stage" ||
-    fail 'Public Apple evidence does not bind Accepted stages to this source and final candidate.'
-  index=$((index + 1))
-done
+' "$candidate/apple-notarization.json" >/dev/null || fail 'Public Apple evidence does not bind Accepted stages to this final candidate.'
 {
   printf '%s\n\n%s\n\n' \
     "Automated app from validated main commit ${BUILD_SHA}. Includes Apple Silicon and Intel executables plus checksum-pinned release metadata." \

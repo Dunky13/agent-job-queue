@@ -1,5 +1,7 @@
 # Notary API recovery repair
 
+Superseded: [ADR 0010](../adr/0010-notarize-only-with-notarytool.md) removed this code; releases notarize only with `notarytool`.
+
 ## Problem and scope
 
 Production [run 39761705194](https://github.com/Dunky13/agent-job-queue/actions/runs/39761705194),
