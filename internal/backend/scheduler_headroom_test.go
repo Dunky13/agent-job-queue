@@ -194,7 +194,7 @@ func TestControllerNeverHoldsTheFloorUnderCriticalPressureOrTheBrake(t *testing.
 
 // Fixed mode learns the same way: it records the decision adaptive would have
 // made, and neither grants nor starts anything.
-func TestControllerInFixedModeRecordsTheShadowDecisionAndStartsNothing(t *testing.T) {
+func TestControllerInFixedModeRecordsTheDecisionAdaptiveWouldMakeAndStartsNothing(t *testing.T) {
 	f := newHeadroomFixture(t)
 	f.job(t, true)
 	if e := WritePrivate(filepath.Join(f.g.State, "scheduling.json"), Object{"mode": "fixed", "generation": "fixture-generation"}); e != nil {
@@ -206,13 +206,13 @@ func TestControllerInFixedModeRecordsTheShadowDecisionAndStartsNothing(t *testin
 		t.Fatalf("fixed mode started a job from the controller: %v", got)
 	}
 	if !boolean(decisionOf(state, f.tokens[0])["allowed"]) {
-		t.Fatalf("the shadow decision should say the job would fit: %v", decisionOf(state, f.tokens[0]))
+		t.Fatalf("the recorded decision should say the job would fit: %v", decisionOf(state, f.tokens[0]))
 	}
 	var rows int
 	if e := f.controller.store.connection(false, func(c profileSQL) error {
-		return c.QueryRowContext(profileContext, "SELECT COUNT(*) FROM decisions WHERE mode='shadow' AND allowed=1").Scan(&rows)
+		return c.QueryRowContext(profileContext, "SELECT COUNT(*) FROM decisions WHERE mode='fixed' AND allowed=1").Scan(&rows)
 	}); e != nil || rows != 1 {
-		t.Fatalf("the shadow decision was not recorded: %d %v", rows, e)
+		t.Fatalf("the fixed-mode decision was not recorded: %d %v", rows, e)
 	}
 	admissions, _ := ReadPrivate(filepath.Join(f.g.State, "resource-admissions.json"))
 	if len(obj(admissions["grants"])) != 0 {

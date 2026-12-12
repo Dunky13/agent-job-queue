@@ -274,7 +274,7 @@ func profilePrintable(value string) bool {
 	return true
 }
 func (s *ProfileStore) RecordDecision(token, mode string, prediction Object, allowed bool, reason string, sampledAt float64) error {
-	if token == "" || (mode != "shadow" && mode != "adaptive") {
+	if token == "" || (mode != "fixed" && mode != "adaptive") {
 		return fmt.Errorf("Invalid resource decision identity or mode")
 	}
 	if len([]rune(reason)) < 1 || len([]rune(reason)) > 256 || !profilePrintable(reason) || strings.TrimSpace(reason) != reason {

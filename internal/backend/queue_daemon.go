@@ -637,11 +637,6 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 			return nil, e
 		}
 		return d.snapshot(queueActiveJobs)
-	case "hold", "enqueue":
-		// Holding or enqueueing anything that is not waiting has always done nothing.
-		if e = d.store.setWaiting(j, op == "hold"); queueRowRefused(e) {
-			e = nil
-		}
 	case "priority", "next", "last":
 		if name != "Queued" && name != "Stashed" {
 			return nil, errors.New("Only queued jobs can be reordered")
@@ -1197,20 +1192,15 @@ func (d *queueDaemon) tick() error {
 		}
 		return waiting[i].id < waiting[j].id
 	})
-	// In adaptive mode the resource controller grants leases, which can reserve
-	// resources. A lease that shares the limit and has waited too long holds the
-	// next slot, so a stream of jobs cannot keep it waiting for ever.
-	blocked := false
+	// A lease whose lane shares the limit is in the floor and is granted as in
+	// fixed mode. In adaptive mode the controller grants the rest, which reserve
+	// resources.
 	for _, j := range waiting {
 		lane, _ := d.lane(taskLane(j.task), limit)
 		if !laneAdmissible(lane, count(lane.Name), sharing, limit) {
 			continue
 		}
-		if configuration["mode"] == "adaptive" && taskIsLease(j.task) {
-			blocked = blocked || lane.SharesLimit && leaseStarving(j.task, d.clock())
-			continue
-		}
-		if blocked && lane.SharesLimit {
+		if configuration["mode"] == "adaptive" && taskIsLease(j.task) && !lane.SharesLimit {
 			continue
 		}
 		if taskIsLease(j.task) {

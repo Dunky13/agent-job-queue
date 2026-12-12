@@ -38,8 +38,9 @@ type swapBrake struct {
 	// or a gap between samples, begins a new history.
 	started, last float64
 	seen          bool
-	// calmSince is the first sample of the current unbroken run of calm samples.
+	// calmSince starts the current unbroken run of calm samples, while calm is set.
 	calmSince float64
+	calm      bool
 	highIn    int
 	history   []swapSample
 }
@@ -70,7 +71,7 @@ func (b *swapBrake) observe(s swapSample) {
 	}
 	b.history = append(kept, s)
 	if !s.complete {
-		b.calmSince, b.highIn = 0, 0
+		b.calm, b.highIn = false, 0
 		return
 	}
 	growth := s.used - b.history[0].used
@@ -80,15 +81,15 @@ func (b *swapBrake) observe(s swapSample) {
 		b.highIn = 0
 	}
 	if s.swapOut > brakeEngageSwapOut || b.highIn >= brakeSwapInConsecutive || growth >= brakeEngageGrowth {
-		b.engaged, b.reason, b.calmSince = true, brakeReasonSwapping, 0
+		b.engaged, b.reason, b.calm = true, brakeReasonSwapping, false
 		return
 	}
 	if s.swapOut > brakeCalmSwapOut || s.swapIn > brakeCalmSwapIn || growth > brakeCalmGrowth {
-		b.calmSince = 0
+		b.calm = false
 		return
 	}
-	if b.calmSince == 0 {
-		b.calmSince = previous
+	if !b.calm {
+		b.calm, b.calmSince = true, previous
 	}
 	if b.engaged && s.at-b.calmSince >= brakeCalmSeconds && s.at-b.started >= brakeWindowSeconds {
 		b.engaged, b.reason = false, brakeReasonCalm

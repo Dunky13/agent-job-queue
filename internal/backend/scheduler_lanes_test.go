@@ -100,7 +100,7 @@ func leaseLanesSnapshot(t *testing.T, g *Gate, snapshot Object) string {
 }
 
 func leaseLanes() Object {
-	return Object{"mutex": fixtureLane("mutex", 1, 0, 0, false, 0), "heavy": fixtureLane("heavy", 1, 0, 0, true, 2048)}
+	return Object{"mutex": fixtureLane("mutex", 1, 0, 0, false, 0), "heavy": fixtureLane("heavy", 1, 0, 0, false, 2048)}
 }
 
 func requireOnlyLeaseStarted(t *testing.T, g *Gate, leases Object, reserved string) {

@@ -46,7 +46,7 @@ At most one extra starts per controller interval (about two seconds), so the nex
 
 The worker rechecks its grant under the existing private ownership lease lock before executing a command: below the limit it passes by the fixed rule, and above it only an unexpired automatic grant whose extra-job rule still holds against the latest status and the current headroom setting. Pending starts reserve capacity until their lease is acquired or the grant expires. Newly acquired but unsampled leases block further starts. Pressure, the brake, stale observations and controller failures revoke or invalidate pending automatic admission. Manual Start now records an explicit override.
 
-Held leases keep their lane reservations, which reduce headroom for every later extra. A queued lease that reserves resources is still admitted by the controller, one per pass, and holds the next slot after it has waited a bounded time.
+A lease whose lane shares the limit is part of the floor: the daemon grants it as in fixed mode, with no controller and no reservation or pressure check, and the controller never starts one above the limit. Leases in lanes outside the limit are still admitted by the controller, one per pass, when their lane reservation fits. Held lease reservations reduce headroom for every later extra.
 
 ## Recovery and operator controls
 

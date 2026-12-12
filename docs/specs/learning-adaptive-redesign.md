@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS learning_suggestions (id TEXT PRIMARY KEY, source TEX
 
 Learning is always on. The resource controller (`agent-heavy scheduler`, `scheduler_controller.go`) samples the host and every owned job and records runs in every mode, as it already does (`:475`). This PR set makes that explicit:
 
-- Learning writes runs, tags, features, significance, `host_minutes` and a decision for every candidate in every mode.
+- Learning writes runs, tags, features, significance and a decision for every candidate in every mode. `host_minutes` is written from PR 3b, which creates the table; PR 3a publishes the brake state in the status only.
 - The scheduling mode only decides whether the controller may start jobs above the parallel limit. **Fixed** never does. **Adaptive** does when headroom allows (section 5).
 - Fixed mode records the decision adaptive would have made, as today's shadow decision. That powers "Adaptive could have started 3 more jobs today" and feeds the advisor.
 - The `shadow` ("Learn only") mode is retired (section 14). `scheduling.json` containing `shadow` reads as `fixed`, because that is existing data. The CLI rejects `shadow` with a message that names `fixed`.
@@ -185,7 +185,7 @@ A new Go-owned file `state/resource-settings.json` holds these settings. It is p
 `profileEstimate` stays the source of the predicted peak, with today's margins unchanged: 1.25 for exact estimates and 1.5 otherwise (`profiles_prediction.go:188`). The margined peak is the value every fit check uses. The prediction gains a `confident` flag, which is true in either of two cases:
 
 - **Exact.** The source is `variant` and the confidence is medium or high. Today's rules for that are at least 5 successful exact runs in the last 30 days, with the latest run successful.
-- **Family.** The source is `family`, the estimate borrows from at least 5 successful parameter-matched sibling runs (section 3.4) from the last 30 days, and the candidate workload's latest run did not fail.
+- **Family.** The source is `family`, the estimate borrows from at least 5 successful parameter-matched sibling runs (section 3.4) from the last 30 days, and the candidate workload's latest run did not fail. Until PR 3b adds the parameter features, sibling runs are not filtered by parameters: every successful sibling run in the group counts, and parameter matching arrives with the 3b features.
 
 Every other estimate, including the prior, is not confident. An active job's reservation is its margined predicted peak, raised while it runs to at least 1.2 times its observed peak, as today.
 
@@ -193,7 +193,7 @@ Every other estimate, including the prior, is not confident. An active job's res
 
 In adaptive mode the parallel limit becomes a guaranteed floor.
 
-- **Below the limit**, the daemon dispatches queued jobs itself, exactly as in fixed mode. Adaptive mode stops stashing queued jobs, so the hold and re-hold code in `SetSchedulingMode` (`scheduler.go:600`) and `Tick` (`scheduler_controller.go:521`) is deleted. Jobs stashed by an older build are re-enqueued once, on the first tick.
+- **Below the limit**, the daemon dispatches queued jobs and limit-sharing leases itself, exactly as in fixed mode. Adaptive mode stops stashing queued jobs, so the hold and re-hold code in `SetSchedulingMode` (`scheduler.go:600`) and `Tick` (`scheduler_controller.go:521`) is deleted. Jobs stashed by an older build are re-enqueued once, on the first tick.
 - **At or above the limit**, when jobs still wait, the controller may start an extra limit-sharing job through the existing `start` op, with an expiring grant, when section 5.6 admits it. There is no fixed upper bound on extras, apart from the queue's existing job and lane bounds.
 - **Pacing.** The controller starts at most one extra job per controller interval (about 2 s). The next decision then sees the started job in a fresh sample and in the active reservations. This is pacing, not a cap: it never limits how many extras run, only how fast they start.
 - **The worker permit** (`schedulingPermit`, `scheduler.go:432`) changes to match. Without a grant, it applies the fixed rule: fewer sharing members than the limit. With an automatic grant, it rechecks the extra-job rule in section 5.6 instead of the limit.
@@ -216,7 +216,7 @@ Swap is never counted as free memory: available memory stays free plus inactive 
 
 **Restart.** After the controller starts or restarts, the brake is engaged until it has observed one full 60 s window. Missing history never reads as calm.
 
-The 30 s release replaces the 10 s `resourceRecoverySeconds` for swap. Memory pressure other than normal keeps its own existing hold and 10 s recovery. The absolute level of swap used is not a trigger, because macOS keeps stale swap long after pressure ends. The brake state is published in `resource-status.json` and recorded in `host_minutes`.
+The 30 s release replaces the 10 s `resourceRecoverySeconds` for swap. Memory pressure other than normal keeps its own existing hold and 10 s recovery. The absolute level of swap used is not a trigger, because macOS keeps stale swap long after pressure ends. The brake state is published in `resource-status.json`; recording it in `host_minutes` arrives in PR 3b with the table.
 
 ### 5.5 Unknown and low-confidence jobs
 
@@ -236,7 +236,7 @@ decide(candidate, host, active, settings, mode):
     return laneRules(candidate)                      # unchanged lane logic
   occupied = sharingRunning + pendingGrants + heldSharingLeases
   if occupied < limit:
-    return DAEMON_DISPATCHES                         # floor: fixed rules
+    return DAEMON_DISPATCHES                         # floor: fixed rules, leases included
   # extras
   if startedExtraThisInterval: return WAIT("pacing: next start after a fresh sample")
   if not headWaitingSharingJob.prediction.confident: return WAIT("an unfamiliar job is next; it starts in the next free slot")
@@ -261,12 +261,12 @@ decide(candidate, host, active, settings, mode):
   return mode == adaptive ? ADMIT : SHADOW_ADMIT
 ```
 
-The memory check is today's `memoryFits` with growth written out (`scheduler.go:259-279`): free memory minus each active job's remaining growth to its predicted peak. Ordering, lane priority, head-of-line fairness and the 60 s starvation rule in `admit` (`scheduler_controller.go:646`) are unchanged. Leases keep `leaseDecision`, using the new reserve and budget.
+The memory check is today's `memoryFits` with growth written out (`scheduler.go:259-279`): free memory minus each active job's remaining growth to its predicted peak. Ordering, lane priority, head-of-line fairness and the 60 s starvation rule in `admit` (`scheduler_controller.go:646`) are unchanged. A lease whose lane shares the limit is part of the floor: the daemon grants it exactly as in fixed mode, with no controller, no reservation check and no pressure check, and it waits for a slot when the floor is full. The controller never starts such a lease above the limit. Leases in lanes that do not share the limit keep the controller's `leaseDecision`, using the new reserve and budget. Held lease reservations still reduce the headroom of later extras.
 
 ### 5.7 Code touched
 
 - `internal/backend/scheduler.go`: `hostHeadroom`, `resourceDecision`, `schedulingPermit`, `SetSchedulingMode`.
-- `scheduler_controller.go`: `Tick`, `admit`, the brake state, pacing and `host_minutes`.
+- `scheduler_controller.go`: `Tick`, `admit`, the brake state and pacing. `host_minutes` arrives in PR 3b.
 - `profiles_prediction.go`: the `confident` flag.
 - New `resource_settings.go`, plus `settings` in `cli.go`.
 - `ResourceDecision` is removed with the signature change. It is exported but used only by `scheduler_test.go`.

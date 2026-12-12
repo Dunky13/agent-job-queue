@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -493,8 +494,8 @@ func TestRealDaemonControllerLossRunsTheFloorLikeFixedMode(t *testing.T) {
 	}
 }
 
-// Every mode learns: a finished job adds a run and, while it waits, a shadow
-// decision; adaptive writes the same kind of rows, and history made in fixed
+// Every mode learns: a finished job adds a run and, while it waits, a decision
+// for fixed mode; adaptive writes the same kind of rows, and history made in fixed
 // mode lets adaptive run the same job above the limit with no warm-up.
 func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t *testing.T) {
 	f := daemonAcceptance(t)
@@ -520,14 +521,14 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 		})
 		return rows
 	}
-	shadowDecisions := func() (count int) {
+	fixedDecisions := func() (count int) {
 		store, e := NewProfileStore(f.gate.State, true)
 		if e != nil {
 			return 0
 		}
 		defer store.Close()
 		_ = store.connection(false, func(c profileSQL) error {
-			return c.QueryRowContext(profileContext, "SELECT COUNT(*) FROM decisions WHERE mode='shadow'").Scan(&count)
+			return c.QueryRowContext(profileContext, "SELECT COUNT(*) FROM decisions WHERE mode='fixed'").Scan(&count)
 		})
 		return count
 	}
@@ -550,7 +551,7 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	holder := f.launch(command...)
 	acceptanceWaitStartedCount(t, prefix, 6)
 	waiting := f.launch(command...)
-	fixtureUntil(t, 20*time.Second, func() bool { return shadowDecisions() > 0 })
+	fixtureUntil(t, 20*time.Second, func() bool { return fixedDecisions() > 0 })
 	os.Remove(gate)
 	holder.wait(t, 0)
 	waiting.wait(t, 0)
@@ -572,5 +573,58 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 		if !strings.HasSuffix(row, "|1") || strings.Split(row, "|")[0] != strings.Split(fixedRows[0], "|")[0] {
 			t.Fatalf("adaptive mode did not learn into the same workload: %v", runs())
 		}
+	}
+}
+
+const sharedLeasePlugin = `{"schemaVersion":1,"name":"devices","lanes":[{"name":"shared","concurrency":1,"reservation":{"memoryMiB":65536}}]}`
+
+// A lease whose lane shares the limit is part of the floor: the daemon grants it
+// as in fixed mode, with no controller, under critical pressure with the brake
+// engaged, and even when its reservation exceeds the machine.
+func TestRealDaemonFloorGrantsALeaseWithoutTheControllerAndUnderPressure(t *testing.T) {
+	owner := strconv.Itoa(os.Getpid())
+	t.Run("controller down", func(t *testing.T) {
+		f := daemonAcceptance(t)
+		f.writePlugin("devices", sharedLeasePlugin)
+		f.reloadPlugins()
+		controller := startAcceptanceController(t, f, "normal")
+		acceptanceAdaptive(t, f)
+		controller.close()
+		if code, lease := f.lane("acquire", "shared", "--owner-pid", owner, "--timeout", "10"); code != 0 || lease["state"] != "held" {
+			t.Fatalf("a lease inside the floor waited for the controller: %d %v", code, lease)
+		}
+	})
+	t.Run("critical pressure", func(t *testing.T) {
+		f := daemonAcceptance(t)
+		f.writePlugin("devices", sharedLeasePlugin)
+		f.reloadPlugins()
+		startAcceptanceControllerWithBrake(t, f, "critical", true)
+		acceptanceAdaptive(t, f)
+		if code, lease := f.lane("acquire", "shared", "--owner-pid", owner, "--timeout", "10"); code != 0 || lease["state"] != "held" {
+			t.Fatalf("a lease inside the floor waited for pressure: %d %v", code, lease)
+		}
+	})
+}
+
+// With the floor full, the controller does not start a limit-sharing lease: it
+// waits for a slot however much headroom there is.
+func TestRealDaemonControllerNeverStartsALeaseAboveTheLimit(t *testing.T) {
+	f := daemonAcceptance(t)
+	f.writePlugin("devices", `{"schemaVersion":1,"name":"devices","lanes":[{"name":"shared","concurrency":1}]}`)
+	f.reloadPlugins()
+	startAcceptanceController(t, f, "normal")
+	acceptanceAdaptive(t, f)
+	prefix, release := filepath.Join(f.root, "lease.started"), filepath.Join(f.root, "lease.release")
+	holder := f.launch(acceptanceSharedCommand(prefix, release)...)
+	acceptanceWaitStartedCount(t, prefix, 1)
+	owner := strconv.Itoa(os.Getpid())
+	code, queued := f.lane("acquire", "shared", "--owner-pid", owner, "--timeout", "2")
+	if code != laneExitTimedOut {
+		t.Fatalf("a lease started above the limit: %d %v", code, queued)
+	}
+	acceptanceRelease(t, release)
+	holder.wait(t, 0)
+	if code, granted := f.lane("wait", strconv.Itoa(mustInteger(queued["id"])), "--timeout", "10"); code != 0 || granted["state"] != "held" {
+		t.Fatalf("the lease did not take the freed slot: %d %v", code, granted)
 	}
 }

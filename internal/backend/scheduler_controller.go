@@ -479,10 +479,8 @@ func (c *Controller) Tick() (Object, error) {
 	candidates, selected, leaseDecisions := pass.candidates, pass.selected, pass.leases
 	grants, currentTasks := pass.grants, obj(current["tasks"])
 	// Every mode learns. Fixed mode records the decision adaptive would make.
-	auditMode := "shadow"
-	if configuration["mode"] == "adaptive" {
-		auditMode = "adaptive"
-	}
+	// Rows an older build wrote as "shadow" stay in the history, unread.
+	auditMode := text(configuration["mode"])
 	for _, entry := range candidates {
 		if !entry.lease {
 			decision := obj(entry.resources["decision"])
@@ -801,20 +799,24 @@ func (c *Controller) admit(pass *admissionPass) error {
 		floor := false
 		var allowed bool
 		var why string
-		if entry.lease {
+		if entry.lease && shares {
+			// Inside the floor the daemon grants a lease as in fixed mode, with no
+			// resource check. Above it the lease waits for a slot.
+			floor = slot
+			allowed, why = slot, "Within the parallel job limit"
+			if !slot {
+				why = "Waiting for the parallel job limit"
+			} else {
+				floorUsed++
+			}
+		} else if entry.lease {
 			memory, cpu := laneReservation(current, lane)
 			allowed, why = leaseDecision(host, memory, cpu, active, held, pass.settings)
-			if laneOccupied >= limit {
-				allowed, why = false, "Waiting for the parallel job limit"
-			}
 			if memory+cpu > 0 && !hostFresh {
 				allowed, why = false, "Waiting for a fresh host resource sample"
 			}
 			if memory+cpu > 0 && time.Now().Before(c.recoveryUntil) {
 				allowed, why = false, "Waiting for a stable recovery interval"
-			}
-			if slot {
-				floorUsed++
 			}
 		} else {
 			first := head(index)

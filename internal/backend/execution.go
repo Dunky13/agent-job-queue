@@ -1061,6 +1061,8 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 		return 125, err
 	}
 	marker := Object{"task_id": id, "token": value, "pgid": pgid, "pid": os.Getpid(), "boot_uuid": boot, "initial_members": initial, "members": initial}
+	// Compatibility: builds before headroom admission stashed jobs queued in adaptive
+	// mode and marked their payload resource_managed. Those jobs still need a grant.
 	if boolean(content["resource_managed"]) {
 		marker["resourceManaged"] = true
 	}

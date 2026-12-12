@@ -74,7 +74,7 @@ A waiting job or lease may start only when all hold:
 1. The queue is running (not paused).
 2. Its lane's running jobs plus held leases are below the lane's `concurrency`.
 3. If the lane `sharesLimit`, total running jobs plus held leases of all limit-sharing lanes are below the global parallel limit.
-4. Adaptive mode (when enabled): ordinary jobs run up to the limit as in fixed mode and above it only when they are known and fit (see [adaptive scheduling](adaptive-scheduling.md)). A lease is admitted by rules 1 through 3 plus its lane `reservation` fitting the current headroom; leases are never treated as "unfamiliar workloads that must run alone". Held lease reservations reduce headroom for every later admission.
+4. Adaptive mode (when enabled): ordinary jobs run up to the limit as in fixed mode and above it only when they are known and fit (see [adaptive scheduling](adaptive-scheduling.md)). A lease in a lane that shares the limit is granted exactly as in fixed mode (rules 1 through 3, no resource check). A lease in a lane outside the limit is admitted by rules 1 and 2 plus its lane `reservation` fitting the current headroom; leases are never treated as "unfamiliar workloads that must run alone". Held lease reservations reduce headroom for every later admission.
 
 Ordering: among candidates that may start, the highest lane priority wins; within a lane, queue order applies. `agent-heavy next <id>` and `last <id>` reorder within that item's lane only. Lanes of equal priority interleave by queue order (job ID order after reordering).
 
@@ -87,7 +87,7 @@ The default lane with no plugins loaded must behave byte-for-byte as before: sam
 - The daemon recounts a lane from its durable state immediately before every start or grant, whichever path asked (dispatch, **Start now**, the resource controller or `lane acquire`). A full lane refuses the transition.
 - A lane's occupancy includes jobs that have finished but whose process group is still being cleaned up, as the default lane's count always has.
 - A lane at its concurrency never holds back other lanes. In adaptive mode, lanes that share the limit keep the existing head-of-line fairness among themselves; a lane with `sharesLimit: false` only waits behind work in its own lane.
-- In adaptive mode the resource controller admits leases as it admits jobs, one admission per pass. A lease with a zero reservation does not wait for resource samples, and is still admitted while host sampling fails. Lease decisions appear as the lease's `phase` in status.
+- In adaptive mode the resource controller admits leases in lanes outside the limit, one admission per pass; the daemon grants limit-sharing leases itself. A lease with a zero reservation does not wait for resource samples, and is still admitted while host sampling fails. Lease decisions appear as the lease's `phase` in status.
 - The default lane has no plugin and never starts hooks. Leases always belong to a plugin lane.
 
 ## Leases (Contract)

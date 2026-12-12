@@ -540,9 +540,6 @@ func TestCorruptedRowsKeepMainsDispatchResults(t *testing.T) {
 	if _, err := d.control("start", Object{"id": 11}); err == nil || err.Error() != "Job changed before launch" {
 		t.Fatalf("start on a running row: %v", err)
 	}
-	if _, err := d.control("hold", Object{"id": 11}); err != nil {
-		t.Fatalf("hold should stay a no-op: %v", err)
-	}
 	requireRowUnchanged(t, s, before)
 }
 
@@ -598,30 +595,12 @@ func TestQueueStoreOverwriteKeepsStaleGuards(t *testing.T) {
 	}
 }
 
-// Ordinary rows keep their no-op and their refusals through the store's rule.
-func TestQueueControlHoldAndPauseKeepTheirBehaviour(t *testing.T) {
+// Ordinary rows keep their refusals through the store's rule.
+func TestQueueControlPauseKeepsItsBehaviour(t *testing.T) {
 	d, s, _, _ := corruptedDaemon(t)
 	queued := transitionCommand(t, s, 0, "queued")
-	for _, test := range []struct {
-		op, want string
-	}{{"hold", "Stashed"}, {"hold", "Stashed"}, {"enqueue", "Queued"}} {
-		if _, err := d.control(test.op, Object{"id": queued.id}); err != nil {
-			t.Fatal(err)
-		}
-		if got := transitionStatus(t, transitionRow(t, s, 0)); got != test.want {
-			t.Fatalf("%s left %s", test.op, got)
-		}
-	}
 	lease := transitionLease(t, s, 1, "queued")
 	claimed := transitionCommand(t, s, 2, "starting")
-	for _, row := range []queueJob{lease, claimed} {
-		for _, op := range []string{"hold", "enqueue"} {
-			if _, err := d.control(op, Object{"id": row.id}); err != nil {
-				t.Fatalf("%s on job %d was not a no-op: %v", op, row.id, err)
-			}
-			requireRowUnchanged(t, s, row)
-		}
-	}
 	if _, err := d.control("pause-job", Object{"id": lease.id}); err == nil || !strings.Contains(err.Error(), "A lease has no process") {
 		t.Fatalf("pause on a lease: %v", err)
 	}

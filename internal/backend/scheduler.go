@@ -401,13 +401,6 @@ func leaseDecision(host Object, memoryBytes, cpuCores float64, active []Object, 
 	return true, "Lane reservation fits the current headroom"
 }
 
-// leaseStarving reports that a queued lease has waited long enough to hold the
-// next free slot against the jobs behind it, as an older job does.
-func leaseStarving(task Object, now time.Time) bool {
-	created, ok := resourceTimestamp(task["created_at"])
-	return ok && float64(now.UnixNano())/1e9-created >= resourceStarvationSeconds
-}
-
 // snapshotLane reads the lane registry the daemon publishes in its snapshot.
 // An older daemon publishes none; callers then treat work as default-lane.
 func snapshotLane(snapshot Object, name string) Object {

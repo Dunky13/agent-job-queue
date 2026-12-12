@@ -56,9 +56,6 @@ func schedulerFixtureGate(t *testing.T) (*Gate, Object) {
 			return decodeObject(data)
 		}
 		name := operation
-		if operation == "hold" {
-			name = "stash"
-		}
 		file, err := os.OpenFile(g.Config+".calls", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		if err != nil {
 			return nil, err
