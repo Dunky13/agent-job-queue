@@ -477,8 +477,13 @@ struct AssistSheet: View {
                 if store.phase == .running { Button("Stop") { store.stop() } }
                 Button("Close") { store.close() }.keyboardShortcut(.cancelAction)
                 // Once answers show, Return must not ask again.
-                Button("Send") { store.send() }.keyboardShortcut(store.result == nil ? .defaultAction : nil)
-                    .disabled(store.phase != .idle || store.prepared == nil)
+                let canSend = store.phase == .idle && store.prepared != nil
+                if store.result == nil {
+                    // The main action until answers arrive: prominent, or legible while it cannot run yet.
+                    Button("Send") { store.send() }.keyboardShortcut(.defaultAction).primaryAction(enabled: canSend)
+                } else {
+                    Button("Send") { store.send() }.disabled(!canSend)
+                }
             }
         }
         .padding(Theme.space5)
