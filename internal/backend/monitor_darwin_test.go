@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -115,5 +116,18 @@ func TestResourceDarwinNativeMetrics(t *testing.T) {
 	}
 	if !seen {
 		t.Fatal("Native resource census omitted observer")
+	}
+}
+
+func TestProcessLookupsForTheTestProcess(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path := processPath(os.Getpid()); filepath.Base(path) != filepath.Base(executable) {
+		t.Fatalf("path %q, executable %q", path, executable)
+	}
+	if responsible := responsiblePID(os.Getpid()); responsible <= 0 {
+		t.Fatalf("responsible %d", responsible)
 	}
 }

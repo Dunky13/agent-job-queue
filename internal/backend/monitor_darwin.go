@@ -4,6 +4,7 @@ package backend
 
 /*
 #cgo LDFLAGS: -lproc
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -41,6 +42,12 @@ static int queue_process_usage(int pid, uint64_t *values) {
  values[0]=usage.ri_proc_start_abstime;values[1]=usage.ri_proc_exit_abstime;values[2]=usage.ri_phys_footprint;
  values[3]=(uint64_t)(((unsigned __int128)usage.ri_user_time+usage.ri_system_time)*timebase.numer/timebase.denom);values[4]=usage.ri_diskio_bytesread;values[5]=usage.ri_diskio_byteswritten;
  return 0;
+}
+// The call Activity Monitor attributes helpers with. It is not in the SDK, so
+// it is looked up at run time and its absence only loses the attribution.
+static int queue_responsible_pid(int pid) {
+ pid_t (*responsible)(pid_t)=(pid_t (*)(pid_t))dlsym(RTLD_DEFAULT,"responsibility_get_pid_responsible_for_pid");
+ return responsible ? responsible(pid) : 0;
 }
 static int queue_swap_used(uint64_t *used) {
  struct xsw_usage swap;size_t size=sizeof(swap);
@@ -178,3 +185,26 @@ func (b *darwinResourceBackend) Process(pid, pgid int) (Object, error) {
 	}
 	return Object{"start": uint64(values[0]), "memoryBytes": uint64(values[2]), "cpuNanoseconds": uint64(values[3]), "readBytes": uint64(values[4]), "writeBytes": uint64(values[5])}, nil
 }
+
+// processFootprint reads a process's physical footprint, which counts
+// compressed and owned memory that resident size misses.
+func processFootprint(pid int) (int64, bool) {
+	var values [6]C.uint64_t
+	if C.queue_process_usage(C.int(pid), &values[0]) != 0 {
+		return 0, false
+	}
+	return int64(values[2]), true
+}
+
+// processPath is the kernel's path to a process's executable, or "".
+func processPath(pid int) string {
+	var buffer [C.PROC_PIDPATHINFO_MAXSIZE]C.char
+	n := C.proc_pidpath(C.int(pid), unsafe.Pointer(&buffer[0]), C.uint32_t(len(buffer)))
+	if n <= 0 {
+		return ""
+	}
+	return C.GoStringN(&buffer[0], n)
+}
+
+// responsiblePID is the app a helper process works for, or 0.
+func responsiblePID(pid int) int { return int(C.queue_responsible_pid(C.int(pid))) }

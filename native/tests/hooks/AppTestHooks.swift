@@ -13,8 +13,15 @@ extension AppDelegate {
             diagnostic("--snapshot requires --fixture JSONFILE"); exit(EXIT_FAILURE)
         }
         let fixture = launched.fixture
+        if let index = arguments.firstIndex(of: "--snapshot-appearance"), arguments.indices.contains(index + 1) {
+            NSApp.appearance = NSAppearance(named: arguments[index + 1] == "light" ? .aqua : .darkAqua)
+        }
         coordinator.show(.queue)
-        let navigation = QueueNavigation()
+        // `--snapshot-size WIDTHxHEIGHT` resizes the window, for pages taller than the default.
+        if let size = option("--snapshot-size", in: arguments)?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
+            coordinator.mainWindow?.setContentSize(NSSize(width: size[0], height: size[1]))
+        }
+        let navigation = coordinator.navigation
         let verifyIndex = arguments.firstIndex(of: "--verify-detail-navigation")
         let verificationPath = verifyIndex.flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
         let confirmVerifyIndex = arguments.firstIndex(of: "--verify-confirmation-navigation")
@@ -49,14 +56,24 @@ extension AppDelegate {
         Task { @MainActor in
             do { try await self.loadSnapshotData(coordinator, arguments: arguments) }
             catch { self.diagnostic("Snapshot failed: \(error.localizedDescription)"); exit(EXIT_FAILURE) }
-            self.showSnapshotContent(coordinator, navigation: navigation, arguments: arguments)
+            self.showSnapshotContent(coordinator, arguments: arguments)
             try? await Task.sleep(for: .milliseconds(500))
-            guard let window = coordinator.windows[.queue], let view = window.contentView else {
+            if let fraction = self.option("--snapshot-scroll-inspector", in: arguments).flatMap(Double.init),
+               let window = coordinator.mainWindow {
+                self.scrollInspector(in: window, to: fraction)
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            guard let window = coordinator.mainWindow, let view = window.contentView else {
                 self.diagnostic("Could not create snapshot view."); exit(EXIT_FAILURE)
             }
+            // The menu bar panel, or the whole main window including its title bar and toolbar.
+            let menu = arguments.contains("--snapshot-menu") ? coordinator.menuBarController?.panel.contentView : nil
+            // A sheet is its own window, so `--snapshot-sheet` captures it instead of the window under it.
+            let sheet = arguments.contains("--snapshot-sheet") ? window.attachedSheet?.contentView.map { $0.superview ?? $0 } : nil
+            let target = sheet ?? menu ?? view.superview ?? view
             do {
                 let snapshotPath = arguments[index + 1]
-                try self.writeSnapshot(view, to: snapshotPath)
+                try self.writeSnapshot(target, to: snapshotPath)
                 if let remoteStopVerificationPath {
                     let remote = coordinator.remoteStore
                     remote.error = nil
@@ -85,7 +102,7 @@ extension AppDelegate {
                     try encoder.encode(report).write(to: URL(fileURLWithPath: confirmationVerificationPath))
                     guard report.passed else { throw ClientError.message("Confirmation navigation regression failed; inspect the verification report.") }
                     let returnedPath = URL(fileURLWithPath: snapshotPath).deletingPathExtension().path + "-returned.png"
-                    try self.writeSnapshot(view, to: returnedPath)
+                    try self.writeSnapshot(target, to: returnedPath)
                 }
                 if let verificationPath {
                     let openedJob = navigation.selected?.id
@@ -103,9 +120,14 @@ extension AppDelegate {
                     try encoder.encode(report).write(to: URL(fileURLWithPath: verificationPath))
                     guard report.passed else { throw ClientError.message("Detail navigation regression failed; inspect the verification report.") }
                     let returnedPath = URL(fileURLWithPath: snapshotPath).deletingPathExtension().path + "-returned.png"
-                    try self.writeSnapshot(view, to: returnedPath)
+                    try self.writeSnapshot(target, to: returnedPath)
                 }
             } catch { self.diagnostic("Snapshot failed: \(error.localizedDescription)"); exit(EXIT_FAILURE) }
+            // Keeps the window on screen for a window-server capture, which includes materials cacheDisplay cannot draw.
+            if arguments.contains("--snapshot-hold") { try? await Task.sleep(for: .seconds(4)) }
+            // An open sheet holds termination back, so close it first.
+            coordinator.learningStore.confirmation = nil
+            for open in NSApp.windows { if let sheet = open.attachedSheet { open.endSheet(sheet) } }
             NSApp.terminate(nil)
         }
         return true
@@ -116,57 +138,78 @@ extension AppDelegate {
         if arguments.contains("--snapshot-remote-settings") { await coordinator.remoteStore.refresh() }
         if arguments.contains("--snapshot-agent-integration") { await coordinator.integrationStore.refresh() }
         if arguments.contains("--snapshot-learning") {
+            // On screen first, so the inspector column has its content laid out by the time of the capture.
+            coordinator.shell.destination = .learning
             let learning = coordinator.learningStore
+            learning.query = option("--snapshot-learning-query", in: arguments) ?? ""
+            learning.showsRecentRuns = arguments.contains("--snapshot-learning-runs")
             await learning.loadPage()?.value
-            if !arguments.contains("--snapshot-learning-projects") {
-                guard let project = learning.hierarchy?.projects.first else {
-                    throw ClientError.message("The fixture has no learned project.")
+            if let index = option("--snapshot-learning-open", in: arguments).flatMap(Int.init) {
+                guard let profile = learning.catalog?.profiles.dropFirst(index).first else { throw ClientError.message("No learned group \(index).") }
+                await learning.select(profile.id)?.value
+            }
+            if arguments.contains("--snapshot-learning-split") {
+                guard let detail = learning.detail, detail.profile.memberCount > 1, let member = detail.members.first else {
+                    throw ClientError.message("The open group cannot be split.")
                 }
-                learning.openProject(project)
-                await learning.openOperation("tests")?.value
+                learning.confirmation = .split(family: member.family, label: member.label, sourceID: detail.profile.id, revision: detail.revision)
+            }
+            if arguments.contains("--snapshot-learning-filter") {
+                await learning.apply(LearningFilter(project: nil, tool: nil, confidence: nil, significant: true))?.value
+            }
+            if arguments.contains("--snapshot-learning-selection") || arguments.contains("--snapshot-learning-merge") {
+                guard let catalog = learning.catalog, catalog.profiles.count > 1, let detail = learning.detail,
+                      let member = detail.members.first else { throw ClientError.message("The fixture has too few learned groups.") }
+                for profile in catalog.profiles.prefix(2) {
+                    learning.toggleMergeItem(LearningMergeItem(identity: profile.id, label: profile.label, isGroup: true,
+                        sourceGroup: profile.id, revision: catalog.revision))
+                }
+                learning.toggleMergeItem(LearningMergeItem(identity: member.family, label: member.label, isGroup: false,
+                    sourceGroup: detail.profile.id, revision: detail.revision))
+            }
+            if arguments.contains("--snapshot-learning-merge") {
+                learning.confirmation = .merge(target: learning.catalog?.profiles.dropFirst().first?.id)
             }
         }
+        if arguments.contains(where: { ["--snapshot-system", "--snapshot-scheduling"].contains($0) }) {
+            await coordinator.settingsStore.refresh()
+        }
+        if arguments.contains("--snapshot-general") { await coordinator.settingsStore.refreshLogin() }
         if arguments.contains("--snapshot-updates") {
             await coordinator.updateStore.refreshInstalled()
         }
     }
 
-    private func showSnapshotContent(_ coordinator: WindowCoordinator, navigation: QueueNavigation, arguments: [String]) {
-        if let window = coordinator.windows[.queue] {
-            let menuSize = arguments.contains("--snapshot-menu")
-            window.contentView = NSHostingView(rootView: QueuePanel(store: coordinator.store, app: coordinator.routes,
-                fullWindow: !menuSize, navigation: navigation))
-            if menuSize {
-                window.minSize = NSSize(width: 500, height: 650)
-                window.setContentSize(NSSize(width: 500, height: 650))
-                window.center()
-            }
-            if arguments.contains("--snapshot-remote-settings") {
-                window.contentView = NSHostingView(rootView: RemoteAccessSettings(store: coordinator.remoteStore,
-                    desktop: coordinator.routes.desktop))
-                window.minSize = QueueWindowKind.remote.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.remote.spec.size)
-                window.center()
-            }
-            if arguments.contains("--snapshot-agent-integration") {
-                window.contentView = NSHostingView(rootView: AgentIntegrationSettings(store: coordinator.integrationStore) {})
-                window.minSize = QueueWindowKind.integration.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.integration.spec.size)
-                window.center()
-            }
-            if arguments.contains("--snapshot-learning") {
-                window.contentView = NSHostingView(rootView: LearningWindow(store: coordinator.learningStore) {})
-                window.minSize = QueueWindowKind.learning.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.learning.spec.size)
-                window.center()
-            }
-            if arguments.contains("--snapshot-updates") {
-                window.contentView = NSHostingView(rootView: QueueUpdatesSettings(store: coordinator.updateStore,
-                    desktop: coordinator.routes.desktop) {})
-                window.minSize = QueueWindowKind.updates.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.updates.spec.size)
-                window.center()
-            }
+    private func option(_ name: String, in arguments: [String]) -> String? {
+        arguments.firstIndex(of: name).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+    }
+
+    /// Scrolls the rightmost scroll view, the inspector, to a fraction of its height, for screenshots of its lower sections.
+    private func scrollInspector(in window: NSWindow, to fraction: Double) {
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+        }
+        guard let root = window.contentView,
+              let inspector = scrollViews(root).max(by: { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }),
+              let document = inspector.documentView else { return }
+        let travel = max(document.bounds.height - inspector.contentView.bounds.height, 0) * min(max(fraction, 0), 1)
+        inspector.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? travel : document.bounds.height - inspector.contentView.bounds.height - travel))
+        inspector.reflectScrolledClipView(inspector.contentView)
+    }
+
+    /// Moves the main window to the requested destination, or opens the menu bar panel.
+    private func showSnapshotContent(_ coordinator: WindowCoordinator, arguments: [String]) {
+        let destinations: [(String, AppDestination)] = [("--snapshot-remote-settings", .phoneAccess),
+            ("--snapshot-agent-integration", .agents), ("--snapshot-learning", .learning), ("--snapshot-updates", .updates),
+            ("--snapshot-system", .system), ("--snapshot-permissions", .permissions),
+            ("--snapshot-general", .general), ("--snapshot-scheduling", .scheduling)]
+        for (option, destination) in destinations where arguments.contains(option) { coordinator.shell.destination = destination }
+        // Holds the page's refresh button in its busy state for a screenshot.
+        if arguments.contains("--snapshot-refreshing") { coordinator.store.isRefreshing = true }
+        if arguments.contains("--snapshot-menu") {
+            // The panel closes when another window of the app takes key, as the main window would here.
+            coordinator.mainWindow?.orderOut(nil)
+            coordinator.menuBarController?.activate(.accessible)
         }
     }
 

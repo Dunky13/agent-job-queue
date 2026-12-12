@@ -1,569 +1,359 @@
+import { readFileSync } from "node:fs";
 import { test, expect } from "./fixtures.mjs";
 import { z } from "../../static/vendor/zod.mjs";
-import { profileDetailSchema } from "../../static/schema.mjs";
 
-const profileId = "a".repeat(64);
-const targetId = "b".repeat(64);
+// The preview serves these Go golden files.
+const golden = (name) => JSON.parse(readFileSync(new URL(`../../../native/tests/fixtures/${name}.json`, import.meta.url), "utf8"));
+const catalog = golden("learning-catalog");
+const detail = golden("learning-detail");
+const [edited, bench] = catalog.profiles;
+const [firstFamily] = detail.members.map((member) => member.family);
+const revision = catalog.revision;
 const editSchema = z.object({ revision: z.number().int(), label: z.string(), memoryFloorBytes: z.number().int().nullable(), cpuFloorCores: z.number().nullable() });
-// The catalog opens on projects; the group list is two drill-downs away.
-async function openGroups(page, project = "Sample app", operation = "All operations") {
+const combineSchema = z.object({ revision: z.number().int(), profileIds: z.array(z.string()), families: z.array(z.string()) });
+
+async function openLearning(page) {
   await page.goto("/");
   await expect(page.locator("#connection-text")).toContainText("Connected");
-  await page.getByRole("button", { name: "Learned workloads", exact: true }).click();
-  await page.getByRole("button", { name: project, exact: true }).click();
-  await page.getByRole("button", { name: operation, exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Groups");
+  await page.getByRole("link", { name: "Learning", exact: true }).click();
+  await expect(page.locator("#profiles-list .row")).toHaveCount(8);
 }
-async function openLearning(page) {
-  await openGroups(page);
-  await expect(page.locator("#profiles-list")).toContainText("Browser tests");
-}
-async function openProfile(page) {
+async function openGroup(page, label = edited.label) {
   await openLearning(page);
-  await page.getByRole("button", { name: "Browser tests", exact: true }).click();
-  await expect(page.locator("#profile-name")).toHaveText("Browser tests");
+  await page.getByRole("button", { name: label, exact: true }).click();
+  await expect(page.locator("#profile-name")).toHaveText(label);
 }
+const groups = (page) => page.locator("#profiles-list .row-open");
+const add = (page, label) => page.getByRole("button", { name: `Add to merge selection: ${label}`, exact: true });
+const posted = (page, path) => page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith(path));
+const sheet = (page) => page.getByRole("dialog");
 
-test("learning exposes measured evidence and saves explicit floors independently of learned peaks", async ({ page, queueFixture }) => {
-  await openProfile(page);
-  await expect(page.locator("#profiles-controller")).toContainText("Pending controller refresh");
-  await expect(page.locator("#profile-detail")).toContainText("5 successful runs · 1 incomplete or failed");
-  await expect(page.locator("#profile-detail")).toContainText("20 CPU-seconds");
-  await expect(page.locator("#profile-detail")).toContainText("Group estimate");
-  await expect(page.locator("#profile-detail")).toContainText("Memory: Automatic · CPU: Automatic");
-  await page.getByLabel("Workload name", { exact: true }).fill("Shared browser checks");
-  await page.getByLabel("Minimum memory (GiB)", { exact: true }).fill("3");
-  await page.getByLabel("Minimum CPU cores", { exact: true }).fill("2.5");
-  const pending = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith(`/api/profiles/${profileId}/edit`));
-  await page.getByRole("button", { name: "Save corrections", exact: true }).click();
-  const sent = editSchema.parse((await pending).postDataJSON());
-  expect(sent).toEqual({ revision: 4, label: "Shared browser checks", memoryFloorBytes: 3221225472, cpuFloorCores: 2.5 });
-  await expect(page.locator("#profile-name")).toHaveText("Shared browser checks");
-  await expect(page.locator("#profile-detail")).toContainText("Measured peaks1.5 GiB");
-  await expect(page.locator("#profile-detail")).toContainText("Memory: 3 GiB · CPU: 2.5 cores");
-  await page.getByLabel("Minimum memory (GiB)", { exact: true }).fill("");
-  await page.getByLabel("Minimum CPU cores", { exact: true }).fill("");
-  await page.getByRole("button", { name: "Save corrections", exact: true }).click();
-  await expect(page.locator("#profile-detail")).toContainText("Memory: Automatic · CPU: Automatic");
-  expect(await queueFixture.events()).toEqual([["profiles", "edit", profileId, "--json"], ["profiles", "edit", profileId, "--json"]]);
-  for (const width of [375, 390, 1280]) {
-    await page.setViewportSize({ width, height: 844 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  }
+test("groups list their tags and confidence, and a row opens its measured detail", async ({ page, queueFixture }) => {
+  await openLearning(page);
+  // Nothing measured yet reads as words, and the list carries no controller sentence.
+  await expect(page.locator("#profiles-list .row", { hasText: bench.label })).toContainText("0 runs · 0 incomplete · peak 0 GiB · 0 CPU cores");
+  await expect(page.locator("#learning")).not.toContainText("revision");
+  const significant = page.locator("#profiles-list .row", { hasText: "project · go tests" });
+  await expect(significant).toContainText("Low confidence");
+  await expect(significant).toContainText(/16 runs · 0 incomplete · peak 8 GiB · 1 CPU core · last run [A-Z][a-z]{2} \d+, 2026/);
+  await expect(significant.locator(".chip")).toHaveText(["project", "Go", "tests", "⚖︎ Significant parameter flag:-race", "⚖︎ Significant parameter scope:all", "⚖︎ Significant parameter scope:subset"]);
+  await significant.getByRole("button", { name: "project · go tests", exact: true }).press("Enter");
+  await expect(page.locator("#profile-name")).toBeFocused();
+  const view = page.locator("#profile-detail");
+  await expect(page.locator("#profiles-controller")).toHaveText("Controller has applied these corrections.");
+  await expect(view).toContainText("1 workload · 4 variants");
+  await expect(view).toContainText(/Low confidence, from \d+ successful runs? on this Mac in the last 30 days\./);
+  await expect(view).toContainText("Pinned as significant");
+  // Both disclosures are tall enough to tap, and dates carry no seconds.
+  for (const summary of await view.locator("summary").all()) expect((await summary.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await view.getByText(/^Recent runs/).click();
+  await expect(view).not.toContainText(/\d:\d\d:\d\d/);
+  await expect(view).toContainText("Runs with it use 8× more memory than runs without it (8 against 8 runs).");
+  await expect(view).toContainText("Runs with it use 8× less memory than runs without it");
+  // Pinning stays on the Mac.
+  await expect(view.getByRole("button", { name: /Pin|Ignore/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "‹ Learning", exact: true }).click();
+  await page.getByRole("button", { name: edited.label, exact: true }).click();
+  await expect(view).toContainText("Your minimums: RAM 4 GiB · CPU 3.5 CPU cores");
+  await expect(page.locator("#profile-members .row")).toHaveCount(2);
+  expect(await queueFixture.events()).toEqual([]);
 });
 
-test("queue polls preserve learning drafts and stale revisions require explicit refresh", async ({ page, queueFixture }) => {
+test("search and the tool, confidence, project and significant filters combine server side", async ({ page, queueFixture }) => {
+  const queries = [];
+  page.on("request", (request) => { if (request.url().includes("/api/profiles?offset")) queries.push(Object.fromEntries(new URL(request.url()).searchParams)); });
+  await openLearning(page);
+  await expect(page.getByLabel("Project filter").locator("option")).toHaveText(["Any project", "big", "legacy"]);
+  await page.getByLabel("Project filter").selectOption("big");
+  await expect(groups(page)).toHaveCount(3);
+  await page.getByLabel("Tool filter").selectOption("go");
+  await expect(groups(page)).toHaveCount(2);
+  await page.getByLabel("Search groups, workloads and projects").fill("bench");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(groups(page)).toHaveText(["Go bench"]);
+  expect(queries.at(-1)).toEqual({ offset: "0", limit: "100", query: "bench", project: "big", tool: "go" });
+  await page.getByLabel("Confidence filter").selectOption("high");
+  await expect(page.locator("#profiles-list")).toContainText("No matching groups");
+  await page.getByLabel("Confidence filter").selectOption("");
+  await page.getByLabel("Tool filter").selectOption("");
+  await page.getByLabel("Project filter").selectOption("");
+  await page.getByLabel("Search groups, workloads and projects").fill("");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByLabel("Significant", { exact: true }).check();
+  await expect(groups(page)).toHaveText(["project · go tests"]);
+  expect(queries.at(-1)).toEqual({ offset: "0", limit: "100", query: "", significant: "true" });
+  expect(await queueFixture.events()).toEqual([]);
+});
+
+test("selected groups merge into the kept one only after confirmation", async ({ page, queueFixture }) => {
+  await openLearning(page);
+  await add(page, edited.label).click();
+  await add(page, bench.label).click();
+  await expect(page.locator("#selection")).toContainText("To merge: 2 groups");
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await expect(sheet(page)).toContainText("Merge 2 items?");
+  await sheet(page).getByLabel("Keep").selectOption(bench.id);
+  await expect(sheet(page)).toContainText(`Everything else selected moves into ‘${bench.label}’`);
+  await expect(sheet(page).getByRole("listitem")).toHaveText([`Group: ${edited.label}`, `Group: ${bench.label} (kept)`]);
+  await sheet(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await queueFixture.events()).toEqual([]);
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await sheet(page).getByLabel("Keep").selectOption(bench.id);
+  const request = posted(page, `/api/profiles/${bench.id}/combine`);
+  await sheet(page).getByRole("button", { name: "Merge", exact: true }).click();
+  expect(combineSchema.parse((await request).postDataJSON())).toEqual({ revision, profileIds: [edited.id], families: [] });
+  await expect(page.locator("#profile-name")).toHaveText(bench.label);
+  await expect(page.locator("#profile-members .row")).toHaveCount(3);
+  await expect(page.locator("#selection")).toBeHidden();
+  expect(await queueFixture.events()).toEqual([["profiles", "combine", bench.id, "--json"]]);
+});
+
+test("one workload moves with a merge, and a selection of workloads alone has nothing to keep", async ({ page, queueFixture }) => {
+  await openGroup(page);
+  await page.locator("#profile-members").getByRole("button", { name: /^Add to merge/ }).first().click();
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await expect(sheet(page)).toContainText("Add the group to keep to the selection first.");
+  await expect(sheet(page).getByRole("button", { name: "Merge", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "‹ Learning", exact: true }).click();
+  await add(page, bench.label).click();
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  const request = posted(page, `/api/profiles/${bench.id}/combine`);
+  await sheet(page).getByRole("button", { name: "Merge", exact: true }).click();
+  expect(combineSchema.parse((await request).postDataJSON())).toEqual({ revision, profileIds: [], families: [firstFamily] });
+  await expect(page.locator("#profile-members .row")).toHaveCount(2);
+  expect(await queueFixture.events()).toEqual([["profiles", "combine", bench.id, "--json"]]);
+});
+
+test("a stale merge keeps the selection and applies nothing", async ({ page, queueFixture }) => {
+  await openLearning(page);
+  await add(page, edited.label).click();
+  await add(page, bench.label).click();
+  await queueFixture.update({ profileRevision: revision + 1 });
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await sheet(page).getByRole("button", { name: "Merge", exact: true }).click();
+  await expect(page.locator("#profiles-error")).toContainText("Learning changed");
+  await expect(page.locator("#profiles-error")).toContainText("Your edits are preserved.");
+  await expect(page.locator("#selection")).toContainText("To merge: 2 groups");
+  expect(await queueFixture.events()).toEqual([]);
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(page.locator("#selection")).toBeHidden();
+});
+
+test("split and reset confirm first and follow the returned group", async ({ page, queueFixture }) => {
+  await openGroup(page);
+  const split = page.locator("#profile-members").getByRole("button", { name: /^Split into its own group/ }).first();
+  await split.click();
+  await expect(sheet(page)).toContainText("It stays out of automatic grouping");
+  await page.keyboard.press("Escape");
+  await expect(split).toBeFocused();
+  expect(await queueFixture.events()).toEqual([]);
+  await split.click();
+  const request = posted(page, `/api/profiles/${edited.id}/split`);
+  await sheet(page).getByRole("button", { name: "Split", exact: true }).click();
+  expect((await request).postDataJSON()).toEqual({ revision, family: firstFamily });
+  await expect(page.locator("#profile-name")).toHaveText(detail.members[0].label);
+  await expect(page.getByRole("button", { name: `Back to ${edited.label}`, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Reset Measurements…", exact: true }).click();
+  await sheet(page).getByRole("button", { name: "Reset", exact: true }).click();
+  await expect(page.locator("#profile-detail")).toContainText("No retained runs.");
+  const events = await queueFixture.events();
+  expect(events.map((event) => event[1])).toEqual(["split", "reset"]);
+});
+
+test("corrections save exact minimums, refuse invalid ones and survive polls until reloaded", async ({ page, queueFixture }) => {
   await page.clock.install();
-  await openProfile(page);
-  let historyRequests = 0;
-  page.on("request", (request) => { if (request.url().includes("/api/profiles")) historyRequests += 1; });
-  // Finish the optional merge-target lookup before measuring periodic traffic.
-  await expect(page.locator("#profile-merge-target option")).toHaveCount(14);
-  historyRequests = 0;
-  await page.getByLabel("Workload name", { exact: true }).fill("My unsaved correction");
-  await page.getByLabel("Workload name", { exact: true }).focus();
+  await openGroup(page);
+  const name = page.getByLabel("Name", { exact: true });
+  const ram = page.getByLabel("Minimum RAM (GiB)", { exact: true });
+  const cpu = page.getByLabel("Minimum CPU (cores)", { exact: true });
+  const save = page.getByRole("button", { name: "Save Corrections", exact: true });
+  await cpu.fill("0");
+  await save.click();
+  await expect(page.locator("#profiles-error")).toContainText("positive minimums");
+  await cpu.fill("3.5");
+  // An unparsable number reads as blank; it must not clear the stored minimum.
+  await ram.fill("");
+  await ram.pressSequentially("1e");
+  await save.click();
+  expect(await ram.evaluate((input) => input.validity.badInput)).toBe(true);
+  await ram.fill("4");
+  await name.fill("My unsaved correction");
   const poll = page.waitForResponse((response) => response.url().endsWith("/api/status"));
   await page.clock.runFor(5100);
   await (await poll).finished();
-  await page.clock.runFor(25);
-  expect(historyRequests).toBe(0);
-  await expect(page.getByLabel("Workload name", { exact: true })).toHaveValue("My unsaved correction");
-  await expect(page.getByLabel("Workload name", { exact: true })).toBeFocused();
-  await queueFixture.update({ profileRevision: 5 });
-  await page.getByRole("button", { name: "Save corrections", exact: true }).click();
-  await expect(page.locator("#profiles-error")).toContainText("Learning changed");
-  await expect(page.getByLabel("Workload name", { exact: true })).toHaveValue("My unsaved correction");
+  await expect(name).toHaveValue("My unsaved correction");
+  // A draft blocks the changes that would discard it.
+  await page.getByRole("button", { name: "Reset Measurements…", exact: true }).click();
+  await expect(page.locator("#profiles-error")).toContainText("Save your correction draft first.");
+  // The header's Refresh keeps the draft; Reload Group drops it, neither asking, as in the Mac app.
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(sheet(page)).toBeHidden();
+  await expect(name).toHaveValue("My unsaved correction");
+  await page.getByRole("button", { name: "Reload Group", exact: true }).click();
+  await expect(name).toHaveValue(edited.label);
+  await expect(sheet(page)).toBeHidden();
   expect(await queueFixture.events()).toEqual([]);
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await expect(page.locator("#profile-confirmation")).toContainText("Discard unsaved corrections?");
-  await page.getByRole("button", { name: "Keep profile", exact: true }).click();
-  await expect(page.getByLabel("Workload name", { exact: true })).toHaveValue("My unsaved correction");
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await page.getByRole("button", { name: "Discard draft and refresh", exact: true }).click();
-  await expect(page.getByLabel("Workload name", { exact: true })).toHaveValue("Browser tests");
-  await page.getByLabel("Workload name", { exact: true }).fill("Reviewed correction");
-  const sent = page.waitForRequest((request) => request.url().endsWith(`/api/profiles/${profileId}/edit`));
-  await page.getByRole("button", { name: "Save corrections", exact: true }).click();
-  expect(editSchema.parse((await sent).postDataJSON()).revision).toBe(5);
-  await expect(page.locator("#profile-name")).toHaveText("Reviewed correction");
+  await ram.fill("");
+  await name.fill("Renamed");
+  const request = posted(page, `/api/profiles/${edited.id}/edit`);
+  await save.click();
+  // The untouched CPU minimum is sent exactly as stored.
+  expect(editSchema.parse((await request).postDataJSON())).toEqual({ revision, label: "Renamed", memoryFloorBytes: null, cpuFloorCores: 3.5 });
+  await expect(page.locator("#profile-name")).toHaveText("Renamed");
+  await expect(page.locator("#profile-detail")).toContainText("RAM automatic");
+  await expect(page.locator("#profiles-controller")).toHaveText("Controller: Current controller predictions include these corrections. Corrections take effect on its next fresh pass. Active jobs continue.");
 });
 
-test("split, share and reset require confirmation and follow the returned profile identity", async ({ page, queueFixture }) => {
-  await openProfile(page);
-  await page.locator(".profile-member summary").first().click();
-  await page.getByRole("button", { name: "Ungroup workload…", exact: true }).click();
-  await expect(page.locator("#profile-confirmation")).toContainText("Active jobs continue");
-  expect(await queueFixture.events()).toEqual([]);
-  await page.getByRole("button", { name: "Ungroup workload", exact: true }).click();
-  await expect(page.getByRole("button", { name: "‹ Back to group: Browser tests", exact: true })).toBeVisible();
-  await expect(page.locator("#profile-name")).toHaveText("Browser tests task 1");
-  await page.locator("#profile-merge-target").selectOption(targetId);
-  await page.getByRole("button", { name: "Share learning…", exact: true }).click();
-  await expect(page.locator("#profile-confirmation")).toContainText("use its name and corrections");
-  await page.getByRole("button", { name: "Keep profile", exact: true }).click();
-  expect((await queueFixture.events()).length).toBe(1);
-  await page.getByRole("button", { name: "Share learning…", exact: true }).click();
-  await page.getByRole("button", { name: "Share learning", exact: true }).click();
-  await expect(page.locator("#profile-name")).toHaveText("Client build");
-  await page.getByRole("button", { name: "Reset measurements…", exact: true }).click();
-  await expect(page.locator("#profile-confirmation")).toContainText("This cannot be undone");
-  expect((await queueFixture.events()).length).toBe(2);
-  await page.getByRole("button", { name: "Reset measurements", exact: true }).click();
-  await expect(page.locator("#profile-detail")).toContainText("No retained measurements");
-  await expect(page.locator("#profile-members")).not.toContainText("5 successful");
-  expect(await queueFixture.events()).toEqual([["profiles", "split", profileId, "--json"], ["profiles", "merge", "3".repeat(64), "--json"], ["profiles", "reset", targetId, "--json"]]);
+test("tiny stored minimums are shown and resent without rounding", async ({ page }) => {
+  await page.route(`**/api/profiles/${edited.id}`, (route) => route.fulfill({ json: { ...detail, profile: { ...detail.profile, memoryFloorBytes: 1, cpuFloorCores: 1e-20 } } }));
+  await openGroup(page);
+  await expect(page.locator("#profile-detail")).toContainText("RAM 1 bytes · CPU 1e-20 CPU cores");
+  await page.getByLabel("Name", { exact: true }).fill("Renamed without rounding");
+  const request = posted(page, `/api/profiles/${edited.id}/edit`);
+  await page.getByRole("button", { name: "Save Corrections", exact: true }).click();
+  expect(editSchema.parse((await request).postDataJSON())).toEqual({ revision, label: "Renamed without rounding", memoryFloorBytes: 1, cpuFloorCores: 1e-20 });
 });
 
-test("job details link the matching profile and unavailable or malformed learning remains actionable", async ({ page, queueFixture }) => {
-  await queueFixture.update({ resources: { prediction: { memoryBytes: 2147483648, cpuCores: 2, durationSeconds: null, samples: 0, confidence: "unknown", source: "prior" }, observed: null, decision: null, learning: { id: profileId, label: "Browser tests", reason: "Operator shared these job families" } } });
+test("the catalog pages within bounds and a failed load leaves nothing stale", async ({ page }) => {
+  const offsets = [];
+  let failing = false;
+  await page.route("**/api/profiles?offset=*", (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+    offsets.push(offset);
+    return failing ? route.fulfill({ status: 500, json: { error: "Unavailable" } }) : route.fulfill({ json: { ...catalog, total: 101, offset, profiles: offset ? [bench] : [edited] } });
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Learning", exact: true }).click();
+  await expect(page.locator("#profiles-count")).toHaveText("1–1 of 101");
+  await expect(page.getByRole("button", { name: "Previous page", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await expect(page.locator("#profiles-count")).toHaveText("101–101 of 101");
+  await expect(page.getByRole("button", { name: "Next page", exact: true })).toBeDisabled();
+  expect(offsets).toEqual([0, 100]);
+  failing = true;
+  await page.getByRole("button", { name: "Previous page", exact: true }).click();
+  await expect(page.locator("#profiles-error")).toContainText("Unavailable");
+  await expect(groups(page)).toHaveCount(0);
+  await expect(page.locator("#profiles-count")).toHaveText("");
+  await expect(page.getByRole("button", { name: "Next page", exact: true })).toBeDisabled();
+});
+
+test("a slow earlier answer cannot replace a later filter", async ({ page }) => {
+  await openLearning(page);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/profiles?offset=*tool=python*", async (route) => { await held; await route.fulfill({ json: { ...catalog, profiles: [] , total: 0 } }); });
+  await page.getByLabel("Tool filter").selectOption("python");
+  await page.getByLabel("Tool filter").selectOption("go");
+  await expect(groups(page)).toHaveCount(4);
+  const late = page.waitForResponse((response) => response.url().includes("tool=python"));
+  release();
+  await (await late).finished();
+  await expect(groups(page)).toHaveCount(4);
+});
+
+test("large groups page and search their workloads without losing a draft", async ({ page }) => {
+  await page.route(`**/api/profiles/${edited.id}*`, (route) => {
+    const url = new URL(route.request().url());
+    const offset = Number(url.searchParams.get("membersOffset") ?? 0);
+    const query = url.searchParams.get("membersQuery") ?? "";
+    return route.fulfill({ json: { ...detail, members: [{ ...detail.members[0], label: `Member ${offset}${query}` }], memberPage: { limit: 1, offset, query, total: query ? 1 : 2 } } });
+  });
+  await openGroup(page);
+  const members = page.locator("#profile-members");
+  await expect(members).toContainText("1–1 of 2");
+  await page.getByLabel("Name", { exact: true }).fill("Unsaved group correction");
+  await members.getByRole("button", { name: "Next workloads", exact: true }).click();
+  await expect(members).toContainText("2–2 of 2");
+  await expect(members.getByRole("button", { name: "Next workloads", exact: true })).toBeDisabled();
+  await members.getByLabel("Find a workload in this group").fill("x");
+  await members.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(members).toContainText("Member 0x");
+  await expect(members.getByLabel("Find a workload in this group")).toBeFocused();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Unsaved group correction");
+});
+
+test("a job links to its group, and empty, malformed and long responses stay actionable", async ({ page, queueFixture }) => {
+  await queueFixture.update({ resources: { prediction: { memoryBytes: 2147483648, cpuCores: 2, durationSeconds: null, samples: 0, confidence: "unknown", source: "prior" }, observed: null, decision: null, learning: { id: edited.id, label: edited.label, reason: "Operator shared these job families" } } });
   await page.goto("/");
   await page.locator('[data-focus-key="102-details"]').click();
-  await expect(page.locator("#detail-profile-reason")).toHaveText("Operator shared these job families");
-  await page.getByRole("button", { name: "View learned workload: Browser tests", exact: true }).click();
-  await expect(page.locator("#profile-name")).toHaveText("Browser tests");
-  await page.getByRole("button", { name: "‹ All learned workloads", exact: true }).click();
-  await page.route("**/api/profiles?*", (route) => route.fulfill({ contentType: "application/json", body: '{"profiles":"malformed"}' }), { times: 1 });
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
+  await expect(page.locator("#job-learning")).toContainText("Operator shared these job families");
+  await page.getByRole("button", { name: `Open learned workload: ${edited.label}`, exact: true }).click();
+  await expect(page.locator("#profile-name")).toHaveText(edited.label);
+  await page.route("**/api/profiles?offset=*", (route) => route.fulfill({ json: { profiles: "malformed" } }), { times: 1 });
+  await page.getByRole("button", { name: "‹ Learning", exact: true }).click();
   await expect(page.locator("#profiles-error")).toContainText("unexpected response");
-  await queueFixture.update({ profiles: {} });
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await expect(page.locator("#profiles-list")).toContainText("Your Mac has not learned any workloads yet");
+  await page.route("**/api/profiles?offset=*", (route) => route.fulfill({ json: golden("learning-empty-catalog") }), { times: 1 });
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.locator("#profiles-list")).toContainText("Nothing learned yet");
   await expect(page.locator("#profiles-error")).toBeHidden();
-});
-
-test("learning catalog searches and pages through bounded responses", async ({ page, queueFixture }) => {
-  await queueFixture.update({ profileCount: 101 });
-  await openGroups(page);
-  await expect(page.locator("#profiles-count")).toHaveText("1–100 of 101 groups");
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.locator("#profiles-count")).toHaveText("101–101 of 101 groups");
-  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
-  await page.getByLabel("Find a workload", { exact: true }).fill("Workload 100");
-  await page.getByRole("button", { name: "Search", exact: true }).click();
-  await expect(page.locator("#profiles-count")).toHaveText("1–1 of 1 group");
-  await expect(page.locator("#profiles-list .job-card")).toHaveCount(1);
-});
-
-test("renaming preserves valid tiny and large exact stored reservation floors", async ({ page, queueFixture }) => {
-  for (const floors of [{ memoryFloorBytes: 1, cpuFloorCores: 1e-20 }, { memoryFloorBytes: 2 ** 50 - 1, cpuFloorCores: 0.00000000000000000001 }]) {
-    await queueFixture.update({ profileFloors: floors });
-    await openProfile(page);
-    await expect(page.locator("#profile-detail")).toContainText("1.00e-20 cores");
-    if (floors.memoryFloorBytes === 1) await expect(page.locator("#profile-detail")).toContainText("1 bytes");
-    await page.getByLabel("Workload name", { exact: true }).fill("Renamed without rounding");
-    const pending = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith(`/api/profiles/${profileId}/edit`));
-    await page.getByRole("button", { name: "Save corrections", exact: true }).click();
-    const sent = editSchema.parse((await pending).postDataJSON());
-    expect(sent.memoryFloorBytes).toBe(floors.memoryFloorBytes);
-    expect(sent.cpuFloorCores).toBe(floors.cpuFloorCores);
-    await expect(page.locator("#profile-name")).toHaveText("Renamed without rounding");
-    // Restore only the fixture name so the next iteration can use the same entry.
-    await page.getByLabel("Workload name", { exact: true }).fill("Browser tests");
-    await page.getByRole("button", { name: "Save corrections", exact: true }).click();
-    await expect(page.locator("#profile-name")).toHaveText("Browser tests");
-  }
-  await page.getByLabel("Minimum CPU cores", { exact: true }).fill("0");
-  await page.getByRole("button", { name: "Save corrections", exact: true }).click();
-  await expect(page.locator("#profiles-error")).toContainText("positive reservation floors");
-  expect((await queueFixture.events()).length).toBe(4);
-});
-
-test("refresh cancels a destructive confirmation and a renewed confirmation uses the reviewed revision", async ({ page, queueFixture }) => {
-  await openProfile(page);
-  await expect(page.locator("#profile-target-query")).toHaveAttribute("maxlength", "120");
-  await page.getByRole("button", { name: "Reset measurements…", exact: true }).click();
-  await expect(page.locator("#profile-confirmation")).toBeVisible();
-  await queueFixture.update({ profileRevision: 5 });
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await expect(page.locator("#profiles-controller")).toContainText("saved revision 5");
-  await expect(page.locator("#profile-confirmation")).toBeHidden();
-  expect(await queueFixture.events()).toEqual([]);
-  await page.getByRole("button", { name: "Reset measurements…", exact: true }).click();
-  const pending = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith(`/api/profiles/${profileId}/reset`));
-  await page.getByRole("button", { name: "Reset measurements", exact: true }).click();
-  expect(z.object({ revision: z.number().int(), confirm: z.literal(true) }).parse((await pending).postDataJSON())).toEqual({ revision: 5, confirm: true });
-  await expect(page.locator("#profile-detail")).toContainText("No retained measurements");
-});
-
-test("member inspection is read only, distinguishes empty history and returns to the group after ungrouping", async ({ page, queueFixture }) => {
-  await openProfile(page);
-  const members = page.locator("#profile-members");
-  await expect(members).toContainText("5 successful · 1 incomplete or failed");
-  const first = members.locator(".profile-member").first();
-  const second = members.locator(".profile-member").nth(1);
-  await first.locator(":scope > summary").click();
-  await expect(first).toContainText("Measurements for this workload");
-  await expect(first.locator(".measurement")).toHaveCount(1);
-  await second.locator(":scope > summary").click();
-  await expect(first).not.toHaveAttribute("open");
-  await expect(second).toContainText("No retained measurements for this workload yet.");
-  await expect(second.locator(".measurement")).toHaveCount(0);
-  expect(await queueFixture.events()).toEqual([]);
-  await second.getByRole("button", { name: "Ungroup workload…", exact: true }).click();
-  await expect(page.locator("#profile-confirmation")).toContainText("all of its variants and measurements");
-  await expect(page.locator("#profile-confirmation")).toContainText("excluded from automatic grouping");
-  await page.getByRole("button", { name: "Keep profile", exact: true }).click();
-  await expect(second.getByRole("button", { name: "Ungroup workload…", exact: true })).toBeFocused();
-  expect(await queueFixture.events()).toEqual([]);
-  await second.getByRole("button", { name: "Ungroup workload…", exact: true }).click();
-  await page.getByRole("button", { name: "Ungroup workload", exact: true }).click();
-  await expect(page.locator("#profile-name")).toHaveText("Browser tests task 2");
-  await expect(page.locator("#profile-detail")).toContainText("0 successful runs · 0 incomplete or failed");
-  await page.getByRole("button", { name: "‹ Back to group: Browser tests", exact: true }).click();
-  await expect(page.locator("#profile-name")).toHaveText("Browser tests");
-  await expect(members.locator(".profile-member")).toHaveCount(1);
-  await expect(page.locator("#profile-detail")).toContainText("5 successful runs · 1 incomplete or failed");
-  expect(await queueFixture.events()).toEqual([["profiles", "split", profileId, "--json"]]);
-});
-
-test("member reads fail visibly, retry and reject changed revisions without losing a draft", async ({ page, queueFixture }) => {
-  await openProfile(page);
-  const first = page.locator(".profile-member").first();
-  await page.getByLabel("Workload name", { exact: true }).fill("Unsaved correction");
-  await page.route(`**/api/profiles/${profileId}?family=*`, (route) => route.fulfill({ status: 503, json: { error: "Inspection unavailable" } }));
-  await first.locator(":scope > summary").click();
-  await expect(first).toContainText("Inspection unavailable");
-  await expect(first.getByRole("button", { name: "Ungroup workload…", exact: true })).toHaveCount(0);
-  await page.unroute(`**/api/profiles/${profileId}?family=*`);
-  await first.getByRole("button", { name: "Retry inspection", exact: true }).click();
-  await expect(first).toContainText("Measurements for this workload");
-  await first.locator(":scope > summary").click();
-  await queueFixture.update({ profileRevision: 5 });
-  await first.locator(":scope > summary").click();
-  await expect(first).toContainText("This group changed. Refresh learning");
-  await expect(first.getByRole("button", { name: "Ungroup workload…", exact: true })).toHaveCount(0);
-  await expect(page.getByLabel("Workload name", { exact: true })).toHaveValue("Unsaved correction");
+  const label = "x".repeat(120);
+  await page.setViewportSize({ width: 375, height: 844 });
+  await page.route("**/api/profiles?offset=*", (route) => route.fulfill({ json: { ...catalog, total: 1, profiles: [{ ...edited, label, project: "p".repeat(120) }] } }), { times: 1 });
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await add(page, label).click();
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await expect(sheet(page)).toContainText(label);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(await queueFixture.events()).toEqual([]);
 });
 
-test("large groups page and search across all members while preserving corrections", async ({ page, queueFixture }) => {
-  await queueFixture.update({ profileMemberCount: 300 });
-  await openProfile(page);
-  await expect(page.locator(".profile-member")).toHaveCount(256);
-  await expect(page.locator("#profile-members")).toContainText("1–256 of 300 members");
-  await expect(page.getByRole("button", { name: "Previous members", exact: true })).toBeDisabled();
-  await page.getByLabel("Workload name", { exact: true }).fill("Unsaved group correction");
-  await page.getByRole("button", { name: "Next members", exact: true }).click();
-  await expect(page.locator(".profile-member")).toHaveCount(44);
-  await expect(page.locator("#profile-members")).toContainText("257–300 of 300 members");
-  await expect(page.getByRole("button", { name: "Next members", exact: true })).toBeDisabled();
-  await page.getByLabel("Find a member in this group", { exact: true }).fill("Member 299");
-  await page.getByRole("button", { name: "Search members", exact: true }).click();
-  await expect(page.locator(".profile-member")).toHaveCount(1);
-  await expect(page.locator(".profile-member summary")).toContainText("Member 299");
-  await expect(page.getByLabel("Workload name", { exact: true })).toHaveValue("Unsaved group correction");
-  await expect(page.getByLabel("Find a member in this group", { exact: true })).toBeFocused();
-  expect(await queueFixture.events()).toEqual([]);
-});
-
-test("a late member response cannot overwrite another member's inspection", async ({ page, queueFixture, request, baseURL }) => {
-  await openProfile(page);
-  const family = "c".repeat(64);
-  const response = await request.get(`${baseURL}/api/profiles/${profileId}?family=${family}`);
-  const detail = profileDetailSchema.parse(await response.json());
-  let release;
-  let seen;
-  const held = new Promise((resolve) => { release = resolve; });
-  const started = new Promise((resolve) => { seen = resolve; });
-  await page.route(`**/api/profiles/${profileId}?family=${family}`, async (route) => {
-    seen();
-    await held;
-    await route.fulfill({ json: detail });
+test("a selection survives paging, so the kept group can come from page two", async ({ page, queueFixture }) => {
+  await page.route("**/api/profiles?offset=*", (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+    return route.fulfill({ json: { ...catalog, total: 101, offset, profiles: offset ? [bench] : [edited] } });
   });
-  const first = page.locator(".profile-member").first();
-  const second = page.locator(".profile-member").nth(1);
-  try {
-    await first.locator(":scope > summary").click();
-    await started;
-    await second.locator(":scope > summary").click();
-    await expect(second).toContainText("No retained measurements for this workload yet.");
-  } finally { release(); }
-  await expect(first).not.toHaveAttribute("open");
-  await expect(second).toContainText("0 successful · 0 incomplete or failed");
-  await expect(second.locator(".measurement")).toHaveCount(0);
-  expect(await queueFixture.events()).toEqual([]);
+  await page.goto("/#learning");
+  await add(page, edited.label).click();
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await add(page, bench.label).click();
+  await expect(page.locator("#selection")).toContainText("To merge: 2 groups");
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await sheet(page).getByLabel("Keep").selectOption(bench.id);
+  const request = posted(page, `/api/profiles/${bench.id}/combine`);
+  await sheet(page).getByRole("button", { name: "Merge", exact: true }).click();
+  expect(combineSchema.parse((await request).postDataJSON())).toEqual({ revision, profileIds: [edited.id], families: [] });
+  await expect(page.locator("#profile-name")).toHaveText(bench.label);
+  expect(await queueFixture.events()).toEqual([["profiles", "combine", bench.id, "--json"]]);
 });
 
-const combineSchema = z.object({ revision: z.number().int(), profileIds: z.array(z.string().regex(/^[a-f0-9]{64}$/)), families: z.array(z.string().regex(/^[a-f0-9]{64}$/)) });
-const fixtureGroup = (number) => number.toString(16).padStart(64, "0");
-async function openGeneratedLearning(page) {
-  await openGroups(page);
-  await expect(page.getByRole("button", {name:"Workload 0",exact:true})).toBeVisible();
-}
-
-test("several groups merge in one confirmed transaction and retain destination identity", async ({ page, queueFixture }) => {
-  await queueFixture.update({profileCount:3});
-  await openGeneratedLearning(page);
-  for (let index=0;index<3;index++) await page.getByRole("checkbox",{name:`Select group: Workload ${index}`,exact:true}).check();
-  const panel=page.locator("#profile-combine");
-  await expect(panel).toContainText("3 selected");
-  await page.getByLabel("Destination group",{exact:true}).selectOption(fixtureGroup(2));
-  await page.getByRole("button",{name:"Merge selected…",exact:true}).click();
-  await expect(panel.locator(".confirmation")).toContainText("highest reservation floors");
-  expect(await queueFixture.events()).toEqual([]);
-  await page.getByRole("button",{name:"Keep selection",exact:true}).click();
-  await expect(page.getByRole("checkbox",{name:"Select group: Workload 0",exact:true})).toBeChecked();
-  await page.getByRole("button",{name:"Merge selected…",exact:true}).click();
-  const pending=page.waitForRequest(r=>r.method()==="POST"&&r.url().endsWith(`/api/profiles/${fixtureGroup(2)}/combine`));
-  await page.getByRole("button",{name:"Merge selected items",exact:true}).click();
-  expect(combineSchema.parse((await pending).postDataJSON())).toEqual({revision:4,profileIds:[fixtureGroup(0),fixtureGroup(1)],families:[]});
-  await expect(page.locator("#profile-name")).toHaveText("Workload 2");
-  await expect(page.locator(".profile-member")).toHaveCount(6);
-  await expect(page.locator("#profile-detail")).toContainText("15 successful runs");
-  await expect(panel).toBeHidden();
-  expect(await queueFixture.events()).toEqual([["profiles","combine",fixtureGroup(2),"--json"]]);
-  for (const width of [375,390,1280]) {await page.setViewportSize({width,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);}
+test("a merge that leaves the list below the open page shows the last page", async ({ page }) => {
+  const offsets = [];
+  let total = 101;
+  await page.route("**/api/profiles?offset=*", (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+    offsets.push(offset);
+    return route.fulfill({ json: { ...catalog, total, offset, profiles: offset >= total ? [] : offset ? [bench] : [edited] } });
+  });
+  await page.goto("/#learning");
+  await add(page, edited.label).click();
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await add(page, bench.label).click();
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await sheet(page).getByLabel("Keep").selectOption(bench.id);
+  await sheet(page).getByRole("button", { name: "Merge", exact: true }).click();
+  await expect(page.locator("#profile-name")).toHaveText(bench.label);
+  total = 100;
+  offsets.length = 0;
+  await page.getByRole("button", { name: "‹ Learning", exact: true }).click();
+  await expect(page.locator("#profiles-count")).toHaveText("1–1 of 100");
+  expect(offsets).toEqual([100, 0]);
 });
 
-test("a run plus a group moves the workload history and leaves its sibling independent", async ({ page, queueFixture }) => {
-  await openProfile(page);
-  await page.getByRole("button",{name:"Select this run’s workload",exact:true}).click();
-  await expect(page.locator("#profile-combine")).toContainText("1 selected");
-  await page.getByRole("button",{name:"‹ All learned workloads",exact:true}).click();
-  await page.getByRole("checkbox",{name:"Select group: Client build",exact:true}).check();
-  await page.getByLabel("Destination group",{exact:true}).selectOption(targetId);
-  await page.getByRole("button",{name:"Merge selected…",exact:true}).click();
-  const pending=page.waitForRequest(r=>r.method()==="POST"&&r.url().endsWith(`/api/profiles/${targetId}/combine`));
-  await page.getByRole("button",{name:"Merge selected items",exact:true}).click();
-  expect(combineSchema.parse((await pending).postDataJSON())).toEqual({revision:4,profileIds:[],families:["c".repeat(64)]});
-  await expect(page.locator("#profile-name")).toHaveText("Client build");
-  await expect(page.locator(".profile-member")).toHaveCount(2);
-  await expect(page.locator("#profile-detail")).toContainText("10 successful runs");
-  await page.getByRole("button",{name:"‹ All learned workloads",exact:true}).click();
-  await page.getByRole("button",{name:"Browser tests",exact:true}).click();
-  await expect(page.locator(".profile-member")).toHaveCount(1);
-  await expect(page.locator("#profile-members")).toContainText("Browser tests task 2");
-  await expect(page.locator("#profile-detail")).toContainText("0 successful runs");
-  expect(await queueFixture.events()).toEqual([["profiles","combine",targetId,"--json"]]);
-});
-
-test("bulk selections survive catalog pagination and find a destination beyond the first page", async ({ page, queueFixture }) => {
-  await queueFixture.update({profileCount:101});
-  await openGeneratedLearning(page);
-  await page.getByRole("checkbox",{name:"Select group: Workload 0",exact:true}).check();
-  await page.getByRole("button",{name:"Next",exact:true}).click();
-  await page.getByRole("checkbox",{name:"Select group: Workload 100",exact:true}).check();
-  await expect(page.locator("#profile-combine")).toContainText("2 selected");
-  await page.getByLabel("Find a destination group",{exact:true}).fill("Workload 100");
-  await page.getByRole("button",{name:"Find destination groups",exact:true}).click();
-  await page.getByLabel("Destination group",{exact:true}).selectOption(fixtureGroup(100));
-  await page.getByRole("button",{name:"Merge selected…",exact:true}).click();
-  await page.getByRole("button",{name:"Merge selected items",exact:true}).click();
-  await expect(page.locator("#profile-name")).toHaveText("Workload 100");
-  await expect(page.locator(".profile-member")).toHaveCount(4);
-  expect(await queueFixture.events()).toEqual([["profiles","combine",fixtureGroup(100),"--json"]]);
-});
-
-test("stale bulk merges preserve the selection and never apply partially", async ({ page, queueFixture }) => {
-  await openLearning(page);
-  await page.getByRole("checkbox",{name:"Select group: Browser tests",exact:true}).check();
-  await page.getByLabel("Destination group",{exact:true}).selectOption(targetId);
-  await page.getByRole("checkbox",{name:"Select group: Client build",exact:true}).check();
-  await queueFixture.update({profileRevision:5});
-  await page.getByRole("button",{name:"Merge selected…",exact:true}).click();
-  await page.getByRole("button",{name:"Merge selected items",exact:true}).click();
-  await expect(page.locator("#profiles-error")).toContainText("Learning changed");
-  await expect(page.locator("#profile-combine")).toContainText("2 selected");
-  await expect(page.getByRole("checkbox",{name:"Select group: Browser tests",exact:true})).toBeChecked();
-  expect(await queueFixture.events()).toEqual([]);
-  await page.getByRole("button",{name:"Clear selection",exact:true}).click();
-  await expect(page.locator("#profile-combine")).toBeHidden();
-});
-
-test("long selected group names wrap in the merge review on a narrow phone", async ({ page, queueFixture }) => {
-  const label="x".repeat(120);
-  await queueFixture.update({profileFloors:{label}});
-  await page.setViewportSize({width:375,height:844});
-  await openGroups(page);
-  await page.getByRole("checkbox",{name:`Select group: ${label}`,exact:true}).check();
-  await page.getByLabel("Destination group",{exact:true}).selectOption(targetId);
-  await page.getByRole("button",{name:"Merge selected…",exact:true}).click();
-  await expect(page.locator("#profile-combine .confirmation")).toContainText(label);
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  expect(await queueFixture.events()).toEqual([]);
-});
-
-const profileRequests = (page) => {
-  const urls = [];
-  page.on("request", (request) => { if (request.url().includes("/api/profiles?")) urls.push(new URL(request.url()).searchParams); });
-  return urls;
-};
-
-test("learning drills from projects through operations to groups with a working breadcrumb", async ({ page, queueFixture }) => {
-  const requests = profileRequests(page);
-  await page.goto("/");
-  await page.getByRole("button", { name: "Learned workloads", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Projects");
-  const rows = page.locator("#profiles-list .job-card");
-  await expect(rows).toHaveText([/Sample app.*11 workloads · 6 groups · 36 runs/, /Sample service.*10 workloads · 6 groups · 36 runs/, /Other projects.*2 workloads · 2 groups · 12 runs.*Covers 2 smaller projects/]);
-  await expect(page.locator("#profiles-breadcrumb")).toBeHidden();
-  await expect(page.locator("#profiles-pager")).toBeHidden();
-  expect(requests.map((query) => query.get("hierarchy"))).toEqual(["true"]);
-
-  await page.getByRole("button", { name: "Sample service", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Operations in Sample service");
-  await expect(page.locator("#profiles-level")).toBeFocused();
-  await expect(page.locator("#announcement")).toHaveText("Operations in Sample service");
-  await expect(rows.first()).toContainText("All operations10 workloads · 6 groups · 36 runs");
-  await expect(page.getByRole("button", { name: "Full tests", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Other", exact: true })).toBeVisible();
-  await expect(page.locator("#profiles-breadcrumb")).toHaveAttribute("aria-label", "Learned workload location");
-  await expect(page.locator("#profiles-breadcrumb [aria-current=page]")).toHaveText("Sample service");
-
-  await page.getByRole("button", { name: "Tests", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Groups");
-  await expect(page.locator("#profiles-breadcrumb")).toHaveText("All projects/Sample service/Tests");
-  await expect(page.locator("#profiles-list .job-card")).toHaveText([/API tests/]);
-  await expect(page.locator("#profiles-pager")).toBeVisible();
-  expect(Object.fromEntries(requests.at(-1))).toEqual({ offset: "0", limit: "100", query: "", project: "Sample service", operation: "tests" });
-
-  await page.locator("#profiles-breadcrumb").getByRole("button", { name: "Sample service", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Operations in Sample service");
-  await page.locator("#profiles-breadcrumb").getByRole("button", { name: "All projects", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Projects");
-  await expect(rows).toHaveCount(3);
-
-  await page.getByRole("button", { name: "Other projects", exact: true }).click();
-  await page.getByRole("button", { name: "Build", exact: true }).click();
-  await expect(page.locator("#profiles-list .job-card")).toHaveText([/Docs build/]);
-  expect(Object.fromEntries(requests.at(-1))).toEqual({ offset: "0", limit: "100", query: "", otherProjects: "true", operation: "build" });
-  for (const width of [390, 1280]) {
-    await page.setViewportSize({ width, height: 844 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  }
-  expect(await queueFixture.events()).toEqual([]);
-});
-
-test("search is global, clearing it returns to the level, and a group's detail returns to its page", async ({ page, queueFixture }) => {
-  await queueFixture.update({ profileCount: 101 });
-  const requests = profileRequests(page);
-  await openGroups(page);
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.locator("#profiles-count")).toHaveText("101–101 of 101 groups");
-  await page.getByRole("button", { name: "Workload 100", exact: true }).click();
-  await expect(page.locator("#profile-name")).toHaveText("Workload 100");
-  await page.getByRole("button", { name: "‹ All learned workloads", exact: true }).click();
-  await expect(page.locator("#profiles-count")).toHaveText("101–101 of 101 groups");
-  expect(requests.at(-1).get("project")).toBe("Sample app");
-  expect(requests.at(-1).get("offset")).toBe("100");
-
-  await page.getByLabel("Find a workload", { exact: true }).fill("Workload 7");
-  await page.getByRole("button", { name: "Search", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Search results");
-  await expect(page.locator("#profiles-breadcrumb")).toBeHidden();
-  expect(Object.fromEntries(requests.at(-1))).toEqual({ offset: "0", limit: "100", query: "Workload 7" });
-  await page.getByLabel("Find a workload", { exact: true }).fill("");
-  await page.getByRole("button", { name: "Search", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Groups");
-  await expect(page.locator("#profiles-breadcrumb")).toHaveText("All projects/Sample app/All operations");
-  await expect(page.locator("#profiles-count")).toHaveText("1–100 of 101 groups");
-});
-
-test("a slow response from an earlier level cannot replace a later level", async ({ page, queueFixture }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Learned workloads", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Sample app", exact: true })).toBeVisible();
-  let release = () => {};
-  const held = new Promise((resolve) => { release = resolve; });
-  const empty = { revision: 4, total: 0, limit: 100, projects: [], controllerAppliedRevision: 3, controllerStatus: "Late" };
-  await page.route("**/api/profiles?hierarchy=*", async (route) => { await held; await route.fulfill({ contentType: "application/json", body: JSON.stringify(empty) }); }, { times: 1 });
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await page.getByRole("button", { name: "Sample app", exact: true }).click();
-  await expect(page.getByRole("button", { name: "All operations", exact: true })).toBeVisible();
-  release();
-  await expect(page.locator("#profiles-controller")).not.toContainText("Late");
-  await page.getByRole("button", { name: "All operations", exact: true }).click();
-  await expect(page.locator("#profiles-list")).toContainText("Browser tests");
-  expect(await queueFixture.events()).toEqual([]);
-});
-
-test("a project or operation with nothing left shows an empty state with a way back", async ({ page, queueFixture }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Learned workloads", exact: true }).click();
-  await page.getByRole("button", { name: "Sample service", exact: true }).click();
-  await page.getByRole("button", { name: "Tests", exact: true }).click();
-  await expect(page.locator("#profiles-list")).toContainText("API tests");
-  await queueFixture.update({ profiles: {} });
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await expect(page.locator("#profiles-list")).toContainText("Nothing is left here.");
-  await expect(page.locator("#profiles-error")).toBeHidden();
-  await page.getByRole("button", { name: "Back to all projects", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Projects");
-  await expect(page.locator("#profiles-list")).toContainText("Your Mac has not learned any workloads yet");
-});
-
-const summary = (id, label, project, memberCount) => ({ profile: { id: id.repeat(64), label, project, operation: "tests", memberCount, variantCount: 1, successCount: 1, incompleteCount: 0, peakMemoryBytes: 1, peakCpuCores: 1, lastRunAt: null, memoryFloorBytes: null, cpuFloorCores: null } });
-const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-
-test("a very long project name wraps in the breadcrumb on a narrow phone", async ({ page, queueFixture }) => {
-  const project = "p".repeat(120);
-  await queueFixture.update({ profiles: { a: summary("a", "Long group", project, 3) } });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Learned workloads", exact: true }).click();
-  await page.getByRole("button", { name: project, exact: true }).click();
-  expect(await noOverflow(page)).toBe(true);
-  await page.getByRole("button", { name: "All operations", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Groups");
-  await expect(page.locator("#profiles-breadcrumb")).toContainText(project);
-  expect(await noOverflow(page)).toBe(true);
-});
-
-test("a project folded away by a merge still lists its groups instead of a false empty state", async ({ page, queueFixture }) => {
-  const requests = profileRequests(page);
-  await queueFixture.update({ profiles: { a: summary("a", "Big app build", "Big app", 3) } });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Learned workloads", exact: true }).click();
-  await page.getByRole("button", { name: "Big app", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Operations in Big app");
-  await queueFixture.update({ profiles: { a: summary("a", "Big app build", "Big app", 2) } });
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await expect(page.locator("#profiles-list")).toContainText("Big app build");
-  await expect(page.locator("#profiles-list")).not.toContainText("no longer");
-  expect(requests.at(-1).get("project")).toBe("Big app");
-  // The folded project has no operations level, so its crumb leaves for the projects instead of looping back here.
-  await page.locator("#profiles-breadcrumb").getByRole("button", { name: "Big app", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Projects");
-  await expect(page.getByRole("button", { name: "Other projects", exact: true })).toBeVisible();
-});
-
-test("a page past the end after a merge shows the last page, not an empty one", async ({ page, queueFixture }) => {
-  await queueFixture.update({ profileCount: 101 });
-  await openGroups(page);
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.locator("#profiles-count")).toHaveText("101–101 of 101 groups");
-  await queueFixture.update({ profileCount: 100 });
-  await page.getByRole("button", { name: "Refresh learning", exact: true }).click();
-  await expect(page.locator("#profiles-count")).toHaveText("1–100 of 100 groups");
-  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
-});
-
-test("a failed group load leaves no placeholder, stale count or Next button", async ({ page, queueFixture }) => {
-  await queueFixture.update({ profileCount: 150 });
-  await openGroups(page);
-  await expect(page.locator("#profiles-count")).toHaveText("1–100 of 150 groups");
-  await page.route("**/api/profiles?offset=*", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "Unavailable" }) }), { times: 1 });
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.locator("#profiles-error")).toBeVisible();
-  await expect(page.locator("#profiles-list")).not.toContainText("Loading");
-  await expect(page.locator("#profiles-count")).toHaveText("");
-  await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
-});
-
-test("a search replaces the previous level at once, moves focus and announces itself", async ({ page, queueFixture }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "Learned workloads", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Sample app", exact: true })).toBeVisible();
-  let release = () => {};
-  const held = new Promise((resolve) => { release = resolve; });
-  await page.route("**/api/profiles?offset=*", async (route) => { await held; await route.continue(); }, { times: 1 });
-  await page.getByLabel("Find a workload", { exact: true }).fill("tests");
-  await page.getByRole("button", { name: "Search", exact: true }).click();
-  await expect(page.locator("#profiles-level")).toHaveText("Search results");
-  await expect(page.locator("#profiles-level")).toBeFocused();
-  await expect(page.locator("#announcement")).toHaveText("Search results");
-  await expect(page.getByRole("button", { name: "Sample app", exact: true })).toHaveCount(0);
-  release();
-  await expect(page.locator("#profiles-list")).toContainText("API tests");
-  expect(await queueFixture.events()).toEqual([]);
+test("a workload whose own group is merged too is sent once", async ({ page }) => {
+  await openGroup(page);
+  await page.locator("#profile-members").getByRole("button", { name: /^Add to merge/ }).first().click();
+  await page.getByRole("button", { name: "‹ Learning", exact: true }).click();
+  await add(page, edited.label).click();
+  await add(page, bench.label).click();
+  // It moves with its group, so it is not counted on its own.
+  await expect(page.locator("#selection-summary")).toHaveText("To merge: 2 groups");
+  await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await expect(sheet(page)).toContainText("Merge 2 items?");
+  await sheet(page).getByLabel("Keep").selectOption(bench.id);
+  await expect(sheet(page).getByRole("listitem")).toHaveText([`Workload: ${detail.members[0].label} (moves with its group)`, `Group: ${edited.label}`, `Group: ${bench.label} (kept)`]);
+  const request = posted(page, `/api/profiles/${bench.id}/combine`);
+  await sheet(page).getByRole("button", { name: "Merge", exact: true }).click();
+  expect(combineSchema.parse((await request).postDataJSON())).toEqual({ revision, profileIds: [edited.id], families: [] });
 });

@@ -2,7 +2,7 @@
 # Run only simulated jobs in a separate graphical fixture executable.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-report=${1:?Usage: native/tests/run-menu-bar-ui-tests.sh OUTPUT.json [--require-foreground] [--require-system-events] [--interaction-regressions] [--settings-chevron]}
+report=${1:?Usage: native/tests/run-menu-bar-ui-tests.sh OUTPUT.json [--require-foreground] [--require-system-events] [--interaction-regressions]}
 shift
 report="$(cd -- "$(dirname -- "$report")" && pwd)/$(basename -- "$report")"
 temporary=$(mktemp -d)

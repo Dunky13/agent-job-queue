@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
 type Controller struct {
@@ -27,6 +30,14 @@ type Controller struct {
 	learningScopes map[string]profileIdentity
 	scopesChecked  time.Time
 	retryHistory   time.Time
+
+	// Resource hogs: the latest app sample, taken only while the Mac is short of
+	// resources. blockedSince is when waiting jobs were first held for that.
+	readApps     func() ([]census.AppProcess, error)
+	blockedSince time.Time
+	hogs         []wire.Hog
+	hogsSampled  time.Time
+	hogsFailing  bool
 }
 
 // controllerInterval is how often the controller samples and decides.
@@ -74,7 +85,7 @@ func NewController(g *Gate, sampler *ResourceSampler, store *ProfileStore) (*Con
 			return nil, e
 		}
 	}
-	return &Controller{gate: g, sampler: sampler, store: store, boot: boot, brake: newSwapBrake(), runs: map[string]Object{}, finalized: map[string]bool{}, groups: map[string]int{}, learningScopes: map[string]profileIdentity{}}, nil
+	return &Controller{gate: g, sampler: sampler, store: store, boot: boot, brake: newSwapBrake(), runs: map[string]Object{}, finalized: map[string]bool{}, groups: map[string]int{}, learningScopes: map[string]profileIdentity{}, readApps: readApps}, nil
 }
 func (c *Controller) SampleRun(id int, value string, marker, host, prediction Object, finished bool) (Object, error) {
 	run := c.runs[value]
@@ -389,9 +400,11 @@ func (c *Controller) Tick() (Object, error) {
 					run["durationSeconds"] = ended - metric(run["started"])
 				}
 				metrics := Object{"memoryBytes": run["peakMemoryBytes"], "cpuSeconds": run["cpuSeconds"], "cpuCores": run["peakCpuCores"], "durationSeconds": run["durationSeconds"], "sampledAt": observedAt, "features": description["learningFeatures"], "started": run["started"]}
-				if created, ok := resourceTimestamp(task["created_at"]); ok {
+				// Queue advice reads waits for the parallel limit only.
+				if created, ok := resourceTimestamp(task["created_at"]); ok && snapshotSharesLimit(snapshot, taskLane(task)) {
 					metrics["created"] = created
 				}
+				metrics["cancelled"] = task["cancelled"]
 				if !c.finalized[value] {
 					code, codeError := ResultCode(details["result"])
 					var codePtr *int
@@ -438,6 +451,7 @@ func (c *Controller) Tick() (Object, error) {
 		entry.resources["prediction"] = prediction
 		entry.resources["learning"] = collection.matches[i]
 	}
+	// Sampled before the scheduling locks, so a slow ps never holds them.
 	configuration, e := SchedulingSettings(g)
 	if e != nil {
 		return nil, e
@@ -446,6 +460,7 @@ func (c *Controller) Tick() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
+	c.sampleHogs(host, settings, len(active) > 0, time.Now())
 	reason := "Resource predictions are ready"
 	if configuration["mode"] == "fixed" {
 		reason = "Collecting workload history"
@@ -503,6 +518,7 @@ func (c *Controller) Tick() (Object, error) {
 		return nil, e
 	}
 	candidates, selected, leaseDecisions := pass.candidates, pass.selected, pass.leases
+	c.noteShortage(configuration["mode"] == "adaptive", candidates, leaseDecisions, time.Now())
 	grants, currentTasks := pass.grants, obj(current["tasks"])
 	// Every mode learns. Fixed mode records the decision adaptive would make.
 	// Rows an older build wrote as "shadow" stay in the history, unread.
@@ -574,7 +590,8 @@ func (c *Controller) Tick() (Object, error) {
 	unlockScheduling()
 	schedulingLocked = false
 	if boolean(host["complete"]) {
-		queueMemory := 0.0
+		// A held lease is queue work: it counts at its reservation, unmeasured.
+		queueMemory := pass.leaseMemory
 		for _, job := range active {
 			queueMemory += metric(obj(job["observed"])["memoryBytes"])
 		}
@@ -674,6 +691,7 @@ type admissionPass struct {
 	leases                    Object
 	// What this pass counted against the limit, for host history.
 	occupied, waiting, limit int
+	leaseMemory              float64
 }
 
 // admit orders the candidates, adds queued leases, and records a decision for
@@ -753,7 +771,7 @@ func (c *Controller) admit(pass *admissionPass) error {
 			occupied++
 		}
 	}
-	pass.occupied, pass.limit = occupied, limit
+	pass.occupied, pass.limit, pass.leaseMemory = occupied, limit, held.memoryBytes
 	// The daemon's lane counts include started work; a grant still counts
 	// against its lane until the daemon has started it.
 	pendingByLane := map[string]int{}
@@ -1022,7 +1040,11 @@ func unknownReservation() Object {
 }
 func (c *Controller) status(configuration, host, jobs Object, revision int, available, ready, over bool, reason string) Object {
 	brake := Object{"engaged": c.brake.engaged, "reason": c.brake.reason}
-	return Object{"mode": configuration["mode"], "generation": configuration["generation"], "boot": c.boot, "sampledAt": resourceNow(), "updatedAt": time.Now().UTC().Format(time.RFC3339Nano), "learningRevision": revision, "available": available, "admissionReady": ready, "brake": brake, "floorOverHeadroom": over, "reason": reason, "host": host, "jobs": jobs}
+	value := Object{"mode": configuration["mode"], "generation": configuration["generation"], "boot": c.boot, "sampledAt": resourceNow(), "updatedAt": time.Now().UTC().Format(time.RFC3339Nano), "learningRevision": revision, "available": available, "admissionReady": ready, "brake": brake, "floorOverHeadroom": over, "reason": reason, "host": host, "jobs": jobs}
+	if c.hogs != nil {
+		value["hogs"] = c.hogs
+	}
+	return value
 }
 
 // floorOverHeadroom reports that queue jobs are running while the Mac has less

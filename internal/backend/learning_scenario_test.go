@@ -268,6 +268,13 @@ const learningFixtureDirectory = "../../native/tests/fixtures"
 func TestLearningContractGolden(t *testing.T) {
 	outputs := learningScenario(t)
 	outputs["significance"] = significanceScenario(t)
+	for name, store := range map[string]*ProfileStore{"advice": adviceHistory(t, "fixed", 32, 4*GiB, 10), "advice-empty": fixtureProfileStore(t)} {
+		output, e := json.Marshal(mustAdvice(t, store))
+		if e != nil {
+			t.Fatal(e)
+		}
+		outputs[name] = output
+	}
 	for name, output := range outputs {
 		var indented bytes.Buffer
 		if e := json.Indent(&indented, bytes.TrimSpace(output), "", "  "); e != nil {
