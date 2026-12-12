@@ -1,0 +1,308 @@
+package backend
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
+)
+
+const (
+	hogInterval     = 15 * time.Second
+	hogBlockedAfter = 2 * time.Minute
+	hogFootprints   = 20
+	hogLimit        = 8
+)
+
+// hogCategory is one row of the matching table; the first category with a
+// matching path pattern wins. Patterns match ps's whole comm, not its basename.
+type hogCategory struct {
+	id, label, suggestion string
+	patterns              []string
+}
+
+// hogCategories is the built-in table. The agents row's patterns come from the
+// runner registry, and its suggestion is worded with the session count.
+var hogCategories = []hogCategory{
+	{"containers", "Containers and VMs", "Stop idle containers (docker ps, then docker stop) or shut down unused VMs. Docker's memory limit is in Docker Desktop > Settings > Resources > Memory.",
+		[]string{"*/Docker.app/*", "*com.docker.*", "*/OrbStack.app/*", "*/limactl", "*/colima", "*com.apple.Virtualization.VirtualMachine*", "*/UTM.app/*", "*/Parallels Desktop.app/*", "*/VMware Fusion.app/*"}},
+	{"simulators", "Simulators and emulators", "Shut down unused simulators (xcrun simctl shutdown all) or emulators (adb emu kill).",
+		[]string{"*/Simulator.app/*", "*/CoreSimulator/*", "*launchd_sim*", "*/Android/sdk/emulator/*", "*/emulator/qemu/*"}},
+	{"agents", "Agent sessions", "", nil},
+	{"browsers", "Browsers", "Close unused tabs or windows.",
+		[]string{"*/Safari.app/*", "*/Google Chrome*.app/*", "*/Firefox.app/*", "*/Arc.app/*", "*/Microsoft Edge.app/*"}},
+	{"ides", "IDEs", "Pause indexing or close unused projects.",
+		[]string{"*/Xcode.app/*", "*/Visual Studio Code.app/*", "*/Cursor.app/*", "*/Android Studio*.app/*", "*/IntelliJ IDEA*.app/*", "*/PyCharm*.app/*", "*/WebStorm*.app/*", "*/GoLand*.app/*", "*/CLion*.app/*", "*/Rider*.app/*", "*/RubyMine*.app/*", "*/PhpStorm*.app/*", "*/DataGrip*.app/*", "*/RustRover*.app/*"}},
+}
+
+// xcodeToolchain holds git, clang, ld and the rest, which are not Xcode the app.
+const xcodeToolchain = "/Xcode.app/Contents/Developer/"
+
+// processProbe reads what ps cannot say. Each lookup may come back empty.
+type processProbe struct {
+	footprint func(pid int) (int64, bool)
+	// path is the kernel's executable path, which a process cannot rewrite.
+	path func(pid int) string
+	// responsible is the app a helper process, such as a web view, works for.
+	responsible func(pid int) int
+}
+
+var systemProbe = processProbe{processFootprint, processPath, responsiblePID}
+
+func readApps() ([]census.AppProcess, error) { return listApps(psOutput) }
+
+// listApps runs both listings at once, so a tick waits for one ps timeout, not two.
+func listApps(ps func(arguments ...string) (string, error)) ([]census.AppProcess, error) {
+	var names string
+	var namesError error
+	var wait sync.WaitGroup
+	wait.Go(func() { names, namesError = ps("-axo", census.NameColumns) })
+	listing, listingError := ps("-axwwo", census.AppColumns)
+	wait.Wait()
+	if err := errors.Join(listingError, namesError); err != nil {
+		return nil, err
+	}
+	return census.Apps(listing, names)
+}
+
+// shortOfResources is when hogs are worth naming: the floor runs over the
+// headroom (floorOverHeadroom), or waiting jobs have been held for headroom,
+// pressure or the swap brake for a while.
+func shortOfResources(host Object, settings ResourceSettings, running bool, blockedSince, now time.Time) bool {
+	return floorOverHeadroom(host, running, settings) ||
+		!blockedSince.IsZero() && now.Sub(blockedSince) >= hogBlockedAfter
+}
+
+// noteShortage tracks how long waiting work has been held for resources. Only
+// adaptive scheduling holds work, so other modes never accumulate.
+func (c *Controller) noteShortage(adaptive bool, candidates []schedulerCandidate, leases Object, now time.Time) {
+	held := false
+	for _, entry := range candidates {
+		held = held || !entry.lease && resourceShortages[text(obj(entry.resources["decision"])["reason"])]
+	}
+	for _, lease := range leases {
+		held = held || resourceShortages[text(obj(obj(lease)["decision"])["reason"])]
+	}
+	switch {
+	case !adaptive || !held:
+		c.blockedSince = time.Time{}
+	case c.blockedSince.IsZero():
+		c.blockedSince = now
+	}
+}
+
+// sampleHogs refreshes the hog list while the Mac is short of resources and
+// drops it otherwise. A failed sample only hides the list: it is advice, and
+// must never hold admissions.
+func (c *Controller) sampleHogs(host Object, settings ResourceSettings, running bool, now time.Time) {
+	if !shortOfResources(host, settings, running, c.blockedSince, now) {
+		c.hogs, c.hogsSampled, c.hogsFailing = nil, time.Time{}, false
+		return
+	}
+	if now.Sub(c.hogsSampled) < hogInterval {
+		return
+	}
+	c.hogsSampled, c.hogs = now, nil
+	processes, err := c.readApps()
+	var queued map[int]bool
+	if err == nil {
+		queued, err = queueProcessGroups(c.gate)
+	}
+	if err != nil {
+		// Once per run of failures: the next sample is only seconds away.
+		if !c.hogsFailing {
+			fmt.Fprintln(os.Stderr, "Resource hog sample failed:", err)
+		}
+		c.hogsFailing = true
+		return
+	}
+	c.hogsFailing = false
+	// A broken registry still returns the built-ins; "agents status" reports it.
+	runners, _ := integrationRunners()
+	var agents []string
+	for _, runner := range runners {
+		agents = append(agents, runner.ProcessPatterns...)
+	}
+	c.hogs = groupHogs(processes, agents, queued, metric(host["totalMemoryBytes"]), os.Getuid(), systemProbe)
+}
+
+// nameHogs points advice that blames other apps at the largest hog groups the
+// controller is showing now, so the operator knows where to free memory.
+func nameHogs(advice wire.Advice, hogs []wire.Hog) wire.Advice {
+	if !advice.OtherAppsPressure || len(hogs) == 0 {
+		return advice
+	}
+	names := []string{}
+	for _, hog := range hogs[:min(len(hogs), 3)] {
+		names = append(names, fmt.Sprintf("%s %.1f GiB", hog.Name, float64(hog.MemoryBytes)/float64(GiB)))
+	}
+	advice.Reason += " Largest now: " + strings.Join(names, ", ") + "."
+	return advice
+}
+
+// queueProcessGroups are the process groups of the queue's own jobs, one per
+// execution receipt.
+func queueProcessGroups(g *Gate) (map[int]bool, error) {
+	paths, err := filepath.Glob(filepath.Join(g.Receipts, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	groups := map[int]bool{}
+	for _, path := range paths {
+		receipt, err := ReadPrivate(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if pgid, ok := integer(receipt["pgid"]); ok {
+			groups[pgid] = true
+		}
+	}
+	return groups, nil
+}
+
+func pathPatterns(patterns []string) []*regexp.Regexp {
+	compiled := make([]*regexp.Regexp, len(patterns))
+	for i, pattern := range patterns {
+		compiled[i] = regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$")
+	}
+	return compiled
+}
+
+// appBundle names the outermost .app bundle of the kernel's executable path, or "".
+func appBundle(path string) string {
+	before, _, found := strings.Cut(path, ".app/")
+	if !found || strings.Contains(path, xcodeToolchain) {
+		return ""
+	}
+	return before[strings.LastIndexByte(before, '/')+1:]
+}
+
+// groupHogs groups processes by app and keeps the groups large enough to name.
+// Only the category, a bundle, kernel or category name, and totals leave it.
+// What an agent session started counts toward it, unless it is a queue job or
+// matches a category of its own. A web view counts toward the app that opened it.
+func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroups map[int]bool, totalMemory float64, uid int, probe processProbe) []wire.Hog {
+	compiled := make([][]*regexp.Regexp, len(hogCategories))
+	for i, category := range hogCategories {
+		if category.id == "agents" {
+			compiled[i] = pathPatterns(agentPatterns)
+			continue
+		}
+		compiled[i] = pathPatterns(category.patterns)
+	}
+	// The largest same-user processes get their physical footprint.
+	processes = slices.Clone(processes)
+	slices.SortFunc(processes, func(a, b census.AppProcess) int { return cmp.Compare(b.RSSBytes, a.RSSBytes) })
+	refined := 0
+	for i := range processes {
+		if refined == hogFootprints {
+			break
+		}
+		if processes[i].UID != uid {
+			continue
+		}
+		refined++
+		if bytes, ok := probe.footprint(processes[i].PID); ok {
+			processes[i].RSSBytes = bytes
+		}
+	}
+	type key struct{ category, name string }
+	byPID, matched, agents := map[int]census.AppProcess{}, map[int]key{}, map[int]key{}
+	for _, process := range processes {
+		byPID[process.PID] = process
+		if queueGroups[process.PGID] {
+			matched[process.PID] = key{"queue", "Queue jobs"}
+			continue
+		}
+		for i, category := range hogCategories {
+			if category.id == "ides" && strings.Contains(process.Command, xcodeToolchain) {
+				continue
+			}
+			if slices.ContainsFunc(compiled[i], func(pattern *regexp.Regexp) bool { return pattern.MatchString(process.Command) }) {
+				matched[process.PID] = key{category.id, cmp.Or(appBundle(probe.path(process.PID)), category.label)}
+				if category.id == "agents" {
+					agents[process.PID] = matched[process.PID]
+				}
+				break
+			}
+		}
+	}
+	// session is the outermost agent session that started a process.
+	session := func(process census.AppProcess) (id key, found bool) {
+		// The depth bound keeps a reused PID from looping.
+		for parent, depth := process.PPID, 0; parent > 1 && depth < 64; parent, depth = byPID[parent].PPID, depth+1 {
+			if outer, ok := agents[parent]; ok {
+				id, found = outer, true
+			}
+		}
+		return id, found
+	}
+	groups, sessionCounts := map[key]*wire.Hog{}, map[key]int{}
+	for _, process := range processes {
+		// A web view runs as a system service; it is identified as its app.
+		subject := process
+		if strings.Contains(process.Command, "/com.apple.WebKit.") {
+			if owner, ok := byPID[probe.responsible(process.PID)]; ok {
+				subject = owner
+			}
+		}
+		id, found := matched[subject.PID]
+		_, agent := agents[subject.PID]
+		if !found || agent {
+			if outer, ok := session(subject); ok {
+				id, found = outer, true
+			} else if agent && subject.PID == process.PID {
+				sessionCounts[id]++
+			}
+		}
+		if !found {
+			id = key{"other", cmp.Or(appBundle(probe.path(subject.PID)), subject.Name, "Unnamed process")}
+		}
+		group := groups[id]
+		if group == nil {
+			group = &wire.Hog{Category: id.category, Name: id.name}
+			groups[id] = group
+		}
+		group.Processes++
+		group.MemoryBytes += process.RSSBytes
+		group.CPUCores += process.CPUPercent / 100
+	}
+	memoryFloor := min(float64(GiB), totalMemory*.1)
+	hogs := []wire.Hog{}
+	for id, group := range groups {
+		if float64(group.MemoryBytes) < memoryFloor && group.CPUCores < 1 {
+			continue
+		}
+		group.CPUCores = math.Round(group.CPUCores*100) / 100
+		for _, category := range hogCategories {
+			if category.id == id.category {
+				group.Suggestion = category.suggestion
+			}
+		}
+		if count := sessionCounts[id]; count > 0 {
+			sessions := "1 session uses"
+			if count != 1 {
+				sessions = fmt.Sprintf("%d sessions use", count)
+			}
+			group.Suggestion = fmt.Sprintf("%s %.1f GiB: close idle sessions.", sessions, float64(group.MemoryBytes)/float64(GiB))
+		}
+		hogs = append(hogs, *group)
+	}
+	slices.SortFunc(hogs, func(a, b wire.Hog) int {
+		return cmp.Or(cmp.Compare(b.MemoryBytes, a.MemoryBytes), cmp.Compare(a.Category, b.Category), cmp.Compare(a.Name, b.Name))
+	})
+	return hogs[:min(len(hogs), hogLimit)]
+}

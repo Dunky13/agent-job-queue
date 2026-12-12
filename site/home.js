@@ -201,7 +201,6 @@ function start() {
   /* ---------- static strips for modes ---------- */
   const STRIPS = { // row, start, length, ghost start (delayed block), halo
     fixed: [[0, 4, 80, 0], [1, 14, 80, 0], [2, 84, 80, 30]],
-    learn: [[0, 4, 80, 0, 1], [1, 14, 80, 0, 1], [2, 84, 80, 30, 1]],
     adaptive: [[0, 4, 80, 0, 1], [1, 14, 80, 0, 1], [2, 150, 80, 30, 1]]
   };
   document.querySelectorAll("[data-strip]").forEach(s => STRIPS[s.dataset.strip].forEach(([r, x, w, gx, halo]) => {

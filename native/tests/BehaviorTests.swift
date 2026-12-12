@@ -35,7 +35,8 @@ actor IntegrationFixture {
         }
         return try JSONEncoder().encode(AgentIntegrationSnapshot(runners: [
             AgentRunnerConfiguration(id: "codex", name: "Codex", path: "~/.codex/AGENTS.md", configured: configured.contains("codex"), error: nil),
-            AgentRunnerConfiguration(id: "claude", name: "Claude Code", path: "~/.claude/CLAUDE.md", configured: configured.contains("claude"), error: nil)
+            AgentRunnerConfiguration(id: "claude", name: "Claude Code", path: "~/.claude/CLAUDE.md", configured: configured.contains("claude"), error: nil),
+            AgentRunnerConfiguration(id: "gemini", name: "Gemini CLI", path: "~/.gemini/GEMINI.md", configured: configured.contains("gemini"), error: nil)
         ], instruction: "Shared queue instructions"))
     }
 }
@@ -57,8 +58,8 @@ struct BehaviorTests {
     @MainActor static func main() async throws {
         try checkMenuBarBehavior(check)
         try checkLaneStatusDecoding(check)
-        try checkQueueRowSummaries(check)
         try checkJobStates(check)
+        try checkFlowLayout(check)
         let fixture = QueueFixture(arguments: CommandLine.arguments)
         let coordinator = fixture.coordinator()
         let store = coordinator.store
@@ -66,6 +67,11 @@ struct BehaviorTests {
             throw ClientError.message("Native behavior tests require --fixture JSONFILE with a waiting job.")
         }
         try await checkFinishedRowsRedraw(coordinator.routes, original, check)
+        try checkMainWindowActivation(coordinator, check)
+        try await checkPageTitles(coordinator, check)
+        // Its own fixture, so its recorded changes stay out of the queue checks below.
+        let settingsFixture = QueueFixture(arguments: CommandLine.arguments)
+        try await checkSettingsRoundTrip(settingsFixture, settingsFixture.coordinator(), check)
         let navigation = QueueNavigation()
         let paused = QueueSnapshot(updatedAt: original.updatedAt,
             queue: QueueSummary(status: "paused", limit: original.queue.limit, running: 0,
@@ -80,10 +86,6 @@ struct BehaviorTests {
         navigation.show(queued)
         navigation.back()
         try check(navigation.selected == nil, "Done returns to queue navigation")
-        navigation.show(queued)
-        try check(navigation.dismiss() && navigation.selected == nil && !navigation.dismiss(), "Escape leaves details, then the popover")
-        navigation.request(.cancel, job: queued)
-        try check(navigation.dismiss() && navigation.confirmation == nil && !navigation.dismiss(), "Escape declines a confirmation, then the popover")
         for kind in [QueueConfirmationKind.start, .cancel] {
             let before = fixture.changes.count
             navigation.request(kind, job: queued)
@@ -209,7 +211,7 @@ struct BehaviorTests {
             (.drain(minutes: 120), ["drain", "--for", "120m"], "Draining for 2 hours. New jobs are not accepted; queued and running jobs are unaffected.", false),
             (.undrain, ["undrain", "--keep-paused"], "Drain removed. New jobs are accepted.", false),
             (.limit(3), ["limit", "3"], "Parallel job limit changed to 3.", false),
-            (.scheduling(.shadow), ["scheduling", "shadow"], "Scheduling changed to Learn only.", false)]
+            (.scheduling(.fixed), ["scheduling", "fixed"], "Scheduling changed to Fixed.", false)]
         for (action, arguments, notice, confirms) in sent {
             try check(action.command.arguments == arguments, "\(action.name) sends its controller arguments")
             try check(action.notice == notice, "\(action.name) shows its notice")
@@ -287,10 +289,11 @@ struct BehaviorTests {
         let integrationFixture = IntegrationFixture()
         let integration = AgentIntegrationStore(command: { try await integrationFixture.load($0.arguments) })
         let initialIntegrationCalls = await integrationFixture.calls
-        try check(initialIntegrationCalls.isEmpty && !integration.canSave && QueueAppAction.settings.contains(.integration),
+        try check(initialIntegrationCalls.isEmpty && !integration.canSave && AppDestination.settings.contains(.agents),
             "Agent integration remains opt-in through settings and performs no implicit I/O")
         await integration.refresh()
         try check(integration.selected.isEmpty && !integration.canSave, "Integration starts with no runners selected")
+        try check(integration.snapshot?.runners.map(\.id) == ["codex", "claude", "gemini"], "Integration accepts any runner list")
         integration.select("codex", enabled: true)
         await integrationFixture.holdNextMutation()
         let saving = integration.save()
@@ -312,7 +315,14 @@ struct BehaviorTests {
         await integrationFixture.failSecondRunner()
         await integration.save()?.value
         try check(integration.error != nil && integration.notice == nil && !integration.isBusy, "Partial failure is explained without a success notice")
-        try check(integration.snapshot?.runners.first?.configured == true && integration.snapshot?.runners.last?.configured == false, "Partial failure reconciles actual per-runner state")
+        try check(integration.snapshot?.runners.first?.configured == true && integration.snapshot?.runners[1].configured == false, "Partial failure reconciles actual per-runner state")
+        for ids in [[], ["codex", "codex"], ["Codex"], ["1x"], ["codex", "runners.json"]] {
+            let payload = try JSONEncoder().encode(AgentIntegrationSnapshot(
+                runners: ids.map { AgentRunnerConfiguration(id: $0, name: $0, path: nil, configured: false, error: nil) }, instruction: ""))
+            let rejecting = AgentIntegrationStore(command: { _ in payload })
+            await rejecting.refresh()
+            try check((ids == ["codex", "runners.json"]) == (rejecting.error == nil), "Runner list \(ids) is judged by the CLI id rules")
+        }
         let preview = coordinator.integrationStore
         await preview.refresh()
         preview.select("codex", enabled: true)
@@ -363,11 +373,22 @@ struct BehaviorTests {
         try check(key != nil && QueueStatusActivation.from(key) == .accessible && QueueStatusActivation.from(nil) == .accessible,
                   "Keyboard and accessibility activation never inspect mouse clickCount")
 
-        try check(QueueAppAction.allCases == [.openWindow] + QueueAppAction.settings + [.quit],
-                  "Context menu and footer share all application actions in order")
-        try check(QueueAppAction.settings.map(\.title) == ["Learned workloads…", "About and updates…", "Agent integration…", "Remote access settings…"]
-            && QueueAppAction.quitExplanation == "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.",
-                  "Application actions retain existing settings and the quit explanation")
+        try check(QueueAppAction.allCases.map(\.title) == ["Open Agent Queue", "Settings…", "Quit Agent Queue"]
+            && QueueAppAction.allCases.map(\.keyEquivalent) == ["", ",", "q"],
+                  "The status menu and main menu share the application actions, names and shortcuts")
+        let open = AEEventID(kAEOpenApplication), login = OSType(keyAELaunchedAsLogInItem)
+        try check(AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: nil, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: login, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: nil, launchProperty: nil, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: nil, explicit: false, updateRelaunch: true)
+            && AppDelegate.opensWindowAtLaunch(openEvent: nil, launchProperty: nil, explicit: true, updateRelaunch: true),
+                  "Finder and Dock launches open the window; login, direct exec and update relaunches stay in the menu bar")
+        try check(QueueAppAction.quitExplanation == "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.",
+                  "Application actions retain the quit explanation")
+        try check(AppDestination.sections.map(\.title) == ["Queue", "Learning", "System"]
+            && AppDestination.settings.map(\.title) == ["General", "Scheduling", "Agents", "Phone access", "About and updates", "Permissions"]
+            && Set(AppDestination.sections + AppDestination.settings) == Set(AppDestination.allCases),
+                  "The sidebar lists every section and settings group once")
         let summary = QueueSummary(status: "running", limit: 1, running: 2, waiting: 3, legacyOccupied: false)
         let snapshot = QueueSnapshot(updatedAt: "fixture", queue: summary, jobs: [])
         let presentation = QueueStatusPresentation(snapshot: snapshot, error: nil)
@@ -415,34 +436,23 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
     try check(snapshot.lanes?.map(\.name) == ["qa", "default"] && snapshot.lanes?.first?.plugin == "qa-plugin" && snapshot.lanes?.last?.plugin == nil,
               "Lanes decode in priority order")
     try check(snapshot.plugins?.first?.loaded == true && snapshot.plugins?.first?.lanes == ["qa"], "Plugins decode")
+    try check(snapshot.scheduler?.hogs?.map(\.name) == ["Docker", "Music"] && snapshot.scheduler?.hogs?.first?.suggestion != nil
+              && variants["shadowLearning"]?.scheduler?.hogs == nil, "Resource hogs decode, and are absent with memory free")
+    if let scheduler = snapshot.scheduler {
+        var other = scheduler
+        other.hogs = []
+        try check(other != scheduler, "A new hog sample redraws System, which lists the hogs")
+        try check(scheduler.notes == [SchedulerNote(text: "Over headroom", detail: scheduler.notes.first?.detail ?? ""),
+                                      SchedulerNote(text: "Swap brake", detail: "Paused extra jobs: the Mac is swapping")],
+                  "The status pill says when the floor runs over the headroom and when the swap brake is engaged")
+        let fixed = QueueScheduler(mode: .fixed, available: true, reason: "", updatedAt: nil, host: nil, brake: scheduler.brake, floorOverHeadroom: false)
+        try check(fixed.notes.isEmpty && other != fixed, "The brake only shows in adaptive mode, and a calm floor shows nothing")
+    }
     var older = snapshot
     older.lanes = nil
     older.plugins = nil
     let reencoded = try JSONDecoder().decode(QueueSnapshot.self, from: JSONEncoder().encode(older))
     try check(reencoded.lanes == nil && !reencoded.hasSameContent(as: snapshot), "Lane changes are visible to refresh comparison")
-}
-
-// Rows condense resources into one line; the waiting reason is not repeated when the phase already says it.
-func checkQueueRowSummaries(_ check: (Bool, String) throws -> Void) throws {
-    let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures")
-    let snapshot = try JSONDecoder().decode(QueueSnapshot.self, from: Data(contentsOf: fixtures.appendingPathComponent("queue.json")))
-    guard let running = snapshot.jobs.first(where: { $0.isRunning && $0.resources?.observed != nil }),
-          let waiting = snapshot.jobs.first(where: { $0.isWaiting && $0.resources?.decision != nil }),
-          let reason = waiting.resources?.decision?.reason else {
-        throw ClientError.message("Generated status lacks running and waiting jobs with resources")
-    }
-    let runningLine = running.resourceLine
-    try check(runningLine?.text.contains(" now · peak ") == true && runningLine?.text.contains("est. ") == true
-              && runningLine?.details.contains(running.resources?.prediction.summary ?? "?") == true,
-              "Running row shows observed memory against the estimate")
-    let waitingLine = waiting.resourceLine
-    try check(waitingLine?.text.hasPrefix("Waiting For Memory Headroom · Est. ") == true
-              && waitingLine?.text.lowercased().components(separatedBy: reason.lowercased()).count == 2
-              && waitingLine?.details.hasSuffix(reason) == true,
-              "Waiting row states its reason once")
-    var bare = running
-    bare.resources = nil
-    try check(bare.distinctPhase == nil && bare.resourceLine == nil, "Rows without phase or resources omit the resource line")
 }
 
 private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil) -> QueueJob {
@@ -460,7 +470,114 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     lease.reason = "cancelled"
     var released = stateJob(1, "released")
     released.reason = "released"
+    var holding = stateJob(1, "held")
+    holding.kind = "lease"
+    try check(holding.statusLabel == "Leased" && stateJob(1, "running").statusLabel == "Running"
+              && stateJob(1, "queued").statusLabel == "Waiting", "A running lease says Leased, distinct from waiting reasons")
+    let running = RunningQueueVersion(version: "1.2.0", bundleBuild: "120")
+    func installed(_ version: String, _ build: Int) -> InstalledQueueVersion {
+        InstalledQueueVersion(version: version, build: build, bundleBuild: String(build), commit: nil, tracked: true, displayVersion: "\(version) (\(build))")
+    }
+    try check(QueueUpdatesSettings.versionRows(running: running, installed: installed("1.2.0", 120)).map(\.0) == ["Version"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: nil).map(\.0) == ["Version"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.3.0", 130)).map(\.0) == ["Running app", "Installed controller"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.2.0", 121)).count == 2,
+              "About shows one version when app and controller agree and both when they differ")
     try check(lease.symbol == "xmark.circle" && released.symbol == "checkmark.circle" && stateJob(1, "stashed").isWaiting, "A cancelled lease gets a cross and a stashed job waits")
+}
+
+// The policy switch alone neither activates the app nor shows the window; the coordinator does all three.
+@MainActor func checkMainWindowActivation(_ coordinator: WindowCoordinator, _ check: (Bool, String) throws -> Void) throws {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    coordinator.show(.system)
+    let window = coordinator.mainWindow
+    try check(application.activationPolicy() == .regular && window?.isVisible == true && coordinator.shell.destination == .system,
+              "Opening the main window adds the Dock icon and shows the requested section")
+    window?.close()
+    try check(application.activationPolicy() == .accessory && window?.isVisible == false,
+              "Closing the main window removes the Dock icon")
+    guard let job = coordinator.store.snapshot?.jobs.first else { throw ClientError.message("Activation check needs a fixture job") }
+    coordinator.showJob(job)
+    try check(coordinator.mainWindow === window && window?.isVisible == true && coordinator.shell.destination == .queue
+              && coordinator.navigation.selected?.id == job.id && application.activationPolicy() == .regular,
+              "A panel row reopens the same window at that job's detail")
+    window?.close()
+    coordinator.navigation.back()
+}
+
+// Each page is titled once, by its header: the window title stays hidden across page switches.
+@MainActor func checkPageTitles(_ coordinator: WindowCoordinator, _ check: (Bool, String) throws -> Void) async throws {
+    coordinator.show(.system)
+    for destination in AppDestination.allCases {
+        coordinator.shell.destination = destination
+        // The coordinator applies the title on the next main-queue turn; wait for it instead of guessing a delay.
+        let deadline = ContinuousClock.now + .seconds(5)
+        func settled() -> Bool {
+            coordinator.mainWindow?.titleVisibility == .hidden && coordinator.mainWindow?.title == destination.title
+        }
+        while !settled() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try check(settled(), "Every page keeps the window title hidden and names the window for the Window menu "
+                  + "(\(destination)): visibility \(String(describing: coordinator.mainWindow?.titleVisibility)), "
+                  + "title \(coordinator.mainWindow?.title ?? "nil"), expected \(destination.title)")
+    }
+    coordinator.mainWindow?.close()
+}
+
+// Chips wrap to a new row instead of running past the edge.
+@MainActor func checkFlowLayout(_ check: (Bool, String) throws -> Void) throws {
+    let chip = CGSize(width: 40, height: 10)
+    let frames = FlowLayout.frames([chip, chip, chip, CGSize(width: 500, height: 10)], width: 100, spacing: 4)
+    try check(frames.map(\.origin) == [CGPoint(x: 0, y: 0), CGPoint(x: 44, y: 0), CGPoint(x: 0, y: 14), CGPoint(x: 0, y: 28)]
+              && frames.last?.width == 100, "Tag chips wrap to the next row, and an over-wide chip is clamped to the row")
+}
+
+// Settings > General and Scheduling read and write through the backend, and refuse bad values before it.
+@MainActor func checkSettingsRoundTrip(_ fixture: QueueFixture, _ coordinator: WindowCoordinator,
+                                       _ check: (Bool, String) throws -> Void) async throws {
+    let settings = coordinator.settingsStore
+    await settings.refreshLogin()
+    try check(settings.loginItem == .enabled && settings.settings == nil && settings.advice == nil && fixture.reads.isEmpty,
+              "General reads only the login item, never the headroom or the advice")
+    await settings.refresh()
+    try check(settings.settings == ResourceSettings(memory: 10, cpu: 10) && settings.advice?.action == .lower && settings.error == nil,
+              "System and Scheduling read the headroom and the advice through the backend")
+    // A slow headroom save never holds the login switch.
+    let saving = settings.setHeadroom(.memory, percent: 10)
+    let loginDuringSave = settings.setLoginItem(true)
+    try check(saving != nil && loginDuringSave != nil, "The login switch works while a headroom change is in flight")
+    await saving?.value
+    await loginDuringSave?.value
+    let before = fixture.changes.count
+    try check(settings.setHeadroom(.cpu, percent: 51) == nil && settings.setHeadroom(.memory, percent: 4) == nil
+              && fixture.changes.count == before && settings.error?.contains("5 to 50") == true,
+              "Headroom outside 5 to 50 percent is refused before the backend")
+    await settings.setHeadroom(.memory, percent: 25)?.value
+    await settings.setHeadroom(.cpu, percent: 5)?.value
+    try check(fixture.changes.dropFirst(before).map(\.arguments) == [["settings", "set", "headroom.memory", "25"], ["settings", "set", "headroom.cpu", "5"]]
+              && settings.settings == ResourceSettings(memory: 25, cpu: 5) && settings.error == nil && settings.notice != nil,
+              "Headroom changes go through settings set and are read back")
+    await settings.setLoginItem(false)?.value
+    try check(settings.loginItem == .notRegistered && fixture.loginItem.changes == [true, false], "Turning the login item off unregisters it")
+    await settings.setLoginItem(true)?.value
+    try check(settings.loginItem == .enabled && fixture.loginItem.changes == [true, false, true], "Turning the login item on registers it again")
+
+    // Failures say what failed and keep the shown state honest.
+    struct Refused: Error, LocalizedError { var errorDescription: String? { "refused" } }
+    let failing = QueueSettingsStore(command: { command in
+        if command.arguments.starts(with: ["settings", "set"]) { throw Refused() }
+        return try await fixture.respond(command)
+    }, loginItem: QueueServiceManagement.Adapter(status: { .enabled }, register: { throw Refused() }, unregister: { throw Refused() }))
+    await failing.refresh()
+    await failing.setHeadroom(.cpu, percent: 30)?.value
+    try check(failing.error?.contains("Could not save the headroom") == true && failing.settings?.cpu == 5 && failing.notice == nil,
+              "A failed headroom save says so and keeps the saved value")
+    await failing.refreshLogin()
+    await failing.setLoginItem(false)?.value
+    try check(failing.error?.contains("Could not change the login item") == true && failing.loginItem == .enabled && !failing.isChangingLogin,
+              "A failed login change says so and shows the real state")
+    try check(fixture.loginItem.status == .enabled && QueueServiceManagement.Status.requiresApproval.loginWords.contains("Login Items"),
+              "A pending login item says where to approve it")
 }
 
 // A row that changes section must look the same as one drawn there from the start.
@@ -472,7 +589,7 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     func draw(_ snapshots: [QueueSnapshot]) async throws -> Data {
         let store = QueueStore(statusLoader: { throw CancellationError() }, command: { _ in Data() })
         store.snapshot = snapshots[0]
-        let view = NSHostingView(rootView: QueuePanel(store: store, app: routes, refreshesOnAppear: false))
+        let view = NSHostingView(rootView: QueueJobList(store: store, navigation: QueueNavigation(), app: routes))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 650), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -484,10 +601,10 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
             view.layoutSubtreeIfNeeded()
         }
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-            throw ClientError.message("Cannot draw the queue panel")
+            throw ClientError.message("Cannot draw the queue list")
         }
         view.cacheDisplay(in: view.bounds, to: bitmap)
-        guard let image = bitmap.tiffRepresentation else { throw ClientError.message("Cannot read the queue panel drawing") }
+        guard let image = bitmap.tiffRepresentation else { throw ClientError.message("Cannot read the queue list drawing") }
         return image
     }
     let running = try await draw([snapshot("running")])

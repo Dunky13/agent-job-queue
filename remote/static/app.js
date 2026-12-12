@@ -1,24 +1,23 @@
 import { setupProfiles } from "./profiles.js";
-import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, schedulingModeSchema, waiting, running, eligible } from "./schema.mjs";
+import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, waiting, running, eligible } from "./schema.mjs";
+import { byId, el, button, bytes, cores, plural, capitalized, dateTime, statusWord, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
 
-const byId = (id) => document.getElementById(id);
-const state = { snapshot: null, lastSuccess: 0, error: "", busy: false, readController: null, generation: 0, timer: null, staleTimer: null, selected: null, confirmation: null, logController: null, logJob: null, listKey: "", detailKey: "", renderKey: "", limitDirty: false, modeDirty: false };
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const POLL_MS = 5000;
 const STALE_MS = 20000;
+const state = { snapshot: null, lastSuccess: 0, error: "", busy: false, readController: null, generation: 0, timer: null, staleTimer: null,
+  section: "queue", job: null, confirmation: null, logController: null, logJob: null, listKey: "", jobKey: "", renderKey: "",
+  hash: "", settings: null, advice: null, extrasError: "", extrasLoading: false, extrasGeneration: 0, headroomDirty: false };
+const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 const stale = () => !state.snapshot || Boolean(state.error) || Date.now() - state.lastSuccess > STALE_MS;
 const actionsDisabled = () => state.busy || profiles.isBusy() || stale();
-const jobName = (job) => job.title || job.executable || `Job #${job.id}`;
-const readable = (value) => value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
-const jobStatus = (job) => job.exitCode !== null && job.exitCode !== 0 ? `Failed (${job.exitCode})` : readable(job.state);
-const when = (value) => value ? dateFormat.format(new Date(value)) : "Not available";
 const errorMessage = (error) => error instanceof Error ? error.message : "The request could not be completed.";
-const modeLabel = (mode) => ({ fixed: "Fixed", shadow: "Learn only", adaptive: "Adaptive" })[mode];
-const modeInput = () => document.querySelector('input[name="mode"]:checked');
-const bytes = (value) => `${(value / 1073741824).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB`;
-const cores = (value) => `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} CPU cores`;
+const jobName = (job) => job.title || job.executable || `Job #${job.id}`;
+const failed = (job) => job.state === "failed" || (job.exitCode ?? 0) !== 0;
+const distinctPhase = (job) => job.phase && job.phase.replaceAll("_", " ").toLowerCase() !== job.state.replaceAll("_", " ").toLowerCase() ? capitalized(job.phase) : "";
 const predictionText = (prediction) => `Estimate ${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)} · ${prediction.confidence} confidence (${prediction.samples} runs, ${prediction.source})`;
 const observedText = (observed) => `Memory ${bytes(observed.memoryBytes)} · peak ${bytes(observed.peakMemoryBytes)} · ${cores(observed.cpuCores)}${observed.complete ? "" : observed.samples ? " · partial sample coverage" : " · collecting"}`;
+
+const statusTone = (job) => failed(job) ? "red" : job.state === "paused" || waiting(job) ? "orange" : running(job) ? "green" : "";
 
 async function request(path, schema, options = {}) {
   const controller = new AbortController();
@@ -46,17 +45,67 @@ async function request(path, schema, options = {}) {
   }
 }
 
-const profiles = setupProfiles({ request, announce, queueBusy: () => state.busy, show: () => {
-  state.logController?.abort();
-  state.logController = null;
-  byId("refresh-log").disabled = false;
-  state.selected = null; state.detailKey = "";
-  byId("queue-view").hidden = true;
-  byId("detail-view").hidden = true;
-  byId("profiles-view").hidden = false;
-  byId("nav-queue").removeAttribute("aria-current");
-  byId("nav-profiles").setAttribute("aria-current", "page");
-} });
+async function post(path, body, schema = resultSchema) {
+  const { token } = await request("/api/csrf", csrfSchema);
+  return request(path, schema, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRFToken": token }, body: JSON.stringify(body) });
+}
+
+function announce(message) { byId("announcement").textContent = message; }
+
+const profiles = setupProfiles({ request, post, announce, queueBusy: () => state.busy, show: () => show("learning"), navigate: go, moved, focusView });
+
+function show(section) {
+  if (section !== "job") { state.logController?.abort(); state.logController = null; byId("refresh-log").disabled = false; state.job = null; state.jobKey = ""; }
+  state.section = section;
+  for (const id of ["queue", "job", "learning", "system", "settings"]) byId(id).hidden = id !== section;
+  // A job is part of the Queue section.
+  const current = section === "job" ? "queue" : section;
+  for (const item of document.querySelectorAll("[data-section]")) {
+    if (item.dataset.section === current) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  }
+  if (section !== "job") document.title = `${capitalized(section)} | Agent Queue`;
+  render();
+}
+
+// Focus follows the operator to a new view; a page that has only just loaded leaves it alone.
+let interacted = false;
+for (const type of ["pointerdown", "keydown", "hashchange"]) window.addEventListener(type, () => { interacted = true; }, { capture: true, once: true });
+function focusView(node) { if (interacted) node.focus({ preventScroll: true }); }
+
+// The address holds the view, so Back and a reload stay in place.
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+// Records where a view already on screen now is, without loading it again.
+function moved(hash) { history.pushState(null, "", hash); state.hash = hash; }
+
+function route({ initial = false } = {}) {
+  const [, section = "queue", id] = /^#(queue|learning|system|settings|job)(?:\/([^/]*))?$/.exec(location.hash) ?? [];
+  // A question asked on one view is never answered from another.
+  byId("sheet").close();
+  // A learning change in flight keeps the operator on its view until it is answered.
+  if (state.section === "learning" && !profiles.leave()) { history.replaceState(null, "", state.hash); return; }
+  state.hash = location.hash;
+  if (section === "learning") { void profiles.open(/^[0-9a-f]{64}$/.test(id) ? id : null); return; }
+  if (section === "job" && id !== undefined) { openJob(/^\d+$/.test(id) ? Number(id) : null); return; }
+  const view = section === "job" ? "queue" : section;
+  const left = state.job;
+  show(view);
+  if (view === "system" || view === "settings") void loadExtras();
+  if (initial) return;
+  // Coming back from a job, its row takes the focus again.
+  const row = view === "queue" && left !== null && document.querySelector(`[data-focus-key="${left}-details"]`);
+  if (row) row.focus();
+  else {
+    focusView(byId(`${view}-title`));
+    window.scrollTo(0, 0);
+  }
+}
+
+// The controls show what the queue reports, never a choice it has not taken.
+function syncControls() {
+  for (const select of document.querySelectorAll("select.limit")) select.value = String(state.snapshot.queue.limit);
+  for (const select of document.querySelectorAll("select.mode")) select.value = state.snapshot.scheduler?.mode ?? "";
+}
 
 function remember(snapshot) {
   state.snapshot = snapshot;
@@ -64,12 +113,10 @@ function remember(snapshot) {
   clearTimeout(state.staleTimer);
   state.staleTimer = setTimeout(render, STALE_MS + 1);
   state.error = "";
-  if (!state.limitDirty) byId("limit").value = String(snapshot.queue.limit);
-  if (!state.modeDirty) {
-    for (const input of document.querySelectorAll('input[name="mode"]')) input.checked = input.value === snapshot.scheduler?.mode;
-  }
+  syncControls();
   if (state.confirmation && !eligible(snapshot.jobs.find((job) => job.id === state.confirmation.id), state.confirmation.action)) {
     state.confirmation = null;
+    byId("sheet").close();
     announce("That job has changed. The queue has been updated.");
   }
 }
@@ -102,8 +149,9 @@ async function refresh({ manual = false } = {}) {
   }
 }
 
-async function mutate(action, id = null, value = null) {
-  if (actionsDisabled()) return;
+/** Runs one change between two status reads, so it is checked against and shown as current data. */
+async function mutate(send, message, check) {
+  if (actionsDisabled()) return false;
   // Reserve the action before any await. Polls never discard or compete with a click.
   state.busy = true;
   clearTimeout(state.timer);
@@ -114,23 +162,15 @@ async function mutate(action, id = null, value = null) {
   render();
   try {
     remember(await request("/api/status", snapshotSchema));
-    if (!["limit", "scheduling"].includes(action) && !eligible(state.snapshot.jobs.find((job) => job.id === id), action)) {
-      throw new Error("That job has changed. Check its current state before trying again.");
-    }
-    const { token } = await request("/api/csrf", csrfSchema);
-    if (action === "scheduling" && !state.snapshot.scheduler) throw new Error("Scheduling controls are unavailable. Update the queue controller.");
-    const path = ["limit", "scheduling"].includes(action) ? `/api/${action}` : `/api/jobs/${id}/${action}`;
-    const body = action === "limit" ? { limit: value } : action === "scheduling" ? { mode: value } : {};
-    await request(path, resultSchema, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-CSRFToken": token }, body: JSON.stringify(body),
-    });
-    state.confirmation = null;
-    if (action === "limit") state.limitDirty = false;
-    if (action === "scheduling") state.modeDirty = false;
+    check?.(state.snapshot);
+    await send();
     remember(await request("/api/status", snapshotSchema));
-    announce(action === "limit" ? `Parallel limit set to ${value}.` : action === "scheduling" ? `Scheduling set to ${modeLabel(value)}.` : action === "start" ? `Job #${id} was requested to start now.` : action === "cancel" ? `Job #${id} was cancelled.` : `Job #${id} was moved ${action === "next" ? "to the front" : "to the end"}.`);
+    announce(message);
+    return true;
   } catch (error) {
+    if (state.snapshot) syncControls();
     state.error = errorMessage(error);
+    return false;
   } finally {
     state.busy = false;
     render();
@@ -138,182 +178,414 @@ async function mutate(action, id = null, value = null) {
   }
 }
 
-function announce(message) { byId("announcement").textContent = message; }
-function element(tag, className, content) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (content !== undefined) node.textContent = content;
-  return node;
-}
-function actionButton(text, job, action, className = "") {
-  const button = element("button", className, text);
-  button.type = "button";
-  button.dataset.focusKey = `${job.id}-${action}`;
-  button.setAttribute("aria-label", `${text}: ${jobName(job)}, job ${job.id}`);
-  button.disabled = actionsDisabled();
-  button.addEventListener("click", () => {
-    if (action === "details") openDetail(job.id);
-    else if (action === "start" || action === "cancel") confirmAction(job.id, action);
-    else void mutate(action, job.id);
+const jobMessages = { start: "was requested to start now", cancel: "was cancelled", next: "was moved to the front", last: "was moved to the end" };
+function jobAction(id, action) {
+  return mutate(() => post(`/api/jobs/${id}/${action}`, {}), `Job #${id} ${jobMessages[action]}.`, (snapshot) => {
+    if (!eligible(snapshot.jobs.find((job) => job.id === id), action)) throw new Error("That job has changed. Check its current state before trying again.");
   });
-  if (action === "details") button.disabled = false;
-  return button;
+}
+
+async function confirmJob(id, action) {
+  const job = state.snapshot?.jobs.find((item) => item.id === id);
+  if (actionsDisabled() || !eligible(job, action)) return;
+  const start = action === "start";
+  const copy = start ? "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order."
+    : job.kind === "lease" ? "This ends the lease or its request. No process is stopped."
+      : running(job) ? "This stops the running command and its managed child processes. Work already written to disk remains."
+        : "This removes the waiting command before it starts.";
+  state.confirmation = { id, action };
+  const accepted = await confirmSheet({ title: start ? "Start this job now?" : "Cancel this job?", copy,
+    body: [el("p", { class: "sheet-subject", text: jobName(job) }), el("p", { class: "secondary", text: `Job #${id} · ${statusWord(job)}` })],
+    action: start ? "Start now" : "Cancel job", cancel: start ? "Keep waiting" : "Keep job", destructive: !start });
+  state.confirmation = null;
+  if (accepted) void jobAction(id, action);
+}
+
+function actionButton(text, job, action) {
+  const run = () => action === "start" || action === "cancel" ? void confirmJob(job.id, action) : void jobAction(job.id, action);
+  const result = button(text, run, { class: action === "cancel" ? "destructive" : "" });
+  result.dataset.focusKey = `${job.id}-${action}`;
+  result.setAttribute("aria-label", `${text}: ${jobName(job)}, job ${job.id}`);
+  result.disabled = actionsDisabled();
+  return result;
+}
+
+function elapsedText(node) {
+  const elapsed = Math.max(0, (Date.now() - Number(node.dataset.start)) / 1000);
+  const expected = node.dataset.expected ? Number(node.dataset.expected) : null;
+  const over = expected !== null && elapsed > expected;
+  const text = over ? `${durationText(elapsed)}, over ~${durationText(expected)}` : `${durationText(elapsed)}${expected === null ? "" : ` of ~${durationText(expected)}`}`;
+  // Unchanged text is not rewritten, so a quiet queue leaves the page alone.
+  if (node.textContent !== text) node.textContent = text;
+  node.classList.toggle("orange", over);
+}
+
+// Running: elapsed time and memory against the prediction. Waiting: why it waits.
+// Finished: the outcome, how long it ran and when it finished.
+function detailLine(job) {
+  const word = el("span", { class: statusTone(job), text: statusWord(job) });
+  const prediction = job.resources?.prediction;
+  const parts = [word];
+  if (running(job)) {
+    if (job.startedAt) {
+      const elapsed = el("span", { "data-start": String(Date.parse(job.startedAt)), "data-expected": prediction?.durationSeconds?.toString() });
+      elapsedText(elapsed);
+      parts.push(elapsed);
+    }
+    const observed = job.resources?.observed;
+    if (observed) parts.push(`${bytes(observed.memoryBytes)}${prediction ? ` of est. ${bytes(prediction.memoryBytes)}` : ""}`);
+  } else if (waiting(job)) {
+    const reason = job.resources?.decision?.reason || distinctPhase(job) || "Waiting for a free slot";
+    if (reason.toLowerCase().startsWith("waiting ")) parts.splice(0, 1, el("span", {}, word, ` ${reason.slice(8)}`));
+    else parts.push(reason);
+    if (prediction) parts.push(`est. ${bytes(prediction.memoryBytes)}`);
+  } else {
+    if (job.startedAt && job.finishedAt) parts.push(`ran ${durationText(Math.max(0, (Date.parse(job.finishedAt) - Date.parse(job.startedAt)) / 1000))}`);
+    if (job.finishedAt) {
+      const finished = new Date(job.finishedAt);
+      parts.push(`finished ${finished.toDateString() === new Date().toDateString() ? timeFormat.format(finished) : dateTime(finished)}`);
+    }
+  }
+  return el("p", { class: "row-detail" }, ...parts.flatMap((part, index) => index ? [" · ", part] : [part]));
 }
 
 function renderJob(job) {
-  const li = element("li", "job-card");
-  const top = element("div", "job-top");
-  top.append(element("h3", "job-name", jobName(job)));
-  const statusClass = job.exitCode !== null && job.exitCode !== 0 ? "failed" : running(job) ? "running" : "";
-  top.append(element("span", `job-state ${statusClass}`, jobStatus(job)));
-  li.append(top);
-  li.append(element("p", "job-context", [`#${job.id}`, job.project, job.branch].filter(Boolean).join(" · ")));
-  if (waiting(job) && job.queuePosition) li.append(element("p", "job-context", `Position ${job.queuePosition} · Priority ${job.priority}`));
-  if (job.phase && job.phase.toLowerCase().replaceAll("_", " ") !== job.state.toLowerCase().replaceAll("_", " ")) li.append(element("p", "job-phase", readable(job.phase)));
-  if (job.resources) {
-    li.append(element("p", "job-context", predictionText(job.resources.prediction)));
-    if (job.resources.observed) li.append(element("p", "job-context", observedText(job.resources.observed)));
-    if (waiting(job) && job.resources.decision) li.append(element("p", "job-phase", job.resources.decision.reason));
+  const positioned = waiting(job) && job.queuePosition;
+  const lead = el("span", { class: `lead ${statusTone(job)}` }, ...positioned
+    ? [el("span", { class: "visually-hidden", text: "Position " }), String(job.queuePosition)]
+    : [el("span", { "aria-hidden": "true", text: job.state === "paused" ? "❚❚" : running(job) ? "▶" : waiting(job) ? "◷" : failed(job) ? "!" : statusWord(job) === "Succeeded" || statusWord(job) === "Released" ? "✓" : "✕" })]);
+  const openButton = button(jobName(job), () => go(`#job/${job.id}`), { class: "row-open" });
+  openButton.dataset.focusKey = `${job.id}-details`;
+  const learned = job.resources?.learning?.label;
+  const tags = [learned && chip(learned, true), ...[job.project, job.branch, job.lane !== "default" && job.lane, job.kind === "lease" && "Lease"].filter(Boolean).map((tag) => chip(tag))].filter(Boolean);
+  const actions = [];
+  if (running(job) && job.canCancel) actions.push(actionButton("Cancel", job, "cancel"));
+  if (waiting(job)) {
+    if (job.canReorder && job.queuePosition !== 1) actions.push(actionButton("Run next", job, "next"));
+    if (job.canStart) actions.push(actionButton("Start now", job, "start"));
+    if (job.canCancel) actions.push(actionButton("Cancel", job, "cancel"));
   }
-  const actions = element("div", "job-actions");
-  if (job.canStart && waiting(job)) actions.append(actionButton("Start now", job, "start"));
-  if (job.canReorder && waiting(job)) {
-    if (job.queuePosition !== 1) actions.append(actionButton("Run next", job, "next"));
-    actions.append(actionButton("Move to end", job, "last"));
-  }
-  if (job.canCancel) actions.append(actionButton("Cancel", job, "cancel", "destructive"));
-  actions.append(actionButton("Details", job, "details", "detail-button"));
-  li.append(actions);
-  return li;
+  return el("li", { class: "row" }, lead,
+    el("div", { class: "row-main" }, el("h4", {}, openButton), detailLine(job), tags.length > 0 && el("p", { class: "tags" }, ...tags)),
+    actions.length > 0 && el("div", { class: "row-actions" }, ...actions));
 }
 
-function renderList(id, jobs, empty) {
-  const list = byId(id);
-  list.replaceChildren(...(jobs.length ? jobs.map(renderJob) : [element("li", "empty", empty)]));
+function renderList(name, jobs, empty) {
+  byId(`${name}-count`).textContent = String(jobs.length);
+  byId(`${name}-jobs`).replaceChildren(...(jobs.length ? jobs.map(renderJob) : [el("li", {}, empty)]));
+}
+
+function renderLists(jobs, paused) {
+  const active = jobs.filter(running);
+  const queued = jobs.filter(waiting).sort((a, b) => (a.queuePosition ?? Number.MAX_SAFE_INTEGER) - (b.queuePosition ?? Number.MAX_SAFE_INTEGER) || a.id - b.id);
+  const finished = jobs.filter((job) => !waiting(job) && !running(job)).sort((a, b) => (Date.parse(b.finishedAt ?? "") || 0) - (Date.parse(a.finishedAt ?? "") || 0) || b.id - a.id);
+  renderList("running", active, emptyState(paused ? "Queue paused" : "Nothing running",
+    paused ? "Resume the queue to start waiting jobs." : queued.length ? "Waiting jobs start when the queue has room." : "Agents add heavy commands by running them through the queue:",
+    !paused && !queued.length && el("code", { text: "agent-heavy run -- <command>" })));
+  renderList("waiting", queued, emptyState("Nothing waiting", "Jobs wait here while the queue is full or paused."));
+  renderList("finished", finished, emptyState("Nothing finished yet", "Jobs appear here with their outcome once they end."));
+}
+
+function drainText(queue) {
+  if (queue.drainError) return queue.drainError;
+  const until = new Date(queue.drainUntil);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const when = Number.isNaN(until.getTime()) ? queue.drainUntil
+    : until.toDateString() === new Date().toDateString() ? timeFormat.format(until)
+      : until.toDateString() === tomorrow.toDateString() ? `tomorrow ${timeFormat.format(until)}` : dateTime(until);
+  return `Draining until ${when}. New jobs are not accepted; queued and running jobs are unaffected.`;
+}
+
+function renderBanners(queue) {
+  const banner = (text, label, path, message) => {
+    const act = label && button(label, () => void mutate(() => post(path, {}), message), { disabled: actionsDisabled() });
+    if (act) act.dataset.focusKey = path;
+    return el("div", { class: "notice warning banner" }, el("p", { text }), act);
+  };
+  byId("banners").replaceChildren(...[
+    queue.status === "paused" && banner("Queue paused. Waiting jobs will not start automatically.", "Resume queue", "/api/resume", "Queue resumed."),
+    (queue.drainUntil || queue.drainError) && banner(drainText(queue), queue.drainError ? "Remove drain" : "Stop draining", "/api/undrain", "Drain removed. New jobs are accepted."),
+    queue.legacyOccupied && banner("A legacy validation batch holds the shared slot."),
+  ].filter(Boolean));
+}
+
+function renderPill(queue, scheduler) {
+  const [word, tone] = stale() ? ["Unavailable", "red"] : queue.drainError ? ["Drain needs attention", "red"]
+    : queue.status === "paused" ? ["Paused", "orange"] : queue.drainUntil ? ["Draining", "orange"] : queue.running > 0 ? ["Running", "green"] : ["Idle", ""];
+  const notes = stale() ? [] : [scheduler?.floorOverHeadroom && "Over headroom", scheduler?.mode === "adaptive" && scheduler.brake?.engaged && "Swap brake"].filter(Boolean);
+  byId("status-pill").replaceChildren(el("span", { class: `pill-word ${tone}`, text: word }),
+    ...(queue && !state.error ? [el("span", { class: "secondary", text: `${queue.running} running · ${queue.waiting} waiting` })] : []),
+    ...notes.map((note) => el("span", { class: "orange", text: note })));
+}
+
+const pressureWords = { normal: ["Pressure normal", "green"], warning: ["Pressure high", "orange"], critical: ["Pressure critical", "red"] };
+
+// A bar is decoration: the text beside it says the same numbers.
+function bar(headroom, ...segments) {
+  const track = el("span", { class: "bar", "aria-hidden": "true" });
+  for (const [kind, fraction] of segments) {
+    const part = el("span", { class: kind });
+    part.style.width = `${Math.min(Math.max(fraction, 0), 1) * 100}%`;
+    track.append(part);
+  }
+  if (headroom !== undefined) {
+    const mark = el("span", { class: "headroom-mark" });
+    mark.style.left = `${100 - headroom}%`;
+    track.append(mark);
+  }
+  return track;
+}
+
+function renderHostMeters(scheduler) {
+  const host = scheduler?.host;
+  if (!host) {
+    byId("host-meters").textContent = scheduler ? "Host measurements unavailable." : "Resource monitoring unavailable. Update the queue controller to enable scheduling controls.";
+    return;
+  }
+  const [pressure, tone] = pressureWords[host.memoryPressure];
+  byId("host-meters").replaceChildren(
+    el("span", {}, "Memory ", bar(undefined, [`fill ${tone}`, 1 - host.availableMemoryBytes / host.totalMemoryBytes]), ` ${bytes(host.availableMemoryBytes)} free`, host.memoryPressure !== "normal" && el("span", { class: tone, text: ` · ${pressure.toLowerCase()}` })),
+    el("span", {}, "CPU ", bar(undefined, ["fill", host.cpuBusyCores / host.cpuCores]), ` ${host.cpuBusyCores.toFixed(1)}/${host.cpuCores}`));
+}
+
+function capacity(title, stateWords, headroom, queueShare, otherShare, legend) {
+  return el("div", { class: "meter" },
+    el("p", {}, el("strong", { text: title }), " ", stateWords && el("span", { class: stateWords[1], text: stateWords[0] }),
+      headroom !== undefined && el("span", { class: "secondary meter-headroom", text: `Headroom ${headroom}%` })),
+    bar(headroom, ["queue", queueShare], ["other", Math.min(otherShare, 1 - queueShare)]),
+    el("p", { class: "secondary", text: legend }));
+}
+
+function resourcesCard(scheduler, jobs) {
+  const host = scheduler.host;
+  const content = [];
+  if (host) {
+    const observed = jobs.filter(running).map((job) => job.resources?.observed).filter(Boolean);
+    const queueMemory = observed.reduce((sum, sample) => sum + sample.memoryBytes, 0);
+    const otherMemory = Math.max(host.totalMemoryBytes - host.availableMemoryBytes - queueMemory, 0);
+    const queueCPU = observed.reduce((sum, sample) => sum + sample.cpuCores, 0);
+    const otherCPU = Math.max(host.cpuBusyCores - queueCPU, 0);
+    content.push(
+      capacity("Memory", pressureWords[host.memoryPressure], state.settings?.["headroom.memory"], queueMemory / host.totalMemoryBytes, otherMemory / host.totalMemoryBytes,
+        `Queue jobs ${bytes(queueMemory)} · other apps ${bytes(otherMemory)} · ${bytes(host.availableMemoryBytes)} free of ${bytes(host.totalMemoryBytes)}`),
+      capacity("CPU", null, state.settings?.["headroom.cpu"], queueCPU / host.cpuCores, otherCPU / host.cpuCores,
+        `Queue jobs ${cores(queueCPU)} · other apps ${cores(otherCPU)} · ${host.cpuCores} cores`));
+    const brake = !scheduler.brake ? ["Unknown", "The resource controller has not reported the swap brake.", "secondary"]
+      : scheduler.mode === "fixed" ? ["Off in Fixed", "The swap brake only holds back the extra jobs Adaptive adds.", "secondary"]
+        : scheduler.brake.engaged ? ["Holding extra jobs", scheduler.brake.reason, "orange"] : ["Not needed", "The Mac is not swapping, so Adaptive may add jobs.", "green"];
+    content.push(el("p", {}, el("strong", { text: "Swap brake" }), " ", el("strong", { class: brake[2], text: brake[0] }), ` ${brake[1]}`),
+      el("p", { class: "secondary", text: `Swap ${bytes(host.swapUsedBytes)} used · disk ${bytes(host.diskFreeBytes)} free${host.complete === false ? " · collecting rates" : ""}` }));
+  } else content.push(el("p", { class: "secondary", text: "Host measurements unavailable." }));
+  // Labelled, so the controller's word on this moment is not read as the 7-day advice.
+  if (scheduler.reason) content.push(el("p", {}, el("strong", { text: "Scheduler now" }), " ", el("span", { class: scheduler.available ? "secondary" : "orange", text: scheduler.reason })));
+  return card("Resources", `${capitalized(scheduler.mode)} · Resource monitoring ${scheduler.available ? "active" : "unavailable"}`, ...content);
+}
+
+const hogCategories = { containers: "Containers", simulators: "Simulators", agents: "Agents", browsers: "Browsers", ides: "Editors", queue: "Queue jobs", other: "App" };
+function hogsCard(hogs) {
+  return card("Using the most", "Listed while the Mac is short of memory or CPU", hogs?.length
+    ? el("ul", { class: "plain", role: "list" }, ...hogs.map((hog) => el("li", {},
+      el("p", {}, el("strong", { text: hog.name }), " ", chip(hogCategories[hog.category])),
+      el("p", { class: "secondary", text: `${bytes(hog.memoryBytes)} · ${cores(hog.cpuCores)} · ${hog.processes} ${hog.processes === 1 ? "process" : "processes"}` }),
+      hog.suggestion && el("p", { class: "secondary", text: hog.suggestion }))))
+    : emptyState(hogs ? "No single app stands out" : "Nothing to point at", hogs ? "The Mac is short, but no one app is large enough to name." : "The Mac has room, so no app is named."));
+}
+
+function adviceCard() {
+  const advice = state.advice;
+  if (!advice) return card("Queue advice", "From the last 7 days at the current limit", el("p", { class: "secondary", text: state.extrasLoading ? "Reading the advice…" : "No advice yet. Use Refresh to read it." }));
+  const signals = advice.signals;
+  return card("Queue advice", "From the last 7 days at the current limit",
+    el("p", {}, el("strong", { class: advice.action === "keep" ? "green" : "orange", text: capitalized(advice.action) }), ` ${advice.reason}`),
+    el("p", { class: "secondary", text: `${signals.finishedJobs} finished jobs · at the limit ${Math.round(signals.fullShare * 100)}% of the time · ${durationText(signals.waitSeconds)} waiting · ${plural(signals.kills, "kill")}` }),
+    advice.otherAppsPressure && el("p", { class: "secondary", text: "The pressure came from other apps, not the queue. The apps using the most are below while the Mac is short." }),
+    el("p", { class: "secondary" }, "Advice only; nothing changes by itself.", " ", el("a", { href: "#settings", text: "Change the limit in Settings" })));
+}
+
+// The floor running over the headroom, in numbers, as the Mac app says it; empty while it does not.
+function overHeadroomText() {
+  const scheduler = state.snapshot?.scheduler;
+  const host = scheduler?.host;
+  if (!scheduler?.floorOverHeadroom || !host) return "";
+  const settings = state.settings;
+  const free = host.availableMemoryBytes / host.totalMemoryBytes;
+  const percent = (share) => `${Math.round(share * 100)}%`;
+  const jobs = state.snapshot.queue.running === 1 ? "1 queue job is" : `${state.snapshot.queue.running} queue jobs are`;
+  const short = (key) => settings ? `, less than your ${settings[key]}% headroom` : "";
+  const now = !settings || free * 100 < settings["headroom.memory"]
+    ? `${bytes(host.availableMemoryBytes)} of memory is free (${percent(free)})${short("headroom.memory")}`
+    : `${percent(1 - host.cpuBusyCores / host.cpuCores)} of the CPU is idle${short("headroom.cpu")}`;
+  return `Over headroom: ${jobs} running and ${now}. The jobs your limit guarantees keep running; no extra job starts until it clears.`;
+}
+
+function renderSystem() {
+  const scheduler = state.snapshot?.scheduler;
+  const over = overHeadroomText();
+  byId("system-error").textContent = state.extrasError;
+  byId("system-error").hidden = !state.extrasError;
+  byId("system-content").replaceChildren(...(scheduler ? [
+    resourcesCard(scheduler, state.snapshot.jobs),
+    ...(over ? [el("div", { class: "notice warning" }, el("p", { text: over }), el("a", { href: "#settings", text: "Lower the limit or the headroom in Settings" }))] : []),
+    hogsCard(scheduler.hogs),
+    adviceCard(),
+  ] : [emptyState("Resource monitoring unavailable", state.snapshot ? "Update the queue controller to enable resource monitoring." : "The queue cannot be read right now.")]));
+}
+
+function renderSettings(disabled) {
+  byId("settings-error").textContent = state.extrasError;
+  byId("settings-error").hidden = !state.extrasError;
+  for (const key of ["memory", "cpu"]) {
+    const input = byId(`headroom-${key}`);
+    input.disabled = disabled || !state.settings;
+    if (state.settings && !state.headroomDirty) input.value = String(state.settings[`headroom.${key}`]);
+  }
+  byId("headroom-save").disabled = disabled || !state.settings;
+  const over = overHeadroomText();
+  byId("settings-over").hidden = !over;
+  byId("settings-over").textContent = over;
+}
+
+async function loadExtras() {
+  const generation = ++state.extrasGeneration;
+  state.extrasLoading = true;
+  state.extrasError = "";
+  render();
+  const [settings, advice] = await Promise.allSettled([request("/api/settings", settingsSchema), request("/api/advice", adviceSchema)]);
+  if (generation !== state.extrasGeneration) return;
+  state.extrasLoading = false;
+  state.settings = settings.status === "fulfilled" ? settings.value : null;
+  state.advice = advice.status === "fulfilled" ? advice.value : null;
+  state.extrasError = [settings.status === "rejected" && `Could not read the headroom. ${errorMessage(settings.reason)}`,
+    advice.status === "rejected" && `Could not read the queue advice. ${errorMessage(advice.reason)}`].filter(Boolean).join(" ");
+  render();
+}
+
+async function saveHeadroom() {
+  const changes = [];
+  for (const [key, name] of [["memory", "Memory"], ["cpu", "CPU"]]) {
+    const input = byId(`headroom-${key}`);
+    const invalid = !input.checkValidity();
+    input.setAttribute("aria-invalid", String(invalid));
+    if (invalid) {
+      byId("headroom-error").textContent = `${name} headroom is a whole percent from 5 to 50.`;
+      byId("headroom-error").hidden = false;
+      input.focus();
+      return;
+    }
+    if (input.valueAsNumber !== state.settings[`headroom.${key}`]) changes.push({ key: `headroom.${key}`, percent: input.valueAsNumber });
+  }
+  byId("headroom-error").hidden = true;
+  if (!changes.length) return;
+  const saved = await mutate(async () => { for (const change of changes) await post("/api/settings", change); }, "Headroom saved. The next admission decision uses it.");
+  // The typed values stay in place until the saved ones are read back, and a refused one stays to be corrected.
+  await loadExtras();
+  if (saved) state.headroomDirty = false;
 }
 
 function render() {
   const disabled = actionsDisabled();
+  const scheduler = state.snapshot?.scheduler;
   // Response timestamps change on every poll. Only rendered data and interaction
   // state should invalidate the view, preserving focus, selection and scroll.
-  const schedulerContent = state.snapshot?.scheduler && { ...state.snapshot.scheduler, updatedAt: null,
-    host: state.snapshot.scheduler.host && { ...state.snapshot.scheduler.host, sampledAt: 0 } };
-  const renderKey = JSON.stringify({ queue: state.snapshot?.queue, jobs: state.snapshot?.jobs, scheduler: schedulerContent,
-    disabled, error: state.error, busy: state.busy, selected: state.selected,
-    confirmation: state.confirmation, limit: byId("limit").value, mode: modeInput()?.value });
+  const content = scheduler && { ...scheduler, updatedAt: null, host: scheduler.host && { ...scheduler.host, sampledAt: 0 } };
+  const renderKey = JSON.stringify({ queue: state.snapshot?.queue, jobs: state.snapshot?.jobs, scheduler: content, disabled, error: state.error,
+    busy: state.busy, stale: stale(), section: state.section, settings: state.settings, advice: state.advice, extrasError: state.extrasError, loading: state.extrasLoading });
   if (renderKey === state.renderKey) return;
   state.renderKey = renderKey;
   byId("error").hidden = !state.error;
   byId("error").textContent = state.error;
   byId("refresh").disabled = state.busy;
-  byId("limit").disabled = disabled;
-  byId("apply-limit").disabled = disabled || Number(byId("limit").value) === state.snapshot?.queue.limit;
-  byId("scheduling-modes").disabled = disabled || !state.snapshot?.scheduler;
-  byId("apply-scheduling").disabled = disabled || !state.snapshot?.scheduler || !modeInput() || modeInput().value === state.snapshot.scheduler.mode;
+  byId("drain").disabled = disabled;
+  for (const select of document.querySelectorAll("select.limit")) select.disabled = disabled;
+  for (const select of document.querySelectorAll("select.mode")) select.disabled = disabled || !scheduler;
+  for (const control of document.querySelectorAll(".mode-control")) control.hidden = Boolean(state.snapshot) && !scheduler;
   byId("connection").className = `connection ${stale() ? "stale" : "live"}`;
-  byId("connection-text").textContent = state.busy ? "Updating queue…" : !state.snapshot ? state.error ? "Disconnected" : "Connecting to your Mac…" : stale() ? `Offline · Last updated ${dateFormat.format(new Date(state.lastSuccess))}` : "Connected · Updates every 5 seconds";
+  byId("connection-text").textContent = state.busy ? "Updating queue…" : !state.snapshot ? state.error ? "Disconnected" : "Connecting to your Mac…" : stale() ? `Offline · Last updated ${dateTime(state.lastSuccess)}` : "Connected · Updates every 5 seconds";
+  if (state.confirmation) byId("sheet-confirm").disabled = disabled;
   if (!state.snapshot) return;
-  const { queue, jobs, scheduler } = state.snapshot;
-  byId("scheduler-status").textContent = scheduler ? `${modeLabel(scheduler.mode)} · ${scheduler.available ? "Resource monitoring active" : "Resource monitoring unavailable"}${scheduler.reason ? ` · ${scheduler.reason}` : ""}` : "Resource monitoring unavailable. Update the queue controller to enable scheduling controls.";
-  byId("host-status").textContent = scheduler?.host ? `Memory pressure ${scheduler.host.memoryPressure} · ${bytes(scheduler.host.availableMemoryBytes)} available of ${bytes(scheduler.host.totalMemoryBytes)} · CPU ${scheduler.host.cpuBusyCores.toFixed(1)}/${scheduler.host.cpuCores} cores · swap ${bytes(scheduler.host.swapUsedBytes)}${scheduler.host.complete === false ? " · Collecting rates" : ""}` : "Host measurements unavailable.";
-  byId("running-count").textContent = String(queue.running);
-  byId("waiting-count").textContent = String(queue.waiting);
-  byId("limit-count").textContent = String(queue.limit);
-  byId("running-label").textContent = `${queue.running} active`;
-  byId("waiting-label").textContent = `${queue.waiting} waiting`;
-  const notice = queue.legacyOccupied ? "A legacy validation batch holds the shared slot. Queued jobs will wait for it to finish." : queue.status !== "running" ? `Queue ${readable(queue.status).toLowerCase()}. Automatic scheduling is paused.` : "";
-  byId("queue-notice").hidden = !notice;
-  byId("queue-notice").textContent = notice;
-  const listKey = JSON.stringify({ jobs, disabled });
+  const { queue, jobs } = state.snapshot;
+  renderPill(queue, scheduler);
+  renderHostMeters(scheduler);
+  const listKey = JSON.stringify({ jobs, disabled, status: queue.status, drain: [queue.drainUntil, queue.drainError], legacy: queue.legacyOccupied });
   if (listKey !== state.listKey) {
     const focused = document.activeElement?.dataset.focusKey;
     state.listKey = listKey;
-    renderList("running-jobs", jobs.filter(running), "No jobs running.");
-    renderList("waiting-jobs", jobs.filter(waiting).sort((a, b) => (a.queuePosition ?? Number.MAX_SAFE_INTEGER) - (b.queuePosition ?? Number.MAX_SAFE_INTEGER) || a.id - b.id), "Nothing waiting. Your queue is clear.");
-    const recent = jobs.filter((job) => !waiting(job) && !running(job)).slice(0, 12);
-    byId("recent-count").textContent = String(recent.length);
-    renderList("recent-jobs", recent, "Completed jobs will appear here.");
+    renderBanners(queue);
+    renderLists(jobs, queue.status === "paused");
     if (focused) Array.from(document.querySelectorAll("[data-focus-key]")).find((node) => node.dataset.focusKey === focused && !node.disabled)?.focus({ preventScroll: true });
   }
-  renderConfirmation();
-  if (state.selected !== null) renderDetail();
+  if (state.section === "job") renderJobDetail(disabled);
+  else if (state.section === "system") renderSystem();
+  else if (state.section === "settings") renderSettings(disabled);
 }
 
-function confirmAction(id, action) {
-  if (actionsDisabled() || !eligible(state.snapshot?.jobs.find((job) => job.id === id), action)) return;
-  state.confirmation = { id, action };
-  renderConfirmation();
-  byId("confirmation").scrollIntoView({ behavior: "instant", block: "nearest" });
-  byId("confirmation-title").focus({ preventScroll: true });
-}
-
-function renderConfirmation() {
-  const confirmation = state.confirmation;
-  byId("confirmation").hidden = !confirmation;
-  if (!confirmation) return;
-  const job = state.snapshot.jobs.find((item) => item.id === confirmation.id);
-  const start = confirmation.action === "start";
-  byId("confirmation-title").textContent = `${start ? "Start" : "Cancel"} ${job ? jobName(job) : `job #${confirmation.id}`}?`;
-  byId("confirmation-copy").textContent = start ? `Run this job now alongside ${state.snapshot.queue.running} active job${state.snapshot.queue.running === 1 ? "" : "s"}, bypassing the parallel limit and adaptive resource checks. This can increase memory pressure.` : job?.kind === "lease" ? "This ends the lease or its request. No process is stopped." : "This stops the selected job and its owned child processes. Its output remains available.";
-  byId("confirm-action").textContent = state.busy ? "Updating…" : start ? "Start in parallel" : "Cancel job";
-  byId("confirm-action").className = start ? "" : "destructive";
-  byId("confirm-action").disabled = actionsDisabled() || !eligible(job, confirmation.action);
-  byId("dismiss-confirmation").textContent = start ? "Keep waiting" : "Keep job";
-  byId("dismiss-confirmation").disabled = state.busy;
-}
-
-function openDetail(id) {
-  if (!profiles.leave()) return;
-  byId("profiles-view").hidden = true;
-  byId("nav-profiles").removeAttribute("aria-current");
-  byId("nav-queue").setAttribute("aria-current", "page");
-  state.selected = id;
-  state.confirmation = null;
-  renderConfirmation();
-  byId("queue-view").hidden = true;
-  byId("detail-view").hidden = false;
+function openJob(id) {
+  // A log still loading for another job must not block this one's.
+  state.logController?.abort();
+  state.logController = null;
+  byId("refresh-log").disabled = false;
+  show("job");
+  state.job = id;
+  state.jobKey = "";
+  state.renderKey = "";
+  // A null job is an address that names none: there is nothing to act on or read.
+  for (const node of document.querySelectorAll("#job .section-header, #log-output")) node.hidden = id === null;
+  if (id === null) {
+    byId("job-title").textContent = "Job not found";
+    byId("job-status").textContent = "This address does not name a job.";
+    for (const name of ["actions", "facts", "learning"]) byId(`job-${name}`).replaceChildren();
+    byId("log-error").hidden = true;
+    document.title = "Job not found | Agent Queue";
+  }
   render();
-  byId("detail-title").focus();
+  focusView(byId("job-title"));
   window.scrollTo(0, 0);
   void refreshLog();
 }
 
-function renderDetail() {
-  const job = state.snapshot.jobs.find((item) => item.id === state.selected);
-  const detailKey = JSON.stringify({ id: state.selected, job });
-  if (detailKey === state.detailKey) return;
-  state.detailKey = detailKey;
-  byId("detail-profile").hidden = !job?.resources?.learning;
-  byId("detail-profile-reason").hidden = !job?.resources?.learning;
-  if (job?.resources?.learning) {
-    byId("detail-profile").textContent = `View learned workload: ${job.resources.learning.label}`;
-    byId("detail-profile-reason").textContent = job.resources.learning.reason;
-  }
+function renderJobDetail(disabled) {
+  if (state.job === null) return;
+  const job = state.snapshot.jobs.find((item) => item.id === state.job);
+  const jobKey = JSON.stringify({ id: state.job, job, disabled });
+  if (jobKey === state.jobKey) return;
+  state.jobKey = jobKey;
+  const learning = job?.resources?.learning;
+  byId("job-learning").replaceChildren(...(learning ? [
+    button(`Open learned workload: ${learning.label}`, () => go(`#learning/${learning.id}`)),
+    el("p", { class: "secondary", text: learning.reason })] : []));
   if (!job) {
-    byId("detail-title").textContent = `Job #${state.selected}`;
-    byId("detail-status").textContent = "This job is no longer in the recent queue.";
-    byId("detail-metadata").replaceChildren();
+    byId("job-title").textContent = `Job #${state.job}`;
+    byId("job-status").textContent = "This job is no longer in the recent queue.";
+    byId("job-actions").replaceChildren();
+    byId("job-facts").replaceChildren();
     return;
   }
-  byId("detail-title").textContent = jobName(job);
-  byId("detail-status").textContent = `Job #${job.id} · ${jobStatus(job)}`;
+  byId("job-title").textContent = jobName(job);
+  byId("job-status").replaceChildren(`Job #${job.id} · `, el("span", { class: statusTone(job), text: statusWord(job) }));
   document.title = `${jobName(job)} | Agent Queue`;
-  const rows = [["Project", job.project || "Not available"], ["Branch", job.branch || "Not available"], ["Directory", job.directory || "Not available"], ["Executable", job.executable || "Not available"], ["Phase", readable(job.phase || job.state)], ["Submitted", when(job.submittedAt)], ["Started", when(job.startedAt)], ["Finished", when(job.finishedAt)]];
-  if (job.exitCode !== null) rows.push(["Exit code", String(job.exitCode)]);
-  if (job.resources) {
-    rows.push(["Prediction", predictionText(job.resources.prediction)]);
-    if (job.resources.prediction.durationSeconds !== null) rows.push(["Expected duration", `${Math.round(job.resources.prediction.durationSeconds)} seconds`]);
-    if (job.resources.observed) {
-      rows.push(["Measured usage", observedText(job.resources.observed)]);
-      rows.push(["CPU cost", `${job.resources.observed.cpuSeconds.toFixed(1)} CPU-seconds over ${job.resources.observed.durationSeconds.toFixed(1)} seconds (${job.resources.observed.samples} samples)`]);
-    } else rows.push(["Measured usage", "No measurements available."]);
-    if (job.resources.decision) rows.push(["Admission", job.resources.decision.reason]);
-  } else rows.push(["Resources", "No measurements or predictions available."]);
-  byId("detail-metadata").replaceChildren(...rows.flatMap(([label, value]) => [element("dt", "", label), element("dd", "", value)]));
+  const actions = [["Run next", "next"], ["Move to end", "last"], ["Start now", "start"], ["Cancel", "cancel"]]
+    .filter(([, action]) => eligible(job, action) && !(action === "next" && job.queuePosition === 1))
+    .map(([text, action]) => actionButton(text, job, action));
+  byId("job-actions").replaceChildren(...actions);
+  const when = (value) => value ? dateTime(value) : null;
+  const resources = job.resources;
+  const observed = resources?.observed;
+  // A waiting job's phase is usually its admission reason, which is listed as such below.
+  const phase = distinctPhase(job);
+  const repeated = phase.toLowerCase() === resources?.decision?.reason.toLowerCase();
+  const rows = [["Project", job.project || "Not provided"], ["Branch", job.branch || "Not provided"], ["Directory", job.directory || "Not provided"], ["Executable", job.executable || "Not provided"],
+    ["Phase", repeated ? "" : phase], ["Submitted", when(job.submittedAt)], ["Started", when(job.startedAt)], ["Finished", when(job.finishedAt)],
+    ...(resources ? [["Prediction", predictionText(resources.prediction)],
+      ["Expected duration", resources.prediction.durationSeconds === null ? null : durationText(resources.prediction.durationSeconds)],
+      ["Measured usage", observed ? observedText(observed) : "No measurements available."],
+      ["CPU cost", observed ? `${observed.cpuSeconds.toFixed(1)} CPU-seconds over ${durationText(observed.durationSeconds)} (${observed.samples} samples)` : null],
+      ["Admission", resources.decision?.reason]] : [["Resources", "No measurements or predictions available."]])];
+  byId("job-facts").replaceChildren(...facts(rows.filter(([, value]) => value)).children);
 }
 
 async function refreshLog() {
-  const id = state.selected;
+  const id = state.job;
   if (id === null || state.logController) return;
   const controller = new AbortController();
   state.logController = controller;
@@ -322,14 +594,13 @@ async function refreshLog() {
   if (state.logJob !== id) byId("log-output").textContent = "Loading output…";
   try {
     const log = await request(`/api/jobs/${id}/log`, logSchema, { signal: controller.signal });
-    if (state.selected !== id) return;
+    if (state.job !== id) return;
     const output = log.output || "No output yet.";
     if (byId("log-output").textContent !== output) byId("log-output").textContent = output;
     state.logJob = id;
-    const size = log.truncated ? "Latest 64 KB · Older output omitted" : "Latest output · Up to 64 KB";
-    if (byId("log-size").textContent !== size) byId("log-size").textContent = size;
+    byId("log-size").textContent = log.truncated ? "Latest 64 KB · Older output omitted" : "Latest output · Up to 64 KB";
   } catch (error) {
-    if (!controller.signal.aborted && state.selected === id) {
+    if (!controller.signal.aborted && state.job === id) {
       byId("log-error").textContent = errorMessage(error);
       byId("log-error").hidden = false;
       if (state.logJob !== id) byId("log-output").textContent = "Output could not be loaded.";
@@ -342,57 +613,40 @@ async function refreshLog() {
   }
 }
 
-byId("nav-profiles").addEventListener("click", () => { if (!state.busy) void profiles.open(); });
-byId("nav-queue").addEventListener("click", () => {
-  if (!profiles.leave()) return;
-  byId("profiles-view").hidden = true;
-  byId("detail-view").hidden = true;
-  byId("queue-view").hidden = false;
-  byId("nav-profiles").removeAttribute("aria-current");
-  byId("nav-queue").setAttribute("aria-current", "page");
-  state.selected = null; state.detailKey = "";
-  document.title = "Agent Queue"; render();
+// The skip link moves focus without changing the address, which names the view.
+document.querySelector(".skip-link").addEventListener("click", (event) => { event.preventDefault(); byId("content").focus(); });
+window.addEventListener("hashchange", () => route());
+byId("refresh").addEventListener("click", () => {
+  void refresh({ manual: true });
+  if (state.section === "learning") profiles.refresh();
+  else if (state.section === "system" || state.section === "settings") { state.headroomDirty = false; void loadExtras(); }
+  else if (state.section === "job") void refreshLog();
 });
-byId("detail-profile").addEventListener("click", () => {
-  const learning = state.snapshot?.jobs.find((item) => item.id === state.selected)?.resources?.learning;
-  if (learning) void profiles.open(learning.id);
+for (const select of document.querySelectorAll("select.limit")) {
+  select.replaceChildren(...[1, 2, 3, 4, 5, 6, 7, 8].map((value) => el("option", { value: String(value), text: String(value) })));
+  // The choice is taken now: the status read before sending puts the control back to the current value.
+  select.addEventListener("change", () => {
+    const limit = Number(select.value);
+    void mutate(() => post("/api/limit", { limit }), `Parallel limit set to ${limit}.`);
+  });
+}
+for (const select of document.querySelectorAll("select.mode")) {
+  select.addEventListener("change", () => {
+    const mode = select.value;
+    void mutate(() => post("/api/scheduling", { mode }), `Scheduling set to ${capitalized(mode)}.`);
+  });
+}
+byId("drain").addEventListener("change", (event) => {
+  const minutes = Number(event.target.value);
+  const label = event.target.selectedOptions[0].textContent;
+  event.target.value = "";
+  if (minutes) void mutate(() => post("/api/drain", { minutes }), `Draining for ${label}.`);
 });
-byId("refresh").addEventListener("click", () => void refresh({ manual: true }));
-byId("limit").addEventListener("change", () => { state.limitDirty = true; render(); });
-byId("limit-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const limit = Number(byId("limit").value);
-  if (Number.isInteger(limit) && limit >= 1 && limit <= 8) void mutate("limit", null, limit);
-});
-for (const input of document.querySelectorAll('input[name="mode"]')) input.addEventListener("change", () => { state.modeDirty = true; render(); });
-byId("scheduling-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const mode = schedulingModeSchema.safeParse(modeInput()?.value);
-  if (mode.success) void mutate("scheduling", null, mode.data);
-});
-byId("confirm-action").addEventListener("click", () => {
-  if (state.confirmation) void mutate(state.confirmation.action, state.confirmation.id);
-});
-byId("dismiss-confirmation").addEventListener("click", () => {
-  const confirmation = state.confirmation;
-  state.confirmation = null;
-  renderConfirmation();
-  if (confirmation) Array.from(document.querySelectorAll("[data-focus-key]")).find((node) => node.dataset.focusKey === `${confirmation.id}-${confirmation.action}`)?.focus();
-});
-byId("back").addEventListener("click", () => {
-  const id = state.selected;
-  state.selected = null;
-  state.detailKey = "";
-  state.logController?.abort();
-  state.logController = null;
-  byId("refresh-log").disabled = false;
-  byId("detail-view").hidden = true;
-  byId("queue-view").hidden = false;
-  document.title = "Agent Queue";
-  render();
-  Array.from(document.querySelectorAll("[data-focus-key]")).find((node) => node.dataset.focusKey === `${id}-details`)?.focus();
-});
+byId("headroom-form").addEventListener("input", () => { state.headroomDirty = true; byId("headroom-error").hidden = true; });
+byId("headroom-form").addEventListener("submit", (event) => { event.preventDefault(); if (state.settings) void saveHeadroom(); });
+byId("back").addEventListener("click", () => go("#queue"));
 byId("refresh-log").addEventListener("click", () => void refreshLog());
+setInterval(() => { if (!document.hidden) for (const node of document.querySelectorAll("[data-start]")) elapsedText(node); }, 1000);
 document.addEventListener("visibilitychange", () => {
   clearTimeout(state.timer);
   if (document.hidden) {
@@ -402,4 +656,5 @@ document.addEventListener("visibilitychange", () => {
     byId("refresh").textContent = "Refresh";
   } else { render(); void refresh(); }
 });
+route({ initial: true });
 void refresh();

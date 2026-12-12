@@ -31,6 +31,8 @@ struct QueueBootstrapEnvironment: Sendable {
     }
     /// Present only while a drain started by the update flow is waiting for the relaunched queue.
     var updateDrainMarker: URL { home.appendingPathComponent(".local/state/agent-heavy/update-drain.json") }
+    /// Present while the operator has turned off opening at login; setup then leaves the login item alone.
+    var loginDeclinedMarker: URL { home.appendingPathComponent(".local/state/agent-heavy/login-declined") }
     var allowsInstallation: Bool { setupAllowed && !arguments.contains("--fixture") }
 
     static func isTestOption(_ argument: String) -> Bool {
@@ -902,7 +904,7 @@ struct QueueBootstrapView: View {
             Label { Text(model.allowsInstallation ? "Set up Agent Queue" : "Agent Queue") } icon: { Image(nsImage: QueueBrand.image(height: 24)).renderingMode(.template) }.font(.title2.bold())
             Text(model.allowsInstallation ? "Existing jobs, history and credentials are preserved."
                  : "Setup is disabled for this launch.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(Theme.secondary)
             HStack {
                 if model.isRunning { ProgressView().controlSize(.small) }
                 Text(model.message).font(.headline)
@@ -913,13 +915,13 @@ struct QueueBootstrapView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(issue.title).font(.headline)
                             Text(issue.detail).font(.callout).textSelection(.enabled)
-                            if let path = issue.path { Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                            if let path = issue.path { Text(path).font(.caption.monospaced()).foregroundStyle(Theme.secondary).textSelection(.enabled) }
                             if let jobs = issue.jobs {
                                 ForEach(jobs) { job in
                                     HStack(alignment: .top) {
                                         VStack(alignment: .leading) {
                                             Text("Job \(job.id): \(job.label)")
-                                            Text(job.status).font(.caption).foregroundStyle(.secondary)
+                                            Text(job.status).font(.caption).foregroundStyle(Theme.secondary)
                                         }
                                         Spacer()
                                         ForEach(issue.actions.filter { $0.id == "cleanup-job" }) { action in

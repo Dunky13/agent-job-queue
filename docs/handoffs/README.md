@@ -24,6 +24,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Separate build and distribution workflow](distribution-workflow.md)
 - [Drag-to-Applications installer handoff](drag-installer.md)
 - [Drain restart test flake](drain-restart-flake.md)
+- [Final cut pass over the learning and app-shell stack](final-cut.md)
 - [Fixture adapter handoff](fixture-adapter.md)
 - [Go migration and embedded queue handoff](go-migration.md)
 - [Handover flake: TestRealDaemonLiveHandoverRetainsWorkerCallerAndQueuedJobs](handover-flake.md)

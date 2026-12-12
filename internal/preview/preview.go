@@ -29,37 +29,28 @@ import (
 )
 
 type fakeQueue struct {
-	mu              sync.Mutex
-	root            string
-	events          [][]string
-	offline         bool
-	limit           int
-	scheduler       *wire.Scheduler
-	snapshot        *wire.Snapshot
-	profileRevision int
-	profiles        map[string]*wire.Detail
-	jobs            []wire.Job
+	mu         sync.Mutex
+	root       string
+	events     [][]string
+	offline    bool
+	limit      int
+	drainUntil string
+	settings   wire.Settings
+	scheduler  *wire.Scheduler
+	snapshot   *wire.Snapshot
+	learning   fakeLearning
+	jobs       []wire.Job
 }
 
-func clone[T any](value T) T {
-	data, err := json.Marshal(value)
-	if err != nil {
-		panic(err)
-	}
-	var copy T
-	if err := json.Unmarshal(data, &copy); err != nil {
-		panic(err)
-	}
-	return copy
-}
 func (q *fakeQueue) reset() error {
 	q.events = make([][]string, 0)
 	q.offline = false
 	q.limit = 1
 	q.scheduler = nil
 	q.snapshot = nil
-	q.profileRevision = 4
-	q.profiles = learningProfiles()
+	q.drainUntil = ""
+	q.settings = wire.Settings{HeadroomCPU: 10, HeadroomMemory: 10}
+	q.learning = newLearning()
 	q.jobs = nil
 	for index, title := range []string{"Build app", "Run browser tests", "Typecheck client"} {
 		id, state := index+101, "queued"
@@ -86,11 +77,14 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 		return nil, errors.New("Fixture queue is offline")
 	}
 	if arguments[0] == "profiles" {
-		result, err := q.profilesCall(arguments, input)
-		if err != nil {
-			return nil, err
-		}
-		return plainObject(result)
+		return q.profilesCall(arguments, input)
+	}
+	// Reads record no event.
+	if slices.Equal(arguments, []string{"settings", "get"}) {
+		return plainObject(q.settings)
+	}
+	if slices.Equal(arguments, []string{"advice", "--json"}) {
+		return plainObject(golden[wire.Advice]("learning-advice.json"))
 	}
 	if slices.Equal(arguments, []string{"status", "--json"}) {
 		if q.snapshot != nil {
@@ -105,7 +99,7 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 				waiting++
 			}
 		}
-		return statusObject(wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: wire.Queue{Status: "running", Limit: &q.limit, Running: running, Waiting: waiting}, Jobs: q.jobs, Scheduler: q.scheduler})
+		return statusObject(wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: wire.Queue{Status: "running", Limit: &q.limit, Running: running, Waiting: waiting, DrainUntil: q.drainUntil}, Jobs: q.jobs, Scheduler: q.scheduler})
 	}
 	q.events = append(q.events, append([]string(nil), arguments...))
 	switch arguments[0] {
@@ -119,6 +113,25 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			return nil, errors.New("Resource sampler unavailable")
 		}
 		q.scheduler.Mode = arguments[1]
+	case "settings":
+		percent, err := strconv.Atoi(arguments[3])
+		if err != nil {
+			return nil, err
+		}
+		if arguments[2] == "headroom.memory" {
+			q.settings.HeadroomMemory = percent
+		} else {
+			q.settings.HeadroomCPU = percent
+		}
+	case "drain":
+		duration, err := time.ParseDuration(arguments[2])
+		if err != nil {
+			return nil, err
+		}
+		q.drainUntil = time.Now().Add(duration).UTC().Format(time.RFC3339)
+	case "undrain":
+		q.drainUntil = ""
+	case "resume":
 	default:
 		id, err := strconv.Atoi(arguments[1])
 		if err != nil {
@@ -171,6 +184,29 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 // controller's output decodes into.
 func statusObject(snapshot wire.Snapshot) (map[string]any, error) { return plainObject(snapshot) }
 
+func (q *fakeQueue) profilesCall(arguments []string, input []byte) (map[string]any, error) {
+	var result any
+	var err error
+	switch action := arguments[1]; action {
+	case "list":
+		if filters := options(arguments[2:]); filters["--hierarchy"] != "" {
+			result = golden[wire.Hierarchy]("learning-hierarchy.json")
+		} else {
+			result = q.learning.list(filters)
+		}
+	case "show":
+		result, err = q.learning.show(arguments[2], options(arguments[3:]))
+	default:
+		if result, err = q.learning.correct(action, arguments[2], input); err == nil {
+			q.events = append(q.events, append([]string(nil), arguments...))
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return plainObject(result)
+}
+
 // plainObject gives the controller interface the plain JSON values of any wire value.
 func plainObject(value any) (map[string]any, error) {
 	data, err := json.Marshal(value)
@@ -219,7 +255,7 @@ func (q *fakeQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "Invalid fixture state"})
 		return
 	}
-	fields := []string{"profileFloors", "profileRevision", "profileCount", "profileMemberCount", "profiles", "offline", "title", "scheduler", "resources", "snapshot"}
+	fields := []string{"profileRevision", "offline", "title", "scheduler", "resources", "snapshot"}
 	for key := range values {
 		if !slices.Contains(fields, key) {
 			writeJSON(w, 400, map[string]any{"error": "Unknown fixture state field"})
@@ -233,78 +269,8 @@ func (q *fakeQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var err error
 		switch key {
-		case "profileFloors":
-			if detail, ok := q.profiles[strings.Repeat("a", 64)]; ok {
-				err = fixtureValue(value, &detail.Profile)
-			}
 		case "profileRevision":
-			err = json.Unmarshal(value, &q.profileRevision)
-		case "profileCount":
-			var count int
-			err = json.Unmarshal(value, &count)
-			if err == nil && (count < 0 || count > 10000) {
-				err = errors.New("Invalid fixture profile count")
-			}
-			if err == nil {
-				template := learningProfiles()[strings.Repeat("a", 64)]
-				q.profiles = make(map[string]*wire.Detail, count)
-				for index := range count {
-					id := fmt.Sprintf("%064x", index)
-					detail := clone(template)
-					detail.Profile.ID = id
-					detail.Profile.Label = fmt.Sprintf("Workload %d", index)
-					for memberIndex := range detail.Members {
-						member := &detail.Members[memberIndex]
-						oldFamily := member.Family
-						member.Family = fmt.Sprintf("%064x", 1000000+index*2+memberIndex)
-						member.Label = fmt.Sprintf("Workload %d task %d", index, memberIndex+1)
-						for row := range detail.Variants {
-							if detail.Variants[row].Family == oldFamily {
-								detail.Variants[row].Family = member.Family
-							}
-						}
-						for row := range detail.Runs {
-							if detail.Runs[row].Family == oldFamily {
-								detail.Runs[row].Family = member.Family
-							}
-						}
-					}
-					q.profiles[id] = detail
-				}
-			}
-		case "profileMemberCount":
-			var count int
-			err = json.Unmarshal(value, &count)
-			if err == nil && (count < 1 || count > 10000) {
-				err = errors.New("Invalid fixture member count")
-			}
-			if err == nil {
-				detail, exists := q.profiles[strings.Repeat("a", 64)]
-				if !exists {
-					err = errors.New("Missing fixture profile")
-					break
-				}
-				detail.Members = make([]wire.Member, 0, count)
-				for index := range count {
-					detail.Members = append(detail.Members, wire.Member{Family: fmt.Sprintf("%064x", index), Label: fmt.Sprintf("Member %03d", index), Project: "example-project", Executable: "go"})
-				}
-				detail.Profile.MemberCount = count
-				retainProfileMembers(detail)
-			}
-		case "profiles":
-			var profiles map[string]*wire.Detail
-			err = fixtureValue(value, &profiles)
-			if err == nil {
-				for _, detail := range profiles {
-					if detail == nil {
-						err = errors.New("Invalid fixture profile")
-						break
-					}
-					// A partial fixture still lists empty arrays, as the real API does.
-					detail.Members, detail.Variants, detail.Runs = orEmpty(detail.Members), orEmpty(detail.Variants), orEmpty(detail.Runs)
-				}
-				q.profiles = profiles
-			}
+			err = json.Unmarshal(value, &q.learning.catalog.Revision)
 		case "offline":
 			err = json.Unmarshal(value, &q.offline)
 		case "title":

@@ -66,15 +66,10 @@ func (f *daemonFixture) prepared() {
 	if out := prepare.wait(f.t, 0); !strings.Contains(out, `"ready":true`) || !strings.Contains(out, `"adoptable":true`) {
 		f.t.Fatalf("prepare did not report an adoptable restart: %q", out)
 	}
-	if !f.fileExistsAt(f.markerPath()) {
+	if !fileExistsPath(f.markerPath()) {
 		f.t.Fatal("prepare wrote no marker")
 	}
 	f.stopDaemon()
-}
-
-func (f *daemonFixture) fileExistsAt(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
 }
 
 func TestRealDaemonUpdateRestartReadoptsRunningJobs(t *testing.T) {
@@ -97,7 +92,7 @@ func TestRealDaemonUpdateRestartReadoptsRunningJobs(t *testing.T) {
 
 	f.setBuild(391)
 	queueRestartFixture(t, f)
-	fixtureUntil(t, 8*time.Second, func() bool { return !f.fileExistsAt(f.markerPath()) })
+	fixtureUntil(t, 8*time.Second, func() bool { return !fileExistsPath(f.markerPath()) })
 	if status := f.queueStatus(); status == "Paused" {
 		t.Fatal("a valid marker must not pause the restarted queue")
 	}
@@ -172,7 +167,7 @@ func TestRealDaemonUpdateRestartUnusableMarkerPauses(t *testing.T) {
 			if status := f.queueStatus(); status != "Paused" {
 				t.Fatalf("an unusable marker must pause the restarted queue, got %v", status)
 			}
-			if f.fileExistsAt(f.markerPath()) {
+			if fileExistsPath(f.markerPath()) {
 				t.Fatal("an unusable marker must be removed")
 			}
 		})
@@ -193,7 +188,7 @@ func TestRealDaemonUpdateRestartCancelResumesDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.wait(t, 0)
-	if !f.fileExistsAt(f.markerPath()) {
+	if !fileExistsPath(f.markerPath()) {
 		t.Fatal("a prepared daemon must keep its marker")
 	}
 	f.cli("update-restart", "cancel").wait(t, 0)
@@ -201,7 +196,7 @@ func TestRealDaemonUpdateRestartCancelResumesDispatch(t *testing.T) {
 	if f.fileExists("second-early") {
 		t.Fatal("a prepared daemon must not start queued jobs")
 	}
-	if f.fileExistsAt(f.markerPath()) {
+	if fileExistsPath(f.markerPath()) {
 		t.Fatal("cancel must remove the marker")
 	}
 }

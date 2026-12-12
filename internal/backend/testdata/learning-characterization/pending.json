@@ -1,6 +1,6 @@
 {
   "controllerAppliedRevision": null,
-  "controllerStatus": "Saved learning is awaiting fresh controller predictions. Saved learning is waiting for a fresh controller pass; automatic admissions are held",
+  "controllerStatus": "Saved learning is awaiting fresh controller predictions. Saved learning is waiting for a fresh controller pass; jobs above the limit are held",
   "memberPage": {
     "limit": 256,
     "offset": 0,

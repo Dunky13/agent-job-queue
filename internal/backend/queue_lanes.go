@@ -464,6 +464,49 @@ func taskLeaseObject(task Object) Object {
 	return lease
 }
 
+var errQueueNoHeadroom = errors.New("Lane reservation no longer fits the headroom")
+
+// leaseStillFits rechecks a lease the controller admitted against the leases
+// held now and the running jobs' reservations.
+func (d *queueDaemon) leaseStillFits(j queueJob) error {
+	snapshot, err := d.snapshot(queueActiveJobs)
+	if err != nil {
+		return err
+	}
+	memory, cpu := laneReservation(snapshot, taskLane(j.task))
+	if memory+cpu == 0 {
+		return nil
+	}
+	state, err := SchedulingView(d.g)
+	if err != nil {
+		return err
+	}
+	settings, err := LoadResourceSettings(d.g)
+	if err != nil {
+		return err
+	}
+	_, held, err := heldLeases(snapshot)
+	if err != nil {
+		return err
+	}
+	active := []Object{}
+	for _, raw := range obj(snapshot["tasks"]) {
+		task := obj(raw)
+		if status, _, err := TaskStatus(task); err != nil || taskIsLease(task) || status != "Running" && status != "Paused" {
+			continue
+		}
+		job := obj(obj(state["jobs"])[CommandToken(task)])
+		if job == nil {
+			job = unknownReservation()
+		}
+		active = append(active, job)
+	}
+	if allowed, why := leaseDecision(obj(state["host"]), memory, cpu, active, held, settings); !allowed {
+		return fmt.Errorf("%w: %s", errQueueNoHeadroom, why)
+	}
+	return nil
+}
+
 func (d *queueDaemon) grantLease(j queueJob) error {
 	if d.handover != nil {
 		return errors.New("Queue dispatch is frozen for live handover")
