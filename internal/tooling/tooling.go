@@ -155,12 +155,6 @@ var privateKey = regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KE
 
 const emDash = "\u2014"
 
-// shortcut: the dashboard shows an em dash for a missing value; delete once it stops.
-var emDashPlaceholders = map[string]string{
-	"remote/static/app.js":     `"` + emDash + `"`,
-	"remote/static/index.html": ">" + emDash + "<",
-}
-
 func CheckSource(root string) error {
 	cmd := exec.Command("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	cmd.Dir = root
@@ -210,12 +204,8 @@ func CheckSource(root string) error {
 		if privateKey.Match(body) {
 			failures = append(failures, name+": private key material")
 		}
-		text := string(body)
-		if placeholder := emDashPlaceholders[name]; placeholder != "" {
-			text = strings.ReplaceAll(text, placeholder, "")
-		}
 		// Binary assets can hold these bytes by chance.
-		if !strings.Contains(text, "\x00") && strings.Contains(text, emDash) {
+		if !bytes.Contains(body, []byte{0}) && bytes.Contains(body, []byte(emDash)) {
 			failures = append(failures, name+": em dash")
 		}
 	}

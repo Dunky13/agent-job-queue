@@ -112,19 +112,12 @@ func TestSourceBoundaryRejectsEmDashes(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(string(output), err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, "remote", "static"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	for _, test := range []struct {
 		name, body string
 		rejected   bool
 	}{
 		{"public.txt", "a \u2014 b", true},
 		{"asset.bin", "\x00\u2014", false},
-		{"remote/static/app.js", "const none = \"\u2014\";", false},
-		{"remote/static/app.js", "// a \u2014 b", true},
-		{"remote/static/index.html", "<strong>\u2014</strong>", false},
-		{"public.html", "<strong>\u2014</strong>", true},
 	} {
 		file := filepath.Join(root, test.name)
 		if err := os.WriteFile(file, []byte(test.body), 0o600); err != nil {
