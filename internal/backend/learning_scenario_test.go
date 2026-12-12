@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -247,6 +248,35 @@ func TestLearningCharacterization(t *testing.T) {
 		}
 		if canonicalJSON(t, withoutAddedTags(t, got)) != canonicalJSON(t, want) {
 			t.Errorf("%s drifted from the characterization capture:\n got %s\nwant %s", name, got, want)
+		}
+	}
+}
+
+// A second correction arrives before the controller's next pass: the first one
+// rotated the generation, so its status is one generation behind.
+func TestAdaptiveCorrectionsDoNotWaitForAControllerPass(t *testing.T) {
+	g, _ := schedulerFixtureGate(t)
+	store, full, _ := featureStore(t, g)
+	group := matchID(t, store, full)
+	correct := func() error {
+		revision, e := store.Revision()
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = LearningCorrect(g, "significance", group, Object{"revision": revision, "feature": "scope:all", "pin": "ignored"})
+		return e
+	}
+	if e := correct(); e == nil || !strings.Contains(e.Error(), "Wait for the updated resource controller") {
+		t.Fatal("corrected without a controller", e)
+	}
+	publishSchedulerFixture(t, g, fixtureResourceHost(), nil)
+	if e := correct(); e == nil {
+		t.Fatal("corrected under a controller that predates learning revisions")
+	}
+	publishSchedulerFixture(t, g, fixtureResourceHost(), 0)
+	for range 2 {
+		if e := correct(); e != nil {
+			t.Fatal(e)
 		}
 	}
 }

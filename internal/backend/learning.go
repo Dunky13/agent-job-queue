@@ -253,6 +253,27 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.De
 	return LearningInspect(g, identity, ProfileDetailOptions{MemberLimit: 256})
 }
 
+// learningAwareController reports that a running controller applies learning
+// revisions, which an older one does not. Its last pass may predate the latest
+// generation: every correction rotates it, so requiring the current one would
+// refuse the next correction until another pass.
+func learningAwareController(g *Gate) (bool, error) {
+	status, e := ReadPrivate(filepath.Join(g.State, "resource-status.json"))
+	if os.IsNotExist(e) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	boot, e := BootIdentity()
+	if e != nil {
+		return false, e
+	}
+	age := resourceNow() - metric(status["sampledAt"])
+	_, ok := schedulingInteger(status["learningRevision"])
+	return ok && status["boot"] == boot && age >= 0 && age <= resourceFreshSeconds, nil
+}
+
 // Callers hold scheduling.lock and lease.lock, and have checked the revision.
 func invalidateLearningAdmissions(g *Gate) error {
 	previous, e := SchedulingSettings(g)
@@ -260,11 +281,11 @@ func invalidateLearningAdmissions(g *Gate) error {
 		return e
 	}
 	if previous["mode"] == "adaptive" {
-		state, e := SchedulingView(g)
+		updated, e := learningAwareController(g)
 		if e != nil {
 			return e
 		}
-		if _, ok := schedulingInteger(state["learningRevision"]); !ok {
+		if !updated {
 			return fmt.Errorf("Wait for the updated resource controller before correcting adaptive learning, or select Fixed scheduling")
 		}
 	}
