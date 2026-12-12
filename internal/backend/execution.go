@@ -358,7 +358,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 		recovered := rpcAvailable && outage.recover()
 		// The job reads as withdrawn on the next pass, even when this reply is
 		// lost; a refusal (the job started or the queue resumed) keeps waiting.
-		if (name == "Queued" || name == "Stashed") && argv != nil && pendingSignal == nil && rpcAvailable && group["status"] == "Paused" {
+		if (name == "Queued" || name == "Stashed") && argv != nil && pendingSignal == nil && rpcAvailable && group["status"] == "Paused" && !pausedByRestart(group) {
 			_, err := g.QueueControl("withdraw", Object{"id": id, "token": expectedToken})
 			if err == nil {
 				continue
@@ -387,7 +387,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			return code, nil
 		}
 		tick := time.Since(notice) >= 15*time.Second
-		if name == "Queued" && argv == nil && !pauseShown && outage.lostOnce && (recovered || tick || pauseCheckLost) {
+		if name == "Queued" && (argv == nil || pausedByRestart(group)) && !pauseShown && outage.lostOnce && (recovered || tick || pauseCheckLost) {
 			var answered bool
 			pauseShown, answered = announcePausedQueue(g, id)
 			pauseCheckLost = !answered
@@ -427,8 +427,13 @@ func announcePausedQueue(g *Gate, id int) (shown, answered bool) {
 	if err != nil {
 		return false, false
 	}
-	if obj(obj(snapshot["groups"])["default"])["status"] != "Paused" {
+	group := obj(obj(snapshot["groups"])["default"])
+	if group["status"] != "Paused" {
 		return false, true
+	}
+	if pausedByRestart(group) {
+		fmt.Fprintf(os.Stderr, "agent-heavy: the queue paused itself after an unclean restart; job %d waits until agent-heavy resume\n", id)
+		return true, true
 	}
 	fmt.Fprintf(os.Stderr, "agent-heavy: the queue is paused; job %d will not start until the queue is resumed\n", id)
 	return true, true
@@ -849,6 +854,9 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 	}
 	unlock()
 	fmt.Fprintf(os.Stderr, "agent-heavy: job %d queued\n", id)
+	if pausedByRestart(defaultGroup(snapshot)) {
+		fmt.Fprintf(os.Stderr, "agent-heavy: the queue paused itself after an unclean restart; job %d waits until agent-heavy resume\n", id)
+	}
 	var own []string
 	if lane == "" {
 		own = argv
@@ -929,7 +937,8 @@ func submissionPrecheck(g *Gate, lane string) (Object, int, error) {
 	if err = ValidateLimit(limit); err != nil {
 		return nil, 125, err
 	}
-	if group["status"] != "Running" {
+	// A queue the restart paused takes the job, which waits for agent-heavy resume.
+	if group["status"] != "Running" && !pausedByRestart(group) {
 		return nil, 125, errQueuePaused
 	}
 	if lane != "" {

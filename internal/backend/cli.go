@@ -215,7 +215,11 @@ func dispatch(g *Gate, args []string) (int, error) {
 		} else if data.Queue.DrainError != "" {
 			drainNote = ", intake closed by an invalid drain file"
 		}
-		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", data.Queue.Status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)
+		status := data.Queue.Status
+		if _, err := os.Lstat(restartPausePath(g.State)); err == nil && status == "paused" {
+			status = "paused by an unclean restart (agent-heavy resume starts its jobs)"
+		}
+		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)
 		fmt.Printf("Scheduling %s: %s\n", data.Scheduler.Mode, data.Scheduler.Reason)
 		if len(data.Scheduler.Hogs) > 0 {
 			fmt.Println("Low on resources. Using the most:")

@@ -12,7 +12,7 @@ Commands run in their original working directory with their literal arguments an
 
 Queue resource-intensive parallel work. Small serial compilations, focused tests, source inspection, and editing can run directly. Keep persistent development servers and watch modes outside the queue and account for their memory separately. Do not nest queue wrappers. Jobs are noninteractive and receive EOF on stdin; pass scripts as files or arguments.
 
-A paused queue does not block `agent-heavy run`, including the pause after an unclean restart: a new default-lane command runs outside the queue, and a caller whose job is still queued or held withdraws it (it is recorded as withdrawn) and runs the command itself, with the environment a queued job gets. Running jobs and orphaned jobs from before a restart are not waited for. Lane commands and leases still wait or are refused, because lanes protect exclusive resources.
+A queue you paused (`agent-heavy pause` or the app) does not block `agent-heavy run`: a new default-lane command runs outside the queue, and a caller whose job is still queued or held withdraws it (it is recorded as withdrawn) and runs the command itself, with the environment a queued job gets. Lane commands and leases still wait or are refused, because lanes protect exclusive resources. The pause the queue takes by itself after an unclean restart (a crash, or an update installed at quit) is different: nothing runs outside the queue, new commands are queued, and every caller waits until `agent-heavy resume` or `agent-heavy undrain`, so the work stays queued and learned. `agent-heavy status` and the caller say which pause it is.
 
 For other runners, add the shared rule in [Connect your coding agents](agents.md#other-runners) to their instructions.
 

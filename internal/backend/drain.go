@@ -400,7 +400,9 @@ func waitDrained(g *Gate) (int, error) {
 			if len(held) > 0 {
 				message += "; held " + strings.Join(held, ", ") + " blocks it"
 			}
-			if obj(obj(snapshot["groups"])["default"])["status"] == "Paused" {
+			if group := obj(obj(snapshot["groups"])["default"]); pausedByRestart(group) {
+				message += "; the queue paused itself after an unclean restart, so queued jobs will not start until agent-heavy resume or agent-heavy undrain"
+			} else if group["status"] == "Paused" {
 				message += "; the queue is paused, so queued lane jobs and jobs with no caller attached will not start until agent-heavy resume or agent-heavy undrain"
 			}
 			fmt.Fprintln(os.Stderr, message)
@@ -461,7 +463,8 @@ func UndrainMain(g *Gate, args []string) (int, error) {
 	if err != nil {
 		return 125, err
 	}
-	wasPaused := obj(obj(snapshot["groups"])["default"])["status"] == "Paused"
+	group := obj(obj(snapshot["groups"])["default"])
+	wasPaused, byRestart := group["status"] == "Paused", pausedByRestart(group)
 	// --keep-paused ends only the drain, for a caller that must not end an operator's pause.
 	if !keepPaused {
 		if _, err = g.QueueControl("resume", nil); err != nil {
@@ -474,6 +477,8 @@ func UndrainMain(g *Gate, args []string) (int, error) {
 	fmt.Fprintln(os.Stderr, "agent-heavy: drain removed; new run calls are accepted")
 	if wasPaused && keepPaused {
 		fmt.Fprintln(os.Stderr, "agent-heavy: the queue was paused and stays paused")
+	} else if byRestart {
+		fmt.Fprintln(os.Stderr, "agent-heavy: the queue had paused itself after an unclean restart and is resumed")
 	} else if wasPaused {
 		fmt.Fprintln(os.Stderr, "agent-heavy: the queue was paused and is resumed; this also ends a pause set with agent-heavy pause")
 	}

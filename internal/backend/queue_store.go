@@ -221,7 +221,26 @@ func (s *queueStore) settings() (Object, error) {
 	var limit, dirty, next, imported int
 	var status string
 	e := s.db.QueryRow("SELECT parallel_limit,status,dirty,next_id,imported FROM queue_settings WHERE id=1").Scan(&limit, &status, &dirty, &next, &imported)
-	return Object{"parallel_tasks": limit, "status": status, "dirty": dirty, "next_id": next, "imported": imported}, e
+	settings := Object{"parallel_tasks": limit, "status": status, "dirty": dirty, "next_id": next, "imported": imported}
+	if e == nil && status == "Paused" {
+		if _, err := os.Lstat(restartPausePath(s.state)); err == nil {
+			settings["pausedByRestart"] = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return settings, e
+}
+
+// restartPausePath marks a pause the daemon chose itself after an unclean
+// restart. Callers wait in such a queue; only a pause the operator chose lets
+// them run outside it. Any pause or resume removes the mark.
+func restartPausePath(state string) string { return filepath.Join(state, "restart-pause") }
+
+// pausedByRestart reports whether a snapshot's default group is paused by an
+// unclean restart rather than by the operator.
+func pausedByRestart(group Object) bool {
+	return group["status"] == "Paused" && group["pausedByRestart"] == true
 }
 func scanQueueJob(row interface{ Scan(...any) error }) (queueJob, error) {
 	var j queueJob

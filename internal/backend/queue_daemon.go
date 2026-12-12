@@ -270,6 +270,13 @@ func ServeQueue(g *Gate) error {
 		}
 	}
 	if dirty != 0 && !resuming {
+		// An operator's pause stays the operator's; only a running queue is
+		// marked as paused by the restart.
+		if settings["status"] == "Running" {
+			if e = WritePrivate(restartPausePath(g.State), Object{"pausedAt": time.Now().UTC().Format(time.RFC3339)}); e != nil {
+				return e
+			}
+		}
 		if _, e = store.db.Exec("UPDATE queue_settings SET status='Paused' WHERE id=1"); e != nil {
 			return e
 		}
@@ -559,6 +566,9 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		if e != nil {
 			return nil, e
 		}
+		if e = os.Remove(restartPausePath(d.g.State)); e != nil && !errors.Is(e, os.ErrNotExist) {
+			return nil, e
+		}
 		return d.store.settings()
 	}
 	if op == "cancel-queued" {
@@ -748,6 +758,9 @@ func (d *queueDaemon) withdraw(p Object) (Object, error) {
 	if settings["status"] != "Paused" {
 		return nil, errors.New("Only a paused queue lets a job be withdrawn")
 	}
+	if pausedByRestart(settings) {
+		return nil, errors.New("The queue paused itself after an unclean restart; its jobs wait for agent-heavy resume")
+	}
 	j, e := d.store.job(id)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil, errors.New("Queue job does not exist")
@@ -796,7 +809,7 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	if settings["status"] != "Running" {
+	if settings["status"] != "Running" && !pausedByRestart(settings) {
 		return nil, errQueuePaused
 	}
 	path, _ := d.g.PayloadPath(value)
