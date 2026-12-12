@@ -553,14 +553,18 @@ The app requests nothing at launch. Settings > Permissions explains that macOS m
 
 ### 9.9 Web dashboard (PR 5c)
 
-`remote/static` mirrors the same four sections, the same copy and the same click rule:
+`remote/static` mirrors the Mac app's information architecture and copy: the sections **Queue**, **Learning**, **System** and **Settings** as a four-button bar, each with the Mac page's title and one-line subtitle. Status words, the duration format ("4m 35s") and the row model match section 9.2. The header's **Refresh** reloads the queue and the open section. It uses the layout tokens of section 9.2 as CSS custom properties, keeps text at 4.5:1 or better in light and dark, and confirms in a modal `dialog`.
 
-- **Queue** adds drain, undrain and resume, which closes today's parity gap.
-- **Learning** merges and splits with selection plus **Merge into...** and **Split out** buttons. There is no drag and drop on the web.
-- **System** shows the meters, advice and hogs only, with no suggestions and no Apply (section 8.5).
-- **Settings** exposes only the limit, mode and headroom.
+- **Queue**: the status pill (with "Over headroom" and "Swap brake"), the parallel limit, scheduling mode and drain menus, which apply on choice, memory and CPU meters, the pause, drain and legacy banners with **Resume queue** and **Stop draining**, then Running, Waiting and Finished. A tap anywhere on a row opens the job: its facts, **Run next**, **Move to end**, **Start now** and **Cancel**, the learned group and the log tail. Finished rows have no separate **Open log**, because the row opens it.
+- **Learning**: search and the project, tool, confidence and significant filters, applied by the server. `GET /api/profiles` takes `tool`, `confidence` and `significant=true` beside `project` and `query`. A row opens the group: estimate, runs, parameter findings (read only), workloads with **Split out**, the name and minimums editor, variants, recent runs, **Reset measurements** and **Reload group**. **Add to merge** builds the selection; **Merge…** asks which selected group to keep and calls combine. There is no drag and drop.
+- **System**: read only. Memory and CPU bars split into queue jobs, other apps and free with the headroom mark, the swap brake in plain words, the over-headroom notice, "Using the most" and the queue advice.
+- **Settings**: the parallel limit, scheduling mode and headroom (whole percents from 5 to 50, checked in the page and on the server).
 
-The assist command, the runner registry and Ask agent are absent, because a remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+The server adds `GET /api/settings`, `GET /api/advice`, and `POST /api/settings`, `/api/drain` (30, 60, 120 or 240 minutes), `/api/undrain` (keeps a pause) and `/api/resume`, each a fixed controller command. `GET /api/status` now carries `scheduler.hogs` for the System view: the declared hog fields only, and no row whose name holds a path separator. A name is an app or executable name or a category label, never a path or an argument.
+
+Not on the web: assist, **Ask agent**, suggestion apply, significance pins, split-by, the runner registry, phone access settings and the per-workload drill-in. A remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+
+The dashboard preview serves the Go golden learning fixtures (`native/tests/fixtures`) in place of its own simulation; merge and split only move groups and workloads enough to show a result.
 
 ### 9.10 Source layout
 
@@ -847,8 +851,9 @@ The stack merges in table order. "Parallel with" means development can start at 
 ### PR 5c: `feat(dashboard): mirror the four sections`
 
 - **Scope**: section 9.9. `GET /api/profiles` gains the `tool`, `confidence` and `significant` query parameters for the catalog filters PR 3b added to the CLI.
-- **Tests**: Playwright across the sections, merge and split buttons, suggestion apply limits, no assist controls, and plain-text rendering.
-- **Evidence**: desktop and 390-point mobile screenshots.
+- **Cut**: phone suggestion apply, significance pins and split-by (manager amendment); the project and operation drill-down and the per-workload drill-in, as in 5b; the preview's own learning simulation.
+- **Tests**: Playwright across the four sections, the filters, merge and split, settings validation, error states, no assist controls, plain-text rendering and contrast; Go tests for the query parameters, the new routes and the hog fields.
+- **Evidence**: 390-point screenshots in light and dark, before and after.
 
 ## 14. Decisions
 
