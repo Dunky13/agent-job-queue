@@ -66,11 +66,11 @@ func TestHogCategoriesMatchWholePaths(t *testing.T) {
 		"/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator": {"simulators", "Simulators and emulators"},
 		"/Library/Developer/CoreSimulator/Volumes/iOS/usr/libexec/backboardd":                            {"simulators", "Simulators and emulators"},
 		"launchd_sim": {"simulators", "Simulators and emulators"},
-		"/Users/user/Library/Android/sdk/emulator/emulator":                {"simulators", "Simulators and emulators"},
-		"/Users/user/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64": {"simulators", "Simulators and emulators"},
-		"/Users/user/.local/share/claude/versions/2.1.345":                 {"agents", "Agent sessions"},
-		"claude":                       {"agents", "Agent sessions"},
-		"/Users/user/.local/bin/codex": {"agents", "Agent sessions"},
+		"/opt/user/Library/Android/sdk/emulator/emulator":                {"simulators", "Simulators and emulators"},
+		"/opt/user/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64": {"simulators", "Simulators and emulators"},
+		"/opt/user/.local/share/claude/versions/2.1.345":                 {"agents", "Agent sessions"},
+		"claude":                     {"agents", "Agent sessions"},
+		"/opt/user/.local/bin/codex": {"agents", "Agent sessions"},
 		"/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex":                {"agents", "Agent sessions"},
 		"/Applications/Safari.app/Contents/MacOS/Safari":                                                      {"browsers", "Safari"},
 		"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary":                          {"browsers", "Google Chrome Canary"},
@@ -84,8 +84,8 @@ func TestHogCategoriesMatchWholePaths(t *testing.T) {
 		"/Applications/Music.app/Contents/MacOS/Music":                                                        {"other", "Music"},
 		"/usr/local/bin/kernel-name":                                                                          {"other", "kernel-name"},
 		// The basename alone never decides a category.
-		"/Users/user/notclaude":                {"other", "kernel-name"},
-		"/Users/user/code/codex/scripts/serve": {"other", "kernel-name"},
+		"/opt/user/notclaude":                {"other", "kernel-name"},
+		"/opt/user/code/codex/scripts/serve": {"other", "kernel-name"},
 	} {
 		hogs := groupFake([]census.AppProcess{{PID: 1, UID: 501, RSSBytes: 2 * GiB, Command: command, Name: "kernel-name"}}, nil, 16*GiB)
 		if len(hogs) != 1 || hogs[0].Category != want[0] || hogs[0].Name != want[1] {
@@ -168,13 +168,13 @@ func TestHogsPublishNoPathsOrArguments(t *testing.T) {
 	// Each command is a title or argument list; path is what the kernel says.
 	processes, paths := []census.AppProcess{}, map[int]string{}
 	for i, process := range []struct{ command, path string }{
-		{"/Users/secretuser/SecretProject/bin/server", "/Users/secretuser/SecretProject/bin/server"},
+		{"/opt/secretuser/SecretProject/bin/server", "/opt/secretuser/SecretProject/bin/server"},
 		{"npm exec @secret/project --token=SECRET", "/usr/local/bin/node"},
-		{"/usr/local/bin/node --data=/Users/u/ClientX.app/x", "/usr/local/bin/node"},
+		{"/usr/local/bin/node --data=/opt/u/ClientX.app/x", "/usr/local/bin/node"},
 		{"/usr/local/bin/node build/ClientX.app/Contents/x", "/usr/local/bin/node"},
-		{"/usr/local/bin/node /Users/secretuser/Secret.app/main.js", "/usr/local/bin/node"},
-		{"tool --data=/Users/secretuser/Docker.app/x", ""},
-		{"/Users/secretuser/.local/share/claude/versions/9.9.9", "/Users/secretuser/.local/share/claude/versions/9.9.9"},
+		{"/usr/local/bin/node /opt/secretuser/Secret.app/main.js", "/usr/local/bin/node"},
+		{"tool --data=/opt/secretuser/Docker.app/x", ""},
+		{"/opt/secretuser/.local/share/claude/versions/9.9.9", "/opt/secretuser/.local/share/claude/versions/9.9.9"},
 	} {
 		processes = append(processes, census.AppProcess{PID: i + 1, UID: 501, RSSBytes: 2 * GiB, Command: process.command, Name: "node"})
 		paths[i+1] = process.path
@@ -204,8 +204,8 @@ func TestHogsPublishNoPathsOrArguments(t *testing.T) {
 
 func TestNestedAgentSessionsCountOnce(t *testing.T) {
 	processes := []census.AppProcess{
-		{PID: 10, PPID: 2, UID: 501, RSSBytes: GiB, Command: "/Users/user/.local/bin/claude"},
-		{PID: 11, PPID: 10, UID: 501, RSSBytes: GiB, Command: "/Users/user/.local/share/claude/versions/2.1.345"},
+		{PID: 10, PPID: 2, UID: 501, RSSBytes: GiB, Command: "/opt/user/.local/bin/claude"},
+		{PID: 11, PPID: 10, UID: 501, RSSBytes: GiB, Command: "/opt/user/.local/share/claude/versions/2.1.345"},
 		{PID: 12, PPID: 11, UID: 501, Command: "bash", Name: "bash"},
 		{PID: 13, PPID: 12, UID: 501, RSSBytes: GiB, Command: "codex"},
 	}

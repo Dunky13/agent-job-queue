@@ -59,7 +59,7 @@
 49913 49843 49843   501  45120   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 50043 49913 49843   501  43712   0.0 chrome-devtools-mcp
 50070 49912 49843   501  37456   0.0 node
-50172 50043 50172   501  46784   0.0 /Users/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
+50172 50043 50172   501  46784   0.0 /opt/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
 51622 59793 51622   501   1344   0.0 /bin/zsh
 52192     1 52192     0    336   0.0 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/bin/simdiskimaged
 52265     1 52265   501   2016   0.0 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/SimLaunchHost.arm64.xpc/Contents/MacOS/SimLaunchHost.arm64
@@ -71,17 +71,17 @@
 57593 57529 57529   501   7408   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 57704 57593 57529   501   7152   0.0 chrome-devtools-mcp
 57730 57592 57529   501   6304   0.0 node
-57750 57704 57750   501  10048   0.0 /Users/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
+57750 57704 57750   501  10048   0.0 /opt/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
 59793 66319 59793   501 153072   0.0 claude
 59794 59793 59793   501    656   0.0 /bin/sh
 59837 59793 59793   501   7408   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 59838 59793 59793   501   7408   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 59946 59838 59793   501   7152   0.0 chrome-devtools-mcp
 59973 59837 59793   501   6288   0.0 node
-59996 59946 59996   501  10064   0.0 /Users/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
+59996 59946 59996   501  10064   0.0 /opt/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
 63771   958   958   501  37536   0.0 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/158.0.8127.37/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)
 64763 64739 64763   501   1072   0.0 /bin/sh
-65163 65134 65163   501   7760   0.0 /Users/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
+65163 65134 65163   501   7760   0.0 /opt/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
 69021   958   958   501  18640   0.0 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/158.0.8127.37/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)
 71291 49843 71291   501   1360   0.0 /bin/zsh
 71855 71848 71848   501   5888   0.0 bash
@@ -110,14 +110,14 @@
 83469 83362 83362   501  44448   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 83730 83469 83362   501  43600   0.0 chrome-devtools-mcp
 83773 83467 83362   501  37392   0.0 node
-83860 83730 83860   501  45840   0.0 /Users/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
+83860 83730 83860   501  45840   0.0 /opt/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
 86415 66319 86415   501 201696   0.6 claude
 86417 86415 86415   501    672   0.0 /bin/sh
 86474 86415 86415   501  44448   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 86476 86415 86415   501  44448   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 86587 86476 86415   501  43616   0.0 chrome-devtools-mcp
 86616 86474 86415   501  37296   0.0 node
-86671 86587 86671   501  45824   0.0 /Users/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
+86671 86587 86671   501  45824   0.0 /opt/user/.local/share/fnm/node-versions/v24.21.0/installation/bin/node
 90907 71855 71848   501   8528   0.0 bash
 91006   958   958   501  10912   0.0 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/158.0.8127.37/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)
 96853 75597 75540   501   8752   0.0 bash
@@ -127,8 +127,8 @@
 62802 62801 62802   501    832   0.0 -/bin/zsh
 36574 36552 36574   501    592   0.0 -/bin/zsh
 63440 63439 63440   501    832   0.0 -/bin/zsh
-64891 64759 64891   501  56752   0.0 /Users/user/.local/bin/claude
-65026 64891 64891   501  77488   0.0 /Users/user/.local/share/claude/versions/2.1.345
+64891 64759 64891   501  56752   0.0 /opt/user/.local/bin/claude
+65026 64891 64891   501  77488   0.0 /opt/user/.local/share/claude/versions/2.1.345
 65063 65026 64891   501   7024   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 65064 65026 64891   501   7024   0.0 npm exec @example/tool@1.0.0 --token=EXAMPLE-SECRET
 65134 65064 64891   501   6800   0.0 chrome-devtools-mcp
