@@ -17,9 +17,14 @@ struct StatusGlyph: View {
 struct TagChip: View {
     let text: String
     var prominent = false
+    /// Marks a chip, such as a significant parameter, with a small leading symbol.
+    var symbol: String?
 
     var body: some View {
-        Text(text)
+        HStack(spacing: 3) {
+            if let symbol { Image(systemName: symbol).imageScale(.small).accessibilityHidden(true) }
+            Text(text)
+        }
             .font(.caption)
             .lineLimit(1)
             .truncationMode(.middle)
@@ -221,12 +226,14 @@ extension ClickableRow where Actions == EmptyView {
 }
 
 /// The top of every main window page: its sidebar name, one line on what it holds and its refresh button.
-struct PageHeader: View {
+struct PageHeader<Accessory: View>: View {
     let title: String
     let subtitle: String
     /// While the page's store is busy the button is disabled and shows progress.
     var busy = false
     var refresh: (() -> Void)?
+    /// A page's own trailing button, before refresh, such as System's Ask agent.
+    @ViewBuilder let accessory: Accessory
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.space3) {
@@ -236,6 +243,7 @@ struct PageHeader: View {
                 Text(subtitle).font(.callout).foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: Theme.space3)
+            accessory
             if let refresh {
                 Button(action: refresh) {
                     Group {
@@ -247,5 +255,48 @@ struct PageHeader: View {
             }
         }
         .padding(.horizontal, Theme.space5).padding(.top, Theme.space4).padding(.bottom, Theme.space3)
+    }
+}
+
+/// A System or Settings page: it scrolls, keeps the page inset and stops at the shared content width.
+struct PageScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.space4) { content }
+                .padding(Theme.space5)
+                .frame(maxWidth: Theme.contentWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// A titled group on a page: a section header over its content on a quiet fill.
+struct Card<Content: View>: View {
+    let title: String
+    var subtitle = ""
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space3) {
+            SectionHeader(title: title, subtitle: subtitle)
+            content
+        }
+        .padding(Theme.space4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusM).fill(.quaternary.opacity(0.5)))
+    }
+}
+
+/// One line of a notice: an icon and a sentence in a status colour, or secondary text.
+struct NoticeLine: View {
+    let text: String
+    var symbol = "exclamationmark.triangle"
+    var color: Color = Theme.orange
+
+    var body: some View {
+        Label(text, systemImage: symbol).font(.callout).foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
 }

@@ -59,7 +59,9 @@ extension AppDelegate {
             }
             // The menu bar panel, or the whole main window including its title bar and toolbar.
             let menu = arguments.contains("--snapshot-menu") ? coordinator.menuBarController?.panel.contentView : nil
-            let target = menu ?? view.superview ?? view
+            // A sheet is its own window, so `--snapshot-sheet` captures it instead of the window under it.
+            let sheet = arguments.contains("--snapshot-sheet") ? window.attachedSheet?.contentView.map { $0.superview ?? $0 } : nil
+            let target = sheet ?? menu ?? view.superview ?? view
             do {
                 let snapshotPath = arguments[index + 1]
                 try self.writeSnapshot(target, to: snapshotPath)
@@ -114,6 +116,9 @@ extension AppDelegate {
             } catch { self.diagnostic("Snapshot failed: \(error.localizedDescription)"); exit(EXIT_FAILURE) }
             // Keeps the window on screen for a window-server capture, which includes materials cacheDisplay cannot draw.
             if arguments.contains("--snapshot-hold") { try? await Task.sleep(for: .seconds(4)) }
+            // An open sheet holds termination back, so close it first.
+            coordinator.learningStore.confirmation = nil
+            for open in NSApp.windows { if let sheet = open.attachedSheet { open.endSheet(sheet) } }
             NSApp.terminate(nil)
         }
         return true
@@ -124,15 +129,29 @@ extension AppDelegate {
         if arguments.contains("--snapshot-remote-settings") { await coordinator.remoteStore.refresh() }
         if arguments.contains("--snapshot-agent-integration") { await coordinator.integrationStore.refresh() }
         if arguments.contains("--snapshot-learning") {
+            // On screen first, so the inspector column has its content laid out by the time of the capture.
+            coordinator.shell.destination = .learning
             let learning = coordinator.learningStore
             await learning.loadPage()?.value
-            if !arguments.contains("--snapshot-learning-projects") {
-                guard let project = learning.hierarchy?.projects.first else {
-                    throw ClientError.message("The fixture has no learned project.")
-                }
-                learning.openProject(project)
-                await learning.openOperation("tests")?.value
+            if arguments.contains("--snapshot-learning-filter") {
+                await learning.apply(LearningFilter(project: nil, tool: nil, confidence: nil, significant: true))?.value
             }
+            if arguments.contains("--snapshot-learning-selection") || arguments.contains("--snapshot-learning-merge") {
+                guard let catalog = learning.catalog, catalog.profiles.count > 1, let detail = learning.detail,
+                      let member = detail.members.first else { throw ClientError.message("The fixture has too few learned groups.") }
+                for profile in catalog.profiles.prefix(2) {
+                    learning.toggleMergeItem(LearningMergeItem(identity: profile.id, label: profile.label, isGroup: true,
+                        sourceGroup: profile.id, revision: catalog.revision))
+                }
+                learning.toggleMergeItem(LearningMergeItem(identity: member.family, label: member.label, isGroup: false,
+                    sourceGroup: detail.profile.id, revision: detail.revision))
+            }
+            if arguments.contains("--snapshot-learning-merge") {
+                learning.confirmation = .merge(target: learning.catalog?.profiles.dropFirst().first?.id)
+            }
+        }
+        if arguments.contains(where: { ["--snapshot-system", "--snapshot-general", "--snapshot-scheduling"].contains($0) }) {
+            await coordinator.settingsStore.refresh()
         }
         if arguments.contains("--snapshot-updates") {
             await coordinator.updateStore.refreshInstalled()
@@ -143,7 +162,8 @@ extension AppDelegate {
     private func showSnapshotContent(_ coordinator: WindowCoordinator, arguments: [String]) {
         let destinations: [(String, AppDestination)] = [("--snapshot-remote-settings", .phoneAccess),
             ("--snapshot-agent-integration", .agents), ("--snapshot-learning", .learning), ("--snapshot-updates", .updates),
-            ("--snapshot-system", .system), ("--snapshot-permissions", .permissions)]
+            ("--snapshot-system", .system), ("--snapshot-permissions", .permissions),
+            ("--snapshot-general", .general), ("--snapshot-scheduling", .scheduling)]
         for (option, destination) in destinations where arguments.contains(option) { coordinator.shell.destination = destination }
         // Holds the page's refresh button in its busy state for a screenshot.
         if arguments.contains("--snapshot-refreshing") { coordinator.store.isRefreshing = true }

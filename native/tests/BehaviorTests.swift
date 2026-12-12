@@ -73,6 +73,9 @@ struct BehaviorTests {
         try await checkFinishedRowsRedraw(coordinator.routes, original, check)
         try checkMainWindowActivation(coordinator, check)
         try await checkPageTitles(coordinator, check)
+        // Its own fixture, so its recorded changes stay out of the queue checks below.
+        let settingsFixture = QueueFixture(arguments: CommandLine.arguments)
+        try await checkSettingsRoundTrip(settingsFixture, settingsFixture.coordinator(), check)
         let navigation = QueueNavigation()
         let paused = QueueSnapshot(updatedAt: original.updatedAt,
             queue: QueueSummary(status: "paused", limit: original.queue.limit, running: 0,
@@ -391,7 +394,7 @@ struct BehaviorTests {
         try check(QueueAppAction.quitExplanation == "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.",
                   "Application actions retain the quit explanation")
         try check(AppDestination.sections.map(\.title) == ["Queue", "Learning", "System"]
-            && AppDestination.settings.map(\.title) == ["Agents", "Phone access", "About and updates", "Permissions"]
+            && AppDestination.settings.map(\.title) == ["General", "Scheduling", "Agents", "Phone access", "About and updates", "Permissions"]
             && Set(AppDestination.sections + AppDestination.settings) == Set(AppDestination.allCases),
                   "The sidebar lists every section and settings group once")
         let summary = QueueSummary(status: "running", limit: 1, running: 2, waiting: 3, legacyOccupied: false)
@@ -446,7 +449,7 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
     if let scheduler = snapshot.scheduler {
         var other = scheduler
         other.hogs = []
-        try check(other == scheduler, "A new hog sample does not redraw the dashboard")
+        try check(other != scheduler, "A new hog sample redraws System, which lists the hogs")
         try check(scheduler.notes == [SchedulerNote(text: "Over headroom", detail: scheduler.notes.first?.detail ?? ""),
                                       SchedulerNote(text: "Swap brake", detail: "Paused extra jobs: the Mac is swapping")],
                   "The status pill says when the floor runs over the headroom and when the swap brake is engaged")
@@ -550,6 +553,31 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
                   + "title \(coordinator.mainWindow?.title ?? "nil"), expected \(destination.title)")
     }
     coordinator.mainWindow?.close()
+}
+
+// Settings > General and Scheduling read and write through the backend, and refuse bad values before it.
+@MainActor func checkSettingsRoundTrip(_ fixture: QueueFixture, _ coordinator: WindowCoordinator,
+                                       _ check: (Bool, String) throws -> Void) async throws {
+    let settings = coordinator.settingsStore
+    await settings.refresh()
+    try check(settings.settings == ResourceSettings(memory: 10, cpu: 10) && settings.advice?.action == .lower
+              && settings.loginItem == .enabled && settings.error == nil,
+              "Settings read the headroom, the advice and the login item through the backend")
+    let before = fixture.changes.count
+    try check(settings.setHeadroom(.cpu, percent: 51) == nil && settings.setHeadroom(.memory, percent: 4) == nil
+              && fixture.changes.count == before && settings.error?.contains("5 to 50") == true,
+              "Headroom outside 5 to 50 percent is refused before the backend")
+    await settings.setHeadroom(.memory, percent: 25)?.value
+    await settings.setHeadroom(.cpu, percent: 5)?.value
+    try check(fixture.changes.dropFirst(before).map(\.arguments) == [["settings", "set", "headroom.memory", "25"], ["settings", "set", "headroom.cpu", "5"]]
+              && settings.settings == ResourceSettings(memory: 25, cpu: 5) && settings.error == nil && settings.notice != nil,
+              "Headroom changes go through settings set and are read back")
+    await settings.setLoginItem(false)?.value
+    try check(settings.loginItem == .notRegistered && fixture.loginItem.changes == [false], "Turning the login item off unregisters it")
+    await settings.setLoginItem(true)?.value
+    try check(settings.loginItem == .enabled && fixture.loginItem.changes == [false, true], "Turning the login item on registers it again")
+    try check(fixture.loginItem.status == .enabled && QueueServiceManagement.Status.requiresApproval.loginWords.contains("Login Items"),
+              "A pending login item says where to approve it")
 }
 
 // A row that changes section must look the same as one drawn there from the start.

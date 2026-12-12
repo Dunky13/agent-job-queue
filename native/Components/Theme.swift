@@ -12,13 +12,16 @@ enum Theme {
     static let radiusM: CGFloat = 10
     /// The menu bar panel's width.
     static let panelWidth: CGFloat = 360
+    /// The widest a System or Settings page's content grows, so lines stay readable in a wide window.
+    static let contentWidth: CGFloat = 720
 
     /// Status colours for text: the system colours in dark mode, darker shades in light mode so small
     /// text keeps at least 4.5:1 on the window and on the light panel material.
     // Dark values keep 4.5:1 on the dark window, the opaque panel and their hover and selection fills.
     static let green = adaptive(light: NSColor(srgbRed: 0.0, green: 0.42, blue: 0.13, alpha: 1),
                                 dark: NSColor(srgbRed: 0.40, green: 0.88, blue: 0.48, alpha: 1))
-    static let orange = adaptive(light: NSColor(srgbRed: 0.62, green: 0.29, blue: 0.0, alpha: 1),
+    // Light orange measured 4.0:1 on the selection fill at 0.62/0.29; this shade keeps 4.5:1 on it, cards and the inspector.
+    static let orange = adaptive(light: NSColor(srgbRed: 0.56, green: 0.26, blue: 0.0, alpha: 1),
                                  dark: NSColor(srgbRed: 1.0, green: 0.70, blue: 0.30, alpha: 1))
     static let red = adaptive(light: NSColor(srgbRed: 0.72, green: 0.07, blue: 0.07, alpha: 1),
                               dark: NSColor(srgbRed: 1.0, green: 0.58, blue: 0.55, alpha: 1))

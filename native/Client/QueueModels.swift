@@ -82,10 +82,20 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     }
     var summary: String { "\(mode.label) · Resource monitoring \(available ? "active" : "unavailable")" }
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
-        // Acquisition timestamps and hogs, which no view shows yet, do not change the rendered dashboard.
+        // Acquisition timestamps do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
-            && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom
+            && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom && lhs.hogs == rhs.hogs
     }
+}
+
+/// What `agent-heavy settings get` prints: the share of memory and CPU admission above the limit keeps free.
+struct ResourceSettings: Codable, Sendable, Equatable {
+    enum Key: String, Sendable { case memory = "headroom.memory", cpu = "headroom.cpu" }
+    /// The backend accepts whole percents in this range.
+    static let headroomRange = 5...50
+    var memory: Int
+    var cpu: Int
+    enum CodingKeys: String, CodingKey { case memory = "headroom.memory", cpu = "headroom.cpu" }
 }
 
 struct QueueBrake: Codable, Sendable, Equatable {

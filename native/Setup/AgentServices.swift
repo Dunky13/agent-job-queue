@@ -60,7 +60,8 @@ enum QueueServiceManagement {
     }
 
     /// Tests supply all three operations. No test needs an SMAppService instance.
-    struct Adapter {
+    // Its closures wrap SMAppService calls that are safe from any thread; unregister blocks, so callers run it off the main actor.
+    struct Adapter: @unchecked Sendable {
         let status: () throws -> Status
         let register: () throws -> Void
         let unregister: () throws -> Void
@@ -182,7 +183,7 @@ enum QueueServiceManagement {
         }
     }
 
-    private static func systemAdapter(_ identity: Identity) -> Adapter {
+    static func systemAdapter(_ identity: Identity) -> Adapter {
         let service: SMAppService
         switch identity {
         case .agent(let plistName): service = SMAppService.agent(plistName: plistName)

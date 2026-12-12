@@ -152,89 +152,89 @@ struct RemoteAccessSettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Form {
-                Section {
-                    Toggle("Remote access", isOn: Binding(
-                        get: { store.status?.enabled ?? false },
-                        set: { store.setEnabled($0) }))
-                        .disabled(store.isBusy || store.isRefreshing
-                            || (store.status?.configured != true && store.status?.enabled != true))
-                    HStack(spacing: 7) {
-                        Circle().fill(statusColor).frame(width: 7, height: 7)
-                        Text(store.statusLabel).font(.caption).foregroundStyle(Theme.secondary)
+        PageScroll {
+            Card(title: "Remote access") {
+                Toggle(isOn: Binding(get: { store.status?.enabled ?? false }, set: { store.setEnabled($0) })) {
+                    HStack(spacing: Theme.space2) {
+                        Text("Allow phone access")
+                        Text(store.statusLabel).font(.caption.weight(.medium)).foregroundStyle(statusColor)
                     }
-                    if store.status?.configured != true {
-                        Text("Set a password below to enable access. Remote access starts turned off.")
-                            .font(.caption).foregroundStyle(Theme.secondary)
-                    }
-                    if let error = store.effectiveError {
-                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.orange)
-                            .textSelection(.enabled)
-                    }
-                    if let notice = store.notice, !store.needsAttention { Label(notice, systemImage: "checkmark.circle").font(.caption).foregroundStyle(Theme.secondary) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Section("Phone sign-in") {
-                    LabeledContent("Username", value: store.status?.username ?? "agent")
-                    SecureField("New password", text: $password).textContentType(.newPassword)
-                        .disabled(store.isBusy)
-                    Text("Use at least 4 characters. No special characters required.")
+                .toggleStyle(.switch)
+                .disabled(store.isBusy || store.isRefreshing
+                    || (store.status?.configured != true && store.status?.enabled != true))
+                if store.status?.configured != true {
+                    Text("Set a password below to enable access. Remote access starts turned off.")
                         .font(.caption).foregroundStyle(Theme.secondary)
+                }
+                if let error = store.effectiveError { NoticeLine(text: error) }
+                if let notice = store.notice, !store.needsAttention { NoticeLine(text: notice, symbol: "checkmark.circle", color: Theme.secondary) }
+            }
+            Card(title: "Phone sign-in") {
+                Grid(alignment: .leading, horizontalSpacing: Theme.space3, verticalSpacing: Theme.space2) {
+                    GridRow {
+                        Text("Username").foregroundStyle(Theme.secondary)
+                        Text(store.status?.username ?? "agent").textSelection(.enabled)
+                    }
+                    GridRow {
+                        Text("New password").foregroundStyle(Theme.secondary)
+                        // A bordered field, so the input is visible before anything is typed.
+                        SecureField("At least 4 characters", text: $password).textContentType(.newPassword)
+                            .textFieldStyle(.roundedBorder).frame(maxWidth: 280)
+                            .disabled(store.isBusy)
+                            .accessibilityLabel("New password")
+                    }
+                }
+                Text("No special characters required.").font(.caption).foregroundStyle(Theme.secondary)
+                Button(store.status?.enabled == true ? "Update password" : "Save password and enable") {
+                    let submittedPassword = password
+                    if store.configure(password: submittedPassword, enable: store.status?.enabled != true) {
+                        password = ""
+                    }
+                }.buttonStyle(.borderedProminent).disabled(!canSave)
+            }
+            Card(title: "Connect from your phone") {
+                if let remoteURL {
+                    Text(remoteURL.absoluteString).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                     HStack {
-                        Spacer()
-                        Button(store.status?.enabled == true ? "Update password" : "Save password and enable") {
-                            let submittedPassword = password
-                            if store.configure(password: submittedPassword, enable: store.status?.enabled != true) {
-                                password = ""
-                            }
-                        }.buttonStyle(.borderedProminent).disabled(!canSave)
+                        Button(copied ? "Copied" : "Copy address", systemImage: "doc.on.doc") {
+                            desktop(.copy(remoteURL.absoluteString))
+                            copied = true
+                        }
+                        Button("Open", systemImage: "arrow.up.forward.square") { desktop(.open(remoteURL)) }
+                            .disabled(store.status?.running != true)
                     }
-                }
-                Section("Connect from your phone") {
-                    if let remoteURL {
-                        Text(remoteURL.absoluteString).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                } else { Text("The phone address appears after setup.").font(.caption).foregroundStyle(Theme.secondary) }
+                VStack(alignment: .leading, spacing: Theme.space3) {
+                    instruction(1, "Transfer the certificate to Android", "Send public root.crt to Android over USB or your preferred file transfer. Use Share certificate or Show in Finder below.")
+                    if let path = store.status?.certificatePath, !path.isEmpty {
                         HStack {
-                            Button(copied ? "Copied" : "Copy address", systemImage: "doc.on.doc") {
-                                desktop(.copy(remoteURL.absoluteString))
-                                copied = true
-                            }
-                            Button("Open", systemImage: "arrow.up.forward.square") { desktop(.open(remoteURL)) }
-                                .disabled(store.status?.running != true)
-                        }
-                    } else { Text("The phone address appears after setup.").font(.caption).foregroundStyle(Theme.secondary) }
-                    VStack(alignment: .leading, spacing: 14) {
-                        instruction(1, "Transfer the certificate to Android", "Send public root.crt to Android over USB or your preferred file transfer. Use Share certificate or Show in Finder below.")
-                        if let path = store.status?.certificatePath, !path.isEmpty {
-                            HStack {
-                                ShareLink(item: URL(fileURLWithPath: path)) { Label("Share certificate", systemImage: "square.and.arrow.up") }
-                                Button("Show in Finder", systemImage: "folder") {
-                                    desktop(.reveal(URL(fileURLWithPath: path)))
-                                }
+                            ShareLink(item: URL(fileURLWithPath: path)) { Label("Share certificate", systemImage: "square.and.arrow.up") }
+                            Button("Show in Finder", systemImage: "folder") {
+                                desktop(.reveal(URL(fileURLWithPath: path)))
                             }
                         }
-                        instruction(2, "Install it as a CA certificate", "Go to Settings > Security & privacy > More security settings > Encryption & credentials > Install a certificate > CA certificate. Select root.crt and confirm your PIN. Labels vary by device; search Settings for CA certificate. Choose CA certificate for HTTPS.")
-                        instruction(3, "Open the address and sign in", "Open the address above in Chrome or your browser. Sign in as agent with your saved password.")
                     }
-                    Text("Your existing VPN must route to the home LAN. Use the same address while connected to that VPN.")
-                        .font(.caption).foregroundStyle(Theme.secondary)
+                    instruction(2, "Install it as a CA certificate", "Go to Settings > Security & privacy > More security settings > Encryption & credentials > Install a certificate > CA certificate. Select root.crt and confirm your PIN. Labels vary by device; search Settings for CA certificate. Choose CA certificate for HTTPS.")
+                    instruction(3, "Open the address and sign in", "Open the address above in Chrome or your browser. Sign in as agent with your saved password.")
                 }
-            }.formStyle(.grouped)
-            // A grouped form centres itself with wide margins; keep it at the shared page inset instead.
-            .contentMargins(.horizontal, Theme.space5 - 20, for: .scrollContent)
-            .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(minWidth: 480, minHeight: 540)
-            .onDisappear { password = "" }
+                Text("Your existing VPN must route to the home LAN. Use the same address while connected to that VPN.")
+                    .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onDisappear { password = "" }
     }
 
     private var statusColor: Color {
         if store.needsAttention { return Theme.orange }
         if store.status?.running == true { return Theme.green }
-        return store.status?.enabled == true ? Theme.orange : .secondary
+        return store.status?.enabled == true ? Theme.orange : Theme.secondary
     }
     private func instruction(_ number: Int, _ title: String, _ explanation: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: Theme.space2) {
             Text(String(number)).font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary).frame(width: 16)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Theme.space1) {
                 Text(title).font(.callout.weight(.medium))
                 Text(explanation).font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }

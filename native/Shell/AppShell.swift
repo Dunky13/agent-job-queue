@@ -9,6 +9,7 @@ struct AppShell: View {
     let routes: QueueAppRoutes
     // Observed for the refresh button's busy state.
     @ObservedObject var learningStore: LearningStore
+    @ObservedObject var settingsStore: QueueSettingsStore
     @ObservedObject var integrationStore: AgentIntegrationStore
     @ObservedObject var remoteStore: RemoteAccessStore
     @ObservedObject var updateStore: QueueUpdateStore
@@ -36,12 +37,26 @@ struct AppShell: View {
             let destination = shell.destination
             VStack(spacing: 0) {
                 PageHeader(title: destination.title, subtitle: destination.subtitle, busy: busy(destination),
-                           refresh: destination == .permissions ? nil : { refresh(destination) })
+                           refresh: destination == .permissions ? nil : { refresh(destination) }) {
+                    if destination == .system { AssistButton() }
+                }
                 Divider()
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             // Attached to the whole page: inside it, the inspector laid a toolbar band over the Queue controls.
-            .modifier(JobInspector(store: store, navigation: navigation, app: routes, isActive: destination == .queue))
+            // One inspector for every page; two chained inspectors drew an empty column.
+            .inspector(isPresented: Binding(get: { inspecting(destination) }, set: { if !$0 { closeInspector(destination) } })) {
+                Group {
+                    switch destination {
+                    case .queue: JobInspector(store: store, navigation: navigation, app: routes)
+                    case .learning: LearningInspector(store: learningStore)
+                    default: EmptyView()
+                    }
+                }
+                .inspectorColumnWidth(min: 320, ideal: 380, max: 560)
+            }
+            .queueMotion(navigation.selected?.id)
+            .queueMotion(learningStore.selectedID)
         }
         // A confirmation covers the whole window: sidebar, header and list are disabled and dimmed under it.
         .disabled(navigation.confirmation != nil)
@@ -50,9 +65,22 @@ struct AppShell: View {
         .frame(minWidth: 760, minHeight: 520)
     }
 
+    private func inspecting(_ destination: AppDestination) -> Bool {
+        switch destination {
+        case .queue: navigation.selected != nil
+        case .learning: learningStore.selectedID != nil
+        default: false
+        }
+    }
+    private func closeInspector(_ destination: AppDestination) {
+        if destination == .queue { navigation.back() } else if destination == .learning { learningStore.deselect() }
+    }
+
     private func busy(_ destination: AppDestination) -> Bool {
         switch destination {
-        case .queue, .system: store.isRefreshing || store.isMutating
+        case .queue: store.isRefreshing || store.isMutating
+        case .system, .scheduling: store.isRefreshing || store.isMutating || settingsStore.isBusy
+        case .general: settingsStore.isBusy
         case .learning: learningStore.isLoading || learningStore.isMutating
         case .agents: integrationStore.isBusy
         case .phoneAccess: remoteStore.isBusy || remoteStore.isRefreshing
@@ -64,8 +92,10 @@ struct AppShell: View {
     @ViewBuilder private var content: some View {
         switch shell.destination {
         case .queue: QueueSection(store: store, navigation: navigation, app: routes)
-        case .learning: LearningWindow(store: learningStore)
-        case .system: SystemSection(store: store)
+        case .learning: LearningSection(store: learningStore)
+        case .system: SystemSection(store: store, settings: settingsStore)
+        case .general: GeneralSettings(store: settingsStore, desktop: routes.desktop)
+        case .scheduling: SchedulingSettings(queue: store, store: settingsStore)
         case .agents: AgentIntegrationSettings(store: integrationStore)
         case .phoneAccess: RemoteAccessSettings(store: remoteStore, desktop: routes.desktop)
         case .updates: QueueUpdatesSettings(store: updateStore, desktop: routes.desktop)
