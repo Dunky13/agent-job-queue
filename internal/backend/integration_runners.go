@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -25,19 +26,34 @@ type integrationRunner struct {
 	// ProcessPatterns match executable paths of the harness's sessions, for the
 	// resource hog list. "*" matches any run of characters, slashes included.
 	ProcessPatterns []string `json:"processPatterns,omitempty"`
+	// AssistCommand is the argv Ask agent runs, with the prompt on stdin. Its
+	// executable is an absolute path and no shell is involved.
+	AssistCommand []string `json:"assistCommand,omitempty"`
 
 	// Built-in only: default directory under the user's home, an override file that takes
 	// precedence when nonempty, and the harness's instruction size budget (0 means none).
 	directory string
 	override  string
 	maxBytes  int
+	// assistPreset is a built-in's no-tools assist argv after its executable name,
+	// which is resolved to an absolute path when assist runs.
+	assistPreset []string
 }
 
 var integrationBuiltinRunners = []integrationRunner{
 	{ID: "codex", Name: "Codex", InstructionFile: "AGENTS.md", HomeVariable: "CODEX_HOME", directory: ".codex", override: "AGENTS.override.md", maxBytes: integrationCodexMaxBytes,
-		ProcessPatterns: []string{"codex", "*/bin/codex", "*/codex/codex"}},
+		ProcessPatterns: []string{"codex", "*/bin/codex", "*/codex/codex"},
+		// Pinned against codex-cli 0.172.0 `codex exec --help` and `codex features list`: no shell
+		// tool, no connectors, plugins, browser or computer use, a read-only sandbox, no user
+		// config (and so no MCP servers), no saved session; "-" reads the prompt from stdin.
+		assistPreset: []string{"exec", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--color", "never",
+			"--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use", "--disable", "in_app_browser", "-"}},
 	{ID: "claude", Name: "Claude Code", InstructionFile: "CLAUDE.md", HomeVariable: "CLAUDE_CONFIG_DIR", directory: ".claude",
-		ProcessPatterns: []string{"*/claude/versions/*", "claude", "*/bin/claude"}},
+		ProcessPatterns: []string{"*/claude/versions/*", "claude", "*/bin/claude"},
+		// Pinned against Claude Code 2.1.346 `claude --help`: print mode reads the prompt from
+		// stdin, `--tools ""` makes no built-in tool available, no MCP server or slash command
+		// loads, dontAsk denies anything not preapproved, and the session is not saved.
+		assistPreset: []string{"-p", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "text"}},
 }
 
 const (
@@ -98,7 +114,7 @@ func integrationRegistryEntries(builtins []integrationRunner) ([]integrationRunn
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&entries); err != nil || entries == nil {
-		return nil, errors.New("runners.json must be a JSON array of runner entries with only id, name, instructionFile, homeVariable and processPatterns")
+		return nil, errors.New("runners.json must be a JSON array of runner entries with only id, name, instructionFile, homeVariable, processPatterns and assistCommand")
 	}
 	if _, err := decoder.Token(); err != io.EOF {
 		return nil, errors.New("runners.json has data after the JSON array")
@@ -194,7 +210,43 @@ func (runner integrationRunner) validate(reservedVariables map[string]bool) erro
 	if file == "" || file != filepath.Clean(file) || strings.HasPrefix(file, "~") || !strings.HasSuffix(filepath.Base(file), ".md") || strings.Contains(file, "..") {
 		return errors.New("instructionFile must be a cleaned path without '..' or a leading '~', ending in a .md file name")
 	}
-	return validProcessPatterns(runner.ProcessPatterns)
+	if err := validProcessPatterns(runner.ProcessPatterns); err != nil {
+		return err
+	}
+	return validAssistCommand(runner.AssistCommand)
+}
+
+const (
+	assistCommandArguments = 32
+	assistCommandLength    = 1024
+)
+
+// Shells and launchers that would turn an argument back into a program.
+var assistCommandShells = []string{"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "env", "osascript", "xargs", "sudo"}
+
+// validAssistCommand checks an assist argv: an absolute, cleaned executable that is not a
+// shell, then at most 31 arguments of printable text. Whether the file exists is checked
+// when assist runs, so an uninstalled harness does not break the whole registry.
+func validAssistCommand(argv []string) error {
+	if argv == nil {
+		return nil
+	}
+	if len(argv) == 0 || len(argv) > assistCommandArguments {
+		return fmt.Errorf("assistCommand must list an executable and at most %d arguments", assistCommandArguments-1)
+	}
+	for _, arg := range argv {
+		if len(arg) > assistCommandLength || !utf8.ValidString(arg) || strings.IndexFunc(arg, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			return fmt.Errorf("each assistCommand entry must be printable text of at most %d bytes", assistCommandLength)
+		}
+	}
+	executable := argv[0]
+	if !filepath.IsAbs(executable) || executable != filepath.Clean(executable) || strings.HasSuffix(executable, "/") {
+		return errors.New("assistCommand must start with the absolute path of an executable; no shell runs it")
+	}
+	if slices.Contains(assistCommandShells, filepath.Base(executable)) {
+		return errors.New("assistCommand must run the harness directly, not through a shell or launcher")
+	}
+	return nil
 }
 
 func integrationLookup(id string) (integrationRunner, error) {

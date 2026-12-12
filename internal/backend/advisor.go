@@ -161,26 +161,32 @@ func (s *ProfileStore) Advice(totalMemory int64, now float64) (wire.Advice, erro
 	return adviseQueue(limit, signals), nil
 }
 
+// storedAdvice computes queue advice from stored history, with the hogs the
+// controller last published; they are only there while the Mac is short of resources.
+func storedAdvice(g *Gate) (wire.Advice, []wire.Hog, error) {
+	// The controller's last host sample says how much memory this Mac has.
+	status, err := ReadPrivate(filepath.Join(g.State, "resource-status.json"))
+	if err != nil && !os.IsNotExist(err) {
+		return wire.Advice{}, nil, err
+	}
+	store, err := NewProfileStore(g.State, true)
+	if err != nil {
+		return wire.Advice{}, nil, err
+	}
+	advice, err := store.Advice(int64(metric(obj(status["host"])["totalMemoryBytes"])), resourceNow())
+	if err != nil {
+		return wire.Advice{}, nil, err
+	}
+	hogs, err := decodeWire[[]wire.Hog](status["hogs"])
+	return advice, hogs, err
+}
+
 // AdviceMain prints queue advice, computed on demand from stored history.
 func AdviceMain(g *Gate, args []string, stdout io.Writer) error {
 	if len(args) > 1 || (len(args) == 1 && args[0] != "--json") {
 		return errors.New("Usage: agent-heavy advice [--json]")
 	}
-	// The controller's last host sample says how much memory this Mac has.
-	status, err := ReadPrivate(filepath.Join(g.State, "resource-status.json"))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	store, err := NewProfileStore(g.State, true)
-	if err != nil {
-		return err
-	}
-	advice, err := store.Advice(int64(metric(obj(status["host"])["totalMemoryBytes"])), resourceNow())
-	if err != nil {
-		return err
-	}
-	// The hogs are only in the status while the Mac is short of resources.
-	hogs, err := decodeWire[[]wire.Hog](status["hogs"])
+	advice, hogs, err := storedAdvice(g)
 	if err != nil {
 		return err
 	}
