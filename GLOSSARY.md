@@ -123,5 +123,5 @@ _Avoid_: Auto-fix, self-heal
 ## App
 
 **Surface**:
-Any window or popover that shows live queue data.
-_Avoid_: View, screen, panel
+Any window, or the menu bar panel, that shows live queue data.
+_Avoid_: View, screen, popover

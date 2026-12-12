@@ -27,19 +27,19 @@ Every requirement maps to a section, a PR and an acceptance check. A PR in brack
 | R5 | User-set headroom | 5.1 | 3a (5b) | `agent-heavy settings set headroom.memory 10` changes the reserve used by the next decision. Go and CLI tests. |
 | R6 | Swap | 5.4 | 3a | Simulated host samples engage and release the brake with the stated thresholds and hysteresis, including the restart case; swap used never counts as free memory. Go test. |
 | R7 | Browse and filter learning, merge and split | 9.4 | 5b, 5c | Native UI test: filter by project, operation, tool, tag and confidence; dragging a workload onto a group merges after confirmation; dragging one out splits; keyboard paths exist. Playwright: the dashboard does the same with buttons. |
-| R8 | Reconsider UI and settings | 9 | 5a, 5b | A four-section shell replaces five windows. Before and after screenshots, and the owner walkthrough of a 5a build. |
+| R8 | Reconsider UI and settings | 9 | 5a, 5b | One window with Queue, Learning, System and Settings replaces five windows. Before and after screenshots, and the owner walkthrough of a 5a build. |
 | R9 | Project as a grouping | 3.2 | 3b (5b) | The same command in two repositories never auto-groups; project is a tag and a filter. Go test. |
 | R10 | Detect parameters that change resource use | 3.4 | 3b (5b) | Synthetic histories are flagged or not per the rule at its boundaries. Estimates stop borrowing across a significant feature. Go tests. |
 | R11 | Adaptive runs at least the parallel limit | 5.3 | 3a | With limit 2, memory pressure critical and the swap brake engaged, two queued jobs both start. Real-daemon test. |
 | R12 | Queue-length advice in every mode | 6 | 3c (5b) | Synthetic observation windows produce raise, lower and keep advice, and the other-apps flag, per the rule. No code path changes the limit by itself. Go tests. |
 | R13 | Identify apps using resources and suggest actions | 7 | 4a (5b) | Fixture and real captured, sanitised `ps` output group into the documented categories with their suggestions; no arguments leave the parser. Go tests. |
-| R14 | Consented LLM help | 8 | 4c (5b) | A fake harness round trip: preview, consent, run, strict parse, apply one suggestion through a revision-checked mutation. Redaction test. No-tools presets verified. A non-TTY `assist run` refuses. |
-| R15 | Clearer recent list | 9.3 | 5a | The Finished section has a subtitle, outcome words and filters. Screenshot and UI test. |
+| R14 | Consented LLM help | 8 | 4c (5b) | A fake harness round trip: preview, consent, run, strict parse, apply one suggestion through a revision-checked mutation. Redaction test. No-tools presets pinned from each CLI's help. No CLI command runs a harness. |
+| R15 | Clearer recent list | 9.3 | 5a | The Finished section has a subtitle, outcome words, run time and finish time, newest first. Screenshot and native snapshot test. |
 | R16 | Show learned tags | 9.3, 9.4 | 5a, 5b (wire 1a, 3b) | Job and workload rows render tag chips from the wire fixture. Snapshot and Playwright tests. |
 | R17 | Cog menu flashes on first click | 9.7 | 5a | Verified fixed by #112 (build 382+). 5a replaces the popover with a non-activating panel whose gear is a button; `verifySettingsFirstClick` retargeted to the panel passes. |
 | R18 | Keep DMG and updater | 10 | 2 | Sparkle, the feed and the DMG are unchanged; `scripts/test-dmg.sh`, the installer test and `UpdateTests` pass. |
 | R19 | Non-destructive updates without waiting for an empty queue | 10 | 2 | Real-daemon test: a running job survives a daemon stop and restart with a valid marker, the queue is not paused, and the attached caller gets the job's own exit code and full output. |
-| R20 | Modern feel, permissions | 9.1, 9.8 | 5a | Materials, unified toolbar, sidebar, motion with Reduce Motion, command palette, Dock icon while the window is open, permissions card. Screenshots, UI tests and the owner walkthrough. |
+| R20 | Modern feel, permissions | 9.1, 9.8 | 5a | Materials, unified title bar, sidebar, motion with Reduce Motion, Dock icon while the window is open, permissions card. Screenshots, UI tests and the owner walkthrough. |
 | R21 | A settings option | 9.6 | 5b (CLI 3a) | The Settings section opens with Command-comma and from the panel gear. Every setting round-trips through `agent-heavy settings`. |
 | R22 | Coherent UI across surfaces | 9.2, 9.9 | 5a to 5c | One token and component set; the dashboard uses the same four sections and copy. Screenshot comparison. |
 | R23 | Clear click flow | 9.2 | 5a to 5c | One rule: a row click opens detail; actions are trailing buttons, the context menu and keys. UI tests per list. |
@@ -318,100 +318,97 @@ Within a category, processes are grouped by the outermost `*.app` bundle name, o
 
 ## 8. Agent assist and the agent surface (R14, R28, D2)
 
+PR 4c built the smallest version of D2: (a) a consented **Ask agent** in the native app and (b) a read-only CLI surface. There is no suggestions inbox, no `learning_suggestions` table, no `suggestions submit|list`, no terminal `assist run` and no MCP server. Results live in the sheet for that run only.
+
 ### 8.1 Report
 
-`agent-heavy assist report --json` builds the assist report from the typed wire data. It contains:
+`agent-heavy assist report [--json] [--names]` prints the assist report (`wire.AssistReport`, `internal/backend/assist.go`). Text is the default; `--json` prints the typed object. It holds:
 
-- **Machine**: memory, cores, headroom settings, parallel limit and mode.
-- **Advisor**: the signals and current advice.
-- **Pressure history**: brake and pressure minute counts for 7 days.
-- **Hogs**: categories and sizes, only when hogs are currently shown.
-- **Per workload group**: an opaque short id, label, project, tool, operation, feature tags, run counts, median and peak memory, CPU and duration, confidence, significance findings, operator floors and pins.
+- **Machine**: CPU cores and memory (0 and "unknown" in the text form while the resource controller is down), scheduling mode, parallel limit, the memory and CPU headroom, the swap brake (engaged and its reason), whether the floor is over the headroom, and the running and waiting job counts.
+- **Advice**: the queue advice with its signals (section 6), without hog names.
+- **Hogs**: only categories, summed per category: memory, CPU and process count. No app names.
+- **Groups**: the 40 groups with the most runs on the controller's machine. Each has a short id (`g1`), label, project, tool (a known tool or `other`), operation (a short word or `other`), confidence, run and incomplete counts, peak memory and CPU, operator floors and significant features. Each group lists up to 10 workloads with a short id (`w1`), label, features, run counts and peaks.
 - **Learning revision.**
 
-**Redaction.**
-
-- No argv values, paths, environment, or hashes longer than 8 characters.
-- Project names, group labels and workload titles are pseudonymised by default (`project-1`, `group-3`, `workload-7`).
-- One "Include names" toggle in the consent sheet reveals all three for that run.
-- A test seeds secrets in argv, environment, paths, repository names and labels, and asserts that none appears in the default report.
+**Redaction.** The report copies only the fields named above, so it never holds arguments, paths, environment, executables, usernames, hog names or hashes longer than 8 characters. Features pass only when they match the feature grammar (`flag:-race`, `scope:subset`, `script:test`, `cache:cold`), which has no values. A `script:` feature names a make target or package script, which can name anything, so unless names are included only common names (such as `test`, `build`, `lint`, `start`, `check` and `dev`) pass and others become `script:script-1`. Long `flag:` names can name a customer or project too, so only single-letter flags and a fixed list of common ones (such as `-race`, `--release`, `--no-cache` and `--watch`) pass and others become `flag:flag-1`. Unless names are included, projects, group labels and workload labels are pseudonyms (`project-1`, `group-3`, `workload-7`). The pseudonyms and short ids exist only for that report; nothing stores them. `TestAssistReportRedactsSecrets` seeds secrets in argv, paths, environment values, usernames, projects, labels, make targets, run scripts and hog names, and asserts that none reaches the default report, its text form or the prompt, and that names reveal only projects and labels.
 
 ### 8.2 Consent and who may run it
 
-**Ask agent** runs only from the native app. It opens a sheet that shows:
+**Ask agent** runs only from the native app. Its button sits in the System section. The sheet (`native/Assist/Assist.swift`) shows:
 
-- the exact report text and its size;
-- the harness and the exact command line that will run;
-- the "Include names" toggle;
-- a warning when the command is not an unmodified preset ("This is a custom command. It runs with your account's permissions and could change files.");
+- the harness picker, when more than one runner has an assist command;
+- the exact command line that will run;
+- the warning "This is a custom command. It runs with your account's permissions and could change files." for any command that is not a built-in preset;
+- the **Include names** toggle, off by default, which prepares the report again;
+- the exact text that goes to the harness and its size;
 - **Send**.
 
-Nothing is sent without that click, every time. The app itself starts the harness process after Send; `assist run` is not one of the operations it calls through the CLI.
-
-The CLI's `agent-heavy assist run` is for a person at a terminal. It prints the same preview and asks for confirmation on the controlling terminal (`/dev/tty`). It refuses when no terminal is attached, and it has no `--yes` flag, so an agent session cannot trigger a run. The phone dashboard cannot start a run.
+Nothing is sent without that click, every time. The app starts the harness itself after Send. The CLI has no command that runs a harness, so an agent session cannot start a run, and the phone dashboard has no assist control.
 
 ### 8.3 Harness command
 
-- **Command.** Each runner's assist command is an argv array whose executable is an absolute path. No shell is involved.
+- **Command.** Each runner's assist command is an argv array whose executable is an absolute path. No shell is involved: arguments are passed as they are, so shell syntax in one stays text.
+- **Presets.** Built-in runners carry no-tools presets, pinned against the CLIs' `--help` on the author's Mac. The harness is found by name in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `PATH`; a runner whose harness is missing is not offered.
+  - Claude Code 2.1.346: `claude -p --tools "" --safe-mode --strict-mcp-config --disable-slash-commands --permission-mode dontAsk --no-session-persistence --output-format text`. `--tools ""` makes no built-in tool available, `--safe-mode` skips CLAUDE.md, skills, plugins, hooks, MCP servers and custom agents while sign-in keeps working, no MCP server or slash command loads, `dontAsk` denies anything not preapproved, and the session is not saved. `--bare` is not used because it skips OAuth and keychain sign-in.
+  - Codex 0.172.0: `codex exec --sandbox read-only --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --color never --disable shell_tool --disable unified_exec --disable code_mode_host --disable view_image --disable image_generation --disable apps --disable plugins --disable browser_use --disable computer_use --disable in_app_browser --disable multi_agent --disable memories --disable hooks --disable skill_search --disable tool_suggest --disable remote_plugin --disable in_app_local_automation --disable workspace_dependencies --disable browser_use_external -`. Every feature `codex features list` shows enabled that runs commands or code, reads images, makes images, reaches connectors, plugins, skills, tool suggestions, local automations, workspace dependencies, a browser, other agents, memories or hooks is off; without the user config no MCP server loads; the sandbox stays read-only for anything left.
+- **User commands.** A `runners.json` entry may set `assistCommand`: 1 to 32 entries of printable text, each at most 1024 bytes, starting with a cleaned absolute path that is not a shell or launcher (`sh`, `bash`, `zsh`, `dash`, `ksh`, `csh`, `tcsh`, `fish`, `env`, `osascript`, `xargs`, `sudo`). Validation runs when the registry loads; whether the file is an executable is checked when Ask agent prepares, so an uninstalled harness does not break the registry.
 - **Input.** The prompt goes to stdin. It holds fixed instructions, the output contract and the report.
-- **Environment.** The working directory is an empty private temporary directory. The environment is the supervisor allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`.
-- **Limits.** A 5 minute timeout and a 1 MiB stdout cap. stderr is kept for the error message. On timeout the process group is killed.
+- **Environment.** The working directory is a new private temporary directory, removed afterwards. The environment is the supervisor allowlist (`HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`), with `PATH` set to the harness's directory followed by `/usr/bin:/bin:/usr/sbin:/sbin`.
+- **Limits.** A 5 minute timeout and a 1 MiB stdout cap. The last 2 KiB of stderr is kept for the error message. On timeout, overflow or Stop, the harness's process group is killed.
 - **Credentials.** The app stores no API keys. Authentication belongs to the harness.
-- **Presets.** Each preset runs its harness with tools disabled or read-only, for example Claude Code print mode with no tools allowed and Codex exec with a read-only sandbox. PR 4c pins the exact flags against the then-current CLIs, and verifies them with a probe prompt that asks the harness to create a file in its working directory. The run must leave the directory empty. A preset that cannot be made no-tools is not shipped.
 
 ### 8.4 Output contract
 
-The harness must print one JSON object, optionally inside a fenced `json` block; the last such block wins. Go decodes it strictly into `internal/wire` types, with `DisallowUnknownFields` and size and count limits:
+The harness must print one JSON object, optionally inside a fenced `json` block; the last such block wins. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes it strictly into `wire.AssistResult`, with unknown fields and trailing data refused:
 
 ```json
 {
   "version": 1,
-  "summary": "string, at most 2000 characters",
+  "summary": "plain text, at most 2000 characters",
   "suggestions": [
     {
-      "kind": "merge | split | label | floor | parallel-limit | headroom | note",
-      "title": "at most 120 characters",
-      "rationale": "at most 1000 characters",
-      "target": { "groups": ["short id"], "workload": "short id", "feature": "flag:-race" },
-      "change": { "label": "", "memoryFloorBytes": 0, "cpuFloor": 0, "limit": 0, "memoryPercent": 0, "cpuPercent": 0, "significant": true }
+      "kind": "merge | split | label | limit | headroom | note",
+      "title": "at most 120 characters, one line",
+      "rationale": "1 to 1000 characters",
+      "groups": ["g1", "g2"],
+      "workload": "w3",
+      "label": "Go tests",
+      "limit": 2,
+      "memoryPercent": 25,
+      "cpuPercent": 15
     }
   ]
 }
 ```
 
 - At most 20 suggestions.
-- Each kind requires exactly its own fields.
-- Short ids must resolve in the report's revision, and pseudonyms map back only inside the app.
+- Each kind carries exactly its own fields: merge `groups` [from, into]; split `groups` [group] and `workload`; label `groups` [group] and `label`; limit `limit` (1 to 8); headroom `memoryPercent`, `cpuPercent` or both (5 to 50); note nothing else.
+- Ids must have the short-id form. They map back to real ids only inside the app, through the `assist prepare` result; an id the report did not hold cannot be applied.
 - A `note` is display-only.
-- Invalid output is shown as an error with the first 2 KiB of raw output, as plain text. Nothing is stored.
+- Invalid output is shown as an error, with the first 2 KiB of the raw answer as plain text. Nothing is applied or stored.
 
 ### 8.5 Apply
 
-Valid suggestions go to `learning_suggestions` with the report's revision and their **source**:
+Each valid suggestion shows its source (the harness name) and, unless it is a note, its effect and an **Apply** button. The effect is built from the suggestion's fields and the report's real labels, projects and settings, never from the harness's words: "Merge ‘A’ (project) into ‘B’ (project)", "Split ‘workload’ out of ‘group’", "Rename ‘group’ to ‘new’", "Limit 4 → 6", "Headroom memory 10% → 15%". A short id the report did not hold shows as an error with no Apply. Merge and split ask the same confirmation as Learning. Each Apply has an icon, help text and a unique accessible name. Title, rationale and summary render with `Text(verbatim:)`. Apply maps each kind to an existing operation the app already calls through the CLI:
 
-- `harness:<runner id>` for Ask agent;
-- `agent-session` for `suggestions submit`;
-- `advisor` for queue advice.
+- merge: `profiles merge FROM` with `{revision, targetId}`;
+- split: `profiles split GROUP` with `{revision, family}`;
+- label: `profiles edit GROUP` with `{revision, label}` and the group's current floors;
+- limit: `agent-heavy limit N`;
+- headroom: `agent-heavy settings set headroom.memory|headroom.cpu PERCENT`.
 
-Every surface shows the source on each suggestion. The title, rationale and summary are rendered as plain text only: the dashboard uses `textContent`, never `innerHTML`, and SwiftUI uses `Text(verbatim:)`.
-
-**Apply** maps each kind to an existing revision-checked mutation: `LearningCorrect`; `profiles edit`, `merge`, `split` and `combine`; `profiles significance`; `agent-heavy limit`; and `agent-heavy settings`. A changed revision refuses with "Learning changed since this suggestion; ask again". Each suggestion is applied by its own operator click; there is no apply-all.
-
-The phone dashboard may apply only learning-shape kinds: merge, split, label and significance. It shows `parallel-limit`, `headroom` and `floor` suggestions as "Apply on the Mac", and the server refuses those kinds on its routes.
+Learning changes carry the report's revision, so a change made elsewhere since the report refuses as stale. The sheet advances its revision only when a response shows exactly its own change (revision plus one). Each suggestion is applied by its own click and once; there is no apply-all. The phone dashboard shows no suggestions and applies none.
 
 ### 8.6 Read-only CLI surface
 
 Any harness that can run a shell can use:
 
 - `agent-heavy profiles list|show` (existing);
-- `agent-heavy assist report --json`;
-- `agent-heavy advice --json`;
-- `agent-heavy system --json`;
-- `agent-heavy suggestions list --json`.
+- `agent-heavy assist report [--json] [--names]`;
+- `agent-heavy advice [--json]`;
+- `agent-heavy system --json`: the queue, the resource controller (with hogs while resources are short), the advice with hog names and the headroom settings (`wire.System`).
 
-`agent-heavy suggestions submit < file.json` lets an agent session propose changes in the same contract. It only adds to the inbox with source `agent-session`, and it never mutates learning.
-
-An MCP server is deferred to a follow-up (section 14).
+An agent session proposes changes by printing the existing `agent-heavy profiles ...`, `limit` or `settings set` commands for the operator. `assist prepare` and `assist parse` are reads the app uses; neither runs a harness.
 
 ### 8.7 Runner registry (R28)
 
@@ -423,7 +420,7 @@ Today the runner list is hard-coded. `internal/backend/integration.go` names `co
 
   Each later also carries its hog path patterns (PR 4a) and assist preset (PR 4c).
 - **User entries** live in `~/.config/agent-heavy/runners.json`. Each has an `id`, `name` and `instructionFile`, plus an optional `homeVariable` and `processPatterns`. The reader is the private integration reader (no symlinks, owned by the user, not group or world writable, 1 MiB limit), decoding is strict (unknown fields, trailing data and `null` are errors), validation runs at load time, and any error exposes only the built-ins plus a reserved `runners.json` error row.
-- **Deferral.** `assistCommand` is not accepted yet. The built-in assist presets and this user field with its validation arrive with their consumer in PR 4c.
+- **Assist command.** PR 4c added the built-in assist presets and the optional user `assistCommand` with its validation (section 8.3).
 - `agents install|remove|status --runner ID` works for any entry, and the Swift decoder accepts any list.
 - A generic "Other harness" row shows copy-paste instructions (`docs/agents.md`).
 
@@ -435,26 +432,26 @@ The learning identity's incidental environment prefixes (`profiles_identity.go:4
 
 The app stays AppKit-hosted SwiftUI built with plain `xcrun swiftc` (`native/build-library.sh`, `native/build.sh`): Swift 6, deployment target macOS 15, no Xcode project and no asset catalogs. CI and distribution build with Xcode 16.4, which has the macOS 15 SDK. The shell therefore uses `NSVisualEffectView` and SwiftUI materials. Liquid Glass waits for a toolchain bump (section 14).
 
-One main window replaces the queue, learning, updates, integration and remote windows (`WindowCoordinator.swift:90`).
+One main window replaces the queue, learning, updates, integration and remote windows.
 
-- **Chrome**: a full-size content view, a transparent title bar, a unified `NSToolbar` and frame autosave.
-- **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning**, **System** and **Settings**, plus a collapsible inspector column for the selected item's detail.
-- **Toolbar**: a live status pill (running, waiting, mode, plus brake or pressure state when active), Pause or Resume, a search field scoped to the section, and the command palette button.
-- **Setup window**: the setup diagnostic window (`AgentBootstrap.swift`) stays separate, because it runs before the queue exists.
+- **Chrome**: a full-size content view, a unified title bar that SwiftUI fills through `NSHostingController` scene bridging, and frame autosave.
+- **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning** and **System**, and a **Settings** group with General, Scheduling, Agents, Phone access, About and updates, and Permissions. Queue and Learning show the selected job or group in the window's one inspector column.
+- **Pages**: every page starts with the same header: the sidebar name as its title, one line on what it holds and a refresh button (Command-R) that shows progress while its store is busy, at the same inset and width as the page's content. Permissions has no refresh button: it reads nothing. The window title is hidden, so each page is titled once. Hosted views drop their own titles and Done buttons. Opening a page, or the window again, loads its data once.
+- **Queue controls**: the status pill (running, paused, draining or unavailable, with the counts), the parallel limit, scheduling mode, drain and refresh sit above the Queue lists, with the memory and CPU meters. Resume and Stop draining are banners in the list, as in the panel.
+- **Setup window**: the setup diagnostic window (`Setup/AgentBootstrap.swift`) stays separate, because it runs before the queue exists.
 
 Behaviour:
 
-- **Activation**: the app stays `.accessory` while no main window is open. Opening the main window first calls `setActivationPolicy(.regular)`, then explicitly calls `NSApp.activate()` and `makeKeyAndOrderFront`. The policy switch alone neither activates the app nor brings the window forward, and without these calls the window can open behind the frontmost app. Closing the last main window switches back to `.accessory`, which takes no activation call.
-- **Reopen**: a reopen from Finder or the Dock (`applicationShouldHandleReopen`) shows the main window, and so does the first launch after setup completes. A launch as a login item stays menu-bar-only.
-- **Motion**: one shared spring (`.snappy(duration: 0.25)`), disabled under Reduce Motion. It animates row insertion and removal, section changes and inspector toggles. Counts use `.contentTransition(.numericText())`.
-- **Command palette**: Command-K opens a material overlay listing every action from one registry, the existing `QueueAppAction` and `QueueActions.swift` extended. The same registry builds the main menu, toolbar, context menus and the panel, so names and shortcuts match everywhere.
+- **Activation**: the app stays `.accessory` while no main window is open. Opening the main window first calls `setActivationPolicy(.regular)`, then explicitly calls `NSApp.activate()` and `makeKeyAndOrderFront`. The policy switch alone neither activates the app nor brings the window forward, and without these calls the window can open behind the frontmost app. Closing the last titled window switches back to `.accessory`, which takes no activation call, so a Sparkle or setup window keeps the Dock icon while it is open.
+- **Reopen**: a reopen from Finder or the Dock (`applicationShouldHandleReopen`) shows the main window, and so does a launch whose open-application event comes from Finder, the Dock or `open`. A launch as a login item (its event carries `keyAELaunchedAsLogInItem`), a direct exec as in the test fixtures, and a relaunch after an update (a pending update drain, or a build that differs from the last launch) stay menu-bar-only.
+- **Motion**: one shared spring (`Theme.motion`, `.snappy(duration: 0.25)`), disabled under Reduce Motion. It animates row insertion and removal, banners, the inspector and meters. Counts use `.contentTransition(.numericText())`.
+- **Actions**: `QueueAppAction` (Open Agent Queue, Settings…, Quit) builds the status item's menu and the main menu, so names and shortcuts match. Settings opens with Command-comma, from the panel gear and from both menus, at the Settings page last shown or General.
 
 **Owner walkthrough.** PR 5a's acceptance includes a walkthrough by the owner of a 5a build, installed locally. It covers:
 
 - opening the app from Finder and from the menu bar;
 - the panel's first click while another app is focused;
 - navigating Queue and the inspector;
-- the command palette;
 - Dock and Command-Tab presence;
 - Reduce Motion.
 
@@ -464,15 +461,18 @@ The owner's notes are fixed or explicitly deferred before 5b starts.
 
 Every list uses one click model (R23):
 
-- **Row click or Return** selects the row and opens its detail in the inspector. In the menu bar panel it opens the main window at that detail.
-- **Actions** are explicit trailing buttons with an icon and help text. They are visible on hover, focus or selection, and always available from the context menu and the keyboard. Rows contain no `Menu` controls.
-- **Row states**: hover shows a quaternary fill, a press scales the row to 0.98, selection uses the accent fill, and focus shows the system focus ring. Destructive actions confirm in a sheet.
+- **Row click** opens its detail: in the main window, the inspector; in the menu bar panel, the main window at that detail.
+- **Actions** are explicit trailing buttons with an icon, help text and an accessible name, and the same actions are in the row's context menu. Rows contain no `Menu` controls.
+- **Row states**: hover shows a quaternary fill and selection the accent fill, both across the whole row including its trailing buttons; a press scales the row to 0.98 (not under Reduce Motion), and keyboard focus shows the system focus ring. Start now and Cancel confirm in a card over the whole dimmed window (sidebar, page header and list), which is disabled and hidden from VoiceOver until the card closes.
+- **Status words**: a row and its inspector say the same word: the state while a job runs (Leased for a lease holding its slot), Waiting while it waits (the row adds the reason: "Waiting for memory headroom"), the outcome once it finished. `StatusWord` holds these words for every surface. Status colours come only from `Theme.green`, `Theme.orange` and `Theme.red`, tuned per appearance to keep 4.5:1 on the window, the panel and their hover and selection fills; the panel's background is opaque for the same reason. Every duration goes through one formatter ("4m 35s").
+- **Empty states**: every list section that is empty, and the panel, shows the same `EmptyState`: a symbol in the rows' glyph column, what is missing and how it fills.
 - **Drag and drop** exists only in native Learning (section 9.4), always with a keyboard equivalent.
+- **Settings and System pages** share one layout (`PageScroll`): the page inset, content no wider than `Theme.contentWidth` (720 points), and titled `Card`s. Switches trail their row and apply on toggle, and a state is a word in a status colour, never a second circle beside a control. A page's main button is prominent while it can run; while it cannot, it shows secondary text on a quiet fill, because the system's faded disabled buttons measured under 3:1. Links use `Theme.link`, darker than the system blue in light mode, which measured 3.8:1 on cards. Tag chips wrap onto further rows instead of being cut off. A mention of another page is a link that opens it.
 
 Shared code lives in `native/Components/`:
 
-- **Theme**: spacing 4, 8, 12, 16 and 24; radius 6 and 10; row heights 32 and 44; semantic text styles only; `.monospacedDigit()` for numbers; semantic status colors; the motion constant.
-- **Components**: `ListRow` with a trailing actions slot, `StatusGlyph`, `TagChip`, `Meter` (the headroom bar), `SectionCard`, `EmptyState` (a symbol, one sentence and a copyable `agent-heavy run` snippet), `ConfirmSheet`, `Toast` and `CommandPalette`.
+- **Theme**: spacing 4, 8, 12, 16 and 24; radius 6 and 10; the panel width; semantic text styles only; `.monospacedDigit()` for numbers; semantic status colors from the job; the motion constant.
+- **Components**: `ClickableRow` with `RowAction` trailing buttons, `StatusGlyph`, `TagChip` and `TagRow`, `Meter` and `HostMeters`, `StatusPill`, `SectionHeader` and `EmptyState` (a symbol, one sentence and, in Queue, a copyable `agent-heavy run` snippet). The job row content (`Queue/JobRows.swift`) is shared by the window and the panel.
 
 The dashboard defines the same tokens as CSS custom properties (`--space-1` to `--space-5`, `--radius-s`, `--radius-m`) and uses the same component class names. This section's token list is canonical for both.
 
@@ -480,92 +480,97 @@ The dashboard defines the same tokens as CSS custom properties (`--space-1` to `
 
 Three sections, each with a one-line subtitle:
 
-- **Running**, "Jobs running now": elapsed time against predicted duration, and live memory against the prediction.
-- **Waiting**, "In start order": each row shows why the job waits, in the admission reason's words.
-- **Finished**, "Last 24 hours, newest first". It replaces "Recent", which showed the first 12 non-active jobs (`AgentQueue.swift:619`). Rows show the outcome as a word and a glyph (Succeeded, Failed with its exit code, Cancelled, Lost), the label, the duration and the finish time. Filter chips: All, Failed, Cancelled. **Show older** pages further back.
+- **Running**, "Jobs running now": the elapsed time against the predicted duration in one format ("4m 35s of ~6m"), in orange as "7m 2s, over ~6m" once it runs past it, and live memory against the prediction.
+- **Waiting**, "In start order": the position, why the job waits in the admission reason's words, and its memory estimate.
+- **Finished**, "Newest first". It replaces "Recent", which showed the first 12 non-active jobs in ID order. It lists every finished job the status reports (the daemon's last 30), sorted by finish time. Rows show the outcome as a word in its colour next to the glyph (Succeeded, Failed with its exit code, Cancelled, Released, or the state's own word such as Expired), how long the job ran and when it finished.
 
-Every row shows tag chips: project, operation, parameter set and cache state. Trailing actions:
+Every row shows its labels as chips: the learned workload group first, accented, then project, branch, a non-default lane, and Lease for leases. Tags from PR 3b join this row. Trailing actions:
 
 - Running: Cancel.
-- Waiting: Run next, Start now, Cancel.
+- Waiting: Run next, Start now, Cancel. Move to end is in the context menu.
 - Finished: Open log.
 
-The inspector shows the command summary, timing, prediction against observed peaks, the admission reason, the log tail, and a workload link that opens Learning at that workload. It reuses the existing `JobDetail` content.
+The inspector shows the existing `JobDetail`: the command summary, timing, prediction against observed use, the admission reason, a link that opens Learning at the workload, and the log tail.
 
 ### 9.4 Learning section (R7, R16)
 
-**Filter bar.** Search, plus chips for project, operation, tool, confidence and "has significant parameters". Each maps to a server-side list filter from PR 3b: `agent-heavy profiles list --project --operation --tool --confidence --significant`. A pinned chip is not built.
+**Filter bar.** A search field (applied on Return) beside a **Significant** toggle, and menus for project, tool and confidence below it. Each maps to a catalog option from PR 3b (`agent-heavy profiles list --query --project --tool --confidence --significant`), they combine, and changing one lists the first page and keeps the open group. The project menu lists the overview's named projects (`profiles list --hierarchy`); smaller projects are found by search. The project, operation and group drill-down is gone: the filters replace it.
 
-**List.** Workload groups with tag chips, run count, typical and peak memory, and confidence. Selecting a group shows the inspector:
+**List.** One row per workload group (`LearningGroupRow`): its name and confidence word, its tags as chips (project, tool, operation, then each significant parameter as an accented chip with a neutral weight marker, never a warning sign), and its runs, incomplete runs, peak memory and CPU and the date of its last run. Rows follow the click rule: a row click opens the group in the inspector; the trailing button adds it to or removes it from the merge selection; the context menu has the same actions and **Merge Selection into This Group…**. Command-click is the keyboard-and-mouse shortcut for the trailing button. Paging is below the list.
 
-- its members (workloads), with their parameter-set chips;
-- significance findings, one sentence each, with **Pin** and **Ignore**;
-- its variants;
-- a Swift Charts scatter of peak memory per run, colored by a chosen tag;
-- the editor for the label and minimums.
+**Inspector.** The window's inspector column, as in Queue:
 
-**Drag and drop.** Native only.
+- the name, confidence, workload and variant counts, the tags and the controller's state;
+- the estimate on this Mac, with its confidence, the group's successful runs on this Mac in the last 30 days behind it, and the operator's minimums;
+- the runs: successful, incomplete or failed, peak memory and CPU, the last run;
+- **Parameters**: one caption on what significance does (jobs with and without the parameter are estimated separately) and why to pin or ignore; then each finding in one sentence ("Runs with it use 2.5× more memory than runs without it (9 against 11 runs)."), its state word in primary text (Significant, Not significant, Pinned as significant, Ignored), and **Pin** and **Ignore**, **Unpin** or **Stop Ignoring** (`profiles significance`);
+- the workloads, each with its parameter chips (significant ones marked), its runs and peak, and trailing **Add to merge selection** and **Split into its own group** buttons; a search and paging appear only when the group has more workloads than one page;
+- the corrections editor (name and minimums), variants and recent runs in disclosures, **Reset Measurements…** and **Reload Group**.
 
-- Dragging a workload or group onto another group shows a `ConfirmSheet` with the effect, then calls combine.
-- Dragging a workload onto the "New group" drop zone calls split.
-- The keyboard equivalent is multi-select plus **Merge into...** and **Split out**.
-- The existing 32-item selection limit and revision checks apply.
+**Merge and split.** The selection holds groups and workloads across pages, filters and groups. A bar over the list counts it ("To merge: 2 groups and 1 workload") with the rows' own check mark, **Clear** and **Merge…**. Merge opens a sheet that names what moves, asks which selected group to keep and calls `profiles combine` with the reviewed selection. The store refuses a destination that is not in the selection, and sends a workload once when its own group is merged too, neither counting it on its own and marking it as moving with its group. Split and reset confirm in the same sheet. The 32-item limit and the revision checks apply.
+
+**Drag and drop** is a thin layer over the same actions. Dropping a group or workload on a group row, or **Merge Selection into This Group…** in its context menu, adds the items and that group to the selection and opens the merge sheet with that group kept, only once both joined. Dropping a workload on the group's "split it into its own group" zone opens the split confirmation.
+
+**On the phone.** The dashboard mirrors the filters, the group row, the inspector's facts and merge and split, as buttons only and without pins (section 9.9).
+
+**Not built.** The Swift Charts scatter (manager amendment), per-workload drill-in (each workload row already shows its runs and peak), and the single-group "Share learning with…" picker (the selection's merge covers it).
 
 ### 9.5 System section (R5, R6, R12, R13, R14)
 
-- **Memory meter**: queue jobs, other apps, free memory, and a marked headroom line. The CPU meter shows the same breakdown.
-- **Swap card**: swap used, a sparkline of swap-in and swap-out rates, and the brake state in plain words, for example "Paused extra jobs: the Mac is swapping".
-- **Queue advice card** (section 6).
-- **Resource hogs**, with their suggestions (section 7).
-- **Ask agent** and the **Suggestions** inbox, which shows each suggestion's source (section 8).
+- **Resources card**: a memory bar and a CPU bar, each split into queue jobs (accent), other apps (grey) and free, with a mark where the headroom starts and the amounts in words below. Memory adds its pressure as a word. The **swap brake** is one line in plain words: "Holding extra jobs" with the controller's reason, "Not needed" while the Mac is not swapping, or "Off in Fixed"; swap used and free disk follow. There is no sparkline. The controller's current reason is labelled **Scheduler now**, so it is not read as the 7-day advice.
+- **Over headroom**: while the floor runs over the headroom, a notice says it in numbers ("2 queue jobs are running and 1.2 GiB of memory is free (7%), less than your 10% headroom"), that the guaranteed jobs keep running, and links to Scheduling.
+- **Using the most**: the hogs with their category, memory, CPU, process count and suggestion. Rows open nothing, so they are not buttons. While the Mac has room, an empty state says why nothing is listed.
+- **Queue advice**: Raise, Lower or Keep with the reason, the 7-day signals in one line, and a pointer to Settings > Scheduling. It suggests only.
+- **Ask agent** (PR 4c) sits in the page header before refresh and opens the sheet that shows each suggestion's source (section 8). The suggestions inbox is cut (manager amendment).
 
 ### 9.6 Settings section (R21)
 
-Settings opens with Command-comma, from the panel gear and from the palette. Groups:
+Settings opens with Command-comma, from the panel gear and from both menus. Pages, each with the shared header and layout:
 
-- **General**: launch at login, and the Dock icon while the window is open.
-- **Queue**: parallel limit, scheduling mode (Fixed or Adaptive), and headroom sliders for memory and CPU.
-- **Agents**: the runner registry, with install or remove of instructions per harness and the assist command per runner.
-- **Phone access**: the existing `RemoteAccessSettings`.
-- **Updates and About**: the existing `QueueUpdatesSettings`.
+- **General**: open at login, a switch over the main app's login item (`SMAppService.mainApp`, through `QueueBackend.loginItem`), with its state in words and, while approval is pending, a button to Login Items settings. Turning it off writes `login-declined` in the state directory before unregistering, and turning it on removes it first; while the marker exists, setup, repair and update runs neither register the login item nor require it. General reads only the login item.
+- **Scheduling**: the parallel limit, the scheduling mode in its own card (the same pickers as the Queue header) and the memory and CPU headroom, with every control in one column, whole percents from 5 to 50 in steppers; the store refuses anything else before the backend. The over-headroom notice shows here too. The page is named Scheduling so the sidebar never shows Queue twice.
+- **Agents**: the runner registry, one switch per harness with its state as a word (Installed, Not installed) and its instruction path. A switch installs or removes the instructions at once. The 5a page showed a checkbox beside a radio-like status circle.
+- **Phone access**: the remote access switch with its state word, the sign-in card with a bordered password field (the 5a grouped form showed no visible input), and the connection steps.
+- **About and updates**: the version and the update check.
 - **Permissions** (section 9.8).
 
 Every control calls `agent-heavy settings`, `limit`, `scheduling`, `agents` or `agent-remote`, as today.
 
 ### 9.7 Menu bar panel (R17, D6)
 
-#112 fixed the cog flash in build 382 and later. The installed build 369 predates that fix. PR 5a still replaces the `NSPopover` and its event machinery (`replayAfterActivation`, the local and global monitors and `menuTrackingDepth`, `AgentQueue.swift:1235-1303`) with a non-activating panel:
+#112 fixed the cog flash in build 382 and later. The installed build 369 predates that fix. PR 5a still replaces the `NSPopover` and its event machinery (`replayAfterActivation`, the local and global monitors and `menuTrackingDepth`) with a non-activating panel:
 
-- **Window**: an `NSPanel` subclass with `.nonactivatingPanel`, `canBecomeKey` true and `hidesOnDeactivate` false, positioned under the status item.
-- **Dismissal**: one global mouse monitor closes it on an outside click.
-- **Size**: sized to its content, 360 points wide and at most 520 tall.
-- **Contents**: the status pill, memory and CPU meters, up to 5 running rows, the waiting count, Pause or Resume, **Open Agent Queue**, and a gear **button** that opens Settings. It has no SwiftUI `Menu`, so no activation can dismiss one.
+- **Window**: an `NSPanel` subclass (`MenuBar/MenuBarPanel.swift`) with `.nonactivatingPanel`, `canBecomeKey` true and `hidesOnDeactivate` false, on a popover material with rounded corners, positioned under the status item.
+- **Dismissal**: one global mouse monitor closes it on a click in another app; another window of this app becoming key, Escape and the status item also close it. Another app taking focus does not.
+- **Size**: 360 points wide and sized to its content; the job list scrolls past 400 points.
+- **Contents**: the status pill, memory and CPU meters, the Resume and drain banners, up to 5 running rows, the waiting count as a row that opens the main window, **Open Agent Queue**, the install-update button while one waits, and a gear **button** that opens Settings. It has no SwiftUI `Menu`, so no activation can dismiss one.
 
-The right-click `NSMenu` with the update items stays. `verifySettingsFirstClick` in `native/tests/MenuBarUITests.swift` is retargeted to the panel's gear and job rows.
+The right-click `NSMenu` with the update items stays. `verifySettingsFirstClick` in `native/tests/MenuBarUITests.swift` is retargeted to the panel's gear.
 
 ### 9.8 Permissions (R20)
 
-The app requests nothing at launch. Settings > Permissions shows:
+The app requests nothing at launch. Settings > Permissions explains that macOS may attribute privacy prompts from queued commands to Agent Queue and opens Privacy & Security.
 
-- the login item state from `SMAppService` (existing `AgentServices.swift`);
-- an explanation that macOS may attribute privacy prompts from queued commands to Agent Queue.
-
-`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, Downloads, removable and network volumes, and Apple Events. PR 5a verifies the attribution with a job that lists `~/Documents`. Notifications are not added.
+`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, removable and network volumes, and Apple Events. Downloads keeps no usage string, because `verify-app` refuses one (the app no longer writes there); macOS still asks with its own wording. The app gets no `com.apple.security.automation.apple-events` entitlement: an ad hoc signed, hardened-runtime probe app without it, launched through Launch Services, spawned `osascript` to query Finder, and macOS showed the consent prompt naming the probe app with its usage string. Whether Allow then lets the command through is an owner walkthrough check. Notifications are not added. The login item state is in Settings > General.
 
 ### 9.9 Web dashboard (PR 5c)
 
-`remote/static` mirrors the same four sections, the same copy and the same click rule:
+`remote/static` mirrors the Mac app's information architecture and copy: the sections **Queue**, **Learning**, **System** and **Settings** as four links in a sticky bar, each with the Mac page's title and one-line subtitle. The address holds the view (`#queue`, `#job/<id>`, `#learning`, `#learning/<id>`, `#system`, `#settings`), so Back and a reload stay in place, and moving closes an open confirmation. A job address without a job number shows **Job not found**, a state the Mac app has no need for. The row model matches section 9.2, dates show an abbreviated date and short time (a group row's last run shows the date only), and `native/tests/fixtures/ui-copy.json` holds the status and outcome words, duration and core formats and the Learning, System and Settings labels that the Swift and dashboard tests both assert. Where the Mac app names its Scheduling page, the dashboard names Settings. The header's **Refresh** reloads the queue and the open section. It uses the layout tokens of section 9.2 as CSS custom properties, keeps text at 4.5:1 or better in light and dark, and confirms in a modal `dialog`.
 
-- **Queue** adds drain, undrain and resume, which closes today's parity gap.
-- **Learning** merges and splits with selection plus **Merge into...** and **Split out** buttons. There is no drag and drop on the web.
-- **System** shows the meters, advice, hogs and suggestions, each suggestion with its source as plain text. Apply is limited as in section 8.5.
-- **Settings** exposes only the limit, mode and headroom.
+- **Queue**: the status pill (with "Over headroom" and "Swap brake"), the parallel limit, scheduling mode and drain menus, which apply on choice, memory and CPU meters, the pause, drain and legacy banners with **Resume queue** and **Stop draining**, then Running, Waiting and Finished. A tap anywhere on a row opens the job: its facts, **Run next**, **Move to end**, **Start now** and **Cancel**, the learned group and the log tail. Finished rows have no separate **Open log**, because the row opens it.
+- **Learning**: search and the project, tool, confidence and significant filters, applied by the server. `GET /api/profiles` takes `tool`, `confidence` and `significant=true` beside `project` and `query`. A group row shows what the Mac's row shows (section 9.4) and opens the group: the controller's state, the estimate, the runs, parameter findings (read only, with the neutral weight marker), workloads with **Split into its own group**, the name and minimums editor, variants, recent runs, **Reset Measurements…** and **Reload Group**. **Add to merge selection** builds the selection, counted in a bar with **Clear** and **Merge…**; merge asks which selected group to keep and sends a workload once when its own group is merged too. Labels and messages are the Mac app's. There is no drag and drop.
+- **System**: read only. Memory and CPU bars split into queue jobs, other apps and free with the headroom mark, the swap brake in plain words, **Scheduler now** with the controller's reason, the over-headroom notice in numbers, "Using the most" and the queue advice. The notice and the advice link to Settings.
+- **Settings**: the Scheduling page's cards: **Parallel jobs**, **Mode** and **Headroom** (whole percents from 5 to 50, checked in the page and on the server, saved with **Save headroom**).
 
-The assist command, the runner registry and Ask agent are absent, because a remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+The server adds `GET /api/settings`, `GET /api/advice`, and `POST /api/settings`, `/api/drain` (30, 60, 120 or 240 minutes), `/api/undrain` (keeps a pause) and `/api/resume`, each a fixed controller command. `GET /api/status` now carries `scheduler.hogs` for the System view: the declared hog fields only, and no row whose name holds a path separator. A name is an app or executable name or a category label, never a path or an argument.
+
+Not on the web: assist, **Ask agent**, suggestion apply, significance pins, split-by, the runner registry, phone access settings and the per-workload drill-in. A remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+
+The dashboard preview serves the Go golden learning fixtures (`native/tests/fixtures`) in place of its own simulation; merge and split only move groups and workloads enough to show a result.
 
 ### 9.10 Source layout
 
-PR 5a moves `native/*.swift` into `native/{App,Components,Queue,Learning,System,Settings,MenuBar,Setup,Updates,Client}/`. `build-library.sh` and `native/tests/build-test.sh` list those directories explicitly instead of the flat glob. Stores touched by the move adopt `@Observable`. User-visible renames from the glossary drift ("profile" to "group", "reservation" to "minimum") land in 5a for native copy and in 5c for the dashboard.
+PR 5a moves `native/*.swift` into `native/{Shell,Components,Client,Queue,Learning,System,Settings,MenuBar,Setup,Updates}/` and splits `AgentQueue.swift` along them. The app-level code is in `Shell`, not `App`, because `native/app` holds the entry point and the two names collide on a case-insensitive volume. `build-library.sh` lists those directories explicitly instead of the flat glob. The stores keep `ObservableObject`; moving them to `@Observable` is a separate refactor. User-visible renames from the glossary drift ("profile" to "group", "reservation" to "minimum") land in 5b for native Learning and in 5c for the dashboard.
 
 ## 10. In-place updates (R18, R19, D5)
 
@@ -734,7 +739,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 | 3c | 3b | 4a | Queue advisor |
 | 4a | 3c | 3c, 4b | Resource hogs |
 | 4b | 1a (rebased into the stack after 4a) | anything after 1a | Runner registry |
-| 4c | 4b | 5a | Assist report, consent, harness run, suggestions inbox, read CLI |
+| 4c | 4b | 5a | Assist report, consent, harness run, suggestions in the sheet, read CLI |
 | 5a | 4c | from 1a onward against fixtures | Shell, tokens, components, Queue section, menu bar panel, permissions |
 | 5b | 5a | 5c | Learning, System and Settings sections |
 | 5c | 5b | 5b | Web dashboard mirror |
@@ -817,41 +822,40 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 ### PR 4c: `feat(assist): consented agent report and suggestions`
 
-- **Scope**: sections 8.1 to 8.6, including the runner registry's assist presets (built-in and user `assistCommand` with validation). ADR 0007 is accepted.
+- **Scope**: sections 8.1 to 8.6, including the runner registry's assist presets (built-in and user `assistCommand` with validation). ADR 0007 is accepted. Cut by the owner's amendments: the suggestions inbox, `suggestions submit|list`, the terminal `assist run`, phone suggestions and the floor and significance kinds.
 - **Tests**:
-  - A fake harness: valid output, invalid JSON, unknown fields, timeout, oversized output and a nonzero exit.
-  - The redaction test, including labels.
-  - A non-TTY `assist run` refuses.
-  - A stale revision refuses.
-  - Phone routes refuse the limit, headroom and floor kinds.
-  - Plain-text rendering of a suggestion containing HTML.
-  - The no-tools preset probe for each shipped preset.
-- **Evidence**: one real run per preset, recording the command and the parsed suggestions.
-- **Risks**: harness flags change, so presets are pinned and probed. Prompt injection through report data is limited because the output is data only and each change needs a click.
+  - Go (`internal/backend/assist_test.go`, `integration_test.go`): the redaction table; the strict parse (valid answers, the last fenced block, invalid JSON, unknown fields, trailing data, oversized output, every kind's field and range rules); `assistCommand` validation including shell, launcher, control-character, relative-path and length attacks; preset resolution; `assist` usage refusals; the prepare and parse golden fixtures.
+  - Swift (`native/tests/AssistTests.swift`): decoding the Go fixtures; the Apply mapping of every kind, and refusal of notes, unknown kinds and ids outside the report; the harness with fake scripts (stdin, empty directory, environment allowlist, no shell, timeout with a child process, oversized output, nonzero exit with stderr, Stop); the store flow (nothing sent before Send, names toggle, revision advance, apply once, invalid answer shown as plain text).
+- **Not verified in CI**: a real run of each preset. The presets were read from `claude --help`, `codex exec --help` and `codex features list` only; the probe prompt (ask the harness to create a file, expect an empty directory) is an operator check before release.
+- **Risks**: harness flags change, so presets are pinned to the versions above. Prompt injection through report data is limited because the output is data only and each change needs a click.
 
 ### PR 5a: `feat(app): single-window shell, Queue and menu bar panel`
 
 - **Scope**: sections 9.1 to 9.3 and 9.7 to 9.10. ADR 0008 is accepted.
+- **Not built, as unnecessary for R15 to R17 and R20 to R23**: the command palette, a toolbar search field, a Pause control (Resume stays), Finished filter chips and paging past the status window, and a Dock icon setting.
 - **Tests**:
   - Native snapshot tests through `NativeSnapshotRenderer`.
   - Menu bar UI tests on the panel.
   - Activation tests for the policy switch.
-  - Bootstrap UI tests, unchanged.
+  - Bootstrap UI tests, retargeted from the popover to the panel.
 - **Acceptance**: the owner walkthrough (section 9.1).
 - **Evidence**: before and after screenshots at matching states and sizes (busy and empty queue, panel), in the PR description, not Git.
 - **Risks**: size, no Xcode previews, and the macOS 15 SDK ceiling.
 
 ### PR 5b: `feat(app): Learning, System and Settings sections`
 
-- **Scope**: sections 9.4 to 9.6. The catalog filters and the `confidence` and `significantFeatures` summary fields come from PR 3b.
-- **Tests**: drag and drop and its keyboard paths, settings round trips, and suggestion source display.
-- **Evidence**: screenshots of learning with significance, system under pressure with hogs, and settings.
+- **Scope**: sections 9.4 to 9.6. The catalog filters and the `confidence` and `significantFeatures` summary fields come from PR 3b; the advice from 3c; hogs and the brake from 4a; the headroom from 3a.
+- **Tests**: the filter options and their combination with search, drag and drop's and the context menu's path into the same combine, its revision and destination checks and the workload de-duplication, pin and clear, settings round trips (headroom read and write, out-of-range refusal, failed save, login item on, off and failed, General reading only the login item), the declined login marker in the app and in setup, chip wrapping and the sidebar's pages.
+- **Fixed from the 5a review**: content widths on System and every Settings page (`Theme.contentWidth`); the bare merge checkbox in Learning's list, now a trailing button inside the row; the Agents checkbox beside a radio-like circle, now one switch and a state word; and the Phone access password field, now bordered and labelled.
+- **Not built**: the Swift Charts scatter, the swap sparkline, the suggestions inbox and suggestion source display (4c amendment), per-workload drill-in and the single-group share picker.
+- **Evidence**: before and after screenshots, light and dark, of Learning (list, filter, selection, merge sheet, inspector with significance), System (normal and under pressure with hogs and advice) and each Settings page, in the PR description, not Git.
 
 ### PR 5c: `feat(dashboard): mirror the four sections`
 
 - **Scope**: section 9.9. `GET /api/profiles` gains the `tool`, `confidence` and `significant` query parameters for the catalog filters PR 3b added to the CLI.
-- **Tests**: Playwright across the sections, merge and split buttons, suggestion apply limits, no assist controls, and plain-text rendering.
-- **Evidence**: desktop and 390-point mobile screenshots.
+- **Cut**: phone suggestion apply, significance pins and split-by (manager amendment); the project and operation drill-down and the per-workload drill-in, as in 5b; the preview's own learning simulation.
+- **Tests**: Playwright across the four sections, the filters, merge and split, settings validation, error states, no assist controls, plain-text rendering and contrast; Go tests for the query parameters, the new routes and the hog fields.
+- **Evidence**: 390-point screenshots in light and dark, before and after.
 
 ## 14. Decisions
 
@@ -860,7 +864,7 @@ Resolved by the manager after the advisor review:
 1. **"Learn only" is retired.** Fixed mode records the same shadow decisions, and the UI shows Fixed and Adaptive plus an always-on learning status.
 2. **No adaptive ceiling.** The owner overruled the ceiling. Extras have no fixed upper bound. They start only when every check in section 5.6 holds: the job is confident, its margined peak fits the remaining RAM and CPU headroom after the active jobs' predicted peaks, every active job is measured, and the swap brake is released. One extra starts per controller interval, as pacing.
 3. **The floor wins over headroom.** R5 ("keep 10% free at all times") and R11 ("at least the limit in parallel") conflict when the floor jobs alone breach the headroom, or the Mac is under critical pressure. The floor behaves as fixed mode and keeps running. Headroom and the swap brake govern only extras. The status pill, panel and System section show "Running over headroom" and the brake and pressure state, and the advisor recommends a lower limit when queue jobs cause it.
-4. **MCP is deferred** to a follow-up. The read-only CLI surface (section 8.6) ships now.
+4. **MCP is cut.** The read-only CLI surface (section 8.6) serves every harness that can run a shell.
 5. **Materials now, Liquid Glass later**, after a toolchain bump past Xcode 16.4.
 6. **The assist report is pseudonymous by default**, covering project names, group labels and workload titles, with one per-run toggle.
 7. **Optional cuts are accepted**: no web drag and drop (buttons instead), no drag-to-split-by, no `{promptFile}` argument, no read and write byte columns, and no first-frame cache.

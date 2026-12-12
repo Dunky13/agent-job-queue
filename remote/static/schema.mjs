@@ -69,6 +69,8 @@ export const snapshotSchema = z.object({
   queue: z.object({
     status: z.string().min(1), limit: integer.min(1).max(8),
     running: integer.nonnegative(), waiting: integer.nonnegative(), legacyOccupied: z.boolean(),
+    // Set only while a drain closes intake, or when its file cannot be trusted.
+    drainUntil: z.string().max(64).optional(), drainError: z.string().max(4096).optional(),
   }),
   jobs: z.array(jobSchema).max(10000),
   scheduler: z.object({
@@ -144,7 +146,10 @@ export const profileDetailSchema = z.object({
   significance: z.array(significanceSchema).max(256).optional(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
 });
-// `agent-heavy advice --json`; the dashboard does not show it yet.
+const headroomSchema = integer.min(5).max(50);
+// `agent-heavy settings get`: the headroom, in percent.
+export const settingsSchema = z.object({ "headroom.cpu": headroomSchema, "headroom.memory": headroomSchema });
+// `agent-heavy advice --json`.
 export const adviceSchema = z.object({
   action: z.literal(["raise", "lower", "keep"]), limit: integer.min(1).max(8).nullable(),
   otherAppsPressure: z.boolean(), reason: z.string().max(4096),

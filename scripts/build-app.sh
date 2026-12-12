@@ -70,6 +70,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSDocumentsFolderUsageDescription</key><string>A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself.</string>
+<key>NSDesktopFolderUsageDescription</key><string>A command running in Agent Queue wants to access your Desktop folder. Agent Queue does not access it itself.</string>
+<key>NSRemovableVolumesUsageDescription</key><string>A command running in Agent Queue wants to access files on a removable volume. Agent Queue does not access them itself.</string>
+<key>NSNetworkVolumesUsageDescription</key><string>A command running in Agent Queue wants to access files on a network volume. Agent Queue does not access them itself.</string>
+<key>NSAppleEventsUsageDescription</key><string>A command running in Agent Queue wants to control another app. Agent Queue does not control other apps itself.</string>
 <key>AgentQueueEmbeddedPayload</key><true/>
 <key>AgentQueueServiceManagement</key><true/>
 <key>SUFeedURL</key><string>https://dunky13.github.io/agent-job-queue/appcast.xml</string>

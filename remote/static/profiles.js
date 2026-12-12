@@ -1,454 +1,419 @@
-import { setupProfileSelection } from "./profile-selection.js";
-import { profileCatalogSchema, profileDetailSchema, profileHierarchySchema, csrfSchema } from "./schema.mjs";
+import { profileCatalogSchema, profileDetailSchema, profileHierarchySchema } from "./schema.mjs";
+import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet, estimateBasis } from "./ui.js";
 
-const byId = (id) => document.getElementById(id);
 const gib = 1073741824;
-const bytes = (value) => value > 0 && value / gib < 0.01 ? `${value.toLocaleString()} bytes` : `${(value / gib).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB`;
-const number = (value) => value > 0 && value < 0.01 ? value.toExponential(2) : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-const when = (value) => value === null ? "No runs yet" : new Date(value * 1000).toLocaleString();
-const plural = (count, word) => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
-const operationName = (operation) => `${operation[0].toUpperCase()}${operation.slice(1).replaceAll("-", " ")}`;
-const hierarchyCounts = (row) => `${plural(row.workloadCount, "workload")} · ${plural(row.groupCount, "group")} · ${plural(row.runCount, "run")}`;
+const PAGE = 100;
+const toolNames = { javascript: "JavaScript", gmake: "GNU make" };
+const when = (value) => dateTime(value * 1000);
+
+// The Mac app's line about whether the resource controller has these corrections.
+function controllerMessage({ controllerAppliedRevision: applied, controllerStatus: status, revision }) {
+  if (applied !== null && applied >= revision) return "Controller has applied these corrections.";
+  if (status && status !== "applied") return `Controller: ${status}. Corrections take effect on its next fresh pass. Active jobs continue.`;
+  return "Waiting for the controller to apply these corrections. Active jobs continue.";
+}
 const message = (error) => error instanceof Error ? error.message : "The learning request could not be completed.";
-function node(tag, className = "", text) {
-  const result = document.createElement(tag);
-  result.className = className;
-  if (text !== undefined) result.textContent = text;
-  return result;
-}
-function button(text, action, className = "quiet-button") {
-  const result = node("button", className, text);
-  result.type = "button";
-  result.addEventListener("click", action);
-  return result;
-}
-function field(parent, label, id, value, options = {}) {
-  const wrapper = node("div", "profile-field");
-  const caption = node("label", "", label);
-  caption.htmlFor = id;
-  const input = node("input");
-  Object.assign(input, { id, name: id, value, ...options });
-  wrapper.append(caption, input);
-  parent.append(wrapper);
-  return input;
-}
-function definitions(rows) {
-  const list = node("dl", "metadata profile-metadata");
-  for (const [label, value] of rows) list.append(node("dt", "", label), node("dd", "", value));
-  return list;
+
+function confidenceWord(value = "unknown") {
+  return el("span", { class: value === "high" ? "green" : value === "low" ? "orange" : "secondary", text: `${capitalized(value)} confidence` });
 }
 
-export function setupProfiles({ request, announce, show, queueBusy }) {
-  const state = { detail: null, catalog: null, selected: null, query: "", offset: 0, busy: false, loading: false,
-    dirty: false, confirmation: null, generation: 0, active: false, mergeGeneration: 0, mergeTargets: [],
-    memberGeneration: 0, memberController: null, memberQuery: "", memberOffset: 0, returnGroup: null,
-    level: "projects", scope: null, operation: null };
-  const error = (text = "") => { byId("profiles-error").textContent = text; byId("profiles-error").hidden = !text; };
-  const selection = setupProfileSelection({ request, reportError: error,
-    isBlocked: () => state.busy || state.loading || queueBusy(), isDirty: () => state.dirty,
-    setBusy(value) { state.busy = value; controls(); },
-    onMerged(data) {
-      state.selected = data.profile.id; state.returnGroup = null;
-      byId("profiles-catalog").hidden = true; byId("profile-detail").hidden = false;
-      document.title = "Workload learning | Agent Queue";
-      renderDetail(data); announce("Selected groups and workloads merged. Their measurements are preserved. Active jobs continue.");
-    },
-  });
-  function applied(data) {
-    const current = data.controllerAppliedRevision;
-    const progress = current === null ? "Controller has not acknowledged these corrections." : current >= data.revision ? `Applied by controller at revision ${current}.` : `Pending controller refresh (saved revision ${data.revision}, applied ${current}).`;
-    byId("profiles-controller").textContent = `${progress} ${data.controllerStatus} Active jobs continue.`;
-  }
+// Project, tool and operation, then each parameter that changes the cost.
+function tags(profile) {
+  const plain = [profile.project, profile.tool && (toolNames[profile.tool] ?? capitalized(profile.tool)), profile.operation];
+  return el("p", { class: "tags" }, ...plain.filter(Boolean).map((tag) => chip(tag)), ...(profile.significantFeatures ?? []).map((feature) => featureChip(feature, true)));
+}
+
+const findingWord = (finding) => finding.pinned === "significant" ? "Pinned as significant" : finding.pinned === "ignored" ? "Ignored" : finding.significant ? "Significant" : "Not significant";
+function findingSentence(finding) {
+  const difference = finding.differences[0];
+  let sentence;
+  if (difference) {
+    const metric = { memory: "memory", cpu: "CPU", duration: "time" }[difference.metric];
+    const amount = (difference.ratio >= 1 ? difference.ratio : 1 / difference.ratio).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    sentence = `Runs with it use ${amount}× ${difference.ratio >= 1 ? "more" : "less"} ${metric} than runs without it (${difference.runs} against ${difference.otherRuns} runs).`;
+  } else sentence = finding.significant ? "Kept apart by your pin." : "Not enough difference measured to keep it apart.";
+  if (finding.pinned === "ignored") sentence += " Ignored by you, so estimates borrow across it.";
+  if (finding.pinned === "significant" && difference) sentence += " Pinned by you.";
+  return finding.oneWorkload ? `${sentence} Only one workload has it.` : sentence;
+}
+
+export function setupProfiles({ request, post, announce, show, queueBusy, navigate, moved, focusView }) {
+  const state = { catalog: null, detail: null, selected: null, query: "", offset: 0, busy: false, loading: false, dirty: false,
+    generation: 0, memberQuery: "", memberOffset: 0, ungroupedFrom: null };
+  // The merge selection holds groups and workloads across pages and filters, all seen at one revision.
+  const picked = new Map();
+  let pickedRevision = null;
+
+  const fail = (text = "") => { byId("profiles-error").textContent = text; byId("profiles-error").hidden = !text; };
+  const blocked = () => state.busy || state.loading || queueBusy();
+  const filterSelects = () => ["project", "tool", "confidence"].map((name) => [name, byId(`filter-${name}`)]);
+  const filtered = () => Boolean(state.query || byId("filter-significant").checked || filterSelects().some(([, select]) => select.value));
+
   function controls() {
-    byId("profiles-refresh").disabled = state.busy || state.loading;
-    byId("profiles-previous").disabled = state.loading || state.offset === 0 || state.catalog?.total === 0;
-    byId("profiles-next").disabled = state.loading || !state.catalog || state.offset + state.catalog.profiles.length >= state.catalog.total;
-    for (const control of byId("profile-detail").querySelectorAll("button, input, select")) control.disabled = state.busy || state.loading || control.dataset.unavailable === "true";
-    byId("profile-confirm").disabled = state.busy;
-    byId("profile-dismiss").disabled = state.busy;
-    selection.controls();
+    const detail = byId("profile-detail");
+    for (const control of byId("learning").querySelectorAll("button, input, select")) control.disabled = state.busy || control.dataset.unavailable === "true" || state.loading && detail.contains(control);
+    byId("profiles-previous").disabled = state.busy || state.loading || state.offset === 0 || !state.catalog?.total;
+    byId("profiles-next").disabled = state.busy || state.loading || !state.catalog || state.offset + state.catalog.profiles.length >= state.catalog.total;
   }
-  function confirmation(action, payload, title, copy) {
-    if (state.dirty && action !== "refresh") { error("Save your name and reservation corrections before sharing, separating or resetting learning."); return; }
-    state.confirmation = { action, payload, id: state.detail?.profile.id, revision: state.detail?.revision, trigger: document.activeElement };
-    byId("profile-confirmation-title").textContent = title;
-    byId("profile-confirmation-copy").textContent = copy;
-    byId("profile-confirm").textContent = action === "reset" ? "Reset measurements" : action === "merge" ? "Share learning" : "Ungroup workload";
-    byId("profile-confirm").className = action === "reset" ? "destructive" : "";
-    byId("profile-confirmation").hidden = false;
-    byId("profile-confirmation-title").focus();
+
+  // A selected workload whose own group is selected moves with that group: it is neither sent nor counted on its own.
+  const movesWithItsGroup = (item) => item.kind === "workload" && picked.has(`group:${item.group}`);
+
+  function renderSelection() {
+    const items = Array.from(picked.values());
+    const groups = items.filter((item) => item.kind === "group").length;
+    const workloads = items.filter((item) => item.kind === "workload" && !movesWithItsGroup(item)).length;
+    byId("selection").hidden = !items.length;
+    byId("selection-summary").textContent = items.length ? `To merge: ${[groups && plural(groups, "group"), workloads && plural(workloads, "workload")].filter(Boolean).join(" and ")}` : "";
+    for (const control of document.querySelectorAll("[data-merge-key]")) markPicked(control);
   }
-  function dismiss() {
-    const trigger = state.confirmation?.trigger;
-    state.confirmation = null; byId("profile-confirmation").hidden = true;
-    if (trigger?.isConnected) trigger.focus();
+
+  function markPicked(control) {
+    const text = picked.has(control.dataset.mergeKey) ? "Remove from merge selection" : "Add to merge selection";
+    control.textContent = text;
+    control.setAttribute("aria-label", `${text}: ${control.dataset.label}`);
   }
-  function cancelMemberRead() {
-    state.memberGeneration += 1;
-    state.memberController?.abort();
-    state.memberController = null;
-  }
-  function memberLabel(data, family) { return data.members.find((member) => member.family === family)?.label || `Workload ${family.slice(0, 12)}`; }
-  function memberMeasurements(member) {
-    const stats = member.measurements;
-    return stats ? `${stats.successCount} successful · ${stats.incompleteCount} incomplete or failed · ${bytes(stats.peakMemoryBytes)} peak · ${number(stats.peakCpuCores)} cores` : "Expand to inspect this workload's measurements.";
-  }
-  async function inspectMember(member, item, content) {
-    cancelMemberRead();
-    const generation = state.memberGeneration;
-    const groupID = state.detail.profile.id;
-    const revision = state.detail.revision;
-    const controller = new AbortController();
-    state.memberController = controller;
-    content.setAttribute("aria-busy", "true");
-    content.replaceChildren(node("p", "learning-copy", "Loading workload measurements…"));
-    try {
-      const data = await request(`/api/profiles/${groupID}?${new URLSearchParams({ family: member.family })}`, profileDetailSchema, { signal: controller.signal });
-      if (generation !== state.memberGeneration || !state.active || !item.open || state.selected !== groupID) return;
-      if (data.profile.id !== groupID || data.inspectedFamily !== member.family || data.members.length !== 1 || data.members[0].family !== member.family) throw new Error("The server returned a different workload. Refresh learning before trying again.");
-      if (data.revision !== revision) throw new Error("This group changed. Refresh learning to review its current members.");
-      const stats = data.members[0].measurements;
-      const heading = node("h4", "", "Measurements for this workload");
-      content.replaceChildren(heading, node("p", "learning-copy", "Only this workload's retained history is shown. Machine identifiers distinguish where each run was measured."));
-      if (stats) content.append(definitions([["Evidence", `${stats.successCount} successful · ${stats.incompleteCount} incomplete or failed · ${stats.variantCount} variants`], ["Measured peaks", `${bytes(stats.peakMemoryBytes)} · ${number(stats.peakCpuCores)} cores`], ["Last run", when(stats.lastRunAt)]]));
-      const variants = node("details"); variants.append(node("summary", "", `Workload variants (${stats?.variantCount ?? data.variants.length})`));
-      for (const variant of data.variants) variants.append(node("p", "job-context", `${variant.id.slice(0, 12)} · ${variant.successCount} successful · ${variant.incompleteCount} incomplete or failed · ${bytes(variant.peakMemoryBytes)} · ${number(variant.peakCpuCores)} cores`));
-      if (data.truncated.variants) variants.append(node("p", "learning-copy", "Showing the most recent 100 variants for this workload."));
-      content.append(variants);
-      const runs = node("ul", "job-list");
-      for (const run of data.runs) {
-        const row = node("li", "measurement");
-        row.append(node("p", "", `${run.success ? "Successful" : "Incomplete or failed"} · ${when(run.sampledAt)}`), node("p", "job-context", `${bytes(run.memoryBytes)} peak · ${number(run.cpuCores)} cores · ${number(run.durationSeconds)} seconds`), node("p", "job-context", `Variant ${run.variant.slice(0, 12)} · Machine ${run.machine.slice(0, 12)}`));
-        row.append(selection.runButton(data, run.family, memberLabel(data, run.family)));
-        runs.append(row);
-      }
-      if (!data.runs.length) runs.append(node("li", "empty", "No retained measurements for this workload yet."));
-      content.append(node("h4", "", "Recent runs for this workload"), runs);
-      if (data.truncated.runs) content.append(node("p", "learning-copy", "Showing the most recent 30 runs for this workload. Its totals and peaks include all retained history."));
-      content.append(node("p", "job-context profile-member-identity", `Workload ID: ${member.family}`));
-      if (data.profile.memberCount > 1) content.append(button("Ungroup workload…", () => confirmation("split", { family: member.family }, `Ungroup ${member.label}?`, "This workload and all of its variants and measurements will move to a separate group. It will stay excluded from automatic grouping. Active jobs continue.")));
-    } catch (failure) {
-      if (generation === state.memberGeneration && item.open) content.replaceChildren(node("p", "learning-copy", message(failure)), button("Retry inspection", () => void inspectMember(member, item, content)));
-    } finally {
-      if (generation === state.memberGeneration) { content.removeAttribute("aria-busy"); state.memberController = null; }
-    }
-  }
-  function renderMembers(data, section) {
-    cancelMemberRead();
-    section.replaceChildren();
-    const heading = node("h3", "", "Group members"); heading.tabIndex = -1;
-    section.append(heading, node("p", "learning-copy", "Expand a workload to inspect its own measurements. Ungroup mismatches to keep their learning independent."));
-    const search = node("form", "profile-search");
-    const query = field(search, "Find a member in this group", "profile-member-query", data.memberPage?.query ?? state.memberQuery, { type: "search", maxLength: 120, autoComplete: "off" });
-    const submit = node("button", "quiet-button", "Search members"); submit.type = "submit"; search.append(submit);
-    search.addEventListener("submit", (event) => { event.preventDefault(); void loadMembers(query.value.trim().normalize("NFC"), 0); });
-    section.append(search);
-    for (const member of data.members) {
-      const item = node("details", "profile-member"); item.name = "profile-members"; item.dataset.family = member.family;
-      const summary = node("summary"); summary.append(node("span", "profile-member-label", member.label), node("span", "job-context profile-member-summary", [member.project, member.executable].filter(Boolean).join(" · ")), node("span", "job-context profile-member-summary", memberMeasurements(member)));
-      const content = node("div", "profile-member-evidence");
-      item.append(summary, content);
-      item.addEventListener("toggle", () => {
-        if (item.open) {
-          if (state.busy || state.loading) { item.open = false; return; }
-          for (const other of section.querySelectorAll("details.profile-member")) if (other !== item) other.open = false;
-          void inspectMember(member, item, content);
-        } else if (state.memberController && !section.querySelector("details.profile-member[open]")) cancelMemberRead();
-      });
-      section.append(selection.checkbox({kind: "workload", id: member.family, label: member.label, group: data.profile.id}, data.revision), item);
-    }
-    if (!data.members.length) section.append(node("p", "empty", "No members match this search. Try another name or clear the search."));
-    const page = data.memberPage;
-    if (page) {
-      state.memberQuery = page.query; state.memberOffset = page.offset;
-      const pager = node("div", "button-row pagination");
-      const previous = button("Previous members", () => void loadMembers(page.query, Math.max(0, page.offset - page.limit)));
-      const next = button("Next members", () => void loadMembers(page.query, page.offset + page.limit));
-      previous.dataset.unavailable = String(page.offset === 0);
-      next.dataset.unavailable = String(page.offset + data.members.length >= page.total);
-      pager.append(previous, node("span", "job-context", data.members.length ? `${page.offset + 1}–${page.offset + data.members.length} of ${page.total} members` : page.total ? "No members on this page. Go to the previous page." : "No matching members"), next);
-      section.append(pager);
-    } else if (data.truncated.members) section.append(node("p", "learning-copy", "This backend shows a bounded member list. Update the app to search and page through every group member."));
-  }
-  async function loadMembers(query, offset) {
-    if (state.busy || state.loading || !state.detail) return;
-    cancelMemberRead();
-    const generation = ++state.generation;
-    const id = state.detail.profile.id, revision = state.detail.revision;
-    state.loading = true; error(); controls();
-    try {
-      const data = await request(`/api/profiles/${id}?${new URLSearchParams({ membersQuery: query, membersOffset: String(offset) })}`, profileDetailSchema);
-      if (generation !== state.generation || !state.active || state.selected !== id) return;
-      if (data.profile.id !== id || data.revision !== revision) throw new Error("This group changed. Refresh learning to review its latest members; your draft is preserved.");
-      if (!data.memberPage || data.memberPage.offset !== offset || data.memberPage.query !== query) throw new Error("The server did not return the requested member page. Update the app and refresh learning.");
-      state.detail = data;
-      renderMembers(data, byId("profile-members"));
-      byId("profile-member-query").focus();
-    } catch (failure) { if (generation === state.generation) error(message(failure)); }
-    finally { if (generation === state.generation) { state.loading = false; controls(); } }
-  }
-  // A search is global: it lists groups across every project and hides the drill-down until it is cleared.
-  const searching = () => state.query !== "";
-  const currentLevel = () => searching() ? "groups" : state.level;
-  function renderLevel() {
-    const here = currentLevel();
-    byId("profiles-level").textContent = searching() ? "Search results" : here === "projects" ? "Projects" : here === "operations" ? `Operations in ${state.scope.project}` : "Groups";
-    byId("profiles-pager").hidden = here !== "groups";
-    const trail = byId("profiles-breadcrumb");
-    trail.hidden = searching() || here === "projects";
-    if (trail.hidden) return;
-    const parts = [["All projects", "projects"], [state.scope.project, state.scope.folded ? "projects" : "operations"], [state.operation ? operationName(state.operation) : "All operations", "groups"]].slice(0, here === "groups" ? 3 : 2);
-    trail.replaceChildren(...parts.flatMap(([text, target], index) => {
-      const last = index === parts.length - 1;
-      const part = last ? node("span", "", text) : button(text, () => browse(target, state.scope));
-      if (last) part.setAttribute("aria-current", "page");
-      return index ? [node("span", "job-context", "/"), part] : [part];
-    }));
-  }
-  function browse(level, scope, operation = null) {
+
+  function toggle(item, revision) {
     if (state.busy) return;
-    Object.assign(state, { level, scope: level === "projects" ? null : scope, operation: level === "groups" ? operation : null, offset: 0, catalog: null });
-    byId("profiles-count").textContent = "";
-    byId("profiles-list").replaceChildren(node("li", "empty", "Loading…"));
-    void loadCatalog();
-    byId("profiles-level").focus();
-    announce(byId("profiles-level").textContent);
+    const key = `${item.kind}:${item.id}`;
+    if (picked.has(key)) picked.delete(key);
+    else {
+      if (picked.size >= 32) { fail("Select at most 32 groups or workloads per merge."); return; }
+      if (pickedRevision !== null && pickedRevision !== revision) { fail("Learning changed. Clear the selection, reload and review the items again."); return; }
+      picked.set(key, item);
+      pickedRevision = revision;
+    }
+    if (!picked.size) pickedRevision = null;
+    renderSelection();
   }
-  const emptyWithBack = (text) => {
-    const item = node("li", "empty", `${text} `);
-    item.append(button("Back to all projects", () => browse("projects")));
-    return item;
-  };
-  function projectRows(data) {
-    const shown = data.projects.filter((row) => !row.collapsed).length;
-    // The total counts only projects with three or more workloads; smaller ones fold into the last row, which truncation drops first.
-    byId("profiles-count").textContent = data.projects.length === 0 ? "" : data.total > shown
-      ? `Showing the ${shown} busiest of ${data.total} projects with three or more workloads. ${plural(data.total - shown, "project")} not shown, nor any smaller projects. Search a project or group name to find them.`
-      : shown >= data.limit ? `Showing the ${shown} busiest projects with three or more workloads. Smaller projects are not shown. Search a project or group name to find them.`
-      : "Choose a project to see what it ran.";
-    return data.projects.map((row) => {
-      const item = node("li", "job-card");
-      item.append(button(row.project, () => browse("operations", { project: row.project, collapsed: row.collapsed }), "profile-link"), node("p", "job-context", hierarchyCounts(row)));
-      if (row.collapsed && row.projectCount) item.append(node("p", "job-context", `Covers ${plural(row.projectCount, "smaller project")}.`));
-      return item;
-    });
+
+  function clearSelection() { picked.clear(); pickedRevision = null; renderSelection(); }
+
+  function mergeToggle(item, revision) {
+    const control = button("", () => toggle(item, revision), { "data-merge-key": `${item.kind}:${item.id}`, "data-label": item.label });
+    markPicked(control);
+    return control;
   }
-  const scopeRow = (data) => data.projects.find((candidate) => candidate.collapsed === state.scope.collapsed && candidate.project === state.scope.project);
-  function operationRows(data, row) {
-    byId("profiles-count").textContent = "Choose an operation, or view every group in this project.";
-    return [["All operations", row, null], ...row.operations.map((operation) => [operationName(operation.operation), operation, operation.operation])].map(([label, counts, operation]) => {
-      const item = node("li", "job-card");
-      item.append(button(label, () => browse("groups", state.scope, operation), "profile-link"), node("p", "job-context", hierarchyCounts(counts)));
-      return item;
-    });
+
+  function groupRow(profile) {
+    const open = button(profile.label, () => navigate(`#learning/${profile.id}`), { class: "row-open" });
+    return el("li", { class: "row" },
+      el("div", { class: "row-main" }, el("h3", {}, open), el("p", { class: "row-detail" }, confidenceWord(profile.confidence)), tags(profile),
+        el("p", { class: "row-detail", text: `${plural(profile.successCount, "run")} · ${profile.incompleteCount} incomplete · peak ${bytes(profile.peakMemoryBytes)} · ${cores(profile.peakCpuCores)}${profile.lastRunAt === null ? "" : ` · last run ${day(profile.lastRunAt * 1000)}`}` })),
+      el("div", { class: "row-actions" }, mergeToggle({ kind: "group", id: profile.id, label: profile.label, group: profile.id }, state.catalog.revision)));
   }
+
+  function catalogQuery() {
+    const query = new URLSearchParams({ offset: String(state.offset), limit: String(PAGE), query: state.query });
+    for (const [name, select] of filterSelects()) if (select.value) query.set(name, select.value);
+    if (byId("filter-significant").checked) query.set("significant", "true");
+    return query;
+  }
+
   async function loadCatalog() {
-    selection.dismiss();
     const generation = ++state.generation;
     state.loading = true;
-    error(); controls(); renderLevel();
+    state.catalog = null;
+    byId("profiles-count").textContent = "";
+    byId("profiles-list").replaceChildren(el("li", { class: "empty-state", text: "Loading…" }));
+    fail(); controls();
     try {
-      if (currentLevel() !== "groups") {
-        const data = await request(`/api/profiles?${new URLSearchParams({ hierarchy: "true", limit: "100" })}`, profileHierarchySchema);
-        if (generation !== state.generation) return;
-        applied(data);
-        const row = state.level === "operations" ? scopeRow(data) : null;
-        if (state.level === "projects" || row) {
-          const items = row ? operationRows(data, row) : projectRows(data);
-          byId("profiles-list").replaceChildren(...(items.length ? items : [node("li", "empty", "Your Mac has not learned any workloads yet. Jobs build this history as they run; learning corrections will appear here.")]));
-          return;
-        }
-        // A merge can fold the project into the other-projects row: list its groups directly. It has no operations level, so its crumb leads back to the projects.
-        Object.assign(state, { level: "groups", operation: null, offset: 0, scope: { ...state.scope, folded: true } }); renderLevel();
-      }
-      const groupQuery = () => {
-        const query = new URLSearchParams({ offset: String(state.offset), limit: "100", query: state.query });
-        if (!searching()) {
-          if (state.scope?.collapsed) query.set("otherProjects", "true"); else if (state.scope) query.set("project", state.scope.project);
-          if (state.operation) query.set("operation", state.operation);
-        }
-        return query;
-      };
-      let data = await request(`/api/profiles?${groupQuery()}`, profileCatalogSchema);
+      let data = await request(`/api/profiles?${catalogQuery()}`, profileCatalogSchema);
       if (generation !== state.generation) return;
       if (data.total > 0 && data.offset >= data.total) {
         // A merge shrank the list below this page: show the last page that exists.
-        state.offset = Math.floor((data.total - 1) / 100) * 100;
-        data = await request(`/api/profiles?${groupQuery()}`, profileCatalogSchema);
+        state.offset = Math.floor((data.total - 1) / PAGE) * PAGE;
+        data = await request(`/api/profiles?${catalogQuery()}`, profileCatalogSchema);
         if (generation !== state.generation) return;
       }
       state.catalog = data;
-      applied(data);
-      byId("profiles-count").textContent = data.profiles.length ? `${data.offset + 1}–${data.offset + data.profiles.length} of ${data.total} ${data.total === 1 ? "group" : "groups"}` : "No matching groups.";
-      const items = data.profiles.map((profile) => {
-        const item = node("li", "job-card");
-        const link = button(profile.label, () => void open(profile.id), "profile-link");
-        item.append(selection.checkbox({kind: "group", id: profile.id, label: profile.label, group: profile.id}, data.revision), link, node("p", "job-context", `${profile.memberCount} job families · ${profile.variantCount} variants · ${profile.successCount} successful runs · ${profile.incompleteCount} incomplete or failed`),
-          node("p", "job-context", `Measured peaks ${bytes(profile.peakMemoryBytes)} · ${number(profile.peakCpuCores)} CPU cores`),
-          node("p", "job-context", `Last run: ${when(profile.lastRunAt)}`));
-        return item;
-      });
-      const none = searching() ? node("li", "empty", "Try another name or clear your search.") : state.scope ? emptyWithBack("Nothing is left here.") : node("li", "empty", "Your Mac has not learned any workloads yet. Jobs build this history as they run; learning corrections will appear here.");
-      byId("profiles-list").replaceChildren(...(items.length ? items : [none]));
+      byId("profiles-count").textContent = data.profiles.length ? `${data.offset + 1}–${data.offset + data.profiles.length} of ${data.total}` : "No learned workloads";
+      byId("profiles-list").replaceChildren(...(data.profiles.length ? data.profiles.map(groupRow) : [el("li", {}, filtered()
+        ? emptyState("No matching groups", "Clear a filter or the search to see more groups.")
+        : emptyState("Nothing learned yet", "Learning fills as jobs run through the queue with resource monitoring on."))]));
     } catch (failure) {
       if (generation === state.generation) {
-        // Leave nothing from the failed view behind: no placeholder, no stale count, no Next into another scope.
-        state.catalog = null; byId("profiles-count").textContent = ""; byId("profiles-list").replaceChildren();
-        error(`${message(failure)} Use Refresh learning to retry.`);
+        // Nothing from the failed view stays behind: no placeholder, stale count or Next into another filter.
+        byId("profiles-list").replaceChildren();
+        fail(`Could not load learned workloads. ${message(failure)}`);
       }
-    }
+    } finally { if (generation === state.generation) { state.loading = false; controls(); } }
+  }
+
+  // The project menu lists the overview's named projects; smaller ones are found by search.
+  async function loadProjects() {
+    try {
+      const data = await request("/api/profiles?hierarchy=true&limit=100", profileHierarchySchema);
+      const select = byId("filter-project");
+      const chosen = select.value;
+      const names = data.projects.filter((row) => !row.collapsed).map((row) => row.project);
+      if (chosen && !names.includes(chosen)) names.push(chosen);
+      select.replaceChildren(el("option", { value: "", text: "Any project" }), ...names.map((name) => el("option", { value: name, text: name })));
+      select.value = chosen;
+    } catch (failure) { fail(message(failure)); }
+  }
+
+  const memberName = (data, family) => data.members.find((member) => member.family === family)?.label || `Workload ${family.slice(0, 12)}`;
+
+  function memberCard(data) {
+    const page = data.memberPage;
+    const search = page && (page.total > page.limit || page.query);
+    const significant = new Set(data.profile.significantFeatures);
+    const rows = data.members.map((member) => {
+      const stats = member.measurements;
+      const split = data.profile.memberCount > 1 && button("Split into its own group", () => void splitOut(member), { "aria-label": `Split into its own group: ${member.label}` });
+      return el("li", { class: "row" },
+        el("div", { class: "row-main" }, el("p", { class: "row-name", text: member.label }), el("p", { class: "row-detail", text: [member.project, member.executable].filter(Boolean).join(" · ") }),
+          el("p", { class: "tags" }, ...(member.features ?? []).map((feature) => featureChip(feature, significant.has(feature)))),
+          stats && el("p", { class: "row-detail", text: `${plural(stats.successCount, "run")} · peak ${bytes(stats.peakMemoryBytes)} · ${cores(stats.peakCpuCores)}` })),
+        el("div", { class: "row-actions" }, mergeToggle({ kind: "workload", id: member.family, label: member.label, group: data.profile.id }, data.revision), split));
+    });
+    const result = card("Workloads", plural(page?.total ?? data.members.length, "workload"),
+      search && el("form", { id: "member-search", onsubmit: (event) => { event.preventDefault(); void loadMembers(byId("member-query").value.trim().normalize("NFC"), 0); } },
+        el("label", { htmlFor: "member-query", text: "Find a workload in this group" }),
+        el("div", { class: "search-row" }, el("input", { id: "member-query", type: "search", maxLength: 120, value: page.query, autocomplete: "off" }), el("button", { type: "submit", text: "Search" }))),
+      el("ul", { class: "rows", role: "list" }, ...rows),
+      !data.members.length && el("p", { class: "secondary", text: "No workload matches this search." }),
+      search && el("div", { class: "pager" },
+        button("Previous workloads", () => void loadMembers(page.query, Math.max(0, page.offset - page.limit)), { "data-unavailable": String(page.offset === 0) }),
+        el("p", { class: "secondary", text: data.members.length ? `${page.offset + 1}–${page.offset + data.members.length} of ${page.total}` : "No workloads on this page" }),
+        button("Next workloads", () => void loadMembers(page.query, page.offset + page.limit), { "data-unavailable": String(page.offset + data.members.length >= page.total) })));
+    result.id = "profile-members";
+    return result;
+  }
+
+  async function loadMembers(query, offset) {
+    if (blocked() || !state.detail) return;
+    const generation = ++state.generation;
+    const id = state.detail.profile.id, revision = state.detail.revision;
+    state.loading = true; fail(); controls();
+    try {
+      const data = await request(`/api/profiles/${id}?${new URLSearchParams({ membersQuery: query, membersOffset: String(offset) })}`, profileDetailSchema);
+      if (generation !== state.generation || state.selected !== id) return;
+      if (data.profile.id !== id || data.revision !== revision) throw new Error("This group changed. Reload it to review the latest members; your draft is preserved.");
+      if (!data.memberPage || data.memberPage.offset !== offset || data.memberPage.query !== query) throw new Error("The backend did not return the requested member page. Update the app and reload the group.");
+      state.detail = data;
+      state.memberQuery = query; state.memberOffset = offset;
+      // Only the workload list changes, so unsaved corrections stay as typed.
+      byId("profile-members").replaceWith(memberCard(data));
+      byId("member-query")?.focus();
+    } catch (failure) { if (generation === state.generation) fail(message(failure)); }
     finally { if (generation === state.generation) { state.loading = false; controls(); } }
   }
-  async function mergeTargets(query = "") {
-    const generation = ++state.mergeGeneration;
-    try {
-      const data = await request(`/api/profiles?${new URLSearchParams({ offset: "0", limit: "100", query })}`, profileCatalogSchema);
-      if (generation !== state.mergeGeneration || !state.detail || !state.active) return;
-      const select = byId("profile-merge-target");
-      if (!select) return;
-      state.mergeTargets = data.profiles.filter((profile) => profile.id !== state.detail.profile.id);
-      const initial = node("option", "", state.mergeTargets.length ? "Choose a workload" : "No other matching workloads");
-      initial.value = "";
-      select.replaceChildren(initial, ...state.mergeTargets.map((profile) => {
-        const option = node("option", "", profile.label); option.value = profile.id; return option;
-      }));
-    } catch (failure) { if (generation === state.mergeGeneration) error(message(failure)); }
-  }
-  function renderDetail(data) {
-    dismiss();
-    cancelMemberRead();
-    state.detail = data;
-    state.dirty = false;
-    const detail = byId("profile-detail");
-    const heading = node("h2", "", data.profile.label); heading.id = "profile-name"; heading.tabIndex = -1;
+
+  function correctionsCard(data) {
     const profile = data.profile;
-    const summary = definitions([["Measured peaks", `${bytes(profile.peakMemoryBytes)} · ${number(profile.peakCpuCores)} CPU cores`],
-      ["Evidence", `${profile.successCount} successful runs · ${profile.incompleteCount} incomplete or failed · ${profile.variantCount} variants`],
-      ["Last run", when(profile.lastRunAt)], ["Group estimate", data.prediction ? `${bytes(data.prediction.memoryBytes)} · ${number(data.prediction.cpuCores)} CPU cores · ${data.prediction.confidence} confidence (${data.prediction.samples} exact runs, ${data.prediction.source})${data.prediction.durationSeconds === null ? "" : ` · ${number(data.prediction.durationSeconds)} seconds`}` : "Unavailable until this machine has fresh resource telemetry."],
-      ["Operator floors", `Memory: ${profile.memoryFloorBytes === null ? "Automatic" : bytes(profile.memoryFloorBytes)} · CPU: ${profile.cpuFloorCores === null ? "Automatic" : `${number(profile.cpuFloorCores)} cores`}`]]);
-    const form = node("form", "profile-panel"); form.id = "profile-edit-form"; form.method = "post"; form.action = `/api/profiles/${profile.id}/edit`;
-    form.append(node("h3", "", "Name and minimum reservations"), node("p", "learning-copy", "These are your corrections. Floors raise the learned estimate; they never lower measured peaks. Leave a floor blank to return to automatic learning."));
-    const name = field(form, "Workload name", "profile-label", profile.label, { required: true, maxLength: 120, autoComplete: "off" });
     const memoryText = profile.memoryFloorBytes === null ? "" : String(profile.memoryFloorBytes / gib);
     const cpuText = profile.cpuFloorCores === null ? "" : String(profile.cpuFloorCores);
-    const memory = field(form, "Minimum memory (GiB)", "profile-memory", memoryText, { type: "number", min: "0", max: String(2 ** 50 / gib), step: "any", inputMode: "decimal" });
-    const cpu = field(form, "Minimum CPU cores", "profile-cpu", cpuText, { type: "number", min: "0", max: "1024", step: "any", inputMode: "decimal" });
-    const save = node("button", "", "Save corrections"); save.type = "submit"; form.append(save);
-    form.addEventListener("input", () => { state.dirty = true; error(); });
-    form.addEventListener("submit", (event) => {
+    const field = (label, id, value, props) => {
+      const input = el("input", { id, ...props, value });
+      return [input, el("div", { class: "field" }, el("label", { htmlFor: id, text: label }), input)];
+    };
+    const [name, nameField] = field("Name", "profile-label", profile.label, { required: true, maxLength: 120, autocomplete: "off" });
+    const [memory, memoryField] = field("Minimum RAM (GiB)", "profile-memory", memoryText, { type: "number", min: "0", max: String(2 ** 50 / gib), step: "any", inputMode: "decimal", placeholder: "Automatic" });
+    const [cpu, cpuField] = field("Minimum CPU (cores)", "profile-cpu", cpuText, { type: "number", min: "0", max: "1024", step: "any", inputMode: "decimal", placeholder: "Automatic" });
+    name.addEventListener("input", () => name.setCustomValidity(""));
+    const submit = (event) => {
       event.preventDefault();
       const label = name.value.trim();
-      if (!label) { name.setCustomValidity("Enter a workload name."); name.reportValidity(); return; }
-      name.setCustomValidity("");
+      if (!label) { name.setCustomValidity("Enter a group name."); name.reportValidity(); return; }
+      // An untouched field sends the stored minimum exactly, without a round trip through its text.
       const memoryFloorBytes = memory.value === memoryText ? profile.memoryFloorBytes : memory.value === "" ? null : Math.ceil(Number(memory.value) * gib);
       const cpuFloorCores = cpu.value === cpuText ? profile.cpuFloorCores : cpu.value === "" ? null : Number(cpu.value);
-      if (memoryFloorBytes !== null && (!Number.isSafeInteger(memoryFloorBytes) || memoryFloorBytes <= 0 || memoryFloorBytes > 2 ** 50) || cpuFloorCores !== null && (!Number.isFinite(cpuFloorCores) || cpuFloorCores <= 0 || cpuFloorCores > 1024)) { error("Enter positive reservation floors within the shown limits, or leave them blank for automatic."); return; }
-      void mutate("edit", { label, memoryFloorBytes, cpuFloorCores });
-    });
-    name.addEventListener("input", () => name.setCustomValidity(""));
-    const members = node("section", "profile-panel"); members.id = "profile-members"; renderMembers(data, members);
-    const merging = node("section", "profile-panel"); merging.append(node("h3", "", "Share learning with another workload"), node("p", "learning-copy", "Combine similar job families so future jobs benefit from their shared history. Exact variant success counts stay separate."));
-    const targetForm = node("form", "profile-search"); targetForm.action = "/api/profiles"; targetForm.method = "get";
-    const targetQuery = field(targetForm, "Find a workload to share with", "profile-target-query", "", { type: "search", maxLength: 120, autoComplete: "off" });
-    const find = node("button", "quiet-button", "Find workloads"); find.type = "submit"; targetForm.append(find);
-    targetForm.addEventListener("submit", (event) => { event.preventDefault(); void mergeTargets(targetQuery.value.trim().normalize("NFC")); });
-    const targetLabel = node("label", "", "Target workload"); targetLabel.htmlFor = "profile-merge-target";
-    const target = node("select"); target.id = "profile-merge-target"; target.name = "targetId";
-    merging.append(targetForm, targetLabel, target, button("Share learning…", () => {
-      const chosen = state.mergeTargets.find((candidate) => candidate.id === target.value);
-      if (!chosen) { error("Choose a target workload before sharing learning."); target.focus(); return; }
-      confirmation("merge", { targetId: chosen.id }, `Share with ${chosen.label}?`, `The families in ${profile.label} will join ${chosen.label} and use its name and corrections. Measurements keep their family identities. Active jobs continue.`);
-    }));
-    const variants = node("details", "profile-panel"); variants.append(node("summary", "", `Variants (${profile.variantCount})`));
-    for (const variant of data.variants) variants.append(node("p", "job-context", `${memberLabel(data, variant.family)} · ${variant.id.slice(0, 12)} · ${variant.successCount} successful · ${variant.incompleteCount} incomplete or failed · ${bytes(variant.peakMemoryBytes)} · ${number(variant.peakCpuCores)} cores · ${when(variant.lastRunAt)}`));
-    if (data.truncated.variants) variants.append(node("p", "learning-copy", "Additional variants omitted from this bounded view."));
-    const runs = node("section", "profile-panel"); runs.append(node("h3", "", "Recent measurements"), node("p", "learning-copy", "Incomplete or failed runs can raise conservative reservations but do not count as successful evidence. Machine identifiers distinguish where the measurements were taken."));
-    const runList = node("ul", "job-list");
-    for (const run of data.runs) {
-      const item = node("li", "measurement");
-      item.append(node("p", "", `${memberLabel(data, run.family)} · ${run.success ? "Successful" : "Incomplete or failed"} · ${when(run.sampledAt)}`), node("p", "job-context", `${bytes(run.memoryBytes)} peak · ${number(run.cpuCores)} peak cores · ${number(run.cpuSeconds)} CPU-seconds · ${number(run.durationSeconds)} seconds`), node("p", "job-context", `Variant ${run.variant.slice(0, 12)} · Machine ${run.machine.slice(0, 12)}`)); item.append(selection.runButton(data, run.family, memberLabel(data, run.family))); runList.append(item);
-    }
-    if (!data.runs.length) runList.append(node("li", "empty", "No retained measurements. New runs will build evidence."));
-    runs.append(runList);
-    if (data.truncated.runs) runs.append(node("p", "learning-copy", "Older measurements omitted from this bounded view."));
-    const reset = node("section", "profile-panel"); reset.append(node("h3", "", "Reset obsolete measurements"), node("p", "learning-copy", "Remove this profile's measured history and start conservatively again. Names, family grouping and your floors stay in place. Active jobs can add new measurements when they finish."), button("Reset measurements…", () => confirmation("reset", { confirm: true }, `Reset measurements for ${profile.label}?`, "Retained measurements and learned envelopes for these job families will be removed. This cannot be undone. Naming, sharing and reservation corrections remain. Active jobs continue.") , "destructive"));
-    const navigation = [button("‹ All learned workloads", () => void open())];
-    if (state.returnGroup && state.returnGroup.id !== data.profile.id) {
-      const group = state.returnGroup;
-      navigation.push(button(`‹ Back to group: ${group.label}`, () => void open(group.id, group)));
-    }
-    detail.replaceChildren(...navigation, heading, summary, members, form, merging, variants, runs, reset);
-    applied(data); controls(); heading.focus(); void mergeTargets();
+      if (memoryFloorBytes !== null && (!Number.isSafeInteger(memoryFloorBytes) || memoryFloorBytes <= 0 || memoryFloorBytes > 2 ** 50) || cpuFloorCores !== null && (!Number.isFinite(cpuFloorCores) || cpuFloorCores <= 0 || cpuFloorCores > 1024)) {
+        fail("Enter positive minimums within the shown limits, or leave them blank for automatic."); return;
+      }
+      void mutate("edit", { label, memoryFloorBytes, cpuFloorCores }, "Workload corrections saved.");
+    };
+    return card("Corrections", "", el("form", { id: "profile-edit-form", onsubmit: submit, oninput: () => { state.dirty = true; fail(); } },
+      nameField, memoryField, cpuField,
+      el("p", { class: "secondary", text: "Minimums only raise the learned reservation. Leave a field blank for automatic." }),
+      el("button", { type: "submit", class: "primary", text: "Save Corrections" })));
   }
+
+  function renderDetail(data) {
+    state.detail = data;
+    state.selected = data.profile.id;
+    state.dirty = false;
+    const profile = data.profile;
+    const prediction = data.prediction;
+    const heading = el("h3", { id: "profile-name", class: "detail-name", tabIndex: -1, text: profile.label });
+    const group = state.ungroupedFrom;
+    const significance = data.significance ?? [];
+    byId("profile-detail").replaceChildren(
+      el("div", { class: "button-row" }, button("‹ Learning", () => navigate("#learning"), { class: "link" }),
+        group && group.id !== profile.id && button(`Back to ${group.label}`, () => navigate(`#learning/${group.id}`), { class: "link" })),
+      heading,
+      el("p", {}, confidenceWord(profile.confidence), ` · ${plural(profile.memberCount, "workload")} · ${plural(profile.variantCount, "variant")}`),
+      tags(profile),
+      el("p", { id: "profiles-controller", class: "secondary", role: "status", text: controllerMessage(data) }),
+      card("Estimate on this Mac", "",
+        prediction ? el("p", { text: `${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)}${prediction.durationSeconds === null ? "" : ` · about ${durationText(prediction.durationSeconds)}`}` }) : el("p", { class: "secondary", text: "No estimate until this Mac is identified. Nothing is invented meanwhile." }),
+        prediction && el("p", { class: "secondary", text: estimateBasis(prediction) }),
+        el("p", { class: "secondary", text: `Your minimums: RAM ${memoryMinimum(profile.memoryFloorBytes)} · CPU ${cpuMinimum(profile.cpuFloorCores)}` })),
+      card("Runs", "", facts([["Successful", String(profile.successCount)], ["Incomplete or failed", String(profile.incompleteCount)],
+        ["Peak memory", bytes(profile.peakMemoryBytes)], ["Peak CPU", cores(profile.peakCpuCores)],
+        ...(profile.lastRunAt === null ? [] : [["Last run", when(profile.lastRunAt)]])])),
+      card("Parameters", "",
+        el("p", { class: "secondary", text: "A significant parameter, such as a flag or a test scope, changes the cost, so jobs with and without it are estimated separately." }),
+        significance.length
+        ? el("ul", { class: "plain", role: "list" }, ...significance.map((finding) => el("li", {},
+          el("p", {}, featureChip(finding.feature, finding.significant), " ", el("strong", { class: finding.significant ? "" : "secondary", text: findingWord(finding) })),
+          el("p", { class: "secondary", text: findingSentence(finding) }))))
+        : el("p", { class: "secondary", text: "None yet. One counts once 8 runs with it and 8 without differ by half again or more." })),
+      memberCard(data),
+      correctionsCard(data),
+      el("details", { class: "card" }, el("summary", { text: `Variants (${data.variants.length})` }),
+        ...data.variants.map((variant) => el("p", { class: "secondary", text: `${memberName(data, variant.family)} · ${variant.successCount} successful · ${variant.incompleteCount} incomplete · ${bytes(variant.peakMemoryBytes)} · ${cores(variant.peakCpuCores)}` })),
+        data.truncated.variants && el("p", { class: "secondary", text: "Showing a bounded selection of retained variants." })),
+      el("details", { class: "card" }, el("summary", { text: `Recent runs (${data.runs.length})` }),
+        ...data.runs.map((run) => el("p", { class: "secondary", text: `${memberName(data, run.family)} · ${when(run.sampledAt)} · ${run.success ? "Succeeded" : "Incomplete or failed"} · ${bytes(run.memoryBytes)} · ${cores(run.cpuCores)} · ${durationText(run.durationSeconds)}` })),
+        !data.runs.length && el("p", { class: "secondary", text: "No retained runs." }),
+        data.truncated.runs && el("p", { class: "secondary", text: "Showing a bounded selection of retained runs." })),
+      el("div", { class: "button-row" }, button("Reset Measurements…", () => void reset(), { class: "destructive" }), button("Reload Group", reload)));
+    controls();
+  }
+
   async function loadDetail(id) {
-    selection.dismiss();
-    dismiss();
     const generation = ++state.generation;
-    state.loading = true; error(); controls();
+    state.loading = true; fail(); controls();
     try {
       const query = new URLSearchParams();
       if (state.memberQuery) query.set("membersQuery", state.memberQuery);
       if (state.memberOffset) query.set("membersOffset", String(state.memberOffset));
       const data = await request(`/api/profiles/${id}${query.size ? `?${query}` : ""}`, profileDetailSchema);
-      if (generation === state.generation) renderDetail(data);
-    } catch (failure) { if (generation === state.generation) error(`${message(failure)} Use Refresh learning to retry.`); }
-    finally { if (generation === state.generation) { state.loading = false; controls(); } }
+      if (generation !== state.generation) return;
+      renderDetail(data);
+      focusView(byId("profile-name"));
+    } catch (failure) {
+      if (generation !== state.generation) return;
+      fail(`Could not load this workload. ${message(failure)}`);
+      if (state.detail?.profile.id !== id) byId("profile-detail").replaceChildren(button("‹ Learning", () => navigate("#learning"), { class: "link" }), emptyState("Group unavailable", "Reload the group to try again."));
+    } finally { if (generation === state.generation) { state.loading = false; controls(); } }
   }
-  async function mutate(action, payload, reviewed = null) {
-    if (state.busy || state.loading || queueBusy() || !state.detail) return;
-    if (reviewed && (reviewed.id !== state.detail.profile.id || reviewed.revision !== state.detail.revision)) {
-      dismiss(); error("The workload profile changed. Review its latest details before confirming this action."); return;
-    }
-    const id = reviewed ? reviewed.id : state.detail.profile.id;
-    const revision = reviewed ? reviewed.revision : state.detail.revision;
-    const sourceGroup = { id, label: state.detail.profile.label, memberQuery: state.memberQuery, memberOffset: state.memberOffset };
-    cancelMemberRead();
-    state.busy = true; error(); controls();
+
+  // Changes are refused while a draft is unsaved, so none of them silently discards it.
+  function draftBlocks(text = "Save your correction draft first.") {
+    if (state.dirty) fail(text);
+    return state.dirty;
+  }
+
+  async function mutate(action, payload, done, id = state.detail?.profile.id, revision = state.detail?.revision) {
+    if (blocked()) return;
+    state.busy = true; fail(); controls();
     try {
-      const { token } = await request("/api/csrf", csrfSchema);
-      const data = await request(`/api/profiles/${id}/${action}`, profileDetailSchema, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRFToken": token }, body: JSON.stringify({ revision, ...payload }) });
-      state.selected = data.profile.id;
-      if (action === "split") state.returnGroup = sourceGroup;
-      else if (action === "merge") state.returnGroup = null;
-      selection.clear(); dismiss(); renderDetail(data);
-      announce(action === "reset" ? "Measurements reset. Active jobs continue." : action === "split" ? "Workload ungrouped. Its measurements are preserved and it will stay out of automatic grouping." : "Learning corrections saved. Active jobs continue.");
-    } catch (failure) { error(`${message(failure)} Your draft has been kept. Refresh learning to review the latest profile before retrying.`); }
-    finally { state.busy = false; controls(); }
+      const data = await post(`/api/profiles/${id}/${action}`, { revision, ...payload }, profileDetailSchema);
+      if (action === "combine" && data.profile.id !== id) throw new Error("The server returned another group. Refresh to check the result before retrying.");
+      state.ungroupedFrom = action === "split" ? { id, label: state.detail.profile.label } : null;
+      state.memberQuery = ""; state.memberOffset = 0;
+      // Every correction moves the revision the selection was made at.
+      clearSelection();
+      byId("profiles-catalog").hidden = true;
+      byId("profile-detail").hidden = false;
+      renderDetail(data);
+      moved(`#learning/${data.profile.id}`);
+      announce(done);
+      byId("profile-name").focus();
+    } catch (failure) {
+      fail(`Could not confirm the correction. ${message(failure)} Reload to check whether it was applied before retrying. Your edits are preserved.`);
+    } finally { state.busy = false; controls(); }
   }
-  async function open(id = null, memberPage = null) {
+
+  async function splitOut(member) {
+    if (blocked() || draftBlocks()) return;
+    const { profile: { id }, revision } = state.detail;
+    if (await confirmSheet({ title: "Split this workload out?", action: "Split",
+      copy: `Move ‘${member.label}’ to its own group with all of its variants and runs. It stays out of automatic grouping, and active jobs continue.` })) {
+      void mutate("split", { family: member.family }, "Workload ungrouped. Its measurements are preserved and it stays out of automatic grouping.", id, revision);
+    }
+  }
+
+  async function reset() {
+    if (blocked() || draftBlocks()) return;
+    const { profile: { id }, revision } = state.detail;
+    if (await confirmSheet({ title: "Reset measured runs?", action: "Reset", destructive: true,
+      copy: "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue." })) {
+      void mutate("reset", { confirm: true }, "Measurements reset. Naming, grouping and minimum reservations are preserved.", id, revision);
+    }
+  }
+
+  async function merge() {
+    if (blocked() || draftBlocks("Save your correction draft before merging the selection.")) return;
+    const items = Array.from(picked.values());
+    const revision = pickedRevision;
+    const targets = items.filter((item) => item.kind === "group");
+    const keep = el("select", { id: "merge-keep" }, ...targets.map((item) => el("option", { value: item.id, text: item.label })));
+    const effect = el("p", { class: "secondary" });
+    const list = el("ul", { class: "plain" });
+    const describe = () => {
+      effect.textContent = `Everything else selected moves into ‘${keep.selectedOptions[0]?.textContent}’ with its history, keeping that name and the highest minimums. Future runs share one estimate. Active jobs continue.`;
+      list.replaceChildren(...items.map((item) => el("li", { text: `${item.kind === "group" ? "Group" : "Workload"}: ${item.label}${item.id === keep.value ? " (kept)" : movesWithItsGroup(item) ? " (moves with its group)" : ""}` })));
+    };
+    keep.addEventListener("change", describe);
+    describe();
+    const moving = items.filter((item) => !movesWithItsGroup(item));
+    const accepted = await confirmSheet({ title: `Merge ${plural(moving.length, "item")}?`, action: "Merge", ready: targets.length > 0,
+      copy: targets.length ? "" : "Add the group to keep to the selection first.",
+      body: targets.length ? [el("label", { htmlFor: "merge-keep", text: "Keep" }), keep, effect, list] : [] });
+    if (!accepted) return;
+    const id = keep.value;
+    const profileIds = items.filter((item) => item.kind === "group" && item.id !== id).map((item) => item.id);
+    const families = moving.filter((item) => item.kind === "workload").map((item) => item.id);
+    if (!profileIds.length && !families.length) { fail("Select another group or workload for this destination."); return; }
+    void mutate("combine", { profileIds, families }, "Selected groups and workloads merged. History and minimum reservations are preserved.", id, revision);
+  }
+
+  // As in the Mac app, Reload Group discards an unsaved correction without asking.
+  function reload() {
     if (state.busy) return;
-    state.active = true;
-    cancelMemberRead();
-    state.memberQuery = memberPage?.memberQuery ?? ""; state.memberOffset = memberPage?.memberOffset ?? 0;
-    if (state.returnGroup?.id === id || id === null) state.returnGroup = null;
-    state.selected = id; state.dirty = false; dismiss(); show();
-    byId("profiles-catalog").hidden = id !== null;
-    byId("profile-detail").hidden = id === null;
-    if (id === null) { document.title = "Learned workloads | Agent Queue"; byId("profiles-title").focus(); await loadCatalog(); }
-    else { document.title = "Workload learning | Agent Queue"; await loadDetail(id); }
+    if (state.selected === null) { void loadProjects(); void loadCatalog(); return; }
+    void loadDetail(state.selected);
   }
-  byId("profiles-search-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (state.loading || state.busy) return;
-    state.query = byId("profiles-query").value.trim().normalize("NFC"); state.offset = 0; state.catalog = null;
-    // Rows from the previous level must not stay clickable while the new level loads.
-    byId("profiles-count").textContent = ""; byId("profiles-list").replaceChildren(node("li", "empty", "Loading…"));
+
+  async function openDetail(id) {
+    if (state.busy) return;
+    if (state.ungroupedFrom?.id === id) state.ungroupedFrom = null;
+    state.selected = id; state.detail = null; state.dirty = false; state.memberQuery = ""; state.memberOffset = 0;
+    byId("profiles-catalog").hidden = true;
+    byId("profile-detail").hidden = false;
+    byId("profile-detail").replaceChildren(el("p", { class: "secondary", text: "Loading group…" }));
+    window.scrollTo(0, 0);
+    await loadDetail(id);
+  }
+
+  async function open(id = null) {
+    if (state.busy) return;
+    show();
+    document.title = "Learning | Agent Queue";
+    if (id !== null) { await openDetail(id); return; }
+    state.selected = null; state.detail = null; state.dirty = false; state.ungroupedFrom = null;
+    byId("profiles-catalog").hidden = false;
+    byId("profile-detail").hidden = true;
+    focusView(byId("learning-title"));
+    void loadProjects();
+    await loadCatalog();
+  }
+
+  const refilter = () => {
+    state.query = byId("profiles-query").value.trim().normalize("NFC");
+    state.offset = 0;
     void loadCatalog();
-    byId("profiles-level").focus();
-    announce(byId("profiles-level").textContent);
-  });
-  byId("profiles-previous").addEventListener("click", () => { state.offset = Math.max(0, state.offset - 100); void loadCatalog(); });
-  byId("profiles-next").addEventListener("click", () => { state.offset += 100; void loadCatalog(); });
-  byId("profiles-refresh").addEventListener("click", () => {
-    if (state.dirty) { confirmation("refresh", {}, "Discard unsaved corrections?", "Refresh will replace your draft with the latest saved profile. Use Keep profile to return to your draft."); byId("profile-confirm").textContent = "Discard draft and refresh"; }
-    else if (state.selected) void loadDetail(state.selected); else void loadCatalog();
-  });
-  byId("profile-confirm").addEventListener("click", () => {
-    const pending = state.confirmation;
-    if (!pending) return;
-    if (pending.action === "refresh") { dismiss(); state.dirty = false; void loadDetail(state.selected); }
-    else void mutate(pending.action, pending.payload, pending);
-  });
-  byId("profile-dismiss").addEventListener("click", dismiss);
-  return { open, leave() { if (state.busy) return false; selection.dismiss(); cancelMemberRead(); state.active = false; state.generation += 1; state.mergeGeneration += 1; state.loading = false; dismiss(); return true; }, isBusy: () => state.busy };
+  };
+  byId("profiles-search").addEventListener("submit", (event) => { event.preventDefault(); refilter(); });
+  for (const id of ["filter-project", "filter-tool", "filter-confidence", "filter-significant"]) byId(id).addEventListener("change", refilter);
+  byId("profiles-previous").addEventListener("click", () => { state.offset = Math.max(0, state.offset - PAGE); void loadCatalog(); });
+  byId("profiles-next").addEventListener("click", () => { state.offset += PAGE; void loadCatalog(); });
+  byId("selection-clear").addEventListener("click", clearSelection);
+  byId("selection-merge").addEventListener("click", () => void merge());
+
+  return {
+    open,
+    // The header's Refresh keeps a draft, as the Mac app's does.
+    refresh: () => { if (!state.dirty) reload(); },
+    // A change in flight keeps the operator here until it is answered.
+    leave() { if (state.busy) return false; state.generation += 1; state.loading = false; return true; },
+    isBusy: () => state.busy,
+  };
 }

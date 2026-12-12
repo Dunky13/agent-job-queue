@@ -120,7 +120,7 @@ func profileSummary(profile Object, group *profileGroup) (wire.Profile, error) {
 			incomplete++
 		}
 	}
-	summary := wire.Profile{ID: text(profile["id"]), Label: profileGroupLabel(profile, group.members), Project: profileProject(group.members), Operation: profileGroupOperation(group.members), Tool: profileGroupTool(group.members), Confidence: "unknown", SignificantFeatures: []string{}, MemberCount: len(group.members), VariantCount: len(variants), SuccessCount: successes, IncompleteCount: incomplete, PeakMemoryBytes: int64(peakMemory), PeakCPUCores: peakCPU, LastRunAt: profileOptional(last), CPUFloorCores: profileOptional(profile["cpu_floor"])}
+	summary := wire.Profile{ID: text(profile["id"]), Label: profileGroupLabel(profile, group.members), Project: profileProject(group.members), Operation: profileShared(group.members, "learningOperation"), Tool: profileShared(group.members, "learningTool"), Confidence: "unknown", SignificantFeatures: []string{}, MemberCount: len(group.members), VariantCount: len(variants), SuccessCount: successes, IncompleteCount: incomplete, PeakMemoryBytes: int64(peakMemory), PeakCPUCores: peakCPU, LastRunAt: profileOptional(last), CPUFloorCores: profileOptional(profile["cpu_floor"])}
 	if floor := profileOptional(profile["memory_floor"]); floor != nil {
 		summary.MemoryFloorBytes = new(int64(*floor))
 	}
@@ -137,6 +137,9 @@ type ProfileFilter struct {
 }
 
 var profileConfidences = []string{"unknown", "low", "medium", "high"}
+
+// ProfileConfidences is the fixed confidence vocabulary, as ProfileOperations.
+func ProfileConfidences() []string { return append([]string{}, profileConfidences...) }
 
 // profileAnnotate adds what is measured on this Mac to a group summary.
 func profileAnnotate(c profileSQL, summary *wire.Profile, runs []Object, machine string) error {
@@ -223,14 +226,7 @@ func profileProject(members []Object) string {
 	return best
 }
 
-// profileGroupOperation is the shared operation of all members, else "other".
-func profileGroupOperation(members []Object) string {
-	return profileShared(members, "learningOperation")
-}
-
-// profileGroupTool is the shared tool of all members, else "other".
-func profileGroupTool(members []Object) string { return profileShared(members, "learningTool") }
-
+// profileShared is the value of column all members share, else "other".
 func profileShared(members []Object, column string) string {
 	shared := ""
 	for _, member := range members {
