@@ -1,3 +1,5 @@
 # GitHub web squash merges author as the account noreply address.
 Marc Went <marc@went.io> <Dunky13@users.noreply.github.com>
 Marc Went <marc@went.io> <991668+Dunky13@users.noreply.github.com>
+# Dependabot authors as its bot noreply address but signs off as support@github.com.
+dependabot[bot] <support@github.com> <49699333+dependabot[bot]@users.noreply.github.com>

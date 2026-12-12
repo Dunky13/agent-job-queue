@@ -130,22 +130,30 @@ func TestSourceBoundaryRejectsEmDashes(t *testing.T) {
 	}
 }
 
-func TestCheckCommitsMapsTheMaintainerNoreplyAlias(t *testing.T) {
+// commitFixture starts an empty private repository and returns a git runner that
+// commits as the given identity.
+func commitFixture(t *testing.T, name, email string) func(...string) {
+	t.Helper()
 	t.Chdir(t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// A hook or shell can export these; they would redirect git to another repository or identity.
-	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
-		t.Setenv(name, "")
-		os.Unsetenv(name)
+	for _, variable := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(variable, "")
+		os.Unsetenv(variable)
 	}
 	git := func(args ...string) {
 		t.Helper()
-		if out, err := exec.Command("git", append([]string{"-c", "commit.gpgsign=false", "-c", "user.name=Marc Went", "-c", "user.email=Dunky13@users.noreply.github.com"}, args...)...).CombinedOutput(); err != nil {
+		if out, err := exec.Command("git", append([]string{"-c", "commit.gpgsign=false", "-c", "user.name=" + name, "-c", "user.email=" + email}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
 	git("init", "-q")
+	return git
+}
+
+func TestCheckCommitsMapsTheMaintainerNoreplyAlias(t *testing.T) {
+	git := commitFixture(t, "Marc Went", "Dunky13@users.noreply.github.com")
 	git("commit", "-q", "--allow-empty", "-m", "web squash\n\nSigned-off-by: Marc Went <marc@went.io>")
 	if err := CheckCommits("", "HEAD", false, ""); err == nil || !strings.Contains(err.Error(), "missing author-matching DCO sign-off") {
 		t.Fatalf("Unmapped noreply author passed: %v", err)
@@ -155,5 +163,36 @@ func TestCheckCommitsMapsTheMaintainerNoreplyAlias(t *testing.T) {
 	}
 	if err := CheckCommits("", "HEAD", false, ""); err != nil {
 		t.Fatalf("Mapped noreply author rejected: %v", err)
+	}
+}
+
+// The repository's .mailmap is the only thing that accepts Dependabot: its
+// commits are authored by the bot noreply address and signed off by support@.
+func TestCheckCommitsAcceptsOnlyTheDependabotBotSignOff(t *testing.T) {
+	mailmap, err := os.ReadFile("../../.mailmap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bot = "49699333+dependabot[bot]@users.noreply.github.com"
+	const trailer = "Signed-off-by: dependabot[bot] <support@github.com>"
+	for _, test := range []struct {
+		name, author, email, message string
+		accepted                     bool
+	}{
+		{"bot squash", "dependabot[bot]", bot, "bump\n\n" + trailer, true},
+		{"bot without sign-off", "dependabot[bot]", bot, "bump", false},
+		{"person using the bot sign-off", "Contributor", "contributor@example.com", "bump\n\n" + trailer, false},
+		{"other bot id", "dependabot[bot]", "1+dependabot[bot]@users.noreply.github.com", "bump\n\n" + trailer, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			git := commitFixture(t, test.author, test.email)
+			if err := os.WriteFile(".mailmap", mailmap, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			git("commit", "-q", "--allow-empty", "-m", test.message)
+			if err := CheckCommits("", "HEAD", false, ""); (err == nil) != test.accepted {
+				t.Fatalf("accepted=%v: %v", test.accepted, err)
+			}
+		})
 	}
 }
