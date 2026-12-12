@@ -106,6 +106,37 @@ func TestSourceBoundaryFindsPrivatePathsAndSymlinks(t *testing.T) {
 	}
 }
 
+func TestSourceBoundaryRejectsEmDashes(t *testing.T) {
+	root := t.TempDir()
+	cmd := exec.Command("git", "init", "--quiet", root)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(string(output), err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "remote", "static"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, body string
+		rejected   bool
+	}{
+		{"public.txt", "a \u2014 b", true},
+		{"asset.bin", "\x00\u2014", false},
+		{"remote/static/app.js", "const none = \"\u2014\";", false},
+		{"remote/static/app.js", "// a \u2014 b", true},
+		{"remote/static/index.html", "<strong>\u2014</strong>", false},
+		{"public.html", "<strong>\u2014</strong>", true},
+	} {
+		file := filepath.Join(root, test.name)
+		if err := os.WriteFile(file, []byte(test.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckSource(root); (err != nil) != test.rejected {
+			t.Fatalf("%s %q: %v", test.name, test.body, err)
+		}
+		os.Remove(file)
+	}
+}
+
 func TestCheckCommitsMapsTheMaintainerNoreplyAlias(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
