@@ -40,13 +40,14 @@ struct QueueAdvice: Codable, Equatable, Sendable {
         let kills: Int
         let minutesAtLimit: Int
         let otherPressureShare: Double
+        let queueKills: Int
         let queuePressureShare: Double
         let waitSeconds: Double
     }
     let action: String
     /// Nil before the queue has any history.
     let limit: Int?
-    /// Memory pressure at the limit came from outside the queue.
+    /// Pressure or kills came from outside the queue.
     let otherAppsPressure: Bool
     let reason: String
     let signals: Signals

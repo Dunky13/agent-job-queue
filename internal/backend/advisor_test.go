@@ -25,22 +25,24 @@ func TestAdviceRules(t *testing.T) {
 	}{
 		{"every raise threshold met", 2, func(*wire.AdviceSignals) {}, "raise", false, "Raise the limit to 3"},
 		{"no history", 0, func(*wire.AdviceSignals) {}, "keep", false, "No queue history yet"},
-		{"29 jobs", 2, func(s *wire.AdviceSignals) { s.FinishedJobs = 29; s.Kills = 5 }, "keep", false, "29 of 30 finished jobs"},
+		{"29 jobs", 2, func(s *wire.AdviceSignals) { s.FinishedJobs = 29; s.Kills, s.QueueKills = 5, 5 }, "keep", false, "29 of 30 finished jobs"},
 		{"119 minutes", 2, func(s *wire.AdviceSignals) { s.MinutesAtLimit = 119; s.QueuePressureShare = 1 }, "keep", false, "119 of 120 minutes"},
 		{"full below a fifth", 2, func(s *wire.AdviceSignals) { s.FullShare = 0.19 }, "keep", false, "rarely wait"},
 		{"wait below a minute", 2, func(s *wire.AdviceSignals) { s.WaitSeconds = 59 }, "keep", false, "rarely wait"},
 		{"pressure just under the raise bound", 2, func(s *wire.AdviceSignals) { s.QueuePressureShare = 0.019 }, "raise", false, ""},
 		{"queue pressure blocks a raise", 2, func(s *wire.AdviceSignals) { s.QueuePressureShare = 0.02 }, "keep", false, "some memory pressure"},
 		{"the two pressures add up", 2, func(s *wire.AdviceSignals) { s.QueuePressureShare = 0.01; s.OtherPressureShare = 0.01 }, "keep", false, "some memory pressure"},
-		{"one kill blocks a raise", 2, func(s *wire.AdviceSignals) { s.Kills = 1 }, "keep", false, "killed job"},
-		{"two kills lower", 2, func(s *wire.AdviceSignals) { s.Kills = 2 }, "lower", false, "2 jobs were killed"},
+		{"one kill blocks a raise", 2, func(s *wire.AdviceSignals) { s.Kills, s.QueueKills = 1, 1 }, "keep", false, "a killed job."},
+		{"one kill under other apps blocks a raise", 2, func(s *wire.AdviceSignals) { s.Kills = 1 }, "keep", false, "caused by other apps"},
+		{"two queue kills lower", 2, func(s *wire.AdviceSignals) { s.Kills, s.QueueKills = 2, 2 }, "lower", false, "2 jobs were killed"},
+		{"kills under other apps never lower", 2, func(s *wire.AdviceSignals) { s.Kills, s.QueueKills = 3, 1 }, "keep", true, "2 jobs were killed under memory pressure caused by other apps"},
 		{"queue pressure below a tenth", 2, func(s *wire.AdviceSignals) { s.QueuePressureShare = 0.099 }, "keep", false, ""},
 		{"queue pressure lowers", 2, func(s *wire.AdviceSignals) { s.QueuePressureShare = 0.10 }, "lower", false, "Lower the limit to 1: queue jobs"},
 		{"other pressure below a tenth", 2, func(s *wire.AdviceSignals) { s.OtherPressureShare = 0.099 }, "keep", false, "some memory pressure"},
 		{"other apps never lower", 2, func(s *wire.AdviceSignals) { s.OtherPressureShare = 1 }, "keep", true, "caused by other apps"},
 		{"both kinds of pressure", 2, func(s *wire.AdviceSignals) { s.QueuePressureShare = 0.2; s.OtherPressureShare = 0.2 }, "lower", true, "queue jobs"},
 		{"nothing above the largest limit", MaxParallel, func(*wire.AdviceSignals) {}, "keep", false, "the highest"},
-		{"nothing below one", 1, func(s *wire.AdviceSignals) { s.Kills = 2 }, "keep", false, "the lowest"},
+		{"nothing below one", 1, func(s *wire.AdviceSignals) { s.Kills, s.QueueKills = 2, 2 }, "keep", false, "the lowest"},
 		{"one can be raised", 1, func(*wire.AdviceSignals) {}, "raise", false, "to 2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,8 +184,9 @@ func TestAdviceCountsOnlyWhatHappenedAtThisLimitThisWeek(t *testing.T) {
 	}{
 		{week + 5, hostMinute{occupied: 2, pressure: "warning"}},
 		{40, hostMinute{limit: 3, occupied: 3, pressure: "warning"}},
-		{30, hostMinute{occupied: 2, pressure: "warning"}},
+		{30, hostMinute{occupied: 2, pressure: "warning", available: 8 * GiB, queueMemory: 4 * GiB}},
 		{20, hostMinute{occupied: 2}},
+		{15, hostMinute{occupied: 2, brake: true, available: 8 * GiB, queueMemory: 4*GiB - 1}},
 		{10, hostMinute{occupied: 2, pressure: "critical"}},
 	} {
 		adviceMinute(t, store, m.age, m.minute)
@@ -192,11 +195,12 @@ func TestAdviceCountsOnlyWhatHappenedAtThisLimitThisWeek(t *testing.T) {
 	adviceRun(t, store, "killed again", 10, 200, 137, false)
 	adviceRun(t, store, "cancelled by force", 10, 1, 137, true)
 	adviceRun(t, store, "failed", 10, 1, 1, false)
+	adviceRun(t, store, "killed with the brake on", 15, 1, 137, false)
 	adviceRun(t, store, "killed without pressure", 20, 1, 137, false)
 	adviceRun(t, store, "killed at another limit", 40, 900, 137, false)
 	adviceRun(t, store, "killed last week", week+5, 900, 137, false)
 	got := mustAdvice(t, store)
-	if valueOf(got.Limit) != 2 || got.Signals.Kills != 2 || got.Signals.FinishedJobs != 5 || got.Signals.MinutesAtLimit != 3 || got.Signals.WaitSeconds != 100 {
+	if valueOf(got.Limit) != 2 || got.Signals.Kills != 3 || got.Signals.QueueKills != 1 || got.Signals.FinishedJobs != 6 || got.Signals.MinutesAtLimit != 4 || got.Signals.WaitSeconds != 100 {
 		t.Fatalf("signals: %v %+v", valueOf(got.Limit), got.Signals)
 	}
 }

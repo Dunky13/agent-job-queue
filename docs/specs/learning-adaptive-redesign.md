@@ -256,19 +256,19 @@ The advisor identifies and suggests. It never changes the limit itself. `agent-h
 - **Full**: of the minutes with queue work, the share with the limit reached and at least one job waiting.
 - **Wait**: the 75th percentile (nearest rank) of `started - created` over finished limit-sharing jobs that started at this limit. Only limit-sharing jobs store `created`. A job with neither a sample nor exit usage has no run and is not counted.
 - **Queue pressure**: of the minutes at the limit, the share with memory pressure not normal or the brake engaged, **and** queue jobs holding a material share of memory. Material means `queue_memory_max` is at least 25 percent of physical memory, or at least half of the memory in use that minute. The other pressured minutes at the limit are pressure from other apps.
-- **Kills**: jobs ending with status 137 (including SIGKILL) while pressure was not normal. A cancelled job is not a kill.
+- **Kills**: jobs ending with status 137 (including SIGKILL) while the Mac was under pressure as above: memory pressure not normal or the brake engaged, in the minute of the job's last sample or the one before. A cancelled job is not a kill. **Queue kills** are those where queue jobs held a material share of memory in such a minute.
 
 Physical memory comes from the controller's last host sample in `resource-status.json`.
 
 **Rule**, first match wins:
 
 1. **Keep**, not enough data, under 30 finished limit-sharing jobs or under 2 hours at the limit.
-2. **Lower by 1**, to at least 1, when Queue pressure is at least 10 percent or Kills is at least 2.
-3. **Keep** and free memory elsewhere when pressure from other apps is at least 10 percent of the time at the limit.
+2. **Lower by 1**, to at least 1, when Queue pressure is at least 10 percent or Queue kills is at least 2.
+3. **Keep** and free memory elsewhere when pressure from other apps is at least 10 percent of the time at the limit, or at least 2 kills are not queue kills.
 4. **Raise by 1**, to at most 8, when Full is at least 20 percent, Wait is at least 60 s, all pressure together is under 2 percent, and Kills is 0.
 5. **Keep** otherwise.
 
-**Output** (`wire.Advice`): `action` (`raise`, `lower`, `keep`), `limit` (the limit judged, null without history), a plain-words `reason`, the four `signals`, and `otherAppsPressure`, true when pressure from other apps reached 10 percent. That flag is how a surface points to the resource hogs of section 7.
+**Output** (`wire.Advice`): `action` (`raise`, `lower`, `keep`), `limit` (the limit judged, null without history), a plain-words `reason`, the `signals` (both kill counts), and `otherAppsPressure`, true in the cases of rule 3, also when the queue's own evidence lowers the limit. That flag is how a surface points to the resource hogs of section 7.
 
 **Known limits.** Memory is measured per job process group, so work a job hands to another process (a Docker build in its VM) and lease holders count as other apps.
 

@@ -25,6 +25,8 @@ const (
 	// Queue jobs hold a material share of memory at either of these.
 	adviceMaterialOfTotal = 0.25
 	adviceMaterialOfUsed  = 0.50
+	// A minute of host_minutes, named h, under memory pressure.
+	advicePressured = "(h.pressure<>'normal' OR h.brake=1)"
 )
 
 // adviseQueue turns the signals into advice. It reads no scheduling mode: the
@@ -41,13 +43,14 @@ func adviseQueue(limit int, signals wire.AdviceSignals) wire.Advice {
 			signals.FinishedJobs, adviceMinJobs, signals.MinutesAtLimit, adviceMinMinutesAtLimit, limit)
 		return advice
 	}
-	advice.OtherAppsPressure = signals.OtherPressureShare >= adviceOtherPressure
+	otherKills := signals.Kills - signals.QueueKills
+	advice.OtherAppsPressure = signals.OtherPressureShare >= adviceOtherPressure || otherKills >= adviceLowerKills
 	causes := []string{}
 	if signals.QueuePressureShare >= adviceLowerPressure {
 		causes = append(causes, fmt.Sprintf("queue jobs put memory under pressure for %.0f%% of the time at the limit", 100*signals.QueuePressureShare))
 	}
-	if signals.Kills >= adviceLowerKills {
-		causes = append(causes, fmt.Sprintf("%d jobs were killed while memory was under pressure", signals.Kills))
+	if signals.QueueKills >= adviceLowerKills {
+		causes = append(causes, fmt.Sprintf("%d jobs were killed while queue jobs held much of the memory under pressure", signals.QueueKills))
 	}
 	waiting := signals.FullShare >= adviceRaiseFullShare && signals.WaitSeconds >= adviceRaiseWaitSeconds
 	calm := signals.QueuePressureShare+signals.OtherPressureShare < adviceRaisePressure && signals.Kills == 0
@@ -57,6 +60,8 @@ func adviseQueue(limit int, signals wire.AdviceSignals) wire.Advice {
 		advice.Reason = fmt.Sprintf("Lower the limit to %d: %s.", limit-1, strings.Join(causes, " and "))
 	case len(causes) > 0:
 		advice.Reason = fmt.Sprintf("Keep the limit at 1, the lowest, although %s.", strings.Join(causes, " and "))
+	case advice.OtherAppsPressure && signals.OtherPressureShare < adviceOtherPressure:
+		advice.Reason = fmt.Sprintf("Keep the limit at %d: %d jobs were killed under memory pressure caused by other apps. Free memory there.", limit, otherKills)
 	case advice.OtherAppsPressure:
 		advice.Reason = fmt.Sprintf("Keep the limit at %d: memory was under pressure for %.0f%% of the time at the limit, caused by other apps. Free memory there.", limit, 100*signals.OtherPressureShare)
 	case waiting && calm && limit < MaxParallel:
@@ -65,7 +70,11 @@ func adviseQueue(limit int, signals wire.AdviceSignals) wire.Advice {
 	case waiting && calm:
 		advice.Reason = fmt.Sprintf("Keep the limit at %d, the highest, although jobs wait for a slot.", limit)
 	case waiting:
-		advice.Reason = fmt.Sprintf("Keep the limit at %d: jobs wait for a slot, but there was some memory pressure or a killed job.", limit)
+		source := ""
+		if signals.QueuePressureShare == 0 && signals.QueueKills == 0 {
+			source = " caused by other apps"
+		}
+		advice.Reason = fmt.Sprintf("Keep the limit at %d: jobs wait for a slot, but there was some memory pressure or a killed job%s.", limit, source)
 	default:
 		advice.Reason = fmt.Sprintf("Keep the limit at %d: jobs rarely wait long for a slot.", limit)
 	}
@@ -91,7 +100,8 @@ func (s *ProfileStore) Advice(totalMemory int64, now float64) (wire.Advice, erro
 			return e
 		}
 		limit = int(metric(latest["parallel_limit"]))
-		minutes, e := profileRows(c, "SELECT * FROM host_minutes WHERE minute>? AND parallel_limit=?", firstMinute, limit)
+		material := fmt.Sprintf("(h.queue_memory_max>0 AND (h.queue_memory_max>=%g OR h.queue_memory_max>=%g*(%d-h.available_min)))", adviceMaterialOfTotal*float64(totalMemory), adviceMaterialOfUsed, totalMemory)
+		minutes, e := profileRows(c, "SELECT h.*,"+advicePressured+" AS pressured,"+material+" AS material FROM host_minutes h WHERE h.minute>? AND h.parallel_limit=?", firstMinute, limit)
 		if e != nil {
 			return e
 		}
@@ -108,13 +118,11 @@ func (s *ProfileStore) Advice(totalMemory int64, now float64) (wire.Advice, erro
 			if metric(minute["waiting_max"]) > 0 {
 				full++
 			}
-			if text(minute["pressure"]) == "normal" && metric(minute["brake"]) == 0 {
-				continue
-			}
-			queue, used := metric(minute["queue_memory_max"]), float64(totalMemory)-metric(minute["available_min"])
-			if queue >= adviceMaterialOfTotal*float64(totalMemory) || used > 0 && queue >= adviceMaterialOfUsed*used {
+			switch {
+			case metric(minute["pressured"]) == 0:
+			case metric(minute["material"]) == 1:
 				queuePressure++
-			} else {
+			default:
 				otherPressure++
 			}
 		}
@@ -135,12 +143,13 @@ func (s *ProfileStore) Advice(totalMemory int64, now float64) (wire.Advice, erro
 			// Nearest-rank 75th percentile.
 			signals.WaitSeconds = max(0, metric(waits[(3*n-1)/4]["wait"]))
 		}
-		// A job's last sample is within one minute of its end.
-		killed, e := profileRow(c, `SELECT COUNT(*) AS kills FROM run_details d JOIN runs r ON r.token=d.token WHERE d.code=137 AND r.sampled>? AND EXISTS (SELECT 1 FROM host_minutes h WHERE h.minute BETWEEN CAST(r.sampled/60 AS INTEGER)-1 AND CAST(r.sampled/60 AS INTEGER) AND h.parallel_limit=? AND h.pressure<>'normal')`, since, limit)
+		// A job's last sample is within one minute of its end. queued is null
+		// when neither minute was under pressure.
+		killed, e := profileRow(c, "SELECT COUNT(queued) AS kills, TOTAL(queued) AS queue_kills FROM (SELECT (SELECT MAX("+material+") FROM host_minutes h WHERE h.minute BETWEEN CAST(r.sampled/60 AS INTEGER)-1 AND CAST(r.sampled/60 AS INTEGER) AND h.parallel_limit=? AND "+advicePressured+") AS queued FROM run_details d JOIN runs r ON r.token=d.token WHERE d.code=137 AND r.sampled>?)", limit, since)
 		if e != nil {
 			return e
 		}
-		signals.Kills = int(metric(killed["kills"]))
+		signals.Kills, signals.QueueKills = int(metric(killed["kills"])), int(metric(killed["queue_kills"]))
 		return nil
 	})
 	if err != nil {

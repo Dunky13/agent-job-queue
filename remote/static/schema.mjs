@@ -146,7 +146,7 @@ export const adviceSchema = z.object({
   signals: z.object({
     finishedJobs: integer.nonnegative(), fullShare: nonnegative.max(1), kills: integer.nonnegative(),
     minutesAtLimit: integer.nonnegative(), otherPressureShare: nonnegative.max(1),
-    queuePressureShare: nonnegative.max(1), waitSeconds: nonnegative,
+    queueKills: integer.nonnegative(), queuePressureShare: nonnegative.max(1), waitSeconds: nonnegative,
   }),
 });
 // The regroup preview or result the CLI prints; the dashboard does not call it yet.

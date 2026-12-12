@@ -9,6 +9,7 @@
     "kills": 0,
     "minutesAtLimit": 160,
     "otherPressureShare": 0,
+    "queueKills": 0,
     "queuePressureShare": 0.2,
     "waitSeconds": 300
   }
