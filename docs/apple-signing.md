@@ -35,7 +35,7 @@ additional container that receives its own ticket. Notarization has two stages,
 `app` then `dmg`:
 
 1. Sign Sparkle's code and the two Go helpers in the app's `Contents/MacOS`, then sign the app. The agent definitions remain in the app's `Contents/Library/LaunchAgents` and use `BundleProgram` so upgrades can unregister registrations from earlier versions; the app itself no longer registers them. Submit the app as a ZIP (`ditto -c -k --sequesterRsrc --keepParent`).
-2. Submit it with `xcrun notarytool submit --wait`, require `Accepted`, print the log, then staple and validate the app.
+2. Submit it with `xcrun notarytool submit`, then `notarytool wait` on the returned ID, require `Accepted`, print the log, then staple and validate the app.
 3. Recreate the distribution ZIP from the stapled app. It contains only `Agent Queue.app` at its top level.
 4. Package the stapled app, an `Applications` symlink and the committed Finder layout (`packaging/dmg/DS_Store`, from `packaging/dmg/generate-layout.py`) in the DMG, sign the DMG, notarize it the same way, and staple it. The layout opens a plain window with the app on the left and the link on the right. `scripts/test-dmg.sh --finder-layout` requires that exact layout for freshly built images; release verification omits the flag, so images built before the layout existed or changed stay verifiable.
 5. Generate final checksums, `apple-notarization.json` and the release manifest after all byte changes.
@@ -48,9 +48,11 @@ where `N` is the original CI build number and `SHA` is its seven-character
 source prefix; local packaging keeps version-only names. The DMG is submitted
 under its release name.
 
-A timeout leaves the submission at Apple. The submission ID is printed and kept
-in the diagnostics directory; inspect it with `notarytool info` or `log` before
-retrying. Read successful logs for warnings too.
+The submission ID is printed and written to the diagnostics directory as soon
+as Apple returns it, before the wait starts. A timeout leaves the submission at
+Apple; inspect it with `notarytool info` or `log`, and resume the app stage with
+its ID rather than submitting again (see [CI notarization](#ci-notarization)).
+Read successful logs for warnings too.
 ZIPs and standalone executables cannot themselves carry stapled tickets. Bare
 Go helpers can require access to Apple's service on first launch, so offline
 first launch of the complete installed product remains a separate test.
@@ -164,19 +166,38 @@ Store Connect key to a private file, and exports `NOTARY_KEY_FILE`,
 then the DMG:
 
 1. Signs inside out and verifies the signature against the team requirement.
-2. Runs `xcrun notarytool submit ARCHIVE --key KEY --key-id ID --issuer ISSUER --wait --timeout NOTARY_TIMEOUT --output-format json`.
-3. Runs `xcrun notarytool log SUBMISSION_ID` and prints the log, whether or not Apple accepted it.
-4. Fails the job unless the submission status is `Accepted`, the log is
+2. Runs `xcrun notarytool submit ARCHIVE --key KEY --key-id ID --issuer ISSUER --output-format json`
+   and prints the returned submission ID at once. Only a submit that returned no ID
+   is tried a second time.
+3. Runs `xcrun notarytool wait SUBMISSION_ID --timeout NOTARY_TIMEOUT`. A wait that
+   exits without any status (a crash or lost connection) is retried up to twice; a
+   timeout or a final status is not.
+4. Runs `xcrun notarytool log SUBMISSION_ID` and prints the log, whether or not Apple accepted it.
+5. Fails the job unless the submission status is `Accepted`, the log is
    retrievable, and the log's `jobId` and `sha256` match the submission ID and
    the submitted archive.
-5. Runs `xcrun stapler staple`, then `xcrun stapler validate`, then `syspolicy_check distribution` and `spctl --assess` (app) or `spctl --assess --type open` and `hdiutil verify` (DMG).
+6. Runs `xcrun stapler staple`, then `xcrun stapler validate`, then `syspolicy_check distribution` and `spctl --assess` (app) or `spctl --assess --type open` and `hdiutil verify` (DMG).
 
 Any non-`Accepted` status (`Invalid`, `Rejected`, or `In Progress` after the
-timeout) fails the job and publishes nothing. There is no resume state: a rerun
-signs and submits again. Before rerunning after a timeout, check whether Apple
-has since accepted the earlier submission with
-`xcrun notarytool info SUBMISSION_ID --key ... --key-id ... --issuer ...`; do not
-resubmit the same build repeatedly to try to speed Apple up.
+timeout) fails the job and publishes nothing. There is no automatic resume.
+
+On a slow Apple day the app stage can be resumed by hand. Take the app
+submission ID from the failed job's log (or `app.submission-id` in the
+`Apple-notarization-logs-...` artifact), then dispatch a new distribution run
+that waits on it instead of submitting again:
+
+```sh
+gh workflow run distribution.yml --repo Dunky13/agent-job-queue \
+  --ref main -f build_run_id=BUILD_RUN_ID -f app_submission_id=APP_SUBMISSION_ID
+```
+
+The rerun signs the same app again, which keeps its code directory hashes, so
+the earlier ticket still staples; stapling fails loudly if it does not. The
+log's archive hash is then the earlier upload's, so only the ID and `Accepted`
+status are checked for that stage. The DMG has no such input: a rebuilt DMG has
+different bytes, so an earlier DMG ticket can never staple to it, and a DMG
+timeout means a fresh DMG submission. Do not resubmit the same build repeatedly
+to try to speed Apple up.
 
 `apple-notarization.json` is the permanent public record. It lists, for each
 stage, the Apple submission ID, the `Accepted` status, the submitted archive's

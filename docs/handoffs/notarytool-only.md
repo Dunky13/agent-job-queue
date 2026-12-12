@@ -12,10 +12,11 @@ The `notarize` job in `distribution.yml`:
 2. Downloads and verifies the original CI artifact (`distribution-source.sh download`), extracts the app and runs `queue-tool verify-app`.
 3. Runs `scripts/with-apple-signing.sh scripts/macos-signing.sh package 'prepared-app/Agent Queue.app' dist "$BUILD_VERSION"`. For the app, then the DMG, `macos-signing.sh`:
    1. signs inside out and verifies against the team requirement;
-   2. runs `xcrun notarytool submit ARCHIVE --key --key-id --issuer --wait --timeout NOTARY_TIMEOUT --output-format json`;
-   3. runs `xcrun notarytool log SUBMISSION_ID` and prints it;
-   4. fails unless the status is `Accepted` and the log's `jobId` and `sha256` match the submission and the archive;
-   5. runs `stapler staple`, `stapler validate`, then `syspolicy_check` and `spctl` (app) or `spctl --type open` and `hdiutil verify` (DMG).
+   2. runs `xcrun notarytool submit ARCHIVE --key --key-id --issuer --output-format json` and prints the ID at once (retried once only if no ID came back);
+   3. runs `xcrun notarytool wait SUBMISSION_ID --timeout NOTARY_TIMEOUT` (retried up to twice only if it died without a status);
+   4. runs `xcrun notarytool log SUBMISSION_ID` and prints it;
+   5. fails unless the status is `Accepted` and the log's `jobId` and `sha256` match the submission and the archive;
+   6. runs `stapler staple`, `stapler validate`, then `syspolicy_check` and `spctl` (app) or `spctl --type open` and `hdiutil verify` (DMG).
 4. Uploads the notarytool responses and logs as `Apple-notarization-logs-...` with `if: always()`.
 5. Renders `agent-job-queue.json` and uploads the six release assets.
 
@@ -41,11 +42,11 @@ There were no notary-specific CI shards or weights: the runtime partitions enume
 - `macos-signing.sh` (signing, `verify-app`, `verify-dmg`, the CloudKit-only ticket retry): it is the notarytool path, and `test-notarized-installer.sh` and `build-app.sh` use it.
 - `queue-tool verify-build-artifact`, `verify-app`, `render-manifest`: `distribution-source.sh`, the `notarize` job and CI use them.
 - `with-apple-signing.sh`: disposable Keychain, private key file and trusted-context checks.
-- `apple-notarization.json` as a release asset, now schema 2 (team, version, and per stage the submission ID, `Accepted`, submitted and final SHA-256). It keeps the asset inventory, Pages and old release links unchanged, and stays a permanent Apple record after the 90-day log artifact expires. `record.go` was not needed for it; `distribution-publish.sh` checks it with `jq`.
+- `apple-notarization.json` as a release asset, now schema 2 (team, version, and per stage the submission ID, `Accepted`, submitted and final SHA-256). Schema 2 drops schema 1's `repository`, `source_sha`, `run_id`, `run_number`, `build_attempt`, `artifact_id` and `artifact_digest` fields and the stage `phase` and `prepared_*` fields; the release manifest and tag still bind the source commit. It keeps the asset inventory, Pages and old release links unchanged, and stays a permanent Apple record after the 90-day log artifact expires. `record.go` was not needed for it; `distribution-publish.sh` checks it with `jq`.
 
 ## Behaviour changes
 
-- A timeout or crash leaves no resume state; a rerun signs and submits again. Check `notarytool info SUBMISSION_ID` first.
+- No automatic resume state. A rerun signs and submits again, unless it is dispatched with `app_submission_id`, which waits on that earlier app submission instead (`NOTARY_APP_SUBMISSION_ID` in `macos-signing.sh`). The DMG cannot be resumed: a rebuilt image has new bytes, so an earlier ticket never staples to it.
 - Nothing retries failed distribution or Pages delivery automatically; rerun failed jobs.
 - `APPLE_NOTARY_TIMEOUT` defaults to `20m` (was `5m`), and the job budget is 60 minutes (was 45).
 - `QUEUE_NOTARY_TOOL` is now `QUEUE_TOOL` (`distribution-source.sh`).
