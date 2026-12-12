@@ -589,7 +589,8 @@ struct QueueUpdateButton: View {
 struct QueueUpdatesSettings: View {
     @ObservedObject var store: QueueUpdateStore
     let desktop: QueueDesktop
-    var onDone: () -> Void
+    /// Closes a separate window; nil inside the main window, which has no Done button.
+    var onDone: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -630,7 +631,7 @@ struct QueueUpdatesSettings: View {
             }
             Divider()
             HStack {
-                Button("Done", action: onDone)
+                if let onDone { Button("Done", action: onDone) }
                 Spacer()
                 Button("Check for Updates…") { store.checkForUpdates() }
                     .buttonStyle(.borderedProminent).disabled(!store.canCheckForUpdates)

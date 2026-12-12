@@ -1,0 +1,206 @@
+import SwiftUI
+
+/// A job's state as a symbol in its semantic colour.
+struct StatusGlyph: View {
+    let job: QueueJob
+
+    var body: some View {
+        Image(systemName: job.symbol)
+            .font(.callout)
+            .foregroundStyle(job.color)
+            .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A short label: a learned workload group, a project, a branch or a lane.
+struct TagChip: View {
+    let text: String
+    var prominent = false
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .foregroundStyle(prominent ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+            .background(Capsule().fill(prominent ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quaternary)))
+    }
+}
+
+/// A row of tag chips; the first is the learned workload group when the job has one.
+struct TagRow: View {
+    let job: QueueJob
+
+    var body: some View {
+        let tags = job.tags
+        if !tags.isEmpty {
+            HStack(spacing: Theme.space1) {
+                ForEach(Array(tags.enumerated()), id: \.offset) { index, tag in
+                    TagChip(text: tag, prominent: index == 0 && job.resources?.learning != nil)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// A thin capacity bar. Drawn rather than a ProgressView, which ignores the tint in inactive panels.
+struct Meter: View {
+    let fraction: Double
+    let tint: Color
+    var width: CGFloat = 64
+
+    var body: some View {
+        Capsule().fill(.quaternary).frame(width: width, height: 5)
+            .overlay(alignment: .leading) { Capsule().fill(tint).frame(width: width * min(max(fraction, 0), 1)) }
+            .queueMotion(fraction)
+    }
+}
+
+/// Memory and CPU use of the Mac, with the pressure as the memory colour.
+struct HostMeters: View {
+    let host: HostResources
+
+    var body: some View {
+        HStack(spacing: Theme.space2) {
+            Text("Memory")
+            Meter(fraction: 1 - Double(host.availableMemoryBytes) / Double(max(host.totalMemoryBytes, 1)),
+                  tint: ["normal": .green, "warning": .orange, "critical": .red][host.memoryPressure] ?? .secondary)
+            Text("\(resourceBytes(host.availableMemoryBytes)) free")
+            Spacer(minLength: Theme.space2)
+            Text("CPU")
+            Meter(fraction: host.cpuBusyCores / Double(max(host.cpuCores, 1)), tint: .accentColor)
+            Text("\(host.cpuBusyCores.formatted(.number.precision(.fractionLength(1))))/\(host.cpuCores)")
+        }
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(host.summary)
+    }
+}
+
+/// The queue's state in one capsule: running, paused, draining or unavailable, with the counts.
+struct StatusPill: View {
+    let snapshot: QueueSnapshot?
+    let error: String?
+
+    var body: some View {
+        let mark = QueueStatusPresentation(snapshot: snapshot, error: error).mark
+        let (word, color): (String, Color) = switch mark {
+        case .attention: (error == nil ? "Drain needs attention" : "Unavailable", .orange)
+        case .paused: ("Paused", .orange)
+        case .draining: ("Draining", .yellow)
+        case .running: ("Running", .green)
+        case .idle: ("Idle", .secondary)
+        }
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(word).fontWeight(.medium)
+            if let queue = snapshot?.queue, error == nil {
+                Text("\(queue.running) running · \(queue.waiting) waiting")
+                    .foregroundStyle(.secondary).contentTransition(.numericText())
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .padding(.horizontal, Theme.space2).padding(.vertical, 3)
+        .background(Capsule().fill(.quaternary.opacity(0.6)))
+        .queueMotion(snapshot?.queue)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A list section's title with a one-line subtitle and a count.
+struct SectionHeader: View {
+    let title: String
+    let subtitle: String
+    var count: Int?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
+            Text(title).font(.headline).foregroundStyle(.primary)
+            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if let count { Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).contentTransition(.numericText()) }
+        }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// What an empty list shows: a symbol, one sentence and, optionally, how to fill it.
+struct EmptyState: View {
+    let symbol: String
+    let title: String
+    let message: String
+    var snippet: String?
+    var copy: ((String) -> Void)?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.space3) {
+            Image(systemName: symbol).font(.title3).foregroundStyle(.tertiary).frame(width: 24)
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text(title).font(.callout.weight(.medium))
+                Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let snippet, let copy {
+                    HStack(spacing: Theme.space1) {
+                        Text(snippet).font(.caption.monospaced()).textSelection(.enabled)
+                        Button { copy(snippet) } label: { Image(systemName: "doc.on.doc") }
+                            .buttonStyle(.borderless).help("Copy command").accessibilityLabel("Copy command")
+                    }
+                    .padding(.horizontal, Theme.space2).padding(.vertical, Theme.space1)
+                    .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(.quaternary.opacity(0.6)))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, Theme.space2)
+    }
+}
+
+/// A trailing row action: an icon with help text and an accessible name.
+struct RowAction: View {
+    let title: String
+    let symbol: String
+    var role: ButtonRole?
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) { Image(systemName: symbol).frame(width: 22, height: 22).contentShape(Rectangle()) }
+            .buttonStyle(.borderless)
+            .foregroundStyle(role == .destructive ? AnyShapeStyle(Color.red.opacity(0.85)) : AnyShapeStyle(.secondary))
+            .help(title).accessibilityLabel(title)
+    }
+}
+
+/// The press feedback of a clickable row: it scales down slightly while held.
+struct RowPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(Theme.motion(reduceMotion: reduceMotion), value: configuration.isPressed)
+    }
+}
+
+/// A clickable row: the whole row opens its detail, hover and keyboard focus are visible.
+struct ClickableRow<Content: View>: View {
+    var selected = false
+    let help: String
+    let action: () -> Void
+    @ViewBuilder let content: Content
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Theme.space2).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(Theme.rowFill(hovering: hovering, selected: selected)))
+                .contentShape(RoundedRectangle(cornerRadius: Theme.radiusS))
+        }
+        .buttonStyle(RowPressStyle())
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}

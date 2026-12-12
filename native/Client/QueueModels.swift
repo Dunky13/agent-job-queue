@@ -192,7 +192,8 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         let normalizedState = state.replacingOccurrences(of: "_", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !display.isEmpty, display.caseInsensitiveCompare(normalizedState) != .orderedSame else { return nil }
-        return display.capitalized
+        // Sentence case: the phase is a sentence such as "waiting for memory headroom", not a title.
+        return display.prefix(1).uppercased() + display.dropFirst()
     }
     var context: String { [project, branch].filter { !$0.isEmpty }.joined(separator: " / ") }
     /// One row line combining phase, resource use and the waiting reason; `details` holds the full figures.
@@ -216,8 +217,38 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         }
         return parts.isEmpty ? nil : (parts.joined(separator: " · "), details.joined(separator: "\n"))
     }
+    /// A finished job's outcome in one word, with the exit code when it failed.
+    var outcome: String {
+        if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
+        switch state {
+        case "done", "succeeded": return "Succeeded"
+        case "released": return (reason ?? "released") == "released" ? "Released" : "Cancelled"
+        case "cancelled", "canceled": return "Cancelled"
+        default: return state.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+    /// How long the job ran, or has run so far.
+    func elapsed(at now: Date = Date()) -> TimeInterval? {
+        guard let start = startedAt.flatMap(parseDate) else { return nil }
+        return max(0, (finishedAt.flatMap(parseDate) ?? now).timeIntervalSince(start))
+    }
+    /// Why a waiting job has not started, in the admission's words.
+    var waitReason: String? {
+        if let reason = resources?.decision?.reason, !reason.isEmpty { return reason }
+        return distinctPhase
+    }
+    /// The labels a row shows: the learned workload group first, then where the job comes from.
+    var tags: [String] {
+        var tags: [String] = []
+        if let learning = resources?.learning { tags.append(learning.label) }
+        if !project.isEmpty { tags.append(project) }
+        if !branch.isEmpty { tags.append(branch) }
+        if let lane, lane != "default" { tags.append(lane) }
+        if isLease { tags.append("Lease") }
+        return tags
+    }
     var stateLabel: String {
-        if let code = exitCode, code != 0 { return "Failed (\(code))" }
+        if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
         return state.capitalized
     }
     var symbol: String {
@@ -237,4 +268,9 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if isWaiting { return .orange }
         return .secondary
     }
+}
+
+/// A duration such as "4m 35s".
+func durationText(_ seconds: TimeInterval) -> String {
+    Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
 }

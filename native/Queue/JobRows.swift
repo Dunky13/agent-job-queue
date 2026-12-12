@@ -1,0 +1,186 @@
+import SwiftUI
+
+/// What one job row says, shared by the main window and the menu bar panel: its state, name,
+/// the line that matters for its section and its labels.
+struct JobRowContent: View {
+    let job: QueueJob
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.space3) {
+            Group {
+                if job.isWaiting, let position = job.queuePosition {
+                    Text(String(position)).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18).accessibilityLabel("Position \(position)")
+                } else {
+                    StatusGlyph(job: job)
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(job.name).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                detailLine.font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                TagRow(job: job)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Running: elapsed time and memory against the prediction. Waiting: why it waits.
+    /// Finished: the outcome, how long it ran and when it finished.
+    @ViewBuilder private var detailLine: some View {
+        let prediction = job.resources?.prediction
+        if job.isRunning {
+            HStack(spacing: Theme.space1) {
+                Text(job.stateLabel).foregroundStyle(job.color)
+                if let start = job.startedAt.flatMap(parseDate) {
+                    Text("·")
+                    // A ticking clock reads well for a build; a lease held for days reads better as a span.
+                    if start.timeIntervalSinceNow > -86_400 { Text(start, style: .timer) } else { Text(start, style: .relative) }
+                    if let expected = prediction?.durationSeconds { Text("of ~\(durationText(expected))") }
+                }
+                if let observed = job.resources?.observed {
+                    Text("·")
+                    Text("\(resourceBytes(observed.memoryBytes))\(prediction.map { " of est. \(resourceBytes($0.memoryBytes))" } ?? "")")
+                }
+            }
+        } else if job.isWaiting {
+            HStack(spacing: Theme.space1) {
+                Text(job.waitReason ?? "Waiting for a free slot")
+                if let prediction { Text("· est. \(resourceBytes(prediction.memoryBytes))") }
+            }
+        } else {
+            HStack(spacing: Theme.space1) {
+                Text(job.outcome).foregroundStyle(job.color)
+                if let elapsed = job.elapsed() { Text("· ran \(durationText(elapsed))") }
+                if let finished = job.finishedAt.flatMap(parseDate) { Text("· \(finishedText(finished))") }
+            }
+        }
+    }
+
+    private func finishedText(_ date: Date) -> String {
+        Calendar.current.isDateInToday(date) ? "finished \(date.formatted(date: .omitted, time: .shortened))"
+            : "finished \(date.formatted(date: .abbreviated, time: .shortened))"
+    }
+}
+
+/// A job row in the main window: a click opens the detail, actions are trailing buttons and the context menu.
+struct QueueJobRow: View {
+    let job: QueueJob
+    let selected: Bool
+    @ObservedObject var store: QueueStore
+    @ObservedObject var navigation: QueueNavigation
+    let app: QueueAppRoutes
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Theme.space1) {
+            ClickableRow(selected: selected, help: "Show details and output for job #\(job.id)", action: { navigation.show(job) }) {
+                JobRowContent(job: job)
+            }
+            actions.disabled(store.actionsDisabled)
+        }
+        .contextMenu { menu }
+    }
+
+    private func allowed(_ action: QueueAction) -> Bool { action.isAllowed(in: store.snapshot) }
+
+    @ViewBuilder private var actions: some View {
+        if allowed(.next(job)) {
+            RowAction(title: "Run job \(job.id) next", symbol: "arrow.up.to.line") { navigation.perform(.next(job), in: store) }
+        }
+        if allowed(.start(job)) {
+            RowAction(title: "Start job \(job.id) now", symbol: "play") { navigation.perform(.start(job), in: store) }
+        }
+        if allowed(.cancel(job)) {
+            RowAction(title: "Cancel job \(job.id)", symbol: "xmark.circle", role: .destructive) { navigation.perform(.cancel(job), in: store) }
+        }
+        if !job.isRunning && !job.isWaiting && !job.logPath.isEmpty {
+            RowAction(title: "Open the log of job \(job.id)", symbol: "doc.text") { app.desktop(.open(URL(fileURLWithPath: job.logPath))) }
+        }
+    }
+
+    @ViewBuilder private var menu: some View {
+        Button("Show details", systemImage: "sidebar.right") { navigation.show(job) }
+        if let learning = job.resources?.learning {
+            Button("Open learned workload", systemImage: "chart.bar.doc.horizontal") { app.openLearning(learning.id) }
+        }
+        if !job.logPath.isEmpty {
+            Button("Open log", systemImage: "doc.text") { app.desktop(.open(URL(fileURLWithPath: job.logPath))) }
+        }
+        Divider()
+        Group {
+            if allowed(.next(job)) {
+                Button("Run next", systemImage: "arrow.up.to.line") { navigation.perform(.next(job), in: store) }
+                Button("Move to end", systemImage: "arrow.down.to.line") { navigation.perform(.last(job), in: store) }
+            }
+            if allowed(.start(job)) { Button("Start now…", systemImage: "play") { navigation.perform(.start(job), in: store) } }
+            if allowed(.cancel(job)) {
+                Button("Cancel job…", systemImage: "xmark.circle", role: .destructive) { navigation.perform(.cancel(job), in: store) }
+            }
+        }.disabled(store.actionsDisabled)
+    }
+}
+
+/// The queue's state notices: paused with Resume, a drain with its end, and the legacy slot.
+/// Shared by the main window and the menu bar panel.
+struct QueueBanners: View {
+    @ObservedObject var store: QueueStore
+
+    var body: some View {
+        if store.isPaused {
+            banner("Queue paused. Waiting jobs will not start automatically.", symbol: "pause.circle") {
+                Button(store.isResuming ? "Resuming…" : "Resume", systemImage: "play.fill") { store.dispatch(.resume) }
+                    .buttonStyle(.borderedProminent).tint(.orange)
+                    .disabled(store.actionsDisabled)
+                    .accessibilityLabel("Resume queue").accessibilityIdentifier("queue.resume")
+                    .help("Resume automatic starts for waiting jobs.")
+            }
+        }
+        if let queue = store.snapshot?.queue, queue.drainUntil != nil || queue.drainError != nil {
+            banner(drainBanner(queue), symbol: queue.drainError == nil ? "hourglass" : "exclamationmark.triangle") {
+                Button(queue.drainError == nil ? "Stop draining" : "Remove drain", systemImage: "xmark.circle") { store.dispatch(.undrain) }
+                    .buttonStyle(.bordered)
+                    .disabled(store.actionsDisabled)
+                    .accessibilityLabel(queue.drainError == nil ? "Stop draining" : "Remove drain file")
+                    .accessibilityIdentifier("queue.undrain")
+                    .help("Accept new jobs again now. A paused queue stays paused.")
+            }
+        }
+        if store.snapshot?.queue.legacyOccupied == true {
+            Label("A legacy validation batch holds the shared slot.", systemImage: "hourglass")
+                .font(.callout).foregroundStyle(.secondary).padding(.top, 10)
+        }
+    }
+
+    private func banner<Action: View>(_ text: String, symbol: String, @ViewBuilder action: () -> Action) -> some View {
+        HStack(spacing: Theme.space3) {
+            Label(text, systemImage: symbol).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            action().fixedSize()
+        }
+        .font(.callout)
+        .padding(.top, 10)
+        .transition(.opacity)
+    }
+}
+
+/// Shown instead of the queue while the controller cannot be read.
+struct QueueErrorBanner: View {
+    @ObservedObject var store: QueueStore
+
+    var body: some View {
+        if let error = store.error {
+            HStack(alignment: .top, spacing: Theme.space2) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.snapshot == nil ? "Queue unavailable" : "Connection interrupted").font(.headline)
+                    Text(error).font(.caption).textSelection(.enabled).lineLimit(4)
+                    if store.snapshot != nil {
+                        Text("Showing the last received queue. Actions are disabled.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Theme.space3)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusM).fill(.orange.opacity(0.1)))
+        }
+    }
+}

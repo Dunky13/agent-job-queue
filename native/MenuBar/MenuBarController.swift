@@ -161,25 +161,17 @@ final class QueueStartupMenuBarController: NSObject, NSMenuDelegate {
 }
 
 @MainActor
-final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
+final class QueueMenuBarController: NSObject, QueueSurface {
     let statusItem: NSStatusItem
-    let popover = NSPopover()
+    let panel: QueueMenuBarPanel
     let menu = NSMenu()
     private var observation: AnyCancellable?
-    private var pendingTitle: String?
+    private var keyObservation: AnyCancellable?
     private var mark = QueueBrand.Mark.idle
-    private var trackingObservations: [AnyCancellable] = []
-    private var menuTrackingDepth = 0
-    private var eventMonitor: Any?
-    private var globalMouseMonitor: Any?
-    private var isReplaying = false
-    /// Follows the notifications: NSApp.isActive also reads true after macOS declined an activation.
-    private var hasFocus = NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
-    var isMonitoringEvents: Bool { eventMonitor != nil || globalMouseMonitor != nil }
+    private var outsideClickMonitor: Any?
+    var isMonitoringEvents: Bool { outsideClickMonitor != nil }
     private var isTornDown = false
     private let store: QueueStore
-    let navigation = QueueNavigation()
-    /// True from `popoverWillShow` until the popover is closed, ahead of its close animation.
     private(set) var isVisible = false
     private let app: QueueAppRoutes
     private let updates: QueueUpdateStore?
@@ -187,19 +179,19 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     let installUpdate = NSMenuItem(title: "", action: #selector(installAvailableUpdate), keyEquivalent: "")
     let updateWaiting = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
-    init(store: QueueStore, statusItem: NSStatusItem? = nil, updates: QueueUpdateStore? = nil, app: QueueAppRoutes) {
+    init(store: QueueStore, statusItem: NSStatusItem? = nil, updates: QueueUpdateStore? = nil, app: QueueAppRoutes,
+         openJob: @escaping @MainActor (QueueJob) -> Void = { _ in }) {
         self.statusItem = statusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.store = store
         self.updates = updates
         self.app = app
+        let content = NSHostingView(rootView: MenuBarPanelView(store: store, updates: updates, app: app, openJob: openJob))
+        // The panel follows the content's height, so a job starting or finishing resizes it.
+        content.sizingOptions = [.intrinsicContentSize]
+        panel = QueueMenuBarPanel(content: content)
         super.init()
         store.surfaces.add(self)
-        // Transient popovers consume Control-clicks on the status button while
-        // shown. Own dismissal so every status-button gesture remains available.
-        popover.behavior = .applicationDefined
-        popover.delegate = self
-        popover.contentSize = NSSize(width: 500, height: 650)
-        popover.contentViewController = NSHostingController(rootView: QueuePanel(store: store, app: app, refreshesOnAppear: false, navigation: navigation, updates: updates))
+        panel.onCancel = { [weak self] in self?.closePanel() }
         if let button = self.statusItem.button {
             button.image = QueueBrand.image(.idle)
             button.imagePosition = .imageLeading
@@ -213,38 +205,23 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
         observation = store.snapshotPublisher.combineLatest(store.$error).sink { [weak self] snapshot, error in
             guard let self else { return }
             let presentation = QueueStatusPresentation(snapshot: snapshot, error: error)
-            // A wider or narrower title moves the anchored popover sideways, so hold it while shown.
-            // Digits are monospaced, so a title of the same length keeps its width.
-            if self.popover.isShown && self.statusItem.button?.title.count != presentation.title.count {
-                self.pendingTitle = presentation.title
-                // An idle title is blank; until close, zero counts avoid showing work that has ended.
-                if presentation.title.isEmpty, self.statusItem.button?.title.count == 5 { self.statusItem.button?.title = "0 · 0" }
-            } else {
-                self.pendingTitle = nil
-                self.statusItem.button?.title = presentation.title
-            }
+            self.statusItem.button?.title = presentation.title
             if self.mark != presentation.mark {
                 self.mark = presentation.mark
                 self.statusItem.button?.image = QueueBrand.image(presentation.mark)
             }
             self.statusItem.button?.setAccessibilityLabel(presentation.accessibilityLabel)
             self.statusItem.button?.toolTip = presentation.accessibilityLabel
+            // A wider or narrower title moves the status item; keep the panel under it.
+            if self.isVisible { DispatchQueue.main.async { self.positionPanel() } }
         }
-        // The popover deliberately survives another app taking focus (agent jobs launch browsers
-        // and simulators). Outside clicks, Escape and the status item still dismiss it.
-        trackingObservations = [
-            NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
-                .sink { [weak self] _ in self?.menuTrackingDepth += 1 },
-            NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)
-                .sink { [weak self] _ in
-                    guard let self else { return }
-                    self.menuTrackingDepth = max(0, self.menuTrackingDepth - 1)
-                },
-            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-                .sink { [weak self] _ in self?.hasFocus = true },
-            NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
-                .sink { [weak self] _ in self?.hasFocus = false }
-        ]
+        // Another window of this app taking key closes the panel. Another app taking focus does not:
+        // agent jobs launch browsers and simulators while the operator watches the panel.
+        keyObservation = NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .sink { [weak self] note in
+                guard let self, let window = note.object as? NSWindow, window !== panel, isVisible else { return }
+                closePanel()
+            }
     }
 
     private func buildMenu() {
@@ -270,7 +247,6 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
                 }
         }
         for action in QueueAppAction.allCases {
-            if action == .learnedWorkloads { menu.addItem(.separator()) }
             if action == .quit {
                 menu.addItem(.separator())
                 let explanation = NSMenuItem(title: QueueAppAction.quitExplanation, action: nil, keyEquivalent: "")
@@ -279,7 +255,7 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
                 menu.addItem(.separator())
             }
             let item = NSMenuItem(title: action.title, action: #selector(selectMenuAction(_:)),
-                                  keyEquivalent: action == .quit ? "q" : "")
+                                  keyEquivalent: action.keyEquivalent)
             item.target = self
             item.tag = action.rawValue
             item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
@@ -294,84 +270,10 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     func activate(_ activation: QueueStatusActivation) {
         guard !isTornDown else { return }
         switch activation {
-        case .primaryClick, .accessible: togglePopover()
+        case .primaryClick, .accessible: togglePanel()
         case .doubleClick: performAction(.openWindow)
         case .contextMenu: showContextMenu()
         }
-    }
-
-    private func handleLocalEvent(type: NSEvent.EventType, keyCode: UInt16, windowNumber: Int) -> Bool {
-        // Native and SwiftUI menus may track in separate windows. Let their
-        // selection/dismissal finish without destroying the originating popover.
-        guard menuTrackingDepth == 0 else { return false }
-        if type == .keyDown {
-            if keyCode == 53 && popover.isShown {
-                if !navigation.dismiss() { closePopover() }
-                return true
-            }
-        } else if windowNumber != statusItem.button?.window?.windowNumber {
-            if popover.isShown && windowNumber != popover.contentViewController?.view.window?.windowNumber { closePopover() }
-        }
-        return false
-    }
-
-    /// A click that activates the app closes the menu it opened. When another app has focus,
-    /// activate first and then send the click again.
-    private func replayAfterActivation(_ location: NSPoint, _ flags: NSEvent.ModifierFlags, windowNumber: Int) -> Bool {
-        if isReplaying { isReplaying = false; return false }
-        guard !hasFocus, menuTrackingDepth == 0, popover.isShown,
-              windowNumber == popover.contentViewController?.view.window?.windowNumber else { return false }
-        NSApp.activate()
-        Task {
-            // If macOS declines, the click still goes through after a second.
-            let deadline = ContinuousClock.now + .seconds(1)
-            while !hasFocus && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
-            // Like any click, it counts when the button is released.
-            while NSEvent.pressedMouseButtons & 1 != 0 && isVisible { try? await Task.sleep(for: .milliseconds(10)) }
-            guard isVisible, menuTrackingDepth == 0, !isReplaying,
-                  windowNumber == popover.contentViewController?.view.window?.windowNumber else { return }
-            let events = [NSEvent.EventType.leftMouseDown, .leftMouseUp].compactMap {
-                NSEvent.mouseEvent(with: $0, location: location, modifierFlags: flags,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil,
-                    eventNumber: 0, clickCount: 1, pressure: $0 == .leftMouseDown ? 1 : 0)
-            }
-            guard events.count == 2 else { return }
-            // The monitor sees the copy too and must let it pass.
-            isReplaying = true
-            for event in events { NSApp.postEvent(event, atStart: false) }
-        }
-        return true
-    }
-
-    private func startMonitoringEvents() {
-        guard eventMonitor == nil else { return }
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
-            let type = event.type
-            let keyCode = type == .keyDown ? event.keyCode : 0
-            let windowNumber = event.windowNumber
-            let location = event.locationInWindow
-            let flags = event.modifierFlags
-            let suppress = MainActor.assumeIsolated {
-                guard let self else { return false }
-                return self.handleLocalEvent(type: type, keyCode: keyCode, windowNumber: windowNumber)
-                    || (type == .leftMouseDown && self.replayAfterActivation(location, flags, windowNumber: windowNumber))
-            }
-            return suppress ? nil : event
-        }
-        // An accessory app can show its popover without becoming active. In
-        // that state an outside click produces no local event or deactivation.
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.menuTrackingDepth == 0 else { return }
-                self.closePopover()
-            }
-        }
-    }
-
-    private func stopMonitoringEvents() {
-        isReplaying = false
-        if let eventMonitor { NSEvent.removeMonitor(eventMonitor); self.eventMonitor = nil }
-        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor); self.globalMouseMonitor = nil }
     }
 
     @objc private func installAvailableUpdate() { app.installUpdate() }
@@ -382,55 +284,59 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     }
 
     private func performAction(_ action: QueueAppAction) {
-        closePopover()
+        closePanel()
         app.perform(action)
     }
 
-    private func togglePopover() {
-        if popover.isShown { closePopover(); return }
-        guard let button = statusItem.button else { return }
-        NSApp.activate()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+    private func togglePanel() {
+        if isVisible { closePanel(); return }
+        isVisible = true
+        positionPanel()
+        // Key without activation: the app stays in the background and nothing it opens is dismissed by an activation.
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        startMonitoringClicks()
+        store.appear()
+    }
+
+    /// Places the panel under the status item, inside the screen, sized to its content.
+    func positionPanel() {
+        guard let button = statusItem.button, let window = button.window else { return }
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let size = panel.contentView?.fittingSize ?? panel.frame.size
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? anchor
+        let height = min(size.height, visible.height - 8)
+        let x = min(max(anchor.midX - size.width / 2, visible.minX + 8), visible.maxX - size.width - 8)
+        panel.setFrame(NSRect(x: x, y: anchor.minY - height - 4, width: size.width, height: height), display: true)
+    }
+
+    private func startMonitoringClicks() {
+        guard outsideClickMonitor == nil else { return }
+        // The panel never activates the app, so a click in another app reaches only a global monitor.
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closePanel() }
+        }
     }
 
     private func showContextMenu() {
-        closePopover()
+        closePanel()
         guard let button = statusItem.button else { return }
         menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.bounds.minY), in: button)
     }
 
-    func closePopover() {
-        popover.performClose(nil)
-        releaseVisibleSurface()
-    }
-
-    func popoverWillShow(_ notification: Notification) {
-        guard !isVisible else { return }
-        isVisible = true
-        startMonitoringEvents()
-        store.appear()
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        if !popover.isShown {
-            navigation.decline()
-            releaseVisibleSurface()
-        }
-    }
-
-    private func releaseVisibleSurface() {
-        stopMonitoringEvents()
-        if let pendingTitle { statusItem.button?.title = pendingTitle; self.pendingTitle = nil }
+    func closePanel() {
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor); self.outsideClickMonitor = nil }
+        guard isVisible else { return }
         isVisible = false
+        panel.orderOut(nil)
     }
 
     func tearDown() {
         guard !isTornDown else { return }
         isTornDown = true
-        closePopover()
+        closePanel()
         observation = nil
-        trackingObservations = []
+        keyObservation = nil
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 }

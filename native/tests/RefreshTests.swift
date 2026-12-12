@@ -515,8 +515,8 @@ struct RefreshTests {
             ($0.queuePosition ?? Int.max, $0.id) < ($1.queuePosition ?? Int.max, $1.id)
         }
         try check(largeStore.snapshot?.jobs == jobs && largeStore.running == jobs.filter(\.isRunning) &&
-                  largeStore.waiting == expectedWaiting && largeStore.recent == Array(jobs.suffix(30).prefix(12)),
-                  "Large prepared snapshot atomically preserves source, queue position, tie, and recent order")
+                  largeStore.waiting == expectedWaiting && largeStore.finished == Array(jobs.suffix(30).reversed()),
+                  "Large prepared snapshot atomically preserves source, queue position, tie, and newest-first finished order")
         let unchangedPrepared = try await PreparedQueueSnapshot.decode(largeData, comparedTo: large)
         try check(unchangedPrepared == nil, "Off-main comparison suppresses unchanged prepared snapshots")
 

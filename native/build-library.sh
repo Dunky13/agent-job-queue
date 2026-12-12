@@ -6,7 +6,7 @@ source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 output=${1:?Usage: native/build-library.sh OUTPUT_DIRECTORY ARCHITECTURE release|test}
 architecture=${2:?Usage: native/build-library.sh OUTPUT_DIRECTORY ARCHITECTURE release|test}
 sources=()
-for directory in Shell Components Client Queue Learning Settings MenuBar Setup Updates; do
+for directory in Shell Components Client Queue Learning System Settings MenuBar Setup Updates; do
   sources+=("$source_dir/$directory"/*.swift)
 done
 # Sparkle.framework comes from the pinned, checksum-verified download; callers may export SPARKLE_DIR.

@@ -838,7 +838,8 @@ private enum LearningConfirmation: Identifiable {
 
 struct LearningWindow: View {
     @ObservedObject var store: LearningStore
-    var onDone: () -> Void
+    /// Closes a separate window; nil inside the main window, which has no Done button.
+    var onDone: (() -> Void)? = nil
     @State private var confirmation: LearningConfirmation?
     @State private var choosingTarget = false
     @State private var pickingSelection = false
@@ -855,7 +856,7 @@ struct LearningWindow: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+                if let onDone { Button("Done", action: onDone).keyboardShortcut(.defaultAction) }
             }.padding(20)
             Divider()
             if !store.mergeSelection.isEmpty {

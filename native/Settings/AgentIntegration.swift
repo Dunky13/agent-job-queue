@@ -89,7 +89,8 @@ final class AgentIntegrationStore: ObservableObject {
 
 struct AgentIntegrationSettings: View {
     @ObservedObject var store: AgentIntegrationStore
-    var onDone: () -> Void
+    /// Closes a separate window; nil inside the main window, which has no Done button.
+    var onDone: (() -> Void)? = nil
     @State private var showInstructions = false
 
     var body: some View {
@@ -157,8 +158,10 @@ struct AgentIntegrationSettings: View {
             HStack {
                 if store.isBusy { ProgressView().controlSize(.small); Text("Updating…").font(.caption) }
                 Spacer()
-                Button(store.hasChanges || store.snapshot?.runners.contains(where: \.configured) != true ? "Not now" : "Done",
-                       action: onDone).disabled(store.isBusy)
+                if let onDone {
+                    Button(store.hasChanges || store.snapshot?.runners.contains(where: \.configured) != true ? "Not now" : "Done",
+                           action: onDone).disabled(store.isBusy)
+                }
                 Button("Save instructions") { store.save() }.buttonStyle(.borderedProminent).disabled(!store.canSave)
             }.padding(18)
         }.background(Color(nsColor: .windowBackgroundColor))

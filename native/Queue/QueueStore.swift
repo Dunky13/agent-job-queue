@@ -8,7 +8,8 @@ struct PreparedQueueSnapshot: Sendable {
     let snapshot: QueueSnapshot
     let running: [QueueJob]
     let waiting: [QueueJob]
-    let recent: [QueueJob]
+    /// Every finished job the status reports, newest first.
+    let finished: [QueueJob]
 
     init(_ snapshot: QueueSnapshot) {
         self.snapshot = snapshot
@@ -16,7 +17,9 @@ struct PreparedQueueSnapshot: Sendable {
         waiting = snapshot.jobs.filter(\.isWaiting).sorted {
             ($0.queuePosition ?? Int.max, $0.id) < ($1.queuePosition ?? Int.max, $1.id)
         }
-        recent = Array(snapshot.jobs.lazy.filter { !$0.isRunning && !$0.isWaiting }.prefix(12))
+        finished = snapshot.jobs.filter { !$0.isRunning && !$0.isWaiting }
+            .map { ($0.finishedAt.flatMap(parseDate) ?? .distantPast, $0) }
+            .sorted { ($0.0, $0.1.id) > ($1.0, $1.1.id) }.map(\.1)
     }
 
     static func decode(_ data: Data, comparedTo previous: QueueSnapshot?) async throws -> Self? {
@@ -77,7 +80,7 @@ final class QueueStore: ObservableObject {
 
     var running: [QueueJob] { prepared?.running ?? [] }
     var waiting: [QueueJob] { prepared?.waiting ?? [] }
-    var recent: [QueueJob] { prepared?.recent ?? [] }
+    var finished: [QueueJob] { prepared?.finished ?? [] }
     var isPaused: Bool { QueueAction.resume.isAllowed(in: snapshot) }
     var actionsDisabled: Bool { isRefreshing || isMutating || error != nil }
     func start() {

@@ -27,19 +27,19 @@ Every requirement maps to a section, a PR and an acceptance check. A PR in brack
 | R5 | User-set headroom | 5.1 | 3a (5b) | `agent-heavy settings set headroom.memory 10` changes the reserve used by the next decision. Go and CLI tests. |
 | R6 | Swap | 5.4 | 3a | Simulated host samples engage and release the brake with the stated thresholds and hysteresis, including the restart case; swap used never counts as free memory. Go test. |
 | R7 | Browse and filter learning, merge and split | 9.4 | 5b, 5c | Native UI test: filter by project, operation, tool, tag and confidence; dragging a workload onto a group merges after confirmation; dragging one out splits; keyboard paths exist. Playwright: the dashboard does the same with buttons. |
-| R8 | Reconsider UI and settings | 9 | 5a, 5b | A four-section shell replaces five windows. Before and after screenshots, and the owner walkthrough of a 5a build. |
+| R8 | Reconsider UI and settings | 9 | 5a, 5b | One window with Queue, Learning, System and Settings replaces five windows. Before and after screenshots, and the owner walkthrough of a 5a build. |
 | R9 | Project as a grouping | 3.2 | 3b (5b) | The same command in two repositories never auto-groups; project is a tag and a filter. Go test. |
 | R10 | Detect parameters that change resource use | 3.4 | 3b (5b) | Synthetic histories are flagged or not per the rule at its boundaries. Estimates stop borrowing across a significant feature. Go tests. |
 | R11 | Adaptive runs at least the parallel limit | 5.3 | 3a | With limit 2, memory pressure critical and the swap brake engaged, two queued jobs both start. Real-daemon test. |
 | R12 | Queue-length advice in every mode | 6 | 3c (5b) | Synthetic observation windows produce raise, lower and keep advice, and the other-apps flag, per the rule. No code path changes the limit by itself. Go tests. |
 | R13 | Identify apps using resources and suggest actions | 7 | 4a (5b) | Fixture and real captured, sanitised `ps` output group into the documented categories with their suggestions; no arguments leave the parser. Go tests. |
 | R14 | Consented LLM help | 8 | 4c (5b) | A fake harness round trip: preview, consent, run, strict parse, apply one suggestion through a revision-checked mutation. Redaction test. No-tools presets verified. A non-TTY `assist run` refuses. |
-| R15 | Clearer recent list | 9.3 | 5a | The Finished section has a subtitle, outcome words and filters. Screenshot and UI test. |
+| R15 | Clearer recent list | 9.3 | 5a | The Finished section has a subtitle, outcome words, run time and finish time, newest first. Screenshot and native snapshot test. |
 | R16 | Show learned tags | 9.3, 9.4 | 5a, 5b (wire 1a, 3b) | Job and workload rows render tag chips from the wire fixture. Snapshot and Playwright tests. |
 | R17 | Cog menu flashes on first click | 9.7 | 5a | Verified fixed by #112 (build 382+). 5a replaces the popover with a non-activating panel whose gear is a button; `verifySettingsFirstClick` retargeted to the panel passes. |
 | R18 | Keep DMG and updater | 10 | 2 | Sparkle, the feed and the DMG are unchanged; `scripts/test-dmg.sh`, the installer test and `UpdateTests` pass. |
 | R19 | Non-destructive updates without waiting for an empty queue | 10 | 2 | Real-daemon test: a running job survives a daemon stop and restart with a valid marker, the queue is not paused, and the attached caller gets the job's own exit code and full output. |
-| R20 | Modern feel, permissions | 9.1, 9.8 | 5a | Materials, unified toolbar, sidebar, motion with Reduce Motion, command palette, Dock icon while the window is open, permissions card. Screenshots, UI tests and the owner walkthrough. |
+| R20 | Modern feel, permissions | 9.1, 9.8 | 5a | Materials, unified title bar, sidebar, motion with Reduce Motion, Dock icon while the window is open, permissions card. Screenshots, UI tests and the owner walkthrough. |
 | R21 | A settings option | 9.6 | 5b (CLI 3a) | The Settings section opens with Command-comma and from the panel gear. Every setting round-trips through `agent-heavy settings`. |
 | R22 | Coherent UI across surfaces | 9.2, 9.9 | 5a to 5c | One token and component set; the dashboard uses the same four sections and copy. Screenshot comparison. |
 | R23 | Clear click flow | 9.2 | 5a to 5c | One rule: a row click opens detail; actions are trailing buttons, the context menu and keys. UI tests per list. |
@@ -435,26 +435,25 @@ The learning identity's incidental environment prefixes (`profiles_identity.go:4
 
 The app stays AppKit-hosted SwiftUI built with plain `xcrun swiftc` (`native/build-library.sh`, `native/build.sh`): Swift 6, deployment target macOS 15, no Xcode project and no asset catalogs. CI and distribution build with Xcode 16.4, which has the macOS 15 SDK. The shell therefore uses `NSVisualEffectView` and SwiftUI materials. Liquid Glass waits for a toolchain bump (section 14).
 
-One main window replaces the queue, learning, updates, integration and remote windows (`WindowCoordinator.swift:90`).
+One main window replaces the queue, learning, updates, integration and remote windows.
 
-- **Chrome**: a full-size content view, a transparent title bar, a unified `NSToolbar` and frame autosave.
-- **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning**, **System** and **Settings**, plus a collapsible inspector column for the selected item's detail.
-- **Toolbar**: a live status pill (running, waiting, mode, plus brake or pressure state when active), Pause or Resume, a search field scoped to the section, and the command palette button.
-- **Setup window**: the setup diagnostic window (`AgentBootstrap.swift`) stays separate, because it runs before the queue exists.
+- **Chrome**: a full-size content view, a unified title bar that SwiftUI fills through `NSHostingController` scene bridging, and frame autosave.
+- **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning** and **System**, and a **Settings** group with Agents, Phone access, About and updates, and Permissions. Queue shows the selected job's detail in an inspector column.
+- **Queue controls**: the status pill (running, paused, draining or unavailable, with the counts), the parallel limit, scheduling mode, drain and refresh sit above the Queue lists, with the memory and CPU meters. Resume and Stop draining are banners in the list, as in the panel.
+- **Setup window**: the setup diagnostic window (`Setup/AgentBootstrap.swift`) stays separate, because it runs before the queue exists.
 
 Behaviour:
 
-- **Activation**: the app stays `.accessory` while no main window is open. Opening the main window first calls `setActivationPolicy(.regular)`, then explicitly calls `NSApp.activate()` and `makeKeyAndOrderFront`. The policy switch alone neither activates the app nor brings the window forward, and without these calls the window can open behind the frontmost app. Closing the last main window switches back to `.accessory`, which takes no activation call.
-- **Reopen**: a reopen from Finder or the Dock (`applicationShouldHandleReopen`) shows the main window, and so does the first launch after setup completes. A launch as a login item stays menu-bar-only.
-- **Motion**: one shared spring (`.snappy(duration: 0.25)`), disabled under Reduce Motion. It animates row insertion and removal, section changes and inspector toggles. Counts use `.contentTransition(.numericText())`.
-- **Command palette**: Command-K opens a material overlay listing every action from one registry, the existing `QueueAppAction` and `QueueActions.swift` extended. The same registry builds the main menu, toolbar, context menus and the panel, so names and shortcuts match everywhere.
+- **Activation**: the app stays `.accessory` while no main window is open. Opening the main window first calls `setActivationPolicy(.regular)`, then explicitly calls `NSApp.activate()` and `makeKeyAndOrderFront`. The policy switch alone neither activates the app nor brings the window forward, and without these calls the window can open behind the frontmost app. Closing the main window switches back to `.accessory`, which takes no activation call.
+- **Reopen**: a reopen from Finder or the Dock (`applicationShouldHandleReopen`) shows the main window, and so does a launch whose open-application event comes from Finder, the Dock or `open`. A launch as a login item, or a direct exec as in the test fixtures, stays menu-bar-only.
+- **Motion**: one shared spring (`Theme.motion`, `.snappy(duration: 0.25)`), disabled under Reduce Motion. It animates row insertion and removal, banners, the inspector and meters. Counts use `.contentTransition(.numericText())`.
+- **Actions**: `QueueAppAction` (Open Agent Queue, Settings…, Quit) builds the status item's menu and the main menu, so names and shortcuts match. Settings opens with Command-comma, from the panel gear and from both menus.
 
 **Owner walkthrough.** PR 5a's acceptance includes a walkthrough by the owner of a 5a build, installed locally. It covers:
 
 - opening the app from Finder and from the menu bar;
 - the panel's first click while another app is focused;
 - navigating Queue and the inspector;
-- the command palette;
 - Dock and Command-Tab presence;
 - Reduce Motion.
 
@@ -464,15 +463,15 @@ The owner's notes are fixed or explicitly deferred before 5b starts.
 
 Every list uses one click model (R23):
 
-- **Row click or Return** selects the row and opens its detail in the inspector. In the menu bar panel it opens the main window at that detail.
-- **Actions** are explicit trailing buttons with an icon and help text. They are visible on hover, focus or selection, and always available from the context menu and the keyboard. Rows contain no `Menu` controls.
-- **Row states**: hover shows a quaternary fill, a press scales the row to 0.98, selection uses the accent fill, and focus shows the system focus ring. Destructive actions confirm in a sheet.
+- **Row click** opens its detail: in the main window, the inspector; in the menu bar panel, the main window at that detail.
+- **Actions** are explicit trailing buttons with an icon, help text and an accessible name, and the same actions are in the row's context menu. Rows contain no `Menu` controls.
+- **Row states**: hover shows a quaternary fill, a press scales the row to 0.98 (not under Reduce Motion), selection uses the accent fill, and keyboard focus shows the system focus ring. Start now and Cancel confirm in a card over the list.
 - **Drag and drop** exists only in native Learning (section 9.4), always with a keyboard equivalent.
 
 Shared code lives in `native/Components/`:
 
-- **Theme**: spacing 4, 8, 12, 16 and 24; radius 6 and 10; row heights 32 and 44; semantic text styles only; `.monospacedDigit()` for numbers; semantic status colors; the motion constant.
-- **Components**: `ListRow` with a trailing actions slot, `StatusGlyph`, `TagChip`, `Meter` (the headroom bar), `SectionCard`, `EmptyState` (a symbol, one sentence and a copyable `agent-heavy run` snippet), `ConfirmSheet`, `Toast` and `CommandPalette`.
+- **Theme**: spacing 4, 8, 12, 16 and 24; radius 6 and 10; the panel width; semantic text styles only; `.monospacedDigit()` for numbers; semantic status colors from the job; the motion constant.
+- **Components**: `ClickableRow` with `RowAction` trailing buttons, `StatusGlyph`, `TagChip` and `TagRow`, `Meter` and `HostMeters`, `StatusPill`, `SectionHeader` and `EmptyState` (a symbol, one sentence and, in Queue, a copyable `agent-heavy run` snippet). The job row content (`Queue/JobRows.swift`) is shared by the window and the panel.
 
 The dashboard defines the same tokens as CSS custom properties (`--space-1` to `--space-5`, `--radius-s`, `--radius-m`) and uses the same component class names. This section's token list is canonical for both.
 
@@ -480,17 +479,17 @@ The dashboard defines the same tokens as CSS custom properties (`--space-1` to `
 
 Three sections, each with a one-line subtitle:
 
-- **Running**, "Jobs running now": elapsed time against predicted duration, and live memory against the prediction.
-- **Waiting**, "In start order": each row shows why the job waits, in the admission reason's words.
-- **Finished**, "Last 24 hours, newest first". It replaces "Recent", which showed the first 12 non-active jobs (`AgentQueue.swift:619`). Rows show the outcome as a word and a glyph (Succeeded, Failed with its exit code, Cancelled, Lost), the label, the duration and the finish time. Filter chips: All, Failed, Cancelled. **Show older** pages further back.
+- **Running**, "Jobs running now": the elapsed time against the predicted duration, and live memory against the prediction.
+- **Waiting**, "In start order": the position, why the job waits in the admission reason's words, and its memory estimate.
+- **Finished**, "Newest first". It replaces "Recent", which showed the first 12 non-active jobs in ID order. It lists every finished job the status reports (the daemon's last 30), sorted by finish time. Rows show the outcome as a word in its colour next to the glyph (Succeeded, Failed with its exit code, Cancelled, Released, or the state's own word such as Expired), how long the job ran and when it finished.
 
-Every row shows tag chips: project, operation, parameter set and cache state. Trailing actions:
+Every row shows its labels as chips: the learned workload group first, accented, then project, branch, a non-default lane, and Lease for leases. Tags from PR 3b join this row. Trailing actions:
 
 - Running: Cancel.
-- Waiting: Run next, Start now, Cancel.
+- Waiting: Run next, Start now, Cancel. Move to end is in the context menu.
 - Finished: Open log.
 
-The inspector shows the command summary, timing, prediction against observed peaks, the admission reason, the log tail, and a workload link that opens Learning at that workload. It reuses the existing `JobDetail` content.
+The inspector shows the existing `JobDetail`: the command summary, timing, prediction against observed use, the admission reason, a link that opens Learning at the workload, and the log tail.
 
 ### 9.4 Learning section (R7, R16)
 
@@ -534,23 +533,20 @@ Every control calls `agent-heavy settings`, `limit`, `scheduling`, `agents` or `
 
 ### 9.7 Menu bar panel (R17, D6)
 
-#112 fixed the cog flash in build 382 and later. The installed build 369 predates that fix. PR 5a still replaces the `NSPopover` and its event machinery (`replayAfterActivation`, the local and global monitors and `menuTrackingDepth`, `AgentQueue.swift:1235-1303`) with a non-activating panel:
+#112 fixed the cog flash in build 382 and later. The installed build 369 predates that fix. PR 5a still replaces the `NSPopover` and its event machinery (`replayAfterActivation`, the local and global monitors and `menuTrackingDepth`) with a non-activating panel:
 
-- **Window**: an `NSPanel` subclass with `.nonactivatingPanel`, `canBecomeKey` true and `hidesOnDeactivate` false, positioned under the status item.
-- **Dismissal**: one global mouse monitor closes it on an outside click.
-- **Size**: sized to its content, 360 points wide and at most 520 tall.
-- **Contents**: the status pill, memory and CPU meters, up to 5 running rows, the waiting count, Pause or Resume, **Open Agent Queue**, and a gear **button** that opens Settings. It has no SwiftUI `Menu`, so no activation can dismiss one.
+- **Window**: an `NSPanel` subclass (`MenuBar/MenuBarPanel.swift`) with `.nonactivatingPanel`, `canBecomeKey` true and `hidesOnDeactivate` false, on a popover material with rounded corners, positioned under the status item.
+- **Dismissal**: one global mouse monitor closes it on a click in another app; another window of this app becoming key, Escape and the status item also close it. Another app taking focus does not.
+- **Size**: 360 points wide and sized to its content; the job list scrolls past 400 points.
+- **Contents**: the status pill, memory and CPU meters, the Resume and drain banners, up to 5 running rows, the waiting count as a row that opens the main window, **Open Agent Queue**, the install-update button while one waits, and a gear **button** that opens Settings. It has no SwiftUI `Menu`, so no activation can dismiss one.
 
-The right-click `NSMenu` with the update items stays. `verifySettingsFirstClick` in `native/tests/MenuBarUITests.swift` is retargeted to the panel's gear and job rows.
+The right-click `NSMenu` with the update items stays. `verifySettingsFirstClick` in `native/tests/MenuBarUITests.swift` is retargeted to the panel's gear.
 
 ### 9.8 Permissions (R20)
 
-The app requests nothing at launch. Settings > Permissions shows:
+The app requests nothing at launch. Settings > Permissions explains that macOS may attribute privacy prompts from queued commands to Agent Queue and opens Privacy & Security.
 
-- the login item state from `SMAppService` (existing `AgentServices.swift`);
-- an explanation that macOS may attribute privacy prompts from queued commands to Agent Queue.
-
-`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, Downloads, removable and network volumes, and Apple Events. PR 5a verifies the attribution with a job that lists `~/Documents`. Notifications are not added.
+`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, removable and network volumes, and Apple Events. Downloads keeps no usage string, because `verify-app` refuses one (the app no longer writes there); macOS still asks with its own wording. Notifications are not added. The login item state moves into Settings in PR 5b.
 
 ### 9.9 Web dashboard (PR 5c)
 
@@ -565,7 +561,7 @@ The assist command, the runner registry and Ask agent are absent, because a remo
 
 ### 9.10 Source layout
 
-PR 5a moves `native/*.swift` into `native/{App,Components,Queue,Learning,System,Settings,MenuBar,Setup,Updates,Client}/`. `build-library.sh` and `native/tests/build-test.sh` list those directories explicitly instead of the flat glob. Stores touched by the move adopt `@Observable`. User-visible renames from the glossary drift ("profile" to "group", "reservation" to "minimum") land in 5a for native copy and in 5c for the dashboard.
+PR 5a moves `native/*.swift` into `native/{Shell,Components,Client,Queue,Learning,System,Settings,MenuBar,Setup,Updates}/` and splits `AgentQueue.swift` along them. The app-level code is in `Shell`, not `App`, because `native/app` holds the entry point and the two names collide on a case-insensitive volume. `build-library.sh` lists those directories explicitly instead of the flat glob. The stores keep `ObservableObject`; moving them to `@Observable` is a separate refactor. User-visible renames from the glossary drift ("profile" to "group", "reservation" to "minimum") land in 5b for native Learning and in 5c for the dashboard.
 
 ## 10. In-place updates (R18, R19, D5)
 
@@ -832,11 +828,12 @@ The stack merges in table order. "Parallel with" means development can start at 
 ### PR 5a: `feat(app): single-window shell, Queue and menu bar panel`
 
 - **Scope**: sections 9.1 to 9.3 and 9.7 to 9.10. ADR 0008 is accepted.
+- **Not built, as unnecessary for R15 to R17 and R20 to R23**: the command palette, a toolbar search field, a Pause control (Resume stays), Finished filter chips and paging past the status window, and a Dock icon setting.
 - **Tests**:
   - Native snapshot tests through `NativeSnapshotRenderer`.
   - Menu bar UI tests on the panel.
   - Activation tests for the policy switch.
-  - Bootstrap UI tests, unchanged.
+  - Bootstrap UI tests, retargeted from the popover to the panel.
 - **Acceptance**: the owner walkthrough (section 9.1).
 - **Evidence**: before and after screenshots at matching states and sizes (busy and empty queue, panel), in the PR description, not Git.
 - **Risks**: size, no Xcode previews, and the macOS 15 SDK ceiling.

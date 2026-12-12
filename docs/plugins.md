@@ -162,7 +162,7 @@ Additive only. `agent-heavy status --json` gains:
 
 The Go types in `internal/wire` are the contract. `agent-heavy status --json` and the simulated dashboard both produce them, and the daemon's private state is a separate shape. `native/tests/fixtures/queue.json` and `status-variants.json` are generated from the real producer, and a Go test fails when they are stale. The Swift decoder tests, the dashboard schema tests and the browser tests read those files. The Swift and Zod consumer types stay in their own languages.
 
-After changing the contract, regenerate the fixtures and update every consumer together: the Swift decoders in `native/AgentQueue.swift`, the dashboard schema in `remote/static/schema.mjs`, and the live handover payload.
+After changing the contract, regenerate the fixtures and update every consumer together: the Swift decoders in `native/Client/QueueModels.swift`, the dashboard schema in `remote/static/schema.mjs`, and the live handover payload.
 
 ```sh
 go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update

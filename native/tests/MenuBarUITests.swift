@@ -15,10 +15,6 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var trackedMenu: NSMenu?
     private var childSelections = 0
     private var outsideClicks = 0
-    private var footerMenuOpenCount = 0
-    private var footerMenuEndCount = 0
-    private var footerMenuClosedEarly = false
-    private var footerMenu: NSMenu?
     private let applicationMenuDelegate = AppDelegate()
     private let fixture = QueueFixture(arguments: CommandLine.arguments)
     private lazy var coordinator = fixture.coordinator()
@@ -71,28 +67,6 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     @objc private func selectChildMenu(_ sender: NSMenuItem) { childSelections += 1 }
     @objc private func selectOutsideButton(_ sender: NSButton) { outsideClicks += 1 }
-
-    @objc private func footerMenuBeganTracking(_ notification: Notification) {
-        guard let menu = notification.object as? NSMenu, menu !== controller?.menu else { return }
-        footerMenuOpenCount += 1
-        footerMenu = menu
-        // Long enough to catch a late activation closing the menu right after it opens.
-        let timer = Timer(timeInterval: 0.8, target: self,
-                          selector: #selector(closeFooterMenu(_:)), userInfo: nil, repeats: false)
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    @objc private func footerMenuEndedTracking(_ notification: Notification) {
-        guard let menu = notification.object as? NSMenu, menu !== controller?.menu else { return }
-        footerMenuEndCount += 1
-        if footerMenu != nil { footerMenuClosedEarly = true }
-    }
-
-    @objc private func closeFooterMenu(_ timer: Timer) {
-        let menu = footerMenu
-        footerMenu = nil
-        menu?.cancelTracking()
-    }
 
     private func check(_ passed: Bool, _ name: String) throws {
         results[name] = passed
@@ -149,47 +123,47 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         self.controller = controller
         coordinator.menuBarController = controller
         NSApp.mainMenu = applicationMenuDelegate.makeMainMenu()
-        controller.popover.animates = false
         controller.menu.delegate = self
         try await settle()
         try check(store.surfaces.visibleCount == 0 && !controller.isVisible && !controller.isMonitoringEvents,
-                  "hiddenPopoverStartsWithoutVisibleQueueSurfaceOrInputMonitor")
+                  "hiddenPanelStartsWithoutVisibleQueueSurfaceOrInputMonitor")
         try await verifySystemInteractions(controller)
         if CommandLine.arguments.contains("--interaction-regressions") { return }
         let interval = NSEvent.doubleClickInterval + 0.15
         try click()
         try await settle(0.03)
-        try check(controller.popover.isShown, "singleClickShowsRealPopoverImmediately")
+        try check(controller.isVisible && controller.panel.isVisible, "singleClickShowsRealPanelImmediately")
         try await settle()
         try check(store.surfaces.visibleCount == 1 && controller.isVisible && controller.isMonitoringEvents,
-                  "shownPopoverRegistersOneVisibleQueueSurfaceAndInputMonitor")
+                  "shownPanelRegistersOneVisibleQueueSurfaceAndInputMonitor")
         try click()
         try await settle(interval)
-        try check(!controller.popover.isShown, "singleClickClosesRealPopover")
+        try check(!controller.panel.isVisible, "singleClickClosesRealPanel")
         try check(store.surfaces.visibleCount == 0 && !controller.isVisible && !controller.isMonitoringEvents,
-                  "closedPopoverReleasesVisibleQueueSurfaceAndInputMonitor")
+                  "closedPanelReleasesVisibleQueueSurfaceAndInputMonitor")
 
         try click()
         try await settle(0.03)
         try click(count: 2)
         try await settle(interval)
-        try check(coordinator.windows[.queue]?.isVisible == true && !controller.popover.isShown
-            && actions == [.openWindow],
-                  "doubleClickOpensMainWindowWithoutStalePopover")
-        let queueWindow = coordinator.windows[.queue]
+        try check(coordinator.mainWindow?.isVisible == true && !controller.isVisible
+            && actions == [.openWindow] && NSApp.activationPolicy() == .regular,
+                  "doubleClickOpensMainWindowWithDockIconAndNoStalePanel")
+        let queueWindow = coordinator.mainWindow
         try check(store.surfaces.visibleCount == 1 && !controller.isVisible, "openQueueWindowIsTheOnlyVisibleQueueSurface")
         controller.activate(.accessible)
         try await settle()
-        try check(store.surfaces.visibleCount == 2, "popoverAndQueueWindowBothCountWhileShown")
-        controller.closePopover()
+        try check(store.surfaces.visibleCount == 2, "panelAndMainWindowBothCountWhileShown")
+        controller.closePanel()
         queueWindow?.close()
-        try check(store.surfaces.visibleCount == 0, "closedQueueWindowLeavesNoVisibleQueueSurface")
+        try check(store.surfaces.visibleCount == 0 && NSApp.activationPolicy() == .accessory,
+                  "closedMainWindowLeavesNoVisibleQueueSurfaceAndNoDockIcon")
         try await settle()
         try click()
         try await settle(0.03)
         try click(count: 2)
         try await settle(interval)
-        try check(coordinator.windows[.queue] === queueWindow && queueWindow?.isVisible == true,
+        try check(coordinator.mainWindow === queueWindow && queueWindow?.isVisible == true,
                   "doubleClickReopensClosedSingletonWindow")
         queueWindow?.miniaturize(nil)
         try await waitUntil { queueWindow?.isMiniaturized == true }
@@ -199,7 +173,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             controller.menu.performActionForItem(at: controller.menu.index(of: item))
         }
         try await waitUntil { queueWindow?.isVisible == true && queueWindow?.isMiniaturized == false }
-        try check(coordinator.windows[.queue] === queueWindow && queueWindow?.isVisible == true && queueWindow?.isMiniaturized == false,
+        try check(coordinator.mainWindow === queueWindow && queueWindow?.isVisible == true && queueWindow?.isMiniaturized == false,
                   "openWindowRestoresMiniaturizedSingleton")
         try check(store.surfaces.visibleCount == 1, "restoredQueueWindowCountsAsVisibleQueueSurface")
 
@@ -214,12 +188,12 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try await settle()
         controller.statusItem.button?.performClick(nil)
         try await settle(interval)
-        try check(controller.popover.isShown, "keyboardOrAccessibilityShowsPopoverImmediately")
+        try check(controller.isVisible, "keyboardOrAccessibilityShowsPanelImmediately")
         NSApp.postEvent(nonMouse, atStart: false)
         try await settle()
         controller.statusItem.button?.performClick(nil)
         try await settle()
-        try check(!controller.popover.isShown, "keyboardOrAccessibilityClosesPopover")
+        try check(!controller.isVisible, "keyboardOrAccessibilityClosesPanel")
 
         controller.activate(.accessible)
         try await settle()
@@ -227,53 +201,55 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try await settle(0.03)
         try click(count: 2)
         try await settle(interval)
-        try check(coordinator.windows[.queue] === queueWindow && !controller.popover.isShown,
-                  "doubleClickAlsoWorksWhenPopoverWasAlreadyOpen")
+        try check(coordinator.mainWindow === queueWindow && !controller.isVisible,
+                  "doubleClickAlsoWorksWhenPanelWasAlreadyOpen")
 
         try click()
         try await settle(0.03)
         menuSelection = .openWindow
         try click(secondary: true)
         try await settle(interval)
-        try check(menuOpenCount == 1 && coordinator.windows[.queue] === queueWindow && queueWindow?.isVisible == true
-            && !controller.popover.isShown,
+        try check(menuOpenCount == 1 && coordinator.mainWindow === queueWindow && queueWindow?.isVisible == true
+            && !controller.isVisible,
                   "secondaryClickNativeMenuOpensExistingWindow")
         try click()
         try await settle(0.03)
         try click(modifiers: .control)
         try await settle(interval)
-        try check(menuOpenCount == 2 && !controller.popover.isShown,
-                  "controlClickOpensNativeMenuWithoutStalePopover")
+        try check(menuOpenCount == 2 && !controller.isVisible,
+                  "controlClickOpensNativeMenuWithoutStalePanel")
         controller.activate(.accessible)
         try await settle()
         try click(secondary: true)
         try await settle(interval)
-        try check(menuOpenCount == 3 && !controller.popover.isShown,
-                  "secondaryClickOpensNativeMenuWhilePopoverIsShown")
+        try check(menuOpenCount == 3 && !controller.isVisible,
+                  "secondaryClickOpensNativeMenuWhilePanelIsShown")
         controller.activate(.accessible)
         try await settle()
         try click(modifiers: .control)
         try await settle(interval)
-        try check(menuOpenCount == 4 && !controller.popover.isShown,
-                  "controlClickOpensNativeMenuWhilePopoverIsShown")
-        try await verifyPopoverDismissal(controller)
+        try check(menuOpenCount == 4 && !controller.isVisible,
+                  "controlClickOpensNativeMenuWhilePanelIsShown")
+        try await verifyPanelDismissal(controller)
 
         let actionItems = controller.menu.items.filter { $0.action != nil }
-        try check(actionItems.map(\.title) == QueueAppAction.allCases.map(\.title), "nativeMenuMatchesSharedFooterActions")
+        try check(actionItems.map(\.title) == QueueAppAction.allCases.map(\.title), "nativeMenuMatchesSharedAppActions")
         try check(controller.menu.items.contains { $0.title == QueueAppAction.quitExplanation && !$0.isEnabled }
             && actionItems.last?.keyEquivalent == "q", "nativeMenuExplainsQuitAndKeepsQuitShortcut")
-        for action in QueueAppAction.settings + [.quit] {
+        for action in [QueueAppAction.settings, .quit] {
             guard let item = actionItems.first(where: { $0.tag == action.rawValue }) else {
                 throw ClientError.message("Missing native menu action")
             }
             controller.menu.performActionForItem(at: controller.menu.index(of: item))
             try await settle()
         }
-        try check([QueueWindowKind.learning, .updates, .integration, .remote].allSatisfy { coordinator.windows[$0]?.isVisible == true },
-                  "nativeSettingsSelectorsReachProductionWindowHandlers")
-        try check(actions.suffix(5) == QueueAppAction.settings + [.quit], "allSettingsAndInertQuitDispatchExactlyOnce")
-        // Each opened window loads through its own store; every one of those reads must arrive at the fixture.
-        for read: QueueClient.Command in [.remoteStatus, .agentsStatus, .version, .profilesHierarchy(limit: 100)] {
+        try check(coordinator.mainWindow?.isVisible == true && AppDestination.settings.contains(coordinator.shell.destination),
+                  "nativeSettingsSelectorReachesProductionWindowHandler")
+        try check(actions.suffix(2) == [.settings, .quit], "settingsAndInertQuitDispatchExactlyOnce")
+        // Each destination loads through its own store; every one of those reads must arrive at the fixture.
+        for (destination, read): (AppDestination, QueueClient.Command) in [(.agents, .agentsStatus), (.phoneAccess, .remoteStatus),
+                                                                          (.updates, .version), (.learning, .profilesHierarchy(limit: 100))] {
+            coordinator.shell.destination = destination
             await fixture.waitForRead(read)
         }
         try check(fixture.changes.isEmpty && fixture.desktopRequests.isEmpty,
@@ -294,8 +270,8 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         controller.activate(.primaryClick)
         controller.tearDown()
         try await settle(interval)
-        try check(!controller.popover.isShown && !controller.isMonitoringEvents,
-                  "teardownClosesPopoverAndRemovesEventMonitor")
+        try check(!controller.isVisible && !controller.isMonitoringEvents,
+                  "teardownClosesPanelAndRemovesEventMonitor")
         coordinator.menuBarController = nil
     }
 
@@ -326,46 +302,33 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try check(item.isHidden && separator.isHidden, "clearedUpdateHidesInstallItem")
     }
 
+    /// Pins the main window's chrome, that a closed window is the one that comes back, and the phone access surface.
     private func verifyWindows() async throws {
-        let resizable: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-        let expected: [(QueueWindowKind, QueueAppAction, String, NSSize, NSSize)] = [
-            (.queue, .openWindow, "Agent Queue", NSSize(width: 700, height: 760), NSSize(width: 490, height: 480)),
-            (.learning, .learnedWorkloads, "Learned Workloads", NSSize(width: 1000, height: 780), NSSize(width: 800, height: 550)),
-            (.updates, .updates, "About Agent Queue", NSSize(width: 620, height: 620), NSSize(width: 590, height: 500)),
-            (.integration, .integration, "Agent Integration", NSSize(width: 600, height: 720), NSSize(width: 520, height: 540)),
-            (.remote, .remoteAccess, "Remote Access", NSSize(width: 580, height: 780), NSSize(width: 500, height: 570))]
-        try check(expected.map(\.0) == QueueWindowKind.allCases, "everyWindowKindIsCovered")
-        for (kind, action, title, size, minimum) in expected {
-            guard let window = coordinator.windows[kind] else { throw ClientError.message("Missing \(title) window") }
-            try check(window.title == title, "\(title) window keeps its title")
-            try check(window.styleMask == resizable, "\(title) window keeps its style")
-            try check(window.identifier == nil, "\(title) window has no identifier")
-            try check(!window.isReleasedWhenClosed, "\(title) window survives closing")
-            try check(window.contentRect(forFrameRect: window.frame).size == size, "\(title) window opens at its content size")
-            // SwiftUI replaces the live minSize with one derived from its content, so check the factory with plain content.
-            try check(kind.spec.makeWindow(content: NSView()).minSize == minimum, "\(title) window applies its minimum size")
-            window.close()
-            try await settle()
-            coordinator.perform(action)
-            try await settle()
-            try check(coordinator.windows[kind] === window && window.isVisible, "\(title) window is reused after closing")
-        }
-        let remote = coordinator.windows[.remote]
-        try check(coordinator.remoteStore.surfaces.visibleCount == 1, "openRemoteWindowIsAVisibleRemoteSurface")
-        remote?.miniaturize(nil)
-        try await waitUntil { remote?.isMiniaturized == true }
-        try check(coordinator.remoteStore.surfaces.visibleCount == 0, "miniaturizedRemoteWindowLeavesNoVisibleRemoteSurface")
-        remote?.close()
+        guard let window = coordinator.mainWindow else { throw ClientError.message("Missing main window") }
+        try check(window.styleMask.isSuperset(of: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+            && window.toolbarStyle == .unified && !window.isReleasedWhenClosed, "mainWindowKeepsItsChrome")
+        window.close()
+        try await settle()
+        coordinator.perform(.settings)
+        try await settle()
+        try check(coordinator.mainWindow === window && window.isVisible && NSApp.activationPolicy() == .regular,
+                  "mainWindowIsReusedAfterClosing")
+        coordinator.shell.destination = .phoneAccess
+        try await settle()
+        try check(coordinator.remoteStore.surfaces.visibleCount == 1, "phoneAccessIsAVisibleRemoteSurface")
+        coordinator.shell.destination = .queue
+        try await settle()
+        try check(coordinator.remoteStore.surfaces.visibleCount == 0, "otherSectionsLeaveNoVisibleRemoteSurface")
+        window.close()
     }
 
     private func verifySystemInteractions(_ controller: QueueMenuBarController) async throws {
         guard CGPreflightPostEventAccess() else {
             let reason = "System click checks need existing event-posting permission for the invoking terminal; the fixture never requests it."
-            for name in ["settingsFixtureStartsWithShownPopover", "firstSettingsClickOpensMenu", "firstSettingsMenuStaysOpenUntilClosed",
-                         "firstSettingsMenuEndsTracking", "settingsFixtureLosesFocusWithPopoverOpen",
-                         "settingsClickOpensMenuAfterFocusLoss", "settingsMenuStaysOpenAfterFocusLoss",
-                         "externalClickStartsWithShownPopover",
-                         "externalClickReachesOwnedHelper", "externalClickDismissesPopoverWithoutApplicationDeactivation"] {
+            for name in ["settingsFixtureStartsWithShownPanel", "firstSettingsClickOpensSettings",
+                         "settingsFixtureLosesFocusWithPanelOpen", "settingsClickOpensSettingsAfterFocusLoss",
+                         "externalClickStartsWithShownPanel",
+                         "externalClickReachesOwnedHelper", "externalClickDismissesPanelWithoutApplicationDeactivation"] {
                 skippedChecks[name] = reason
                 print("SKIP \(name): \(reason)")
             }
@@ -378,56 +341,43 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try await verifyExternalClick(controller)
     }
 
+    /// The panel's gear is a button, never a menu: its first click opens Settings whether or not the app is active.
     private func verifySettingsFirstClick(_ controller: QueueMenuBarController) async throws {
-        NotificationCenter.default.addObserver(self, selector: #selector(footerMenuBeganTracking(_:)),
-            name: NSMenu.didBeginTrackingNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(footerMenuEndedTracking(_:)),
-            name: NSMenu.didEndTrackingNotification, object: nil)
-        defer {
-            NotificationCenter.default.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
-            NotificationCenter.default.removeObserver(self, name: NSMenu.didEndTrackingNotification, object: nil)
-            controller.closePopover()
-        }
+        defer { controller.closePanel(); coordinator.mainWindow?.close() }
         // Each hit target runs in a fresh fixture process. A previous system
         // click can grant activation to later activation requests.
         NSApp.deactivate()
         try await settle()
         try click()
         try await settle()
-        guard let view = controller.popover.contentViewController?.view, let window = view.window else {
-            throw ClientError.message("Settings first-click verification requires the real popover")
+        guard let view = controller.panel.contentView else {
+            throw ClientError.message("Settings first-click verification requires the real panel")
         }
-        // The popover reports shown before its window is on screen; a click posted earlier reaches the app below.
+        let window = controller.panel
         try await waitUntil { window.isVisible && window.occlusionState.contains(.visible) }
         let isFrontmost = { NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() }
-        // macOS may decline the popover's activation, so its first click must work either way.
         print("Settings fixture starts frontmost: \(isFrontmost())")
-        try check(controller.popover.isShown && window.isVisible && window.occlusionState.contains(.visible),
-                  "settingsFixtureStartsWithShownPopover")
-        let offset = CommandLine.arguments.contains("--settings-chevron") ? 25.0 : 40.0
-        let point = NSPoint(x: view.bounds.maxX - offset,
-                            y: view.isFlipped ? view.bounds.maxY - 22 : view.bounds.minY + 22)
-        // Records where the posted click landed, so an intermittent failure names its cause.
+        try check(controller.isVisible && window.isVisible && window.occlusionState.contains(.visible),
+                  "settingsFixtureStartsWithShownPanel")
+        // The gear sits in the header's trailing corner: 16 points of padding plus half its 22-point frame.
+        let point = NSPoint(x: view.bounds.maxX - 27, y: view.isFlipped ? view.bounds.minY + 23 : view.bounds.maxY - 23)
         var landed: [String] = []
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
-            landed.append(event.window === window ? "popover at \(event.locationInWindow)" : "another window")
+            landed.append(event.window === window ? "panel at \(event.locationInWindow)" : "another window")
             return event
         }
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        let before = actions.count
         try await postSystemClick(in: window, at: view.convert(point, to: nil))
-        // The system delivers the posted click asynchronously, later on a busy or freshly built host.
-        try await waitUntil { footerMenuOpenCount > 0 }
-        if footerMenuOpenCount != 1 {
-            FileHandle.standardError.write(Data("Settings click aimed at \(point) reached: \(landed.isEmpty ? "nothing in this app" : landed.joined(separator: ", ")); menus opened \(footerMenuOpenCount); app active \(NSApp.isActive)\n".utf8))
+        try await waitUntil { actions.count > before }
+        if actions.count == before {
+            FileHandle.standardError.write(Data("Settings click aimed at \(point) reached: \(landed.isEmpty ? "nothing in this app" : landed.joined(separator: ", ")); app active \(NSApp.isActive)\n".utf8))
         }
-        try check(footerMenuOpenCount == 1 && controller.popover.isShown,
-                  "firstSettingsClickOpensMenu")
-        // The queue ignores outside clicks while a menu tracks, so the next check needs this menu closed.
-        try await waitUntil { footerMenuEndCount == footerMenuOpenCount }
-        try check(footerMenuEndCount == footerMenuOpenCount, "firstSettingsMenuEndsTracking")
-        try check(!footerMenuClosedEarly, "firstSettingsMenuStaysOpenUntilClosed")
+        try check(Array(actions.dropFirst(before)) == [.settings] && coordinator.mainWindow?.isVisible == true,
+                  "firstSettingsClickOpensSettings")
+        coordinator.mainWindow?.close()
 
-        // The popover stays open when another app takes focus, so its first click there must work too.
+        // The panel stays open when another app takes focus, so its first click there must work too.
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
         helper.arguments = ["--focus-helper"]
@@ -437,15 +387,15 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             helper.waitUntilExit()
         }
         try await waitUntil { !NSApp.isActive && !isFrontmost() }
-        // A launching app may take focus a second time, which closes any open menu.
         try await settle(1.5)
-        try check(!NSApp.isActive && !isFrontmost() && controller.popover.isShown, "settingsFixtureLosesFocusWithPopoverOpen")
-        let opened = footerMenuOpenCount
+        controller.activate(.accessible)
+        try await waitUntil { window.isVisible && window.occlusionState.contains(.visible) }
+        try check(!NSApp.isActive && !isFrontmost() && controller.isVisible, "settingsFixtureLosesFocusWithPanelOpen")
+        let opened = actions.count
         try await postSystemClick(in: window, at: view.convert(point, to: nil))
-        try await waitUntil { footerMenuOpenCount > opened }
-        try check(footerMenuOpenCount == opened + 1, "settingsClickOpensMenuAfterFocusLoss")
-        try await waitUntil { footerMenuEndCount == footerMenuOpenCount }
-        try check(footerMenuEndCount == footerMenuOpenCount && !footerMenuClosedEarly, "settingsMenuStaysOpenAfterFocusLoss")
+        try await waitUntil { actions.count > opened }
+        try check(Array(actions.dropFirst(opened)) == [.settings] && coordinator.mainWindow?.isVisible == true,
+                  "settingsClickOpensSettingsAfterFocusLoss")
     }
 
     private func postSystemClick(in window: NSWindow, at point: NSPoint) async throws {
@@ -491,9 +441,9 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         }
         controller.activate(.accessible)
         try await settle()
-        let popoverOnScreen = { controller.popover.contentViewController?.view.window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false }
-        try await waitUntil(popoverOnScreen)
-        try check(controller.popover.isShown && popoverOnScreen(), "externalClickStartsWithShownPopover")
+        let panelOnScreen = { controller.panel.isVisible && controller.panel.occlusionState.contains(.visible) }
+        try await waitUntil(panelOnScreen)
+        try check(controller.isVisible && panelOnScreen(), "externalClickStartsWithShownPanel")
         // Click only the owned helper. Its nonactivating panel does not send
         // an application-deactivation notification to the queue fixture.
         guard let screen = NSScreen.screens.first else { throw ClientError.message("No fixture screen") }
@@ -506,18 +456,16 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             event.post(tap: .cghidEventTap)
         }
         // The helper and the queue's global monitor receive the posted click asynchronously.
-        try await waitUntil { FileManager.default.fileExists(atPath: clicked.path) && !controller.popover.isShown && !controller.isMonitoringEvents }
+        try await waitUntil { FileManager.default.fileExists(atPath: clicked.path) && !controller.isVisible && !controller.isMonitoringEvents }
         try check(FileManager.default.fileExists(atPath: clicked.path), "externalClickReachesOwnedHelper")
-        try check(!controller.popover.isShown && !controller.isMonitoringEvents,
-                  "externalClickDismissesPopoverWithoutApplicationDeactivation")
+        try check(!controller.isVisible && !controller.isMonitoringEvents,
+                  "externalClickDismissesPanelWithoutApplicationDeactivation")
     }
 
-    private func verifyPopoverDismissal(_ controller: QueueMenuBarController) async throws {
+    private func verifyPanelDismissal(_ controller: QueueMenuBarController) async throws {
         controller.activate(.accessible)
         try await settle()
-        guard let view = controller.popover.contentViewController?.view else {
-            throw ClientError.message("Popover has no content view")
-        }
+        guard let view = controller.panel.contentView else { throw ClientError.message("Panel has no content view") }
         let child = NSMenu(title: "Fixture child menu")
         child.autoenablesItems = false
         child.delegate = self
@@ -526,21 +474,16 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         child.addItem(item)
         child.popUp(positioning: nil, at: NSPoint(x: 20, y: 20), in: view)
         try await settle()
-        try check(childSelections == 1 && controller.popover.isShown,
-                  "childNativeMenuSelectionPreservesOriginatingPopover")
+        try check(childSelections == 1 && controller.isVisible, "childNativeMenuSelectionPreservesOriginatingPanel")
         guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window?.windowNumber ?? 0,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: controller.panel.windowNumber,
             context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else {
             throw ClientError.message("Could not create Escape fixture event")
         }
-        guard let job = coordinator.store.snapshot?.jobs.first else { throw ClientError.message("Fixture has no job") }
-        controller.navigation.show(job)
+        controller.panel.makeKey()
         NSApp.postEvent(escape, atStart: false)
         try await settle()
-        try check(controller.popover.isShown && controller.navigation.selected == nil, "escapeLeavesDetailsBeforePopover")
-        NSApp.postEvent(escape, atStart: false)
-        try await settle()
-        try check(!controller.popover.isShown, "escapeDismissesPopoverAfterChildMenuFinishes")
+        try check(!controller.isVisible, "escapeClosesPanel")
         let outside = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 150, height: 80),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         outside.isReleasedWhenClosed = false
@@ -550,47 +493,41 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         outside.orderFront(nil)
         controller.activate(.accessible)
         try await settle()
+        outside.makeKey()
         try postClick(in: outside, at: NSPoint(x: 75, y: 40))
         try await settle()
-        try check(!controller.popover.isShown && outsideClicks == 1,
-                  "outsideOwnedWindowClickDismissesWithoutConsumingClick")
+        try check(!controller.isVisible && outsideClicks == 1, "ownWindowTakingKeyDismissesWithoutConsumingClick")
         outside.close()
         controller.activate(.accessible)
         try await settle()
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         try await settle()
-        try check(controller.popover.isShown, "anotherAppTakingFocusKeepsPopoverOpen")
-        let shownTitle = controller.statusItem.button?.title
-        // A count change of the same length keeps the width, so it shows at once.
+        try check(controller.isVisible, "anotherAppTakingFocusKeepsPanelOpen")
         guard let before = fixture.snapshot else { throw ClientError.message("Fixture has no snapshot") }
-        for (running, waiting, title) in [(7, 8, "7 · 8"), (0, 0, "0 · 0")] {
+        for (running, waiting, title) in [(7, 8, "7 · 8"), (12, 0, "12 · 0"), (0, 0, "")] {
             fixture.snapshot = QueueSnapshot(updatedAt: title, queue: QueueSummary(status: before.queue.status, limit: before.queue.limit,
                 running: running, waiting: waiting, legacyOccupied: false), jobs: before.jobs, scheduler: before.scheduler)
             await coordinator.store.refresh()
             try await waitUntil { controller.statusItem.button?.title == title }
-            try check(controller.statusItem.button?.title == title, "statusTitleShows \(title) WhilePopoverShown")
+            try check(controller.statusItem.button?.title == title, "statusTitleShows '\(title)' WhilePanelShown")
         }
         fixture.snapshot = before
         await coordinator.store.refresh()
-        try await waitUntil { controller.statusItem.button?.title == shownTitle }
         // Fail the queue through a real read: a refresh already in flight reads again once it ends,
         // so no healthy answer can land after the error and clear it.
         let healthy = fixture.snapshot
         fixture.snapshot = nil
         await coordinator.store.refresh()
         try await waitUntil { coordinator.store.error != nil }
-        try check(coordinator.store.error != nil, "statusFixtureFailsThroughRead")
-        try check(shownTitle != "!" && controller.statusItem.button?.title == shownTitle, "statusTitleHoldsWidthWhilePopoverShown")
-        controller.closePopover()
-        try await settle()
-        try check(controller.statusItem.button?.title == "!", "heldStatusTitleAppliesOnClose")
+        try check(coordinator.store.error != nil && controller.statusItem.button?.title == "!",
+                  "statusFixtureFailsThroughReadAndShowsAtOnce")
+        controller.closePanel()
         fixture.snapshot = healthy
         coordinator.store.error = nil
-        try check(controller.statusItem.button?.title == shownTitle, "closedStatusTitleUpdatesImmediately")
-        // The queue window opened earlier may still be on screen; the dismissed popover must not count.
-        let openWindows = coordinator.windows[.queue]?.isVisible == true ? 1 : 0
+        // The main window opened earlier may still be on screen; the dismissed panel must not count.
+        let openWindows = coordinator.mainWindow?.isVisible == true ? 1 : 0
         try check(!controller.isVisible && coordinator.store.surfaces.visibleCount == openWindows,
-                  "repeatedPopoverDismissalsLeaveNoVisibleQueueSurface")
+                  "repeatedPanelDismissalsLeaveNoVisibleQueueSurface")
     }
 
     private func verifyApplicationMenus() async throws {

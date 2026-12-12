@@ -14,7 +14,7 @@ extension AppDelegate {
         }
         let fixture = launched.fixture
         coordinator.show(.queue)
-        let navigation = QueueNavigation()
+        let navigation = coordinator.navigation
         let verifyIndex = arguments.firstIndex(of: "--verify-detail-navigation")
         let verificationPath = verifyIndex.flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
         let confirmVerifyIndex = arguments.firstIndex(of: "--verify-confirmation-navigation")
@@ -49,14 +49,17 @@ extension AppDelegate {
         Task { @MainActor in
             do { try await self.loadSnapshotData(coordinator, arguments: arguments) }
             catch { self.diagnostic("Snapshot failed: \(error.localizedDescription)"); exit(EXIT_FAILURE) }
-            self.showSnapshotContent(coordinator, navigation: navigation, arguments: arguments)
+            self.showSnapshotContent(coordinator, arguments: arguments)
             try? await Task.sleep(for: .milliseconds(500))
-            guard let window = coordinator.windows[.queue], let view = window.contentView else {
+            guard let window = coordinator.mainWindow, let view = window.contentView else {
                 self.diagnostic("Could not create snapshot view."); exit(EXIT_FAILURE)
             }
+            // The menu bar panel, or the whole main window including its title bar and toolbar.
+            let menu = arguments.contains("--snapshot-menu") ? coordinator.menuBarController?.panel.contentView : nil
+            let target = menu ?? view.superview ?? view
             do {
                 let snapshotPath = arguments[index + 1]
-                try self.writeSnapshot(view, to: snapshotPath)
+                try self.writeSnapshot(target, to: snapshotPath)
                 if let remoteStopVerificationPath {
                     let remote = coordinator.remoteStore
                     remote.error = nil
@@ -85,7 +88,7 @@ extension AppDelegate {
                     try encoder.encode(report).write(to: URL(fileURLWithPath: confirmationVerificationPath))
                     guard report.passed else { throw ClientError.message("Confirmation navigation regression failed; inspect the verification report.") }
                     let returnedPath = URL(fileURLWithPath: snapshotPath).deletingPathExtension().path + "-returned.png"
-                    try self.writeSnapshot(view, to: returnedPath)
+                    try self.writeSnapshot(target, to: returnedPath)
                 }
                 if let verificationPath {
                     let openedJob = navigation.selected?.id
@@ -103,9 +106,11 @@ extension AppDelegate {
                     try encoder.encode(report).write(to: URL(fileURLWithPath: verificationPath))
                     guard report.passed else { throw ClientError.message("Detail navigation regression failed; inspect the verification report.") }
                     let returnedPath = URL(fileURLWithPath: snapshotPath).deletingPathExtension().path + "-returned.png"
-                    try self.writeSnapshot(view, to: returnedPath)
+                    try self.writeSnapshot(target, to: returnedPath)
                 }
             } catch { self.diagnostic("Snapshot failed: \(error.localizedDescription)"); exit(EXIT_FAILURE) }
+            // Keeps the window on screen for a window-server capture, which includes materials cacheDisplay cannot draw.
+            if arguments.contains("--snapshot-hold") { try? await Task.sleep(for: .seconds(4)) }
             NSApp.terminate(nil)
         }
         return true
@@ -131,42 +136,16 @@ extension AppDelegate {
         }
     }
 
-    private func showSnapshotContent(_ coordinator: WindowCoordinator, navigation: QueueNavigation, arguments: [String]) {
-        if let window = coordinator.windows[.queue] {
-            let menuSize = arguments.contains("--snapshot-menu")
-            window.contentView = NSHostingView(rootView: QueuePanel(store: coordinator.store, app: coordinator.routes,
-                fullWindow: !menuSize, navigation: navigation))
-            if menuSize {
-                window.minSize = NSSize(width: 500, height: 650)
-                window.setContentSize(NSSize(width: 500, height: 650))
-                window.center()
-            }
-            if arguments.contains("--snapshot-remote-settings") {
-                window.contentView = NSHostingView(rootView: RemoteAccessSettings(store: coordinator.remoteStore,
-                    desktop: coordinator.routes.desktop))
-                window.minSize = QueueWindowKind.remote.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.remote.spec.size)
-                window.center()
-            }
-            if arguments.contains("--snapshot-agent-integration") {
-                window.contentView = NSHostingView(rootView: AgentIntegrationSettings(store: coordinator.integrationStore) {})
-                window.minSize = QueueWindowKind.integration.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.integration.spec.size)
-                window.center()
-            }
-            if arguments.contains("--snapshot-learning") {
-                window.contentView = NSHostingView(rootView: LearningWindow(store: coordinator.learningStore) {})
-                window.minSize = QueueWindowKind.learning.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.learning.spec.size)
-                window.center()
-            }
-            if arguments.contains("--snapshot-updates") {
-                window.contentView = NSHostingView(rootView: QueueUpdatesSettings(store: coordinator.updateStore,
-                    desktop: coordinator.routes.desktop) {})
-                window.minSize = QueueWindowKind.updates.spec.minSize ?? .zero
-                window.setContentSize(QueueWindowKind.updates.spec.size)
-                window.center()
-            }
+    /// Moves the main window to the requested destination, or opens the menu bar panel.
+    private func showSnapshotContent(_ coordinator: WindowCoordinator, arguments: [String]) {
+        let destinations: [(String, AppDestination)] = [("--snapshot-remote-settings", .phoneAccess),
+            ("--snapshot-agent-integration", .agents), ("--snapshot-learning", .learning), ("--snapshot-updates", .updates),
+            ("--snapshot-system", .system), ("--snapshot-permissions", .permissions)]
+        for (option, destination) in destinations where arguments.contains(option) { coordinator.shell.destination = destination }
+        if arguments.contains("--snapshot-menu") {
+            // The panel closes when another window of the app takes key, as the main window would here.
+            coordinator.mainWindow?.orderOut(nil)
+            coordinator.menuBarController?.activate(.accessible)
         }
     }
 

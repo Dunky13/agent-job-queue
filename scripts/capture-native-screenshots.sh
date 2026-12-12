@@ -13,7 +13,7 @@ bash "$root/native/tests/build-test.sh" "$temporary/AgentQueue" "$root/native/ap
 "$temporary/AgentQueue" --fixture "$temporary/fixture.json" \
   --snapshot "$output/mac-queue.png" --snapshot-menu
 "$temporary/AgentQueue" --fixture "$temporary/fixture.json" \
-  --snapshot "$temporary/confirmation.png" --snapshot-menu --snapshot-confirmation start \
+  --snapshot "$temporary/confirmation.png" --snapshot-confirmation start \
   --verify-confirmation-navigation "$temporary/navigation.json"
 cp "$temporary/confirmation.png" "$output/mac-start-now.png"
 "$temporary/AgentQueue" --fixture "$temporary/fixture.json" \

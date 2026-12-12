@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var helperStartup: Task<Void, Never>?
     private var terminationPending = false
     private var normalLaunchStarted = false
+    /// True when Finder, the Dock or `open` launched the app, rather than login or a direct exec.
+    private var launchedInteractively = false
     private var bootstrapEnvironment: QueueBootstrapEnvironment?
     private var bootstrapExecutor: QueueBootstrapModel.Executor = QueueBootstrapModel.runInstaller
     private var replyToTermination: @MainActor () -> Void = { NSApp.reply(toApplicationShouldTerminate: true) }
@@ -39,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The open-application event says how the app was launched; a login item stays menu-bar-only.
+        if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == AEEventID(kAEOpenApplication) {
+            launchedInteractively = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue != OSType(keyAELaunchedAsLogInItem)
+        }
         let environment = bootstrapEnvironment ?? .current()
         do { try environment.validateDiagnostics() }
         catch { diagnostic(error.localizedDescription); exit(EXIT_FAILURE) }
@@ -107,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if AGENT_QUEUE_TEST_HOOKS
         if runSnapshotHooks(coordinator) { return }
         #endif
-        if CommandLine.arguments.contains("--open-window"), supervisor == nil { coordinator.show(.queue) }
+        if opensWindowAtLaunch, supervisor == nil { coordinator.show(.queue) }
     }
 
     /// Bootstrap has completed, so setup is no longer running: nothing here can race the installer.
@@ -121,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let reachable = await helpers.waitUntilQueueReachable(timeout: .seconds(5))
             guard !Task.isCancelled else { return }
             coordinator.store.start()
-            if CommandLine.arguments.contains("--open-window") { coordinator.show(.queue) }
+            if self.opensWindowAtLaunch { coordinator.show(.queue) }
             // A relaunch after an update ends the drain that update started, once the queue is up.
             guard coordinator.updateStore.hasPendingDrain else { coordinator.updateStore.discardStaleDrainMarker(); return }
             // A queue that stays unreachable leaves the marker for the next launch (or it lapses with the drain).
@@ -162,11 +168,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
+    /// Opening the running app from Finder or the Dock shows the main window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard let bootstrap, bootstrap.phase != .complete else { return true }
+        guard let bootstrap, bootstrap.phase != .complete else {
+            coordinator?.show()
+            return false
+        }
         if (bootstrapEnvironment ?? .current()).arguments.contains("--setup") { showSetupWindow() }
         return false
     }
+
+    /// `--open-window`, or a launch from Finder, the Dock or `open`, shows the main window once the queue is up.
+    private var opensWindowAtLaunch: Bool { launchedInteractively || CommandLine.arguments.contains("--open-window") }
+
+    @objc private func showAbout(_ sender: Any?) { coordinator?.show(.updates) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
@@ -192,7 +207,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return item
         }
         let application = submenu("Agent Queue")
-        application.addItem(applicationItem(.updates))
+        let about = application.addItem(withTitle: "About Agent Queue", action: #selector(showAbout(_:)), keyEquivalent: "")
+        about.target = self
+        application.addItem(.separator())
+        application.addItem(applicationItem(.settings, key: QueueAppAction.settings.keyEquivalent))
         application.addItem(.separator())
         let services = NSMenu(title: "Services")
         let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")

@@ -10,7 +10,7 @@ Do not bypass required checks, branch protection, lint rules, tests, signatures,
 
 ## API shape changes
 
-API shape changes start in `internal/wire` and regenerate the fixtures. The Go types there define the status and learning JSON. Regenerate the Swift, dashboard and browser fixtures with `go test -p 2 ./internal/backend -run '^Test(StatusContract|LearningContract)Golden$' -update`, then update `native/AgentLearning.swift`, `native/AgentQueue.swift` and `remote/static/schema.mjs` until their fixture tests pass. Do not hand-build `Object` maps for responses that have a wire type.
+API shape changes start in `internal/wire` and regenerate the fixtures. The Go types there define the status and learning JSON. Regenerate the Swift, dashboard and browser fixtures with `go test -p 2 ./internal/backend -run '^Test(StatusContract|LearningContract)Golden$' -update`, then update `native/Learning/AgentLearning.swift`, `native/Client/QueueModels.swift` and `remote/static/schema.mjs` until their fixture tests pass. Do not hand-build `Object` maps for responses that have a wire type.
 
 ## Naming map
 
@@ -31,6 +31,6 @@ The code keeps older names where the product vocabulary in [GLOSSARY.md](GLOSSAR
 - `internal/wire`: the typed JSON of the status and learning APIs.
 - `internal/remote`: phone access server. `remote/static`: its dashboard, including `schema.mjs`.
 - `internal/preview`: a fake queue that serves the dashboard with simulated data.
-- `native/`: the menu bar app in Swift. `native/tests/fixtures`: Go-generated API fixtures.
+- `native/`: the menu bar app in Swift, one directory per area: `Shell` (app delegate, main window, supervisor), `Components` (shared tokens and views), `Client`, `Queue`, `Learning`, `System`, `Settings`, `MenuBar`, `Setup` and `Updates`. `native/tests/fixtures`: Go-generated API fixtures.
 - `internal/census`, `internal/lifeline`: process identity and lifetime checks that keep fail-closed ownership.
 - `docs/`: guides, ADRs (`docs/adr`) and specs (`docs/specs`).
