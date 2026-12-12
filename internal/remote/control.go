@@ -22,7 +22,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -30,7 +29,6 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
 	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
-	"github.com/caddyserver/caddy/v2"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -551,8 +549,7 @@ func (c *controller) isRunning() bool {
 			return false
 		}
 	}
-	info, err := os.Lstat(c.p.socket)
-	return err == nil && info.Mode()&os.ModeSocket != 0 && ownedByCurrentUser(info) && info.Mode().Perm()&0077 == 0
+	return true
 }
 
 func (c *controller) status() (map[string]any, error) {
@@ -645,7 +642,7 @@ func prepareConfiguration(value map[string]json.RawMessage) (*preparedConfigurat
 		return nil, errors.New("Use at least 4 characters. No special characters required.")
 	}
 	if len(password) > 72 {
-		return nil, errors.New("Password must be at most 72 UTF-8 bytes for Caddy bcrypt")
+		return nil, errors.New("Password must be at most 72 UTF-8 bytes for bcrypt")
 	}
 	port := int64(defaultPort)
 	if value["port"] != nil {
@@ -700,10 +697,9 @@ func (c *controller) applyConfiguration(prepared *preparedConfiguration) error {
 	if settings.AuthAdmission == nil && previous != nil {
 		settings.AuthAdmission = previous.AuthAdmission
 	}
-	// Caddy validation provisions modules and can generate a CA. Keep configure
-	// pure with respect to gateway state; only the acknowledged service child
-	// may provision the generated configuration.
-	if _, err := gatewayConfiguration(c.p, settings); err != nil {
+	// Validate only. Keep configure pure with respect to gateway state; only the
+	// acknowledged service child may create certificate material or bind ports.
+	if _, err := newGateway(settings, nil); err != nil {
 		return err
 	}
 	if err := writePrivate(c.p.config, settings); err != nil {
@@ -1262,16 +1258,16 @@ func (c *controller) apiProcess(token string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateCAStorage(c.p); err != nil {
-		return err
-	}
-	if err := prepareGatewayLog(c.p); err != nil {
-		return err
-	}
-	config, err := gatewayConfiguration(c.p, settings)
+	ca, err := loadAuthority(c.p, settings.Hosts)
 	if err != nil {
 		return err
 	}
+	gatewayLog, err := openGatewayLog(c.p)
+	if err != nil {
+		return err
+	}
+	defer gatewayLog.Close()
+	ca.errorLog = gatewayLog
 	ctx, stop := signal.NotifyContext(c.ctx, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer stop()
 	var runner Runner
@@ -1286,38 +1282,31 @@ func (c *controller) apiProcess(token string) error {
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("unix", c.p.socket)
+	chain, err := newGateway(settings, handler)
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
-	if err := os.Chmod(c.p.socket, 0600); err != nil {
-		return err
-	}
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Only Caddy can reach the user-private socket. Ignore all client proxy
-			// metadata except the HTTPS marker that Caddy overwrites itself.
-			if r.Header.Get("X-Forwarded-Proto") == "https" {
-				r.URL.Scheme = "https"
-			}
-			r.Header.Del("Authorization")
-			r.Header.Del("Forwarded")
-			r.Header.Del("X-Forwarded-Host")
-			handler.ServeHTTP(w, r)
-		})}
-	// Bound concurrent accepted connections without another runtime dependency.
-	limited := &limitedListener{Listener: listener, slots: make(chan struct{}, 32)}
-	serverDone := make(chan error, 1)
-	go func() { serverDone <- server.Serve(limited) }()
-	defer server.Close()
 	if _, err := c.acknowledgedAPI(token); err != nil {
 		return err
 	}
-	if err := caddy.Load(config, true); err != nil {
+	// Issue the first leaf now so CA creation or intermediate renewal fails
+	// before the listener opens and root.crt exists before readiness checks.
+	if _, err := ca.certificate(); err != nil {
+		fmt.Fprintf(gatewayLog, "%s certificate authority: %v\n", time.Now().Format(time.RFC3339), err)
+		return err
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(settings.Hosts[0], strconv.Itoa(settings.Port)))
+	if err != nil {
+		fmt.Fprintf(gatewayLog, "%s listener: %v\n", time.Now().Format(time.RFC3339), err)
 		return errors.New("Embedded HTTPS gateway could not start; inspect the private gateway log")
 	}
-	defer caddy.Stop()
+	server, serverDone := serveGateway(listener, ca, chain, gatewayLog)
+	defer func() {
+		grace, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = server.Shutdown(grace)
+		cancel()
+		_ = server.Close()
+	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for !gatewayReady(ctx, c.p, settings) {
 		if ctx.Err() != nil {
@@ -1362,31 +1351,6 @@ func (c *controller) apiProcess(token string) error {
 		}
 		return err
 	}
-}
-
-type limitedListener struct {
-	net.Listener
-	slots chan struct{}
-}
-type limitedConn struct {
-	net.Conn
-	release func()
-	once    sync.Once
-}
-
-func (l *limitedListener) Accept() (net.Conn, error) {
-	l.slots <- struct{}{}
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		<-l.slots
-		return nil, err
-	}
-	return &limitedConn{Conn: conn, release: func() { <-l.slots }}, nil
-}
-func (c *limitedConn) Close() error {
-	err := c.Conn.Close()
-	c.once.Do(c.release)
-	return err
 }
 
 type serviceChild struct {
@@ -1516,11 +1480,11 @@ func (c *controller) supervisor() (result error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	configuration, err := gatewayConfiguration(c.p, settings)
-	if err != nil {
+	if _, err := newGateway(settings, nil); err != nil {
 		return err
 	}
-	if err := writePrivate(c.p.gatewayConfig, configuration); err != nil {
+	// Caddy-era gateway.json embedded the password hash; it is no longer written.
+	if err := removeIfExists(c.p.gatewayConfig); err != nil {
 		return err
 	}
 	fd, err := syscall.Open(c.p.log, syscall.O_CREAT|syscall.O_APPEND|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
@@ -1603,18 +1567,7 @@ func (c *controller) supervisor() (result error) {
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(8 * time.Second)
-	for {
-		info, err := os.Lstat(c.p.socket)
-		if err == nil && info.Mode()&os.ModeSocket != 0 {
-			break
-		}
-		if api.departed() || time.Now().After(deadline) || ctx.Err() != nil {
-			return errors.New("Private queue API did not start")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	deadline = time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(18 * time.Second)
 	ready := false
 	for time.Now().Before(deadline) && !api.departed() && ctx.Err() == nil {
 		path, _ := c.p.childPath(token, "api")

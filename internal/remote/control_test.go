@@ -374,13 +374,6 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 	if err := writePrivate(configPath, []byte(configuration)); err != nil {
 		t.Fatal(err)
 	}
-	adapt := exec.CommandContext(ctx, executable, "adapt", "--config", configPath, "--adapter", "caddyfile")
-	adapt.Env = controlEnvironment(false)
-	adapted, err := adapt.Output()
-	if err != nil {
-		t.Fatal("legacy fixture adapter failed", err)
-	}
-	assertLegacyBasicAuthParity(t, c.p, &settings, adapted)
 	logPath := filepath.Join(c.p.state, "legacy-fixture.log")
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
@@ -413,7 +406,7 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 			roots := x509.NewCertPool()
 			if roots.AppendCertsFromPEM(certificate) {
 				transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, DisableKeepAlives: true}
-				client := &http.Client{Transport: transport, Timeout: fixtureGatewayRequestBudget(t, c.p, &settings)}
+				client := &http.Client{Transport: transport, Timeout: gatewayResponseTimeout}
 				request, _ := http.NewRequest("GET", fmt.Sprintf("https://127.0.0.1:%d/", port), nil)
 				request.SetBasicAuth(username, password)
 				response, err := client.Do(request)
@@ -462,7 +455,7 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 	return certificate, key, &settings
 }
 
-func TestRemoteCaddyLifecycleAcceptance(t *testing.T) {
+func TestRemoteGatewayLifecycleAcceptance(t *testing.T) {
 	runRemoteLifecycleAcceptance(t, "")
 }
 
@@ -479,7 +472,7 @@ func TestRemoteLegacyCaddyMigrationAcceptance(t *testing.T) {
 
 func runRemoteLifecycleAcceptance(t *testing.T, legacyExecutable string) {
 	if testing.Short() {
-		t.Skip("real private Caddy lifecycle acceptance")
+		t.Skip("real private gateway lifecycle acceptance")
 	}
 	c := fixtureController(t)
 	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -623,7 +616,7 @@ func runRemoteLifecycleAcceptance(t *testing.T, legacyExecutable string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestBudget := fixtureGatewayRequestBudget(t, c.p, initialSettings)
+	requestBudget := gatewayResponseTimeout
 	if legacyExecutable != "" && (!bytes.Equal(certificate, legacyCertificate) || !bytes.Equal(rootKey, legacyKey) || initialSettings.PasswordHash != legacySettings.PasswordHash || initialSettings.SecretKey != legacySettings.SecretKey) {
 		t.Fatal("embedded migration replaced legacy phone trust or credentials")
 	}
@@ -717,22 +710,25 @@ func runRemoteLifecycleAcceptance(t *testing.T, legacyExecutable string) {
 		}
 		data, _ := os.ReadFile(callLog)
 		if !strings.Contains(string(data), "limit 2") {
-			t.Fatal("Caddy request did not reach private controller")
+			t.Fatal("gateway request did not reach private controller")
 		}
 		config, _ := os.ReadFile(c.p.config)
 		if bytes.Contains(config, []byte(password)) || !bytes.Contains(config, []byte("$2a$14$")) {
 			t.Fatal("configuration does not contain only the expected hash")
 		}
-		for _, path := range []string{c.p.config, c.p.socket} {
-			info, err := os.Stat(path)
+		for _, name := range []string{"root.key", "intermediate.key", "root.crt", "intermediate.crt"} {
+			info, err := os.Stat(filepath.Join(filepath.Dir(c.p.certificate), name))
 			if err != nil || info.Mode().Perm() != 0600 {
-				t.Fatal("private path permissions", path, err)
+				t.Fatal("private CA permissions", name, err)
 			}
 		}
-		gateway, _ := os.ReadFile(c.p.gatewayConfig)
-		for _, setting := range []string{`"disabled":true`, `"persist":false`, `"install_trust":false`, `"Authorization"`, `"Forwarded"`} {
-			if !bytes.Contains(gateway, []byte(setting)) {
-				t.Fatal("missing Caddy boundary", setting)
+		info, err := os.Stat(c.p.config)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("private configuration permissions", err)
+		}
+		for _, path := range []string{c.p.socket, c.p.gatewayConfig} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("legacy proxy state survived", path, err)
 			}
 		}
 	})
