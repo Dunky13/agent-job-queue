@@ -23,13 +23,13 @@ Identity sidecars still contain exactly the original `family`, `variant` and `co
 
 The updated controller runs its initial collection before attempting the historical pass, then rotates pending grants through the existing correction path and collects fresh estimates. Operator splits, merges, labels, resets and floors stay pinned. Active grants and explicit overrides survive. A stale preview revision cannot apply a migration.
 
-The CLI can preview and explicitly apply grouping before a full application upgrade, because the membership schema and conservative group estimates remain compatible. Future stable fingerprints and automatic grouping require the updated runtime. The classification backfill is gated by grouping version 2 and runs once from the controller; an explicit CLI regroup applies it but never marks it done. A failed pass is logged in the resource controller log and retried after ten minutes; it does not hold admissions, because history only improves grouping. Replacing or publishing a signed application remains a separate delivery step.
+The CLI can preview grouping without writing. Future stable fingerprints and automatic grouping require the updated runtime. The classification backfill is gated by grouping version 2 and runs once from the controller; A failed pass is logged in the resource controller log and retried after ten minutes; it does not hold admissions, because history only improves grouping. Replacing or publishing a signed application remains a separate delivery step.
 
 ## Validation
 
 Regression coverage exercises volatile invocation metadata, source revision changes, resource-control separation, wrapper recognition, scope/operation separation, shared conservative peaks, exact versus group success counts, machine isolation, operator corrections, stale revision rejection, read-only previews, byte-for-byte numeric history preservation and migration idempotence. Batched controller predictions are compared with independent reads. Classification coverage adds subdirectory sharing, separation by repository, operation and tool, non-git and unrecognized-tool families staying alone, families in two repositories staying alone, order-independent classification over shuffled metadata, a backfill that skips corrupt records, deleted-worktree aliasing with ambiguous scopes left unknown, the version gate (new tool or operation vocabulary needs a version step), eviction clearing the new table, old-client compatibility and catalog filters with the project hierarchy.
 
-Run the applicable Go runtime checks through the shared queue as documented in `CONTRIBUTING.md`. Preview real history with `agent-heavy profiles regroup --json`; apply only the reviewed revision as described in `docs/learning.md`. Keep live-state copies and validation reports outside version control.
+Run the applicable Go runtime checks through the shared queue as documented in `CONTRIBUTING.md`. Preview real history with `agent-heavy profiles regroup --json`. Keep live-state copies and validation reports outside version control.
 
 ## Inspect and correct mismatches
 
