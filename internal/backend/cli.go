@@ -323,7 +323,7 @@ func dispatch(g *Gate, args []string) (int, error) {
 				fmt.Fprintf(os.Stderr, "agent-heavy: job %d cancelled\n", value)
 			}
 		case "logs":
-			_, err = Drain(g.LogPath(value), 0)
+			_, err = readLogFrom(g.LogPath(value), 0)
 		case "cleanup":
 			err = Cleanup(g, value)
 		case "next", "last":

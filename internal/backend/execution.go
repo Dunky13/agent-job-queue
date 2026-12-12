@@ -17,7 +17,7 @@ import (
 	"golang.org/x/term"
 )
 
-func Drain(path string, offset int64) (int64, error) {
+func readLogFrom(path string, offset int64) (int64, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return offset, nil
@@ -196,7 +196,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			code, err := runWithdrawn(sig)
 			return code, err, true
 		}
-		if _, err := Drain(path, offset); err != nil {
+		if _, err := readLogFrom(path, offset); err != nil {
 			return 125, err, true
 		}
 		fmt.Fprintf(os.Stderr, "agent-heavy: queue daemon not answering; job %d finished with exit status %d (read from the queue store); its cleanup completes when the daemon answers\n", id, code)
@@ -284,7 +284,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 	}
 	for {
 		var err error
-		offset, err = Drain(path, offset)
+		offset, err = readLogFrom(path, offset)
 		if err != nil {
 			return 125, err
 		}
@@ -332,7 +332,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			if rpcAvailable {
 				outage.recover() // a finished job needs no mutation, so this read is recovery
 			}
-			offset, err = Drain(path, offset)
+			offset, err = readLogFrom(path, offset)
 			if err != nil {
 				return 125, err
 			}
@@ -343,7 +343,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			if err = cleanupNote(waitCleanupWithToken(g, id, expectedToken, signals), code); err != nil {
 				return 125, err
 			}
-			_, err = Drain(path, offset)
+			_, err = readLogFrom(path, offset)
 			if err != nil {
 				return 125, err
 			}
@@ -396,7 +396,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			if err = cleanupNote(waitCleanupWithToken(g, id, expectedToken, signals), code); err != nil {
 				return 125, err
 			}
-			_, err = Drain(path, offset)
+			_, err = readLogFrom(path, offset)
 			if err != nil {
 				return 125, err
 			}
