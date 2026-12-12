@@ -42,7 +42,7 @@ test("groups list their tags and confidence, and a row opens its measured detail
   const view = page.locator("#profile-detail");
   await expect(page.locator("#profiles-controller")).toHaveText("Controller has applied these corrections.");
   await expect(view).toContainText("1 workload · 4 variants");
-  await expect(view).toContainText("Low confidence: 0 successful runs of this exact command");
+  await expect(view).toContainText(/Low confidence, from \d+ successful runs? on this Mac in the last 30 days\./);
   await expect(view).toContainText("Pinned as significant");
   // Both disclosures are tall enough to tap, and dates carry no seconds.
   for (const summary of await view.locator("summary").all()) expect((await summary.boundingBox()).height).toBeGreaterThanOrEqual(44);
@@ -346,9 +346,12 @@ test("a workload whose own group is merged too is sent once", async ({ page }) =
   await page.getByRole("button", { name: "‹ Learning", exact: true }).click();
   await add(page, edited.label).click();
   await add(page, bench.label).click();
-  await expect(page.locator("#selection")).toContainText("To merge: 2 groups and 1 workload");
+  // It moves with its group, so it is not counted on its own.
+  await expect(page.locator("#selection-summary")).toHaveText("To merge: 2 groups");
   await page.getByRole("button", { name: "Merge…", exact: true }).click();
+  await expect(sheet(page)).toContainText("Merge 2 items?");
   await sheet(page).getByLabel("Keep").selectOption(bench.id);
+  await expect(sheet(page).getByRole("listitem")).toHaveText([`Workload: ${detail.members[0].label} (moves with its group)`, `Group: ${edited.label}`, `Group: ${bench.label} (kept)`]);
   const request = posted(page, `/api/profiles/${bench.id}/combine`);
   await sheet(page).getByRole("button", { name: "Merge", exact: true }).click();
   expect(combineSchema.parse((await request).postDataJSON())).toEqual({ revision, profileIds: [edited.id], families: [] });

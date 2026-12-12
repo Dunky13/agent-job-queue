@@ -50,6 +50,12 @@ export function statusWord(job) {
   return job.state === "canceled" ? "Cancelled" : capitalized(job.state);
 }
 
+// What a group's estimate rests on: its successful runs on this Mac in the last 30 days.
+export function estimateBasis({ confidence, familySamples }) {
+  const runs = familySamples === undefined ? "" : `, from ${plural(familySamples, "successful run")} on this Mac in the last 30 days`;
+  return `${capitalized(confidence)} confidence${runs}. A workload new to the group borrows this estimate.`;
+}
+
 /** A duration such as "4m 35s": the two largest units, rounded to the smaller one. */
 export function durationText(seconds) {
   const units = [["d", 86400], ["h", 3600], ["m", 60], ["s", 1]];

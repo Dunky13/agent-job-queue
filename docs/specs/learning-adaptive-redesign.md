@@ -501,13 +501,13 @@ The inspector shows the existing `JobDetail`: the command summary, timing, predi
 **Inspector.** The window's inspector column, as in Queue:
 
 - the name, confidence, workload and variant counts, the tags and the controller's state;
-- the estimate on this Mac, with its confidence, the runs of the exact command and of the whole group behind it, and the operator's minimums;
+- the estimate on this Mac, with its confidence, the group's successful runs on this Mac in the last 30 days behind it, and the operator's minimums;
 - the runs: successful, incomplete or failed, peak memory and CPU, the last run;
 - **Parameters**: one caption on what significance does (jobs with and without the parameter are estimated separately) and why to pin or ignore; then each finding in one sentence ("Runs with it use 2.5× more memory than runs without it (9 against 11 runs)."), its state word in primary text (Significant, Not significant, Pinned as significant, Ignored), and **Pin** and **Ignore**, **Unpin** or **Stop Ignoring** (`profiles significance`);
 - the workloads, each with its parameter chips (significant ones marked), its runs and peak, and trailing **Add to merge selection** and **Split into its own group** buttons; a search and paging appear only when the group has more workloads than one page;
 - the corrections editor (name and minimums), variants and recent runs in disclosures, **Reset Measurements…** and **Reload Group**.
 
-**Merge and split.** The selection holds groups and workloads across pages, filters and groups. A bar over the list counts it ("To merge: 2 groups and 1 workload") with the rows' own check mark, **Clear** and **Merge…**. Merge opens a sheet that names what moves, asks which selected group to keep and calls `profiles combine` with the reviewed selection. The store refuses a destination that is not in the selection, and sends a workload once when its own group is merged too. Split and reset confirm in the same sheet. The 32-item limit and the revision checks apply.
+**Merge and split.** The selection holds groups and workloads across pages, filters and groups. A bar over the list counts it ("To merge: 2 groups and 1 workload") with the rows' own check mark, **Clear** and **Merge…**. Merge opens a sheet that names what moves, asks which selected group to keep and calls `profiles combine` with the reviewed selection. The store refuses a destination that is not in the selection, and sends a workload once when its own group is merged too, neither counting it on its own and marking it as moving with its group. Split and reset confirm in the same sheet. The 32-item limit and the revision checks apply.
 
 **Drag and drop** is a thin layer over the same actions. Dropping a group or workload on a group row, or **Merge Selection into This Group…** in its context menu, adds the items and that group to the selection and opens the merge sheet with that group kept, only once both joined. Dropping a workload on the group's "split it into its own group" zone opens the split confirmation.
 

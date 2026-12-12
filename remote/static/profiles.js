@@ -1,5 +1,5 @@
 import { profileCatalogSchema, profileDetailSchema, profileHierarchySchema } from "./schema.mjs";
-import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet, estimateBasis } from "./ui.js";
 
 const gib = 1073741824;
 const PAGE = 100;
@@ -58,10 +58,13 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     byId("profiles-next").disabled = state.busy || state.loading || !state.catalog || state.offset + state.catalog.profiles.length >= state.catalog.total;
   }
 
+  // A selected workload whose own group is selected moves with that group: it is neither sent nor counted on its own.
+  const movesWithItsGroup = (item) => item.kind === "workload" && picked.has(`group:${item.group}`);
+
   function renderSelection() {
     const items = Array.from(picked.values());
     const groups = items.filter((item) => item.kind === "group").length;
-    const workloads = items.length - groups;
+    const workloads = items.filter((item) => item.kind === "workload" && !movesWithItsGroup(item)).length;
     byId("selection").hidden = !items.length;
     byId("selection-summary").textContent = items.length ? `To merge: ${[groups && plural(groups, "group"), workloads && plural(workloads, "workload")].filter(Boolean).join(" and ")}` : "";
     for (const control of document.querySelectorAll("[data-merge-key]")) markPicked(control);
@@ -249,7 +252,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       el("p", { id: "profiles-controller", class: "secondary", role: "status", text: controllerMessage(data) }),
       card("Estimate on this Mac", "",
         prediction ? el("p", { text: `${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)}${prediction.durationSeconds === null ? "" : ` · about ${durationText(prediction.durationSeconds)}`}` }) : el("p", { class: "secondary", text: "No estimate until this Mac is identified. Nothing is invented meanwhile." }),
-        prediction && el("p", { class: "secondary", text: `${capitalized(prediction.confidence)} confidence: ${plural(prediction.samples, "successful run")} of this exact command, ${(prediction.familySamples ?? profile.successCount).toLocaleString()} in the whole group. A workload new to the group borrows this estimate.` }),
+        prediction && el("p", { class: "secondary", text: estimateBasis(prediction) }),
         el("p", { class: "secondary", text: `Your minimums: RAM ${memoryMinimum(profile.memoryFloorBytes)} · CPU ${cpuMinimum(profile.cpuFloorCores)}` })),
       card("Runs", "", hasRuns(profile)
         ? facts([["Successful", String(profile.successCount)], ["Incomplete or failed", String(profile.incompleteCount)],
@@ -348,19 +351,18 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     const list = el("ul", { class: "plain" });
     const describe = () => {
       effect.textContent = `Everything else selected moves into ‘${keep.selectedOptions[0]?.textContent}’ with its history, keeping that name and the highest minimums. Future runs share one estimate. Active jobs continue.`;
-      list.replaceChildren(...items.map((item) => el("li", { text: `${item.kind === "group" ? "Group" : "Workload"}: ${item.label}${item.id === keep.value ? " (kept)" : ""}` })));
+      list.replaceChildren(...items.map((item) => el("li", { text: `${item.kind === "group" ? "Group" : "Workload"}: ${item.label}${item.id === keep.value ? " (kept)" : movesWithItsGroup(item) ? " (moves with its group)" : ""}` })));
     };
     keep.addEventListener("change", describe);
     describe();
-    const accepted = await confirmSheet({ title: `Merge ${plural(items.length, "item")}?`, action: "Merge", ready: targets.length > 0,
+    const moving = items.filter((item) => !movesWithItsGroup(item));
+    const accepted = await confirmSheet({ title: `Merge ${plural(moving.length, "item")}?`, action: "Merge", ready: targets.length > 0,
       copy: targets.length ? "" : "Add the group to keep to the selection first.",
       body: targets.length ? [el("label", { htmlFor: "merge-keep", text: "Keep" }), keep, effect, list] : [] });
     if (!accepted) return;
     const id = keep.value;
     const profileIds = items.filter((item) => item.kind === "group" && item.id !== id).map((item) => item.id);
-    // A workload moves with its own group when that group is selected too, so it is sent once.
-    const groups = new Set(targets.map((item) => item.id));
-    const families = items.filter((item) => item.kind === "workload" && !groups.has(item.group)).map((item) => item.id);
+    const families = moving.filter((item) => item.kind === "workload").map((item) => item.id);
     if (!profileIds.length && !families.length) { fail("Select another group or workload for this destination."); return; }
     void mutate("combine", { profileIds, families }, "Selected groups and workloads merged. History and minimum reservations are preserved.", id, revision);
   }

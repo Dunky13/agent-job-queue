@@ -190,7 +190,9 @@ private struct SharedCopy: Decodable {
             self = if let number = try? value.decode(Double.self) { .number(number) } else { .text(try value.decode(String.self)) }
         }
     }
+    struct Estimate: Decodable { let confidence: String; let familySamples: Int?; let text: String }
     let jobs: [Case]
+    let estimates: [Estimate]
     let durations: [[Example]]
     let cores: [[Example]]
     let learning: [String]
@@ -213,6 +215,11 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
             let shown = format(value).replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
             try check(shown == text, "Shared format of \(value): \(shown) is \(text)")
         }
+    }
+    for example in copy.estimates {
+        let prediction = ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0,
+            confidence: example.confidence, source: "family", familySamples: example.familySamples)
+        try check(learningEstimateBasis(prediction) == example.text, "Shared estimate line: \(learningEstimateBasis(prediction))")
     }
     // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
     let native = tests.deletingLastPathComponent()
