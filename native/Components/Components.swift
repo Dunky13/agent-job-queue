@@ -141,7 +141,8 @@ struct EmptyState: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.space3) {
-            Image(systemName: symbol).font(.title3).foregroundStyle(.tertiary).frame(width: 24)
+            // The same 18-point column and type as a row's status glyph, so titles line up with job names.
+            Image(systemName: symbol).font(.callout).foregroundStyle(.secondary).frame(width: 18, height: 18)
             VStack(alignment: .leading, spacing: Theme.space1) {
                 Text(title).font(.callout.weight(.medium))
                 Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -220,19 +221,26 @@ extension ClickableRow where Actions == EmptyView {
 struct PageHeader: View {
     let title: String
     let subtitle: String
+    /// While the page's store is busy the button is disabled and shows progress.
+    var busy = false
     var refresh: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.space3) {
             VStack(alignment: .leading, spacing: Theme.space1) {
+                // The window title is hidden, so this is the page's only title.
                 Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text(subtitle).font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: Theme.space3)
             if let refresh {
-                Button(action: refresh) { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22).contentShape(Rectangle()) }
-                    .buttonStyle(.borderless).keyboardShortcut("r")
-                    .help("Refresh (Command-R)").accessibilityLabel("Refresh \(title)")
+                Button(action: refresh) {
+                    Group {
+                        if busy { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                    }.frame(width: 22, height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).keyboardShortcut("r").disabled(busy)
+                .help("Refresh (Command-R)").accessibilityLabel(busy ? "Refreshing \(title)" : "Refresh \(title)")
             }
         }
         .padding(.horizontal, Theme.space5).padding(.top, Theme.space4).padding(.bottom, Theme.space3)

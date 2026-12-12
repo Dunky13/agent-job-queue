@@ -5,12 +5,13 @@ import SwiftUI
 struct AppShell: View {
     @ObservedObject var shell: AppShellModel
     @ObservedObject var store: QueueStore
-    let navigation: QueueNavigation
+    @ObservedObject var navigation: QueueNavigation
     let routes: QueueAppRoutes
-    let learningStore: LearningStore
-    let integrationStore: AgentIntegrationStore
-    let remoteStore: RemoteAccessStore
-    let updateStore: QueueUpdateStore
+    // Observed for the refresh button's busy state.
+    @ObservedObject var learningStore: LearningStore
+    @ObservedObject var integrationStore: AgentIntegrationStore
+    @ObservedObject var remoteStore: RemoteAccessStore
+    @ObservedObject var updateStore: QueueUpdateStore
     /// Reloads a page; nil for pages with nothing to reload.
     let refresh: @MainActor (AppDestination) -> Void
 
@@ -34,7 +35,7 @@ struct AppShell: View {
         } detail: {
             let destination = shell.destination
             VStack(spacing: 0) {
-                PageHeader(title: destination.title, subtitle: destination.subtitle,
+                PageHeader(title: destination.title, subtitle: destination.subtitle, busy: busy(destination),
                            refresh: destination == .permissions ? nil : { refresh(destination) })
                 Divider()
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -43,7 +44,22 @@ struct AppShell: View {
             .modifier(JobInspector(store: store, navigation: navigation, app: routes, isActive: destination == .queue))
             .navigationTitle(destination.title)
         }
+        // A confirmation covers the whole window: sidebar, header and list are disabled and dimmed under it.
+        .disabled(navigation.confirmation != nil)
+        .accessibilityHidden(navigation.confirmation != nil)
+        .overlay { ConfirmationOverlay(store: store, navigation: navigation) }
         .frame(minWidth: 760, minHeight: 520)
+    }
+
+    private func busy(_ destination: AppDestination) -> Bool {
+        switch destination {
+        case .queue, .system: store.isRefreshing || store.isMutating
+        case .learning: learningStore.isLoading || learningStore.isMutating
+        case .agents: integrationStore.isBusy
+        case .phoneAccess: remoteStore.isBusy || remoteStore.isRefreshing
+        case .updates: updateStore.isReadingVersion
+        case .permissions: false
+        }
     }
 
     @ViewBuilder private var content: some View {

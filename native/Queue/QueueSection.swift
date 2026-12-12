@@ -24,24 +24,30 @@ struct QueueSection: View {
             Divider()
             QueueFooter(store: store)
         }
-        // While a confirmation shows, the list, its keyboard focus and VoiceOver stay on the confirmation.
-        .disabled(navigation.confirmation != nil)
-        .accessibilityHidden(navigation.confirmation != nil)
-        .overlay { confirmation }
     }
+}
 
-    @ViewBuilder private var confirmation: some View {
+/// Start now and Cancel ask here, over the whole window. While it shows, the window underneath is
+/// disabled, dimmed and hidden from VoiceOver (see `AppShell`), so focus stays on the card.
+struct ConfirmationOverlay: View {
+    @ObservedObject var store: QueueStore
+    @ObservedObject var navigation: QueueNavigation
+
+    var body: some View {
         if let confirmation = navigation.confirmation {
             let job = store.snapshot?.jobs.first(where: { $0.id == confirmation.job.id }) ?? confirmation.job
             ZStack {
-                Rectangle().fill(.black.opacity(0.4)).onTapGesture { navigation.decline() }.accessibilityHidden(true)
+                Rectangle().fill(.black.opacity(0.4)).ignoresSafeArea()
+                    .onTapGesture { navigation.decline() }.accessibilityHidden(true)
                 JobConfirmationPanel(kind: confirmation.kind, job: job,
                     unavailable: navigation.unavailability(in: store), error: store.error,
                     disabled: store.actionsDisabled, onDecline: navigation.decline,
                     onConfirm: { navigation.confirm(in: store) })
                     .frame(width: 460, height: 330)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusM))
-                    .shadow(radius: 24, y: 8)
+                    // The shadow belongs to the card's shape only, not to each control inside it.
+                    .background(RoundedRectangle(cornerRadius: Theme.radiusM).fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: .black.opacity(0.5), radius: 30, y: 10))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.radiusM).strokeBorder(.separator))
             }
             .transition(.opacity)
         }
@@ -217,8 +223,6 @@ struct JobInspector: ViewModifier {
                             .id(job.id)
                     }
                 }
-                .disabled(navigation.confirmation != nil)
-                .accessibilityHidden(navigation.confirmation != nil)
                 .inspectorColumnWidth(min: 320, ideal: 380, max: 560)
             }
             .queueMotion(navigation.selected?.id)

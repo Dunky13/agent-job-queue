@@ -857,19 +857,19 @@ struct LearningWindow: View {
                     Spacer()
                     Button("Reload selected") { store.reloadSelection() }.disabled(store.isMutating)
                         .help("Reload the current workload and discard its unsaved edits")
-                }.font(.callout).padding(12).background(Color.orange.opacity(0.1))
+                }.font(.callout).padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3).background(Color.orange.opacity(0.1))
                 Divider()
             }
             if let notice = store.notice {
                 Label(notice, systemImage: "checkmark.circle").font(.callout)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Color.green.opacity(0.08))
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3).background(Color.green.opacity(0.08))
                 Divider()
             }
             HSplitView {
                 catalog.frame(minWidth: 250, idealWidth: 280, maxWidth: 340)
                 ScrollView {
                     if let detail = store.detail {
-                        detailView(detail).padding(20)
+                        detailView(detail).padding(Theme.space5)
                     } else if store.isDetailLoading || store.isLoading {
                         ProgressView("Loading workload…").frame(maxWidth: .infinity, minHeight: 160)
                     } else if store.selectedID != nil {
@@ -943,7 +943,7 @@ struct LearningWindow: View {
                     }.disabled(store.isMutating)
                 }
             }
-        }.padding(12)
+        }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
     }
 
     private var catalog: some View {
@@ -986,10 +986,7 @@ struct LearningWindow: View {
                     }.labelStyle(.iconOnly).disabled(!store.hasNext)
                 }.disabled(store.isLoading || store.isMutating)
             }
-            Button("Refresh list", systemImage: "arrow.clockwise") {
-                store.reloadPage(preserveSelection: true)
-            }.disabled(store.isLoading || store.isMutating)
-        }.padding(16)
+        }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space4)
     }
 
     private func browseRow(_ title: String, _ counts: String, note: String? = nil, action: @escaping () -> Void) -> some View {
@@ -1037,7 +1034,7 @@ struct LearningWindow: View {
         } else if store.hierarchy != nil {
             Text("No learned workloads yet.").font(.callout).foregroundStyle(.secondary).padding(10)
         } else if !store.isLoading {
-            Text("The project overview is not loaded. Use Refresh list.").font(.callout).foregroundStyle(.secondary).padding(10)
+            Text("The project overview is not loaded. Use Refresh above.").font(.callout).foregroundStyle(.secondary).padding(10)
         }
     }
 
@@ -1067,7 +1064,7 @@ struct LearningWindow: View {
                 Button { store.select(profile.id) } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(profile.label).font(.headline).lineLimit(2)
-                        Text("\(profile.memberCount) families · \(profile.variantCount) variants")
+                        Text("\(familyCount(profile.memberCount)) · \(variantCount(profile.variantCount))")
                         Text("\(profile.successCount) successful · \(profile.incompleteCount) incomplete")
                     }.font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(10)
                         .contentShape(Rectangle())
@@ -1092,7 +1089,7 @@ struct LearningWindow: View {
             }
             VStack(alignment: .leading, spacing: 7) {
                 Text(detail.profile.label).font(.title3.weight(.semibold)).textSelection(.enabled)
-                Text("\(detail.profile.memberCount) job families · \(detail.profile.variantCount) variants")
+                Text("\(familyCount(detail.profile.memberCount)) · \(variantCount(detail.profile.variantCount))")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("Jobs match a worktree-independent family. Families in this profile share conservative estimates; exact variants keep their own success counts.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1141,7 +1138,7 @@ struct LearningWindow: View {
                 Text("\(prediction.confidence.capitalized) confidence · \(prediction.samples) successful exact-variant runs · \(prediction.source)")
                     .font(.caption).foregroundStyle(.secondary)
                 if let duration = prediction.durationSeconds {
-                    Text("Expected duration \(duration.formatted(.number.precision(.fractionLength(0...1)))) seconds").font(.caption)
+                    Text("Expected duration \(durationText(duration))").font(.caption)
                 }
                 Text("What a workload new to this group would borrow. With ten or more other workloads, the highest tenth of their peaks is set aside. Each workload keeps its own measured peaks, and a job can use its exact variant's better-established history.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1310,7 +1307,7 @@ struct LearningWindow: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("\(memberLabel(run.family, in: detail)) · \(learningDate(run.sampledAt)) · \(run.success ? "Successful" : "Incomplete or failed")")
                             .font(.caption.weight(.medium))
-                        Text("\(resourceBytes(run.memoryBytes)) · \(resourceCores(run.cpuCores)) · \(run.cpuSeconds.formatted(.number.precision(.fractionLength(0...1)))) CPU-seconds over \(run.durationSeconds.formatted(.number.precision(.fractionLength(0...1)))) seconds")
+                        Text("\(resourceBytes(run.memoryBytes)) · \(resourceCores(run.cpuCores)) · \(run.cpuSeconds.formatted(.number.precision(.fractionLength(0...1)))) CPU-seconds over \(durationText(run.durationSeconds))")
                             .font(.caption).foregroundStyle(.secondary)
                         Button("Select this run’s workload") {
                             store.toggleMergeItem(LearningMergeItem(identity: run.family, label: memberLabel(run.family, in: detail), isGroup: false, sourceGroup: detail.profile.id, revision: detail.revision))
@@ -1371,7 +1368,7 @@ private struct LearningTargetPicker: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(profile.label).font(.headline)
-                                Text("\(profile.memberCount) families · \(profile.successCount) successful observations").font(.caption).foregroundStyle(.secondary)
+                                Text("\(familyCount(profile.memberCount)) · \(profile.successCount) successful observations").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button("Choose") { onChoose(profile.id, profile.label) }
@@ -1406,3 +1403,8 @@ func learningMemoryFloor(_ value: Int64) -> String {
     }
     return resourceBytes(value)
 }
+
+/// "1 job family", "3 job families".
+func familyCount(_ count: Int) -> String { count == 1 ? "1 job family" : "\(count) job families" }
+/// "1 variant", "3 variants".
+func variantCount(_ count: Int) -> String { count == 1 ? "1 variant" : "\(count) variants" }

@@ -93,8 +93,9 @@ struct MenuBarPanelView: View {
     @ViewBuilder private var jobs: some View {
         let running = store.running
         if running.isEmpty && store.waiting.isEmpty {
-            EmptyState(symbol: "checkmark.circle", title: "Nothing running",
-                       message: "Heavy commands agents send through agent-heavy run appear here.")
+            EmptyState(symbol: "play.circle", title: "Nothing running",
+                       message: "Agents add heavy commands by running them through the queue:",
+                       snippet: "agent-heavy run -- <command>", copy: { app.desktop(.copy($0)) })
                 .padding(.horizontal, Theme.space2).padding(.top, Theme.space2)
         }
         if !running.isEmpty {
@@ -113,7 +114,7 @@ struct MenuBarPanelView: View {
         if !store.waiting.isEmpty {
             ClickableRow(help: "Show the waiting jobs in Agent Queue", action: { app.perform(.openWindow) }) {
                 HStack(spacing: Theme.space3) {
-                    Image(systemName: "clock").foregroundStyle(.orange).frame(width: 18, height: 18)
+                    Image(systemName: "clock").foregroundStyle(Theme.orange).frame(width: 18, height: 18)
                     Text(store.waiting.count == 1 ? "1 job waiting" : "\(store.waiting.count) jobs waiting")
                         .contentTransition(.numericText())
                     Spacer()

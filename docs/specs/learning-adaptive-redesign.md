@@ -439,7 +439,7 @@ One main window replaces the queue, learning, updates, integration and remote wi
 
 - **Chrome**: a full-size content view, a unified title bar that SwiftUI fills through `NSHostingController` scene bridging, and frame autosave.
 - **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning** and **System**, and a **Settings** group with Agents, Phone access, About and updates, and Permissions. Queue shows the selected job's detail in an inspector column.
-- **Pages**: every page starts with the same header: the sidebar name as its title, one line on what it holds and a refresh button (Command-R), at the same inset. Hosted views drop their own titles and Done buttons. Opening a page, or the window again, loads its data once.
+- **Pages**: every page starts with the same header: the sidebar name as its title, one line on what it holds and a refresh button (Command-R) that shows progress while its store is busy, at the same inset as the page's content. The window title is hidden, so each page is titled once. Hosted views drop their own titles and Done buttons. Opening a page, or the window again, loads its data once.
 - **Queue controls**: the status pill (running, paused, draining or unavailable, with the counts), the parallel limit, scheduling mode, drain and refresh sit above the Queue lists, with the memory and CPU meters. Resume and Stop draining are banners in the list, as in the panel.
 - **Setup window**: the setup diagnostic window (`Setup/AgentBootstrap.swift`) stays separate, because it runs before the queue exists.
 
@@ -466,9 +466,9 @@ Every list uses one click model (R23):
 
 - **Row click** opens its detail: in the main window, the inspector; in the menu bar panel, the main window at that detail.
 - **Actions** are explicit trailing buttons with an icon, help text and an accessible name, and the same actions are in the row's context menu. Rows contain no `Menu` controls.
-- **Row states**: hover shows a quaternary fill and selection the accent fill, both across the whole row including its trailing buttons; a press scales the row to 0.98 (not under Reduce Motion), and keyboard focus shows the system focus ring. Start now and Cancel confirm in a card over the dimmed list, which is disabled and hidden from VoiceOver until the card closes.
-- **Status words**: a row and its inspector say the same word: the state while a job is active, the outcome once it finished.
-- **Empty states**: every list section that is empty shows the same `EmptyState`: a symbol, what is missing and how it fills.
+- **Row states**: hover shows a quaternary fill and selection the accent fill, both across the whole row including its trailing buttons; a press scales the row to 0.98 (not under Reduce Motion), and keyboard focus shows the system focus ring. Start now and Cancel confirm in a card over the whole dimmed window (sidebar, page header and list), which is disabled and hidden from VoiceOver until the card closes.
+- **Status words**: a row and its inspector say the same word: the state while a job runs, Waiting while it waits (the row adds the reason: "Waiting for memory headroom"), the outcome once it finished. Status text uses `Theme.green`, `Theme.orange` and `Theme.red`, darker in light mode, so it keeps 4.5:1 on the window and the light panel. Every duration goes through one formatter ("4m 35s").
+- **Empty states**: every list section that is empty, and the panel, shows the same `EmptyState`: a symbol in the rows' glyph column, what is missing and how it fills.
 - **Drag and drop** exists only in native Learning (section 9.4), always with a keyboard equivalent.
 
 Shared code lives in `native/Components/`:

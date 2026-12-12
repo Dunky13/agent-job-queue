@@ -36,7 +36,7 @@ struct JobRowContent: View {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let elapsed = max(0, context.date.timeIntervalSince(start))
                         if let expected = prediction?.durationSeconds, elapsed > expected {
-                            Text("\(durationText(elapsed)), over ~\(durationText(expected))").foregroundStyle(.orange)
+                            Text("\(durationText(elapsed)), over ~\(durationText(expected))").foregroundStyle(Theme.orange)
                                 .help("Running longer than its ~\(durationText(expected)) estimate")
                         } else {
                             Text("\(durationText(elapsed))\(prediction?.durationSeconds.map { " of ~\(durationText($0))" } ?? "")")
@@ -50,7 +50,8 @@ struct JobRowContent: View {
             }
         } else if job.isWaiting {
             HStack(spacing: Theme.space1) {
-                Text(job.waitReason ?? "Waiting for a free slot")
+                Text(job.statusLabel).foregroundStyle(job.color)
+                Text(job.waitDetail)
                 if let prediction { Text("· est. \(resourceBytes(prediction.memoryBytes))") }
             }
         } else {
@@ -157,7 +158,7 @@ struct QueueBanners: View {
 
     private func banner<Action: View>(_ text: String, symbol: String, @ViewBuilder action: () -> Action) -> some View {
         HStack(spacing: Theme.space3) {
-            Label(text, systemImage: symbol).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            Label(text, systemImage: symbol).foregroundStyle(Theme.orange).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             action().fixedSize()
         }

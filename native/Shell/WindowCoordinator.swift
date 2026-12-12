@@ -289,6 +289,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbarStyle = .unified
+        // Each page carries its own header title; the window title stays for the Window menu and Mission Control.
+        window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 1040, height: 720))
         window.center()

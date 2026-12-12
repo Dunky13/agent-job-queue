@@ -237,6 +237,12 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if let reason = resources?.decision?.reason, !reason.isEmpty { return reason }
         return distinctPhase
     }
+    /// The wait reason as it follows the word "Waiting": "for memory headroom", or "· held by the operator".
+    var waitDetail: String {
+        let reason = waitReason ?? "Waiting for a free slot"
+        let lead = "waiting "
+        return reason.lowercased().hasPrefix(lead) ? String(reason.dropFirst(lead.count)) : "· \(reason)"
+    }
     /// The labels a row shows: the learned workload group first, then where the job comes from.
     var tags: [String] {
         var tags: [String] = []
@@ -247,8 +253,8 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if isLease { tags.append("Lease") }
         return tags
     }
-    /// The one status word every surface shows: the state while active, the outcome once finished.
-    var statusLabel: String { isRunning || isWaiting ? stateLabel : outcome }
+    /// The one status word every surface shows: the state while running, Waiting while it waits, the outcome once finished.
+    var statusLabel: String { isRunning ? stateLabel : isWaiting ? "Waiting" : outcome }
     var stateLabel: String {
         if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
         return state.capitalized
@@ -263,11 +269,11 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         return succeeded ? "checkmark.circle" : "xmark.circle"
     }
     var color: Color {
-        if state == "failed" || (exitCode ?? 0) != 0 { return .red }
+        if state == "failed" || (exitCode ?? 0) != 0 { return Theme.red }
         if state == "cancelled" || state == "canceled" { return .secondary }
-        if state == "paused" { return .orange }
-        if isRunning { return .green }
-        if isWaiting { return .orange }
+        if state == "paused" { return Theme.orange }
+        if isRunning { return Theme.green }
+        if isWaiting { return Theme.orange }
         return .secondary
     }
 }

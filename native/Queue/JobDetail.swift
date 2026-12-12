@@ -122,10 +122,10 @@ struct JobDetail: View {
                 if let value = job.finishedAt { detail("Finished", formatted(value)) }
                 if let resources = job.resources {
                     detail("Prediction", resources.prediction.summary)
-                    if let duration = resources.prediction.durationSeconds { detail("Expected duration", "\(Int(duration.rounded())) seconds") }
+                    if let duration = resources.prediction.durationSeconds { detail("Expected duration", durationText(duration)) }
                     detail("Measured usage", resources.observed?.summary ?? "No measurements available.")
                     if let observed = resources.observed {
-                        detail("CPU cost", "\(observed.cpuSeconds.formatted(.number.precision(.fractionLength(1)))) CPU-seconds over \(observed.durationSeconds.formatted(.number.precision(.fractionLength(1)))) seconds (\(observed.samples) samples)")
+                        detail("CPU cost", "\(observed.cpuSeconds.formatted(.number.precision(.fractionLength(1)))) CPU-seconds over \(durationText(observed.durationSeconds)) (\(observed.samples) samples)")
                     }
                     if let decision = resources.decision { detail("Admission", decision.reason) }
                     if let learning = resources.learning {

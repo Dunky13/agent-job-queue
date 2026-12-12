@@ -594,9 +594,15 @@ struct QueueUpdatesSettings: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    versionRow("Running app", value: store.running.displayVersion)
+                    // One version when the app and its controller agree, both when an update left them apart.
+                    let installed = store.installed?.displayVersion
                     VStack(alignment: .leading, spacing: 5) {
-                        versionRow("Installed controller", value: store.installed?.displayVersion ?? "Not yet read")
+                        if let installed, installed != store.running.displayVersion {
+                            versionRow("Running app", value: store.running.displayVersion)
+                            versionRow("Installed controller", value: installed)
+                        } else {
+                            versionRow("Version", value: store.running.displayVersion)
+                        }
                         if let installed = store.installed, !installed.tracked {
                             Text("This installation has no published build number.")
                                 .font(.caption).foregroundStyle(.secondary)

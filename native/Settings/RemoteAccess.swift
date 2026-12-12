@@ -219,6 +219,9 @@ struct RemoteAccessSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.formStyle(.grouped)
+            // A grouped form centres itself with wide margins; keep it at the shared page inset instead.
+            .contentMargins(.horizontal, Theme.space5 - 20, for: .scrollContent)
+            .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
         }.frame(minWidth: 480, minHeight: 540)
             .onDisappear { password = "" }
     }
