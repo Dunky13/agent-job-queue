@@ -135,6 +135,8 @@ func (g *Gate) QueueControl(operation string, payload Object) (Object, error) {
 			return nil, queueCodedError(errQueuePaused, response.Error)
 		case "lane-full":
 			return nil, queueCodedError(errQueueLaneFull, response.Error)
+		case "no-headroom":
+			return nil, queueCodedError(errQueueNoHeadroom, response.Error)
 		case "lane-unknown":
 			return nil, queueCodedError(errQueueUnknownLane, response.Error)
 		case "lease-gone":
@@ -220,6 +222,8 @@ func queueErrorCode(err error) string {
 		return "queue-paused"
 	case errors.Is(err, errQueueLaneFull):
 		return "lane-full"
+	case errors.Is(err, errQueueNoHeadroom):
+		return "no-headroom"
 	case errors.Is(err, errQueueUnknownLane):
 		return "lane-unknown"
 	case errors.Is(err, errQueueLeaseGone):
@@ -629,7 +633,14 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 			return nil, errors.New("The queue is preparing an update restart; try again shortly")
 		}
 		if taskIsLease(j.task) {
-			e = d.grantLease(j)
+			// The controller asks for this check: the daemon may have granted a
+			// floor lease since the controller counted the held reservations.
+			if boolean(p["recheck"]) {
+				e = d.leaseStillFits(j)
+			}
+			if e == nil {
+				e = d.grantLease(j)
+			}
 		} else {
 			e = d.launch(j)
 		}

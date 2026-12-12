@@ -537,7 +537,7 @@ func (c *Controller) Tick() (Object, error) {
 			}
 			if state == "Queued" || state == "Stashed" {
 				// The daemon recounts the lane; a stale view is refused, not fatal.
-				if _, e = g.QueueControl("start", Object{"id": entry.id}); e != nil && !errors.Is(e, errQueueLaneFull) {
+				if _, e = g.QueueControl("start", Object{"id": entry.id, "recheck": entry.lease}); e != nil && !errors.Is(e, errQueueLaneFull) && !errors.Is(e, errQueueNoHeadroom) {
 					return nil, e
 				}
 			}
@@ -963,7 +963,7 @@ func (c *Controller) admitLeasesWithoutHost() (Object, error) {
 		if state, _, e := taskState(snapshotTaskByID(current, entry.id)); e != nil {
 			return nil, e
 		} else if state == "Queued" {
-			if _, e = g.QueueControl("start", Object{"id": entry.id}); e != nil && !errors.Is(e, errQueueLaneFull) {
+			if _, e = g.QueueControl("start", Object{"id": entry.id, "recheck": true}); e != nil && !errors.Is(e, errQueueLaneFull) && !errors.Is(e, errQueueNoHeadroom) {
 				return nil, e
 			}
 		}

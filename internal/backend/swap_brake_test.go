@@ -169,3 +169,19 @@ func TestSwapBrakeTreatsAGapOrAnIncompleteSampleAsMissingHistory(t *testing.T) {
 		t.Fatal("a backwards clock was trusted")
 	}
 }
+
+// A calm run that starts at time zero is still a calm run: 30 calm seconds
+// release a brake whose window is already observed.
+func TestSwapBrakeReleasesAfterThirtyCalmSecondsStartingAtTimeZero(t *testing.T) {
+	brake := newSwapBrake()
+	brake.seen, brake.started, brake.last = true, -100, 0
+	r := &brakeRun{t: t, brake: brake}
+	r.calm(28, GiB)
+	if !r.brake.engaged {
+		t.Fatal("released before 30 calm seconds")
+	}
+	r.calm(2, GiB)
+	if r.brake.engaged {
+		t.Fatal("a calm run that began at time zero was not counted")
+	}
+}
