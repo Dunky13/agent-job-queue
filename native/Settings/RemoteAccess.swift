@@ -162,24 +162,24 @@ struct RemoteAccessSettings: View {
                             || (store.status?.configured != true && store.status?.enabled != true))
                     HStack(spacing: 7) {
                         Circle().fill(statusColor).frame(width: 7, height: 7)
-                        Text(store.statusLabel).font(.caption).foregroundStyle(.secondary)
+                        Text(store.statusLabel).font(.caption).foregroundStyle(Theme.secondary)
                     }
                     if store.status?.configured != true {
                         Text("Set a password below to enable access. Remote access starts turned off.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Theme.secondary)
                     }
                     if let error = store.effectiveError {
                         Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.orange)
                             .textSelection(.enabled)
                     }
-                    if let notice = store.notice, !store.needsAttention { Label(notice, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary) }
+                    if let notice = store.notice, !store.needsAttention { Label(notice, systemImage: "checkmark.circle").font(.caption).foregroundStyle(Theme.secondary) }
                 }
                 Section("Phone sign-in") {
                     LabeledContent("Username", value: store.status?.username ?? "agent")
                     SecureField("New password", text: $password).textContentType(.newPassword)
                         .disabled(store.isBusy)
                     Text("Use at least 4 characters. No special characters required.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                     HStack {
                         Spacer()
                         Button(store.status?.enabled == true ? "Update password" : "Save password and enable") {
@@ -201,7 +201,7 @@ struct RemoteAccessSettings: View {
                             Button("Open", systemImage: "arrow.up.forward.square") { desktop(.open(remoteURL)) }
                                 .disabled(store.status?.running != true)
                         }
-                    } else { Text("The phone address appears after setup.").font(.caption).foregroundStyle(.secondary) }
+                    } else { Text("The phone address appears after setup.").font(.caption).foregroundStyle(Theme.secondary) }
                     VStack(alignment: .leading, spacing: 14) {
                         instruction(1, "Transfer the certificate to Android", "Send public root.crt to Android over USB or your preferred file transfer. Use Share certificate or Show in Finder below.")
                         if let path = store.status?.certificatePath, !path.isEmpty {
@@ -216,7 +216,7 @@ struct RemoteAccessSettings: View {
                         instruction(3, "Open the address and sign in", "Open the address above in Chrome or your browser. Sign in as agent with your saved password.")
                     }
                     Text("Your existing VPN must route to the home LAN. Use the same address while connected to that VPN.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                 }
             }.formStyle(.grouped)
             // A grouped form centres itself with wide margins; keep it at the shared page inset instead.
@@ -233,10 +233,10 @@ struct RemoteAccessSettings: View {
     }
     private func instruction(_ number: Int, _ title: String, _ explanation: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(String(number)).font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 16)
+            Text(String(number)).font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary).frame(width: 16)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.callout.weight(.medium))
-                Text(explanation).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(explanation).font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

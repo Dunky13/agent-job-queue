@@ -107,7 +107,7 @@ struct AgentIntegrationSettings: View {
                                       systemImage: runner.configured ? "checkmark.circle.fill" : "circle")
                                     .font(.caption).foregroundStyle(runner.configured ? Theme.green : Color.secondary)
                                 Text(runner.path ?? "Instruction path unavailable").font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary).textSelection(.enabled)
+                                    .foregroundStyle(Theme.secondary).textSelection(.enabled)
                                 if let error = runner.error {
                                     Label(error, systemImage: "exclamationmark.triangle")
                                         .font(.caption).foregroundStyle(Theme.orange).textSelection(.enabled)
@@ -118,7 +118,7 @@ struct AgentIntegrationSettings: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Other harness").font(.headline)
                             Text("Copy the queue instructions below into the harness's shared instructions, or list it in ~/.config/agent-heavy/runners.json to manage it here.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(Theme.secondary)
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                             .background(.quaternary.opacity(0.35)).clipShape(RoundedRectangle(cornerRadius: 10))
                         DisclosureGroup("Preview queue instructions", isExpanded: $showInstructions) {
@@ -127,9 +127,9 @@ struct AgentIntegrationSettings: View {
                         }
                     } else if store.isBusy { ProgressView("Checking instruction files…") }
                     Text("Existing instructions stay in place. Saving adds a marked queue section and backs up existing files. Deselecting an agent removes only the section added by this app.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                     Text("These are instructions, not enforcement. Agents can still run commands directly. Start new sessions after saving.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                     if let error = store.error {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .font(.callout).foregroundStyle(Theme.orange).textSelection(.enabled)

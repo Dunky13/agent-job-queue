@@ -24,7 +24,7 @@ enum Theme {
                               dark: NSColor(srgbRed: 1.0, green: 0.58, blue: 0.55, alpha: 1))
 
     /// Secondary text: darker than the system's in light mode and lighter in dark mode, for 4.5:1 on hover and chip fills.
-    static let secondary = adaptive(light: NSColor(white: 0.36, alpha: 1), dark: NSColor(white: 0.74, alpha: 1))
+    static let secondary = adaptive(light: NSColor(white: 0.32, alpha: 1), dark: NSColor(white: 0.74, alpha: 1))
     /// A prominent destructive button's fill: white text on it keeps 4.5:1 in both appearances.
     static let destructiveFill = Color(nsColor: NSColor(srgbRed: 0.72, green: 0.07, blue: 0.07, alpha: 1))
 

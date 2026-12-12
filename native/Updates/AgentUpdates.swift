@@ -600,7 +600,7 @@ struct QueueUpdatesSettings: View {
                         ForEach(Self.versionRows(running: store.running, installed: store.installed), id: \.0) { versionRow($0.0, value: $0.1) }
                         if let installed = store.installed, !installed.tracked {
                             Text("This installation has no published build number.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(Theme.secondary)
                         }
                     }
                     if let reason = store.unavailableReason {
@@ -611,7 +611,7 @@ struct QueueUpdatesSettings: View {
                         }
                     } else {
                         Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Theme.secondary)
                     }
                     if let error = store.error {
                         Label(error, systemImage: "exclamationmark.triangle").font(.callout)
@@ -637,7 +637,7 @@ struct QueueUpdatesSettings: View {
 
     private func versionRow(_ title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(.caption).foregroundStyle(Theme.secondary)
             Text(value).font(.headline).textSelection(.enabled)
         }
     }

@@ -955,7 +955,7 @@ struct LearningWindow: View {
                     .labelStyle(.iconOnly).help("Search every project by workload, project or safe job description")
             }.disabled(store.isLoading || store.isMutating)
             if store.searchActive {
-                Text("Search results across every project").font(.caption).foregroundStyle(.secondary)
+                Text("Search results across every project").font(.caption).foregroundStyle(Theme.secondary)
             } else if store.level != .projects {
                 HStack(alignment: .firstTextBaseline) {
                     Button("Back", systemImage: "chevron.left") { store.goBack() }
@@ -979,7 +979,7 @@ struct LearningWindow: View {
                         store.reloadPage(offset: max(0, (store.catalog?.offset ?? 0) - store.pageSize))
                     }.labelStyle(.iconOnly).disabled(!store.hasPrevious)
                     Spacer()
-                    Text(store.pageLabel).font(.caption).foregroundStyle(.secondary)
+                    Text(store.pageLabel).font(.caption).foregroundStyle(Theme.secondary)
                     Spacer()
                     Button("Next", systemImage: "chevron.right") {
                         store.reloadPage(offset: (store.catalog?.offset ?? 0) + store.pageSize)
@@ -1025,16 +1025,16 @@ struct LearningWindow: View {
         if let hierarchy = store.hierarchy, !hierarchy.projects.isEmpty {
             if let note = store.hierarchyNote {
                 Text(note)
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10)
+                    .font(.caption).foregroundStyle(Theme.secondary).padding(.horizontal, 10)
             }
             ForEach(hierarchy.projects) { row in
                 browseRow(row.project, learningCounts(workloads: row.workloadCount, groups: row.groupCount, runs: row.runCount),
                     note: row.collapsed ? row.projectCount.map { "Covers \($0) smaller \($0 == 1 ? "project" : "projects")" } : nil) { store.openProject(row) }
             }
         } else if store.hierarchy != nil {
-            Text("No learned workloads yet.").font(.callout).foregroundStyle(.secondary).padding(10)
+            Text("No learned workloads yet.").font(.callout).foregroundStyle(Theme.secondary).padding(10)
         } else if !store.isLoading {
-            Text("The project overview is not loaded. Use Refresh above.").font(.callout).foregroundStyle(.secondary).padding(10)
+            Text("The project overview is not loaded. Use Refresh above.").font(.callout).foregroundStyle(Theme.secondary).padding(10)
         }
     }
 
@@ -1090,11 +1090,11 @@ struct LearningWindow: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(detail.profile.label).font(.title3.weight(.semibold)).textSelection(.enabled)
                 Text("\(familyCount(detail.profile.memberCount)) · \(variantCount(detail.profile.variantCount))")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Theme.secondary)
                 Text("Jobs match a worktree-independent family. Families in this profile share conservative estimates; exact variants keep their own success counts.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Theme.secondary)
                 if let message = store.controllerMessage {
-                    Label(message, systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.secondary)
+                    Label(message, systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(Theme.secondary)
                 }
             }
             measuredSection(detail)
@@ -1126,7 +1126,7 @@ struct LearningWindow: View {
                 if let lastRun = detail.profile.lastRunAt { row("Latest observation", learningDate(lastRun)) }
             }.font(.callout)
             Text("Measured peaks span retained machine histories. Incomplete runs can raise reservations, but never count as successful evidence.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Theme.secondary)
         }
     }
 
@@ -1136,15 +1136,15 @@ struct LearningWindow: View {
             if let prediction = detail.prediction {
                 Text("\(resourceBytes(prediction.memoryBytes)) · \(resourceCores(prediction.cpuCores))").font(.callout)
                 Text("\(prediction.confidence.capitalized) confidence · \(prediction.samples) successful exact-variant runs · \(prediction.source)")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Theme.secondary)
                 if let duration = prediction.durationSeconds {
                     Text("Expected duration \(durationText(duration))").font(.caption)
                 }
                 Text("What a workload new to this group would borrow. With ten or more other workloads, the highest tenth of their peaks is set aside. Each workload keeps its own measured peaks, and a job can use its exact variant's better-established history.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Theme.secondary)
             } else {
                 Text("Unavailable until a current machine identity is known. No estimate has been invented.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Theme.secondary)
             }
             Text("Operator minimums: RAM \(detail.profile.memoryFloorBytes.map(learningMemoryFloor) ?? "automatic") · CPU \(detail.profile.cpuFloorCores.map(learningCPUFloor) ?? "automatic")")
                 .font(.caption).textSelection(.enabled)
@@ -1166,10 +1166,10 @@ struct LearningWindow: View {
             HStack {
                 Text("Minimum CPU").frame(width: 110, alignment: .leading)
                 TextField("Automatic", text: $store.draftCPU).textFieldStyle(.roundedBorder)
-                Text("cores").font(.caption).foregroundStyle(.secondary).frame(width: 70)
+                Text("cores").font(.caption).foregroundStyle(Theme.secondary).frame(width: 70)
             }
             Text("Minimums only raise the learned reservation. Leave a field blank to return it to automatic. Measurements stay unchanged.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Theme.secondary)
             HStack {
                 Button("Save corrections") { store.save() }.disabled(!store.canSave)
                 if store.isMutating { ProgressView().controlSize(.small); Text("Applying correction…").font(.caption) }
@@ -1190,7 +1190,7 @@ struct LearningWindow: View {
                 }.disabled(!store.canSave)
             }
             Text("Expand a workload to inspect its own measurements. Ungroup mismatches to keep their learning independent.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Theme.secondary)
             HStack {
                 TextField("Find a member in this group", text: $store.memberQuery).textFieldStyle(.roundedBorder)
                     .onSubmit { store.loadMembers() }
@@ -1206,18 +1206,18 @@ struct LearningWindow: View {
                     memberRow(member, group: detail)
                 }
             }
-            if detail.members.isEmpty { Text("No members match this search. Try another name or clear the search.").font(.caption).foregroundStyle(.secondary) }
+            if detail.members.isEmpty { Text("No members match this search. Try another name or clear the search.").font(.caption).foregroundStyle(Theme.secondary) }
             if let page = detail.memberPage {
                 HStack {
                     Button("Previous members") { store.loadMembers(offset: max(0, page.offset - page.limit)) }
                         .disabled(page.offset == 0)
                     Text(detail.members.isEmpty ? "No members on this page" : "\(page.offset + 1)–\(page.offset + detail.members.count) of \(page.total) members")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                     Button("Next members") { store.loadMembers(offset: page.offset + page.limit) }
                         .disabled(page.offset + detail.members.count >= page.total)
                 }.disabled(store.isMutating || store.isMemberPageLoading)
             } else if detail.truncated.members {
-                Text("Update the app to search and page through every group member.").font(.caption).foregroundStyle(.secondary)
+                Text("Update the app to search and page through every group member.").font(.caption).foregroundStyle(Theme.secondary)
             }
         }
     }
@@ -1242,10 +1242,10 @@ struct LearningWindow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(member.label).font(.callout.weight(.medium))
                 Text([member.project, member.executable].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Theme.secondary)
                 if let stats = member.measurements {
                     Text("\(stats.successCount) successful · \(stats.incompleteCount) incomplete or failed · \(resourceBytes(stats.peakMemoryBytes)) peak · \(resourceCores(stats.peakCpuCores))")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                 }
             }
         }.padding(.vertical, 5).disabled(store.isMutating || store.isDetailLoading || store.isMemberPageLoading)
@@ -1271,11 +1271,11 @@ struct LearningWindow: View {
                     }.font(.caption)
                 }
                 Text("Only this workload's retained history is shown. Machine identifiers distinguish where each run was measured.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Theme.secondary)
                 variantSection(inspected)
                 runsSection(inspected)
                 Text("Workload ID: \(member.family)").font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary).textSelection(.enabled)
+                    .foregroundStyle(Theme.secondary).textSelection(.enabled)
                 if group.profile.memberCount > 1 {
                     Button("Ungroup workload…") { request(.split(family: member.family, label: member.label)) }
                         .disabled(!store.canSave)
@@ -1292,7 +1292,7 @@ struct LearningWindow: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(memberLabel(variant.family, in: detail)) · \(variant.id.prefix(14))…").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         Text("\(variant.successCount) successful · \(variant.incompleteCount) incomplete · \(resourceBytes(variant.peakMemoryBytes)) · \(resourceCores(variant.peakCpuCores))")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Theme.secondary)
                     }
                 }
                 if detail.truncated.variants { truncated("variants") }
@@ -1308,15 +1308,15 @@ struct LearningWindow: View {
                         Text("\(memberLabel(run.family, in: detail)) · \(learningDate(run.sampledAt)) · \(run.success ? "Successful" : "Incomplete or failed")")
                             .font(.caption.weight(.medium))
                         Text("\(resourceBytes(run.memoryBytes)) · \(resourceCores(run.cpuCores)) · \(run.cpuSeconds.formatted(.number.precision(.fractionLength(0...1)))) CPU-seconds over \(durationText(run.durationSeconds))")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Theme.secondary)
                         Button("Select this run’s workload") {
                             store.toggleMergeItem(LearningMergeItem(identity: run.family, label: memberLabel(run.family, in: detail), isGroup: false, sourceGroup: detail.profile.id, revision: detail.revision))
                         }.disabled(store.isMutating || store.isLoading)
                         Text("Variant \(run.variant.prefix(12))… · machine \(run.machine.prefix(12))…")
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.secondary)
                     }
                 }
-                if detail.runs.isEmpty { Text("No retained measurements.").font(.caption).foregroundStyle(.secondary) }
+                if detail.runs.isEmpty { Text("No retained measurements.").font(.caption).foregroundStyle(Theme.secondary) }
                 if detail.truncated.runs { truncated("runs") }
             }.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1333,10 +1333,10 @@ struct LearningWindow: View {
     }
 
     private func row(_ title: String, _ value: String) -> some View {
-        GridRow { Text(title).foregroundStyle(.secondary); Text(value).textSelection(.enabled) }
+        GridRow { Text(title).foregroundStyle(Theme.secondary); Text(value).textSelection(.enabled) }
     }
     private func truncated(_ noun: String) -> some View {
-        Text("Showing a bounded selection of retained \(noun).").font(.caption).foregroundStyle(.secondary)
+        Text("Showing a bounded selection of retained \(noun).").font(.caption).foregroundStyle(Theme.secondary)
     }
 }
 
@@ -1356,7 +1356,7 @@ private struct LearningTargetPicker: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Share learning with a workload").font(.title3.weight(.semibold))
             Text("Choose the target profile. You will confirm the change before any family is moved.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(Theme.secondary)
             HStack {
                 TextField("Search target workloads", text: $store.query).textFieldStyle(.roundedBorder).onSubmit { store.loadPage() }
                 Button("Search") { store.loadPage() }
@@ -1368,7 +1368,7 @@ private struct LearningTargetPicker: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(profile.label).font(.headline)
-                                Text("\(familyCount(profile.memberCount)) · \(profile.successCount) successful observations").font(.caption).foregroundStyle(.secondary)
+                                Text("\(familyCount(profile.memberCount)) · \(profile.successCount) successful observations").font(.caption).foregroundStyle(Theme.secondary)
                             }
                             Spacer()
                             Button("Choose") { onChoose(profile.id, profile.label) }
@@ -1378,7 +1378,7 @@ private struct LearningTargetPicker: View {
             }.frame(minHeight: 160)
             HStack {
                 Button("Previous") { store.reloadPage(offset: max(0, (store.catalog?.offset ?? 0) - store.pageSize)) }.disabled(!store.hasPrevious)
-                Text(store.pageLabel).font(.caption).foregroundStyle(.secondary)
+                Text(store.pageLabel).font(.caption).foregroundStyle(Theme.secondary)
                 Button("Next") { store.reloadPage(offset: (store.catalog?.offset ?? 0) + store.pageSize) }.disabled(!store.hasNext)
                 Spacer()
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)

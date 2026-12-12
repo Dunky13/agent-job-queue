@@ -934,14 +934,14 @@ struct QueueBootstrapView: View {
             Label { Text(model.allowsInstallation ? "Set up Agent Queue" : "Agent Queue") } icon: { Image(nsImage: QueueBrand.image(height: 24)).renderingMode(.template) }.font(.title2.bold())
             Text(model.allowsInstallation ? "Existing jobs, history and credentials are preserved."
                  : "Setup is disabled for this launch.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(Theme.secondary)
             HStack {
                 if model.isRunning { ProgressView().controlSize(.small) }
                 Text(model.message).font(.headline)
             }
             if model.canDisablePhoneAccess && model.issues.isEmpty {
                 Text("Your credentials and configuration will be preserved. You can enable phone access again in settings after setup.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Theme.secondary)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -949,13 +949,13 @@ struct QueueBootstrapView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(issue.title).font(.headline)
                             Text(issue.detail).font(.callout).textSelection(.enabled)
-                            if let path = issue.path { Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                            if let path = issue.path { Text(path).font(.caption.monospaced()).foregroundStyle(Theme.secondary).textSelection(.enabled) }
                             if let jobs = issue.jobs {
                                 ForEach(jobs) { job in
                                     HStack(alignment: .top) {
                                         VStack(alignment: .leading) {
                                             Text("Job \(job.id): \(job.label)")
-                                            Text(job.status).font(.caption).foregroundStyle(.secondary)
+                                            Text(job.status).font(.caption).foregroundStyle(Theme.secondary)
                                         }
                                         Spacer()
                                         ForEach(issue.actions.filter { ["cancel-job", "cleanup-job"].contains($0.id) }) { action in
@@ -978,7 +978,7 @@ struct QueueBootstrapView: View {
                             }
                             if model.reviewedIssueID == issue.id && issue.actions.contains(where: { $0.id == "reset-callback" }) {
                                 Text("Review the current file before applying a change. Replacing the callback removes its custom behavior; setup saves the original before writing the standard cleanup callback.")
-                                    .font(.callout).foregroundStyle(.secondary)
+                                    .font(.callout).foregroundStyle(Theme.secondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
