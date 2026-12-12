@@ -235,7 +235,7 @@ struct RefreshTests {
         try check(commands == Array(repeating: .remoteStatus, count: 5), "Restarted polling keeps the 5 s cadence")
     }
 
-    /// Every store the coordinator builds, and the merge-target picker, sends its commands through the injected adapter.
+    /// Every store the coordinator builds sends its commands through the injected adapter.
     @MainActor private static func checkCoordinatorAdapters(_ check: (Bool, String) throws -> Void) async throws {
         let log = CommandLog()
         let coordinator = WindowCoordinator(backend: backend {
@@ -258,8 +258,8 @@ struct RefreshTests {
         try await sent("the update store")
         await coordinator.learningStore.loadPage()?.value
         try await sent("the learning store")
-        await coordinator.learningStore.targetPickerStore().loadPage()?.value
-        try await sent("the merge-target picker store")
+        await coordinator.settingsStore.refresh()
+        try await sent("the settings store")
     }
 
     /// One read through every store of a coordinator, one change through each store that makes them, plus both routes out of the app.
@@ -279,11 +279,12 @@ struct RefreshTests {
         await updates.refreshInstalled()
         let learning = coordinator.learningStore
         await learning.loadPage()?.value
-        if let project = learning.hierarchy?.projects.first { learning.openProject(project) }
-        await learning.openOperation("tests")?.value
+        await learning.apply(LearningFilter(project: "Sample project"))?.value
         learning.draftLabel = "Renamed sample"
         await learning.save()?.value
-        await learning.targetPickerStore().loadPage()?.value
+        let settings = coordinator.settingsStore
+        await settings.refresh()
+        await settings.setHeadroom(.memory, percent: 20)?.value
         _ = try await coordinator.routes.logTail("/example/state/logs/1.log")
         coordinator.routes.desktop(.copy("fixture address"))
     }
@@ -293,11 +294,11 @@ struct RefreshTests {
         let id = QueueFixture.previewDetail().profile.id
         let reads: [QueueClient.Command] = [.status, .remoteStatus, .agentsStatus, .version,
             .profilesHierarchy(limit: 100), .profilesShow(id),
-            .profilesList(offset: 0, limit: 50, query: "", project: "Sample project", operation: "tests"),
-            .profilesList(offset: 0, limit: 50, query: "")]
+            .profilesList(offset: 0, limit: 50, query: "", filter: LearningFilter(project: "Sample project")),
+            .profilesList(offset: 0, limit: 50, query: ""), .settingsGet, .advice]
         var result = reads.filter { !fixture.reads.contains($0) }.map { $0.arguments.joined(separator: " ") }
         let changes = [["resume"], ["configure"], ["agents", "install", "--runner", "codex", "--json"],
-            ["profiles", "edit", id, "--json"]]
+            ["profiles", "edit", id, "--json"], ["settings", "set", "headroom.memory", "20"]]
         if fixture.changes.map(\.arguments) != changes { result.append("exactly the expected changes") }
         if fixture.logPaths != ["/example/state/logs/1.log"] { result.append("log tail") }
         if fixture.desktopRequests != [.copy("fixture address")] { result.append("desktop request") }
@@ -337,7 +338,7 @@ struct RefreshTests {
         try check(!FileManager.default.fileExists(atPath: stray.path), "A driven fixture coordinator starts no controller")
         let bystander = QueueFixture(arguments: ["--fixture", queue.path])
         try await drive(QueueFixture(arguments: ["--fixture", queue.path]).coordinator())
-        try check(missing(from: bystander).count == 11 && bystander.reads.isEmpty && bystander.changes.isEmpty,
+        try check(missing(from: bystander).count == 13 && bystander.reads.isEmpty && bystander.changes.isEmpty,
                   "Negative control: the isolation check reports every store that bypasses a fixture")
     }
 

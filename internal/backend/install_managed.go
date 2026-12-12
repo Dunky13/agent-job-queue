@@ -1776,9 +1776,16 @@ func (install *installer) managedSupervised(p *managedPlan) bool {
 // it only decides whether the app opens at login. The result reports whether
 // the login item is still awaiting approval.
 func (install *installer) managedActivate(ctx context.Context, published managedBundleIdentity, supervised bool) (bool, error) {
+	declined, err := install.loginDeclined()
+	if err != nil {
+		return false, err
+	}
 	if supervised {
 		if err := managedRequireBundle(install.app, published); err != nil {
 			return false, err
+		}
+		if declined {
+			return false, nil
 		}
 		err := install.managedAction(ctx, install.app, "register", "login")
 		var approval *installApprovalError
@@ -1788,7 +1795,7 @@ func (install *installer) managedActivate(ctx context.Context, published managed
 		}
 		return false, err
 	}
-	for _, service := range []string{"queue", "resources", "login"} {
+	for _, service := range withLoginItem(declined, "queue", "resources") {
 		if err := managedRequireBundle(install.app, published); err != nil {
 			return false, err
 		}
@@ -1810,6 +1817,23 @@ func (install *installer) managedActivate(ctx context.Context, published managed
 		}
 	}
 	return false, errors.New("The managed queue daemon did not become ready; setup remains incomplete")
+}
+
+// loginDeclinedMarker is written by Settings > General when the operator turns
+// off opening at login, and removed when they turn it on again. While it
+// exists, setup neither registers the login item nor requires it.
+const loginDeclinedMarker = "login-declined"
+
+func (install *installer) loginDeclined() (bool, error) {
+	return pathExists(filepath.Join(install.state, loginDeclinedMarker))
+}
+
+// withLoginItem is services plus the login item unless the operator declined it.
+func withLoginItem(declined bool, services ...string) []string {
+	if declined {
+		return services
+	}
+	return append(services, "login")
 }
 
 // managedVerifyRegistrations reads back the final registrations. A supervised
@@ -1847,12 +1871,20 @@ func (install *installer) managedVerifyRegistrations(ctx context.Context, remote
 		if err != nil {
 			return err
 		}
-		if status != "enabled" && !(loginPending && status == "requiresApproval") {
+		declined, err := install.loginDeclined()
+		if err != nil {
+			return err
+		}
+		if status != "enabled" && !(loginPending && status == "requiresApproval") && !(declined && status == "notRegistered") {
 			return fmt.Errorf("Managed service login is %s; setup remains incomplete", status)
 		}
 		return nil
 	}
-	for _, service := range []string{"queue", "resources", "login"} {
+	declined, err := install.loginDeclined()
+	if err != nil {
+		return err
+	}
+	for _, service := range withLoginItem(declined, "queue", "resources") {
 		status, err := install.managedStatus(ctx, install.app, service)
 		if err != nil {
 			return err

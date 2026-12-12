@@ -31,7 +31,20 @@ private struct EditInput: Decodable {
     }
 }
 private struct CombineInput: Decodable { let revision: Int; let profileIds: [String]; let families: [String] }
-private struct MergeInput: Decodable { let revision: Int; let targetId: String }
+private struct PinInput: Decodable {
+    let revision: Int
+    let feature: String
+    let pin: String?
+    let explicitNull: Bool
+    enum CodingKeys: String, CodingKey { case revision, feature, pin }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try values.decode(Int.self, forKey: .revision)
+        feature = try values.decode(String.self, forKey: .feature)
+        pin = try values.decodeIfPresent(String.self, forKey: .pin)
+        explicitNull = try values.contains(.pin) && values.decodeNil(forKey: .pin)
+    }
+}
 private struct SplitInput: Decodable { let revision: Int; let family: String }
 private struct ResetInput: Decodable { let revision: Int; let confirm: Bool }
 
@@ -47,7 +60,8 @@ private func testDetail(id: String = sourceID, revision: Int = 7, label: String 
             memoryFloorBytes: memory, cpuFloorCores: cpu),
         members: members, variants: preview.variants, runs: preview.runs, prediction: prediction,
         predictionMachine: prediction == nil ? nil : "fixture-machine", truncated: preview.truncated,
-        controllerAppliedRevision: revision - 1, controllerStatus: "pending")
+        controllerAppliedRevision: revision - 1, controllerStatus: "pending",
+        significance: [LearningSignificance(feature: "flag:-race", significant: true, oneWorkload: false, pinned: nil, differences: [])])
 }
 
 private let hierarchyFixture = LearningHierarchy(revision: 7, projects: [
@@ -58,11 +72,9 @@ private let hierarchyFixture = LearningHierarchy(revision: 7, projects: [
         LearningOperationRow(operation: "other", workloadCount: 2, groupCount: 2, runCount: 5)]),
 ], total: 1, limit: 100, controllerAppliedRevision: 6, controllerStatus: "pending")
 
-/// Opens the first project's "All operations" list, the level where groups are browsed.
+/// Lists the groups with no filter, which selects the first.
 @MainActor private func openGroups(_ store: LearningStore) async {
     await store.loadPage()?.value
-    if let row = store.hierarchy?.projects.first { store.openProject(row) }
-    await store.openOperation(nil)?.value
 }
 
 private actor LearningFixture {
@@ -118,14 +130,6 @@ private actor LearningFixture {
             if shouldFailRead { throw ClientError.message("Profile no longer available") }
             let detail = testDetail(id: arguments[2], revision: revision,
                 label: arguments[2] == sourceID ? "Web tests" : "Build tests")
-            if let index = arguments.firstIndex(of: "--family") {
-                let family = arguments[index + 1]
-                return try encoder.encode(LearningDetail(revision: revision, profile: detail.profile,
-                    members: detail.members.filter { $0.family == family },
-                    variants: detail.variants.filter { $0.family == family }, runs: detail.runs.filter { $0.family == family },
-                    prediction: detail.prediction, predictionMachine: detail.predictionMachine, truncated: detail.truncated,
-                    inspectedFamily: family))
-            }
             if let index = arguments.firstIndex(of: "--members-query") {
                 let query = arguments[index + 1]
                 let offset = arguments.firstIndex(of: "--members-offset").flatMap { Int(arguments[$0 + 1]) } ?? 0
@@ -145,7 +149,7 @@ private actor LearningFixture {
             let edit = try JSONDecoder().decode(EditInput.self, from: input)
             return try encoder.encode(testDetail(revision: revision, label: edit.label, memory: edit.memoryFloorBytes, cpu: edit.cpuFloorCores))
         case "combine": return try encoder.encode(testDetail(id: arguments[2], revision: revision, label: "Combined destination"))
-        case "merge": return try encoder.encode(testDetail(id: targetID, revision: revision, label: "Build tests"))
+        case "significance": return try encoder.encode(testDetail(revision: revision))
         case "split": return try encoder.encode(testDetail(id: splitID, revision: revision, label: "Separated web tests"))
         case "reset": return try encoder.encode(testDetail(revision: revision))
         default: throw ClientError.message("Unexpected mutation")
@@ -239,6 +243,14 @@ struct LearningTests {
         let converted = try precise.editPayload()
         try check(converted.memoryFloorBytes == unusual.profile.memoryFloorBytes,
             "Changing RAM display units preserves an odd byte count below the maximum floor")
+        let groupEstimate = ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0, confidence: "low",
+                                               source: "family", familySamples: 16)
+        try check(learningEstimateBasis(groupEstimate) == "Low confidence, from 16 successful runs on this Mac in the last 30 days. A workload new to the group borrows this estimate."
+                  && !learningEstimateBasis(groupEstimate).contains("exact"),
+                  "The group estimate names the runs it rests on, never the empty exact-command count")
+        try check(learningEstimateBasis(ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0,
+                                                           confidence: "unknown", source: "prior")) == "Unknown confidence. A workload new to the group borrows this estimate.",
+                  "A daemon without the group count names no number")
         try check(learningCPUFloor(1e-20) == "1e-20 CPU cores" && learningCPUFloor(0.125) == "0.125 CPU cores",
             "Explicit CPU floor labels retain positive values and clear units without rounding to zero")
         try check(learningMemoryFloor(1).hasSuffix(" bytes") && learningMemoryFloor(1_048_576).hasSuffix(" MiB") &&
@@ -284,7 +296,7 @@ struct LearningTests {
         await openGroups(store)
         let initialCalls = await fixture.calls
         try check(initialCalls.first?.arguments == ["profiles", "list", "--hierarchy", "--limit", "100", "--json"] &&
-            initialCalls.contains { $0.arguments == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--project", "Sample app", "--json"] } &&
+            initialCalls.contains { $0.arguments == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--json"] } &&
             initialCalls.allSatisfy { $0.input == nil }, "Catalog reads use bounded pagination without mutation input")
         try check(store.detail?.profile.id == sourceID && store.detail?.profile.successCount == 18 &&
             store.detail?.profile.incompleteCount == 2 && store.hasNext && !store.hasPrevious,
@@ -298,45 +310,24 @@ struct LearningTests {
         let inspecting = LearningStore(command: { try await inspectingFixture.load($0.arguments, $0.input) })
         await inspecting.select(sourceID)?.value
         inspecting.draftLabel = "Unsaved group name"
-        await inspecting.inspectMember(familyID)?.value
-        try check(inspecting.memberDetail?.inspectedFamily == familyID && inspecting.memberDetail?.members.count == 1 &&
-            inspecting.memberDetail?.runs.allSatisfy { $0.family == familyID } == true && inspecting.draftLabel == "Unsaved group name",
-            "Inspecting a member uses its own bounded history and preserves the group correction draft")
-        try check(inspecting.inspectMember(String(repeating: "9", count: 64)) == nil,
-            "A workload outside the visible group cannot be inspected")
-        await inspectingFixture.failRead(true)
-        await inspecting.inspectMember(familyID)?.value
-        try check(inspecting.memberDetail == nil && inspecting.memberError?.contains("no longer available") == true && !inspecting.isMemberLoading,
-            "Failed member reads expose retryable errors without stale evidence")
-        await inspectingFixture.failRead(false)
         inspecting.memberQuery = "Related"
         await inspecting.loadMembers()?.value
         try check(inspecting.detail?.members.count == 1 && inspecting.detail?.members.first?.label == "Related tests" &&
-            inspecting.draftLabel == "Unsaved group name" && inspecting.inspectedFamily == nil,
-            "Searching all group members preserves unsaved corrections and closes the old inspection")
+            inspecting.draftLabel == "Unsaved group name",
+            "Searching all group members preserves unsaved corrections")
         inspecting.memberQuery = ""
         await inspecting.loadMembers()?.value
-        await inspectingFixture.holdNextCall()
-        let obsoleteMember = inspecting.inspectMember(familyID)
-        await inspectingFixture.waitUntilHeld()
-        let currentMember = inspecting.inspectMember(String(repeating: "2", count: 64))
-        await inspectingFixture.release()
-        await obsoleteMember?.value
-        await currentMember?.value
-        try check(inspecting.memberDetail?.inspectedFamily == String(repeating: "2", count: 64) && inspecting.memberError == nil,
-            "A cancelled member read cannot replace a newer inspection")
         await inspectingFixture.holdNextCall()
         let obsoletePage = inspecting.loadMembers()
         await inspectingFixture.waitUntilHeld()
         await inspecting.select(targetID)?.value
         await inspectingFixture.release()
         await obsoletePage?.value
-        try check(inspecting.detail?.profile.id == targetID && inspecting.memberDetail == nil && !inspecting.isMemberPageLoading,
+        try check(inspecting.detail?.profile.id == targetID && !inspecting.isMemberPageLoading,
             "A cancelled member page cannot overwrite a newly selected group")
         let inspectionCalls = await inspectingFixture.calls
-        try check(inspectionCalls.allSatisfy { $0.input == nil && $0.arguments[1] == "show" } &&
-            inspectionCalls.contains { $0.arguments == ["profiles", "show", sourceID, "--family", familyID, "--json"] },
-            "Inspection and member search send only read commands with bounded explicit options")
+        try check(inspectionCalls.allSatisfy { $0.input == nil && $0.arguments[1] == "show" },
+            "Member search sends only read commands with bounded explicit options")
 
         let bulkFixture = LearningFixture()
         let bulk = LearningStore(command: { try await bulkFixture.load($0.arguments, $0.input) })
@@ -348,6 +339,8 @@ struct LearningTests {
         bulk.toggleMergeItem(selectedTarget)
         bulk.toggleMergeItem(selectedWorkload)
         await bulk.select(targetID)?.value
+        try check(bulk.movesWithItsGroup(selectedWorkload) && !bulk.movesWithItsGroup(selectedGroup),
+            "A workload whose own group is selected moves with it instead of counting on its own")
         try check(bulk.mergeSelection.count == 3 && bulk.canMergeSelection,
             "Mixed group and run-workload selections persist when changing the visible group")
         let reviewed = bulk.mergeSelection
@@ -371,126 +364,72 @@ struct LearningTests {
         }
         let combined = try JSONDecoder().decode(CombineInput.self, from: combineData)
         try check(combineCall.arguments == ["profiles", "combine", targetID, "--json"] && combined.revision == 7 &&
-            combined.profileIds == [sourceID] && combined.families == [familyID] && bulk.mergeSelection.isEmpty &&
+            combined.profileIds == [sourceID] && combined.families.isEmpty && bulk.mergeSelection.isEmpty &&
             bulk.detail?.profile.id == targetID && bulk.detail?.profile.label == "Combined destination",
-            "One private mutation merges groups and run workloads, excludes the chosen destination, and follows its identity")
+            "One private mutation merges the groups, sends a workload once when its own group moves too, excludes the destination and follows its identity")
         bulk.toggleMergeItem(selectedGroup)
         bulk.toggleMergeItem(LearningMergeItem(identity: splitID, label: "Newer group", isGroup: true, sourceGroup: splitID, revision: 8))
         try check(bulk.mergeSelection.count == 1 && bulk.error?.contains("Learning changed") == true,
             "Selections from different learning revisions cannot be silently combined")
         bulk.clearMergeSelection()
         try check(bulk.mergeSelection.isEmpty, "Clearing the bulk selection removes stale items")
+        bulk.toggleMergeItem(LearningMergeItem(identity: sourceID, label: "Web group", isGroup: true, sourceGroup: sourceID, revision: 9))
+        let callsBeforeMissingTarget = await bulkFixture.calls.count
+        try check(bulk.combine(into: targetID) == nil && bulk.error?.contains("group to keep") == true,
+            "A merge sheet whose destination is not selected sends nothing")
+        try check(await bulkFixture.calls.count == callsBeforeMissingTarget, "The refused merge reached no command")
+        try check(!bulk.prepareMerge([], into: LearningMergeItem(identity: targetID, label: "Build group", isGroup: true, sourceGroup: targetID, revision: 7))
+            && !bulk.mergeTargets.contains { $0.identity == targetID },
+            "The context menu cannot open a merge into a group that could not join the selection")
+        bulk.clearMergeSelection()
 
         let browseFixture = LearningFixture()
         let browse = LearningStore(command: { try await browseFixture.load($0.arguments, $0.input) })
         await browse.loadPage()?.value
-        try check(browse.displayLevel == .projects && browse.selectedID == nil && browse.detail == nil && browse.catalog == nil &&
-            browse.hierarchy?.projects.map(\.project) == ["Sample app", "Other projects"],
-            "The project level lists the overview and selects nothing")
-        guard let appRow = browse.hierarchy?.projects.first, let otherRow = browse.hierarchy?.projects.last else {
-            throw ClientError.message("Missing hierarchy fixture")
-        }
-        let callsBeforeDrill = await browseFixture.calls.count
-        browse.openProject(appRow)
-        let callsAfterDrill = await browseFixture.calls.count
-        try check(browse.displayLevel == .operations && browse.projectRow?.operations.count == 2 && browse.selectedID == nil &&
-            callsAfterDrill == callsBeforeDrill && browse.breadcrumb == "All projects / Sample app",
-            "Opening a project reads nothing, selects nothing and lists its operations")
-        try check(learningOperationName("race-tests") == "Race tests" && learningOperationName("other") == "Other" &&
-            learningCounts(workloads: 1, groups: 2, runs: 0) == "1 workload · 2 groups · 0 runs",
-            "Operations and counts have readable names")
-        await browse.openOperation("tests")?.value
-        let tests = ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--project", "Sample app", "--operation", "tests", "--json"]
-        try check(await browseFixture.lastList() == tests && browse.displayLevel == .groups && browse.selectedID == sourceID &&
-            browse.breadcrumb == "All projects / Sample app / Tests",
-            "Choosing an operation filters the group list and selects its first group")
+        let unfiltered = ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--json"]
+        try check(await browseFixture.lastList() == unfiltered && browse.selectedID == sourceID && !browse.isFiltered &&
+            browse.projects == ["Sample app"],
+            "Learning lists every group at once, selects the first and offers the named projects as a filter")
+        await browse.apply(LearningFilter(project: "Sample app", tool: "go", confidence: "low", significant: true))?.value
+        try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "",
+            "--project", "Sample app", "--tool", "go", "--confidence", "low", "--significant", "--json"] && browse.isFiltered &&
+            browse.selectedID == sourceID,
+            "Each filter maps to its catalog option and keeps the open group")
+        try check(browse.apply(browse.filter) == nil, "Choosing the same filters again reads nothing")
         browse.query = "web"
         await browse.loadPage()?.value
-        try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "web", "--json"] &&
-            browse.searchActive && browse.displayLevel == .groups && browse.level == .groups && browse.selectedID == sourceID,
-            "Search ignores the drill-down and lists every project")
+        try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "web",
+            "--project", "Sample app", "--tool", "go", "--confidence", "low", "--significant", "--json"] && browse.submittedQuery == "web",
+            "Search combines with the filters")
+        await browse.apply(LearningFilter())?.value
+        try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "web", "--json"],
+            "Clearing the filters keeps the submitted search")
         browse.query = ""
         await browse.loadPage()?.value
-        try check(await browseFixture.lastList() == tests && !browse.searchActive && browse.breadcrumb == "All projects / Sample app / Tests",
-            "Clearing the search restores the group list of the level the operator was on")
-        await browse.goBack()?.value
-        try check(await browseFixture.lastList() == ["profiles", "list", "--hierarchy", "--limit", "100", "--json"] &&
-            browse.displayLevel == .operations && browse.selectedID == nil && browse.detail == nil && browse.operation == nil,
-            "Going back reloads the overview so counts are current and clears the group")
-        browse.query = "web"
-        await browse.loadPage()?.value
-        browse.query = ""
-        await browse.loadPage()?.value
-        try check(browse.displayLevel == .operations && browse.selectedID == nil && browse.detail == nil,
-            "Clearing a search made at the operations level neither selects a group nor leaves the level")
-        browse.openProject(otherRow)
-        await browse.openOperation("other")?.value
-        try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--operation", "other", "--other-projects", "--json"],
-            "The folded row filters with other-projects instead of a project name")
-        await browseFixture.emptyHierarchy(true)
-        await browse.show(.operations)?.value
-        let foldedList = await browseFixture.lastList()
-        try check(browse.projectRow == nil && browse.displayLevel == .groups && browse.operation == nil && browse.selectedID == sourceID &&
-            foldedList == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--other-projects", "--json"],
-            "A project folded out of the overview still lists its groups instead of claiming it is empty")
-        // A folded project has no operations level, so the user-facing Back and the project crumb leave for the projects.
-        await browse.goBack()?.value
-        try check(browse.displayLevel == .projects && browse.scope == nil && browse.selectedID == nil,
-            "Back from the groups of a folded project goes to the projects instead of looping back to the same groups")
-        browse.openProject(otherRow)
-        await browse.show(.operations)?.value
         await browseFixture.setCatalogTotal(0)
-        await browse.show(.operations)?.value
-        try check(browse.catalog?.profiles.isEmpty == true && browse.error == nil && browse.displayLevel == .groups,
-            "The empty state appears only when the project filter really returns nothing")
-        await browse.reloadPage(offset: 50)?.value
-        try check(!browse.hasPrevious && !browse.hasNext && browse.pageLabel == "No learned workloads",
-            "An empty list offers neither Previous nor a range")
-        await browse.show(.projects)?.value
-        try check(browse.displayLevel == .projects && browse.scope == nil && browse.hierarchy?.projects.isEmpty == true,
-            "The empty state offers a way back to all projects")
-        await browseFixture.emptyHierarchy(false)
+        await browse.reloadPage()?.value
+        try check(browse.catalog?.profiles.isEmpty == true && browse.error == nil && !browse.hasPrevious && !browse.hasNext &&
+            browse.pageLabel == "No learned workloads", "An empty list offers neither paging nor a range")
         await browseFixture.setCatalogTotal(104)
 
         // Refresh and paging answer the submitted search, not text typed in the box.
-        browse.openProject(appRow)
-        await browse.openOperation(nil)?.value
         browse.query = "go"
         await browse.loadPage()?.value
         await browse.reloadPage(offset: 50)?.value
         browse.query = ""
         await browse.reloadPage(preserveSelection: true)?.value
         try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "50", "--limit", "50", "--query", "go", "--json"] &&
-            browse.searchActive && browse.submittedQuery == "go",
+            browse.submittedQuery == "go",
             "Refresh keeps the submitted search and its page instead of mixing in the unsubmitted box")
-        browse.query = "go"
-        await browse.loadPage()?.value
-        browse.query = ""
-        await browse.loadPage()?.value
-        try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--project", "Sample app", "--json"] &&
-            !browse.searchActive && browse.catalog?.offset == 0,
-            "Submitting a different search resets the page offset")
-
-        // An unsubmitted search must not leak into a drill-down or a reload.
         browse.query = "lint"
-        await browse.openOperation("tests")?.value
-        try check(await browseFixture.lastList() == tests && !browse.searchActive && browse.displayLevel == .groups,
-            "Choosing an operation ignores text typed in the search box and not yet submitted")
-        await browse.show(.operations)?.value
-        browse.query = "lint"
-        await browse.reloadSelection()?.value
-        try check(!browse.searchActive && browse.submittedQuery.isEmpty && browse.displayLevel == .operations,
-            "Reloading with nothing selected ignores text typed in the search box and not yet submitted")
-
-        // A merge made at the operations level can fold the project away; its groups must still list.
-        await browse.select(sourceID)?.value
-        await browseFixture.emptyHierarchy(true)
-        await browse.merge(into: targetID)?.value
-        try check(browse.projectRow == nil && browse.displayLevel == .groups && browse.error == nil && browse.catalog?.profiles.isEmpty == false,
-            "A merge that folds the project at the operations level lists its groups instead of a false empty state")
-        await browseFixture.emptyHierarchy(false)
+        await browse.apply(LearningFilter(tool: "go"))?.value
+        try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "go", "--tool", "go", "--json"],
+            "Changing a filter ignores text typed in the search box and not yet submitted, and starts at the first page")
+        await browse.apply(LearningFilter())?.value
 
         // After a merge a page past the end shows the last page.
+        browse.query = ""
+        await browse.loadPage()?.value
         await browseFixture.setCatalogTotal(101)
         await browse.reloadPage(offset: 100)?.value
         await browseFixture.setCatalogTotal(100)
@@ -499,22 +438,47 @@ struct LearningTests {
             "A page past the end after a merge loads the last page that exists")
         await browseFixture.setCatalogTotal(104)
 
-        // Leaving a search whose overview read fails shows the error at the level being restored.
-        await browse.show(.operations)?.value
-        browse.query = "go"
-        await browse.loadPage()?.value
-        await browseFixture.failHierarchy(true)
-        browse.query = ""
-        await browse.loadPage()?.value
-        try check(!browse.searchActive && browse.displayLevel == .operations && browse.error?.contains("Overview unavailable") == true,
-            "A failed overview read after clearing a search leaves the results and shows the error")
-        await browseFixture.failHierarchy(false)
-        try check(learningProjectsNote(total: 5, shown: 4, limit: 100)?.contains("1 project is not shown") == true &&
-            learningProjectsNote(total: 150, shown: 100, limit: 100)?.contains("50 projects are not shown") == true &&
-            learningProjectsNote(total: 100, shown: 100, limit: 100)?.contains("Smaller projects are not shown") == true &&
-            learningProjectsNote(total: 3, shown: 3, limit: 100) == nil &&
-            learningProjectsNote(total: 150, shown: 100, limit: 100)?.contains("Search a project or group name") == true,
-            "The truncation note counts what is hidden and says searching finds it")
+        // The overview only supplies the project choices: without it the list still loads.
+        let noOverviewFixture = LearningFixture()
+        await noOverviewFixture.failHierarchy(true)
+        let noOverview = LearningStore(command: { try await noOverviewFixture.load($0.arguments, $0.input) })
+        await noOverview.loadPage()?.value
+        try check(noOverview.catalog?.profiles.isEmpty == false && noOverview.error == nil && noOverview.projects.isEmpty,
+            "A failed overview read leaves the project filter empty and still lists the groups")
+
+        // Drag and drop is a thin layer: a drop joins both items to the selection, and the merge is the same combine.
+        let dropFixture = LearningFixture()
+        let drop = LearningStore(command: { try await dropFixture.load($0.arguments, $0.input) })
+        await drop.loadPage()?.value
+        let dragged = LearningMergeItem(identity: familyID, label: "Web tests", isGroup: false, sourceGroup: sourceID, revision: 7)
+        let destination = LearningMergeItem(identity: targetID, label: "Build tests", isGroup: true, sourceGroup: targetID, revision: 7)
+        try check(drop.prepareMerge([dragged], into: destination) && drop.mergeSelection == [dragged, destination] &&
+            drop.mergeTargets == [destination],
+            "Dropping a workload on a group selects both, and the group is the merge destination")
+        try check(drop.prepareMerge([dragged], into: destination) && drop.mergeSelection.count == 2,
+            "Dropping again does not toggle an item out of the selection")
+        await drop.combine(into: targetID, reviewed: drop.mergeSelection)?.value
+        let dropCalls = await dropFixture.calls
+        let dropCombine = try JSONDecoder().decode(CombineInput.self, from: dropCalls.last(where: { $0.arguments[1] == "combine" })?.input ?? Data())
+        try check(dropCombine.families == [familyID] && dropCombine.profileIds.isEmpty && drop.mergeSelection.isEmpty &&
+            drop.detail?.profile.id == targetID,
+            "A drop's merge sends the same combine as the Merge button and opens the destination")
+        let stale = LearningMergeItem(identity: splitID, label: "Newer group", isGroup: true, sourceGroup: splitID, revision: 9)
+        drop.toggleMergeItem(destination)
+        try check(!drop.prepareMerge([stale], into: destination) && drop.error?.contains("Learning changed") == true,
+            "A drop from another learning revision is refused, as the button path refuses it")
+        drop.clearMergeSelection()
+
+        // Pin and ignore send the reviewed revision and an explicit null to clear.
+        await drop.select(sourceID)?.value
+        await drop.pin(feature: "flag:-race", as: .ignored)?.value
+        await drop.pin(feature: "flag:-race", as: nil)?.value
+        let pinCalls = await dropFixture.calls.filter { $0.arguments[1] == "significance" }
+        let pins = try pinCalls.map { try JSONDecoder().decode(PinInput.self, from: $0.input ?? Data()) }
+        try check(pinCalls.map(\.arguments) == [["profiles", "significance", sourceID, "--json"], ["profiles", "significance", sourceID, "--json"]] &&
+            pins.map(\.pin) == ["ignored", nil] && pins.last?.explicitNull == true && pins.first?.feature == "flag:-race",
+            "Pin and ignore reach the significance command, and clearing sends an explicit null")
+        try check(drop.pin(feature: "flag:-other", as: .significant) == nil, "A parameter the group does not report cannot be pinned")
 
         store.query = "tests"
         await store.loadPage(offset: 50)?.value
@@ -580,22 +544,12 @@ struct LearningTests {
         try check(store.draftLabel == "Web tests" && store.error == nil,
             "Explicit reload obtains the reviewed current version and replaces stale drafts")
 
-        await store.merge(into: targetID)?.value
-        let mergedCalls = await fixture.calls
-        guard let mergeCall = mergedCalls.last(where: { $0.arguments[1] == "merge" }), let mergeData = mergeCall.input else {
-            throw ClientError.message("Missing merge call")
-        }
-        let merge = try JSONDecoder().decode(MergeInput.self, from: mergeData)
-        try check(mergeCall.arguments == ["profiles", "merge", sourceID, "--json"] && merge.targetId == targetID && merge.revision == 9 &&
-            store.selectedID == targetID && store.detail?.profile.id == targetID,
-            "Sharing learning sends source revision and selects the returned target profile")
-        try check(store.merge(into: targetID) == nil, "A workload cannot share learning with itself")
-
+        await store.select(targetID)?.value
         await store.split(family: familyID)?.value
         let splitCalls = await fixture.calls
         let splitData = splitCalls.last(where: { $0.arguments[1] == "split" })?.input ?? Data()
         let split = try JSONDecoder().decode(SplitInput.self, from: splitData)
-        try check(split.family == familyID && split.revision == 10 && store.selectedID == splitID &&
+        try check(split.family == familyID && split.revision == 9 && store.selectedID == splitID &&
             store.detail?.profile.id == splitID && store.ungroupedFrom?.id == targetID, "Separating a member sends its family identity and follows the newly returned profile")
         try check(store.split(family: String(repeating: "9", count: 64)) == nil,
             "A family outside the selected profile cannot be split")
@@ -604,7 +558,7 @@ struct LearningTests {
         let resetCalls = await fixture.calls
         let resetData = resetCalls.last(where: { $0.arguments[1] == "reset" })?.input ?? Data()
         let reset = try JSONDecoder().decode(ResetInput.self, from: resetData)
-        try check(reset.confirm && reset.revision == 11 && store.notice?.contains("preserved") == true,
+        try check(reset.confirm && reset.revision == 10 && store.notice?.contains("preserved") == true,
             "Confirmed reset carries the reviewed revision and preserves correction meaning")
 
         await fixture.holdNextCall()
@@ -635,13 +589,12 @@ struct LearningTests {
         let preview = recorder.coordinator().learningStore
         let sample = QueueFixture.previewDetail()
         await preview.loadPage()?.value
-        if let project = preview.hierarchy?.projects.first { preview.openProject(project) }
-        await preview.openOperation("tests")?.value
-        try check(preview.selectedID == sample.profile.id && preview.detail?.profile.label == "Web test suite" && preview.error == nil,
-            "Fixture drill-down reads the sample project, operation and group")
-        await preview.inspectMember(sample.members[0].family)?.value
-        try check(preview.memberDetail?.members.map(\.family) == [sample.members[0].family] && preview.memberError == nil,
-            "Fixture member inspection satisfies the live response checks")
+        try check(preview.selectedID == sample.profile.id && preview.detail?.profile.label == "Web test suite" && preview.error == nil
+            && preview.catalog?.profiles.count == QueueFixture.previewCatalog().count,
+            "The fixture lists its sample groups and opens the first")
+        await preview.apply(LearningFilter(tool: "go", significant: true))?.value
+        try check(preview.catalog?.profiles.map(\.label) == ["Go race tests"], "Fixture filters answer like the catalog")
+        await preview.apply(LearningFilter())?.value
         await preview.loadMembers()?.value
         try check(preview.detail?.memberPage?.offset == 0 && preview.memberError == nil,
             "Fixture member paging satisfies the live response checks")
@@ -656,14 +609,16 @@ struct LearningTests {
         await preview.reset()?.value
         try check(preview.error == nil && preview.notice != nil, "Fixture reset completes")
         try check(preview.split(family: sample.members[0].family) == nil, "A single-member sample group cannot be split")
-        await preview.merge(into: targetID)?.value
-        try check(preview.error == nil && preview.selectedID == targetID, "Fixture merge answers as its destination")
+        await preview.pin(feature: "scope:all", as: .significant)?.value
+        try check(preview.error == nil && preview.notice != nil, "Fixture pin completes")
         preview.toggleMergeItem(LearningMergeItem(identity: sample.profile.id, label: "Web test suite", isGroup: true,
             sourceGroup: sample.profile.id, revision: sample.revision))
+        preview.toggleMergeItem(LearningMergeItem(identity: targetID, label: "Destination", isGroup: true,
+            sourceGroup: targetID, revision: sample.revision))
         await preview.combine(into: targetID)?.value
-        try check(preview.error == nil && preview.mergeSelection.isEmpty, "Fixture combine completes")
+        try check(preview.error == nil && preview.mergeSelection.isEmpty && preview.selectedID == targetID, "Fixture combine completes")
         try check(recorder.changes.map { Array($0.arguments.prefix(3)) } == [["profiles", "edit", sample.profile.id],
-            ["profiles", "reset", sample.profile.id], ["profiles", "merge", sample.profile.id], ["profiles", "combine", targetID]],
+            ["profiles", "reset", sample.profile.id], ["profiles", "significance", sample.profile.id], ["profiles", "combine", targetID]],
             "Fixture controls run every mutation path and end at the recorder")
         try check(preview.controllerMessage?.contains("has applied") == true,
             "Snapshot uses artificial profiles and never invokes the installed queue")

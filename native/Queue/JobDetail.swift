@@ -134,7 +134,7 @@ struct JobDetail: View {
                             Text("Learning").foregroundStyle(Theme.secondary)
                             VStack(alignment: .leading, spacing: 5) {
                                 Button(learning.label) { openLearning(learning.id) }
-                                    .buttonStyle(.link)
+                                    .linkStyle()
                                 Text(learning.reason).foregroundStyle(Theme.secondary).textSelection(.enabled)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }

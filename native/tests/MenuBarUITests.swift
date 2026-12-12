@@ -247,7 +247,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                   "nativeSettingsSelectorReachesProductionWindowHandler")
         try check(actions.suffix(2) == [.settings, .quit], "settingsAndInertQuitDispatchExactlyOnce")
         // Each destination loads through its own store; every one of those reads must arrive at the fixture.
-        for (destination, read): (AppDestination, QueueClient.Command) in [(.agents, .agentsStatus), (.phoneAccess, .remoteStatus),
+        for (destination, read): (AppDestination, QueueClient.Command) in [(.general, .settingsGet), (.agents, .agentsStatus), (.phoneAccess, .remoteStatus),
                                                                           (.updates, .version), (.learning, .profilesHierarchy(limit: 100))] {
             coordinator.shell.destination = destination
             await fixture.waitForRead(read)

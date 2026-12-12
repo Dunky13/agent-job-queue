@@ -31,6 +31,8 @@ struct QueueBootstrapEnvironment: Sendable {
     }
     /// Present only while a drain started by the update flow is waiting for the relaunched queue.
     var updateDrainMarker: URL { home.appendingPathComponent(".local/state/agent-heavy/update-drain.json") }
+    /// Present while the operator has turned off opening at login; setup then leaves the login item alone.
+    var loginDeclinedMarker: URL { home.appendingPathComponent(".local/state/agent-heavy/login-declined") }
     var allowsInstallation: Bool { setupAllowed && !arguments.contains("--fixture") }
 
     static func isTestOption(_ argument: String) -> Bool {
