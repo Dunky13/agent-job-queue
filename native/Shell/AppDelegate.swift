@@ -15,8 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var helperStartup: Task<Void, Never>?
     private var terminationPending = false
     private var normalLaunchStarted = false
-    /// True when Finder, the Dock or `open` launched the app, rather than login or a direct exec.
-    private var launchedInteractively = false
+    /// The open-application event's ID and launch property, when Launch Services launched the app.
+    private var launchEvent: (id: AEEventID, property: OSType?)?
+    /// Decided once setup completes: whether this launch shows the main window.
+    private var opensWindowAtLaunch = false
     private var bootstrapEnvironment: QueueBootstrapEnvironment?
     private var bootstrapExecutor: QueueBootstrapModel.Executor = QueueBootstrapModel.runInstaller
     private var replyToTermination: @MainActor () -> Void = { NSApp.reply(toApplicationShouldTerminate: true) }
@@ -42,8 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The open-application event says how the app was launched; a login item stays menu-bar-only.
-        if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == AEEventID(kAEOpenApplication) {
-            launchedInteractively = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue != OSType(keyAELaunchedAsLogInItem)
+        if let event = NSAppleEventManager.shared().currentAppleEvent {
+            launchEvent = (event.eventID, event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue)
         }
         let environment = bootstrapEnvironment ?? .current()
         do { try environment.validateDiagnostics() }
@@ -110,6 +112,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else { coordinator.store.start() }
         // Setup is complete here. The store creates no updater for untracked or test-hook builds.
         coordinator.updateStore.start()
+        // A build that differs from the last launch is Sparkle's relaunch, as is a pending update drain.
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let lastBuild = UserDefaults.standard.string(forKey: Self.lastBuildKey)
+        if let build { UserDefaults.standard.set(build, forKey: Self.lastBuildKey) }
+        opensWindowAtLaunch = Self.opensWindowAtLaunch(openEvent: launchEvent?.id, launchProperty: launchEvent?.property,
+            explicit: CommandLine.arguments.contains("--open-window"),
+            updateRelaunch: coordinator.updateStore.hasPendingDrain || (build != nil && lastBuild != nil && build != lastBuild))
         #if AGENT_QUEUE_TEST_HOOKS
         if runSnapshotHooks(coordinator) { return }
         #endif
@@ -178,8 +187,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    /// `--open-window`, or a launch from Finder, the Dock or `open`, shows the main window once the queue is up.
-    private var opensWindowAtLaunch: Bool { launchedInteractively || CommandLine.arguments.contains("--open-window") }
+    static let lastBuildKey = "LastLaunchedBuild"
+
+    /// `--open-window` always shows the main window. Otherwise only a launch from Finder, the Dock or `open` does:
+    /// Launch Services marks a login item's open-application event with `keyAELaunchedAsLogInItem`, a direct
+    /// exec has no event, and a relaunch after an update stays in the menu bar like the app it replaced.
+    static func opensWindowAtLaunch(openEvent: AEEventID?, launchProperty: OSType?, explicit: Bool, updateRelaunch: Bool) -> Bool {
+        if explicit { return true }
+        guard !updateRelaunch, openEvent == AEEventID(kAEOpenApplication) else { return false }
+        return launchProperty != OSType(keyAELaunchedAsLogInItem)
+    }
 
     @objc private func showAbout(_ sender: Any?) { coordinator?.show(.updates) }
 

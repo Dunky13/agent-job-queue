@@ -589,20 +589,9 @@ struct QueueUpdateButton: View {
 struct QueueUpdatesSettings: View {
     @ObservedObject var store: QueueUpdateStore
     let desktop: QueueDesktop
-    /// Closes a separate window; nil inside the main window, which has no Done button.
-    var onDone: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                Image(nsImage: QueueBrand.image(height: 40)).renderingMode(.template).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Agent Queue").font(.title2.weight(.semibold))
-                    Text("About and updates").font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }.padding(22)
-            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     versionRow("Running app", value: store.running.displayVersion)
@@ -627,17 +616,15 @@ struct QueueUpdatesSettings: View {
                         Label(error, systemImage: "exclamationmark.triangle").font(.callout)
                             .foregroundStyle(.orange).textSelection(.enabled)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(Theme.space5)
             }
             Divider()
             HStack {
-                if let onDone { Button("Done", action: onDone) }
                 Spacer()
                 Button("Check for Updates…") { store.checkForUpdates() }
                     .buttonStyle(.borderedProminent).disabled(!store.canCheckForUpdates)
-            }.padding(18)
-        }.background(Color(nsColor: .windowBackgroundColor))
-            .task { await store.refreshInstalled() }
+            }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
+        }
     }
 
     private func versionRow(_ title: String, value: String) -> some View {

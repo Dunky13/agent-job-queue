@@ -380,6 +380,13 @@ struct BehaviorTests {
         try check(QueueAppAction.allCases.map(\.title) == ["Open Agent Queue", "Settings…", "Quit Agent Queue"]
             && QueueAppAction.allCases.map(\.keyEquivalent) == ["", ",", "q"],
                   "The status menu and main menu share the application actions, names and shortcuts")
+        let open = AEEventID(kAEOpenApplication), login = OSType(keyAELaunchedAsLogInItem)
+        try check(AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: nil, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: login, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: nil, launchProperty: nil, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: nil, explicit: false, updateRelaunch: true)
+            && AppDelegate.opensWindowAtLaunch(openEvent: nil, launchProperty: nil, explicit: true, updateRelaunch: true),
+                  "Finder and Dock launches open the window; login, direct exec and update relaunches stay in the menu bar")
         try check(QueueAppAction.quitExplanation == "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.",
                   "Application actions retain the quit explanation")
         try check(AppDestination.sections.map(\.title) == ["Queue", "Learning", "System"]

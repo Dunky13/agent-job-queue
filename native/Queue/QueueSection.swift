@@ -24,6 +24,9 @@ struct QueueSection: View {
             Divider()
             QueueFooter(store: store)
         }
+        // While a confirmation shows, the list, its keyboard focus and VoiceOver stay on the confirmation.
+        .disabled(navigation.confirmation != nil)
+        .accessibilityHidden(navigation.confirmation != nil)
         .overlay { confirmation }
         .inspector(isPresented: Binding(get: { navigation.selected != nil }, set: { if !$0 { navigation.back() } })) {
             Group {
@@ -33,6 +36,8 @@ struct QueueSection: View {
                         .id(job.id)
                 }
             }
+            .disabled(navigation.confirmation != nil)
+            .accessibilityHidden(navigation.confirmation != nil)
             .inspectorColumnWidth(min: 320, ideal: 380, max: 560)
         }
         .queueMotion(navigation.selected?.id)
@@ -42,12 +47,12 @@ struct QueueSection: View {
         if let confirmation = navigation.confirmation {
             let job = store.snapshot?.jobs.first(where: { $0.id == confirmation.job.id }) ?? confirmation.job
             ZStack {
-                Rectangle().fill(.black.opacity(0.18)).onTapGesture { navigation.decline() }
+                Rectangle().fill(.black.opacity(0.4)).onTapGesture { navigation.decline() }.accessibilityHidden(true)
                 JobConfirmationPanel(kind: confirmation.kind, job: job,
                     unavailable: navigation.unavailability(in: store), error: store.error,
                     disabled: store.actionsDisabled, onDecline: navigation.decline,
                     onConfirm: { navigation.confirm(in: store) })
-                    .frame(width: 460, height: 380)
+                    .frame(width: 460, height: 330)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusM))
                     .shadow(radius: 24, y: 8)
             }
@@ -65,33 +70,45 @@ struct QueueJobList: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
-                QueueErrorBanner(store: store).padding(.top, Theme.space2)
-                QueueBanners(store: store)
-                SectionHeader(title: "Running", subtitle: "Jobs running now", count: store.running.count).padding(.top, Theme.space4)
+                Group {
+                    QueueErrorBanner(store: store).padding(.top, Theme.space2)
+                    QueueBanners(store: store)
+                }.padding(.horizontal, Theme.space2)
+                header("Running", "Jobs running now", store.running.count)
                 if store.running.isEmpty {
-                    EmptyState(symbol: store.isPaused ? "pause.circle" : "checkmark.circle",
-                        title: store.isPaused ? "Queue paused" : store.waiting.isEmpty ? "Nothing running" : "Waiting for a free slot",
-                        message: store.isPaused ? "Resume the queue to start jobs automatically."
+                    empty(symbol: store.isPaused ? "pause.circle" : "play.circle",
+                        title: store.isPaused ? "Queue paused" : "Nothing running",
+                        message: store.isPaused ? "Resume the queue to start waiting jobs."
                             : store.waiting.isEmpty ? "Agents add heavy commands by running them through the queue:"
                             : "Waiting jobs start when the queue has room.",
-                        snippet: store.isPaused || !store.waiting.isEmpty ? nil : "agent-heavy run -- <command>",
-                        copy: { app.desktop(.copy($0)) })
+                        snippet: store.isPaused || !store.waiting.isEmpty ? nil : "agent-heavy run -- <command>")
                 }
                 // A lazy stack reuses a row's old content when its ID moves to another section, so IDs name the section.
                 ForEach(store.running) { row($0).id("running-\($0.id)") }
-                SectionHeader(title: "Waiting", subtitle: "In start order", count: store.waiting.count).padding(.top, Theme.space4)
+                header("Waiting", "In start order", store.waiting.count)
                 if store.waiting.isEmpty {
-                    Text("No jobs waiting.").font(.callout).foregroundStyle(.secondary).padding(.vertical, Theme.space2)
+                    empty(symbol: "clock", title: "Nothing waiting", message: "Jobs wait here while the queue is full or paused.")
                 }
                 ForEach(store.waiting) { row($0).id("waiting-\($0.id)") }
-                if !store.finished.isEmpty {
-                    SectionHeader(title: "Finished", subtitle: "Newest first", count: store.finished.count).padding(.top, Theme.space4)
-                    ForEach(store.finished) { row($0).id("finished-\($0.id)") }
+                header("Finished", "Newest first", store.finished.count)
+                if store.finished.isEmpty {
+                    empty(symbol: "checkmark.circle", title: "Nothing finished yet", message: "Jobs appear here with their outcome once they end.")
                 }
+                ForEach(store.finished) { row($0).id("finished-\($0.id)") }
             }
             .padding(.horizontal, Theme.space4).padding(.bottom, Theme.space3)
             .queueMotion(store.snapshot?.jobs.map(\.id))
         }
+    }
+
+    private func header(_ title: String, _ subtitle: String, _ count: Int) -> some View {
+        SectionHeader(title: title, subtitle: subtitle, count: count).padding(.horizontal, Theme.space2).padding(.top, Theme.space4)
+    }
+
+    /// Every section says the same three things when empty: a symbol, what is missing and how it fills.
+    private func empty(symbol: String, title: String, message: String, snippet: String? = nil) -> some View {
+        EmptyState(symbol: symbol, title: title, message: message, snippet: snippet, copy: { app.desktop(.copy($0)) })
+            .padding(.horizontal, Theme.space2)
     }
 
     private func row(_ job: QueueJob) -> some View {
@@ -109,34 +126,23 @@ struct QueueControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
-            // One row when it fits; with the inspector open the controls move under the status.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Theme.space3) { status; Spacer(minLength: Theme.space2); controls; refresh }
-                VStack(alignment: .leading, spacing: Theme.space2) {
-                    HStack { status; Spacer(minLength: Theme.space2); refresh }
-                    controls
-                }
-            }
-            if let host = store.snapshot?.scheduler?.host {
-                HostMeters(host: host)
+            // Stacked, so the controls fit beside an open inspector; ViewThatFits drew the AppKit pickers blurred.
+            status
+            controls
+            if let scheduler = store.snapshot?.scheduler, let host = scheduler.host {
+                HostMeters(host: host, reason: scheduler.reason)
             } else if store.snapshot != nil, store.snapshot?.scheduler == nil {
                 Text("Resource monitoring unavailable. Update the queue controller to enable scheduling controls.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, Theme.space4).padding(.vertical, Theme.space3)
+        .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
         .onChange(of: store.snapshot?.queue.limit) { pendingLimit = nil }
         .onChange(of: store.snapshot?.scheduler?.mode) { pendingMode = nil }
         .onChange(of: store.error) { pendingLimit = nil; pendingMode = nil }
     }
 
     private var status: some View { StatusPill(snapshot: store.snapshot, error: store.error).fixedSize() }
-
-    private var refresh: some View {
-        Button { Task { await store.refresh(manual: true) } } label: { Image(systemName: "arrow.clockwise") }
-            .buttonStyle(.borderless).help("Refresh queue (Command-R)").accessibilityLabel("Refresh queue")
-            .keyboardShortcut("r").disabled(store.isRefreshing || store.isMutating)
-    }
 
     /// Menus apply on selection. They are disabled while an action runs, so no choice is silently refused.
     private var controls: some View {
@@ -198,7 +204,7 @@ struct QueueFooter: View {
             Spacer(minLength: 0)
         }
         .font(.caption).foregroundStyle(.secondary)
-        .padding(.horizontal, Theme.space4).padding(.vertical, Theme.space2)
+        .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space2)
         .queueMotion(store.notice)
         .task(id: store.notice) {
             guard let shown = store.notice, (try? await Task.sleep(for: .seconds(5))) != nil, store.notice == shown else { return }

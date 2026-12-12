@@ -89,25 +89,10 @@ final class AgentIntegrationStore: ObservableObject {
 
 struct AgentIntegrationSettings: View {
     @ObservedObject var store: AgentIntegrationStore
-    /// Closes a separate window; nil inside the main window, which has no Done button.
-    var onDone: (() -> Void)? = nil
     @State private var showInstructions = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Agent integration", systemImage: "terminal").font(.title2.weight(.semibold))
-                    Spacer()
-                    Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.borderless).help("Refresh agent integration status")
-                        .accessibilityLabel("Refresh agent integration status")
-                        .disabled(store.isBusy)
-                }
-                Text("Help your coding agents share the heavy-command queue.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }.padding(22)
-            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Select the agents that should receive queue instructions for this macOS account.")
@@ -152,19 +137,14 @@ struct AgentIntegrationSettings: View {
                     if let notice = store.notice {
                         Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.green)
                     }
-                }.padding(22)
+                }.padding(Theme.space5)
             }
             Divider()
             HStack {
                 if store.isBusy { ProgressView().controlSize(.small); Text("Updating…").font(.caption) }
                 Spacer()
-                if let onDone {
-                    Button(store.hasChanges || store.snapshot?.runners.contains(where: \.configured) != true ? "Not now" : "Done",
-                           action: onDone).disabled(store.isBusy)
-                }
                 Button("Save instructions") { store.save() }.buttonStyle(.borderedProminent).disabled(!store.canSave)
-            }.padding(18)
-        }.background(Color(nsColor: .windowBackgroundColor))
-            .task { await store.refresh() }
+            }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
+        }
     }
 }

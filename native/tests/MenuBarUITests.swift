@@ -357,7 +357,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try await waitUntil { window.isVisible && window.occlusionState.contains(.visible) }
         let isFrontmost = { NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() }
         print("Settings fixture starts frontmost: \(isFrontmost())")
-        try check(controller.isVisible && window.isVisible && window.occlusionState.contains(.visible),
+        try check(controller.isVisible && window.isVisible && window.occlusionState.contains(.visible) && !NSApp.isActive,
                   "settingsFixtureStartsWithShownPanel")
         // The gear sits in the header's trailing corner: 16 points of padding plus half its 22-point frame.
         let point = NSPoint(x: view.bounds.maxX - 27, y: view.isFlipped ? view.bounds.minY + 23 : view.bounds.maxY - 23)

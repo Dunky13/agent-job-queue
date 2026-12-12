@@ -13,6 +13,9 @@ extension AppDelegate {
             diagnostic("--snapshot requires --fixture JSONFILE"); exit(EXIT_FAILURE)
         }
         let fixture = launched.fixture
+        if let index = arguments.firstIndex(of: "--snapshot-appearance"), arguments.indices.contains(index + 1) {
+            NSApp.appearance = NSAppearance(named: arguments[index + 1] == "light" ? .aqua : .darkAqua)
+        }
         coordinator.show(.queue)
         let navigation = coordinator.navigation
         let verifyIndex = arguments.firstIndex(of: "--verify-detail-navigation")

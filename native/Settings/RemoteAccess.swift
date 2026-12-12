@@ -153,18 +153,6 @@ struct RemoteAccessSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Remote access", systemImage: "network").font(.title2.weight(.semibold))
-                    Spacer()
-                    Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.borderless).help("Refresh remote access status").accessibilityLabel("Refresh remote access status")
-                        .disabled(store.isBusy || store.isRefreshing)
-                }
-                Text("Open the queue from your phone over your home network or existing VPN.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }.padding(22)
-            Divider()
             Form {
                 Section {
                     Toggle("Remote access", isOn: Binding(
@@ -232,7 +220,6 @@ struct RemoteAccessSettings: View {
                 }
             }.formStyle(.grouped)
         }.frame(minWidth: 480, minHeight: 540)
-            .background(Color(nsColor: .windowBackgroundColor))
             .onDisappear { password = "" }
     }
 

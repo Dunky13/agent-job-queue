@@ -30,12 +30,18 @@ struct JobRowContent: View {
         let prediction = job.resources?.prediction
         if job.isRunning {
             HStack(spacing: Theme.space1) {
-                Text(job.stateLabel).foregroundStyle(job.color)
+                Text(job.statusLabel).foregroundStyle(job.color)
                 if let start = job.startedAt.flatMap(parseDate) {
                     Text("·")
-                    // A ticking clock reads well for a build; a lease held for days reads better as a span.
-                    if start.timeIntervalSinceNow > -86_400 { Text(start, style: .timer) } else { Text(start, style: .relative) }
-                    if let expected = prediction?.durationSeconds { Text("of ~\(durationText(expected))") }
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let elapsed = max(0, context.date.timeIntervalSince(start))
+                        if let expected = prediction?.durationSeconds, elapsed > expected {
+                            Text("\(durationText(elapsed)), over ~\(durationText(expected))").foregroundStyle(.orange)
+                                .help("Running longer than its ~\(durationText(expected)) estimate")
+                        } else {
+                            Text("\(durationText(elapsed))\(prediction?.durationSeconds.map { " of ~\(durationText($0))" } ?? "")")
+                        }
+                    }
                 }
                 if let observed = job.resources?.observed {
                     Text("·")
@@ -49,7 +55,7 @@ struct JobRowContent: View {
             }
         } else {
             HStack(spacing: Theme.space1) {
-                Text(job.outcome).foregroundStyle(job.color)
+                Text(job.statusLabel).foregroundStyle(job.color)
                 if let elapsed = job.elapsed() { Text("· ran \(durationText(elapsed))") }
                 if let finished = job.finishedAt.flatMap(parseDate) { Text("· \(finishedText(finished))") }
             }
@@ -71,10 +77,9 @@ struct QueueJobRow: View {
     let app: QueueAppRoutes
 
     var body: some View {
-        HStack(alignment: .center, spacing: Theme.space1) {
-            ClickableRow(selected: selected, help: "Show details and output for job #\(job.id)", action: { navigation.show(job) }) {
-                JobRowContent(job: job)
-            }
+        ClickableRow(selected: selected, help: "Show details and output for job #\(job.id)", action: { navigation.show(job) }) {
+            JobRowContent(job: job)
+        } actions: {
             actions.disabled(store.actionsDisabled)
         }
         .contextMenu { menu }

@@ -29,12 +29,6 @@ struct JobConfirmationPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button("Queue", systemImage: "chevron.left", action: onDecline).buttonStyle(.borderless)
-                Spacer()
-                Text("Review action").font(.caption).foregroundStyle(.secondary)
-            }.padding(18)
-            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Image(systemName: starts ? "play.circle" : "stop.circle")
@@ -44,7 +38,7 @@ struct JobConfirmationPanel: View {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(job.name).font(.headline).textSelection(.enabled)
                         if !job.context.isEmpty { Text(job.context).font(.callout).foregroundStyle(.secondary) }
-                        Text("Job #\(job.id) · \(job.stateLabel)").font(.caption).foregroundStyle(job.color)
+                        Text("Job #\(job.id) · \(job.statusLabel)").font(.caption).foregroundStyle(job.color)
                     }
                     Text(explanation).font(.callout).fixedSize(horizontal: false, vertical: true)
                     if let unavailable {
@@ -109,7 +103,7 @@ struct JobDetail: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(job.name).font(.title3.weight(.semibold)).textSelection(.enabled).lineLimit(3)
-                    Text("Job #\(job.id) · \(job.stateLabel)").font(.caption).foregroundStyle(job.color)
+                    Text("Job #\(job.id) · \(job.statusLabel)").font(.caption).foregroundStyle(job.color)
                 }
                 Spacer()
                 Button("Done", action: onClose).keyboardShortcut(.defaultAction)
@@ -121,7 +115,8 @@ struct JobDetail: View {
                 detail("Branch", job.branch)
                 detail("Directory", job.directory)
                 detail("Executable", job.executable)
-                if !job.phase.isEmpty { detail("Phase", job.phase) }
+                // The phase only when it says more than the status above.
+                if let phase = job.distinctPhase { detail("Phase", phase) }
                 if let value = job.submittedAt { detail("Submitted", formatted(value)) }
                 if let value = job.startedAt { detail("Started", formatted(value)) }
                 if let value = job.finishedAt { detail("Finished", formatted(value)) }

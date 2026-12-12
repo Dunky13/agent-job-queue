@@ -838,8 +838,6 @@ private enum LearningConfirmation: Identifiable {
 
 struct LearningWindow: View {
     @ObservedObject var store: LearningStore
-    /// Closes a separate window; nil inside the main window, which has no Done button.
-    var onDone: (() -> Void)? = nil
     @State private var confirmation: LearningConfirmation?
     @State private var choosingTarget = false
     @State private var pickingSelection = false
@@ -849,16 +847,6 @@ struct LearningWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Learned workloads").font(.title2.weight(.semibold))
-                    Text("Inspect measured costs and correct how future jobs share learning.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let onDone { Button("Done", action: onDone).keyboardShortcut(.defaultAction) }
-            }.padding(20)
-            Divider()
             if !store.mergeSelection.isEmpty {
                 selectionPanel
                 Divider()

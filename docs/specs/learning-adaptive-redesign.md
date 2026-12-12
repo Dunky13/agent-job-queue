@@ -439,13 +439,14 @@ One main window replaces the queue, learning, updates, integration and remote wi
 
 - **Chrome**: a full-size content view, a unified title bar that SwiftUI fills through `NSHostingController` scene bridging, and frame autosave.
 - **Layout**: a `NavigationSplitView` whose sidebar has the sections **Queue**, **Learning** and **System**, and a **Settings** group with Agents, Phone access, About and updates, and Permissions. Queue shows the selected job's detail in an inspector column.
+- **Pages**: every page starts with the same header: the sidebar name as its title, one line on what it holds and a refresh button (Command-R), at the same inset. Hosted views drop their own titles and Done buttons. Opening a page, or the window again, loads its data once.
 - **Queue controls**: the status pill (running, paused, draining or unavailable, with the counts), the parallel limit, scheduling mode, drain and refresh sit above the Queue lists, with the memory and CPU meters. Resume and Stop draining are banners in the list, as in the panel.
 - **Setup window**: the setup diagnostic window (`Setup/AgentBootstrap.swift`) stays separate, because it runs before the queue exists.
 
 Behaviour:
 
-- **Activation**: the app stays `.accessory` while no main window is open. Opening the main window first calls `setActivationPolicy(.regular)`, then explicitly calls `NSApp.activate()` and `makeKeyAndOrderFront`. The policy switch alone neither activates the app nor brings the window forward, and without these calls the window can open behind the frontmost app. Closing the main window switches back to `.accessory`, which takes no activation call.
-- **Reopen**: a reopen from Finder or the Dock (`applicationShouldHandleReopen`) shows the main window, and so does a launch whose open-application event comes from Finder, the Dock or `open`. A launch as a login item, or a direct exec as in the test fixtures, stays menu-bar-only.
+- **Activation**: the app stays `.accessory` while no main window is open. Opening the main window first calls `setActivationPolicy(.regular)`, then explicitly calls `NSApp.activate()` and `makeKeyAndOrderFront`. The policy switch alone neither activates the app nor brings the window forward, and without these calls the window can open behind the frontmost app. Closing the last titled window switches back to `.accessory`, which takes no activation call, so a Sparkle or setup window keeps the Dock icon while it is open.
+- **Reopen**: a reopen from Finder or the Dock (`applicationShouldHandleReopen`) shows the main window, and so does a launch whose open-application event comes from Finder, the Dock or `open`. A launch as a login item (its event carries `keyAELaunchedAsLogInItem`), a direct exec as in the test fixtures, and a relaunch after an update (a pending update drain, or a build that differs from the last launch) stay menu-bar-only.
 - **Motion**: one shared spring (`Theme.motion`, `.snappy(duration: 0.25)`), disabled under Reduce Motion. It animates row insertion and removal, banners, the inspector and meters. Counts use `.contentTransition(.numericText())`.
 - **Actions**: `QueueAppAction` (Open Agent Queue, Settings…, Quit) builds the status item's menu and the main menu, so names and shortcuts match. Settings opens with Command-comma, from the panel gear and from both menus.
 
@@ -465,7 +466,9 @@ Every list uses one click model (R23):
 
 - **Row click** opens its detail: in the main window, the inspector; in the menu bar panel, the main window at that detail.
 - **Actions** are explicit trailing buttons with an icon, help text and an accessible name, and the same actions are in the row's context menu. Rows contain no `Menu` controls.
-- **Row states**: hover shows a quaternary fill, a press scales the row to 0.98 (not under Reduce Motion), selection uses the accent fill, and keyboard focus shows the system focus ring. Start now and Cancel confirm in a card over the list.
+- **Row states**: hover shows a quaternary fill and selection the accent fill, both across the whole row including its trailing buttons; a press scales the row to 0.98 (not under Reduce Motion), and keyboard focus shows the system focus ring. Start now and Cancel confirm in a card over the dimmed list, which is disabled and hidden from VoiceOver until the card closes.
+- **Status words**: a row and its inspector say the same word: the state while a job is active, the outcome once it finished.
+- **Empty states**: every list section that is empty shows the same `EmptyState`: a symbol, what is missing and how it fills.
 - **Drag and drop** exists only in native Learning (section 9.4), always with a keyboard equivalent.
 
 Shared code lives in `native/Components/`:
@@ -479,7 +482,7 @@ The dashboard defines the same tokens as CSS custom properties (`--space-1` to `
 
 Three sections, each with a one-line subtitle:
 
-- **Running**, "Jobs running now": the elapsed time against the predicted duration, and live memory against the prediction.
+- **Running**, "Jobs running now": the elapsed time against the predicted duration in one format ("4m 35s of ~6m"), in orange as "7m 2s, over ~6m" once it runs past it, and live memory against the prediction.
 - **Waiting**, "In start order": the position, why the job waits in the admission reason's words, and its memory estimate.
 - **Finished**, "Newest first". It replaces "Recent", which showed the first 12 non-active jobs in ID order. It lists every finished job the status reports (the daemon's last 30), sorted by finish time. Rows show the outcome as a word in its colour next to the glyph (Succeeded, Failed with its exit code, Cancelled, Released, or the state's own word such as Expired), how long the job ran and when it finished.
 
@@ -520,13 +523,13 @@ The inspector shows the existing `JobDetail`: the command summary, timing, predi
 
 ### 9.6 Settings section (R21)
 
-Settings opens with Command-comma, from the panel gear and from the palette. Groups:
+Settings opens with Command-comma, from the panel gear and from both menus. Groups:
 
-- **General**: launch at login, and the Dock icon while the window is open.
+- **General**: launch at login.
 - **Queue**: parallel limit, scheduling mode (Fixed or Adaptive), and headroom sliders for memory and CPU.
 - **Agents**: the runner registry, with install or remove of instructions per harness and the assist command per runner.
 - **Phone access**: the existing `RemoteAccessSettings`.
-- **Updates and About**: the existing `QueueUpdatesSettings`.
+- **About and updates**: the existing `QueueUpdatesSettings`.
 - **Permissions** (section 9.8).
 
 Every control calls `agent-heavy settings`, `limit`, `scheduling`, `agents` or `agent-remote`, as today.
@@ -546,7 +549,7 @@ The right-click `NSMenu` with the update items stays. `verifySettingsFirstClick`
 
 The app requests nothing at launch. Settings > Permissions explains that macOS may attribute privacy prompts from queued commands to Agent Queue and opens Privacy & Security.
 
-`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, removable and network volumes, and Apple Events. Downloads keeps no usage string, because `verify-app` refuses one (the app no longer writes there); macOS still asks with its own wording. Notifications are not added. The login item state moves into Settings in PR 5b.
+`scripts/build-app.sh` adds usage strings in Rex's pattern, for example: "A command running in Agent Queue wants to access your Documents folder. Agent Queue does not access it itself." They cover Desktop, Documents, removable and network volumes, and Apple Events. Downloads keeps no usage string, because `verify-app` refuses one (the app no longer writes there); macOS still asks with its own wording. The app gets no `com.apple.security.automation.apple-events` entitlement: an ad hoc signed, hardened-runtime probe app without it, launched through Launch Services, spawned `osascript` to query Finder, and macOS showed the consent prompt naming the probe app with its usage string. Whether Allow then lets the command through is an owner walkthrough check. Notifications are not added. The login item state moves into Settings in PR 5b.
 
 ### 9.9 Web dashboard (PR 5c)
 

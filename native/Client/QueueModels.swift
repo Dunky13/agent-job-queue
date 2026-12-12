@@ -247,6 +247,8 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if isLease { tags.append("Lease") }
         return tags
     }
+    /// The one status word every surface shows: the state while active, the outcome once finished.
+    var statusLabel: String { isRunning || isWaiting ? stateLabel : outcome }
     var stateLabel: String {
         if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
         return state.capitalized
@@ -272,5 +274,5 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
 
 /// A duration such as "4m 35s".
 func durationText(_ seconds: TimeInterval) -> String {
-    Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+    Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
 }

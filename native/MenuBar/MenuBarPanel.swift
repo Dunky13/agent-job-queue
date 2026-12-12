@@ -86,7 +86,7 @@ struct MenuBarPanelView: View {
                     .accessibilityIdentifier("agent-queue-settings")
             }
             StatusPill(snapshot: store.snapshot, error: store.error)
-            if let host = store.snapshot?.scheduler?.host { HostMeters(host: host) }
+            if let scheduler = store.snapshot?.scheduler, let host = scheduler.host { HostMeters(host: host, reason: scheduler.reason) }
         }
     }
 

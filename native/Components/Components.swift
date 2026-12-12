@@ -25,8 +25,9 @@ struct TagChip: View {
             .truncationMode(.middle)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .foregroundStyle(prominent ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-            .background(Capsule().fill(prominent ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quaternary)))
+            // The learned group reads in primary text on an accent tint, legible on window and panel materials.
+            .foregroundStyle(prominent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .background(Capsule().fill(prominent ? AnyShapeStyle(Color.accentColor.opacity(0.3)) : AnyShapeStyle(.quaternary)))
     }
 }
 
@@ -63,6 +64,8 @@ struct Meter: View {
 /// Memory and CPU use of the Mac, with the pressure as the memory colour.
 struct HostMeters: View {
     let host: HostResources
+    /// The scheduler's own words on the measurements, read after them by VoiceOver.
+    var reason = ""
 
     var body: some View {
         HStack(spacing: Theme.space2) {
@@ -77,7 +80,7 @@ struct HostMeters: View {
         }
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(host.summary)
+        .accessibilityLabel([host.summary, reason].filter { !$0.isEmpty }.joined(separator: ". "))
     }
 }
 
@@ -183,24 +186,55 @@ struct RowPressStyle: ButtonStyle {
     }
 }
 
-/// A clickable row: the whole row opens its detail, hover and keyboard focus are visible.
-struct ClickableRow<Content: View>: View {
+/// A clickable row: the whole row opens its detail, trailing actions sit inside the same hover and selection fill.
+struct ClickableRow<Content: View, Actions: View>: View {
     var selected = false
     let help: String
     let action: () -> Void
     @ViewBuilder let content: Content
+    @ViewBuilder var actions: Actions
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Theme.space2).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(Theme.rowFill(hovering: hovering, selected: selected)))
-                .contentShape(RoundedRectangle(cornerRadius: Theme.radiusS))
+        HStack(spacing: Theme.space1) {
+            Button(action: action) {
+                content.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(RowPressStyle())
+            .help(help)
+            actions
         }
-        .buttonStyle(RowPressStyle())
+        .padding(.horizontal, Theme.space2).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(Theme.rowFill(hovering: hovering, selected: selected)))
         .onHover { hovering = $0 }
-        .help(help)
+    }
+}
+
+extension ClickableRow where Actions == EmptyView {
+    init(selected: Bool = false, help: String, action: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.init(selected: selected, help: help, action: action, content: content, actions: { EmptyView() })
+    }
+}
+
+/// The top of every main window page: its sidebar name, one line on what it holds and its refresh button.
+struct PageHeader: View {
+    let title: String
+    let subtitle: String
+    var refresh: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.space3) {
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: Theme.space3)
+            if let refresh {
+                Button(action: refresh) { Image(systemName: "arrow.clockwise").frame(width: 22, height: 22).contentShape(Rectangle()) }
+                    .buttonStyle(.borderless).keyboardShortcut("r")
+                    .help("Refresh (Command-R)").accessibilityLabel("Refresh \(title)")
+            }
+        }
+        .padding(.horizontal, Theme.space5).padding(.top, Theme.space4).padding(.bottom, Theme.space3)
     }
 }

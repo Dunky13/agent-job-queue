@@ -10,7 +10,7 @@ struct SystemSection: View {
                 if let scheduler = store.snapshot?.scheduler {
                     card("Resources", subtitle: scheduler.summary) {
                         if let host = scheduler.host {
-                            HostMeters(host: host)
+                            HostMeters(host: host, reason: scheduler.reason)
                             Text(host.summary).font(.caption).foregroundStyle(.secondary)
                             Text("Swap \(resourceBytes(host.swapUsedBytes)) used · disk \(resourceBytes(host.diskFreeBytes)) free")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)

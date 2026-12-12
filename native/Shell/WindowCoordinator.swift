@@ -106,6 +106,17 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .permissions: "Permissions"
         }
     }
+    var subtitle: String {
+        switch self {
+        case .queue: "Heavy commands your agents run through the queue."
+        case .learning: "Measured costs, and how future jobs share them."
+        case .system: "This Mac's memory and CPU as the scheduler sees them."
+        case .agents: "Help your coding agents share the heavy-command queue."
+        case .phoneAccess: "Open the queue from your phone over your home network or existing VPN."
+        case .updates: "The running version and its updates."
+        case .permissions: "What macOS may ask about, and why."
+        }
+    }
     var symbol: String {
         switch self {
         case .queue: "list.bullet.rectangle"
@@ -134,7 +145,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
 }
 
 /// The composition root once setup is complete: owns the stores, the menu bar controller and the main window.
-@MainActor final class WindowCoordinator: NSObject, NSWindowDelegate {
+@MainActor final class WindowCoordinator {
     let store: QueueStore
     // Built on first use: the update store reads the bundle's build metadata when it is created.
     // The menu bar builds it at launch; Sparkle's updater starts only in `updateStore.start()`, after setup.
@@ -152,6 +163,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
     private let pollSleep: PollSleep
     private lazy var phoneSurface = DestinationSurface(shell: shell, destination: .phoneAccess)
     private var destinationObservation: AnyCancellable?
+    private var closeObservation: AnyCancellable?
 
     /// `backend` has no default: only the app's launch names the live one.
     init(backend: QueueBackend,
@@ -160,7 +172,11 @@ enum AppDestination: String, CaseIterable, Identifiable {
         self.pollSleep = pollSleep
         let command = backend.command
         store = QueueStore(statusLoader: { try await command(.status) }, command: command, pollSleep: pollSleep)
-        super.init()
+        closeObservation = NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)
+            .sink { [weak self] note in
+                guard let window = note.object as? NSWindow else { return }
+                MainActor.assumeIsolated { self?.windowWillClose(window) }
+            }
         destinationObservation = shell.$destination.dropFirst().removeDuplicates().sink { [weak self] destination in
             // The publisher fires before the value is stored; act once it is.
             DispatchQueue.main.async { self?.arrived(at: destination) }
@@ -209,46 +225,71 @@ enum AppDestination: String, CaseIterable, Identifiable {
     /// Opens the main window, or brings it forward, at `destination` or where it was.
     /// `profileID` selects a workload in Learning.
     func show(_ destination: AppDestination? = nil, profileID: String? = nil) {
+        // A new destination arrives through the shell's publisher; the same one arrives here, so each open loads once.
+        let moves = destination.map { $0 != shell.destination } ?? false
         if let destination { shell.destination = destination }
         let window = mainWindow ?? makeMainWindow()
+        window.title = shell.destination.title
         // The Dock icon and Command-Tab entry exist only while the window is open. Switching the policy
         // neither activates the app nor brings the window forward, so both follow explicitly.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         if let profileID {
-            if learningStore.catalog != nil || learningStore.hierarchy != nil { learningStore.select(profileID); return }
-            Task {
-                await learningStore.loadPage(preserveSelection: true)?.value
-                await learningStore.select(profileID)?.value
+            if learningStore.catalog != nil || learningStore.hierarchy != nil {
+                learningStore.select(profileID)
+            } else {
+                Task {
+                    await learningStore.loadPage(preserveSelection: true)?.value
+                    await learningStore.select(profileID)?.value
+                }
             }
         }
-        arrived(at: shell.destination)
+        if !moves { arrived(at: shell.destination) }
     }
 
-    /// Starts what a destination needs while it shows. Views load their own data when they appear.
+    /// Loads what a destination shows each time it comes on screen. Learning loads itself once and keeps its place.
     private func arrived(at destination: AppDestination) {
         guard mainWindow?.isVisible == true else { return }
-        if destination == .phoneAccess { remoteStore.startPolling() }
-        if destination == .queue { store.appear() }
+        switch destination {
+        case .queue, .system: store.appear()
+        case .phoneAccess: remoteStore.startPolling()
+        case .agents: Task { await integrationStore.refresh() }
+        case .updates: Task { await updateStore.refreshInstalled() }
+        case .learning, .permissions: break
+        }
     }
 
-    func windowWillClose(_ notification: Notification) {
-        guard (notification.object as? NSWindow) === mainWindow else { return }
-        navigation.decline()
+    /// A page's refresh button.
+    func refresh(_ destination: AppDestination) {
+        switch destination {
+        case .queue, .system: Task { await store.refresh(manual: true) }
+        case .learning: learningStore.reloadPage(preserveSelection: true)
+        case .agents: Task { await integrationStore.refresh() }
+        case .phoneAccess: Task { await remoteStore.refresh() }
+        case .updates: Task { await updateStore.refreshInstalled() }
+        case .permissions: break
+        }
+    }
+
+    /// The Dock icon goes once no titled window is left, so a Sparkle or setup window keeps it while open.
+    private func windowWillClose(_ closing: NSWindow) {
+        if closing === mainWindow { navigation.decline() }
+        guard closing.styleMask.contains(.titled),
+              !NSApp.windows.contains(where: { $0 !== closing && $0.isVisible && $0.styleMask.contains(.titled) }) else { return }
         NSApp.setActivationPolicy(.accessory)
     }
 
     private func makeMainWindow() -> NSWindow {
-        let host = NSHostingController(rootView: AppShell(coordinator: self, shell: shell, store: store))
+        let host = NSHostingController(rootView: AppShell(shell: shell, store: store, navigation: navigation, routes: routes,
+            learningStore: learningStore, integrationStore: integrationStore, remoteStore: remoteStore, updateStore: updateStore,
+            refresh: { [weak self] in self?.refresh($0) }))
         host.sceneBridgingOptions = [.title, .toolbars]
         host.sizingOptions = [.minSize]
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbarStyle = .unified
-        window.title = "Agent Queue"
         window.isReleasedWhenClosed = false
-        window.delegate = self
         window.setContentSize(NSSize(width: 1040, height: 720))
         window.center()
         #if !AGENT_QUEUE_TEST_HOOKS
