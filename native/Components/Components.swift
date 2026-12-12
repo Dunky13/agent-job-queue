@@ -26,7 +26,7 @@ struct TagChip: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             // The learned group reads in primary text on an accent tint, legible on window and panel materials.
-            .foregroundStyle(prominent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .foregroundStyle(prominent ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.secondary))
             .background(Capsule().fill(prominent ? AnyShapeStyle(Color.accentColor.opacity(0.3)) : AnyShapeStyle(.quaternary)))
     }
 }
@@ -71,14 +71,14 @@ struct HostMeters: View {
         HStack(spacing: Theme.space2) {
             Text("Memory")
             Meter(fraction: 1 - Double(host.availableMemoryBytes) / Double(max(host.totalMemoryBytes, 1)),
-                  tint: ["normal": Theme.green, "warning": Theme.orange, "critical": Theme.red][host.memoryPressure] ?? .secondary)
+                  tint: ["normal": Theme.green, "warning": Theme.orange, "critical": Theme.red][host.memoryPressure] ?? Theme.secondary)
             Text("\(resourceBytes(host.availableMemoryBytes)) free")
             Spacer(minLength: Theme.space2)
             Text("CPU")
             Meter(fraction: host.cpuBusyCores / Double(max(host.cpuCores, 1)), tint: .accentColor)
             Text("\(host.cpuBusyCores.formatted(.number.precision(.fractionLength(1))))/\(host.cpuCores)")
         }
-        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([host.summary, reason].filter { !$0.isEmpty }.joined(separator: ". "))
     }
@@ -96,14 +96,14 @@ struct StatusPill: View {
         case .paused: (StatusWord.paused, Theme.orange)
         case .draining: (StatusWord.draining, Theme.orange)
         case .running: (StatusWord.running, Theme.green)
-        case .idle: (StatusWord.idle, .secondary)
+        case .idle: (StatusWord.idle, Theme.secondary)
         }
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(word).fontWeight(.medium)
             if let queue = snapshot?.queue, error == nil {
                 Text("\(queue.running) running · \(queue.waiting) waiting")
-                    .foregroundStyle(.secondary).contentTransition(.numericText())
+                    .foregroundStyle(Theme.secondary).contentTransition(.numericText())
             }
         }
         .font(.caption.monospacedDigit())
@@ -123,9 +123,9 @@ struct SectionHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
             Text(title).font(.headline).foregroundStyle(.primary)
-            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            Text(subtitle).font(.caption).foregroundStyle(Theme.secondary)
             Spacer()
-            if let count { Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).contentTransition(.numericText()) }
+            if let count { Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).contentTransition(.numericText()) }
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
@@ -142,10 +142,10 @@ struct EmptyState: View {
     var body: some View {
         HStack(alignment: .top, spacing: Theme.space3) {
             // The same 18-point column and type as a row's status glyph, so titles line up with job names.
-            Image(systemName: symbol).font(.callout).foregroundStyle(.secondary).frame(width: 18, height: 18)
+            Image(systemName: symbol).font(.callout).foregroundStyle(Theme.secondary).frame(width: 18, height: 18)
             VStack(alignment: .leading, spacing: Theme.space1) {
                 Text(title).font(.callout.weight(.medium))
-                Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(message).font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                 if let snippet, let copy {
                     HStack(spacing: Theme.space1) {
                         Text(snippet).font(.caption.monospaced()).textSelection(.enabled)
@@ -172,7 +172,7 @@ struct RowAction: View {
     var body: some View {
         Button(role: role, action: action) { Image(systemName: symbol).frame(width: 22, height: 22).contentShape(Rectangle()) }
             .buttonStyle(.borderless)
-            .foregroundStyle(role == .destructive ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.secondary))
+            .foregroundStyle(role == .destructive ? AnyShapeStyle(Theme.red) : AnyShapeStyle(Theme.secondary))
             .help(title).accessibilityLabel(title)
     }
 }
@@ -230,7 +230,7 @@ struct PageHeader: View {
             VStack(alignment: .leading, spacing: Theme.space1) {
                 // The window title is hidden, so this is the page's only title.
                 Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                Text(subtitle).font(.callout).foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: Theme.space3)
             if let refresh {

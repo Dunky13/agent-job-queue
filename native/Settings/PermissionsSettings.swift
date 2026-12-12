@@ -10,7 +10,7 @@ struct PermissionsSettings: View {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 Text("Agent Queue asks for no permissions itself.").font(.headline)
                 Text("Queued commands run as Agent Queue's child processes, so when one of them opens your Documents, Desktop or Downloads folder, a removable or network volume, or controls another app, macOS asks whether Agent Queue may do that. The prompt names the folder or app the command wanted. Allow it if you expect that command to need it.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Open Privacy & Security Settings") {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") { desktop(.open(url)) }
                 }

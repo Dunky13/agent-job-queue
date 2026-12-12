@@ -11,14 +11,14 @@ struct SystemSection: View {
                     card("Resources", subtitle: scheduler.summary) {
                         if let host = scheduler.host {
                             HostMeters(host: host, reason: scheduler.reason)
-                            Text(host.summary).font(.caption).foregroundStyle(.secondary)
+                            Text(host.summary).font(.caption).foregroundStyle(Theme.secondary)
                             Text("Swap \(resourceBytes(host.swapUsedBytes)) used · disk \(resourceBytes(host.diskFreeBytes)) free")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
                         } else {
-                            Text("Host measurements unavailable.").font(.callout).foregroundStyle(.secondary)
+                            Text("Host measurements unavailable.").font(.callout).foregroundStyle(Theme.secondary)
                         }
                         if !scheduler.reason.isEmpty {
-                            Text(scheduler.reason).font(.callout).foregroundStyle(scheduler.available ? Color.secondary : Theme.orange)
+                            Text(scheduler.reason).font(.callout).foregroundStyle(scheduler.available ? Theme.secondary : Theme.orange)
                         }
                     }
                 } else {

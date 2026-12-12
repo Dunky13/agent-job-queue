@@ -596,14 +596,8 @@ struct QueueUpdatesSettings: View {
                 VStack(alignment: .leading, spacing: 20) {
                     // One version when the app and its controller agree, both when an update left them apart.
                     // The two display strings are formatted differently, so compare the values.
-                    let installed = store.installed
                     VStack(alignment: .leading, spacing: 5) {
-                        if let installed, installed.version != store.running.version || installed.build != store.running.build {
-                            versionRow("Running app", value: store.running.displayVersion)
-                            versionRow("Installed controller", value: installed.displayVersion)
-                        } else {
-                            versionRow("Version", value: store.running.displayVersion)
-                        }
+                        ForEach(Self.versionRows(running: store.running, installed: store.installed), id: \.0) { versionRow($0.0, value: $0.1) }
                         if let installed = store.installed, !installed.tracked {
                             Text("This installation has no published build number.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -632,6 +626,13 @@ struct QueueUpdatesSettings: View {
                     .buttonStyle(.borderedProminent).disabled(!store.canCheckForUpdates)
             }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
         }
+    }
+
+    nonisolated static func versionRows(running: RunningQueueVersion, installed: InstalledQueueVersion?) -> [(String, String)] {
+        guard let installed, installed.version != running.version || installed.build != running.build else {
+            return [("Version", running.displayVersion)]
+        }
+        return [("Running app", running.displayVersion), ("Installed controller", installed.displayVersion)]
     }
 
     private func versionRow(_ title: String, value: String) -> some View {

@@ -493,6 +493,19 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     lease.reason = "cancelled"
     var released = stateJob(1, "released")
     released.reason = "released"
+    var holding = stateJob(1, "held")
+    holding.kind = "lease"
+    try check(holding.statusLabel == "Leased" && stateJob(1, "running").statusLabel == "Running"
+              && stateJob(1, "queued").statusLabel == "Waiting", "A running lease says Leased, distinct from waiting reasons")
+    let running = RunningQueueVersion(version: "1.2.0", bundleBuild: "120")
+    func installed(_ version: String, _ build: Int) -> InstalledQueueVersion {
+        InstalledQueueVersion(version: version, build: build, bundleBuild: String(build), commit: nil, tracked: true, displayVersion: "\(version) (\(build))")
+    }
+    try check(QueueUpdatesSettings.versionRows(running: running, installed: installed("1.2.0", 120)).map(\.0) == ["Version"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: nil).map(\.0) == ["Version"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.3.0", 130)).map(\.0) == ["Running app", "Installed controller"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.2.0", 121)).count == 2,
+              "About shows one version when app and controller agree and both when they differ")
     try check(lease.symbol == "xmark.circle" && released.symbol == "checkmark.circle" && stateJob(1, "stashed").isWaiting, "A cancelled lease gets a cross and a stashed job waits")
 }
 

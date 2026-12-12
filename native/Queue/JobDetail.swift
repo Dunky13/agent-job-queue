@@ -37,12 +37,12 @@ struct JobConfirmationPanel: View {
                     Text(title).font(.title2.weight(.semibold))
                     VStack(alignment: .leading, spacing: 7) {
                         Text(job.name).font(.headline).textSelection(.enabled)
-                        if !job.context.isEmpty { Text(job.context).font(.callout).foregroundStyle(.secondary) }
+                        if !job.context.isEmpty { Text(job.context).font(.callout).foregroundStyle(Theme.secondary) }
                         Text("Job #\(job.id) · \(job.statusLabel)").font(.caption).foregroundStyle(job.color)
                     }
                     Text(explanation).font(.callout).fixedSize(horizontal: false, vertical: true)
                     if let unavailable {
-                        Label(unavailable, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+                        Label(unavailable, systemImage: "info.circle").font(.callout).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let error {
@@ -55,8 +55,9 @@ struct JobConfirmationPanel: View {
             HStack(spacing: 10) {
                 Spacer()
                 Button(declineLabel, action: onDecline).keyboardShortcut(.cancelAction)
-                // A destructive role gives Cancel the system's red button with legible white text.
+                // The destructive role does not colour a prominent button on macOS, so the tint does.
                 Button(confirmLabel, role: starts ? nil : .destructive, action: onConfirm).buttonStyle(.borderedProminent)
+                    .tint(starts ? Color.accentColor : Theme.destructiveFill)
                     .disabled(disabled || unavailable != nil)
                     .accessibilityIdentifier("confirm-\(kind.rawValue)-job")
             }.padding(18)
@@ -130,11 +131,11 @@ struct JobDetail: View {
                     if let decision = resources.decision { detail("Admission", decision.reason) }
                     if let learning = resources.learning {
                         GridRow {
-                            Text("Learning").foregroundStyle(.secondary)
+                            Text("Learning").foregroundStyle(Theme.secondary)
                             VStack(alignment: .leading, spacing: 5) {
                                 Button(learning.label) { openLearning(learning.id) }
                                     .buttonStyle(.link)
-                                Text(learning.reason).foregroundStyle(.secondary).textSelection(.enabled)
+                                Text(learning.reason).foregroundStyle(Theme.secondary).textSelection(.enabled)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
@@ -144,7 +145,7 @@ struct JobDetail: View {
             Divider()
             HStack {
                 Text("Output").font(.headline)
-                Text("Latest 64 KB").font(.caption).foregroundStyle(.secondary)
+                Text("Latest 64 KB").font(.caption).foregroundStyle(Theme.secondary)
                 Spacer()
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await loadLog() } }.disabled(loading)
                 Button("Open log", systemImage: "arrow.up.forward.square") {
@@ -164,7 +165,7 @@ struct JobDetail: View {
 
     private func detail(_ label: String, _ value: String) -> some View {
         GridRow {
-            Text(label).foregroundStyle(.secondary)
+            Text(label).foregroundStyle(Theme.secondary)
             Text(value.isEmpty ? "Not provided" : value).textSelection(.enabled).lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

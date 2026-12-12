@@ -9,7 +9,7 @@ struct JobRowContent: View {
         HStack(alignment: .top, spacing: Theme.space3) {
             Group {
                 if job.isWaiting, let position = job.queuePosition {
-                    Text(String(position)).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                    Text(String(position)).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.secondary)
                         .frame(width: 18, height: 18).accessibilityLabel("Position \(position)")
                 } else {
                     StatusGlyph(job: job)
@@ -17,7 +17,7 @@ struct JobRowContent: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(job.name).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                detailLine.font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                detailLine.font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
                 TagRow(job: job)
             }
         }
@@ -152,7 +152,7 @@ struct QueueBanners: View {
         }
         if store.snapshot?.queue.legacyOccupied == true {
             Label("A legacy validation batch holds the shared slot.", systemImage: "hourglass")
-                .font(.callout).foregroundStyle(.secondary).padding(.top, 10)
+                .font(.callout).foregroundStyle(Theme.secondary).padding(.top, 10)
         }
     }
 
@@ -180,7 +180,7 @@ struct QueueErrorBanner: View {
                     Text(store.snapshot == nil ? "Queue unavailable" : "Connection interrupted").font(.headline)
                     Text(error).font(.caption).textSelection(.enabled).lineLimit(4)
                     if store.snapshot != nil {
-                        Text("Showing the last received queue. Actions are disabled.").font(.caption).foregroundStyle(.secondary)
+                        Text("Showing the last received queue. Actions are disabled.").font(.caption).foregroundStyle(Theme.secondary)
                     }
                 }
                 Spacer(minLength: 0)

@@ -275,11 +275,11 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     }
     var color: Color {
         if state == "failed" || (exitCode ?? 0) != 0 { return Theme.red }
-        if state == "cancelled" || state == "canceled" { return .secondary }
+        if state == "cancelled" || state == "canceled" { return Theme.secondary }
         if state == "paused" { return Theme.orange }
         if isRunning { return Theme.green }
         if isWaiting { return Theme.orange }
-        return .secondary
+        return Theme.secondary
     }
 }
 

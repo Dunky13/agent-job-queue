@@ -108,7 +108,7 @@ struct MenuBarPanelView: View {
                     .transition(.opacity)
             }
             if running.count > Self.runningLimit {
-                Text("\(running.count - Self.runningLimit) more running").font(.caption).foregroundStyle(.secondary)
+                Text("\(running.count - Self.runningLimit) more running").font(.caption).foregroundStyle(Theme.secondary)
                     .padding(.horizontal, Theme.space2)
             }
         }
@@ -139,6 +139,6 @@ struct MenuBarPanelView: View {
                 .buttonStyle(.borderedProminent).controlSize(.small)
                 .accessibilityIdentifier("agent-queue-open-window")
         }
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Theme.secondary)
     }
 }

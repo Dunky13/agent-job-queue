@@ -126,7 +126,7 @@ struct QueueControls: View {
                 HostMeters(host: host, reason: scheduler.reason)
             } else if store.snapshot != nil, store.snapshot?.scheduler == nil {
                 Text("Resource monitoring unavailable. Update the queue controller to enable scheduling controls.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Theme.secondary)
             }
         }
         .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
@@ -196,7 +196,7 @@ struct QueueFooter: View {
             }
             Spacer(minLength: 0)
         }
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Theme.secondary)
         .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space2)
         .queueMotion(store.notice)
         .task(id: store.notice) {
