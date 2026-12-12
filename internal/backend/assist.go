@@ -34,6 +34,9 @@ const (
 	assistReasonLength  = 1000
 )
 
+// Script names common enough to say nothing about a project; others are pseudonymised.
+var assistScripts = []string{"test", "build", "lint", "start", "check", "dev", "format", "fmt", "typecheck", "type-check", "clean", "install", "all", "ci", "verify", "coverage", "bench", "e2e", "test:unit", "test:e2e", "serve", "watch", "compile", "release", "dist", "preview"}
+
 var assistOperation = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
 
 // assistReportOf redacts learning and status into the report, plus the map from
@@ -41,9 +44,10 @@ var assistOperation = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
 // paths, environment, executables and hog names cannot reach it.
 func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot, settings wire.Settings, advice wire.Advice, names bool) (wire.AssistReport, map[string]wire.AssistTarget, map[string]wire.AssistWorkItem, error) {
 	report := wire.AssistReport{Version: 1, Names: names, Advice: advice, Groups: []wire.AssistGroup{}, Hogs: []wire.AssistHog{}}
-	report.Machine = wire.AssistMachine{HeadroomCPU: settings.HeadroomCPU, HeadroomMemory: settings.HeadroomMemory, Limit: snapshot.Queue.Limit, Mode: "fixed"}
+	report.Machine = wire.AssistMachine{HeadroomCPU: settings.HeadroomCPU, HeadroomMemory: settings.HeadroomMemory, Limit: snapshot.Queue.Limit, Mode: "fixed",
+		Running: snapshot.Queue.Running, Waiting: snapshot.Queue.Waiting}
 	if scheduler := snapshot.Scheduler; scheduler != nil {
-		report.Machine.Mode = scheduler.Mode
+		report.Machine.Mode, report.Machine.Brake, report.Machine.FloorOverHeadroom = scheduler.Mode, scheduler.Brake, scheduler.FloorOverHeadroom
 		if host := scheduler.Host; host != nil {
 			report.Machine.CPUCores, _ = host.CPUCores.Float64()
 			report.Machine.MemoryBytes, _ = host.TotalMemoryBytes.Int64()
@@ -84,7 +88,7 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 	catalog.Profiles = catalog.Profiles[:min(len(catalog.Profiles), assistReportGroups)]
 	report.Revision = catalog.Revision
 	groups, workloads := map[string]wire.AssistTarget{}, map[string]wire.AssistWorkItem{}
-	projects := map[string]string{}
+	projects, scripts := map[string]string{}, map[string]string{}
 	pseudonym := func(project string) string {
 		if names || project == "" {
 			return project
@@ -93,6 +97,20 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 			projects[project] = fmt.Sprintf("project-%d", len(projects)+1)
 		}
 		return projects[project]
+	}
+	// Script features name make targets and package scripts, which can name anything.
+	features := func(list []string) []string {
+		result := []string{}
+		for _, feature := range assistFeatures(list) {
+			if script, ok := strings.CutPrefix(feature, "script:"); ok && !names && !slices.Contains(assistScripts, script) {
+				if scripts[script] == "" {
+					scripts[script] = fmt.Sprintf("script:script-%d", len(scripts)+1)
+				}
+				feature = scripts[script]
+			}
+			result = append(result, feature)
+		}
+		return result
 	}
 	for i, profile := range catalog.Profiles {
 		detail, e := store.Inspect(profile.ID, machine, ProfileDetailOptions{MemberLimit: assistReportWorkloads})
@@ -105,20 +123,20 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 		short := fmt.Sprintf("g%d", i+1)
 		group := wire.AssistGroup{ID: short, Label: profile.Label, Project: pseudonym(profile.Project), Tool: assistTool(profile.Tool), Operation: assistWord(profile.Operation),
 			Confidence: profile.Confidence, SuccessCount: profile.SuccessCount, IncompleteCount: profile.IncompleteCount, PeakMemoryBytes: profile.PeakMemoryBytes, PeakCPUCores: profile.PeakCPUCores,
-			MemoryFloorBytes: profile.MemoryFloorBytes, CPUFloorCores: profile.CPUFloorCores, SignificantFeatures: assistFeatures(profile.SignificantFeatures),
+			MemoryFloorBytes: profile.MemoryFloorBytes, CPUFloorCores: profile.CPUFloorCores, SignificantFeatures: features(profile.SignificantFeatures),
 			WorkloadCount: profile.MemberCount, Workloads: []wire.AssistWorkload{}}
 		if !names {
 			group.Label = fmt.Sprintf("group-%d", i+1)
 		}
-		groups[short] = wire.AssistTarget{ID: profile.ID, MemoryFloorBytes: profile.MemoryFloorBytes, CPUFloorCores: profile.CPUFloorCores}
+		groups[short] = wire.AssistTarget{ID: profile.ID, Label: profile.Label, Project: profile.Project, MemoryFloorBytes: profile.MemoryFloorBytes, CPUFloorCores: profile.CPUFloorCores}
 		for _, member := range detail.Members {
 			id := fmt.Sprintf("w%d", len(workloads)+1)
-			workload := wire.AssistWorkload{ID: id, Label: member.Label, Features: assistFeatures(member.Features), SuccessCount: member.Measurements.SuccessCount,
+			workload := wire.AssistWorkload{ID: id, Label: member.Label, Features: features(member.Features), SuccessCount: member.Measurements.SuccessCount,
 				IncompleteCount: member.Measurements.IncompleteCount, PeakMemoryBytes: member.Measurements.PeakMemoryBytes, PeakCPUCores: member.Measurements.PeakCPUCores}
 			if !names {
 				workload.Label = fmt.Sprintf("workload-%d", len(workloads)+1)
 			}
-			workloads[id] = wire.AssistWorkItem{Family: member.Family, Group: short}
+			workloads[id] = wire.AssistWorkItem{Family: member.Family, Group: short, Label: member.Label}
 			group.Workloads = append(group.Workloads, workload)
 		}
 		report.Groups = append(report.Groups, group)
@@ -224,6 +242,10 @@ func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 	if !assistExecutable(runner.AssistCommand[0]) {
 		return nil, false, fmt.Errorf("%s's assistCommand executable %s is not an executable file", runner.Name, runner.AssistCommand[0])
 	}
+	// The name check again, through symlinks such as /usr/local/bin/x -> /bin/zsh.
+	if target, e := filepath.EvalSymlinks(runner.AssistCommand[0]); e != nil || validAssistCommand([]string{target}) != nil {
+		return nil, false, fmt.Errorf("%s's assistCommand must run the harness directly, not through a shell or launcher", runner.Name)
+	}
 	return slices.Clone(runner.AssistCommand), false, nil
 }
 
@@ -273,7 +295,7 @@ func assistPrepare(g *Gate, runnerID string, names bool) (wire.AssistPrepared, e
 		return wire.AssistPrepared{}, e
 	}
 	prepared.Command, prepared.Preset, prepared.Runner = command, preset, chosen.ID
-	prepared.Prompt, prepared.Revision, prepared.Groups, prepared.Workloads = prompt, report.Revision, groups, workloads
+	prepared.Prompt, prepared.Revision, prepared.Groups, prepared.Workloads, prepared.Machine = prompt, report.Revision, groups, workloads, report.Machine
 	return prepared, nil
 }
 
@@ -453,16 +475,38 @@ func assistReportText(w io.Writer, r wire.AssistReport) error {
 	if r.Machine.Limit != nil {
 		limit = fmt.Sprint(*r.Machine.Limit)
 	}
-	fmt.Fprintf(&b, "Mac: %.0f cores, %.1f GiB; %s scheduling, limit %s, headroom %d%% memory and %d%% CPU\n", r.Machine.CPUCores, float64(r.Machine.MemoryBytes)/float64(GiB), r.Machine.Mode, limit, r.Machine.HeadroomMemory, r.Machine.HeadroomCPU)
+	size := "unknown size (resource controller unavailable)"
+	if r.Machine.CPUCores > 0 {
+		size = fmt.Sprintf("%.0f cores, %.1f GiB", r.Machine.CPUCores, float64(r.Machine.MemoryBytes)/float64(GiB))
+	}
+	fmt.Fprintf(&b, "Mac: %s; %s scheduling, limit %s, headroom %d%% memory and %d%% CPU\n", size, r.Machine.Mode, limit, r.Machine.HeadroomMemory, r.Machine.HeadroomCPU)
+	fmt.Fprintf(&b, "Queue: %d running, %d waiting", r.Machine.Running, r.Machine.Waiting)
+	if r.Machine.Brake != nil && r.Machine.Brake.Engaged {
+		fmt.Fprintf(&b, "; swap brake on: %s", r.Machine.Brake.Reason)
+	}
+	if r.Machine.FloorOverHeadroom {
+		b.WriteString("; the jobs the limit guarantees use more than the headroom allows")
+	}
+	b.WriteString("\n")
 	fmt.Fprintf(&b, "Advice: %s\n", r.Advice.Reason)
 	for _, hog := range r.Hogs {
 		fmt.Fprintf(&b, "Using the most: %s %.1f GiB, %.1f cores, %d processes\n", hog.Category, float64(hog.MemoryBytes)/float64(GiB), hog.CPUCores, hog.Processes)
 	}
 	fmt.Fprintf(&b, "Learning revision %d, %d groups\n", r.Revision, len(r.Groups))
 	for _, group := range r.Groups {
-		fmt.Fprintf(&b, "%s %s (%s, %s %s): %d runs, peak %.1f GiB and %.1f cores, %s confidence\n", group.ID, group.Label, group.Project, group.Tool, group.Operation, group.SuccessCount, float64(group.PeakMemoryBytes)/float64(GiB), group.PeakCPUCores, group.Confidence)
+		fmt.Fprintf(&b, "%s %s (%s, %s %s): %d runs, %d incomplete, peak %.1f GiB and %.1f cores, %s confidence", group.ID, group.Label, group.Project, group.Tool, group.Operation, group.SuccessCount, group.IncompleteCount, float64(group.PeakMemoryBytes)/float64(GiB), group.PeakCPUCores, group.Confidence)
+		if group.MemoryFloorBytes != nil {
+			fmt.Fprintf(&b, ", minimum %.1f GiB", float64(*group.MemoryFloorBytes)/float64(GiB))
+		}
+		if group.CPUFloorCores != nil {
+			fmt.Fprintf(&b, ", minimum %.1f cores", *group.CPUFloorCores)
+		}
+		if len(group.SignificantFeatures) > 0 {
+			fmt.Fprintf(&b, ", significant %s", strings.Join(group.SignificantFeatures, " "))
+		}
+		b.WriteString("\n")
 		for _, workload := range group.Workloads {
-			fmt.Fprintf(&b, "  %s %s: %d runs, peak %.1f GiB %s\n", workload.ID, workload.Label, workload.SuccessCount, float64(workload.PeakMemoryBytes)/float64(GiB), strings.Join(workload.Features, " "))
+			fmt.Fprintf(&b, "  %s %s: %d runs, %d incomplete, peak %.1f GiB %s\n", workload.ID, workload.Label, workload.SuccessCount, workload.IncompleteCount, float64(workload.PeakMemoryBytes)/float64(GiB), strings.Join(workload.Features, " "))
 		}
 	}
 	_, e := io.WriteString(w, b.String())

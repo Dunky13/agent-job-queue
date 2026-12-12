@@ -21,13 +21,19 @@ type AssistReport struct {
 
 // AssistMachine is the Mac and the settings that bound the queue. Limit is null
 // without a default group.
+// CPUCores and MemoryBytes are 0 and Brake is null while the resource controller
+// is unavailable. Running and Waiting count the default queue's jobs.
 type AssistMachine struct {
-	CPUCores       float64 `json:"cpuCores"`
-	HeadroomCPU    int     `json:"headroomCpuPercent"`
-	HeadroomMemory int     `json:"headroomMemoryPercent"`
-	Limit          *int    `json:"limit"`
-	MemoryBytes    int64   `json:"memoryBytes"`
-	Mode           string  `json:"mode"`
+	Brake             *Brake  `json:"brake"`
+	CPUCores          float64 `json:"cpuCores"`
+	FloorOverHeadroom bool    `json:"floorOverHeadroom"`
+	HeadroomCPU       int     `json:"headroomCpuPercent"`
+	HeadroomMemory    int     `json:"headroomMemoryPercent"`
+	Limit             *int    `json:"limit"`
+	MemoryBytes       int64   `json:"memoryBytes"`
+	Mode              string  `json:"mode"`
+	Running           int     `json:"running"`
+	Waiting           int     `json:"waiting"`
 }
 
 // AssistHog is one category of other apps' resource use, without names.
@@ -72,12 +78,14 @@ type AssistWorkload struct {
 
 // AssistPrepared is what the app needs for one Ask agent: the exact prompt the
 // harness gets on stdin, the exact command, and the short ids mapped back to
-// real ones. The mapping never leaves the Mac. Runners lists every runner with
+// real ones, with real names so the app can say what Apply changes. The mapping
+// and Machine never leave the Mac outside the prompt. Runners lists every runner with
 // an assist command; Runner is the chosen one. Preset is false for a command
 // the user configured.
 type AssistPrepared struct {
 	Command   []string                  `json:"command"`
 	Groups    map[string]AssistTarget   `json:"groups"`
+	Machine   AssistMachine             `json:"machine"`
 	Preset    bool                      `json:"preset"`
 	Prompt    string                    `json:"prompt"`
 	Revision  int                       `json:"revision"`
@@ -92,18 +100,22 @@ type AssistRunner struct {
 	Name string `json:"name"`
 }
 
-// AssistTarget is the real group behind a short id, with the floors a label
-// change must keep.
+// AssistTarget is the real group behind a short id, its real label and
+// project, and the floors a label change must keep.
 type AssistTarget struct {
 	CPUFloorCores    *float64 `json:"cpuFloorCores"`
 	ID               string   `json:"id"`
+	Label            string   `json:"label"`
 	MemoryFloorBytes *int64   `json:"memoryFloorBytes"`
+	Project          string   `json:"project"`
 }
 
-// AssistWorkItem is the real workload behind a short id and its group's short id.
+// AssistWorkItem is the real workload behind a short id, its real label and its
+// group's short id.
 type AssistWorkItem struct {
 	Family string `json:"family"`
 	Group  string `json:"group"`
+	Label  string `json:"label"`
 }
 
 // AssistResult is a harness's answer. Each suggestion kind carries exactly its

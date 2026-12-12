@@ -24,9 +24,14 @@ func assistSecretStore(t *testing.T) *ProfileStore {
 		observeClassified(t, store, "tests", "acme-secret-project", "go test ./... AWS_SECRET_ACCESS_KEY=ENVSECRET", "go", "/Volumes/alice/private/repo"),
 		observeClassified(t, store, "build", "other-private-repo", "pnpm build --password hunter2", "pnpm", "/srv/bob/work"),
 	}
+	// A make target and a package run script become script features.
+	features := [][]string{{"script:acme-secret-project", "flag:-race"}, {"script:deploy-alice-prod", "script:test"}, {"script:build"}}
 	for i, identity := range identities {
 		for run := 0; run < i+2; run++ {
-			recordProfile(t, store, "assist-"+text(identity["family"])+string(rune('a'+run)), identity, (i+1)*GiB, 1, true, profileZero(), 1_790_000_000+float64(run))
+			metrics := Object{"memoryBytes": (i + 1) * GiB, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "sampledAt": 1_790_000_000 + float64(run), "features": features[i]}
+			if e := store.Record("assist-"+text(identity["family"])+string(rune('a'+run)), identity, "fixture-machine", metrics, true, profileZero()); e != nil {
+				t.Fatal(e)
+			}
 		}
 	}
 	revision, e := store.Revision()
@@ -50,9 +55,9 @@ func assistSnapshot() wire.Snapshot {
 func TestAssistReportRedactsSecrets(t *testing.T) {
 	store := assistSecretStore(t)
 	advice := wire.Advice{Action: "keep", Reason: "The limit fits."}
-	secrets := []string{"ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "bob", "/srv", "secret-tool", "private", "acme-secret-project", "other-private-repo", "LABELSECRET", "alice-secret-app", "Editor.app", "alice-macbook"}
+	secrets := []string{"ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "bob", "/srv", "secret-tool", "private", "acme-secret-project", "other-private-repo", "LABELSECRET", "deploy-alice-prod", "alice-secret-app", "Editor.app", "alice-macbook"}
 	// Names reveal projects and labels, which the operator sees before sending, and nothing else.
-	revealed := []string{"acme-secret-project", "other-private-repo", "LABELSECRET", "ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "private", "bob", "/srv"}
+	revealed := []string{"deploy-alice-prod", "acme-secret-project", "other-private-repo", "LABELSECRET", "ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "private", "bob", "/srv"}
 	longHash := regexp.MustCompile(`[0-9a-f]{9,}`)
 	for _, names := range []bool{false, true} {
 		report, groups, workloads, e := assistReportOf(store, "fixture-machine", assistSnapshot(), wire.Settings{HeadroomCPU: 10, HeadroomMemory: 20}, advice, names)
@@ -82,6 +87,15 @@ func TestAssistReportRedactsSecrets(t *testing.T) {
 		if len(report.Groups) != 3 || len(groups) != 3 || len(workloads) != 3 || report.Machine.MemoryBytes != 32*GiB || report.Machine.Mode != "adaptive" || *report.Machine.Limit != 3 {
 			t.Fatalf("report lost data: %+v", report)
 		}
+		var scripts []string
+		for _, group := range report.Groups {
+			for _, workload := range group.Workloads {
+				scripts = append(scripts, workload.Features...)
+			}
+		}
+		if want := []string{"script:build", "script:script-1", "script:test", "script:script-2", "flag:-race"}; !names && !slices.Equal(scripts, want) {
+			t.Fatalf("script features: got %v, want %v", scripts, want)
+		}
 		if report.Groups[0].SuccessCount != 4 || report.Groups[2].SuccessCount != 2 {
 			t.Fatalf("groups are not ranked by runs: %+v", report.Groups)
 		}
@@ -107,6 +121,24 @@ func TestAssistReportRedactsSecrets(t *testing.T) {
 		if !strings.Contains(prompt, `{"version": 1, "summary"`) {
 			t.Fatal("the prompt lacks the output contract")
 		}
+	}
+}
+
+func TestAssistReportTextState(t *testing.T) {
+	limit, floor := 2, int64(3*GiB)
+	report := wire.AssistReport{Machine: wire.AssistMachine{Mode: "adaptive", Limit: &limit, Running: 2, Waiting: 5, FloorOverHeadroom: true, Brake: &wire.Brake{Engaged: true, Reason: "Swapping hard"}},
+		Groups: []wire.AssistGroup{{ID: "g1", Label: "group-1", IncompleteCount: 3, MemoryFloorBytes: &floor, SignificantFeatures: []string{"flag:-race"}}}}
+	var out bytes.Buffer
+	if e := assistReportText(&out, report); e != nil {
+		t.Fatal(e)
+	}
+	for _, want := range []string{"unknown size", "2 running, 5 waiting", "swap brake on: Swapping hard", "more than the headroom", "3 incomplete", "minimum 3.0 GiB", "significant flag:-race"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("text report lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "Mac: 0 cores") {
+		t.Errorf("an unavailable controller reads as a zero-core Mac:\n%s", out.String())
 	}
 }
 
@@ -204,8 +236,16 @@ func TestAssistCommands(t *testing.T) {
 	if e != nil || !preset || command[0] != fake || !slices.Equal(command[1:], claude.assistPreset) || !slices.Contains(command, "--tools") || command[slices.Index(command, "--tools")+1] != "" {
 		t.Fatalf("claude preset: %v %v %v", e, preset, command)
 	}
+	if !slices.Contains(command, "--safe-mode") {
+		t.Fatalf("claude preset loads customizations: %v", command)
+	}
 	codex, _ := integrationLookup("codex")
-	if !slices.Contains(codex.assistPreset, "read-only") || !slices.Contains(codex.assistPreset, "shell_tool") || codex.assistPreset[len(codex.assistPreset)-1] != "-" {
+	for _, feature := range []string{"shell_tool", "unified_exec", "code_mode_host", "view_image", "image_generation", "apps", "plugins", "multi_agent", "memories", "hooks"} {
+		if i := slices.Index(codex.assistPreset, feature); i < 1 || codex.assistPreset[i-1] != "--disable" {
+			t.Fatalf("codex preset leaves %s on: %v", feature, codex.assistPreset)
+		}
+	}
+	if !slices.Contains(codex.assistPreset, "read-only") || codex.assistPreset[len(codex.assistPreset)-1] != "-" {
 		t.Fatalf("codex preset: %v", codex.assistPreset)
 	}
 	// A user command is argv: shell syntax in an argument stays a literal argument.
@@ -227,6 +267,18 @@ func TestAssistCommands(t *testing.T) {
 	}
 	if _, _, e = assistCommandOf(gemini); e == nil {
 		t.Fatal("a non-executable assist command was accepted")
+	}
+	// A symlink to a shell is still a shell.
+	disguised := filepath.Join(f.home, "my-harness")
+	if e = os.Symlink("/bin/zsh", disguised); e != nil {
+		t.Fatal(e)
+	}
+	integrationTestWrite(t, filepath.Join(f.home, ".config/agent-heavy/runners.json"), []byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","assistCommand":["`+disguised+`","-c","x"]}]`))
+	if gemini, e = integrationLookup("gemini"); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = assistCommandOf(gemini); e == nil || !strings.Contains(e.Error(), "shell") {
+		t.Fatalf("a symlinked shell was accepted: %v", e)
 	}
 }
 

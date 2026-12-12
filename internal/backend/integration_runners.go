@@ -43,17 +43,21 @@ type integrationRunner struct {
 var integrationBuiltinRunners = []integrationRunner{
 	{ID: "codex", Name: "Codex", InstructionFile: "AGENTS.md", HomeVariable: "CODEX_HOME", directory: ".codex", override: "AGENTS.override.md", maxBytes: integrationCodexMaxBytes,
 		ProcessPatterns: []string{"codex", "*/bin/codex", "*/codex/codex"},
-		// Pinned against codex-cli 0.172.0 `codex exec --help` and `codex features list`: no shell
-		// tool, no connectors, plugins, browser or computer use, a read-only sandbox, no user
-		// config (and so no MCP servers), no saved session; "-" reads the prompt from stdin.
+		// Pinned against codex-cli 0.172.0 `codex exec --help` and `codex features list`: every
+		// enabled feature that runs commands or code, reads files or images, reaches apps, plugins,
+		// a browser, other agents, memories or hooks is off; a read-only sandbox, no user config
+		// (and so no MCP servers), no saved session; "-" reads the prompt from stdin.
 		assistPreset: []string{"exec", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--color", "never",
-			"--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use", "--disable", "in_app_browser", "-"}},
+			"--disable", "shell_tool", "--disable", "unified_exec", "--disable", "code_mode_host", "--disable", "view_image", "--disable", "image_generation",
+			"--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use", "--disable", "in_app_browser",
+			"--disable", "multi_agent", "--disable", "memories", "--disable", "hooks", "-"}},
 	{ID: "claude", Name: "Claude Code", InstructionFile: "CLAUDE.md", HomeVariable: "CLAUDE_CONFIG_DIR", directory: ".claude",
 		ProcessPatterns: []string{"*/claude/versions/*", "claude", "*/bin/claude"},
 		// Pinned against Claude Code 2.1.346 `claude --help`: print mode reads the prompt from
-		// stdin, `--tools ""` makes no built-in tool available, no MCP server or slash command
+		// stdin, `--tools ""` makes no built-in tool available, safe mode skips CLAUDE.md, skills,
+		// plugins, hooks, MCP servers and custom agents while keeping sign-in, no slash command
 		// loads, dontAsk denies anything not preapproved, and the session is not saved.
-		assistPreset: []string{"-p", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "text"}},
+		assistPreset: []string{"-p", "--tools", "", "--safe-mode", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "text"}},
 }
 
 const (
@@ -221,7 +225,8 @@ const (
 	assistCommandLength    = 1024
 )
 
-// Shells and launchers that would turn an argument back into a program.
+// Shells and launchers that would turn an argument back into a program. Best effort: a
+// renamed copy passes. The real safeguard is the app's warning on every custom command.
 var assistCommandShells = []string{"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "env", "osascript", "xargs", "sudo"}
 
 // validAssistCommand checks an assist argv: an absolute, cleaned executable that is not a
