@@ -42,11 +42,6 @@ func (b *admissionFixtureBackend) setAvailable(bytes uint64) {
 	defer b.mu.Unlock()
 	b.available = bytes
 }
-func (b *admissionFixtureBackend) setPressure(value string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.pressure = value
-}
 
 type acceptanceController struct {
 	backend    *admissionFixtureBackend
@@ -179,18 +174,6 @@ func seedAcceptanceDemandSized(t *testing.T, f *daemonFixture, memory int, cores
 		}
 	}
 	return family
-}
-func acceptanceTaskState(t *testing.T, f *daemonFixture, id int) string {
-	t.Helper()
-	task, e := f.gate.Task(id)
-	if e != nil {
-		t.Fatal(e)
-	}
-	state, _, e := TaskStatus(task)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return state
 }
 func acceptanceWaitStarted(t *testing.T, path string) {
 	t.Helper()
@@ -450,7 +433,7 @@ func TestRealDaemonLearningCorrectionHoldsAndReleasesAnExtra(t *testing.T) {
 	acceptanceAdaptive(t, f)
 	first := f.launch(command...)
 	acceptanceWaitStartedCount(t, prefix, 1)
-	detail, e := LearningInspect(f.gate, family)
+	detail, e := LearningInspect(f.gate, family, ProfileDetailOptions{MemberLimit: 256})
 	if e != nil {
 		t.Fatal(e)
 	}

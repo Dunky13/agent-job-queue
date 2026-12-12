@@ -323,18 +323,27 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 // resourceProcessListing deliberately reads no arguments, environment or paths.
 // The observer and duplicate checks reject a truncated or inconsistent census.
 func resourceProcessListing(pgid int) ([]Object, error) {
+	output, e := psOutput("-axo", census.Columns)
+	if e != nil {
+		return nil, fmt.Errorf("Process resource identities are unavailable")
+	}
+	return parseResourceProcessListing(output, pgid, census.Self())
+}
+
+// psOutput runs ps with a bounded runtime and output and a fixed environment.
+func psOutput(arguments ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "/bin/ps", "-axo", census.Columns)
+	command := exec.CommandContext(ctx, "/bin/ps", arguments...)
 	command.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	command.WaitDelay = time.Second
 	output := &boundedOutput{limit: 8 * 1024 * 1024}
 	command.Stdout = output
 	command.Stderr = io.Discard
 	if e := command.Run(); e != nil || output.exceeded {
-		return nil, fmt.Errorf("Process resource identities are unavailable")
+		return "", fmt.Errorf("The process listing is unavailable")
 	}
-	return parseResourceProcessListing(output.String(), pgid, census.Self())
+	return output.String(), nil
 }
 
 var resourceCensusWording = census.Wording{

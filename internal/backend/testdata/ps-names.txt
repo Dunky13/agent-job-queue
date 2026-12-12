@@ -1,0 +1,135 @@
+    1 launchd
+  121 Google Chrome He
+  349 logd
+  423 WindowServer
+  958 Google Chrome
+  971 Code
+ 1064 bash
+ 1123 chrome_crashpad_
+ 1130 Google Chrome He
+ 1132 Google Chrome He
+ 1193 Google Chrome He
+ 1224 chrome_crashpad_
+ 1226 Code Helper
+ 1227 Code Helper
+ 1235 Google Chrome He
+ 1289 Code Helper
+ 1389 bash
+ 1390 Python
+ 1430 com.docker.backe
+ 1479 com.docker.backe
+ 1483 com.docker.backe
+ 1639 com.docker.build
+ 1643 Docker Desktop
+ 1826 Docker Desktop H
+ 1828 Docker Desktop H
+ 1836 Code Helper
+ 1856 Google Chrome He
+ 1890 copilot-runtime
+ 7232 bash
+ 7262 Google Chrome He
+ 8948 Google Chrome He
+ 8950 Google Chrome He
+ 9916 Google Chrome He
+ 9917 Google Chrome He
+10812 Google Chrome He
+11970 Docker Desktop H
+13875 Google Chrome He
+13900 git
+13978 git
+14007 git
+14084 zsh
+14160 Google Chrome He
+14169 bash
+14251 Google Chrome He
+14467 Google Chrome He
+21488 zsh
+25906 Code Helper
+38866 Google Chrome He
+40765 Google Chrome He
+41470 Google Chrome He
+41471 Google Chrome He
+45319 com.apple.WebKit
+45321 com.apple.WebKit
+45348 com.apple.WebKit
+46640 Google Chrome He
+49843 2.1.346
+49845 bash
+49912 node
+49913 node
+50043 node
+50070 node
+50172 node
+51622 zsh
+52192 simdiskimaged
+52265 SimLaunchHost.ar
+55695 Google Chrome He
+56344 Google Chrome He
+57529 2.1.346
+57530 bash
+57592 node
+57593 node
+57704 node
+57730 node
+57750 node
+59793 2.1.346
+59794 bash
+59837 node
+59838 node
+59946 node
+59973 node
+59996 node
+63771 Google Chrome He
+64763 bash
+65163 node
+69021 Google Chrome He
+71291 zsh
+71855 bash
+73140 zsh
+74770 bash
+75597 bash
+77870 zsh
+77976 ShipIt
+78334 zsh
+78777 com.apple.CoreSi
+78780 SimulatorTrampol
+78783 Google Chrome He
+79370 zsh
+79472 Google Chrome He
+79717 Google Chrome He
+80187 zsh
+80500 Google Chrome He
+80987 com.apple.WebKit
+80988 com.apple.WebKit
+80989 com.apple.WebKit
+80991 Google Chrome He
+81203 com.apple.WebKit
+83362 2.1.346
+83364 bash
+83467 node
+83469 node
+83730 node
+83773 node
+83860 node
+86415 2.1.346
+86417 bash
+86474 node
+86476 node
+86587 node
+86616 node
+86671 node
+90907 bash
+91006 Google Chrome He
+96853 bash
+99195 zsh
+99398 zsh
+ 1264 zsh
+62802 zsh
+36574 zsh
+63440 zsh
+64891 2.1.345
+65026 2.1.345
+65063 node
+65064 node
+65134 node
+65160 node
