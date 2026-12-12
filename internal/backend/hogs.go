@@ -136,6 +136,20 @@ func (c *Controller) sampleHogs(host Object, settings ResourceSettings, running 
 	c.hogs = groupHogs(processes, agents, queued, metric(host["totalMemoryBytes"]), os.Getuid(), systemProbe)
 }
 
+// nameHogs points advice that blames other apps at the largest hog groups the
+// controller is showing now, so the operator knows where to free memory.
+func nameHogs(advice wire.Advice, hogs []wire.Hog) wire.Advice {
+	if !advice.OtherAppsPressure || len(hogs) == 0 {
+		return advice
+	}
+	names := []string{}
+	for _, hog := range hogs[:min(len(hogs), 3)] {
+		names = append(names, fmt.Sprintf("%s %.1f GiB", hog.Name, float64(hog.MemoryBytes)/float64(GiB)))
+	}
+	advice.Reason += " Largest now: " + strings.Join(names, ", ") + "."
+	return advice
+}
+
 // queueProcessGroups are the process groups of the queue's own jobs, one per
 // execution receipt.
 func queueProcessGroups(g *Gate) (map[int]bool, error) {

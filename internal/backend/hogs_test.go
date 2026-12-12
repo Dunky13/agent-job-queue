@@ -510,3 +510,18 @@ func TestControllerPublishesHogsInStatusWhenMemoryIsLow(t *testing.T) {
 		t.Fatalf("hogs: %v", hogs)
 	}
 }
+
+func TestAdviceNamesTheTopHogsWhenOtherAppsCausePressure(t *testing.T) {
+	hogs := []wire.Hog{{Name: "Docker", MemoryBytes: 4 * GiB}, {Name: "Music", MemoryBytes: 2 * GiB}, {Name: "Safari", MemoryBytes: GiB}, {Name: "Mail", MemoryBytes: GiB / 2}}
+	other := wire.Advice{Action: "keep", OtherAppsPressure: true, Reason: "Free memory there."}
+	if got := nameHogs(other, hogs).Reason; got != "Free memory there. Largest now: Docker 4.0 GiB, Music 2.0 GiB, Safari 1.0 GiB." {
+		t.Fatal(got)
+	}
+	if got := nameHogs(other, nil); got.Reason != other.Reason {
+		t.Fatal("named hogs that are not shown:", got.Reason)
+	}
+	queue := wire.Advice{Action: "lower", Reason: "Lower the limit."}
+	if got := nameHogs(queue, hogs); got.Reason != queue.Reason {
+		t.Fatal("blamed apps for the queue's own pressure:", got.Reason)
+	}
+}

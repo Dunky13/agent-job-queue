@@ -179,6 +179,12 @@ func AdviceMain(g *Gate, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The hogs are only in the status while the Mac is short of resources.
+	hogs, err := decodeWire[[]wire.Hog](status["hogs"])
+	if err != nil {
+		return err
+	}
+	advice = nameHogs(advice, hogs)
 	if len(args) == 1 {
 		return json.NewEncoder(stdout).Encode(advice)
 	}
