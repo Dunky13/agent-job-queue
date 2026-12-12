@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"time"
 	"syscall"
+	"time"
 )
 
 // A job's exit usage is its lifetime measurement. The sampler sees a job only
