@@ -104,6 +104,9 @@ struct StatusPill: View {
             if let queue = snapshot?.queue, error == nil {
                 Text("\(queue.running) running · \(queue.waiting) waiting")
                     .foregroundStyle(Theme.secondary).contentTransition(.numericText())
+                ForEach(snapshot?.scheduler?.notes ?? [], id: \.text) { note in
+                    Text(note.text).fontWeight(.medium).foregroundStyle(Theme.orange).help(note.detail)
+                }
             }
         }
         .font(.caption.monospacedDigit())

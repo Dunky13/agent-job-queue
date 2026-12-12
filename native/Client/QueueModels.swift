@@ -65,11 +65,37 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     let host: HostResources?
     // Present only while the Mac is short of resources.
     var hogs: [ResourceHog]? = nil
+    // Absent from controllers that predate the swap brake.
+    var brake: QueueBrake? = nil
+    var floorOverHeadroom: Bool? = nil
+    /// What the Queue header and the panel add to the status pill: the floor running over the headroom,
+    /// and, in adaptive mode, the swap brake holding back extra jobs.
+    var notes: [SchedulerNote] {
+        var result: [SchedulerNote] = []
+        if floorOverHeadroom == true {
+            result.append(SchedulerNote(text: "Over headroom", detail: "The jobs your parallel limit guarantees leave less than your headroom free. They keep running."))
+        }
+        if mode == .adaptive, let brake, brake.engaged {
+            result.append(SchedulerNote(text: "Swap brake", detail: brake.reason))
+        }
+        return result
+    }
     var summary: String { "\(mode.label) · Resource monitoring \(available ? "active" : "unavailable")" }
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
         // Acquisition timestamps and hogs, which no view shows yet, do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
+            && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom
     }
+}
+
+struct QueueBrake: Codable, Sendable, Equatable {
+    let engaged: Bool
+    let reason: String
+}
+
+struct SchedulerNote: Sendable, Equatable {
+    let text: String
+    let detail: String
 }
 
 struct ResourceHog: Codable, Sendable, Equatable {

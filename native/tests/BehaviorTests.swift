@@ -447,6 +447,11 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
         var other = scheduler
         other.hogs = []
         try check(other == scheduler, "A new hog sample does not redraw the dashboard")
+        try check(scheduler.notes == [SchedulerNote(text: "Over headroom", detail: scheduler.notes.first?.detail ?? ""),
+                                      SchedulerNote(text: "Swap brake", detail: "Paused extra jobs: the Mac is swapping")],
+                  "The status pill says when the floor runs over the headroom and when the swap brake is engaged")
+        let fixed = QueueScheduler(mode: .fixed, available: true, reason: "", updatedAt: nil, host: nil, brake: scheduler.brake, floorOverHeadroom: false)
+        try check(fixed.notes.isEmpty && other != fixed, "The brake only shows in adaptive mode, and a calm floor shows nothing")
     }
     var older = snapshot
     older.lanes = nil
