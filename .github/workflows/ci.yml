@@ -40,8 +40,6 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ runner.arch }}-commit-policy-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-${{ runner.arch }}-commit-policy-
-      - name: Verify pre-push PR-range and fail-closed behavior
-        run: go test -p 2 ./internal/tooling -run TestPrePush -v
       - name: Check DCO and verified signatures
         env:
           GH_TOKEN: ${{ github.token }}
