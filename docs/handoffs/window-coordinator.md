@@ -39,7 +39,7 @@ All on `8e76364` with a clean tree. The menu-bar suite ran directly from a logge
 - `bash scripts/test-native.sh`: exit 0, 1125 PASS.
 - `bash native/tests/run-menu-bar-ui-tests.sh <scratch>/menu-bar.json`: exit 0, 86 PASS, 0 FAIL, 0 SKIP. One earlier run on `e55b5f2` failed `firstSettingsClickOpensMenuInInactivePopover`, an unchanged check that posts real clicks on screen; the rerun and every later run passed.
 - `bash native/tests/run-resume-ui-tests.sh <scratch dir>`: exit 0, 10 PASS.
-- `bash native/tests/run-resume-ui-tests.sh <scratch dir> --before-ref 2295abe1e786dd8b6b4984356c2b51583558d2d3` (the historical build CI uses): exit 0, 14 PASS.
+- `bash native/tests/run-resume-ui-tests.sh <scratch dir> --before-ref 2295abe1e786dd8b6b4984356c2b51583558d2d3` (the historical build CI used then; `--before-ref` was removed in the cut pass): exit 0, 14 PASS.
 - `bash native/tests/run-bootstrap-ui-tests.sh <scratch dir>`: exit 0, 93 PASS.
 - `ARCHS=arm64 bash native/build.sh <scratch file>`: exit 0, so no test hook symbol reached the release binary.
 - `go run -p 2 ./cmd/queue-tool check-source`: exit 0.

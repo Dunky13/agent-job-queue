@@ -1,0 +1,61 @@
+{
+  "controllerAppliedRevision": 3,
+  "controllerStatus": "Current controller predictions include these corrections",
+  "limit": 100,
+  "projects": [
+    {
+      "collapsed": false,
+      "groupCount": 3,
+      "operations": [
+        {
+          "groupCount": 2,
+          "operation": "other",
+          "runCount": 6,
+          "workloadCount": 3
+        },
+        {
+          "groupCount": 1,
+          "operation": "tests",
+          "runCount": 6,
+          "workloadCount": 2
+        }
+      ],
+      "project": "big",
+      "runCount": 12,
+      "workloadCount": 5
+    },
+    {
+      "collapsed": false,
+      "groupCount": 3,
+      "operations": [
+        {
+          "groupCount": 3,
+          "operation": "other",
+          "runCount": 3,
+          "workloadCount": 3
+        }
+      ],
+      "project": "legacy",
+      "runCount": 3,
+      "workloadCount": 3
+    },
+    {
+      "collapsed": true,
+      "groupCount": 1,
+      "operations": [
+        {
+          "groupCount": 1,
+          "operation": "tests",
+          "runCount": 3,
+          "workloadCount": 1
+        }
+      ],
+      "project": "Other projects",
+      "projectCount": 1,
+      "runCount": 3,
+      "workloadCount": 1
+    }
+  ],
+  "revision": 3,
+  "total": 2
+}

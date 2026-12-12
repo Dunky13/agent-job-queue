@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
 // profileEvidence is what one metadata file says, read once. Everything the
@@ -152,18 +154,18 @@ func profileAggregate(evidence []profileEvidence, scopes map[string]string) *pro
 	return history
 }
 
-func profileRegroupPlan(c profileSQL, history *profileHistory) (Object, map[string]profileClass, error) {
+func profileRegroupPlan(c profileSQL, history *profileHistory) (wire.Regroup, map[string]profileClass, error) {
 	profiles, groups, e := profileDataset(c)
 	if e != nil {
-		return nil, nil, e
+		return wire.Regroup{}, nil, e
 	}
 	registered := map[string]bool{}
 	if has, e := hasProfileLearning(c); e != nil {
-		return nil, nil, e
+		return wire.Regroup{}, nil, e
 	} else if has {
 		rows, e := profileRows(c, "SELECT family FROM learning_members")
 		if e != nil {
-			return nil, nil, e
+			return wire.Regroup{}, nil, e
 		}
 		for _, row := range rows {
 			registered[text(row["family"])] = true
@@ -182,7 +184,7 @@ func profileRegroupPlan(c profileSQL, history *profileHistory) (Object, map[stri
 	}
 	classes, e := profileBackfillClasses(c, history, members)
 	if e != nil {
-		return nil, nil, e
+		return wire.Regroup{}, nil, e
 	}
 	planned := make([]profileMemberClass, 0, len(members))
 	for i, member := range members {
@@ -190,7 +192,7 @@ func profileRegroupPlan(c profileSQL, history *profileHistory) (Object, map[stri
 		planned = append(planned, profileMemberClass{family: family, profile: owners[i], project: text(member["project"]), pinned: metric(profiles[owners[i]]["pinned"]) != 0, classified: true, class: classes[family]})
 	}
 	merges := profilePlanMerges(planned)
-	grouped, proposed, removed := 0, []Object{}, 0
+	grouped, proposed, removed := 0, []wire.RegroupGroup{}, 0
 	for _, merge := range merges {
 		ids := append([]string{merge.target}, merge.sources...)
 		count, successes, incomplete := 0, 0, 0
@@ -204,22 +206,22 @@ func profileRegroupPlan(c profileSQL, history *profileHistory) (Object, map[stri
 				}
 			}
 		}
-		proposed = append(proposed, Object{"id": merge.target, "label": profileSimilarityLabel(merge.class.kind(), merge.project), "memberCount": count, "successCount": successes, "incompleteCount": incomplete})
+		proposed = append(proposed, wire.RegroupGroup{ID: merge.target, Label: profileSimilarityLabel(merge.class.kind(), merge.project), MemberCount: count, SuccessCount: successes, IncompleteCount: incomplete})
 		grouped += count
 		removed += len(merge.sources)
 	}
 	revision, e := profileRevision(c)
 	if e != nil {
-		return nil, nil, e
+		return wire.Regroup{}, nil, e
 	}
-	return Object{"revision": revision, "profilesBefore": len(profiles), "profilesAfter": len(profiles) - removed, "familiesGrouped": grouped, "groups": proposed, "applied": false}, classes, nil
+	return wire.Regroup{Revision: revision, ProfilesBefore: len(profiles), ProfilesAfter: len(profiles) - removed, FamiliesGrouped: grouped, Groups: proposed}, classes, nil
 }
 
-func (s *ProfileStore) regroup(history *profileHistory, revision int, apply bool) (Object, error) {
+func (s *ProfileStore) regroup(history *profileHistory, revision int, apply bool) (wire.Regroup, error) {
 	if s.empty {
-		return Object{"revision": 0, "profilesBefore": 0, "profilesAfter": 0, "familiesGrouped": 0, "groups": []Object{}, "applied": false}, nil
+		return wire.Regroup{Groups: []wire.RegroupGroup{}}, nil
 	}
-	var result Object
+	var result wire.Regroup
 	e := s.connection(apply, func(c profileSQL) error {
 		if apply {
 			if e := profileExpectedRevision(c, revision); e != nil {
@@ -284,61 +286,61 @@ func (s *ProfileStore) regroup(history *profileHistory, revision int, apply bool
 				return e
 			}
 		}
-		result["revision"], e = profileRevision(c)
-		result["applied"] = true
+		result.Revision, e = profileRevision(c)
+		result.Applied = true
 		return e
 	})
 	return result, e
 }
 
-func LearningRegroup(g *Gate, apply bool, request Object) (Object, error) {
+func LearningRegroup(g *Gate, apply bool, request Object) (wire.Regroup, error) {
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {
-		return nil, e
+		return wire.Regroup{}, e
 	}
 	history, e := store.historicalSimilarityDescriptions(g)
 	if e != nil {
-		return nil, e
+		return wire.Regroup{}, e
 	}
 	if !apply {
 		return store.regroup(history, 0, false)
 	}
 	revision, ok := schedulingInteger(request["revision"])
 	if !ok || revision < 0 || len(request) != 1 {
-		return nil, fmt.Errorf("Regroup requires the reviewed learning revision")
+		return wire.Regroup{}, fmt.Errorf("Regroup requires the reviewed learning revision")
 	}
 	if e = g.Prepare(); e != nil {
-		return nil, e
+		return wire.Regroup{}, e
 	}
 	unlockScheduling, e := LockPrivate(g, "scheduling.lock")
 	if e != nil {
-		return nil, e
+		return wire.Regroup{}, e
 	}
 	defer unlockScheduling()
 	unlockLease, e := LockPrivate(g, "")
 	if e != nil {
-		return nil, e
+		return wire.Regroup{}, e
 	}
 	defer unlockLease()
 	store, e = NewProfileStore(g.State, false)
 	if e != nil {
-		return nil, e
+		return wire.Regroup{}, e
 	}
 	if current, e := store.Revision(); e != nil || current != revision {
 		if e != nil {
-			return nil, e
+			return wire.Regroup{}, e
 		}
-		return nil, fmt.Errorf("Learning changed since you opened it; refresh before saving")
+		return wire.Regroup{}, fmt.Errorf("Learning changed since you opened it; refresh before saving")
 	}
 	// Rotate grants through the same guarded path as an operator correction.
 	// Active ownership and manual overrides survive; pending grants do not.
 	plan, e := store.regroup(history, revision, false)
 	if e != nil {
-		return nil, e
+		return wire.Regroup{}, e
 	}
-	if plan["profilesBefore"] != plan["profilesAfter"] {
+	if plan.ProfilesBefore != plan.ProfilesAfter {
 		if e = invalidateLearningAdmissions(g); e != nil {
-			return nil, e
+			return wire.Regroup{}, e
 		}
 	}
 	return store.regroup(history, revision, true)

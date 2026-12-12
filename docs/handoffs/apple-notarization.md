@@ -171,6 +171,3 @@ timeout still prevents publication until acceptance and runtime checks pass.
 Submission identifiers and diagnostics are retained outside release artifacts.
 Inspect pending submissions before retrying. Nothing from this change has been
 merged, published or installed into the operator's live queue.
-
-A complete standalone [HTML version](apple-notarization.html) accompanies this
-handoff.

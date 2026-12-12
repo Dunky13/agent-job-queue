@@ -1,5 +1,7 @@
 # Notary API recovery repair
 
+Superseded: [ADR 0010](../adr/0010-notarize-only-with-notarytool.md) removed this code; releases notarize only with `notarytool`.
+
 ## Problem and scope
 
 Production [run 39761705194](https://github.com/Dunky13/agent-job-queue/actions/runs/39761705194),
@@ -120,6 +122,4 @@ exact main run, head and build; build 54 cannot acquire these changes through
 a rerun. The existing production observer remains disabled at its unresolved
 submission boundary.
 
-The complete signing guide is [Markdown](../apple-signing.md) and
-[standalone HTML](../apple-signing.html). This handoff also has a
-[standalone HTML version](notary-api-recovery.html).
+The complete signing guide is [Markdown](../apple-signing.md).

@@ -1,9 +1,14 @@
 package backend
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -36,7 +41,7 @@ func profileDataset(c profileSQL) (map[string]Object, map[string]*profileGroup, 
 			members[text(row["family"])] = row
 		}
 	}
-	runs, e := profileRows(c, "SELECT * FROM runs")
+	runs, e := profileRunRows(c, "")
 	if e != nil {
 		return nil, nil, e
 	}
@@ -82,9 +87,19 @@ func profileDataset(c profileSQL) (map[string]Object, map[string]*profileGroup, 
 	}
 	return profiles, groups, nil
 }
-func profileSummary(profile Object, group *profileGroup) (Object, error) {
+
+// profileOptional is a stored number that may be absent: nil stays null.
+func profileOptional(value any) *float64 {
+	if value == nil {
+		return nil
+	}
+	n := metric(value)
+	return &n
+}
+
+func profileSummary(profile Object, group *profileGroup) (wire.Profile, error) {
 	if len(group.members) == 0 {
-		return nil, fmt.Errorf("Workload profile has no members")
+		return wire.Profile{}, fmt.Errorf("Workload profile has no members")
 	}
 	variants := map[string]bool{}
 	successes, incomplete := 0, 0
@@ -105,14 +120,67 @@ func profileSummary(profile Object, group *profileGroup) (Object, error) {
 			incomplete++
 		}
 	}
-	return Object{"id": profile["id"], "label": profileGroupLabel(profile, group.members), "project": profileProject(group.members), "operation": profileGroupOperation(group.members), "memberCount": len(group.members), "variantCount": len(variants), "successCount": successes, "incompleteCount": incomplete, "peakMemoryBytes": int64(peakMemory), "peakCpuCores": peakCPU, "lastRunAt": last, "memoryFloorBytes": profile["memory_floor"], "cpuFloorCores": profile["cpu_floor"]}, nil
+	summary := wire.Profile{ID: text(profile["id"]), Label: profileGroupLabel(profile, group.members), Project: profileProject(group.members), Operation: profileShared(group.members, "learningOperation"), Tool: profileShared(group.members, "learningTool"), Confidence: "unknown", SignificantFeatures: []string{}, MemberCount: len(group.members), VariantCount: len(variants), SuccessCount: successes, IncompleteCount: incomplete, PeakMemoryBytes: int64(peakMemory), PeakCPUCores: peakCPU, LastRunAt: profileOptional(last), CPUFloorCores: profileOptional(profile["cpu_floor"])}
+	if floor := profileOptional(profile["memory_floor"]); floor != nil {
+		summary.MemoryFloorBytes = new(int64(*floor))
+	}
+	return summary, nil
 }
 
 // ProfileFilter narrows the catalog before paging. OtherProjects selects the
 // projects the hierarchy collapses; it cannot be combined with Project.
+// Significant keeps groups with a significant feature. Machine is not a filter:
+// it is the Mac that confidence and features are measured on.
 type ProfileFilter struct {
-	Project, Operation string
-	OtherProjects      bool
+	Project, Operation, Tool, Confidence, Machine string
+	OtherProjects, Significant                    bool
+}
+
+var profileConfidences = []string{"unknown", "low", "medium", "high"}
+
+// ProfileConfidences is the fixed confidence vocabulary, as ProfileOperations.
+func ProfileConfidences() []string { return append([]string{}, profileConfidences...) }
+
+// profileAnnotate adds what is measured on this Mac to a group summary.
+func profileAnnotate(c profileSQL, summary *wire.Profile, runs []Object, machine string) error {
+	local := []Object{}
+	if machine != "" {
+		hashed := profileDigest([]any{"machine-v1", machine})
+		for _, row := range runs {
+			if text(row["machine"]) == hashed {
+				local = append(local, row)
+			}
+		}
+	}
+	recent, latest := map[string]int{}, map[string]Object{}
+	for _, row := range local {
+		key := text(row["family"]) + text(row["variant"])
+		if metric(row["success"]) != 0 && metric(row["sampled"]) >= resourceNow()-30*profileDay {
+			recent[key]++
+		}
+		if latest[key] == nil || metric(row["sampled"]) > metric(latest[key]["sampled"]) {
+			latest[key] = row
+		}
+	}
+	for key, row := range latest {
+		grade := "low"
+		if metric(row["success"]) != 0 {
+			grade = profileExactConfidence(recent[key])
+		}
+		if slices.Index(profileConfidences, grade) > slices.Index(profileConfidences, summary.Confidence) {
+			summary.Confidence = grade
+		}
+	}
+	pins, e := profilePins(c, summary.ID)
+	if e != nil {
+		return e
+	}
+	for _, entry := range profileSignificantFeatures(local, pins) {
+		if len(summary.SignificantFeatures) < maxSignificance {
+			summary.SignificantFeatures = append(summary.SignificantFeatures, entry.Feature)
+		}
+	}
+	return nil
 }
 
 func (f ProfileFilter) validate() error {
@@ -122,13 +190,21 @@ func (f ProfileFilter) validate() error {
 	if f.Operation != "" && !containsString(profileOperations, f.Operation) {
 		return fmt.Errorf("Invalid workload operation filter")
 	}
+	if f.Tool != "" && !containsString(profileTools, f.Tool) {
+		return fmt.Errorf("Invalid workload tool filter")
+	}
+	if f.Confidence != "" && !containsString(profileConfidences, f.Confidence) {
+		return fmt.Errorf("Invalid workload confidence filter")
+	}
 	if f.OtherProjects && f.Project != "" {
 		return fmt.Errorf("Choose a project or the other projects, not both")
 	}
 	return nil
 }
 
-func (f ProfileFilter) any() bool { return f.Project != "" || f.Operation != "" || f.OtherProjects }
+func (f ProfileFilter) any() bool {
+	return f.Project != "" || f.Operation != "" || f.Tool != "" || f.Confidence != "" || f.Significant || f.OtherProjects
+}
 
 // profileProject is the group's display name: its most common member project.
 func profileProject(members []Object) string {
@@ -150,34 +226,34 @@ func profileProject(members []Object) string {
 	return best
 }
 
-// profileGroupOperation is the shared operation of all members, else "other".
-func profileGroupOperation(members []Object) string {
-	operation := ""
+// profileShared is the value of column all members share, else "other".
+func profileShared(members []Object, column string) string {
+	shared := ""
 	for _, member := range members {
-		value := text(member["learningOperation"])
-		if value == "" || operation != "" && value != operation {
+		value := text(member[column])
+		if value == "" || shared != "" && value != shared {
 			return "other"
 		}
-		operation = value
+		shared = value
 	}
-	return profileDefault(operation)
+	return profileDefault(shared)
 }
 
-func (s *ProfileStore) Catalog(offset, limit int, query string) (Object, error) {
+func (s *ProfileStore) Catalog(offset, limit int, query string) (wire.Catalog, error) {
 	return s.CatalogFiltered(offset, limit, query, ProfileFilter{})
 }
 
-func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter ProfileFilter) (Object, error) {
+func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter ProfileFilter) (wire.Catalog, error) {
 	if offset < 0 || limit < 1 || limit > 100 {
-		return nil, fmt.Errorf("Invalid workload profile page")
+		return wire.Catalog{}, fmt.Errorf("Invalid workload profile page")
 	}
 	if len([]rune(query)) > 120 || !profilePrintable(query) {
-		return nil, fmt.Errorf("Invalid workload profile search")
+		return wire.Catalog{}, fmt.Errorf("Invalid workload profile search")
 	}
 	if e := filter.validate(); e != nil {
-		return nil, e
+		return wire.Catalog{}, e
 	}
-	result := Object{"revision": 0, "profiles": []Object{}, "total": 0, "offset": offset, "limit": limit}
+	result := wire.Catalog{Profiles: []wire.Profile{}, Offset: offset, Limit: limit}
 	if s.empty {
 		return result, nil
 	}
@@ -190,11 +266,14 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 		if e != nil {
 			return e
 		}
-		all := []Object{}
+		all := []wire.Profile{}
 		memberProjects := map[string][]string{}
 		for id, profile := range profiles {
 			summary, e := profileSummary(profile, groups[id])
 			if e != nil {
+				return e
+			}
+			if e = profileAnnotate(c, &summary, groups[id].runs, filter.Machine); e != nil {
 				return e
 			}
 			all = append(all, summary)
@@ -206,33 +285,33 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 		if filter.OtherProjects {
 			collapsed = profileCollapsedProjects(profileProjectTotals(all))
 		}
-		entries := []Object{}
+		entries := []wire.Profile{}
 		needle := strings.TrimSpace(profileFold(query))
 		for _, summary := range all {
-			id := text(summary["id"])
-			if filter.Project != "" && text(summary["project"]) != filter.Project || filter.Operation != "" && text(summary["operation"]) != filter.Operation || filter.OtherProjects && !collapsed[text(summary["project"])] {
+			id := summary.ID
+			if filter.Project != "" && summary.Project != filter.Project || filter.Operation != "" && summary.Operation != filter.Operation || filter.OtherProjects && !collapsed[summary.Project] || filter.Tool != "" && summary.Tool != filter.Tool || filter.Confidence != "" && summary.Confidence != filter.Confidence || filter.Significant && len(summary.SignificantFeatures) == 0 {
 				continue
 			}
 			// Search also matches any member project, so groups behind a truncated project list stay reachable.
-			if needle == "" || strings.Contains(profileFold(text(summary["label"])), needle) || strings.Contains(id, needle) || profileAnyContains(memberProjects[id], needle) {
+			if needle == "" || strings.Contains(profileFold(summary.Label), needle) || strings.Contains(id, needle) || profileAnyContains(memberProjects[id], needle) {
 				entries = append(entries, summary)
 			}
 		}
 		// With a search, groups whose own label or id matches come before those matched only through a member project.
-		direct := func(entry Object) bool {
-			return needle == "" || strings.Contains(profileFold(text(entry["label"])), needle) || strings.Contains(text(entry["id"]), needle)
+		direct := func(entry wire.Profile) bool {
+			return needle == "" || strings.Contains(profileFold(entry.Label), needle) || strings.Contains(entry.ID, needle)
 		}
 		sort.Slice(entries, func(i, j int) bool {
 			if di, dj := direct(entries[i]), direct(entries[j]); di != dj {
 				return di
 			}
-			a, b := cases.Fold().String(text(entries[i]["label"])), cases.Fold().String(text(entries[j]["label"]))
+			a, b := cases.Fold().String(entries[i].Label), cases.Fold().String(entries[j].Label)
 			if a == b {
-				return text(entries[i]["id"]) < text(entries[j]["id"])
+				return entries[i].ID < entries[j].ID
 			}
 			return a < b
 		})
-		result = Object{"revision": revision, "profiles": entries[min(offset, len(entries)) : min(offset, len(entries))+min(limit, len(entries)-min(offset, len(entries)))], "total": len(entries), "offset": offset, "limit": limit}
+		result = wire.Catalog{Revision: revision, Profiles: entries[min(offset, len(entries)) : min(offset, len(entries))+min(limit, len(entries)-min(offset, len(entries)))], Total: len(entries), Offset: offset, Limit: limit}
 		return nil
 	})
 	return result, e
@@ -257,16 +336,16 @@ const maxProfileHierarchyRows = 100
 
 type profileTotals struct{ workloads, groups, runs int }
 
-func (t *profileTotals) add(summary Object) {
-	t.workloads += int(metric(summary["memberCount"]))
+func (t *profileTotals) add(summary wire.Profile) {
+	t.workloads += summary.MemberCount
 	t.groups++
-	t.runs += int(metric(summary["successCount"]) + metric(summary["incompleteCount"]))
+	t.runs += summary.SuccessCount + summary.IncompleteCount
 }
 
-func profileProjectTotals(summaries []Object) map[string]*profileTotals {
+func profileProjectTotals(summaries []wire.Profile) map[string]*profileTotals {
 	totals := map[string]*profileTotals{}
 	for _, summary := range summaries {
-		project := text(summary["project"])
+		project := summary.Project
 		if totals[project] == nil {
 			totals[project] = &profileTotals{}
 		}
@@ -287,38 +366,36 @@ func profileCollapsedProjects(totals map[string]*profileTotals) map[string]bool 
 	return collapsed
 }
 
-func profileHierarchyRow(project string, collapsed bool, summaries []Object) Object {
+func profileHierarchyRow(project string, collapsed bool, summaries []wire.Profile) wire.HierarchyProject {
 	total := &profileTotals{}
 	byOperation := map[string]*profileTotals{}
 	for _, summary := range summaries {
-		operation := text(summary["operation"])
+		operation := summary.Operation
 		if byOperation[operation] == nil {
 			byOperation[operation] = &profileTotals{}
 		}
 		byOperation[operation].add(summary)
 		total.add(summary)
 	}
-	operations := []Object{}
+	operations := []wire.HierarchyOperation{}
 	for _, operation := range profileOperations {
 		if t := byOperation[operation]; t != nil {
-			operations = append(operations, Object{"operation": operation, "workloadCount": t.workloads, "groupCount": t.groups, "runCount": t.runs})
+			operations = append(operations, wire.HierarchyOperation{Operation: operation, WorkloadCount: t.workloads, GroupCount: t.groups, RunCount: t.runs})
 		}
 	}
-	sort.SliceStable(operations, func(i, j int) bool {
-		return metric(operations[i]["workloadCount"]) > metric(operations[j]["workloadCount"])
-	})
-	return Object{"project": project, "collapsed": collapsed, "workloadCount": total.workloads, "groupCount": total.groups, "runCount": total.runs, "operations": operations}
+	sort.SliceStable(operations, func(i, j int) bool { return operations[i].WorkloadCount > operations[j].WorkloadCount })
+	return wire.HierarchyProject{Project: project, Collapsed: collapsed, WorkloadCount: total.workloads, GroupCount: total.groups, RunCount: total.runs, Operations: operations}
 }
 
 // Hierarchy lists projects with their operations, busiest first, in at most
 // limit rows including the other-projects row. Projects over the limit are
 // counted in total but not listed. Counts describe the same
 // groups the project and operation filters return.
-func (s *ProfileStore) Hierarchy(limit int) (Object, error) {
+func (s *ProfileStore) Hierarchy(limit int) (wire.Hierarchy, error) {
 	if limit < 1 || limit > maxProfileHierarchyRows {
-		return nil, fmt.Errorf("Invalid workload project limit")
+		return wire.Hierarchy{}, fmt.Errorf("Invalid workload project limit")
 	}
-	result := Object{"revision": 0, "projects": []Object{}, "total": 0, "limit": limit}
+	result := wire.Hierarchy{Projects: []wire.HierarchyProject{}, Limit: limit}
 	if s.empty {
 		return result, nil
 	}
@@ -331,19 +408,19 @@ func (s *ProfileStore) Hierarchy(limit int) (Object, error) {
 		if e != nil {
 			return e
 		}
-		byProject := map[string][]Object{}
-		all := []Object{}
+		byProject := map[string][]wire.Profile{}
+		all := []wire.Profile{}
 		for id, profile := range profiles {
 			summary, e := profileSummary(profile, groups[id])
 			if e != nil {
 				return e
 			}
-			byProject[text(summary["project"])] = append(byProject[text(summary["project"])], summary)
+			byProject[summary.Project] = append(byProject[summary.Project], summary)
 			all = append(all, summary)
 		}
 		totals := profileProjectTotals(all)
 		collapsed := profileCollapsedProjects(totals)
-		rows, folded := []Object{}, []Object{}
+		rows, folded := []wire.HierarchyProject{}, []wire.Profile{}
 		for project, summaries := range byProject {
 			if collapsed[project] {
 				folded = append(folded, summaries...)
@@ -352,20 +429,20 @@ func (s *ProfileStore) Hierarchy(limit int) (Object, error) {
 			}
 		}
 		sort.Slice(rows, func(i, j int) bool {
-			if metric(rows[i]["workloadCount"]) != metric(rows[j]["workloadCount"]) {
-				return metric(rows[i]["workloadCount"]) > metric(rows[j]["workloadCount"])
+			if rows[i].WorkloadCount != rows[j].WorkloadCount {
+				return rows[i].WorkloadCount > rows[j].WorkloadCount
 			}
-			return text(rows[i]["project"]) < text(rows[j]["project"])
+			return rows[i].Project < rows[j].Project
 		})
 		total := len(rows)
 		if len(folded) > 0 {
 			other := profileHierarchyRow("Other projects", true, folded)
-			other["projectCount"] = len(collapsed)
+			other.ProjectCount = len(collapsed)
 			rows = append(rows, other)
 		}
 		// The limit counts every row returned, and truncation drops the other-projects row first.
 		rows = rows[:min(limit, len(rows))]
-		result = Object{"revision": revision, "projects": rows, "total": total, "limit": limit}
+		result = wire.Hierarchy{Revision: revision, Projects: rows, Total: total, Limit: limit}
 		return nil
 	})
 	return result, e
@@ -378,29 +455,29 @@ type ProfileDetailOptions struct {
 	MemberQuery  string
 }
 
-func (s *ProfileStore) Detail(id, machine string) (Object, error) {
+func (s *ProfileStore) Detail(id, machine string) (wire.Detail, error) {
 	return s.Inspect(id, machine, ProfileDetailOptions{MemberLimit: 256})
 }
 
-func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions) (Object, error) {
+func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions) (wire.Detail, error) {
 	if e := profileID(id); e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	if options.Family != "" {
 		if e := profileID(options.Family); e != nil {
-			return nil, e
+			return wire.Detail{}, e
 		}
 		if options.MemberOffset != 0 || options.MemberQuery != "" {
-			return nil, fmt.Errorf("Choose a workload or search group members separately")
+			return wire.Detail{}, fmt.Errorf("Choose a workload or search group members separately")
 		}
 	}
 	if options.MemberOffset < 0 || options.MemberLimit < 1 || options.MemberLimit > 256 || len([]rune(options.MemberQuery)) > 120 || !profilePrintable(options.MemberQuery) {
-		return nil, fmt.Errorf("Invalid group member page or search")
+		return wire.Detail{}, fmt.Errorf("Invalid group member page or search")
 	}
 	if s.empty {
-		return nil, fmt.Errorf("Workload profile was not found")
+		return wire.Detail{}, fmt.Errorf("Workload profile was not found")
 	}
-	var result Object
+	var result wire.Detail
 	e := s.connection(false, func(c profileSQL) error {
 		profiles, groups, e := profileDataset(c)
 		if e != nil {
@@ -415,6 +492,9 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 			return e
 		}
 		originalGroup := group
+		if e = profileAnnotate(c, &summary, group.runs, machine); e != nil {
+			return e
+		}
 		if options.Family != "" {
 			filtered := &profileGroup{}
 			for _, member := range group.members {
@@ -438,39 +518,38 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 			group = filtered
 		}
 		sort.Slice(group.members, func(i, j int) bool { return text(group.members[i]["family"]) < text(group.members[j]["family"]) })
-		variants := map[string]Object{}
+		variants := map[string]*wire.Variant{}
 		for _, row := range append(append([]Object{}, group.envelopes...), group.runs...) {
 			key := text(row["family"]) + text(row["variant"])
 			item := variants[key]
 			if item == nil {
-				item = Object{"id": row["variant"], "family": row["family"], "successCount": 0, "incompleteCount": 0, "lastRunAt": 0.0, "peakMemoryBytes": int64(0), "peakCpuCores": 0.0}
+				item = &wire.Variant{ID: text(row["variant"]), Family: text(row["family"]), LastRunAt: new(0.0)}
 				variants[key] = item
 			}
-			item["lastRunAt"] = max(metric(item["lastRunAt"]), metric(row["sampled"]))
-			item["peakMemoryBytes"] = int64(max(metric(item["peakMemoryBytes"]), metric(row["memory"])))
-			item["peakCpuCores"] = max(metric(item["peakCpuCores"]), metric(row["cpu"]))
+			*item.LastRunAt = max(*item.LastRunAt, metric(row["sampled"]))
+			item.PeakMemoryBytes = int64(max(float64(item.PeakMemoryBytes), metric(row["memory"])))
+			item.PeakCPUCores = max(item.PeakCPUCores, metric(row["cpu"]))
 			if success, exists := row["success"]; exists {
-				key := "incompleteCount"
 				if metric(success) == 1 {
-					key = "successCount"
+					item.SuccessCount++
+				} else {
+					item.IncompleteCount++
 				}
-				n, _ := integer(item[key])
-				item[key] = n + 1
 			}
 		}
-		variantList := []Object{}
+		variantList := []wire.Variant{}
 		for _, v := range variants {
-			variantList = append(variantList, v)
+			variantList = append(variantList, *v)
 		}
 		sort.Slice(variantList, func(i, j int) bool {
 			a, b := variantList[i], variantList[j]
-			if metric(a["lastRunAt"]) != metric(b["lastRunAt"]) {
-				return metric(a["lastRunAt"]) > metric(b["lastRunAt"])
+			if *a.LastRunAt != *b.LastRunAt {
+				return *a.LastRunAt > *b.LastRunAt
 			}
-			if text(a["family"]) != text(b["family"]) {
-				return text(a["family"]) < text(b["family"])
+			if a.Family != b.Family {
+				return a.Family < b.Family
 			}
-			return text(a["id"]) < text(b["id"])
+			return a.ID < b.ID
 		})
 		sort.Slice(group.runs, func(i, j int) bool {
 			a, b := group.runs[i], group.runs[j]
@@ -483,16 +562,29 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 		if e != nil {
 			return e
 		}
-		runs := []Object{}
+		runs := []wire.Run{}
 		for _, row := range group.runs[:min(30, len(group.runs))] {
-			runs = append(runs, Object{"id": row["token"], "family": row["family"], "variant": row["variant"], "machine": row["machine"], "sampledAt": row["sampled"], "memoryBytes": row["memory"], "cpuCores": row["cpu"], "cpuSeconds": row["cpu_seconds"], "durationSeconds": row["duration"], "success": metric(row["success"]) != 0})
+			runs = append(runs, wire.Run{Features: profileTags(row), ID: text(row["token"]), Family: text(row["family"]), Variant: text(row["variant"]), Machine: text(row["machine"]), SampledAt: metric(row["sampled"]), MemoryBytes: int64(metric(row["memory"])), CPUCores: metric(row["cpu"]), CPUSeconds: metric(row["cpu_seconds"]), DurationSeconds: metric(row["duration"]), Success: metric(row["success"]) != 0})
 		}
-		var prediction Object
-		var hashedMachine any
+		pins, e := profilePins(c, id)
+		if e != nil {
+			return e
+		}
+		var prediction *wire.GroupPrediction
+		local := []Object{}
+		var hashedMachine *string
 		if machine != "" {
-			hashedMachine = profileDigest([]any{"machine-v1", machine})
-			prediction, e = profilePrediction(c, text(originalGroup.members[0]["family"]), "", profileDigest([]any{"group-estimate-v1", id}), text(hashedMachine))
+			hashedMachine = new(profileDigest([]any{"machine-v1", machine}))
+			for _, row := range originalGroup.runs {
+				if text(row["machine"]) == *hashedMachine {
+					local = append(local, row)
+				}
+			}
+			estimate, e := profilePrediction(c, text(originalGroup.members[0]["family"]), "", profileDigest([]any{"group-estimate-v1", id}), *hashedMachine, nil)
 			if e != nil {
+				return e
+			}
+			if prediction, e = profileGroupPrediction(estimate); e != nil {
 				return e
 			}
 		}
@@ -500,16 +592,41 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 		if e != nil {
 			return e
 		}
-		result = Object{"revision": revision, "profile": summary, "members": members, "memberPage": memberPage, "variants": variantList[:min(100, len(variantList))], "runs": runs, "prediction": prediction, "predictionMachine": hashedMachine, "truncated": Object{"members": metric(memberPage["total"]) > float64(len(members)), "variants": len(variantList) > 100, "runs": len(group.runs) > 30}}
-		if options.Family != "" {
-			result["inspectedFamily"] = options.Family
-		}
+		findings := profileSignificance(local, pins)
+		result = wire.Detail{Revision: revision, Profile: summary, Members: members, MemberPage: memberPage, Variants: variantList[:min(100, len(variantList))], Runs: runs, Significance: findings[:min(maxSignificance, len(findings))], Prediction: prediction, PredictionMachine: hashedMachine, Truncated: wire.Truncated{Members: memberPage.Total > len(members), Variants: len(variantList) > 100, Runs: len(group.runs) > 30}, InspectedFamily: options.Family}
 		return nil
 	})
 	return result, e
 }
 
-func profileMemberPage(group *profileGroup, options ProfileDetailOptions) ([]Object, Object, error) {
+// profileGroupPrediction reads the estimate's JSON back strictly, so a field the
+// wire type lacks fails here instead of silently leaving the API.
+func profileGroupPrediction(estimate Object) (*wire.GroupPrediction, error) {
+	// "confident" gates extra jobs in the scheduler; the learning API does not publish it.
+	estimate = maps.Clone(estimate)
+	delete(estimate, "confident")
+	data, e := json.Marshal(estimate)
+	if e != nil {
+		return nil, e
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var result wire.GroupPrediction
+	if e = decoder.Decode(&result); e != nil {
+		return nil, e
+	}
+	return &result, nil
+}
+
+// profileTags is a stored run's features, empty when none were recorded.
+func profileTags(row Object) []string {
+	if list, known := row["features"].([]string); known {
+		return slices.Clone(list)
+	}
+	return []string{}
+}
+
+func profileMemberPage(group *profileGroup, options ProfileDetailOptions) ([]wire.Member, wire.MemberPage, error) {
 	byFamily := map[string]*profileGroup{}
 	for _, member := range group.members {
 		byFamily[text(member["family"])] = &profileGroup{members: []Object{member}}
@@ -531,20 +648,25 @@ func profileMemberPage(group *profileGroup, options ProfileDetailOptions) ([]Obj
 	}
 	start := min(options.MemberOffset, len(matching))
 	end := start + min(options.MemberLimit, len(matching)-start)
-	result := []Object{}
+	result := []wire.Member{}
 	for _, member := range matching[start:end] {
 		family := text(member["family"])
 		summary, e := profileSummary(Object{"id": family}, byFamily[family])
 		if e != nil {
-			return nil, nil, e
+			return nil, wire.MemberPage{}, e
 		}
-		measurements := Object{}
-		for _, key := range []string{"variantCount", "successCount", "incompleteCount", "peakMemoryBytes", "peakCpuCores", "lastRunAt"} {
-			measurements[key] = summary[key]
+		measurements := wire.Measurements{VariantCount: summary.VariantCount, SuccessCount: summary.SuccessCount, IncompleteCount: summary.IncompleteCount, PeakMemoryBytes: summary.PeakMemoryBytes, PeakCPUCores: summary.PeakCPUCores, LastRunAt: summary.LastRunAt}
+		// A member's features are its latest run's; the cache state is per run.
+		var latest Object
+		for _, row := range byFamily[family].runs {
+			if _, known := row["features"].([]string); known && (latest == nil || metric(row["sampled"]) > metric(latest["sampled"])) {
+				latest = row
+			}
 		}
-		result = append(result, Object{"family": family, "label": profileLabel(family, member), "project": text(member["project"]), "executable": text(member["executable"]), "measurements": measurements})
+		features := slices.DeleteFunc(profileTags(latest), func(name string) bool { return strings.HasPrefix(name, "cache:") })
+		result = append(result, wire.Member{Features: features, Operation: profileDefault(text(member["learningOperation"])), Tool: profileDefault(text(member["learningTool"])), Family: family, Label: profileLabel(family, member), Project: text(member["project"]), Executable: text(member["executable"]), Measurements: measurements})
 	}
-	return result, Object{"total": len(matching), "offset": options.MemberOffset, "limit": options.MemberLimit, "query": options.MemberQuery}, nil
+	return result, wire.MemberPage{Total: len(matching), Offset: options.MemberOffset, Limit: options.MemberLimit, Query: options.MemberQuery}, nil
 }
 func profileExpectedRevision(c profileSQL, revision int) error {
 	if revision < 0 {
@@ -560,6 +682,10 @@ func profileExpectedRevision(c profileSQL, revision int) error {
 	return nil
 }
 func profileChanged(c profileSQL) error {
+	// Pins of a merged or evicted group go with it.
+	if e := profileExec(c, "DELETE FROM learning_pins WHERE profile NOT IN (SELECT id FROM learning_profiles)"); e != nil {
+		return e
+	}
 	return profileExec(c, "UPDATE learning_state SET revision=revision+1 WHERE id=1")
 }
 func profileEditable(c profileSQL, id string) (Object, *profileGroup, error) {

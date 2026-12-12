@@ -203,7 +203,7 @@ func TestProfileReadonlyAbsentAndLegacySchemaNeverMigrate(t *testing.T) {
 		t.Fatal(e)
 	}
 	catalog, e := store.Catalog(0, 100, "")
-	if e != nil || metric(catalog["total"]) != 0 {
+	if e != nil || catalog.Total != 0 {
 		t.Fatal("Empty readonly catalog unavailable")
 	}
 	if _, e = os.Stat(state); !os.IsNotExist(e) {
@@ -228,7 +228,7 @@ func TestProfileReadonlyAbsentAndLegacySchemaNeverMigrate(t *testing.T) {
 		t.Fatal(e)
 	}
 	detail, e := readonly.Detail(text(identity["family"]), "fixture-machine")
-	if e != nil || metric(obj(detail["profile"])["successCount"]) != 1 {
+	if e != nil || detail.Profile.SuccessCount != 1 {
 		t.Fatalf("Legacy catalog unreadable: %v %v", detail, e)
 	}
 	if _, e = readonly.Prediction(identity, "fixture-machine"); e != nil {
@@ -261,7 +261,7 @@ func TestProfileCorrectionsMergeSplitResetAndRevisionCAS(t *testing.T) {
 		t.Fatal(e)
 	}
 	detail, e := store.Detail(bID, "fixture-machine")
-	if e != nil || metric(obj(detail["profile"])["memberCount"]) != 2 || metric(obj(detail["profile"])["memoryFloorBytes"]) != 4*GiB {
+	if e != nil || detail.Profile.MemberCount != 2 || valueOf(detail.Profile.MemoryFloorBytes) != 4*GiB {
 		t.Fatalf("Merge lost families/floors: %v %v", detail, e)
 	}
 	if metric(predictProfile(t, store, b)["samples"]) != 1 {
@@ -310,11 +310,11 @@ func TestProfileCorrectionsMergeSplitResetAndRevisionCAS(t *testing.T) {
 func TestProfileDecisionCoalescingAndAdditiveSchema(t *testing.T) {
 	store := fixtureProfileStore(t)
 	prediction := predictProfile(t, store, fixtureIdentity())
-	if e := store.RecordDecision("private-decision", "shadow", prediction, false, "Queue is paused", 100); e != nil {
+	if e := store.RecordDecision("private-decision", "fixed", prediction, false, "Queue is paused", 100); e != nil {
 		t.Fatal(e)
 	}
 	before, _ := os.ReadFile(store.path)
-	if e := store.RecordDecision("private-decision", "shadow", prediction, false, "Queue is paused", 200); e != nil {
+	if e := store.RecordDecision("private-decision", "fixed", prediction, false, "Queue is paused", 200); e != nil {
 		t.Fatal(e)
 	}
 	after, _ := os.ReadFile(store.path)
@@ -337,7 +337,7 @@ func TestProfileDecisionCoalescingAndAdditiveSchema(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, reason := range []string{" padded ", "control\x00", strings.Repeat("x", 257)} {
-		if e := store.RecordDecision("job", "shadow", prediction, false, reason, 100); e == nil {
+		if e := store.RecordDecision("job", "fixed", prediction, false, reason, 100); e == nil {
 			t.Fatal("Uncontrolled audit reason persisted")
 		}
 	}
@@ -383,7 +383,7 @@ func TestProfileUnicodeSearchAndLargePredictionsRemainSafe(t *testing.T) {
 		t.Fatal(e)
 	}
 	catalog, e := store.Catalog(0, 100, "STRASSE")
-	if e != nil || metric(catalog["total"]) != 1 {
+	if e != nil || catalog.Total != 1 {
 		t.Fatalf("Unicode casefold compatibility changed: %v %v", catalog, e)
 	}
 	if e = store.connection(true, func(c profileSQL) error {
@@ -395,7 +395,7 @@ func TestProfileUnicodeSearchAndLargePredictionsRemainSafe(t *testing.T) {
 	if metric(estimate["memoryBytes"]) <= 0 {
 		t.Fatal("Large prediction wrapped negative")
 	}
-	if allowed, _ := ResourceDecision(fixtureResourceHost(), estimate, nil, 2); allowed {
+	if allowed, _ := decideExtra(fixtureResourceHost(), estimate, nil); allowed {
 		t.Fatal("Machine-exceeding prediction authorized work")
 	}
 	if profileRoundedCPU(1.2345) != 1.234 {
@@ -458,7 +458,7 @@ func TestProfileCatalogHugeOffsetDoesNotOverflow(t *testing.T) {
 		t.Fatal(e)
 	}
 	result, e := store.Catalog(math.MaxInt, 100, "")
-	if e != nil || len(list(result["profiles"])) != 0 || metric(result["total"]) != 1 {
+	if e != nil || len(result.Profiles) != 0 || result.Total != 1 {
 		t.Fatalf("Huge offset failed safely: %v %v", result, e)
 	}
 }

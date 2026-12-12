@@ -126,11 +126,11 @@ func (install *installer) missingServiceDefinition(label string, output []byte) 
 	valid := false
 	switch label {
 	case "io.went.agent-heavy":
-		valid = slices.Equal(arguments, []string{filepath.Join(install.root, "bin/agent-heavy"), "daemon"}) || len(arguments) == 3 && slices.Contains([]string{"/opt/homebrew/bin/pueued", "/usr/local/bin/pueued"}, arguments[0]) && slices.Contains([]string{"--config", "-c"}, arguments[1]) && arguments[2] == filepath.Join(install.config, "pueue.yml")
+		valid = slices.Equal(arguments, []string{filepath.Join(install.root, "bin/agent-heavy"), "daemon"})
 	case "io.went.agent-resources":
-		valid = slices.Equal(arguments, []string{filepath.Join(install.root, "bin/agent-heavy"), "scheduler"}) || slices.Equal(arguments, []string{filepath.Join(install.root, ".venv/bin/python"), filepath.Join(install.root, "agent_heavy.py"), "scheduler"})
+		valid = slices.Equal(arguments, []string{filepath.Join(install.root, "bin/agent-heavy"), "scheduler"})
 	case "io.went.agent-remote":
-		valid = slices.Equal(arguments, []string{filepath.Join(install.root, "bin/agent-remote"), "serve"}) || slices.Equal(arguments, []string{filepath.Join(install.root, ".venv/bin/python"), filepath.Join(install.root, "remote/control.py"), "serve"}) || slices.Equal(arguments, []string{filepath.Join(install.root, "remote/.venv/bin/python"), filepath.Join(install.root, "remote/control.py"), "serve"})
+		valid = slices.Equal(arguments, []string{filepath.Join(install.root, "bin/agent-remote"), "serve"})
 	}
 	if !valid {
 		return nil, unsafe

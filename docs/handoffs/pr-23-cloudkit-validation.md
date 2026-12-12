@@ -61,5 +61,3 @@ Successful Apple Silicon and Intel acceptance, public publication, and exact
 [Homebrew delivery](https://github.com/Dunky13/agent-job-queue/blob/8015b73531218665d4ac216b76fa34ba7d9ae177/docs/homebrew-delivery.md) remain separate required proofs.
 An automatic newer main build can supersede delivery only through the same
 verified publication and tap contract.
-
-This handoff has a complete standalone [HTML version](pr-23-cloudkit-validation.html).

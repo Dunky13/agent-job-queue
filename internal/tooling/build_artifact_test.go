@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -37,15 +35,15 @@ func buildArtifactFixture(t *testing.T, change func(map[string][]byte)) (string,
 	if change != nil {
 		change(contents)
 	}
-	var entries []checkpointEntry
+	var entries []zipEntry
 	for name, data := range contents {
 		mode := os.FileMode(0755)
 		if _, link := archiveLinks[name]; link {
 			mode |= os.ModeSymlink
 		}
-		entries = append(entries, checkpointEntry{name, data, mode})
+		entries = append(entries, zipEntry{name, data, mode})
 	}
-	inner := checkpointZIP(t, entries...)
+	inner := testZIP(t, entries...)
 	asset := "Agent-Queue-0.1.0-universal.zip"
 	image := strings.TrimSuffix(asset, ".zip") + ".dmg"
 	manifest := backend.Manifest{BuildInfo: info, Tag: "build-21-aaaaaaa", Asset: asset, SHA256: fmt.Sprintf("%x", sha256.Sum256(inner))}
@@ -53,11 +51,11 @@ func buildArtifactFixture(t *testing.T, change func(map[string][]byte)) (string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	outer := checkpointZIP(t,
-		checkpointEntry{asset, inner, 0600}, checkpointEntry{image, []byte("original disk image"), 0600},
-		checkpointEntry{asset + ".sha256", []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(inner), asset)), 0600},
-		checkpointEntry{image + ".sha256", []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("original disk image")), image)), 0600},
-		checkpointEntry{"agent-job-queue.json", data, 0600})
+	outer := testZIP(t,
+		zipEntry{asset, inner, 0600}, zipEntry{image, []byte("original disk image"), 0600},
+		zipEntry{asset + ".sha256", []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(inner), asset)), 0600},
+		zipEntry{image + ".sha256", []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte("original disk image")), image)), 0600},
+		zipEntry{"agent-job-queue.json", data, 0600})
 	root := t.TempDir()
 	archive := filepath.Join(root, "artifact.zip")
 	if err := os.WriteFile(archive, outer, 0600); err != nil {
@@ -143,8 +141,8 @@ func TestBuildArtifactRejectsUntrustedIdentityAndArchivePaths(t *testing.T) {
 // Only Sparkle's version links pass, each with its exact target, and nothing may sit beneath one.
 func TestCheckedZIPAcceptsOnlySparkleLinks(t *testing.T) {
 	framework := "Agent Queue.app/" + backend.SparkleFramework + "/"
-	link := func(name, target string) checkpointEntry {
-		return checkpointEntry{name, []byte(target), os.ModeSymlink | 0755}
+	link := func(name, target string) zipEntry {
+		return zipEntry{name, []byte(target), os.ModeSymlink | 0755}
 	}
 	for variant, want := range map[string]string{
 		"exact":                "",
@@ -157,7 +155,7 @@ func TestCheckedZIPAcceptsOnlySparkleLinks(t *testing.T) {
 		"case-folded link":     "Duplicate",
 	} {
 		t.Run(variant, func(t *testing.T) {
-			var entries []checkpointEntry
+			var entries []zipEntry
 			for name, target := range archiveLinks {
 				if variant == "retargeted" && name == framework+"Versions/Current" {
 					target = "A" // the same length as "B", so only the target comparison refuses it
@@ -171,15 +169,15 @@ func TestCheckedZIPAcceptsOnlySparkleLinks(t *testing.T) {
 				entries = append(entries, link("Versions/Current", "B"))
 			case "named as a directory":
 				// A ZIP directory entry cannot carry data, so its declared size cannot match the target either.
-				entries = append(entries, checkpointEntry{framework + "Versions/Current/", nil, os.ModeSymlink | 0755})
+				entries = append(entries, zipEntry{framework + "Versions/Current/", nil, os.ModeSymlink | 0755})
 			case "beneath a link":
-				entries = append(entries, checkpointEntry{framework + "Versions/Current/Sparkle", []byte("shadowed"), 0755})
+				entries = append(entries, zipEntry{framework + "Versions/Current/Sparkle", []byte("shadowed"), 0755})
 			case "case-folded beneath":
-				entries = append(entries, checkpointEntry{framework + "versions/current/Sparkle", []byte("shadowed"), 0755})
+				entries = append(entries, zipEntry{framework + "versions/current/Sparkle", []byte("shadowed"), 0755})
 			case "case-folded link":
-				entries = append(entries, checkpointEntry{framework + "sparkle", []byte("replaces the link"), 0755})
+				entries = append(entries, zipEntry{framework + "sparkle", []byte("replaces the link"), 0755})
 			}
-			data := checkpointZIP(t, entries...)
+			data := testZIP(t, entries...)
 			reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 			if err != nil {
 				t.Fatal(err)
@@ -191,82 +189,6 @@ func TestCheckedZIPAcceptsOnlySparkleLinks(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("got %v, want an error containing %q", err, want)
-			}
-		})
-	}
-}
-
-func TestCheckpointOriginRequiresExactBytesModesAndResourceMetadata(t *testing.T) {
-	for _, variant := range []string{"same", "bytes", "mode", "xattr", "missing", "link", "retargeted framework link"} {
-		t.Run(variant, func(t *testing.T) {
-			framework := "Agent Queue.app/" + backend.SparkleFramework + "/"
-			entries := []checkpointEntry{{"Agent Queue.app/", nil, os.ModeDir | 0755}, {"Agent Queue.app/executable", []byte("original"), 0755}, {"__MACOSX/._Agent Queue.app", []byte("opaque resource metadata"), 0600},
-				{framework + "Versions/Current", []byte("B"), os.ModeSymlink | 0755}}
-			original := checkpointZIP(t, entries...)
-			switch variant {
-			case "bytes":
-				entries[1].data = []byte("modified")
-			case "mode":
-				entries[1].mode = 0644
-			case "xattr":
-				entries[2].data = []byte("modified resources")
-			case "missing":
-				entries = entries[:2]
-			case "link":
-				entries[1].mode = os.ModeSymlink | 0777
-			case "retargeted framework link":
-				entries[3].data = []byte("A")
-			}
-			root := t.TempDir()
-			left, right := filepath.Join(root, "original.zip"), filepath.Join(root, "initial.zip")
-			if err := os.WriteFile(left, original, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(right, checkpointZIP(t, entries...), 0600); err != nil {
-				t.Fatal(err)
-			}
-			err := VerifyCheckpointOrigin(left, right)
-			if (err == nil) != (variant == "same") {
-				t.Fatalf("origin comparison: %v", err)
-			}
-		})
-	}
-}
-
-func TestCheckpointOriginNativeDittoRoundTrip(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("real ditto/xattr round-trip requires macOS")
-	}
-	for _, mask := range []string{"022", "077"} {
-		t.Run(mask, func(t *testing.T) {
-			root := t.TempDir()
-			app := filepath.Join(root, "Agent Queue.app")
-			if err := os.MkdirAll(filepath.Join(app, "Contents/MacOS"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			executable := filepath.Join(app, "Contents/MacOS/AgentQueue")
-			if err := os.WriteFile(executable, []byte("inert original bytes\n"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(executable, 0755); err != nil {
-				t.Fatal(err)
-			}
-			if out, err := exec.Command("xattr", "-w", "io.went.origin-fixture", "retained metadata", executable).CombinedOutput(); err != nil {
-				t.Fatalf("xattr: %v: %s", err, out)
-			}
-			original, initial := filepath.Join(root, "original.zip"), filepath.Join(root, "initial.zip")
-			command := exec.Command("/bin/bash", "-c", `set -euo pipefail
- umask "$1"
- ditto -c -k --sequesterRsrc --keepParent "$2" "$3"
- mkdir "$4/extracted" "$4/work"
- ditto -x -k "$3" "$4/extracted"
- ditto "$4/extracted/Agent Queue.app" "$4/work/Agent Queue.app"
- ditto -c -k --sequesterRsrc --keepParent "$4/work/Agent Queue.app" "$5"`, "origin-fixture", mask, app, original, root, initial)
-			if out, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("ditto roundtrip: %v: %s", err, out)
-			}
-			if err := VerifyCheckpointOrigin(original, initial); err != nil {
-				t.Fatalf("authentic ditto initial.zip rejected (umask %s): %v", mask, err)
 			}
 		})
 	}

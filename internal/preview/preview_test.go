@@ -19,46 +19,88 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
-func TestPreviewQueueAndProfileScenarios(t *testing.T) {
+func TestPreviewQueueAndSettingsScenarios(t *testing.T) {
 	q := &fakeQueue{root: t.TempDir()}
 	if err := q.reset(); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := q.run(ctx, []string{"start", "102"}, nil); err != nil {
+	run := func(arguments ...string) map[string]any {
+		t.Helper()
+		result, err := q.run(ctx, arguments, nil)
+		if err != nil {
+			t.Fatal(arguments, err)
+		}
+		return result
+	}
+	run("start", "102")
+	run("drain", "--for", "30m")
+	queue, _ := object(run("status", "--json")["queue"])
+	if queue["running"] != float64(2) || queue["drainUntil"] == nil {
+		t.Fatal(queue)
+	}
+	run("undrain", "--keep-paused")
+	run("resume")
+	run("settings", "set", "headroom.cpu", "25")
+	if settings := run("settings", "get"); settings["headroom.cpu"] != float64(25) || settings["headroom.memory"] != float64(10) {
+		t.Fatal(settings)
+	}
+	if advice := run("advice", "--json"); advice["action"] != "lower" {
+		t.Fatal(advice)
+	}
+	if len(q.events) != 5 {
+		t.Fatal("reads recorded events or changes did not", q.events)
+	}
+}
+
+func TestPreviewServesGoldenLearningAndMovesWorkloads(t *testing.T) {
+	q := &fakeQueue{root: t.TempDir()}
+	if err := q.reset(); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := q.run(ctx, []string{"status", "--json"}, nil)
-	if err != nil {
-		t.Fatal(err)
+	ctx := context.Background()
+	list := func(filters ...string) []map[string]any {
+		t.Helper()
+		arguments := append([]string{"profiles", "list", "--offset", "0", "--limit", "100", "--query", ""}, filters...)
+		result, err := q.run(ctx, append(arguments, "--json"), nil)
+		if err != nil {
+			t.Fatal(filters, err)
+		}
+		rows, err := members(result["profiles"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
 	}
-	queue, _ := object(snapshot["queue"])
-	if queue["running"] != float64(2) {
-		t.Fatal(snapshot)
+	all := list()
+	significant := list("--significant")
+	if len(all) != 8 || len(significant) != 1 || len(list("--confidence", "low")) != 1 || len(list("--tool", "go", "--project", "big")) != 2 {
+		t.Fatal(len(all), significant)
 	}
-	id := strings.Repeat("a", 64)
-	result, err := q.run(ctx, []string{"profiles", "edit", id, "--json"}, []byte(`{"revision":4,"label":"Renamed","memoryFloorBytes":1,"cpuFloorCores":1e-20}`))
-	if err != nil || result["revision"] != 5 {
-		t.Fatal(result, err)
+	first, second := all[0]["id"].(string), all[1]["id"].(string)
+	correct := func(action, id, body string) map[string]any {
+		t.Helper()
+		result, err := q.run(ctx, []string{"profiles", action, id, "--json"}, []byte(body))
+		if err != nil {
+			t.Fatal(action, err)
+		}
+		return result
 	}
-	if _, err := q.run(ctx, []string{"profiles", "reset", id, "--json"}, []byte(`{"revision":4,"confirm":true}`)); err == nil {
+	merged := correct("combine", first, `{"revision":3,"profileIds":["`+second+`"],"families":[]}`)
+	rows, err := members(merged["members"])
+	if err != nil || len(rows) != 3 || len(list()) != 7 || merged["revision"] != float64(4) {
+		t.Fatal(rows, err)
+	}
+	split := correct("split", first, `{"revision":4,"family":"`+rows[2]["family"].(string)+`"}`)
+	if separate, _ := members(split["members"]); len(separate) != 1 || len(list()) != 8 {
+		t.Fatal(split)
+	}
+	if _, err := q.run(ctx, []string{"profiles", "reset", first, "--json"}, []byte(`{"revision":3,"confirm":true}`)); err == nil {
 		t.Fatal("accepted stale fixture revision")
 	}
-	result, err = q.run(ctx, []string{"profiles", "split", id, "--json"}, []byte(`{"revision":5,"family":"`+strings.Repeat("c", 64)+`"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile, _ := object(result["profile"])
-	if profile["id"] != strings.Repeat("3", 64) {
-		t.Fatal(result)
-	}
-	result, err = q.run(ctx, []string{"profiles", "merge", strings.Repeat("3", 64), "--json"}, []byte(`{"revision":6,"targetId":"`+strings.Repeat("b", 64)+`"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile, _ = object(result["profile"])
-	if profile["memberCount"] != float64(2) {
-		t.Fatal(result)
+	correct("edit", first, `{"revision":5,"label":"Renamed","memoryFloorBytes":1,"cpuFloorCores":1e-20}`)
+	if reset := correct("reset", first, `{"revision":6,"confirm":true}`); reset["revision"] != float64(7) {
+		t.Fatal(reset)
 	}
 	if len(q.events) != 4 {
 		t.Fatal(q.events)
@@ -119,10 +161,7 @@ func TestPreviewServesRealAPIWithIsolatedFixtureControls(t *testing.T) {
 	if code := post("/__fixture/state", `{"offline":true}`, ""); code != 400 {
 		t.Fatal("fixture route bypassed CSRF", code)
 	}
-	if code := post("/__fixture/state", `{"profileCount":101}`, csrf.Token); code != 200 {
-		t.Fatal(code)
-	}
-	response, err = client.Get(ready.URL + "/api/profiles?offset=100&limit=100&query=")
+	response, err = client.Get(ready.URL + "/api/profiles?offset=7&limit=100&query=")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +173,7 @@ func TestPreviewServesRealAPIWithIsolatedFixtureControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if catalog.Total != 101 || len(catalog.Profiles) != 1 {
+	if catalog.Total != 8 || len(catalog.Profiles) != 1 {
 		t.Fatal(catalog)
 	}
 	if code := post("/__fixture/state", `{"offline":true}`, csrf.Token); code != 200 {
@@ -211,178 +250,30 @@ func TestPreviewServesAndResetsAContractSnapshot(t *testing.T) {
 	}
 }
 
-func TestPreviewStateReplacesProfilesAndSchedulerRatherThanMerging(t *testing.T) {
+func TestPreviewStateReplacesTheSchedulerRatherThanMerging(t *testing.T) {
 	q := &fakeQueue{root: t.TempDir()}
 	if err := q.reset(); err != nil {
 		t.Fatal(err)
 	}
 	q.scheduler = &wire.Scheduler{Mode: "fixed", Reason: "must be removed"}
-	request := httptest.NewRequest("POST", "/__fixture/state", strings.NewReader(`{"profiles":{},"scheduler":{"mode":"adaptive"}}`))
 	response := httptest.NewRecorder()
-	q.ServeHTTP(response, request)
-	if response.Code != 200 || len(q.profiles) != 0 || q.scheduler.Mode != "adaptive" || q.scheduler.Reason != "" {
-		t.Fatal("fixture state retained replaced entries", response.Code, q.profiles, q.scheduler)
-	}
-	result, err := q.run(context.Background(), []string{"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--json"}, nil)
-	if err != nil || result["total"] != 0 {
-		t.Fatal("cleared profiles remained visible", result, err)
+	q.ServeHTTP(response, httptest.NewRequest("POST", "/__fixture/state", strings.NewReader(`{"scheduler":{"mode":"adaptive"}}`)))
+	if response.Code != 200 || q.scheduler.Mode != "adaptive" || q.scheduler.Reason != "" {
+		t.Fatal("fixture state retained replaced entries", response.Code, q.scheduler)
 	}
 }
 
-func TestPreviewMemberInspectionAndSplitKeepEvidenceWithItsOwner(t *testing.T) {
-	q := &fakeQueue{root: t.TempDir()}
-	if err := q.reset(); err != nil {
-		t.Fatal(err)
-	}
-	id, family := strings.Repeat("a", 64), strings.Repeat("d", 64)
-	detail, err := q.run(context.Background(), []string{"profiles", "show", id, "--family", family, "--json"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := members(detail["runs"])
-	if err != nil || len(rows) != 0 || detail["inspectedFamily"] != family || len(q.events) != 0 {
-		t.Fatal("Inspection leaked sibling measurements or mutated", detail, err)
-	}
-	result, err := q.run(context.Background(), []string{"profiles", "split", id, "--json"}, []byte(`{"revision":4,"family":"`+family+`"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile, _ := object(result["profile"])
-	if profile["successCount"] != float64(0) || profile["peakMemoryBytes"] != float64(0) {
-		t.Fatal("Empty member inherited sibling measurements", result)
-	}
-	remaining, _ := object(q.profiles[id]["profile"])
-	if remaining["successCount"] != float64(5) {
-		t.Fatal("Remaining group lost measurements", remaining)
-	}
+func object(value any) (map[string]any, bool) {
+	result, ok := value.(map[string]any)
+	return result, ok
 }
 
-func TestPreviewLargeMemberFixtureUsesBoundedControlInput(t *testing.T) {
-	q := &fakeQueue{root: t.TempDir()}
-	if err := q.reset(); err != nil {
-		t.Fatal(err)
-	}
-	w := httptest.NewRecorder()
-	q.ServeHTTP(w, httptest.NewRequest("POST", "/__fixture/state", strings.NewReader(`{"profileMemberCount":300}`)))
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	id := strings.Repeat("a", 64)
-	detail, err := q.run(context.Background(), []string{"profiles", "show", id, "--json"}, nil)
+// members reads a JSON list of objects back as plain values.
+func members(value any) ([]map[string]any, error) {
+	data, err := json.Marshal(value)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	page, _ := object(detail["memberPage"])
-	all, err := members(detail["members"])
-	if err != nil || len(all) != 256 || page["total"] != 300 {
-		t.Fatal("Large fixture was not paged", detail, err)
-	}
-	detail, err = q.run(context.Background(), []string{"profiles", "show", id, "--members-query", "Member 299", "--json"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	all, err = members(detail["members"])
-	if err != nil || len(all) != 1 || all[0]["label"] != "Member 299" {
-		t.Fatal("Large fixture search missed hidden member", detail, err)
-	}
-}
-
-func TestPreviewCombineGroupsAndWorkloadsRetainsSiblings(t *testing.T) {
-	q := &fakeQueue{root: t.TempDir()}
-	if err := q.reset(); err != nil {
-		t.Fatal(err)
-	}
-	destination, source, family := strings.Repeat("b", 64), strings.Repeat("a", 64), strings.Repeat("c", 64)
-	result, err := q.run(context.Background(), []string{"profiles", "combine", destination, "--json"}, []byte(`{"revision":4,"profileIds":[],"families":["`+family+`"]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile, _ := object(result["profile"])
-	if profile["id"] != destination || profile["memberCount"] != float64(2) || profile["successCount"] != float64(10) || result["revision"] != 5 {
-		t.Fatal("Fixture combine lost history or destination", result)
-	}
-	remaining, err := members(q.profiles[source]["members"])
-	if err != nil || len(remaining) != 1 || remaining[0]["family"] != strings.Repeat("d", 64) {
-		t.Fatal("Fixture moved an unselected sibling", remaining, err)
-	}
-	before, _ := json.Marshal(q.profiles)
-	_, err = q.run(context.Background(), []string{"profiles", "combine", destination, "--json"}, []byte(`{"revision":5,"profileIds":["`+strings.Repeat("f", 64)+`"],"families":[]}`))
-	after, _ := json.Marshal(q.profiles)
-	if err == nil || !bytes.Equal(before, after) || q.profileRevision != 5 || len(q.events) != 1 {
-		t.Fatal("Failed fixture combine committed changes", err)
-	}
-}
-
-func TestPreviewHierarchyAndFiltersFollowTheBackendContract(t *testing.T) {
-	q := &fakeQueue{root: t.TempDir()}
-	if err := q.reset(); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	list := func(arguments ...string) map[string]any {
-		t.Helper()
-		result, err := q.run(ctx, append([]string{"profiles", "list"}, append(arguments, "--json")...), nil)
-		if err != nil {
-			t.Fatal(arguments, err)
-		}
-		return result
-	}
-	overview := list("--hierarchy", "--limit", "50")
-	rows, err := members(overview["projects"])
-	if err != nil || overview["total"] != 2 || len(rows) != 3 {
-		t.Fatal(overview, err)
-	}
-	var names []string
-	for _, row := range rows {
-		names = append(names, row["project"].(string))
-	}
-	if !reflect.DeepEqual(names, []string{"Sample app", "Sample service", "Other projects"}) {
-		t.Fatal("projects are not busiest first with the folded row last", names)
-	}
-	other := rows[2]
-	if other["collapsed"] != true || other["projectCount"] != float64(2) || other["groupCount"] != float64(2) || other["workloadCount"] != float64(2) {
-		t.Fatal(other)
-	}
-	operations, _ := members(rows[0]["operations"])
-	if len(operations) < 3 || operations[0]["operation"] != "tests" {
-		t.Fatal("operations are not busiest first", operations)
-	}
-	groups := func(arguments ...string) []map[string]any {
-		t.Helper()
-		page, err := members(list(append([]string{"--offset", "0", "--limit", "100", "--query", ""}, arguments...)...)["profiles"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return page
-	}
-	// Every count in the overview describes exactly the groups its filter returns.
-	for _, row := range rows {
-		filter := []string{"--project", row["project"].(string)}
-		if row["collapsed"] == true {
-			filter = []string{"--other-projects"}
-		}
-		if got := len(groups(filter...)); float64(got) != row["groupCount"] {
-			t.Fatal(row["project"], got, row["groupCount"])
-		}
-		inner, _ := members(row["operations"])
-		for _, operation := range inner {
-			if got := len(groups(append(filter, "--operation", operation["operation"].(string))...)); float64(got) != operation["groupCount"] {
-				t.Fatal(row["project"], operation["operation"], got, operation["groupCount"])
-			}
-		}
-	}
-	for _, bad := range [][]string{{"--hierarchy", "--query", "x"}, {"--hierarchy", "--project", "Sample app"}, {"--other-projects", "--project", "Sample app"}, {"--operation", "nope"}} {
-		if _, err := q.run(ctx, append(append([]string{"profiles", "list", "--limit", "5"}, bad...), "--json"), nil); err == nil {
-			t.Fatal("accepted", bad)
-		}
-	}
-	if found := groups("--query", "tooling scripts"); len(found) != 1 || strings.Contains(strings.ToLower(found[0]["label"].(string)), "tooling") {
-		t.Fatal("search must also match the project name", found)
-	}
-	if len(groups("--project", "Missing project")) != 0 {
-		t.Fatal("an unknown project must be an empty page, not an error")
-	}
-	if len(q.events) != 0 {
-		t.Fatal("reads recorded events", q.events)
-	}
+	var result []map[string]any
+	return result, json.Unmarshal(data, &result)
 }

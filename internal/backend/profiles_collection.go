@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"maps"
 	"net/url"
 	"os"
@@ -318,7 +319,7 @@ func (c *profileCollection) read(db profileSQL, requests []profileRequest, famil
 		}
 		envelopes = append(envelopes, retained...)
 	}
-	runs, e := profileRows(db, "SELECT * FROM runs WHERE machine=? AND family IN (SELECT value FROM json_each(?)) AND sampled>=?", machine, profileFamilySet(expanded), resourceNow()-90*profileDay)
+	runs, e := profileRunRows(db, " WHERE machine=? AND family IN (SELECT value FROM json_each(?)) AND sampled>=?", machine, profileFamilySet(expanded), resourceNow()-90*profileDay)
 	if e != nil {
 		return e
 	}
@@ -344,6 +345,7 @@ func (c *profileCollection) read(db profileSQL, requests []profileRequest, famil
 		runsByGroup[group] = append(runsByGroup[group], row)
 	}
 	estimates, matches := map[string]Object{}, map[string]Object{}
+	significant := map[string][]wire.Significance{}
 	for i, request := range requests {
 		family, variant := text(request.identity["family"]), text(request.identity["variant"])
 		group := family
@@ -367,13 +369,21 @@ func (c *profileCollection) read(db profileSQL, requests []profileRequest, famil
 			}
 			matches[family] = match
 		}
-		key := family + variant
+		if _, done := significant[group]; !done {
+			pins, e := profilePins(db, group)
+			if e != nil {
+				return e
+			}
+			significant[group] = profileSignificantFeatures(runsByGroup[group], pins)
+		}
+		candidate := profileFeatureList(request.description["learningFeatures"])
+		key := family + variant + fmt.Sprint(candidate == nil, candidate)
 		if estimates[key] == nil {
 			selectedFloors := floors
 			if metric(profiles[group]["ignore_legacy"]) != 0 {
 				selectedFloors = nil
 			}
-			estimates[key] = profileEstimate(family, variant, profiles[group], envelopesByGroup[group], runsByGroup[group], selectedFloors)
+			estimates[key] = profileEstimate(family, variant, profiles[group], envelopesByGroup[group], runsByGroup[group], selectedFloors, significant[group], candidate)
 		}
 		// Each job owns its map because live process sampling raises its reservation.
 		c.predictions[i] = maps.Clone(estimates[key])

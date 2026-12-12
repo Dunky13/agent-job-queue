@@ -12,13 +12,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"golang.org/x/text/unicode/norm"
 )
 
 const maxLearningInput = 16384
 
 func ValidateLearningRequest(operation string, value Object) (Object, error) {
-	fields := map[string][]string{"edit": {"revision", "label", "memoryFloorBytes", "cpuFloorCores"}, "merge": {"revision", "targetId"}, "combine": {"revision", "profileIds", "families"}, "split": {"revision", "family"}, "reset": {"revision", "confirm"}}
+	fields := map[string][]string{"edit": {"revision", "label", "memoryFloorBytes", "cpuFloorCores"}, "merge": {"revision", "targetId"}, "combine": {"revision", "profileIds", "families"}, "split": {"revision", "family"}, "reset": {"revision", "confirm"}, "significance": {"revision", "feature", "pin"}}
 	expected, ok := fields[operation]
 	if !ok || value == nil || len(value) != len(expected) {
 		return nil, fmt.Errorf("Invalid workload correction fields")
@@ -54,6 +55,13 @@ func ValidateLearningRequest(operation string, value Object) (Object, error) {
 			if !ok || n <= 0 || n > 1024 {
 				return nil, fmt.Errorf("Minimum CPU must be greater than zero and no greater than 1024 cores")
 			}
+		}
+	} else if operation == "significance" {
+		if !profileFeatureName.MatchString(text(value["feature"])) {
+			return nil, fmt.Errorf("Invalid workload feature")
+		}
+		if value["pin"] != nil && value["pin"] != pinSignificant && value["pin"] != pinIgnored {
+			return nil, fmt.Errorf(`A significance pin is "significant", "ignored" or null`)
 		}
 	} else if operation == "merge" {
 		if e := profileID(text(value["targetId"])); e != nil {
@@ -108,109 +116,121 @@ type ProfileCatalogOptions struct {
 	Hierarchy     bool
 }
 
-func LearningInspect(g *Gate, identity string, offset, limit int, query string, detailOptions ...ProfileDetailOptions) (Object, error) {
-	detail := ProfileDetailOptions{MemberLimit: 256}
-	if len(detailOptions) > 0 {
-		detail = detailOptions[0]
+// learningControllerFields is the controller state a response carries: the
+// revision the controller applied, and why saved learning may still be waiting.
+func learningControllerFields(revision int, applied any, status string) (*int, string) {
+	appliedRevision, ok := integer(applied)
+	if !ok || appliedRevision != revision {
+		status = "Saved learning is awaiting fresh controller predictions. " + status
 	}
-	return learningInspect(g, identity, ProfileCatalogOptions{Offset: offset, Limit: limit, Query: query}, detail)
+	if !ok {
+		return nil, status
+	}
+	return &appliedRevision, status
 }
-func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, options ProfileDetailOptions) (Object, error) {
+
+// learningInspect returns a wire.Detail, wire.Hierarchy or wire.Catalog.
+func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, options ProfileDetailOptions) (any, error) {
+	if identity != "" {
+		return LearningInspect(g, identity, options)
+	}
 	machine, applied, status := learningController(g)
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {
 		return nil, e
 	}
 	defer store.Close()
-	var result Object
-	if identity != "" {
-		if e = profileID(identity); e != nil {
-			return nil, e
-		}
-		result, e = store.Inspect(identity, machine, options)
-	} else if catalog.Hierarchy {
+	if catalog.Hierarchy {
 		if catalog.Offset != 0 || catalog.Query != "" || catalog.Filter.any() {
 			return nil, fmt.Errorf("The project hierarchy takes no page, search or filter")
 		}
-		result, e = store.Hierarchy(catalog.Limit)
-	} else {
-		result, e = store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
+		result, e := store.Hierarchy(catalog.Limit)
+		result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+		return result, e
 	}
-	if e != nil {
-		return nil, e
-	}
-	revision, _ := integer(result["revision"])
-	appliedRevision, ok := integer(applied)
-	if !ok || appliedRevision != revision {
-		status = "Saved learning is awaiting fresh controller predictions. " + status
-	}
-	result["controllerAppliedRevision"] = applied
-	result["controllerStatus"] = status
-	return result, nil
+	catalog.Filter.Machine = machine
+	result, e := store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
+	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+	return result, e
 }
-func LearningCorrect(g *Gate, operation, identity string, value Object) (Object, error) {
+
+// LearningInspect inspects one workload group with the controller state.
+func LearningInspect(g *Gate, identity string, options ProfileDetailOptions) (wire.Detail, error) {
+	machine, applied, status := learningController(g)
+	store, e := NewProfileStore(g.State, true)
+	if e != nil {
+		return wire.Detail{}, e
+	}
+	defer store.Close()
+	if e = profileID(identity); e != nil {
+		return wire.Detail{}, e
+	}
+	result, e := store.Inspect(identity, machine, options)
+	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+	return result, e
+}
+func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.Detail, error) {
 	if e := profileID(identity); e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	request, e := ValidateLearningRequest(operation, value)
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	if e = g.Prepare(); e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	unlockScheduling, e := LockPrivate(g, "scheduling.lock")
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	defer unlockScheduling()
 	unlockLease, e := LockPrivate(g, "")
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	defer unlockLease()
 	store, e := NewProfileStore(g.State, false)
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	defer store.Close()
 	revision, _ := integer(request["revision"])
 	current, e := store.Revision()
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	if current != revision {
-		return nil, fmt.Errorf("Learning changed since you opened it; refresh before saving")
+		return wire.Detail{}, fmt.Errorf("Learning changed since you opened it; refresh before saving")
 	}
 	detail, e := store.Detail(identity, "")
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	if operation == "merge" {
 		if identity == text(request["targetId"]) {
-			return nil, fmt.Errorf("Choose a different profile to share learning with")
+			return wire.Detail{}, fmt.Errorf("Choose a different profile to share learning with")
 		}
 		if _, e = store.Detail(text(request["targetId"]), ""); e != nil {
-			return nil, e
+			return wire.Detail{}, e
 		}
 	}
 	if operation == "split" {
-		memberCount, _ := integer(obj(detail["profile"])["memberCount"])
 		found := false
-		for _, raw := range list(detail["members"]) {
-			found = found || text(obj(raw)["family"]) == text(request["family"])
+		for _, member := range detail.Members {
+			found = found || member.Family == text(request["family"])
 		}
-		if memberCount < 2 || (!boolean(obj(detail["truncated"])["members"]) && !found) {
-			return nil, fmt.Errorf("Choose a member family from a shared profile to separate")
+		if detail.Profile.MemberCount < 2 || (!detail.Truncated.Members && !found) {
+			return wire.Detail{}, fmt.Errorf("Choose a member family from a shared profile to separate")
 		}
 	}
 	if operation == "combine" {
 		if e = store.CheckCombine(identity, revision, request["profileIds"].([]string), request["families"].([]string)); e != nil {
-			return nil, e
+			return wire.Detail{}, e
 		}
 	}
 	if e = invalidateLearningAdmissions(g); e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
 	switch operation {
 	case "edit":
@@ -224,11 +244,13 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (Object,
 		identity, e = store.Split(identity, text(request["family"]), revision)
 	case "reset":
 		e = store.Reset(identity, revision)
+	case "significance":
+		e = store.Pin(identity, revision, text(request["feature"]), text(request["pin"]))
 	}
 	if e != nil {
-		return nil, e
+		return wire.Detail{}, e
 	}
-	return LearningInspect(g, identity, 0, 100, "")
+	return LearningInspect(g, identity, ProfileDetailOptions{MemberLimit: 256})
 }
 
 // Callers hold scheduling.lock and lease.lock, and have checked the revision.
@@ -368,7 +390,7 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 		return fail(fmt.Errorf("A workload profile operation is required"))
 	}
 	operation := args[0]
-	if !containsString([]string{"list", "show", "edit", "merge", "combine", "split", "reset", "regroup"}, operation) {
+	if !containsString([]string{"list", "show", "edit", "merge", "combine", "split", "reset", "regroup", "significance"}, operation) {
 		return fail(fmt.Errorf("Invalid workload profile operation"))
 	}
 	identity, query := "", ""
@@ -427,19 +449,20 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 			}
 			return fail(fmt.Errorf("Invalid workload regroup argument"))
 		}
-		if operation == "list" && (arg == "--other-projects" || arg == "--hierarchy") {
+		if operation == "list" && (arg == "--other-projects" || arg == "--hierarchy" || arg == "--significant") {
 			if seenCatalogOptions[arg] {
 				return fail(fmt.Errorf("Duplicate workload profile option"))
 			}
 			seenCatalogOptions[arg] = true
 			catalog.Filter.OtherProjects = catalog.Filter.OtherProjects || arg == "--other-projects"
 			catalog.Hierarchy = catalog.Hierarchy || arg == "--hierarchy"
+			catalog.Filter.Significant = catalog.Filter.Significant || arg == "--significant"
 			continue
 		}
 		if operation == "list" {
 			key, value, attached := strings.Cut(arg, "=")
-			if containsString([]string{"--offset", "--limit", "--query", "--project", "--operation"}, key) {
-				if (key == "--project" || key == "--operation") && seenCatalogOptions[key] {
+			if containsString([]string{"--offset", "--limit", "--query", "--project", "--operation", "--tool", "--confidence"}, key) {
+				if key != "--offset" && key != "--limit" && key != "--query" && seenCatalogOptions[key] {
 					return fail(fmt.Errorf("Duplicate workload profile option"))
 				}
 				seenCatalogOptions[key] = true
@@ -464,15 +487,11 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 					}
 				case "--query":
 					query = value
-				case "--project", "--operation":
+				case "--project", "--operation", "--tool", "--confidence":
 					if value == "" {
 						return fail(fmt.Errorf("Invalid workload %s filter", strings.TrimPrefix(key, "--")))
 					}
-					if key == "--project" {
-						catalog.Filter.Project = value
-					} else {
-						catalog.Filter.Operation = value
-					}
+					*map[string]*string{"--project": &catalog.Filter.Project, "--operation": &catalog.Filter.Operation, "--tool": &catalog.Filter.Tool, "--confidence": &catalog.Filter.Confidence}[key] = value
 				}
 				continue
 			}
@@ -490,7 +509,7 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 	if operation != "list" && operation != "regroup" && identity == "" {
 		return fail(fmt.Errorf("A workload profile identity is required"))
 	}
-	var result Object
+	var result any
 	var e error
 	if operation == "regroup" {
 		var request Object

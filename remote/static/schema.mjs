@@ -3,7 +3,7 @@ import { z } from "./vendor/zod.mjs";
 const integer = z.number().int();
 const timestamp = z.iso.datetime({ offset: true });
 const nonnegative = z.number().nonnegative();
-export const schedulingModeSchema = z.literal(["fixed", "shadow", "adaptive"]);
+export const schedulingModeSchema = z.literal(["fixed", "adaptive"]);
 const hostSchema = z.object({
   sampledAt: nonnegative, totalMemoryBytes: integer.positive(), availableMemoryBytes: integer.nonnegative(),
   cpuCores: integer.positive(), cpuBusyCores: nonnegative,
@@ -14,7 +14,7 @@ const hostSchema = z.object({
 export const predictionSchema = z.object({
   memoryBytes: integer.nonnegative(), cpuCores: nonnegative, durationSeconds: nonnegative.nullable(),
   samples: integer.nonnegative(), confidence: z.literal(["unknown", "low", "medium", "high"]),
-  source: z.literal(["variant", "family", "prior"]),
+  source: z.literal(["variant", "family", "prior"]), familySamples: integer.nonnegative().optional(),
 });
 const identitySchema = z.string().regex(/^[0-9a-f]{64}$/);
 const labelSchema = z.string().min(1).max(120);
@@ -59,16 +59,26 @@ export const pluginSchema = z.object({
   name: z.string().min(1).max(64), loaded: z.boolean(), error: z.string().max(4096).nullable(),
   warning: z.string().max(4096).nullable().optional(), lanes: z.array(laneNameSchema).max(8),
 });
+const hogSchema = z.object({
+  category: z.literal(["containers", "simulators", "agents", "browsers", "ides", "other", "queue"]),
+  cpuCores: nonnegative, memoryBytes: integer.nonnegative(), name: z.string().min(1).max(255),
+  processes: integer.positive(), suggestion: z.string().max(256).optional(),
+});
 export const snapshotSchema = z.object({
   updatedAt: timestamp,
   queue: z.object({
     status: z.string().min(1), limit: integer.min(1).max(8),
     running: integer.nonnegative(), waiting: integer.nonnegative(), legacyOccupied: z.boolean(),
+    // Set only while a drain closes intake, or when its file cannot be trusted.
+    drainUntil: z.string().max(64).optional(), drainError: z.string().max(4096).optional(),
   }),
   jobs: z.array(jobSchema).max(10000),
   scheduler: z.object({
     mode: schedulingModeSchema, available: z.boolean(), reason: z.string(),
-    updatedAt: timestamp.nullable(), host: hostSchema.nullable(),
+    updatedAt: timestamp.nullable(), host: hostSchema.nullable(), hogs: z.array(hogSchema).max(8).optional(),
+    // Absent from controllers that predate the swap brake.
+    brake: z.object({ engaged: z.boolean(), reason: z.string() }).nullable().optional(),
+    floorOverHeadroom: z.boolean().optional(),
   }).optional(),
   lanes: z.array(laneSchema).max(512).optional(),
   plugins: z.array(pluginSchema).max(64).optional(),
@@ -87,13 +97,21 @@ export function eligible(job, action) {
 }
 
 const operationSchema = z.literal(["tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"]);
+const featureSchema = z.string().regex(/^(flag:-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}|scope:(all|subset)|script:[A-Za-z0-9:_.-]{1,40}|cache:(cold|warm))$/);
+const featuresSchema = z.array(featureSchema).max(32);
+const significanceSchema = z.object({
+  feature: featureSchema, significant: z.boolean(), oneWorkload: z.boolean(), pinned: z.literal(["significant", "ignored"]).nullable(),
+  differences: z.array(z.object({ metric: z.literal(["memory", "cpu", "duration"]), ratio: z.number().positive(),
+    runs: integer.nonnegative(), median: z.number().nonnegative(), otherRuns: integer.nonnegative(), otherMedian: z.number().nonnegative() })).max(3),
+});
 const profileSchema = z.object({
   id: identitySchema, label: labelSchema, memberCount: integer.nonnegative(), variantCount: integer.nonnegative(),
   successCount: integer.nonnegative(), incompleteCount: integer.nonnegative(), peakMemoryBytes: integer.nonnegative(),
   peakCpuCores: nonnegative, lastRunAt: nonnegative.nullable(), memoryFloorBytes: integer.positive().max(2 ** 50).nullable(),
   cpuFloorCores: z.number().positive().max(1024).nullable(),
   // Absent from daemons that predate project grouping.
-  project: z.string().min(1).max(120).optional(), operation: operationSchema.optional(),
+  project: z.string().min(1).max(120).optional(), operation: operationSchema.optional(), tool: z.string().max(32).optional(),
+  confidence: z.literal(["unknown", "low", "medium", "high"]).optional(), significantFeatures: z.array(featureSchema).max(256).optional(),
 });
 const controllerFields = {
   controllerAppliedRevision: integer.nonnegative().nullable(), controllerStatus: z.string().max(4096),
@@ -113,6 +131,7 @@ export const profileHierarchySchema = z.object({
 export const profileDetailSchema = z.object({
   revision: integer.nonnegative(), profile: profileSchema, ...controllerFields,
   members: z.array(z.object({ family: identitySchema, label: labelSchema, project: z.string().max(120), executable: z.string().max(120),
+    features: featuresSchema.optional(), operation: operationSchema.optional(), tool: z.string().max(32).optional(),
     measurements: z.object({ variantCount: integer.nonnegative(), successCount: integer.nonnegative(), incompleteCount: integer.nonnegative(),
       peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative, lastRunAt: nonnegative.nullable() }).optional(),
   })).max(256),
@@ -122,7 +141,28 @@ export const profileDetailSchema = z.object({
     incompleteCount: integer.nonnegative(), lastRunAt: nonnegative.nullable(), peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative })).max(256),
   runs: z.array(z.object({ id: z.string().min(1).max(128), family: identitySchema, variant: identitySchema, machine: identitySchema,
     sampledAt: nonnegative, memoryBytes: integer.nonnegative(), cpuCores: nonnegative, cpuSeconds: nonnegative,
-    durationSeconds: nonnegative, success: z.boolean() })).max(100),
+    durationSeconds: nonnegative, success: z.boolean(), features: featuresSchema.optional() })).max(100),
   prediction: predictionSchema.nullable(), predictionMachine: identitySchema.nullable(),
+  significance: z.array(significanceSchema).max(256).optional(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
+});
+const headroomSchema = integer.min(5).max(50);
+// `agent-heavy settings get`: the headroom, in percent.
+export const settingsSchema = z.object({ "headroom.cpu": headroomSchema, "headroom.memory": headroomSchema });
+// `agent-heavy advice --json`.
+export const adviceSchema = z.object({
+  action: z.literal(["raise", "lower", "keep"]), limit: integer.min(1).max(8).nullable(),
+  otherAppsPressure: z.boolean(), reason: z.string().max(4096),
+  signals: z.object({
+    finishedJobs: integer.nonnegative(), fullShare: nonnegative.max(1), kills: integer.nonnegative(),
+    minutesAtLimit: integer.nonnegative(), otherPressureShare: nonnegative.max(1),
+    queueKills: integer.nonnegative(), queuePressureShare: nonnegative.max(1), waitSeconds: nonnegative,
+  }),
+});
+// The regroup preview or result the CLI prints; the dashboard does not call it yet.
+export const profileRegroupSchema = z.object({
+  revision: integer.nonnegative(), profilesBefore: integer.nonnegative(), profilesAfter: integer.nonnegative(),
+  familiesGrouped: integer.nonnegative(), applied: z.boolean(),
+  groups: z.array(z.object({ id: identitySchema, label: labelSchema, memberCount: integer.positive(),
+    successCount: integer.nonnegative(), incompleteCount: integer.nonnegative() })),
 });

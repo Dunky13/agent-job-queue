@@ -18,9 +18,6 @@ import (
 // and has already verified commands, loaded ownership and a drained queue.
 func (install *installer) managedBackupLegacyDefinitions(plan *managedPlan) error {
 	for label, expected := range plan.legacy {
-		if label == "io.went.agent-queue" && plan.orphanedMenu {
-			continue // Its historical cask already removed the definition.
-		}
 		filename := filepath.Join(install.launch, label+".plist")
 		raw, err := readOwnedFile(filename, 16384)
 		if err != nil {

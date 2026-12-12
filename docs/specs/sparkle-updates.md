@@ -13,7 +13,7 @@ This work ships as stacked pull requests, merged in this order:
 - Follow `AGENTS.md` and `CONTRIBUTING.md`: Conventional Commits, signed commits with DCO sign-off, no em dashes, and no machine-local paths.
 - Run heavy validation through `agent-heavy run --label '...' -- <cmd>`, with at most 2 Go workers (`-p 2`).
 - Keep `agent-job-queue.json` and the ZIP and DMG asset names unchanged; only `agent-job-queue.rb` is dropped from the publish script's `names=(...)` list. Installed builds use them for their last manual hop to the first Sparkle build.
-- Keep the signing, notarization, checkpoint and resume flow fail-closed. Don't weaken any existing test or check. Update tests that pin shapes you deliberately change, such as `internal/tooling/workflow_test.go`.
+- Keep the signing, notarization, checkpoint and resume flow fail-closed. Don't weaken any existing test or check. Update tests that pin shapes you deliberately change, such as `internal/tooling/workflow_test.go`. (Superseded by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md): the checkpoint, resume and recovery tooling is gone.)
 - Where docs or tests contradict this spec, update them to match. That includes every statement that the updater never writes into Applications, that it quarantines its copy, that it delivers to Downloads, or that `agent-heavy updates` exists.
 
 ## A: Sparkle in the app
@@ -41,6 +41,8 @@ This work ships as stacked pull requests, merged in this order:
 
 ### Signing (`scripts/macos-signing.sh` and resume/checkpoint state)
 
+The resume and checkpoint state named here was removed by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md).
+
 - Sign inside-out, with hardened runtime and a timestamp and without `--deep`. The order is:
   1. `Sparkle.framework/Versions/B/Autoupdate`.
   2. `Sparkle.framework/Versions/B/Updater.app`.
@@ -48,7 +50,7 @@ This work ships as stacked pull requests, merged in this order:
   4. The existing helpers.
   5. The app.
 - Ad hoc local signing follows the same order.
-- If the checkpoint or resume state lists signed executables, add these entries.
+- If the checkpoint or resume state lists signed executables, add these entries. (Superseded by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md): the checkpoint, resume and recovery tooling is gone.)
 
 ### Verification (`queue-tool verify-app` and its tests)
 
@@ -63,7 +65,7 @@ This work ships as stacked pull requests, merged in this order:
   - It is not running in preview mode.
 - The **About and updates** window keeps the version display and gets a **Check for Updates…** button bound to `canCheckForUpdates`. Untracked builds show why updates are unavailable and link to the releases page.
 - An `SPUUpdaterDelegate` refuses checks and installs (`updater(_:mayPerform:)` throws) while the incomplete-installation marker exists. Reuse the existing marker check.
-- Drain before installing, and only when the queue is idle, on the user-initiated relaunch path only (`updater(_:shouldPostponeRelaunchForUpdate:untilInvokingBlock:)`). `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)` returns false and never calls its block, so Sparkle installs on a real quit and never restarts the app mid-session (owner decision):
+- **Superseded by [ADR 0005](../adr/0005-update-readopts-running-jobs.md):** the idle gate below no longer applies. An update drains intake, prepares an update restart and installs without waiting for the queue, and running jobs are re-adopted; see `docs/updates.md`. Original text: drain before installing, and only when the queue is idle, on the user-initiated relaunch path only (`updater(_:shouldPostponeRelaunchForUpdate:untilInvokingBlock:)`). `updater(_:willInstallUpdateOnQuit:immediateInstallationBlock:)` returns false and never calls its block, so Sparkle installs on a real quit and never restarts the app mid-session (owner decision):
   - The app runs the bundled `agent-heavy drain --for 4h`, reads back the resulting `queue.drainUntil` from `status --json`, and writes a private marker (0600 in a 0700 directory, never following links) holding that exact `drainUntil` and whether the queue was already paused. Then it checks idle again and calls the install block.
   - If the drain fails, it logs the failure and still proceeds, because the drain only protects callers.
   - The relaunch is held by an update gate (`QueueUpdateGate`). Sparkle's callback returns true at once and the gate calls the install block at most once. Idle is exactly the condition `drain --wait` uses (every task Done and no cleanup receipt), read once by `agent-heavy idle --json`, which prints `{"idle":bool,"unfinished":N,"cleanupPending":N}`. A failed check counts as not idle and is logged.
@@ -83,7 +85,7 @@ This work ships as stacked pull requests, merged in this order:
 
 ### Docs
 
-- Rewrite `docs/updates.md`, and regenerate `docs/updates.html` the way the other docs are generated.
+- Rewrite `docs/updates.md`.
 - Update `docs/upgrade-recovery.md`.
 - Add a handoff in `docs/handoffs/sparkle-updates.md`.
 
@@ -95,8 +97,8 @@ This work ships as stacked pull requests, merged in this order:
 - Updater not created for untracked or preview builds.
 - Delegate refuses while the marker exists.
 - Undrain runs only with the flow's marker.
-- Idle queue installs once, after the drain and a second idle check.
-- Later keeps the block held and deferred; Install Update asks again through the gate; a lapsed drain is re-closed while waiting; an undrain while waiting is honoured; a new session replaces a held block; an ended session releases its drain; an operator's drain is kept unmarked; a failed drain keeps waiting; Install Now during an in-flight begin leaves one drain and a matching marker.
+- **Superseded by ADR 0005 (the idle gate is gone):** Idle queue installs once, after the drain and a second idle check.
+- **Superseded by ADR 0005 (the idle gate is gone):** Later keeps the block held and deferred; Install Update asks again through the gate; a lapsed drain is re-closed while waiting; an undrain while waiting is honoured; a new session replaces a held block; an ended session releases its drain; an operator's drain is kept unmarked; a failed drain keeps waiting; Install Now during an in-flight begin leaves one drain and a matching marker.
 - Busy queue: each alert choice; Later never installs or drains; Update When Idle drains only before the install; Drain and Update drains first.
 - A queue busy again after the drain keeps waiting; a failed check keeps waiting; Install Now installs once; the install block never runs twice.
 
@@ -119,7 +121,7 @@ This work ships as stacked pull requests, merged in this order:
 6. Deploy with SHA-pinned `actions/upload-pages-artifact` and `actions/deploy-pages`. Use job permissions `pages: write` and `id-token: write`, plus `contents: read`, in the `github-pages` environment. Pass the Sparkle secret only to the signing step.
 7. Read back: the live `latest.json` names this build, and the live `appcast.xml` parses and verifies against the public key. Retry the readback for a bounded time to allow for Pages propagation.
 
-- `scripts/distribution-recover.sh` classifies the renamed job as `delivery` and keeps accepting the old job names for historical runs.
+- `scripts/distribution-recover.sh` classifies the renamed job as `delivery` and keeps accepting the old job names for historical runs. (Superseded by [ADR 0010](../adr/0010-notarize-only-with-notarytool.md): the checkpoint, resume and recovery tooling is gone.)
 - The workflow-shape and secret-leak tests are updated for the new job.
 
 ### Docs

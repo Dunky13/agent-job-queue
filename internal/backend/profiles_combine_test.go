@@ -70,12 +70,12 @@ func TestProfileCombineGroupsAndRunWorkloadsAtomicallyPreservesHistory(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile := obj(next["profile"])
-	if metric(profile["memberCount"]) != 5 || metric(profile["successCount"]) != 5 || metric(profile["memoryFloorBytes"]) != 8*GiB || metric(profile["cpuFloorCores"]) != 4 || profile["label"] != "Destination" {
+	profile := next.Profile
+	if profile.MemberCount != 5 || profile.SuccessCount != 5 || valueOf(profile.MemoryFloorBytes) != 8*GiB || valueOf(profile.CPUFloorCores) != 4 || profile.Label != "Destination" {
 		t.Fatal("Combined summary lost members, floors or destination naming", profile)
 	}
 	remaining, err := s.Detail(family(3), "")
-	if err != nil || metric(obj(remaining["profile"])["memberCount"]) != 1 || metric(obj(remaining["profile"])["memoryFloorBytes"]) != 8*GiB {
+	if err != nil || remaining.Profile.MemberCount != 1 || valueOf(remaining.Profile.MemoryFloorBytes) != 8*GiB {
 		t.Fatal("Unselected sibling or source floor was lost", remaining, err)
 	}
 	current, _ := s.Revision()
@@ -174,7 +174,7 @@ func TestProfileCombinePinsAnAutomaticGroupRemainder(t *testing.T) {
 		t.Fatal(err)
 	}
 	remainder, err := store.Detail(text(original["id"]), "")
-	if err != nil || metric(obj(remainder["profile"])["memberCount"]) != 1 {
+	if err != nil || remainder.Profile.MemberCount != 1 {
 		t.Fatal("Automatic learning added a new member to the corrected remainder", remainder, err)
 	}
 	sibling, _ := store.Match(newSibling)

@@ -1,0 +1,51 @@
+{
+  "suggestions": [
+    {
+      "groups": [
+        "g1",
+        "g2"
+      ],
+      "kind": "merge",
+      "rationale": "Same peak memory.",
+      "title": "Share learning"
+    },
+    {
+      "groups": [
+        "g1"
+      ],
+      "kind": "split",
+      "rationale": "Uses more memory.",
+      "title": "Separate",
+      "workload": "w1"
+    },
+    {
+      "groups": [
+        "g3"
+      ],
+      "kind": "label",
+      "label": "Go tests",
+      "rationale": "Clearer.",
+      "title": "Rename"
+    },
+    {
+      "kind": "limit",
+      "limit": 2,
+      "rationale": "Memory pressure.",
+      "title": "Lower the limit"
+    },
+    {
+      "cpuPercent": 15,
+      "kind": "headroom",
+      "memoryPercent": 25,
+      "rationale": "Swap.",
+      "title": "Keep more free"
+    },
+    {
+      "kind": "note",
+      "rationale": "Close tabs.",
+      "title": "\u003cb\u003eBrowser\u003c/b\u003e"
+    }
+  ],
+  "summary": "Two groups look alike.",
+  "version": 1
+}

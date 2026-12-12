@@ -22,3 +22,6 @@ bash "$root/native/tests/build-test.sh" "$temporary/LearningTests" "$root/native
 
 bash "$root/native/tests/build-test.sh" "$temporary/TransportTests" "$root/native/tests/TransportTests.swift"
 "$temporary/TransportTests"
+
+bash "$root/native/tests/build-test.sh" "$temporary/AssistTests" "$root/native/tests/AssistTests.swift"
+"$temporary/AssistTests"

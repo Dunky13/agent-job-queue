@@ -27,7 +27,7 @@ type Object = map[string]any
 const ToolPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 const MaxParallel = 8
 
-var overrides = []string{"AGENT_HEAVY_CONFIG", "AGENT_HEAVY_STATE", "AGENT_HEAVY_LEGACY_SLOT", "AGENT_HEAVY_PUEUE"}
+var overrides = []string{"AGENT_HEAVY_CONFIG", "AGENT_HEAVY_STATE", "AGENT_HEAVY_LEGACY_SLOT"}
 
 func obj(value any) Object { result, _ := value.(map[string]any); return result }
 func list(value any) []any {
@@ -311,7 +311,7 @@ func LeaseSlot(state string) (string, error) {
 	return value, nil
 }
 func (g *Gate) Prepare() error {
-	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "run"), filepath.Join(g.State, "logs")} {
+	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "resource-usage"), filepath.Join(g.State, "run"), filepath.Join(g.State, "logs")} {
 		if err := privateDirectory(path); err != nil {
 			return err
 		}

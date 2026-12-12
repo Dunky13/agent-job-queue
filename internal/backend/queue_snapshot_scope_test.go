@@ -103,7 +103,7 @@ func TestSnapshotScopeRefusesInvalidValues(t *testing.T) {
 
 func TestQueueMutationReplyLeavesOutHistory(t *testing.T) {
 	d := scopedDaemon(t)
-	snapshot, err := d.g.QueueControl("hold", Object{"id": 4})
+	snapshot, err := d.g.QueueControl("cancel", Object{"id": 4})
 	if err != nil {
 		t.Fatal(err)
 	}

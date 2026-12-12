@@ -224,7 +224,7 @@ func (c *queueClient) wait(t *testing.T, expected int) string {
 		}
 		return c.out.String()
 	case <-time.After(20 * time.Second):
-		t.Fatal("private queue client did not finish")
+		t.Fatalf("private queue client did not finish; output=%q errors=%q", c.out.String(), c.errors.String())
 		return ""
 	}
 }
@@ -450,9 +450,14 @@ func TestRealDaemonLimitAndStartOverrideIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.wait(t, 0)
-	limit, err := PersistedLimit(f.gate)
-	if err != nil || limit != 1 {
-		t.Fatal("limit not persisted", limit, err)
+	store, err := openQueueStore(f.gate.State, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	settings, err := store.settings()
+	if limit, ok := integer(settings["parallel_tasks"]); err != nil || !ok || limit != 1 {
+		t.Fatal("limit not persisted", settings, err)
 	}
 }
 
