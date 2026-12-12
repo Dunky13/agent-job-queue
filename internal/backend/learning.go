@@ -19,7 +19,7 @@ import (
 const maxLearningInput = 16384
 
 func ValidateLearningRequest(operation string, value Object) (Object, error) {
-	fields := map[string][]string{"edit": {"revision", "label", "memoryFloorBytes", "cpuFloorCores"}, "merge": {"revision", "targetId"}, "combine": {"revision", "profileIds", "families"}, "split": {"revision", "family"}, "reset": {"revision", "confirm"}}
+	fields := map[string][]string{"edit": {"revision", "label", "memoryFloorBytes", "cpuFloorCores"}, "merge": {"revision", "targetId"}, "combine": {"revision", "profileIds", "families"}, "split": {"revision", "family"}, "reset": {"revision", "confirm"}, "significance": {"revision", "feature", "pin"}}
 	expected, ok := fields[operation]
 	if !ok || value == nil || len(value) != len(expected) {
 		return nil, fmt.Errorf("Invalid workload correction fields")
@@ -55,6 +55,13 @@ func ValidateLearningRequest(operation string, value Object) (Object, error) {
 			if !ok || n <= 0 || n > 1024 {
 				return nil, fmt.Errorf("Minimum CPU must be greater than zero and no greater than 1024 cores")
 			}
+		}
+	} else if operation == "significance" {
+		if !profileFeatureName.MatchString(text(value["feature"])) {
+			return nil, fmt.Errorf("Invalid workload feature")
+		}
+		if value["pin"] != nil && value["pin"] != pinSignificant && value["pin"] != pinIgnored {
+			return nil, fmt.Errorf(`A significance pin is "significant", "ignored" or null`)
 		}
 	} else if operation == "merge" {
 		if e := profileID(text(value["targetId"])); e != nil {
@@ -136,7 +143,7 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 	if identity != "" {
 		return learningDetail(g, identity, options)
 	}
-	_, applied, status := learningController(g)
+	machine, applied, status := learningController(g)
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {
 		return nil, e
@@ -150,6 +157,7 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 		result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
 		return result, e
 	}
+	catalog.Filter.Machine = machine
 	result, e := store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
 	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
 	return result, e
@@ -245,6 +253,8 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.De
 		identity, e = store.Split(identity, text(request["family"]), revision)
 	case "reset":
 		e = store.Reset(identity, revision)
+	case "significance":
+		e = store.Pin(identity, revision, text(request["feature"]), text(request["pin"]))
 	}
 	if e != nil {
 		return wire.Detail{}, e
@@ -389,7 +399,7 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 		return fail(fmt.Errorf("A workload profile operation is required"))
 	}
 	operation := args[0]
-	if !containsString([]string{"list", "show", "edit", "merge", "combine", "split", "reset", "regroup"}, operation) {
+	if !containsString([]string{"list", "show", "edit", "merge", "combine", "split", "reset", "regroup", "significance"}, operation) {
 		return fail(fmt.Errorf("Invalid workload profile operation"))
 	}
 	identity, query := "", ""
@@ -448,19 +458,20 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 			}
 			return fail(fmt.Errorf("Invalid workload regroup argument"))
 		}
-		if operation == "list" && (arg == "--other-projects" || arg == "--hierarchy") {
+		if operation == "list" && (arg == "--other-projects" || arg == "--hierarchy" || arg == "--significant") {
 			if seenCatalogOptions[arg] {
 				return fail(fmt.Errorf("Duplicate workload profile option"))
 			}
 			seenCatalogOptions[arg] = true
 			catalog.Filter.OtherProjects = catalog.Filter.OtherProjects || arg == "--other-projects"
 			catalog.Hierarchy = catalog.Hierarchy || arg == "--hierarchy"
+			catalog.Filter.Significant = catalog.Filter.Significant || arg == "--significant"
 			continue
 		}
 		if operation == "list" {
 			key, value, attached := strings.Cut(arg, "=")
-			if containsString([]string{"--offset", "--limit", "--query", "--project", "--operation"}, key) {
-				if (key == "--project" || key == "--operation") && seenCatalogOptions[key] {
+			if containsString([]string{"--offset", "--limit", "--query", "--project", "--operation", "--tool", "--confidence"}, key) {
+				if key != "--offset" && key != "--limit" && key != "--query" && seenCatalogOptions[key] {
 					return fail(fmt.Errorf("Duplicate workload profile option"))
 				}
 				seenCatalogOptions[key] = true
@@ -485,15 +496,11 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 					}
 				case "--query":
 					query = value
-				case "--project", "--operation":
+				case "--project", "--operation", "--tool", "--confidence":
 					if value == "" {
 						return fail(fmt.Errorf("Invalid workload %s filter", strings.TrimPrefix(key, "--")))
 					}
-					if key == "--project" {
-						catalog.Filter.Project = value
-					} else {
-						catalog.Filter.Operation = value
-					}
+					*map[string]*string{"--project": &catalog.Filter.Project, "--operation": &catalog.Filter.Operation, "--tool": &catalog.Filter.Tool, "--confidence": &catalog.Filter.Confidence}[key] = value
 				}
 				continue
 			}

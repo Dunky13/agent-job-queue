@@ -3,6 +3,7 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"math"
 	"sort"
 	"strconv"
@@ -54,7 +55,7 @@ func (s *ProfileStore) Prediction(identity Object, machine string) (Object, erro
 	var result Object
 	e := s.connection(false, func(c profileSQL) error {
 		var err error
-		result, err = profilePrediction(c, text(identity["family"]), text(identity["family"]), text(identity["variant"]), profileDigest([]any{"machine-v1", machine}))
+		result, err = profilePrediction(c, text(identity["family"]), text(identity["family"]), text(identity["variant"]), profileDigest([]any{"machine-v1", machine}), nil)
 		return err
 	})
 	return result, e
@@ -62,7 +63,7 @@ func (s *ProfileStore) Prediction(identity Object, machine string) (Object, erro
 
 // profilePrediction estimates family within member's group. An empty family is
 // a workload the group has not seen, which is what a group estimate describes.
-func profilePrediction(c profileSQL, member, family, variant, machine string) (Object, error) {
+func profilePrediction(c profileSQL, member, family, variant, machine string, candidate []string) (Object, error) {
 	families, operator, e := profilePredictionGroup(c, member)
 	if e != nil {
 		return nil, e
@@ -88,7 +89,7 @@ func profilePrediction(c profileSQL, member, family, variant, machine string) (O
 		envelopes = append(envelopes, retained...)
 	}
 	runArgs := append(append([]any{}, args...), resourceNow()-90*profileDay)
-	runs, e := profileRows(c, "SELECT * FROM runs WHERE machine=? AND family IN ("+placeholders+") AND sampled>=?", runArgs...)
+	runs, e := profileRunRows(c, " WHERE machine=? AND family IN ("+placeholders+") AND sampled>=?", runArgs...)
 	if e != nil {
 		return nil, e
 	}
@@ -99,11 +100,18 @@ func profilePrediction(c profileSQL, member, family, variant, machine string) (O
 			return nil, e
 		}
 	}
-	return profileEstimate(family, variant, operator, envelopes, runs, floors), nil
+	// An unregistered workload has no group row, so no pins.
+	pins, e := profilePins(c, text(operator["id"]))
+	if e != nil {
+		return nil, e
+	}
+	return profileEstimate(family, variant, operator, envelopes, runs, floors, profileSignificantFeatures(runs, pins), candidate), nil
 }
 
 // profileEstimate is shared by individual reads and a collection's batched snapshot.
-func profileEstimate(family, variant string, operator Object, envelopes, runs, floors []Object) Object {
+// significant lists the group's features estimates may not borrow across, and
+// candidate the features of the job being estimated, nil when unknown.
+func profileEstimate(family, variant string, operator Object, envelopes, runs, floors []Object, significant []wire.Significance, candidate []string) Object {
 	now := resourceNow()
 	exact := []Object{}
 	sibling := false
@@ -138,6 +146,25 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 	selected := envelopes
 	if !borrowing && len(exact) > 0 {
 		selected = exact
+	}
+	// A significant parameter stops borrowing across it: only siblings that share
+	// it count, and with three of those their runs alone set the estimate.
+	// A group estimate has no family, so it describes every sibling.
+	if narrowing := profileNarrowing(runs, significant, candidate); len(narrowing) > 0 && family != "" {
+		matched := profileMatchedRuns(runs, narrowing, candidate)
+		// Each feature has two workloads behind it, but their intersection may not.
+		if profileGuarded(significant, narrowing) && profileFamilies(matched) < 2 {
+			matched = nil
+		}
+		familySamples = 0
+		for _, row := range matched {
+			if metric(row["sampled"]) >= now-30*profileDay {
+				familySamples++
+			}
+		}
+		if !useExact && len(matched) >= minimumMatchedRuns {
+			selected = append(append([]Object{}, exact...), matched...)
+		}
 	}
 	source := "prior"
 	if useExact {
@@ -203,10 +230,8 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 		}
 	}
 	confidence := "low"
-	if useExact && recent >= 12 {
-		confidence = "high"
-	} else if useExact && recent >= 5 {
-		confidence = "medium"
+	if useExact {
+		confidence = profileExactConfidence(recent)
 	}
 	if age > 30*profileDay || (latest != nil && metric(latest["success"]) == 0) {
 		confidence = "low"
@@ -218,7 +243,6 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 	// Confident estimates may run above the parallel limit. An exact estimate
 	// needs medium or high confidence. A family estimate needs five recent
 	// successful sibling runs and a candidate whose latest run did not fail.
-	// shortcut: sibling runs are not yet filtered by significant parameters; that arrives with parameter significance.
 	confident := confidence == "medium" || confidence == "high" || source == "family" && familySamples >= 5 && (latest == nil || metric(latest["success"]) != 0)
 	return Object{"memoryBytes": profileCeilInteger(memory), "cpuCores": max(profileRoundedCPU(cpu), minimumCPU), "durationSeconds": duration, "samples": samples, "familySamples": familySamples, "confidence": confidence, "confident": confident, "source": source}
 }
@@ -264,6 +288,24 @@ func (s *ProfileStore) Record(runToken string, identity Object, machine string, 
 	if complete && exitCode != nil && *exitCode == 0 && memory > 0 && values["durationSeconds"] > 0 {
 		success = 1
 	}
+	var features any
+	if list := profileFeatureList(metrics["features"]); list != nil {
+		encoded, e := json.Marshal(list)
+		if e != nil {
+			return e
+		}
+		features = string(encoded)
+	}
+	optional := func(key string) any {
+		if n, ok := number(metrics[key]); ok && n > 0 && !math.IsInf(n, 0) {
+			return n
+		}
+		return nil
+	}
+	var code any
+	if exitCode != nil {
+		code = *exitCode
+	}
 	return s.connection(true, func(c profileSQL) error {
 		reset, e := profileRow(c, "SELECT sampled FROM learning_resets WHERE family=?", family)
 		if e != nil {
@@ -288,6 +330,12 @@ func (s *ProfileStore) Record(runToken string, identity Object, machine string, 
 		if e = profileExec(c, "DELETE FROM runs WHERE token IN (SELECT token FROM runs ORDER BY sampled DESC LIMIT -1 OFFSET ?)", maxProfileRuns); e != nil {
 			return e
 		}
+		if e = profileExec(c, `INSERT INTO run_details VALUES (?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET features=COALESCE(excluded.features,features),created=COALESCE(excluded.created,created),started=COALESCE(excluded.started,started),code=COALESCE(excluded.code,code)`, hashedToken, features, optional("created"), optional("started"), code); e != nil {
+			return e
+		}
+		if e = profileExec(c, "DELETE FROM run_details WHERE token NOT IN (SELECT token FROM runs)"); e != nil {
+			return e
+		}
 		overflow, e := profileRows(c, "SELECT * FROM envelopes ORDER BY sampled DESC LIMIT -1 OFFSET ?", maxProfileEnvelopes)
 		if e != nil {
 			return e
@@ -304,6 +352,17 @@ func (s *ProfileStore) Record(runToken string, identity Object, machine string, 
 		// one never seen. Kept as a machine floor, it only ever raised every estimate.
 		return profileExec(c, "DELETE FROM learning_retained WHERE rowid IN (SELECT rowid FROM learning_retained ORDER BY sampled DESC LIMIT -1 OFFSET ?)", maxRetainedEnvelopes)
 	})
+}
+
+// profileExactConfidence grades an exact variant by its recent successes.
+func profileExactConfidence(recent int) string {
+	switch {
+	case recent >= 12:
+		return "high"
+	case recent >= 5:
+		return "medium"
+	}
+	return "low"
 }
 
 func profileCeilInteger(value float64) any {

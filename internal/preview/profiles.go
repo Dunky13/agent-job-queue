@@ -23,14 +23,15 @@ func learningProfiles() map[string]*wire.Detail {
 			if index == 0 {
 				measurements = wire.Measurements{VariantCount: 1, SuccessCount: 5, IncompleteCount: 1, PeakMemoryBytes: 1610612736, PeakCPUCores: 1.5, LastRunAt: new(1792404000.0)}
 			}
-			members = append(members, wire.Member{Family: family, Label: fmt.Sprintf("%s task %d", label, index+1), Project: project, Executable: "go", Measurements: measurements})
+			members = append(members, wire.Member{Family: family, Label: fmt.Sprintf("%s task %d", label, index+1), Project: project, Executable: "go", Features: []string{"scope:all"}, Operation: operation, Tool: "go", Measurements: measurements})
 		}
 		return &wire.Detail{
 			Revision: 4,
-			Profile:  wire.Profile{ID: id, Label: label, Project: project, Operation: operation, MemberCount: len(members), VariantCount: 1, SuccessCount: 5, IncompleteCount: 1, PeakMemoryBytes: 1610612736, PeakCPUCores: 1.5, LastRunAt: new(1792404000.0)},
+			Profile:  wire.Profile{ID: id, Label: label, Project: project, Operation: operation, Tool: "go", Confidence: "unknown", SignificantFeatures: []string{}, MemberCount: len(members), VariantCount: 1, SuccessCount: 5, IncompleteCount: 1, PeakMemoryBytes: 1610612736, PeakCPUCores: 1.5, LastRunAt: new(1792404000.0)},
 			Members:  members, ControllerAppliedRevision: previewController(), ControllerStatus: previewControllerStatus,
 			Variants:          []wire.Variant{{ID: strings.Repeat("f", 64), Family: families[0], SuccessCount: 5, IncompleteCount: 1, LastRunAt: new(1792404000.0), PeakMemoryBytes: 1610612736, PeakCPUCores: 1.5}},
-			Runs:              []wire.Run{{ID: strings.Repeat("9", 64), Family: families[0], Variant: strings.Repeat("f", 64), Machine: strings.Repeat("2", 64), SampledAt: 1792404000, MemoryBytes: 1610612736, CPUCores: 1.5, CPUSeconds: 20, DurationSeconds: 15}},
+			Runs:              []wire.Run{{ID: strings.Repeat("9", 64), Family: families[0], Variant: strings.Repeat("f", 64), Machine: strings.Repeat("2", 64), SampledAt: 1792404000, MemoryBytes: 1610612736, CPUCores: 1.5, CPUSeconds: 20, DurationSeconds: 15, Features: []string{"scope:all"}}},
+			Significance:      []wire.Significance{},
 			Prediction:        &wire.GroupPrediction{MemoryBytes: 2147483648, CPUCores: 2, DurationSeconds: new(60.0), Confidence: "unknown", Source: "family"},
 			PredictionMachine: new(strings.Repeat("2", 64)),
 		}

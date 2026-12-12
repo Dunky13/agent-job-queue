@@ -43,15 +43,15 @@ The learning record of one job attempt: its peaks, duration, outcome and tags.
 _Avoid_: Sample, execution
 
 **Tag**:
-A derived or operator-set attribute of a workload or run, shown as a chip: project, operation, tool, parameter set or cache state.
+A derived attribute of a workload or run, shown as a chip: project, operation, tool, parameter set or cache state.
 _Avoid_: Label (a job's display name)
 
 **Parameter set**:
-The argument shape that tells sibling workloads in a group apart, such as a package path, a flag or a script name, stored without argument values.
+The argument shape that tells sibling workloads in a group apart, such as a package path, a flag or a script name, stored without argument values. The code calls its parts features.
 _Avoid_: Arguments, options
 
 **Significant parameter**:
-A tag value whose runs use measurably different memory, CPU or time than its siblings', so estimates stop borrowing across it.
+A feature whose runs use measurably different memory, CPU or time than the rest of the group, seen in more than one workload unless it is a cache state, or that the operator pinned as such, so estimates stop borrowing across it.
 _Avoid_: Important flag
 
 **Headroom**:

@@ -388,7 +388,10 @@ func (c *Controller) Tick() (Object, error) {
 				if endOK && metric(run["started"]) <= ended && ended <= resourceNow() {
 					run["durationSeconds"] = ended - metric(run["started"])
 				}
-				metrics := Object{"memoryBytes": run["peakMemoryBytes"], "cpuSeconds": run["cpuSeconds"], "cpuCores": run["peakCpuCores"], "durationSeconds": run["durationSeconds"], "sampledAt": observedAt}
+				metrics := Object{"memoryBytes": run["peakMemoryBytes"], "cpuSeconds": run["cpuSeconds"], "cpuCores": run["peakCpuCores"], "durationSeconds": run["durationSeconds"], "sampledAt": observedAt, "features": description["learningFeatures"], "started": run["started"]}
+				if created, ok := resourceTimestamp(task["created_at"]); ok {
+					metrics["created"] = created
+				}
 				if !c.finalized[value] {
 					code, codeError := ResultCode(details["result"])
 					var codePtr *int
@@ -570,6 +573,16 @@ func (c *Controller) Tick() (Object, error) {
 	locked = false
 	unlockScheduling()
 	schedulingLocked = false
+	if boolean(host["complete"]) {
+		queueMemory := 0.0
+		for _, job := range active {
+			queueMemory += metric(obj(job["observed"])["memoryBytes"])
+		}
+		// History only informs advice, so a busy database must not hold admissions.
+		if e = c.store.RecordHostMinute(hostMinute{sampled: metric(host["sampledAt"]), available: int64(metric(host["availableMemoryBytes"])), queueMemory: int64(queueMemory), busy: metric(host["cpuBusyCores"]), pressure: text(host["memoryPressure"]), brake: c.brake.engaged, occupied: pass.occupied, waiting: pass.waiting, limit: pass.limit, mode: text(configuration["mode"])}); e != nil {
+			fmt.Fprintln(os.Stderr, "Host history was not recorded:", e)
+		}
+	}
 	for _, audit := range audits {
 		if e = c.store.RecordDecision(audit.token, audit.mode, audit.prediction, audit.allowed, audit.reason, metric(host["sampledAt"])); e != nil {
 			return nil, e
@@ -659,6 +672,8 @@ type admissionPass struct {
 	grants                    Object
 	selected                  int
 	leases                    Object
+	// What this pass counted against the limit, for host history.
+	occupied, waiting, limit int
 }
 
 // admit orders the candidates, adds queued leases, and records a decision for
@@ -738,6 +753,7 @@ func (c *Controller) admit(pass *admissionPass) error {
 			occupied++
 		}
 	}
+	pass.occupied, pass.limit = occupied, limit
 	// The daemon's lane counts include started work; a grant still counts
 	// against its lane until the daemon has started it.
 	pendingByLane := map[string]int{}
@@ -819,6 +835,9 @@ func (c *Controller) admit(pass *admissionPass) error {
 			laneOccupied = occupied + floorUsed
 		}
 		slot := shares && !laneFull(entry.task) && laneOccupied < limit
+		if state, _, e := taskState(entry.task); e == nil && shares && (state == "Queued" || state == "Stashed") {
+			pass.waiting++
+		}
 		floor := false
 		var allowed bool
 		var why string

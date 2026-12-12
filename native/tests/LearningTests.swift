@@ -196,6 +196,7 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
     try verify("family", as: LearningDetail.self)
     try verify("confident", as: LearningDetail.self)
     try verify("pending", as: LearningDetail.self)
+    try verify("significance", as: LearningDetail.self)
     try verify("empty-catalog", as: LearningCatalog.self)
     try verify("empty-hierarchy", as: LearningHierarchy.self)
     try check(nullable.isSubset(of: present), "every nullable key is non-null in some fixture (null only: \(nullable.subtracting(present).sorted()))")
