@@ -827,6 +827,9 @@ func (s *ProfileStore) Split(id, family string, revision int) (string, error) {
 		if e = profileExec(c, "UPDATE learning_members SET profile=? WHERE family=?", newID, family); e != nil {
 			return e
 		}
+		if e = profilePrunePins(c, id, group, []string{family}); e != nil {
+			return e
+		}
 		if e = profileExec(c, "UPDATE learning_profiles SET pinned=1,updated=? WHERE id=?", resourceNow(), id); e != nil {
 			return e
 		}

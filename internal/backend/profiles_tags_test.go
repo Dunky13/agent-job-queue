@@ -389,6 +389,17 @@ func TestRunDetailsAndPinsFollowTheirOwners(t *testing.T) {
 		return n
 	}
 	source := matchID(t, store, a)
+	// A pin needs a run that carries its feature; one run holds at most 32.
+	carried := []any{"flag:--one-more"}
+	for i := range maxProfilePins {
+		carried = append(carried, fmt.Sprintf("flag:--f%d", i))
+	}
+	for i, start := 0, 0; start < len(carried); i, start = i+1, start+maxProfileFeatures {
+		metrics := Object{"memoryBytes": GiB, "cpuCores": 1.0, "cpuSeconds": 1.0, "durationSeconds": 1, "features": carried[start:min(start+maxProfileFeatures, len(carried))]}
+		if e := store.Record(fmt.Sprint("carrier", i), a, "fixture-machine", metrics, true, profileZero()); e != nil {
+			t.Fatal(e)
+		}
+	}
 	for i := range maxProfilePins {
 		if e := store.Pin(source, revision(), fmt.Sprintf("flag:--f%d", i), pinIgnored); e != nil {
 			t.Fatal(e)
@@ -479,6 +490,47 @@ func TestSignificantParameterStopsEstimateBorrowing(t *testing.T) {
 	}
 	if _, e = ValidateLearningRequest("significance", Object{"revision": 1, "feature": "scope:all", "pin": "maybe"}); e == nil {
 		t.Fatal("accepted an unknown pin")
+	}
+}
+
+func TestPinsNeedACarrierAndLeaveWithIt(t *testing.T) {
+	for _, move := range []string{"split", "combine"} {
+		store := fixtureProfileStore(t)
+		ids := recordWorkloads(t, store,
+			featureWorkload{"go test ./a", 1, GiB, []any{"scope:subset"}},
+			featureWorkload{"go test ./b", 1, GiB, []any{"scope:subset"}},
+			featureWorkload{"go test -race ./c", 1, GiB, []any{"flag:-race", "scope:subset"}})
+		group := matchID(t, store, ids[0])
+		revision := func() int {
+			current, e := store.Revision()
+			if e != nil {
+				t.Fatal(e)
+			}
+			return current
+		}
+		if e := store.Pin(group, revision(), "flag:-v", pinSignificant); e == nil {
+			t.Fatal("pinned a feature no workload has")
+		}
+		for _, feature := range []string{"flag:-race", "scope:subset"} {
+			if e := store.Pin(group, revision(), feature, pinIgnored); e != nil {
+				t.Fatal(e)
+			}
+		}
+		family := text(ids[2]["family"])
+		if move == "split" {
+			if _, e := store.Split(group, family, revision()); e != nil {
+				t.Fatal(e)
+			}
+		} else {
+			other := observeClassified(t, store, "lint", "project", "Lint", "pnpm", "repository")
+			if e := store.Combine(matchID(t, store, other), revision(), []string{}, []string{family}); e != nil {
+				t.Fatal(e)
+			}
+		}
+		detail, e := store.Detail(group, "fixture-machine")
+		if e != nil || len(detail.Significance) != 1 || detail.Significance[0].Feature != "scope:subset" {
+			t.Fatalf("%s left pins: %+v %v", move, detail.Significance, e)
+		}
 	}
 }
 

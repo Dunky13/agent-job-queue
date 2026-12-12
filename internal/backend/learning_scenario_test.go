@@ -212,6 +212,11 @@ func significanceScenario(t *testing.T) []byte {
 	g, _ := schedulerFixtureGate(t)
 	store, full, _ := featureStore(t, g)
 	group := matchID(t, store, full)
+	// The pinned flag needs a run that carries it.
+	metrics := Object{"memoryBytes": 8 * GiB, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "features": []any{"flag:-race", "scope:all"}}
+	if e := store.Record("race", full, "fixture-machine", metrics, true, profileZero()); e != nil {
+		t.Fatal(e)
+	}
 	revision, e := store.Revision()
 	if e != nil {
 		t.Fatal(e)
