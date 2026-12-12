@@ -322,7 +322,7 @@ function renderBanners(queue) {
   byId("banners").replaceChildren(...[
     queue.status === "paused" && banner("Queue paused. Waiting jobs will not start automatically.", "Resume queue", "/api/resume", "Queue resumed."),
     (queue.drainUntil || queue.drainError) && banner(drainText(queue), queue.drainError ? "Remove drain" : "Stop draining", "/api/undrain", "Drain removed. New jobs are accepted."),
-    queue.legacyOccupied && banner("A legacy validation batch holds the shared slot."),
+    queue.legacyOccupied && banner("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything."),
   ].filter(Boolean));
 }
 

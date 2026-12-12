@@ -2,7 +2,6 @@ package backend
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -184,7 +183,7 @@ func storedAdvice(g *Gate) (wire.Advice, []wire.Hog, error) {
 // AdviceMain prints queue advice, computed on demand from stored history.
 func AdviceMain(g *Gate, args []string, stdout io.Writer) error {
 	if len(args) > 1 || (len(args) == 1 && args[0] != "--json") {
-		return errors.New("Usage: agent-heavy advice [--json]")
+		return usageError("Usage: agent-heavy advice [--json]")
 	}
 	advice, hogs, err := storedAdvice(g)
 	if err != nil {

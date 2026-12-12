@@ -450,7 +450,7 @@ func assistValid(s wire.AssistSuggestion) error {
 
 // AssistMain runs `agent-heavy assist report|prepare|parse`.
 func AssistMain(g *Gate, args []string, stdout io.Writer) error {
-	usage := errors.New("Usage: agent-heavy assist report [--json] [--names] | prepare [--runner ID] [--names] --json | parse FILE --json")
+	usage := usageError("Usage: agent-heavy assist report [--json] [--names] | prepare [--runner ID] [--names] --json | parse FILE --json")
 	if len(args) == 0 {
 		return usage
 	}
@@ -561,7 +561,7 @@ func assistReportText(w io.Writer, r wire.AssistReport) error {
 // see how the Mac and the queue are doing.
 func SystemMain(g *Gate, args []string, stdout io.Writer) error {
 	if len(args) != 1 || args[0] != "--json" {
-		return errors.New("Usage: agent-heavy system --json")
+		return usageError("Usage: agent-heavy system --json")
 	}
 	snapshot, e := StatusData(g)
 	if e != nil {

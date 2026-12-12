@@ -480,7 +480,7 @@ func (c *Controller) Tick() (Object, error) {
 	c.sampleHogs(host, settings, len(active) > 0, time.Now())
 	reason := "Resource predictions are ready"
 	if configuration["mode"] == "fixed" {
-		reason = "Collecting workload history"
+		reason = "Runs up to the parallel limit and learns from every job"
 	}
 	unlockScheduling, e := LockPrivate(g, "scheduling.lock")
 	if e != nil {
@@ -954,7 +954,9 @@ func (c *Controller) admit(pass *admissionPass) error {
 			allowed, why, floor = false, "Queue is paused", false
 		}
 		if slotExists && manifest == nil && !entry.lease {
-			allowed, why, floor = false, "Waiting for the external shared validation owner", false
+			// Pre-Go owners are refused at install, but a half-removed or corrupt
+			// slot still holds every worker back (AcquireLease fails closed).
+			allowed, why, floor = false, "Waiting for the shared job slot, which has no valid owner record", false
 		}
 		first := head(index)
 		if !floor && !entry.lease && index > first && (lanePriority(candidates[first].task) > lanePriority(entry.task) || lanePriority(candidates[first].task) == lanePriority(entry.task) && metric(candidates[first].task["priority"]) > metric(entry.task["priority"])) {

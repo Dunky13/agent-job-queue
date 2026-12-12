@@ -49,6 +49,12 @@ func TestRealDaemonWaitReattachesToARunningAndAFinishedJob(t *testing.T) {
 	if out := f.cli("wait", id).wait(t, 7); out != "early\nlate\n" {
 		t.Fatalf("output of the finished job: %q", out)
 	}
+	// A command line the CLI cannot parse exits 2, unlike a queue failure.
+	for _, args := range [][]string{{"wait"}, {"wait", "x"}, {"wait", "1", "2"}, {"status", "--yaml"}, {"limit"}} {
+		if usage := f.cli(args...); usage.wait(t, exitUsage) != "" || !strings.Contains(usage.errors.String(), "agent-heavy: ") {
+			t.Fatalf("%v: %q", args, usage.errors.String())
+		}
+	}
 	if missing := f.cli("wait", "999"); missing.wait(t, 125) != "" || !strings.Contains(missing.errors.String(), "does not exist") {
 		t.Fatalf("waiting for a missing job: %q", missing.errors.String())
 	}

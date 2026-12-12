@@ -155,6 +155,23 @@ func TestSchedulingPermitRechecksHeartbeatExpiryLimitAndManualOverride(t *testin
 	}
 }
 
+// A held lease in a limit-sharing lane takes a floor slot in the worker's
+// recheck too, so one member and one held lease fill a limit of 2.
+func TestSchedulingPermitCountsHeldLeasesAgainstTheLimit(t *testing.T) {
+	g, snapshot := schedulerFixtureGate(t)
+	marker := Object{"token": strings.Repeat("1", 32), "task_id": 1}
+	publishSchedulerFixture(t, g, fixtureResourceHost(), 0)
+	if allowed, e := SchedulingPermit(g, marker, 1); e != nil || !allowed {
+		t.Fatalf("Floor held: %v %v", allowed, e)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	obj(snapshot["tasks"])["100"] = Object{"kind": "lease", "lane": "qa", "label": "session", "priority": 0, "created_at": now, "status": Object{"Running": Object{"start": now}}, "lease": Object{"state": "held", "ttlSeconds": 0, "meta": Object{}}}
+	writeSchedulerSnapshot(t, g, snapshot)
+	if allowed, e := SchedulingPermit(g, marker, 1); e != nil || allowed {
+		t.Fatal("A worker ignored a held lease that fills the limit", e)
+	}
+}
+
 // publishedBrake returns a setter for the brake in the published status.
 func publishedBrake(t *testing.T, g *Gate, engaged bool) func(bool) {
 	t.Helper()

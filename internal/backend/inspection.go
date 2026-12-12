@@ -437,7 +437,7 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 		}
 		phase := name
 		if name == "Running" && receipt != nil && receipt["pgid"] == nil {
-			phase = "Waiting for shared validation slot"
+			phase = "Starting, waiting for its slot"
 		}
 		if (ownedWaiting || name == "Queued") && scheduling["mode"] == "adaptive" {
 			phase = text(obj(resources["decision"])["reason"])

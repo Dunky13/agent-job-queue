@@ -210,7 +210,7 @@ func parseDrainArguments(args []string) (drainOptions, error) {
 			}
 			options.duration, options.forGiven = duration, true
 		default:
-			return options, errors.New(drainUsage)
+			return options, usageError(drainUsage)
 		}
 	}
 	return options, nil
@@ -363,7 +363,7 @@ func readQueueIdle(g *Gate) (queueIdleState, error) {
 // IdleMain checks the idle condition once and prints it as JSON.
 func IdleMain(g *Gate, args []string) (int, error) {
 	if len(args) != 1 || args[0] != "--json" {
-		return 125, errors.New("Usage: agent-heavy idle --json")
+		return 125, usageError("Usage: agent-heavy idle --json")
 	}
 	state, err := readQueueIdle(g)
 	if err != nil {
@@ -433,7 +433,7 @@ func UndrainMain(g *Gate, args []string) (int, error) {
 	force := len(args) == 1 && args[0] == "--force"
 	keepPaused := len(args) == 1 && args[0] == "--keep-paused"
 	if len(args) > 1 || len(args) == 1 && !force && !keepPaused {
-		return 125, errors.New(undrainUsage)
+		return 125, usageError(undrainUsage)
 	}
 	until, draining, readErr := drainUntil(g)
 	if readErr != nil || !draining {

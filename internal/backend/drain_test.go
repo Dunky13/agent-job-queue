@@ -2316,7 +2316,7 @@ func TestRealDaemonIdleReportsTheDrainWaitCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	idle(`{"cleanupPending":0,"idle":true,"unfinished":0}`)
-	f.cli("idle").wait(t, 125)
+	f.cli("idle").wait(t, exitUsage) // a usage error, not a queue failure
 	f.stopDaemon()
 	if out := f.cli("idle", "--json").wait(t, 125); out != "" {
 		t.Fatalf("a failed check printed %q", out)

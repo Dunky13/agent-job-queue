@@ -879,7 +879,7 @@
         "kind": "command",
         "lane": "default",
         "logPath": "/example/state/logs/1.log",
-        "phase": "Waiting for shared validation slot",
+        "phase": "Starting, waiting for its slot",
         "priority": 0,
         "project": "Example",
         "queuePosition": null,

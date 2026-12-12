@@ -115,5 +115,5 @@ func SettingsMain(g *Gate, args []string, stdout io.Writer) error {
 		_, err := fmt.Fprintf(stdout, "agent-heavy: %s %s saved\n", args[1], strings.TrimSpace(args[2]))
 		return err
 	}
-	return errors.New("Usage: agent-heavy settings get | set headroom.memory|headroom.cpu PERCENT")
+	return usageError("Usage: agent-heavy settings get | set headroom.memory|headroom.cpu PERCENT")
 }

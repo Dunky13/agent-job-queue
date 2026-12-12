@@ -155,7 +155,7 @@ struct QueueBanners: View {
             }
         }
         if store.snapshot?.queue.legacyOccupied == true {
-            Label("A legacy validation batch holds the shared slot.", systemImage: "hourglass")
+            Label("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.", systemImage: "exclamationmark.triangle")
                 .font(.callout).foregroundStyle(Theme.secondary).padding(.top, 10)
         }
     }

@@ -529,17 +529,19 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 	if !sharing {
 		return true, nil
 	}
-	if sharingMembers(queue) < limit {
+	// Held leases in limit-sharing lanes occupy floor slots, as the daemon and
+	// the controller count them.
+	heldSharing, held, e := heldLeases(queue)
+	if e != nil {
+		return false, e
+	}
+	if sharingMembers(queue)+heldSharing < limit {
 		return true, nil
 	}
 	if !granted || configuration["mode"] != "adaptive" {
 		return false, nil
 	}
 	state, e := SchedulingView(g)
-	if e != nil {
-		return false, e
-	}
-	heldSharing, held, e := heldLeases(queue)
 	if e != nil {
 		return false, e
 	}

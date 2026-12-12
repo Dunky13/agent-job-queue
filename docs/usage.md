@@ -91,7 +91,7 @@ agent-heavy settings set headroom.cpu 20
 
 Swapping puts a separate brake on jobs above the limit. It engages when the Mac swaps out faster than 1 MiB/s, swaps in faster than 4 MiB/s for two samples, or grows its swap by 256 MiB in a minute, and releases after 30 calm seconds. It starts engaged after the resource controller restarts, until it has watched a full minute. The brake and the headroom never hold jobs within the limit: when those jobs alone leave less than the headroom free, the status says it is running over headroom, and a lower limit helps.
 
-Worktrees of the same repository share a logical workload family, using repository-relative task and target identity rather than checkout paths or branch names. Changed source revisions, scripts, dependencies, toolchains and worker settings create variants that cautiously borrow the family's history. New worktrees can have cold caches; their timing is not assumed to match a warm checkout. For opaque commands, an optional logical name can relate comparable jobs deliberately:
+Worktrees of the same repository share a logical workload family, using repository-relative task and target identity rather than checkout paths or branch names. Changed scripts, dependencies, toolchains, arguments and worker settings create variants that cautiously borrow the family's history. A new source revision alone keeps the variant; it is recorded only with the cache state as context. New worktrees can have cold caches; their timing is not assumed to match a warm checkout. For opaque commands, an optional logical name can relate comparable jobs deliberately:
 
 ```sh
 AGENT_HEAVY_PROFILE=project-validation agent-heavy -- bash scripts/validate.sh

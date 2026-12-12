@@ -452,7 +452,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			}
 			phase := strings.ToLower(name)
 			if name == "Running" && receipt != nil && receipt["pgid"] == nil {
-				phase = "waiting for shared validation slot"
+				phase = "starting, waiting for its slot"
 			}
 			fmt.Fprintf(os.Stderr, "agent-heavy: job %d %s\n", id, phase)
 			notice = time.Now()
@@ -692,7 +692,7 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 		lane = ""
 	}
 	if len(argv) == 0 {
-		return 125, errors.New("Specify a command after --")
+		return 125, usageError("Specify a command after --")
 	}
 	if active := os.Getenv("AGENT_HEAVY_ACTIVE"); active != "" {
 		return runNested(g, argv, lane, active)

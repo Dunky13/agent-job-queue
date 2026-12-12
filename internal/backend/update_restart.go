@@ -208,7 +208,7 @@ func UpdateRestartMain(g *Gate, args []string) (int, error) {
 		}
 		return 0, nil
 	}
-	return 125, errors.New(updateRestartUsage)
+	return 125, usageError(updateRestartUsage)
 }
 
 // prepareUntilReady polls prepare-restart every 200 ms for up to wait. Whenever it gives up it cancels,
