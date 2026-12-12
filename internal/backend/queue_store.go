@@ -48,7 +48,20 @@ const queueEnded = "CASE WHEN json_valid(task) THEN json_extract(task,'$.status.
 // worker of one must still publish across an update. SQLite maintains the index
 // for their writes too. Only the daemon adds it: workers and the installer may be
 // newer than the daemon that owns the store.
-const queueEndedIndex = "CREATE INDEX IF NOT EXISTS queue_jobs_ended ON queue_jobs(" + queueEnded + ") WHERE phase='done'"
+const queueEndedIndex = "CREATE INDEX queue_jobs_ended ON queue_jobs(" + queueEnded + ") WHERE phase='done'"
+
+// ensureQueueEndedIndex builds the index, or rebuilds one with another
+// definition. It only speeds up reads, so a failure must not keep the daemon down.
+func ensureQueueEndedIndex(db *sql.DB) {
+	var index string
+	err := db.QueryRow("SELECT sql FROM sqlite_schema WHERE type='index' AND name='queue_jobs_ended'").Scan(&index)
+	if err == nil && index == queueEndedIndex {
+		return
+	}
+	if _, err = db.Exec("DROP INDEX IF EXISTS queue_jobs_ended; " + queueEndedIndex); err != nil {
+		fmt.Fprintln(os.Stderr, "Finished-job index was not built; snapshots stay slow:", err)
+	}
+}
 
 func ensureQueueSchema(db *sql.DB, create bool) error {
 	var version int
@@ -161,7 +174,7 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	s := &queueStore{state: state, path: path, db: db}
 	err = ensureQueueSchema(db, create)
 	if err == nil && create {
-		_, err = db.Exec(queueEndedIndex)
+		ensureQueueEndedIndex(db)
 	}
 	if err == nil {
 		var index string

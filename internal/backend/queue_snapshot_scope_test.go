@@ -487,3 +487,39 @@ func TestDaemonAddsTheEndTimeIndexToAnExistingStore(t *testing.T) {
 		t.Fatal("a damaged finished row was left out of the recent scope")
 	}
 }
+
+func TestDaemonRebuildsAnOutdatedEndTimeIndex(t *testing.T) {
+	g, s := edgeQueueStore(t)
+	if _, err := s.db.Exec("DROP INDEX queue_jobs_ended; CREATE INDEX queue_jobs_ended ON queue_jobs(id) WHERE phase='done'"); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	reopened, err := openQueueStore(g.State, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.close()
+	var index string
+	if err = reopened.db.QueryRow("SELECT sql FROM sqlite_schema WHERE name='queue_jobs_ended'").Scan(&index); err != nil || index != queueEndedIndex {
+		t.Fatalf("index %q: %v", index, err)
+	}
+}
+
+func TestDaemonStartsWithoutTheEndTimeIndex(t *testing.T) {
+	g, s := edgeQueueStore(t)
+	// A table holding the name makes the build fail.
+	if _, err := s.db.Exec("DROP INDEX queue_jobs_ended; CREATE TABLE queue_jobs_ended(id)"); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	logged := captureStderr(t)
+	reopened, err := openQueueStore(g.State, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.close()
+	if _, err = reopened.snapshotOf(queueRecentJobs, 1); err != nil {
+		t.Fatal(err)
+	}
+	waitForText(t, logged, "Finished-job index was not built")
+}
