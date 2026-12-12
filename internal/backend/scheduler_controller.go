@@ -596,12 +596,29 @@ func (c *Controller) Tick() (Object, error) {
 			queueMemory += metric(obj(job["observed"])["memoryBytes"])
 		}
 		// History only informs advice, so a busy database must not hold admissions.
-		if e = c.store.RecordHostMinute(hostMinute{sampled: metric(host["sampledAt"]), available: int64(metric(host["availableMemoryBytes"])), queueMemory: int64(queueMemory), busy: metric(host["cpuBusyCores"]), pressure: text(host["memoryPressure"]), brake: c.brake.engaged, occupied: pass.occupied, waiting: pass.waiting, limit: pass.limit, mode: text(configuration["mode"])}); e != nil {
+		if e = collection.session.transaction(true, hostMinute{sampled: metric(host["sampledAt"]), available: int64(metric(host["availableMemoryBytes"])), queueMemory: int64(queueMemory), busy: metric(host["cpuBusyCores"]), pressure: text(host["memoryPressure"]), brake: c.brake.engaged, occupied: pass.occupied, waiting: pass.waiting, limit: pass.limit, mode: text(configuration["mode"])}.write); e != nil {
 			fmt.Fprintln(os.Stderr, "Host history was not recorded:", e)
 		}
 	}
+	// The collection's connection serves every write: opening the history again
+	// for each waiting job cost more than the writes.
+	writes := []func(profileSQL) error{}
 	for _, audit := range audits {
-		if e = c.store.RecordDecision(audit.token, audit.mode, audit.prediction, audit.allowed, audit.reason, metric(host["sampledAt"])); e != nil {
+		write, e := profileDecisionWrite(audit.token, audit.mode, audit.prediction, audit.allowed, audit.reason, metric(host["sampledAt"]))
+		if e != nil {
+			return nil, e
+		}
+		writes = append(writes, write)
+	}
+	if len(writes) > 0 {
+		if e = collection.session.transaction(true, func(db profileSQL) error {
+			for _, write := range writes {
+				if e := write(db); e != nil {
+					return e
+				}
+			}
+			return nil
+		}); e != nil {
 			return nil, e
 		}
 	}

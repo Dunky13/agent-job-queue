@@ -61,18 +61,16 @@ type hostMinute struct {
 	occupied, waiting, limit int
 }
 
-// RecordHostMinute keeps each minute's least free memory and busiest values.
-func (s *ProfileStore) RecordHostMinute(m hostMinute) error {
+// write keeps each minute's least free memory and busiest values.
+func (m hostMinute) write(c profileSQL) error {
 	minute, brake := int64(m.sampled)/60, 0
 	if m.brake {
 		brake = 1
 	}
-	return s.connection(true, func(c profileSQL) error {
-		if e := profileExec(c, `INSERT INTO host_minutes VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(minute) DO UPDATE SET available_min=MIN(available_min,excluded.available_min),queue_memory_max=MAX(queue_memory_max,excluded.queue_memory_max),busy_max=MAX(busy_max,excluded.busy_max),pressure=CASE WHEN pressure='normal' OR excluded.pressure='critical' THEN excluded.pressure ELSE pressure END,brake=MAX(brake,excluded.brake),occupied_max=MAX(occupied_max,excluded.occupied_max),waiting_max=MAX(waiting_max,excluded.waiting_max),parallel_limit=MAX(parallel_limit,excluded.parallel_limit),mode=excluded.mode`, minute, m.available, m.queueMemory, m.busy, m.pressure, brake, m.occupied, m.waiting, m.limit, m.mode); e != nil {
-			return e
-		}
-		return profileExec(c, "DELETE FROM host_minutes WHERE minute<=?", minute-maxHostMinutes)
-	})
+	if e := profileExec(c, `INSERT INTO host_minutes VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(minute) DO UPDATE SET available_min=MIN(available_min,excluded.available_min),queue_memory_max=MAX(queue_memory_max,excluded.queue_memory_max),busy_max=MAX(busy_max,excluded.busy_max),pressure=CASE WHEN pressure='normal' OR excluded.pressure='critical' THEN excluded.pressure ELSE pressure END,brake=MAX(brake,excluded.brake),occupied_max=MAX(occupied_max,excluded.occupied_max),waiting_max=MAX(waiting_max,excluded.waiting_max),parallel_limit=MAX(parallel_limit,excluded.parallel_limit),mode=excluded.mode`, minute, m.available, m.queueMemory, m.busy, m.pressure, brake, m.occupied, m.waiting, m.limit, m.mode); e != nil {
+		return e
+	}
+	return profileExec(c, "DELETE FROM host_minutes WHERE minute<=?", minute-maxHostMinutes)
 }
 
 func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
@@ -303,27 +301,30 @@ func profilePrintable(value string) bool {
 	}
 	return true
 }
-func (s *ProfileStore) RecordDecision(token, mode string, prediction Object, allowed bool, reason string, sampledAt float64) error {
+
+// profileDecisionWrite validates a decision and returns the statement that
+// records it, so a caller can write many in one transaction.
+func profileDecisionWrite(token, mode string, prediction Object, allowed bool, reason string, sampledAt float64) (func(profileSQL) error, error) {
 	if token == "" || (mode != "fixed" && mode != "adaptive") {
-		return fmt.Errorf("Invalid resource decision identity or mode")
+		return nil, fmt.Errorf("Invalid resource decision identity or mode")
 	}
 	if len([]rune(reason)) < 1 || len([]rune(reason)) > 256 || !profilePrintable(reason) || strings.TrimSpace(reason) != reason {
-		return fmt.Errorf("Invalid resource decision reason")
+		return nil, fmt.Errorf("Invalid resource decision reason")
 	}
 	memory, ok := integer(prediction["memoryBytes"])
 	samples, good := integer(prediction["samples"])
 	if !ok || !good || memory < 0 || samples < 0 {
-		return fmt.Errorf("Invalid resource decision memory or sample count")
+		return nil, fmt.Errorf("Invalid resource decision memory or sample count")
 	}
 	cpu, e := profileNumber(prediction["cpuCores"], "cpuCores")
 	if e != nil {
-		return e
+		return nil, e
 	}
 	var duration any
 	if prediction["durationSeconds"] != nil {
 		duration, e = profileNumber(prediction["durationSeconds"], "durationSeconds")
 		if e != nil {
-			return e
+			return nil, e
 		}
 	}
 	confidence, source := text(prediction["confidence"]), text(prediction["source"])
@@ -334,10 +335,10 @@ func (s *ProfileStore) RecordDecision(token, mode string, prediction Object, all
 		source = "prior"
 	}
 	if !containsString([]string{"unknown", "low", "medium", "high"}, confidence) || !containsString([]string{"prior", "family", "variant"}, source) {
-		return fmt.Errorf("Invalid resource decision confidence or source")
+		return nil, fmt.Errorf("Invalid resource decision confidence or source")
 	}
 	if sampledAt < 0 || math.IsInf(sampledAt, 0) || math.IsNaN(sampledAt) || sampledAt > resourceNow()+300 {
-		return fmt.Errorf("Resource decision timestamp is out of range")
+		return nil, fmt.Errorf("Resource decision timestamp is out of range")
 	}
 	hashed := profileDigest([]any{"run-v1", token})
 	allow := 0
@@ -345,7 +346,7 @@ func (s *ProfileStore) RecordDecision(token, mode string, prediction Object, all
 		allow = 1
 	}
 	values := []any{int64(memory), cpu, duration, int64(samples), confidence, source, int64(allow), reason}
-	return s.connection(true, func(c profileSQL) error {
+	return func(c profileSQL) error {
 		row, e := profileRow(c, "SELECT memory,cpu,duration,samples,confidence,source,allowed,reason FROM decisions WHERE token=? AND mode=? ORDER BY id DESC LIMIT 1", hashed, mode)
 		if e != nil {
 			return e
@@ -362,7 +363,7 @@ func (s *ProfileStore) RecordDecision(token, mode string, prediction Object, all
 			return e
 		}
 		return profileExec(c, "DELETE FROM decisions WHERE id IN (SELECT id FROM decisions ORDER BY sampled DESC,id DESC LIMIT -1 OFFSET ?)", maxProfileDecisions)
-	})
+	}, nil
 }
 func profileRegistrySlot(c profileSQL) (bool, error) {
 	var count int
