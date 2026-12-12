@@ -124,7 +124,7 @@ func TestProfileClassifiesToolSubcommands(t *testing.T) {
 		"swift build": "swift build", "swift test": "swift tests", "swift build -c release": "swift build",
 		"pnpm --filter web run build": "javascript build", "turbo run build": "javascript build", "npm ci": "javascript dependencies",
 		"pnpm install": "javascript dependencies", "npm run test:e2e": "javascript browser-tests",
-		"cargo clippy": "cargo lint", "cargo nextest run": "cargo tests",
+		"cargo clippy": "cargo lint", "cargo nextest run": "cargo tests", "cargo --workspace test": "cargo tests",
 		"make test-unit": "make tests", "make -C test build": "make build", "make install": "make other",
 		"docker build .": "docker build", "docker compose build": "docker build", "docker compose -f ci.yml build": "docker build",
 		"docker buildx bake": "docker build", "docker run image build": "docker other",

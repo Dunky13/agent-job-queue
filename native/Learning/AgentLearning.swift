@@ -34,6 +34,26 @@ struct LearningCatalog: Codable, Sendable {
     var controllerStatus: String? = nil
 }
 
+extension LearningCatalog {
+    /// The server's bound on `projects`.
+    static let maxProjects = 500
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try values.decode(Int.self, forKey: .revision)
+        profiles = try values.decode([LearningProfile].self, forKey: .profiles)
+        total = try values.decode(Int.self, forKey: .total)
+        offset = try values.decode(Int.self, forKey: .offset)
+        limit = try values.decode(Int.self, forKey: .limit)
+        projects = try values.decode([String].self, forKey: .projects)
+        guard projects.count <= Self.maxProjects else {
+            throw DecodingError.dataCorruptedError(forKey: .projects, in: values, debugDescription: "Too many project names")
+        }
+        controllerAppliedRevision = try values.decodeIfPresent(Int.self, forKey: .controllerAppliedRevision)
+        controllerStatus = try values.decodeIfPresent(String.self, forKey: .controllerStatus)
+    }
+}
+
 /// What `agent-heavy advice --json` prints. It only suggests a parallel limit.
 struct QueueAdvice: Codable, Equatable, Sendable {
     struct Signals: Codable, Equatable, Sendable {

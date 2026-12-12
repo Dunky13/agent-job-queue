@@ -359,7 +359,7 @@ Nothing is sent without that click, every time. The app starts the harness itsel
 
 ### 8.4 Output contract
 
-The harness is asked for one JSON object. It may be bare or in a code fence, with text around it; with fences, the last block holding an object wins, and without them the answer must hold exactly one object. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes that object strictly into `wire.AssistResult`, with unknown fields refused and empty arrays treated as absent:
+The harness is asked for one JSON object. It may be bare or in a code fence, with text around it; with fences, the last block holding an object wins, and without them the answer must hold exactly one object. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes that object strictly into `wire.AssistResult`, with unknown fields refused:
 
 ```json
 {

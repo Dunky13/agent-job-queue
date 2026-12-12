@@ -147,7 +147,7 @@ test("learning schemas accept project grouping and still read older daemons", as
   }
   const listed = { ...catalog, projects: ["agent-queue", "site"] };
   assert.deepEqual(profileCatalogSchema.parse(listed), listed);
-  for (const projects of [[""], ["x".repeat(121)], [5], "agent-queue"]) {
+  for (const projects of [[""], ["x".repeat(121)], [5], "agent-queue", Array(501).fill("site")]) {
     assert.equal(profileCatalogSchema.safeParse({ ...catalog, projects }).success, false);
   }
   for (const operation of ["deploy", "Tests", ""]) {

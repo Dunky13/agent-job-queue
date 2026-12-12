@@ -238,6 +238,10 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
     try verify("detail", as: LearningDetail.self)
     try verify("members", as: LearningDetail.self)
     try verify("regroup", as: LearningRegroup.self)
+    let crowded = LearningCatalog(revision: 1, profiles: [], total: 0, offset: 0, limit: 50,
+        projects: Array(repeating: "Sample app", count: LearningCatalog.maxProjects + 1))
+    try check((try? JSONDecoder().decode(LearningCatalog.self, from: JSONEncoder().encode(crowded))) == nil,
+        "A catalog past the project bound is refused")
     try verify("family", as: LearningDetail.self)
     try verify("confident", as: LearningDetail.self)
     try verify("pending", as: LearningDetail.self)

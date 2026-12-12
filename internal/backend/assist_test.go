@@ -169,7 +169,7 @@ func TestAssistParse(t *testing.T) {
 	if result, e = ParseAssistOutput([]byte(fenced)); e != nil || result.Summary != "Two groups look alike." {
 		t.Fatalf("the last fenced block must win: %v %+v", e, result)
 	}
-	answer := `{"version":1,"summary":"ok","suggestions":[{"kind":"note","title":"T","rationale":"Use {braces}.","groups":[]}]}`
+	answer := `{"version":1,"summary":"ok","suggestions":[{"kind":"note","title":"T","rationale":"Use {braces}."}]}`
 	for name, raw := range map[string]string{
 		"prose before":      "Here is my answer {as asked}:\n" + answer,
 		"text after":        answer + "\nHope this helps.",
@@ -178,7 +178,7 @@ func TestAssistParse(t *testing.T) {
 		"fence after shell": "```sh\necho {}\n```\n```json\n" + answer + "\n```",
 		"unclosed fence":    "```json\n" + answer,
 	} {
-		if result, e = ParseAssistOutput([]byte(raw)); e != nil || result.Summary != "ok" || result.Suggestions[0].Groups != nil && len(result.Suggestions[0].Groups) > 0 {
+		if result, e = ParseAssistOutput([]byte(raw)); e != nil || result.Summary != "ok" {
 			t.Errorf("%s: %v %+v", name, e, result)
 		}
 	}
@@ -225,6 +225,9 @@ func TestAssistParse(t *testing.T) {
 		"two objects":      "{}\n" + valid,
 		"two in a fence":   "```json\n" + valid + " {}\n```",
 		"merge none":       suggestion(`"kind":"merge","groups":[]`),
+		"note no groups":   suggestion(`"kind":"note","groups":[]`),
+		"limit no groups":  suggestion(`"kind":"limit","limit":2,"groups":[]`),
+		"head no groups":   suggestion(`"kind":"headroom","memoryPercent":20,"groups":[]`),
 		"pin no feature":   suggestion(`"kind":"pin","groups":["g1"],"pin":"ignored"`),
 		"pin bad feature":  suggestion(`"kind":"pin","groups":["g1"],"feature":"--token=abc","pin":"ignored"`),
 		"pin bad value":    suggestion(`"kind":"pin","groups":["g1"],"feature":"flag:-race","pin":"maybe"`),

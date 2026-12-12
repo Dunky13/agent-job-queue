@@ -829,6 +829,27 @@ func TestProfileCatalogFiltersAndProjects(t *testing.T) {
 	}
 }
 
+func TestProfileCatalogBoundsTheProjectList(t *testing.T) {
+	store := fixtureProfileStore(t)
+	if e := store.connection(true, func(c profileSQL) error {
+		for _, statement := range []string{
+			"INSERT INTO learning_profiles WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) SELECT printf('%064x',i),NULL,NULL,NULL,0,0,i FROM n",
+			"INSERT INTO learning_members WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) SELECT printf('%064x',i),printf('%064x',i),'Go tests',printf('project %04d',i),'go',i FROM n",
+		} {
+			if e := profileExec(c, statement, maxProfileProjects+1); e != nil {
+				return e
+			}
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	catalog, e := store.Catalog(0, 1, "")
+	if e != nil || catalog.Total != maxProfileProjects+1 || len(catalog.Projects) != maxProfileProjects || catalog.Projects[0] != "project 0001" {
+		t.Fatal("Unbounded project list", catalog.Total, len(catalog.Projects), e)
+	}
+}
+
 func TestProfileSearchRanksOwnLabelBeforeMemberProject(t *testing.T) {
 	store := fixtureProfileStore(t)
 	// Sorted by label alone, the project-only match ("Aardvark") would come first.

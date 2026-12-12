@@ -40,6 +40,10 @@ func profileTakesValue(executable, flag string) bool {
 		if flag == "-k" || flag == "-m" || flag == "-t" {
 			return false
 		}
+	case "cargo":
+		if flag == "--workspace" {
+			return false
+		}
 	case "go":
 		if flag == "-c" {
 			return false

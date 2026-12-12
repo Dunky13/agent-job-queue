@@ -408,7 +408,7 @@ func assistValid(s wire.AssistSuggestion) error {
 		return fmt.Errorf("%q is not a workload id from the report", s.Workload)
 	}
 	// Which of the optional fields each kind requires; the rest must be absent.
-	has := map[string]bool{"groups": len(s.Groups) > 0, "workload": s.Workload != "", "label": s.Label != "", "limit": s.Limit != 0, "memoryPercent": s.MemoryPercent != 0, "cpuPercent": s.CPUPercent != 0, "feature": s.Feature != "", "pin": s.Pin != ""}
+	has := map[string]bool{"groups": s.Groups != nil, "workload": s.Workload != "", "label": s.Label != "", "limit": s.Limit != 0, "memoryPercent": s.MemoryPercent != 0, "cpuPercent": s.CPUPercent != 0, "feature": s.Feature != "", "pin": s.Pin != ""}
 	allowed := map[string][]string{"merge": {"groups"}, "split": {"groups", "workload"}, "label": {"groups", "label"}, "limit": {"limit"}, "headroom": {"memoryPercent", "cpuPercent"}, "pin": {"groups", "feature", "pin"}, "note": {}}
 	fields, ok := allowed[s.Kind]
 	if !ok {

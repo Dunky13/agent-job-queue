@@ -285,6 +285,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 		slices.SortFunc(projects, func(a, b string) int {
 			return cmp.Or(strings.Compare(profileFold(a), profileFold(b)), strings.Compare(a, b))
 		})
+		projects = slices.Compact(projects)
 		entries := []wire.Profile{}
 		needle := strings.TrimSpace(profileFold(query))
 		for _, summary := range all {
@@ -311,7 +312,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			}
 			return a < b
 		})
-		result = wire.Catalog{Revision: revision, Profiles: entries[min(offset, len(entries)) : min(offset, len(entries))+min(limit, len(entries)-min(offset, len(entries)))], Total: len(entries), Offset: offset, Limit: limit, Projects: slices.Compact(projects)}
+		result = wire.Catalog{Revision: revision, Profiles: entries[min(offset, len(entries)) : min(offset, len(entries))+min(limit, len(entries)-min(offset, len(entries)))], Total: len(entries), Offset: offset, Limit: limit, Projects: projects[:min(len(projects), maxProfileProjects)]}
 		return nil
 	})
 	return result, e
@@ -329,6 +330,10 @@ func profileAnyContains(values []string, needle string) bool {
 	}
 	return false
 }
+
+// Every catalog page repeats the project names, so they are bounded.
+// shortcut: names past the cap, in order, leave the menu; search still finds their groups.
+const maxProfileProjects = 500
 
 type ProfileDetailOptions struct {
 	Family       string
