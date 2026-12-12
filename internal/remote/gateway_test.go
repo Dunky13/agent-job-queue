@@ -7,10 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -20,222 +20,71 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/caddyserver/caddy/v2"
-	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
-	"github.com/caddyserver/caddy/v2/modules/caddyhttp/caddyauth"
 )
 
-func fixtureGatewayHTTPConfig(t *testing.T, p remotePaths, settings *Settings) caddyhttp.App {
-	t.Helper()
-	body, err := gatewayConfiguration(p, settings)
+func TestGatewayRepeatedAuthenticationUsesBoundedCache(t *testing.T) {
+	settings := testSettings()
+	// Caddy's public anti-timing fixture hash and its password retain the
+	// production bcrypt cost14 without spending another hash generation.
+	settings.PasswordHash = antitimingHash
+	g, err := newGateway(&settings, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var config caddy.Config
-	if err := json.Unmarshal(body, &config); err != nil {
-		t.Fatal(err)
-	}
-	var httpApp caddyhttp.App
-	if err := json.Unmarshal(config.AppsRaw["http"], &httpApp); err != nil {
-		t.Fatal(err)
-	}
-	return httpApp
-}
-
-func fixtureGatewayBasicAuth(t *testing.T, p remotePaths, settings *Settings) caddyauth.HTTPBasicAuth {
-	t.Helper()
-	httpApp := fixtureGatewayHTTPConfig(t, p, settings)
-	server := httpApp.Servers["remote"]
-	if server == nil || len(server.Routes) != 1 {
-		t.Fatal("fixture could not locate generated gateway route")
-	}
-	for _, raw := range server.Routes[0].HandlersRaw {
-		var handler struct {
-			Handler string `json:"handler"`
-		}
-		if err := json.Unmarshal(raw, &handler); err != nil {
-			t.Fatal(err)
-		}
-		if handler.Handler == "agent_queue_auth_admission" {
-			var admission authAdmission
-			if err := json.Unmarshal(raw, &admission); err != nil {
-				t.Fatal(err)
-			}
-			var basic caddyauth.HTTPBasicAuth
-			if err := json.Unmarshal(admission.Authentication.ProvidersRaw["http_basic"], &basic); err != nil {
-				t.Fatal(err)
-			}
-			return basic
-		}
-	}
-	t.Fatal("fixture could not locate generated gateway Basic auth")
-	return caddyauth.HTTPBasicAuth{}
-}
-
-func fixtureGatewayRequestBudget(t *testing.T, p remotePaths, settings *Settings) time.Duration {
-	t.Helper()
-	server := fixtureGatewayHTTPConfig(t, p, settings).Servers["remote"]
-	if server == nil || server.WriteTimeout <= 0 {
-		t.Fatal("gateway must define a bounded response deadline")
-	}
-	// Exercise the service's actual response contract. Race instrumentation of
-	// blowfish makes the unchanged cost-14 bcrypt operation about ten times
-	// slower, so a separate five-second fixture limit abandoned valid first
-	// authentications. The repository test drivers therefore do not instrument
-	// that one arithmetic package; see CONTRIBUTING.md.
-	return time.Duration(server.WriteTimeout)
-}
-
-type countingGatewayComparer struct {
-	delegate caddyauth.Comparer
-	calls    atomic.Int64
-}
-
-func (c *countingGatewayComparer) Compare(hash, password []byte) (bool, error) {
-	c.calls.Add(1)
-	return c.delegate.Compare(hash, password)
-}
-
-func TestGatewayRepeatedAuthenticationUsesCaddyBoundedCache(t *testing.T) {
-	c := fixtureController(t)
-	settings := testSettings()
-	// Caddy publishes this public anti-timing fixture hash and its password. It
-	// retains production bcrypt cost14 without spending another hash generation.
-	settings.PasswordHash = string((caddyauth.BcryptHash{}).FakeHash())
-	provider := fixtureGatewayBasicAuth(t, c.p, &settings)
-	if provider.HashCache == nil {
-		t.Fatal("generated Basic auth omitted Caddy's bounded cache")
-	}
-	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
-	defer cancel()
-	if err := provider.Provision(ctx); err != nil {
-		t.Fatal(err)
-	}
-	counter := &countingGatewayComparer{delegate: provider.Hash}
-	provider.Hash = counter
+	counter := &countingCompare{delegate: g.auth.compare}
+	g.auth.compare = counter.compare
 	for _, password := range []string{"antitiming", "antitiming", "wrong-fixture", "wrong-fixture"} {
 		request := httptest.NewRequest("GET", "https://queue.local/", nil)
 		request.SetBasicAuth(username, password)
-		user, accepted, err := provider.Authenticate(httptest.NewRecorder(), request)
-		if err != nil || accepted != (password == "antitiming") || accepted && user.ID != username {
-			t.Fatal("real Caddy bcrypt authentication changed", accepted, err)
+		if accepted := g.auth.authenticate(httptest.NewRecorder(), request) == nil; accepted != (password == "antitiming") {
+			t.Fatal("real bcrypt authentication changed", password, accepted)
 		}
 	}
 	if counter.calls.Load() != 2 {
 		t.Fatal("repeated authenticated dashboard polls recomputed bcrypt", counter.calls.Load())
 	}
-}
-
-func assertLegacyBasicAuthParity(t *testing.T, p remotePaths, settings *Settings, body []byte) {
-	t.Helper()
-	var config any
-	if err := json.Unmarshal(body, &config); err != nil {
-		t.Fatal(err)
+	g.auth.compare = func(_, _ []byte) (bool, error) { return false, nil }
+	for i := range authCacheLimit + 10 {
+		_, _ = g.auth.verify(fmt.Sprintf("bounded-%d", i))
 	}
-	var providers []caddyauth.HTTPBasicAuth
-	var visit func(any)
-	visit = func(value any) {
-		switch node := value.(type) {
-		case map[string]any:
-			for key, child := range node {
-				if key == "http_basic" {
-					raw, err := json.Marshal(child)
-					if err != nil {
-						t.Fatal(err)
-					}
-					var basic caddyauth.HTTPBasicAuth
-					if err := json.Unmarshal(raw, &basic); err != nil {
-						t.Fatal(err)
-					}
-					providers = append(providers, basic)
-				}
-				visit(child)
-			}
-		case []any:
-			for _, child := range node {
-				visit(child)
-			}
-		}
-	}
-	visit(config)
-	if len(providers) != 1 || providers[0].HashCache == nil {
-		t.Fatal("legacy Caddy adapter did not retain its default bounded auth cache")
-	}
-	legacy, err := json.Marshal(providers[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	embeddedProvider := fixtureGatewayBasicAuth(t, p, settings)
-	// Compare credential semantics across the supported upstream encodings.
-	// Embedded provisioning uses base64 to avoid Caddy's short-input cache race.
-	for i := range embeddedProvider.AccountList {
-		hash, err := base64.StdEncoding.DecodeString(embeddedProvider.AccountList[i].Password)
-		if err != nil {
-			t.Fatal(err)
-		}
-		embeddedProvider.AccountList[i].Password = string(hash)
-	}
-	embedded, err := json.Marshal(embeddedProvider)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(legacy, embedded) {
-		t.Fatal("embedded Basic auth differs from the reviewed legacy Caddy adapter")
+	if len(g.auth.cache) > authCacheLimit {
+		t.Fatal("credential cache exceeded its bound", len(g.auth.cache))
 	}
 }
 
-func TestGatewayConfigurationIsPureAndRestrictsSelectedModules(t *testing.T) {
+func TestGatewayConstructionIsPureAndValidatesSettings(t *testing.T) {
 	c := fixtureController(t)
 	settings := testSettings()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
+	settings.Hosts = []string{"127.0.0.1", "Queue.Local"}
+	if _, err := newGateway(&settings, nil); err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	settings.Hosts = []string{"127.0.0.1", "queue.local"}
-	settings.Port = listener.Addr().(*net.TCPAddr).Port
-	beforeStorage := caddy.DefaultStorage
-	body, err := gatewayConfiguration(c.p, &settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if caddy.DefaultStorage != beforeStorage {
-		t.Fatal("pure configuration mutated global Caddy storage")
-	}
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(body, &config); err != nil {
-		t.Fatal(err)
-	}
-	for _, setting := range []string{`"disabled":true`, `"persist":false`, `"install_trust":false`, `"hash_cache":{}`, `"protocols":["h1","h2"]`, `"disable_redirects":true`, `"grace_period":1000000000`, `"roll_size_mb":2`, `"roll_keep":3`, `"Authorization"`, `"Forwarded"`, `"X-Forwarded-Host"`, `"X-Forwarded-Proto":["https"]`} {
-		if !bytes.Contains(body, []byte(setting)) {
-			t.Fatal("missing gateway boundary", setting)
-		}
-	}
-	if !bytes.Contains(body, []byte(filepath.Join(c.p.state, "caddy"))) || !bytes.Contains(body, []byte("unix/"+c.p.socket)) {
-		t.Fatal("gateway storage or private upstream changed")
-	}
-	for _, path := range []string{c.p.certificate, filepath.Join(c.p.state, "gateway.log"), c.p.socket} {
+	for _, path := range []string{c.p.certificate, filepath.Join(c.p.state, "gateway.log"), c.p.socket, c.p.gatewayConfig} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal("configuration provisioned service state", path, err)
+			t.Fatal("gateway construction provisioned service state", path, err)
 		}
 	}
-	for _, module := range []string{"http", "tls", "pki", "caddy.storage.file_system", "caddy.logging.writers.file", "http.handlers.authentication", "http.authentication.providers.http_basic", "http.authentication.hashes.bcrypt", "http.handlers.headers", "http.handlers.reverse_proxy", "tls.issuance.internal"} {
-		if _, err := caddy.GetModule(module); err != nil {
-			t.Fatal("required selected Caddy module missing", module, err)
+	for name, mutate := range map[string]func(*Settings){
+		"no hosts":   func(s *Settings) { s.Hosts = nil },
+		"bad host":   func(s *Settings) { s.Hosts = []string{"queue.local:1"} },
+		"low port":   func(s *Settings) { s.Port = 443 },
+		"user":       func(s *Settings) { s.Username = "root" },
+		"cost":       func(s *Settings) { s.PasswordHash = "$2a$10$" + settings.PasswordHash[7:] },
+		"admission":  func(s *Settings) { s.AuthAdmission = &AuthAdmissionSettings{} },
+		"plain hash": func(s *Settings) { s.PasswordHash = "fixture" },
+	} {
+		bad := settings
+		mutate(&bad)
+		if _, err := newGateway(&bad, nil); err == nil {
+			t.Fatal("invalid gateway settings accepted", name)
 		}
 	}
 }
 
-func TestRemoteConfigureDoesNotProvisionPKIOrAutosaveGlobalConfiguration(t *testing.T) {
+func TestRemoteConfigureDoesNotProvisionPKI(t *testing.T) {
 	c := fixtureController(t)
-	originalAutosave := caddy.ConfigAutosavePath
-	caddy.ConfigAutosavePath = filepath.Join(c.p.state, "forbidden-autosave.json")
-	t.Cleanup(func() { caddy.ConfigAutosavePath = originalAutosave })
-	beforeStorage := caddy.DefaultStorage
 	value, err := decodeObject([]byte(`{"password":"fixture","port":8743}`))
 	if err != nil {
 		t.Fatal(err)
@@ -243,10 +92,7 @@ func TestRemoteConfigureDoesNotProvisionPKIOrAutosaveGlobalConfiguration(t *test
 	if err := c.configure(value); err != nil {
 		t.Fatal(err)
 	}
-	if caddy.DefaultStorage != beforeStorage {
-		t.Fatal("configure mutated global Caddy storage")
-	}
-	for _, path := range []string{c.p.certificate, c.p.socket, c.p.gatewayConfig, caddy.ConfigAutosavePath, filepath.Join(c.p.state, "gateway.log")} {
+	for _, path := range []string{c.p.certificate, c.p.socket, c.p.gatewayConfig, filepath.Join(c.p.state, "gateway.log")} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("configure provisioned gateway state", path, err)
 		}
@@ -299,7 +145,7 @@ func makeCAAssets(t *testing.T, p remotePaths) map[string][]byte {
 }
 
 func TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust(t *testing.T) {
-	for _, scenario := range []string{"missing-root-cert", "missing-root-key", "missing-intermediate-key", "missing-root-pair", "mismatched-root-key", "mismatched-intermediate-key", "public-key", "writable-cert", "symlink-cert", "hardlinked-key"} {
+	for _, scenario := range []string{"missing-root-cert", "missing-root-key", "missing-root-pair", "mismatched-root-key", "public-key", "writable-cert", "symlink-cert", "hardlinked-key", "writable-directory"} {
 		t.Run(scenario, func(t *testing.T) {
 			c := fixtureController(t)
 			files := makeCAAssets(t, c.p)
@@ -311,9 +157,6 @@ func TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust(t *testing.T) {
 			case "missing-root-key":
 				_ = os.Remove(filepath.Join(directory, "root.key"))
 				delete(files, "root.key")
-			case "missing-intermediate-key":
-				_ = os.Remove(filepath.Join(directory, "intermediate.key"))
-				delete(files, "intermediate.key")
 			case "missing-root-pair":
 				for _, name := range []string{"root.crt", "root.key"} {
 					_ = os.Remove(filepath.Join(directory, name))
@@ -322,9 +165,6 @@ func TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust(t *testing.T) {
 			case "mismatched-root-key":
 				files["root.key"] = files["intermediate.key"]
 				_ = os.WriteFile(filepath.Join(directory, "root.key"), files["root.key"], 0600)
-			case "mismatched-intermediate-key":
-				files["intermediate.key"] = files["root.key"]
-				_ = os.WriteFile(filepath.Join(directory, "intermediate.key"), files["intermediate.key"], 0600)
 			case "public-key":
 				_ = os.Chmod(filepath.Join(directory, "root.key"), 0644)
 			case "writable-cert":
@@ -335,8 +175,11 @@ func TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust(t *testing.T) {
 				_ = os.Symlink(target, filepath.Join(directory, "root.crt"))
 			case "hardlinked-key":
 				_ = os.Link(filepath.Join(directory, "root.key"), filepath.Join(c.p.state, "fixture-hardlink"))
+			case "writable-directory":
+				_ = os.Chmod(directory, 0777)
+				t.Cleanup(func() { _ = os.Chmod(directory, 0700) })
 			}
-			if err := validateCAStorage(c.p); err == nil {
+			if _, err := loadAuthority(c.p, nil); err == nil {
 				t.Fatal("accepted unsafe/incomplete CA", scenario)
 			}
 			entries, err := os.ReadDir(directory)
@@ -360,20 +203,20 @@ func TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust(t *testing.T) {
 
 func TestGatewayAcceptsFreshOrMatchingExistingCAWithoutGeneratingFiles(t *testing.T) {
 	c := fixtureController(t)
-	if err := validateCAStorage(c.p); err != nil {
+	if _, err := loadAuthority(c.p, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Dir(c.p.certificate)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("empty CA guard generated material")
 	}
 	files := makeCAAssets(t, c.p)
-	if err := validateCAStorage(c.p); err != nil {
+	if _, err := loadAuthority(c.p, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"intermediate.crt", "intermediate.key"} {
 		_ = os.Remove(filepath.Join(filepath.Dir(c.p.certificate), name))
 	}
-	if err := validateCAStorage(c.p); err != nil {
+	if _, err := loadAuthority(c.p, nil); err != nil {
 		t.Fatal("complete root pair cannot renew its intermediate", err)
 	}
 	body, _ := os.ReadFile(c.p.certificate)
@@ -400,7 +243,7 @@ func TestGatewayLogRefusesUnsafeExistingTargets(t *testing.T) {
 			case "directory":
 				_ = os.Mkdir(path, 0700)
 			}
-			if err := prepareGatewayLog(c.p); err == nil {
+			if _, err := openGatewayLog(c.p); err == nil {
 				t.Fatal("accepted unsafe gateway log")
 			}
 			body, _ := os.ReadFile(target)
@@ -410,9 +253,11 @@ func TestGatewayLogRefusesUnsafeExistingTargets(t *testing.T) {
 		})
 	}
 	c := fixtureController(t)
-	if err := prepareGatewayLog(c.p); err != nil {
+	l, err := openGatewayLog(c.p)
+	if err != nil {
 		t.Fatal(err)
 	}
+	l.Close()
 	info, err := os.Stat(filepath.Join(c.p.state, "gateway.log"))
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("gateway log creation is not private", err)

@@ -11,13 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/caddyserver/caddy/v2"
-	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
-	"github.com/caddyserver/caddy/v2/modules/caddyhttp/caddyauth"
 	"golang.org/x/time/rate"
 )
 
-// AuthAdmissionSettings controls work admitted to Caddy authentication. All
+// AuthAdmissionSettings controls work admitted to Basic authentication. All
 // requests count, including cached credentials; no password cache is added here.
 type AuthAdmissionSettings struct {
 	MaxConcurrent     int     `json:"max_concurrent"`
@@ -58,14 +55,20 @@ func parseAuthAdmission(raw json.RawMessage) (*AuthAdmissionSettings, error) {
 	return &settings, nil
 }
 
-func init() { caddy.RegisterModule(&authAdmission{}) }
+// statusError carries the HTTP status the gateway writes, with an empty body.
+type statusError struct {
+	status int
+	err    error
+}
 
-// authAdmission delegates authentication entirely to Caddy. Keeping the
-// authentication boundary here lets us release a slot before proxying any API
-// work, without weakening Caddy's bcrypt, cache, singleflight, or challenges.
+func (e statusError) Error() string { return e.err.Error() }
+
+// authAdmission bounds authentication work. Keeping the authentication
+// boundary here lets us release a slot before serving any API work, without
+// weakening bcrypt, its cache, single-flight checks, or challenges.
 type authAdmission struct {
-	Limits         AuthAdmissionSettings    `json:"limits"`
-	Authentication caddyauth.Authentication `json:"authentication"`
+	Limits       AuthAdmissionSettings
+	authenticate func(http.ResponseWriter, *http.Request) error
 
 	slots   chan struct{}
 	waiting chan struct{}
@@ -75,25 +78,17 @@ type authAdmission struct {
 	now     func() time.Time
 }
 
+func newAuthAdmission(limits AuthAdmissionSettings, authenticate func(http.ResponseWriter, *http.Request) error) (*authAdmission, error) {
+	if err := limits.validate(); err != nil {
+		return nil, err
+	}
+	return &authAdmission{Limits: limits, authenticate: authenticate, slots: make(chan struct{}, limits.MaxConcurrent), waiting: make(chan struct{}, limits.Burst), peers: make(map[netip.Addr]*list.Element), now: time.Now}, nil
+}
+
 type admissionPeer struct {
 	address netip.Addr
 	limiter *rate.Limiter
 	seen    time.Time
-}
-
-func (*authAdmission) CaddyModule() caddy.ModuleInfo {
-	return caddy.ModuleInfo{ID: "http.handlers.agent_queue_auth_admission", New: func() caddy.Module { return new(authAdmission) }}
-}
-
-func (a *authAdmission) Provision(ctx caddy.Context) error {
-	if err := a.Limits.validate(); err != nil {
-		return err
-	}
-	a.slots = make(chan struct{}, a.Limits.MaxConcurrent)
-	a.waiting = make(chan struct{}, a.Limits.Burst)
-	a.peers = make(map[netip.Addr]*list.Element)
-	a.now = time.Now
-	return a.Authentication.Provision(ctx)
 }
 
 // allowPeer expires idle entries in last-seen order. A full table rejects new
@@ -129,18 +124,18 @@ func (a *authAdmission) allowPeer(address netip.Addr) bool {
 func admissionRejected(w http.ResponseWriter) error {
 	w.Header().Set("Retry-After", "1")
 	w.Header().Set("Cache-Control", "no-store")
-	return caddyhttp.Error(http.StatusTooManyRequests, errors.New("Remote authentication admission limit reached"))
+	return statusError{http.StatusTooManyRequests, errors.New("Remote authentication admission limit reached")}
 }
 
-func (a *authAdmission) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
+func (a *authAdmission) ServeHTTP(w http.ResponseWriter, r *http.Request, next http.Handler) error {
 	if err := r.Context().Err(); err != nil {
 		return err
 	}
-	// RemoteAddr is the socket peer supplied by net/http. Forwarded headers and
-	// Caddy's client-IP placeholders are deliberately not an authority here.
+	// RemoteAddr is the socket peer supplied by net/http. Forwarded headers are
+	// deliberately not an authority here.
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
-		return caddyhttp.Error(http.StatusBadRequest, errors.New("Invalid remote socket peer"))
+		return statusError{http.StatusBadRequest, errors.New("Invalid remote socket peer")}
 	}
 	if !a.allowPeer(peer.Addr().Unmap()) {
 		return admissionRejected(w)
@@ -148,8 +143,8 @@ func (a *authAdmission) ServeHTTP(w http.ResponseWriter, r *http.Request, next c
 	select {
 	case a.slots <- struct{}{}:
 	default:
-		// A bounded queue accommodates a cold browser asset burst while Caddy
-		// coalesces its first password verification. No unbounded waiters or
+		// A bounded queue accommodates a cold browser asset burst while the
+		// first password verification is coalesced. No unbounded waiters or
 		// background workers survive the request.
 		select {
 		case a.waiting <- struct{}{}:
@@ -175,16 +170,13 @@ func (a *authAdmission) ServeHTTP(w http.ResponseWriter, r *http.Request, next c
 	if err := r.Context().Err(); err != nil {
 		return err
 	}
-	return a.Authentication.ServeHTTP(w, r, caddyhttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		release()
-		if err := r.Context().Err(); err != nil {
-			return err
-		}
-		return next.ServeHTTP(w, r)
-	}))
+	if err := a.authenticate(w, r); err != nil {
+		return err
+	}
+	release()
+	if err := r.Context().Err(); err != nil {
+		return err
+	}
+	next.ServeHTTP(w, r)
+	return nil
 }
-
-var (
-	_ caddy.Provisioner           = (*authAdmission)(nil)
-	_ caddyhttp.MiddlewareHandler = (*authAdmission)(nil)
-)

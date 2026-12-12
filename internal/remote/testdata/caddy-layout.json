@@ -1,0 +1,14 @@
+{
+  "source": "Caddy v2.11.9 internal issuer, CA \"local\", observed in a temporary test state directory",
+  "directory_mode": "0700",
+  "files": [
+    {"path": "pki/authorities/local/root.crt", "mode": "0600", "pem_type": "CERTIFICATE"},
+    {"path": "pki/authorities/local/root.key", "mode": "0600", "pem_type": "EC PRIVATE KEY"},
+    {"path": "pki/authorities/local/intermediate.crt", "mode": "0600", "pem_type": "CERTIFICATE"},
+    {"path": "pki/authorities/local/intermediate.key", "mode": "0600", "pem_type": "EC PRIVATE KEY"}
+  ],
+  "key": "ECDSA P-256",
+  "root": {"common_name": "Caddy Local Authority - 2026 ECC Root", "key_usage": ["cert_sign", "crl_sign"], "max_path_len": 1, "max_path_len_zero": false, "lifetime_hours": 86400},
+  "intermediate": {"common_name": "Caddy Local Authority - ECC Intermediate", "key_usage": ["cert_sign", "crl_sign"], "max_path_len": 0, "max_path_len_zero": true, "lifetime_hours": 168},
+  "leaf": {"common_name": "", "key_usage": ["digital_signature"], "ext_key_usage": ["server_auth", "client_auth"], "lifetime_hours": 12}
+}
