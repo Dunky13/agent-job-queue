@@ -59,6 +59,11 @@ export const pluginSchema = z.object({
   name: z.string().min(1).max(64), loaded: z.boolean(), error: z.string().max(4096).nullable(),
   warning: z.string().max(4096).nullable().optional(), lanes: z.array(laneNameSchema).max(8),
 });
+const hogSchema = z.object({
+  category: z.literal(["containers", "simulators", "agents", "browsers", "ides", "other", "queue"]),
+  cpuCores: nonnegative, memoryBytes: integer.nonnegative(), name: z.string().min(1).max(255),
+  processes: integer.positive(), suggestion: z.string().max(256).optional(),
+});
 export const snapshotSchema = z.object({
   updatedAt: timestamp,
   queue: z.object({
@@ -68,7 +73,7 @@ export const snapshotSchema = z.object({
   jobs: z.array(jobSchema).max(10000),
   scheduler: z.object({
     mode: schedulingModeSchema, available: z.boolean(), reason: z.string(),
-    updatedAt: timestamp.nullable(), host: hostSchema.nullable(),
+    updatedAt: timestamp.nullable(), host: hostSchema.nullable(), hogs: z.array(hogSchema).optional(),
     // Absent from controllers that predate the swap brake.
     brake: z.object({ engaged: z.boolean(), reason: z.string() }).nullable().optional(),
     floorOverHeadroom: z.boolean().optional(),

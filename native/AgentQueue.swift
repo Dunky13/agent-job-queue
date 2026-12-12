@@ -63,11 +63,22 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     let reason: String
     let updatedAt: String?
     let host: HostResources?
+    // Present only while the Mac is short of resources.
+    var hogs: [ResourceHog]? = nil
     var summary: String { "\(mode.label) · Resource monitoring \(available ? "active" : "unavailable")" }
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
         // Acquisition timestamps alone do not change the rendered dashboard.
-        lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
+        lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host && lhs.hogs == rhs.hogs
     }
+}
+
+struct ResourceHog: Codable, Sendable, Equatable {
+    let category: String
+    let cpuCores: Double
+    let memoryBytes: Int64
+    let name: String
+    let processes: Int
+    var suggestion: String? = nil
 }
 
 struct HostResources: Codable, Sendable, Equatable {

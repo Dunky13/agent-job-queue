@@ -428,6 +428,8 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
     try check(snapshot.lanes?.map(\.name) == ["qa", "default"] && snapshot.lanes?.first?.plugin == "qa-plugin" && snapshot.lanes?.last?.plugin == nil,
               "Lanes decode in priority order")
     try check(snapshot.plugins?.first?.loaded == true && snapshot.plugins?.first?.lanes == ["qa"], "Plugins decode")
+    try check(snapshot.scheduler?.hogs?.map(\.name) == ["Docker", "Music"] && snapshot.scheduler?.hogs?.first?.suggestion != nil
+              && variants["shadowLearning"]?.scheduler?.hogs == nil, "Resource hogs decode, and are absent with memory free")
     var older = snapshot
     older.lanes = nil
     older.plugins = nil

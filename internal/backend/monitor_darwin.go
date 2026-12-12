@@ -178,3 +178,13 @@ func (b *darwinResourceBackend) Process(pid, pgid int) (Object, error) {
 	}
 	return Object{"start": uint64(values[0]), "memoryBytes": uint64(values[2]), "cpuNanoseconds": uint64(values[3]), "readBytes": uint64(values[4]), "writeBytes": uint64(values[5])}, nil
 }
+
+// processFootprint reads a process's physical footprint, which counts
+// compressed and owned memory that resident size misses.
+func processFootprint(pid int) (int64, bool) {
+	var values [6]C.uint64_t
+	if C.queue_process_usage(C.int(pid), &values[0]) != 0 {
+		return 0, false
+	}
+	return int64(values[2]), true
+}

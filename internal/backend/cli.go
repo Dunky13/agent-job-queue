@@ -219,6 +219,13 @@ func dispatch(g *Gate, args []string) (int, error) {
 		}
 		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", data.Queue.Status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)
 		fmt.Printf("Scheduling %s: %s\n", data.Scheduler.Mode, data.Scheduler.Reason)
+		if len(data.Scheduler.Hogs) > 0 {
+			fmt.Println("Low on resources. Using the most:")
+			for _, hog := range data.Scheduler.Hogs {
+				line := fmt.Sprintf("  %s: %.1f GiB, %.1f cores, processes %d. %s", hog.Name, float64(hog.MemoryBytes)/float64(GiB), hog.CPUCores, hog.Processes, hog.Suggestion)
+				fmt.Println(strings.TrimRight(line, " "))
+			}
+		}
 		for _, job := range data.Jobs {
 			context := job.Project
 			if job.Branch != "" {

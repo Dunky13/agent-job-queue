@@ -22,6 +22,9 @@ type integrationRunner struct {
 	Name            string `json:"name"`
 	InstructionFile string `json:"instructionFile"`
 	HomeVariable    string `json:"homeVariable,omitempty"`
+	// ProcessPatterns match executable paths of the harness's sessions, for the
+	// resource hog list. "*" matches any run of characters, slashes included.
+	ProcessPatterns []string `json:"processPatterns,omitempty"`
 
 	// Built-in only: default directory under the user's home, an override file that takes
 	// precedence when nonempty, and the harness's instruction size budget (0 means none).
@@ -31,8 +34,29 @@ type integrationRunner struct {
 }
 
 var integrationBuiltinRunners = []integrationRunner{
-	{ID: "codex", Name: "Codex", InstructionFile: "AGENTS.md", HomeVariable: "CODEX_HOME", directory: ".codex", override: "AGENTS.override.md", maxBytes: integrationCodexMaxBytes},
-	{ID: "claude", Name: "Claude Code", InstructionFile: "CLAUDE.md", HomeVariable: "CLAUDE_CONFIG_DIR", directory: ".claude"},
+	{ID: "codex", Name: "Codex", InstructionFile: "AGENTS.md", HomeVariable: "CODEX_HOME", directory: ".codex", override: "AGENTS.override.md", maxBytes: integrationCodexMaxBytes,
+		ProcessPatterns: []string{"codex", "*/bin/codex", "*/codex/*"}},
+	{ID: "claude", Name: "Claude Code", InstructionFile: "CLAUDE.md", HomeVariable: "CLAUDE_CONFIG_DIR", directory: ".claude",
+		ProcessPatterns: []string{"*/claude/versions/*", "claude", "*/bin/claude"}},
+}
+
+const (
+	processPatternCount  = 16
+	processPatternLength = 256
+)
+
+func validProcessPatterns(p []string) error {
+	if p != nil && (len(p) == 0 || len(p) > processPatternCount) {
+		return fmt.Errorf("processPatterns must list 1 to %d patterns", processPatternCount)
+	}
+	for _, pattern := range p {
+		// A pattern of only wildcards and separators would claim every process.
+		literal := strings.IndexFunc(pattern, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
+		if !literal || utf8.RuneCountInString(pattern) > processPatternLength || strings.IndexFunc(pattern, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			return fmt.Errorf("each processPatterns entry must be 1 to %d printable characters with at least one letter or digit", processPatternLength)
+		}
+	}
+	return nil
 }
 
 var integrationRunnerID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -67,7 +91,7 @@ func integrationRegistryEntries(builtins []integrationRunner) ([]integrationRunn
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&entries); err != nil || entries == nil {
-		return nil, errors.New("runners.json must be a JSON array of runner entries with only id, name, instructionFile and homeVariable")
+		return nil, errors.New("runners.json must be a JSON array of runner entries with only id, name, instructionFile, homeVariable and processPatterns")
 	}
 	if _, err := decoder.Token(); err != io.EOF {
 		return nil, errors.New("runners.json has data after the JSON array")
@@ -163,7 +187,7 @@ func (runner integrationRunner) validate(reservedVariables map[string]bool) erro
 	if file == "" || file != filepath.Clean(file) || strings.HasPrefix(file, "~") || !strings.HasSuffix(filepath.Base(file), ".md") || strings.Contains(file, "..") {
 		return errors.New("instructionFile must be a cleaned path without '..' or a leading '~', ending in a .md file name")
 	}
-	return nil
+	return validProcessPatterns(runner.ProcessPatterns)
 }
 
 func integrationLookup(id string) (integrationRunner, error) {

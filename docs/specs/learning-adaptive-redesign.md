@@ -284,13 +284,14 @@ Physical memory comes from the controller's last host sample in `resource-status
 
 It samples every 15 s while triggered, and not at all otherwise.
 
-**How.** A new `census.Apps()` in `internal/census` runs one `ps -axo pid=,ppid=,uid=,rss=,%cpu=,comm=` through the existing command helper.
+**How.** A new `census.Apps()` in `internal/census` parses `ps -axwwo pid=,ppid=,pgid=,uid=,rss=,%cpu=,comm=` and `ps -axo pid=,ucomm=`, both run through the existing command helper. `%cpu` is a decaying average over up to a minute.
 
 - For the 20 largest same-user processes it refines memory with the `proc_pid_rusage` physical footprint, which `monitor_darwin.go` already reads.
 - Processes in the queue's owned job groups are excluded and shown as "Queue jobs".
+- A process that matches no category but descends from an agent session counts toward that session: its MCP servers and tools are usually most of its memory. The suggestion counts sessions, not processes.
 - Processes of other users are shown only with what `ps` reports.
 
-`comm` is a bare name for some processes and a full path for others. For example, Claude Code runs as `~/.local/share/claude/versions/<version>` and as `claude`. Matching therefore uses ordered **path patterns** against the whole `comm`, never the basename alone:
+`comm` is a bare name for some processes and a full path for others, and a process can rewrite it to hold arguments, so it is only matched, never published. For example, Claude Code runs as `~/.local/share/claude/versions/<version>` and as `claude`. Matching therefore uses ordered **path patterns** against the whole `comm`, never the basename alone:
 
 | Category | Path patterns (first match wins) | Suggestion |
 |---|---|---|
@@ -299,7 +300,7 @@ It samples every 15 s while triggered, and not at all otherwise.
 | Agent sessions | patterns from the runner registry (section 8.7): built-ins `*/claude/versions/*`, `claude`, `*/bin/claude`, `codex`, `*/bin/codex`, `*/codex/*` | N sessions use X GiB: close idle sessions. |
 | Browsers | `*/Safari.app/*`, `*com.apple.WebKit.*`, `*/Google Chrome*.app/*`, `*/Firefox.app/*`, `*/Arc.app/*`, `*/Microsoft Edge.app/*` | Close unused tabs or windows. |
 | IDEs | `*/Xcode.app/*`, `*/Visual Studio Code.app/*`, `*/Cursor.app/*`, JetBrains `*.app/*` bundles | Pause indexing or close unused projects. |
-| Other | the outermost `*.app` bundle name, else the basename | Shown by name only. |
+| Other | the outermost `*.app` bundle name, else the kernel's process name (`ucomm`) | Shown by name only. |
 
 Within a category, processes are grouped by the outermost `*.app` bundle name, or by the category for non-bundle matches. A group is surfaced when it uses at least 1 GiB or 10 percent of memory, or at least one core averaged over a minute. Suggestions are copyable text; the app never runs them.
 
