@@ -461,3 +461,23 @@ func TestUpdateRestartPrepareRefusalCancelsAndReportsCancelFailure(t *testing.T)
 		t.Fatalf("a prepare error must still cancel and report both failures: %d %v %v", code, ops, err)
 	}
 }
+
+// A prepare that arrives before the new daemon's first tick would be cancelled by finishAdoption.
+func TestUpdateRestartPrepareRefusedUntilAdoptionFinishes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	restartBuildInfo(t, home, 390)
+	d, _, _, _ := corruptedDaemon(t)
+	if err := d.noteAdopted(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := d.control("prepare-restart", nil)
+	if err != nil || result["ready"] != false || !d.restartUntil.IsZero() {
+		t.Fatalf("prepare must be refused without stopping dispatch while adopting: %v %v", result, err)
+	}
+	corruptedTick(t, d)
+	d.finishAdoption()
+	if result, err = d.control("prepare-restart", nil); err != nil || result["ready"] != true {
+		t.Fatalf("prepare must succeed once adoption has finished: %v %v", result, err)
+	}
+}

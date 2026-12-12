@@ -24,10 +24,10 @@ const (
 	updatePrepareTimeout = 10 * time.Minute
 )
 
-// minimumAdoptableBuild is the first build that writes the marker. Raise it
+// minimumAdoptableBuild: raise it
 // whenever a change breaks the compatibility rules in ADR 0005: additive queue
 // store migrations, backward compatible socket operations, retained bundles.
-// First main build that can write the marker; must be <= that build.
+// Must be <= the first main build that can write the marker.
 const minimumAdoptableBuild = 390
 
 func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-restart.json") }
@@ -84,6 +84,10 @@ func updateRestartAdoptable(g *Gate, now time.Time, own int) error {
 // prepareRestart stops dispatching and, once no row is starting, writes the marker.
 // It never blocks: the caller polls, so the daemon's lock is never held for long.
 func (d *queueDaemon) prepareRestart() (Object, error) {
+	// finishAdoption would cancel a restart prepared before it ran, so refuse until it has.
+	if d.adopted != nil {
+		return Object{"ready": false}, nil
+	}
 	now := d.clock()
 	if d.restartUntil.IsZero() {
 		d.restartUntil = now.Add(updatePrepareTimeout)
@@ -107,7 +111,9 @@ func (d *queueDaemon) prepareRestart() (Object, error) {
 		return nil, e
 	}
 	expires := now.Add(updatePrepareTimeout)
-	if until, draining, e := drainUntil(d.g); e == nil && draining {
+	if until, draining, e := drainUntil(d.g); e != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot read the drain expiry for the update restart marker:", e)
+	} else if draining {
 		expires = until
 	}
 	if e = WritePrivate(updateRestartPath(d.g), Object{"version": updateRestartVersion, "boot": identity.BootUUID,
@@ -156,7 +162,13 @@ func (d *queueDaemon) finishAdoption() {
 // noteLostWorker tells the attached caller, through the job's own log, why it exits 125.
 func (d *queueDaemon) noteLostWorker(j queueJob) {
 	// A worker that published just after the snapshot was read is not lost.
-	if _, settled, e := d.store.settledAttempt(j); !d.adopted[j.id] || e != nil || settled {
+	if !d.adopted[j.id] {
+		return
+	}
+	if _, settled, e := d.store.settledAttempt(j); e != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot tell whether the worker was lost during the update:", e)
+		return
+	} else if settled {
 		return
 	}
 	file, e := os.OpenFile(d.g.LogPathFromTask(j.id, j.task), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
@@ -209,7 +221,7 @@ func prepareUntilReady(control func(op string) (Object, error), wait time.Durati
 
 func cancelAfterRefusal(control func(op string) (Object, error)) error {
 	if _, err := control("cancel-restart"); err != nil {
-		return fmt.Errorf("could not cancel the update restart, so dispatch stays stopped until it times out: %w", err)
+		return fmt.Errorf("could not cancel the update restart (a daemon that prepared one resumes dispatch by itself after 10 minutes): %w", err)
 	}
 	return nil
 }
