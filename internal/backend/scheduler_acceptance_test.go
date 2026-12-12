@@ -66,6 +66,12 @@ func startAcceptanceController(t *testing.T, f *daemonFixture, pressure string) 
 // restart, when engaged is true.
 func startAcceptanceControllerWithBrake(t *testing.T, f *daemonFixture, pressure string, engaged bool) *acceptanceController {
 	t.Helper()
+	return startAcceptanceControllerEvery(t, f, pressure, engaged, 150*time.Millisecond)
+}
+
+// startAcceptanceControllerEvery ticks the controller at interval.
+func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure string, engaged bool, interval time.Duration) *acceptanceController {
+	t.Helper()
 	backend := &admissionFixtureBackend{pressure: pressure, available: 12 * GiB, processCount: map[int]uint64{}}
 	controller, e := NewController(f.gate, NewResourceSampler(f.root, backend), nil)
 	if e != nil {
@@ -77,7 +83,7 @@ func startAcceptanceControllerWithBrake(t *testing.T, f *daemonFixture, pressure
 	run := &acceptanceController{backend: backend, controller: controller, stop: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(run.done)
-		ticker := time.NewTicker(150 * time.Millisecond)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -329,6 +335,48 @@ func TestRealDaemonManySmallConfidentJobsAllStartAboveTheLimitPacedByInterval(t 
 	acceptanceRelease(t, release)
 	for _, client := range clients {
 		client.wait(t, 0)
+	}
+}
+
+// Twelve small confident jobs above limit 2 start one per controller interval:
+// a confident start holds its whole predicted peak until it is measured, so the
+// next one does not wait for two samples of it. Counting intervals rather than
+// seconds keeps the bound independent of how fast this host ticks.
+func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testing.T) {
+	f := daemonAcceptance(t)
+	prefix, release := filepath.Join(f.root, "fan.started"), filepath.Join(f.root, "fan.release")
+	command := acceptanceSharedCommand(prefix, release)
+	seedAcceptanceDemand(t, f, command)
+	controller := startAcceptanceController(t, f, "normal")
+	acceptanceSetLimit(t, f, 2)
+	acceptanceAdaptive(t, f)
+	const jobs = 12
+	began := time.Now()
+	clients := []*queueClient{}
+	for i := 0; i < jobs; i++ {
+		clients = append(clients, f.launch(command...))
+	}
+	acceptanceWaitStartedCount(t, prefix, jobs)
+	elapsed := time.Since(began)
+	history := controller.runningHistory()
+	acceptanceRelease(t, release)
+	for _, client := range clients {
+		client.wait(t, 0)
+	}
+	floor, peak, intervals := -1, 0, 0
+	for i, running := range history {
+		if floor < 0 && running >= 2 {
+			floor = i
+		}
+		if running > peak {
+			peak, intervals = running, i-floor
+		}
+	}
+	t.Logf("peak concurrency %d of %d after %d intervals above the floor, all started in %s", peak, jobs, intervals, elapsed.Round(10*time.Millisecond))
+	// Ten extras take ten intervals; the old rule of two samples per start took
+	// at least twenty. The slack covers a job that changed while it was sampled.
+	if peak != jobs || intervals > 14 {
+		t.Fatalf("twelve small confident jobs did not fan out one per interval: %v", history)
 	}
 }
 

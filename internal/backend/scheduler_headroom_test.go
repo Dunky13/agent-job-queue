@@ -75,10 +75,10 @@ func decisionOf(state Object, token string) Object {
 	return obj(obj(obj(state["jobs"])[token])["decision"])
 }
 
-// One extra starts per controller interval, however many fit. Its grant holds
-// its capacity until its worker has a slot, so the next start waits for a
-// measurement of it.
-func TestControllerStartsOneExtraPerIntervalAndWaitsForItsMeasurement(t *testing.T) {
+// One extra starts per controller interval, however many fit. A confident
+// start reserves its whole predicted peak until it is measured, so the next one
+// starts in the next interval rather than after two samples of it.
+func TestControllerStartsOneExtraPerIntervalWithoutWaitingForItsMeasurement(t *testing.T) {
 	f := newHeadroomFixture(t)
 	for i := 0; i < 3; i++ {
 		f.job(t, true)
@@ -98,14 +98,13 @@ func TestControllerStartsOneExtraPerIntervalAndWaitsForItsMeasurement(t *testing
 			t.Fatalf("a fitting job that was not started reads as admitted: %v", decision)
 		}
 	}
-	for i := 0; i < 3; i++ {
-		state = f.tick(t)
+	f.tick(t)
+	if got := f.starts(t); len(got) != 2 || got[1] != "2" {
+		t.Fatalf("the next interval must start the next job while the first is unmeasured: %v", got)
 	}
-	if got := f.starts(t); len(got) != 1 {
-		t.Fatalf("a second extra started while the first was unmeasured: %v", got)
-	}
-	if reason := text(decisionOf(state, f.tokens[1])["reason"]); !strings.Contains(reason, "complete measurements") {
-		t.Fatalf("the second job should wait for the first one's measurement: %q", reason)
+	f.tick(t)
+	if got := f.starts(t); len(got) != 3 {
+		t.Fatalf("every fitting job must start, one per interval: %v", got)
 	}
 }
 

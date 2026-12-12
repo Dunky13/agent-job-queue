@@ -743,6 +743,7 @@ func (c *Controller) admit(pass *admissionPass) error {
 		activeLanes = append(activeLanes, lane)
 	}
 	admissionReady := pass.admissionReady
+	joined := map[string]bool{}
 	slotExists := false
 	var manifest Object
 	if _, e = os.Stat(g.Slot); e == nil {
@@ -756,6 +757,14 @@ func (c *Controller) admit(pass *admissionPass) error {
 			if e != nil {
 				return e
 			}
+			// A worker that joined after this tick sampled holds the estimate it
+			// was ranked with; with none it holds the unknown reservation.
+			ranked := map[string]Object{}
+			for _, entry := range candidates {
+				if entry.token != "" {
+					ranked[entry.token] = obj(entry.resources["prediction"])
+				}
+			}
 			for _, path := range members {
 				member, ok, e := readPresent(filepath.Join(g.Slot, "agent-heavy-jobs", path.Name()))
 				if e != nil {
@@ -764,9 +773,15 @@ func (c *Controller) admit(pass *admissionPass) error {
 				if !ok {
 					continue
 				}
-				if !pass.measured[text(member["token"])] {
+				value := text(member["token"])
+				if !pass.measured[value] {
 					id, _ := integer(member["task_id"])
-					addActive(unknownReservation(), taskLane(obj(pass.tasks[strconv.Itoa(id)])))
+					reservation := unknownReservation()
+					if validPrediction(ranked[value]) {
+						reservation = Object{"prediction": ranked[value], "observed": Object{}}
+						joined[value] = true
+					}
+					addActive(reservation, taskLane(obj(pass.tasks[strconv.Itoa(id)])))
 				}
 			}
 		}
@@ -790,7 +805,7 @@ func (c *Controller) admit(pass *admissionPass) error {
 		}
 		if state == "Missing" || state == "Done" || (pending && (metric(grant["expires"]) < resourceNow() || (!boolean(grant["manual"]) && !admissionReady))) {
 			delete(grants, value)
-		} else if pending {
+		} else if pending && !joined[value] {
 			prediction := obj(grant["prediction"])
 			if len(prediction) == 0 {
 				prediction = Object{"memoryBytes": GiB, "cpuCores": 2.0}

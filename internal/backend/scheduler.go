@@ -279,10 +279,17 @@ func newHostHeadroom(host Object, held leaseReservations, settings ResourceSetti
 }
 
 // reserveGrowth charges each active job's predicted growth beyond its current
-// measurement. It fails when an active reservation is not valid.
+// measurement. A confident job without a complete measurement yet, such as a
+// pending grant or a job sampled once, is charged its whole predicted peak. It
+// fails when an active reservation is not valid.
 func (h *hostHeadroom) reserveGrowth(active []Object) bool {
 	for _, job := range active {
 		pred, observed := obj(job["prediction"]), obj(job["observed"])
+		if validPrediction(pred) && boolean(pred["confident"]) && !boolean(observed["complete"]) {
+			h.memoryGrowth += metric(pred["memoryBytes"])
+			h.cpuGrowth += min(h.cpuBudget, metric(pred["cpuCores"]))
+			continue
+		}
 		if !validPrediction(pred) || !schedulingNumber(observed["memoryBytes"], false) || !schedulingNumber(observed["cpuCores"], false) {
 			return false
 		}
@@ -357,10 +364,16 @@ func resourceDecision(host, prediction Object, active []Object, occupied, limit 
 		return false, "Waiting for swapping to settle"
 	}
 	for _, job := range active {
+		pred := obj(job["prediction"])
+		// A confident job not yet fully measured holds its whole margined peak
+		// (reserveGrowth), so only jobs the queue cannot size hold extras back.
+		if boolean(pred["confident"]) && validPrediction(pred) {
+			continue
+		}
 		if !boolean(obj(job["observed"])["complete"]) {
 			return false, "Waiting for complete measurements of active jobs"
 		}
-		if pred := obj(job["prediction"]); !boolean(pred["confident"]) && metric(pred["samples"]) < 3 {
+		if !boolean(pred["confident"]) && metric(pred["samples"]) < 3 {
 			return false, "Learning an unfamiliar workload before running more above the limit"
 		}
 	}
