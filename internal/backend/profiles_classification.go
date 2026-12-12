@@ -26,7 +26,7 @@ var profileClassificationOnlyTools = []string{"just", "docker", "gradle", "maven
 type profileClass struct{ repository, tool, operation string }
 
 func (k profileClass) valid() bool {
-	return (k.repository == "" || profileHash.MatchString(k.repository)) && containsString(wire.ProfileTools, k.tool) && containsString(wire.ProfileOperations, k.operation)
+	return (k.repository == "" || profileHash.MatchString(k.repository)) && containsString(wire.ProfileTools(), k.tool) && containsString(wire.ProfileOperations(), k.operation)
 }
 
 func (k profileClass) shareable() bool {

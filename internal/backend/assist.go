@@ -158,7 +158,7 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 }
 
 func assistTool(tool string) string {
-	if slices.Contains(wire.ProfileTools, tool) {
+	if slices.Contains(wire.ProfileTools(), tool) {
 		return tool
 	}
 	return "other"

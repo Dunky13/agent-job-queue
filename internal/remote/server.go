@@ -538,8 +538,8 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 	}
 	project, operation := query.Get("project"), query.Get("operation")
 	if query.Has("project") && (project == "" || utf8.RuneCountInString(project) > 120 || !printable(project) || strings.TrimSpace(project) != project) ||
-		query.Has("operation") && !slices.Contains(wire.ProfileOperations, operation) ||
-		query.Has("tool") && !slices.Contains(wire.ProfileTools, query.Get("tool")) || query.Has("confidence") && !slices.Contains(wire.ProfileConfidences, query.Get("confidence")) {
+		query.Has("operation") && !slices.Contains(wire.ProfileOperations(), operation) ||
+		query.Has("tool") && !slices.Contains(wire.ProfileTools(), query.Get("tool")) || query.Has("confidence") && !slices.Contains(wire.ProfileConfidences(), query.Get("confidence")) {
 		jsonError(w, 400, "Invalid profile filter")
 		return
 	}

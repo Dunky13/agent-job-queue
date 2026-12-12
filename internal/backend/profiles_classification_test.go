@@ -173,8 +173,8 @@ func TestProfileInlineProgramIsBounded(t *testing.T) {
 }
 
 func TestProfileVocabularyMatchesLegacyKinds(t *testing.T) {
-	for _, tool := range wire.ProfileTools {
-		for _, operation := range wire.ProfileOperations {
+	for _, tool := range wire.ProfileTools() {
+		for _, operation := range wire.ProfileOperations() {
 			legal := tool != "other" && operation != "other" && !containsString(profileClassificationOnlyTools, tool)
 			if validProfileSimilarityKind(tool+":"+operation) != legal {
 				t.Errorf("%s:%s: legacy validity disagrees with the classification vocabulary", tool, operation)
@@ -1602,8 +1602,8 @@ func TestProfileRunsOnlyFamilyInTwoDirectoriesIsRegisteredAndClassified(t *testi
 }
 
 func TestProfileEveryLegacyKindYieldsAValidClassAndInvalidClassesAreRefused(t *testing.T) {
-	for _, tool := range wire.ProfileTools {
-		for _, operation := range wire.ProfileOperations {
+	for _, tool := range wire.ProfileTools() {
+		for _, operation := range wire.ProfileOperations() {
 			if kind := tool + ":" + operation; validProfileSimilarityKind(kind) {
 				if class := profileBackfillClass(Object{"family": "x"}, kind, "", &profileHistory{}); !class.valid() || class.kind() != kind {
 					t.Errorf("%s produced %+v", kind, class)
@@ -1649,8 +1649,8 @@ func TestProfileOperationVocabularyMatchesDashboardSchema(t *testing.T) {
 	for _, word := range strings.Split(string(match[1]), ",") {
 		listed = append(listed, strings.Trim(strings.TrimSpace(word), `"`))
 	}
-	if !reflect.DeepEqual(listed, wire.ProfileOperations) {
-		t.Fatalf("schema.mjs operations %v differ from ProfileOperations %v", listed, wire.ProfileOperations)
+	if !reflect.DeepEqual(listed, wire.ProfileOperations()) {
+		t.Fatalf("schema.mjs operations %v differ from ProfileOperations %v", listed, wire.ProfileOperations())
 	}
 }
 
