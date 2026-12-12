@@ -260,13 +260,19 @@ macos_notarize() {
   }
   printf '%s\n' "$submission" > "$prefix.submission-id"
   printf 'Apple submission %s (%s); waiting up to %s.\n' "$submission" "$stage" "$NOTARY_TIMEOUT" >&2
+  # All wait attempts share one NOTARY_TIMEOUT budget, measured from the first wait.
+  local budget=${NOTARY_TIMEOUT%[smh]} deadline remaining
+  case "$NOTARY_TIMEOUT" in *m) budget=$((budget * 60)) ;; *h) budget=$((budget * 3600)) ;; esac
+  deadline=$((SECONDS + budget))
   for attempt in 1 2 3; do
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || break
     wait_result=0
-    (umask 077; xcrun notarytool wait "$submission" "${MACOS_NOTARY_AUTH[@]}" --timeout "$NOTARY_TIMEOUT" \
+    (umask 077; xcrun notarytool wait "$submission" "${MACOS_NOTARY_AUTH[@]}" --timeout "${remaining}s" \
       --output-format json > "$prefix.status.json" 2> "$prefix.wait.stderr") || wait_result=$?
     status=$(plutil -extract status raw -expect string -o - "$prefix.status.json" 2>/dev/null) || status=
-    # A timeout or final status reports one; only a wait that died without a status is retried.
-    [[ $wait_result != 0 && -z $status ]] || break
+    # A timeout or final status reports one; only a wait that died without a status, in time, is retried.
+    [[ $wait_result != 0 && -z $status && $SECONDS -lt $deadline ]] || break
     cat "$prefix.wait.stderr" >&2
     printf 'Waiting on Apple submission %s failed without a status (exit %s, attempt %s of 3).\n' "$submission" "$wait_result" "$attempt" >&2
   done

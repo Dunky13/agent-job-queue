@@ -171,7 +171,8 @@ then the DMG:
    is tried a second time.
 3. Runs `xcrun notarytool wait SUBMISSION_ID --timeout NOTARY_TIMEOUT`. A wait that
    exits without any status (a crash or lost connection) is retried up to twice; a
-   timeout or a final status is not.
+   timeout or a final status is not. All attempts share one `NOTARY_TIMEOUT`
+   budget from the first wait, and none starts after it runs out.
 4. Runs `xcrun notarytool log SUBMISSION_ID` and prints the log, whether or not Apple accepted it.
 5. Fails the job unless the submission status is `Accepted`, the log is
    retrievable, and the log's `jobId` and `sha256` match the submission ID and

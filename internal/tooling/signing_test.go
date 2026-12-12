@@ -361,7 +361,7 @@ func TestMacOSSigningPackagesInsideOutAndHashesStapledBytes(t *testing.T) {
 	assertNotarySubmissionNames(t, record, "1.2.3")
 	ordered := []string{
 		"codesign|--force|--sign|Developer ID Application: Fixture (" + signingTestTeam + ")|--timestamp|--options|runtime|--keychain|" + keychain + "|" + f.app + "\n",
-		"xcrun|notarytool|submit|", "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000001|", "|--timeout|7m|",
+		"xcrun|notarytool|submit|", "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000001|", "|--timeout|420s|",
 		"xcrun|notarytool|log|00000000-0000-0000-0000-000000000001", "xcrun|stapler|staple|" + f.app + "\n",
 		"syspolicy_check|distribution|" + f.app + "|--verbose\n",
 		"hdiutil|create|", "xcrun|notarytool|submit|",
@@ -377,7 +377,7 @@ func TestMacOSSigningPackagesInsideOutAndHashesStapledBytes(t *testing.T) {
 		}
 		remaining = remaining[index+len(expected):]
 	}
-	if strings.Contains(record, "--deep|--sign") || strings.Contains(record, "--sign|-|") || !strings.Contains(record, "--timeout|7m") {
+	if strings.Contains(record, "--deep|--sign") || strings.Contains(record, "--sign|-|") || !strings.Contains(record, "--timeout|420s") {
 		t.Fatalf("unexpected production signing options:\n%s", record)
 	}
 	for _, line := range strings.Split(record, "\n") {
@@ -623,6 +623,46 @@ func TestMacOSSigningRetriesTransientNotarytoolFailuresAndResumesTheApp(t *testi
 	}
 }
 
+func TestMacOSSigningWaitRetriesShareOneDeadline(t *testing.T) {
+	for _, test := range []struct {
+		failure, timeout string
+		success          bool
+		waits            int
+	}{
+		// A status-less timeout that uses the whole budget is never retried.
+		{"app-wait-silent-timeout", "2s", false, 1},
+		// A retry after a slow failure gets only the time left.
+		{"app-wait-slow-flake", "5s", true, 3},
+	} {
+		t.Run(test.failure, func(t *testing.T) {
+			f := newSigningFixture(t)
+			output, err := f.run(t, append(signingProductionEnvironment(), "NOTARY_TIMEOUT="+test.timeout, "SIGNING_TEST_FAILURE="+test.failure), "package", f.app, f.destination, "1.2.3")
+			if (err == nil) != test.success {
+				t.Fatalf("success=%t: %v: %s", test.success, err, output)
+			}
+			record := f.recorded(t)
+			if strings.Count(record, "xcrun|notarytool|wait|") != test.waits {
+				t.Fatalf("want %d waits:\n%s", test.waits, record)
+			}
+			if test.success && (!strings.Contains(record, "|--timeout|5s|") || !regexp.MustCompile(`wait\|00000000-0000-0000-0000-000000000001\|[^\n]*\|--timeout\|[1-3]s\|`).MatchString(record)) {
+				t.Fatalf("the retry must get only the remaining time:\n%s", record)
+			}
+		})
+	}
+}
+
+func TestMacOSSigningFailsWhenNotarizationEvidenceIsMissing(t *testing.T) {
+	f := newSigningFixture(t)
+	logs := filepath.Join(f.root, "notary-logs")
+	output, err := f.run(t, append(signingProductionEnvironment(), "NOTARY_LOG_DIR="+logs, "SIGNING_TEST_FAILURE=app-evidence-missing"), "package", f.app, f.destination, "1.2.3")
+	if err == nil || !strings.Contains(output, "Missing app notarization evidence.") {
+		t.Fatalf("missing evidence must stop packaging: %v: %s", err, output)
+	}
+	if entries, _ := os.ReadDir(f.destination); len(entries) != 0 {
+		t.Fatalf("missing evidence published artifacts: %v", entries)
+	}
+}
+
 func TestMacOSSigningAPIKeyAndCredentialFreeVerification(t *testing.T) {
 	for _, issuer := range []string{"", "00000000-0000-0000-0000-000000000004"} {
 		t.Run("issuer="+issuer, func(t *testing.T) {
@@ -733,6 +773,10 @@ case "$tool" in
       notarytool:wait)
         stage=app; [[ $3 != *002 ]] || stage=dmg
         [[ $failure != "$stage-wait-crash" ]] || exit 133
+        # A slow wait that dies without a status: once only for the flake, every time for the silent timeout.
+        if [[ $failure == "$stage-wait-silent-timeout" ]] || [[ $failure == "$stage-wait-slow-flake" && ! -e $SIGNING_TEST_EVENTS.wait-flake ]]; then
+          touch "$SIGNING_TEST_EVENTS.wait-flake"; /bin/sleep 2; exit 133
+        fi
         if [[ $failure == "$stage-wait-flake" && ! -e $SIGNING_TEST_EVENTS.wait-flake ]]; then
           touch "$SIGNING_TEST_EVENTS.wait-flake"; exit 133
         fi
@@ -757,6 +801,7 @@ case "$tool" in
         [[ ! -d $last ]] || stage=app
         [[ $failure != "$stage-staple" ]] || exit 20
         if [[ -d $last ]]; then printf 'stapled' > "$last/.stub-staple"; else printf '\nstapled' >> "$last"; fi
+        [[ $failure != "$stage-evidence-missing" ]] || rm -f "$NOTARY_LOG_DIR"/notarization.*/"$stage".evidence.json
         ;;
       stapler:validate)
         stage=dmg
