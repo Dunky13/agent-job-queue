@@ -125,7 +125,12 @@ func NewHandler(settings Settings, runner Runner, options APIOptions) (http.Hand
 				}
 			}
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		limit := int64(4096)
+		// An injected fixture takes whole status snapshots, which outgrow a request body.
+		if options.FixtureHandler != nil && strings.HasPrefix(r.URL.Path, "/__fixture/") {
+			limit = 64 << 10
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if scheme == "http" {
 			r = csrf.PlaintextHTTPRequest(r)
 		}
@@ -156,6 +161,58 @@ func (api *queueAPI) invoke(w http.ResponseWriter, r *http.Request, arguments []
 		return
 	}
 	jsonResponse(w, 200, value)
+}
+
+// status publishes the queue snapshot. Resource hogs name the Mac's apps for the
+// System view, so only their declared fields leave, and never a path.
+func (api *queueAPI) status(w http.ResponseWriter, r *http.Request) {
+	value, err := api.run(r.Context(), []string{"status", "--json"}, nil)
+	if err != nil {
+		jsonError(w, 502, err.Error())
+		return
+	}
+	if scheduler, ok := value["scheduler"].(map[string]any); ok {
+		// An absent list means the Mac has room; an empty one stays empty.
+		if hogs, present := scheduler["hogs"]; present {
+			kept, valid := phoneHogs(hogs)
+			if !valid {
+				jsonError(w, 502, "Queue controller returned invalid status")
+				return
+			}
+			scheduler["hogs"] = kept
+		}
+	}
+	jsonResponse(w, 200, value)
+}
+
+// The dashboard schema takes at most this many hogs.
+const phoneHogLimit = 8
+
+// phoneHogs keeps the wire.Hog fields and drops a row whose name is missing or
+// looks like a path. A list of another shape is invalid, not empty.
+func phoneHogs(value any) ([]any, bool) {
+	rows, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	kept := []any{}
+	for _, row := range rows {
+		hog, ok := row.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if name, _ := hog["name"].(string); name == "" || strings.ContainsAny(name, `/\`) {
+			continue
+		}
+		clean := map[string]any{}
+		for _, key := range []string{"category", "cpuCores", "memoryBytes", "name", "processes", "suggestion"} {
+			if field, present := hog[key]; present {
+				clean[key] = field
+			}
+		}
+		kept = append(kept, clean)
+	}
+	return kept[:min(len(kept), phoneHogLimit)], true
 }
 
 func (api *queueAPI) mutate(w http.ResponseWriter, r *http.Request, arguments []string) {
@@ -281,10 +338,16 @@ func (api *queueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, 200, map[string]any{"token": csrf.Token(r)})
 			return
 		case "/api/status":
-			api.invoke(w, r, []string{"status", "--json"}, nil)
+			api.status(w, r)
 			return
 		case "/api/profiles":
 			api.profiles(w, r)
+			return
+		case "/api/settings":
+			api.invoke(w, r, []string{"settings", "get"}, nil)
+			return
+		case "/api/advice":
+			api.invoke(w, r, []string{"advice", "--json"}, nil)
 			return
 		case "/":
 			api.asset(w, r, "index.html")
@@ -333,29 +396,68 @@ func (api *queueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, 404, "Unknown queue action")
 		return
 	}
-	if r.Method == http.MethodPost && (r.URL.Path == "/api/limit" || r.URL.Path == "/api/scheduling") {
-		value, ok := readObject(w, r, false)
-		if !ok {
-			return
-		}
-		if r.URL.Path == "/api/limit" {
-			limit, valid := integer(value["limit"], 1, 8)
-			if !valid || !keysAre(value, "limit") {
-				jsonError(w, 400, "Limit must be an integer from 1 to 8")
-				return
-			}
-			api.mutate(w, r, []string{"limit", strconv.FormatInt(limit, 10)})
-		} else {
-			mode, valid := text(value["mode"])
-			if !valid || !keysAre(value, "mode") || mode != "fixed" && mode != "adaptive" {
-				jsonError(w, 400, "Scheduling mode must be fixed or adaptive")
-				return
-			}
-			api.mutate(w, r, []string{"scheduling", mode})
-		}
+	if r.Method == http.MethodPost {
+		api.queueAction(w, r)
 		return
 	}
 	jsonError(w, 404, "Not Found")
+}
+
+// drainDurations are the choices the Mac app offers.
+var drainDurations = map[int64]string{30: "30m", 60: "60m", 120: "120m", 240: "240m"}
+
+// queueAction handles the changes to the queue as a whole.
+func (api *queueAPI) queueAction(w http.ResponseWriter, r *http.Request) {
+	// Ending a drain keeps a pause; Resume is its own action.
+	bare := map[string][]string{"/api/undrain": {"undrain", "--keep-paused"}, "/api/resume": {"resume"}}
+	switch r.URL.Path {
+	case "/api/limit", "/api/scheduling", "/api/settings", "/api/drain", "/api/undrain", "/api/resume":
+	default:
+		jsonError(w, 404, "Not Found")
+		return
+	}
+	value, ok := readObject(w, r, false)
+	if !ok {
+		return
+	}
+	switch r.URL.Path {
+	case "/api/limit":
+		limit, valid := integer(value["limit"], 1, 8)
+		if !valid || !keysAre(value, "limit") {
+			jsonError(w, 400, "Limit must be an integer from 1 to 8")
+			return
+		}
+		api.mutate(w, r, []string{"limit", strconv.FormatInt(limit, 10)})
+	case "/api/scheduling":
+		mode, valid := text(value["mode"])
+		if !valid || !keysAre(value, "mode") || mode != "fixed" && mode != "adaptive" {
+			jsonError(w, 400, "Scheduling mode must be fixed or adaptive")
+			return
+		}
+		api.mutate(w, r, []string{"scheduling", mode})
+	case "/api/settings":
+		key, named := text(value["key"])
+		percent, valid := integer(value["percent"], 5, 50)
+		if !named || !valid || !keysAre(value, "key", "percent") || key != "headroom.memory" && key != "headroom.cpu" {
+			jsonError(w, 400, "Headroom must be a whole percent from 5 to 50")
+			return
+		}
+		api.mutate(w, r, []string{"settings", "set", key, strconv.FormatInt(percent, 10)})
+	case "/api/drain":
+		minutes, valid := integer(value["minutes"], 30, 240)
+		duration, offered := drainDurations[minutes]
+		if !valid || !offered || !keysAre(value, "minutes") {
+			jsonError(w, 400, "Drain for 30, 60, 120 or 240 minutes")
+			return
+		}
+		api.mutate(w, r, []string{"drain", "--for", duration})
+	default:
+		if len(value) != 0 {
+			jsonError(w, 400, "This action does not accept parameters")
+			return
+		}
+		api.mutate(w, r, bare[r.URL.Path])
+	}
 }
 
 func (api *queueAPI) profileDetail(w http.ResponseWriter, r *http.Request, id string) {
@@ -407,6 +509,10 @@ func (api *queueAPI) profileDetail(w http.ResponseWriter, r *http.Request, id st
 // Kept in step with backend.ProfileOperations by a test; this package does not link the backend.
 var profileOperation = regexp.MustCompile(`^(tests|browser-tests|native-tests|race-tests|full-tests|build|lint|typecheck|dependencies|benchmark|checks|other)$`)
 
+// Kept in step with backend.ProfileTools and backend.ProfileConfidences in the same way.
+var profileTool = regexp.MustCompile(`^(python|shell|javascript|go|cargo|swift|make|gmake|other)$`)
+var profileConfidence = regexp.MustCompile(`^(unknown|low|medium|high)$`)
+
 func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
@@ -414,7 +520,7 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for key, values := range query {
-		if !map[string]bool{"offset": true, "limit": true, "query": true, "project": true, "operation": true, "otherProjects": true, "hierarchy": true}[key] || len(values) != 1 {
+		if !map[string]bool{"offset": true, "limit": true, "query": true, "project": true, "operation": true, "otherProjects": true, "hierarchy": true, "tool": true, "confidence": true, "significant": true}[key] || len(values) != 1 {
 			jsonError(w, 400, "Unknown profile query parameter")
 			return
 		}
@@ -431,7 +537,7 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, 400, "Invalid profile pagination or search")
 		return
 	}
-	for _, key := range []string{"otherProjects", "hierarchy"} {
+	for _, key := range []string{"otherProjects", "hierarchy", "significant"} {
 		if query.Has(key) && query.Get(key) != "true" {
 			jsonError(w, 400, "Invalid profile filter")
 			return
@@ -439,7 +545,8 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 	}
 	project, operation := query.Get("project"), query.Get("operation")
 	if query.Has("project") && (project == "" || utf8.RuneCountInString(project) > 120 || !printable(project) || strings.TrimSpace(project) != project) ||
-		query.Has("operation") && !profileOperation.MatchString(operation) || query.Has("project") && query.Has("otherProjects") {
+		query.Has("operation") && !profileOperation.MatchString(operation) || query.Has("project") && query.Has("otherProjects") ||
+		query.Has("tool") && !profileTool.MatchString(query.Get("tool")) || query.Has("confidence") && !profileConfidence.MatchString(query.Get("confidence")) {
 		jsonError(w, 400, "Invalid profile filter")
 		return
 	}
@@ -457,11 +564,16 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 	if query.Has("project") {
 		arguments = append(arguments, "--project", project)
 	}
-	if query.Has("operation") {
-		arguments = append(arguments, "--operation", operation)
+	for _, key := range []string{"operation", "tool", "confidence"} {
+		if query.Has(key) {
+			arguments = append(arguments, "--"+key, query.Get(key))
+		}
 	}
 	if query.Has("otherProjects") {
 		arguments = append(arguments, "--other-projects")
+	}
+	if query.Has("significant") {
+		arguments = append(arguments, "--significant")
 	}
 	api.invoke(w, r, append(arguments, "--json"), nil)
 }
@@ -634,7 +746,7 @@ func validQueueLogPath(home, logPath string, id int64) bool {
 }
 
 func (api *queueAPI) asset(w http.ResponseWriter, r *http.Request, name string) {
-	if !fs.ValidPath(name) || name != path.Clean(name) || name != "app-icon.png" && name != "favicon.png" && name != "apple-touch-icon.png" && name != "index.html" && name != "app.css" && name != "app.js" && name != "profiles.js" && name != "profile-selection.js" && name != "schema.mjs" && name != "vendor/zod.mjs" && name != "vendor/ZOD-LICENSE" {
+	if !fs.ValidPath(name) || name != path.Clean(name) || name != "app-icon.png" && name != "favicon.png" && name != "apple-touch-icon.png" && name != "index.html" && name != "app.css" && name != "app.js" && name != "profiles.js" && name != "ui.js" && name != "schema.mjs" && name != "vendor/zod.mjs" && name != "vendor/ZOD-LICENSE" {
 		jsonError(w, 404, "Not Found")
 		return
 	}
@@ -714,7 +826,8 @@ func executableRunner(executable string) Runner {
 			}
 			return nil, errors.New("Queue action failed; inspect the local Agent Queue")
 		}
-		if len(arguments) > 0 && (arguments[0] == "profiles" || len(arguments) == 2 && arguments[0] == "status" && arguments[1] == "--json") {
+		reads := len(arguments) == 2 && (arguments[0] == "status" && arguments[1] == "--json" || arguments[0] == "advice" || arguments[0] == "settings" && arguments[1] == "get")
+		if len(arguments) > 0 && (arguments[0] == "profiles" || reads) {
 			var value map[string]any
 			decoder := json.NewDecoder(bytes.NewReader(output.Bytes()))
 			decoder.UseNumber()

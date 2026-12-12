@@ -43,7 +43,37 @@ const profileLearningSchema = `CREATE TABLE IF NOT EXISTS learning_state (id INT
 CREATE TABLE IF NOT EXISTS learning_profiles (id TEXT PRIMARY KEY,label TEXT,memory_floor INTEGER,cpu_floor REAL,pinned INTEGER NOT NULL,ignore_legacy INTEGER NOT NULL,updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS learning_members (family TEXT PRIMARY KEY,profile TEXT NOT NULL,title TEXT,project TEXT,executable TEXT,updated REAL NOT NULL);CREATE INDEX IF NOT EXISTS learning_member_profile ON learning_members(profile);
 CREATE TABLE IF NOT EXISTS learning_resets (family TEXT PRIMARY KEY,sampled REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS learning_retained (machine TEXT NOT NULL,family TEXT NOT NULL,variant TEXT NOT NULL,memory INTEGER NOT NULL,cpu REAL NOT NULL,duration REAL NOT NULL,sampled REAL NOT NULL,PRIMARY KEY(machine,family,variant));`
+CREATE TABLE IF NOT EXISTS learning_retained (machine TEXT NOT NULL,family TEXT NOT NULL,variant TEXT NOT NULL,memory INTEGER NOT NULL,cpu REAL NOT NULL,duration REAL NOT NULL,sampled REAL NOT NULL,PRIMARY KEY(machine,family,variant));
+CREATE TABLE IF NOT EXISTS run_details (token TEXT PRIMARY KEY,features TEXT,created REAL,started REAL,code INTEGER);
+CREATE TABLE IF NOT EXISTS learning_pins (profile TEXT NOT NULL,feature TEXT NOT NULL,significant INTEGER NOT NULL,PRIMARY KEY(profile,feature));
+CREATE TABLE IF NOT EXISTS host_minutes (minute INTEGER PRIMARY KEY,available_min INTEGER NOT NULL,queue_memory_max INTEGER NOT NULL,busy_max REAL NOT NULL,pressure TEXT NOT NULL,brake INTEGER NOT NULL,occupied_max INTEGER NOT NULL,waiting_max INTEGER NOT NULL,parallel_limit INTEGER NOT NULL,mode TEXT NOT NULL);`
+
+// A week of minutes is what queue advice reads.
+const maxHostMinutes = 7 * 24 * 60
+
+// hostMinute is one controller observation, folded into its minute.
+type hostMinute struct {
+	sampled                  float64
+	available, queueMemory   int64
+	busy                     float64
+	pressure, mode           string
+	brake                    bool
+	occupied, waiting, limit int
+}
+
+// RecordHostMinute keeps each minute's least free memory and busiest values.
+func (s *ProfileStore) RecordHostMinute(m hostMinute) error {
+	minute, brake := int64(m.sampled)/60, 0
+	if m.brake {
+		brake = 1
+	}
+	return s.connection(true, func(c profileSQL) error {
+		if e := profileExec(c, `INSERT INTO host_minutes VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(minute) DO UPDATE SET available_min=MIN(available_min,excluded.available_min),queue_memory_max=MAX(queue_memory_max,excluded.queue_memory_max),busy_max=MAX(busy_max,excluded.busy_max),pressure=CASE WHEN pressure='normal' OR excluded.pressure='critical' THEN excluded.pressure ELSE pressure END,brake=MAX(brake,excluded.brake),occupied_max=MAX(occupied_max,excluded.occupied_max),waiting_max=MAX(waiting_max,excluded.waiting_max),parallel_limit=MAX(parallel_limit,excluded.parallel_limit),mode=excluded.mode`, minute, m.available, m.queueMemory, m.busy, m.pressure, brake, m.occupied, m.waiting, m.limit, m.mode); e != nil {
+			return e
+		}
+		return profileExec(c, "DELETE FROM host_minutes WHERE minute<=?", minute-maxHostMinutes)
+	})
+}
 
 func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 	s := &ProfileStore{state: state, path: filepath.Join(state, "resource-history.sqlite3"), readonly: readonly}
@@ -400,7 +430,7 @@ func profileDescription(identity, description Object) (Object, error) {
 		return nil, fmt.Errorf("Invalid workload identity")
 	}
 	for key := range description {
-		if !containsString([]string{"title", "project", "executable", "learningScope", "learningKind", "learningRepository", "learningTool", "learningOperation"}, key) {
+		if !containsString([]string{"title", "project", "executable", "learningScope", "learningKind", "learningRepository", "learningTool", "learningOperation", "learningFeatures"}, key) {
 			return nil, fmt.Errorf("Invalid safe workload description")
 		}
 	}

@@ -83,6 +83,10 @@ func statusScenarios() []statusScenario {
 		statusRunningToken: Object{"prediction": statusPrediction(), "observed": Object{"memoryBytes": 1073741824, "peakMemoryBytes": 1610612736, "cpuSeconds": 20, "cpuCores": 1.5, "durationSeconds": 15, "samples": 5, "complete": false}, "decision": nil, "learning": Object{"id": strings.Repeat("a", 64), "label": "Browser tests", "reason": "Operator shared these job families"}},
 		statusQueuedToken:  Object{"prediction": statusPrediction(), "observed": nil, "decision": Object{"allowed": false, "reason": "Waiting for memory headroom"}},
 	}, Object{})
+	current["hogs"] = []any{
+		Object{"category": "containers", "cpuCores": 1.25, "memoryBytes": 4294967296, "name": "Docker", "processes": 5, "suggestion": hogCategories[0].suggestion},
+		Object{"category": "other", "cpuCores": 0, "memoryBytes": 2147483648, "name": "Music", "processes": 1},
+	}
 	return []statusScenario{
 		{name: "current", consumer: true, mode: "adaptive", resources: current, snapshot: Object{"groups": statusGroup("Running"), "lanes": lanes, "plugins": plugins, "tasks": Object{
 			"1": statusCommand(statusRunningToken, running, 0),

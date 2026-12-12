@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -331,25 +330,8 @@ func IdentifyWorkload(argv []string, cwd string, env map[string]string) (Object,
 		command[i] = profileRelative(arg, root, alias)
 	}
 	executable := filepath.Base(argv[0])
-	supported := []string{"go", "cargo", "make", "gmake", "npm", "pnpm", "yarn", "npx", "node", "python", "python3", "pytest", "uv"}
-	if containsString(append(append([]string{}, supported...), "bash", "sh", "zsh"), executable) {
+	if containsString(append(append([]string{}, profileSupportedTools...), "bash", "sh", "zsh"), executable) {
 		command[0] = executable
-	}
-	workers := map[string]bool{}
-	if containsString(supported, executable) {
-		for _, flag := range []string{"--max-workers", "--maxWorkers", "--workers", "--jobs", "--threads", "--concurrency", "--test-concurrency"} {
-			workers[flag] = true
-		}
-	}
-	if executable == "go" {
-		workers["-p"] = true
-		workers["-parallel"] = true
-	}
-	if containsString([]string{"make", "gmake", "cargo"}, executable) {
-		workers["-j"] = true
-	}
-	if executable == "pytest" {
-		workers["-n"] = true
 	}
 	opaque := false
 	if containsString([]string{"bash", "sh", "zsh"}, executable) {
@@ -359,30 +341,7 @@ func IdentifyWorkload(argv []string, cwd string, env map[string]string) (Object,
 			}
 		}
 	}
-	familyCommand := []string{}
-	skip := false
-	for _, arg := range command {
-		if skip {
-			skip = false
-			continue
-		}
-		flag := strings.SplitN(arg, "=", 2)[0]
-		if len(workers) > 0 && containsString([]string{"--runInBand", "--run-in-band", "--no-file-parallelism"}, arg) {
-			continue
-		}
-		attached := false
-		for _, short := range []string{"-j", "-p", "-n"} {
-			if workers[short] && strings.HasPrefix(arg, short) && len(arg) > len(short) {
-				_, e := strconv.ParseUint(arg[len(short):], 10, 64)
-				attached = attached || e == nil
-			}
-		}
-		if !opaque && (workers[flag] || attached) {
-			skip = !strings.Contains(arg, "=") && !attached
-		} else {
-			familyCommand = append(familyCommand, arg)
-		}
-	}
+	familyCommand := profileWithoutWorkers(executable, command, opaque)
 	explicit, hasExplicit := env["AGENT_HEAVY_PROFILE"]
 	if hasExplicit && (strings.TrimSpace(explicit) == "" || len([]rune(explicit)) > 256) {
 		return nil, fmt.Errorf("Explicit workload profile must contain 1 to 256 characters")

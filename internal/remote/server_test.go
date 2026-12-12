@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -164,14 +166,18 @@ func TestAPIStrictQueueMutations(t *testing.T) {
 
 // The remote server validates operations without linking the backend, so the two
 // lists must not drift apart.
-func TestProfileOperationFilterMatchesBackend(t *testing.T) {
-	operations := backend.ProfileOperations()
-	if strings.Count(profileOperation.String(), "|")+1 != len(operations) {
-		t.Fatalf("%s does not list exactly %v", profileOperation, operations)
-	}
-	for _, operation := range operations {
-		if !profileOperation.MatchString(operation) {
-			t.Errorf("%s is rejected", operation)
+func TestProfileFiltersMatchBackend(t *testing.T) {
+	for _, filter := range []struct {
+		pattern *regexp.Regexp
+		values  []string
+	}{{profileOperation, backend.ProfileOperations()}, {profileTool, backend.ProfileTools()}, {profileConfidence, backend.ProfileConfidences()}} {
+		if strings.Count(filter.pattern.String(), "|")+1 != len(filter.values) {
+			t.Fatalf("%s does not list exactly %v", filter.pattern, filter.values)
+		}
+		for _, value := range filter.values {
+			if !filter.pattern.MatchString(value) {
+				t.Errorf("%s is rejected", value)
+			}
 		}
 	}
 }
@@ -190,10 +196,11 @@ func TestAPIProfilesReadOnlyBounds(t *testing.T) {
 		t.Fatalf("wrong CLI arguments: %#v", f.calls)
 	}
 	filtered := map[string][]string{
-		"project=my%20app&operation=race-tests": {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--project", "my app", "--operation", "race-tests", "--json"},
-		"otherProjects=true&operation=other":    {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--operation", "other", "--other-projects", "--json"},
-		"hierarchy=true&limit=20":               {"profiles", "list", "--hierarchy", "--limit", "20", "--json"},
-		"hierarchy=true":                        {"profiles", "list", "--hierarchy", "--limit", "100", "--json"},
+		"project=my%20app&operation=race-tests":              {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--project", "my app", "--operation", "race-tests", "--json"},
+		"otherProjects=true&operation=other":                 {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--operation", "other", "--other-projects", "--json"},
+		"hierarchy=true&limit=20":                            {"profiles", "list", "--hierarchy", "--limit", "20", "--json"},
+		"hierarchy=true":                                     {"profiles", "list", "--hierarchy", "--limit", "100", "--json"},
+		"tool=go&confidence=high&significant=true&project=a": {"profiles", "list", "--offset", "0", "--limit", "100", "--query", "", "--project", "a", "--tool", "go", "--confidence", "high", "--significant", "--json"},
 	}
 	for query, want := range filtered {
 		before := len(f.calls)
@@ -202,7 +209,7 @@ func TestAPIProfilesReadOnlyBounds(t *testing.T) {
 		}
 	}
 	calls := len(f.calls)
-	for _, query := range []string{"operation=nope", "operation=", "operation=Tests", "project=", "project=%20x", "project=" + strings.Repeat("x", 121), "project=a%0Ab", "project=a&otherProjects=true", "otherProjects=false", "otherProjects=1", "hierarchy=yes", "hierarchy=true&query=x", "hierarchy=true&offset=1", "hierarchy=true&project=a", "hierarchy=true&limit=101", "kind=go%3Atests", "project=a&project=b", "operation=xtests", "operation=testsx", "operation=tests%0A", "operation=tests%20", "operation=deploy"} {
+	for _, query := range []string{"operation=nope", "operation=", "operation=Tests", "project=", "project=%20x", "project=" + strings.Repeat("x", 121), "project=a%0Ab", "project=a&otherProjects=true", "otherProjects=false", "otherProjects=1", "hierarchy=yes", "hierarchy=true&query=x", "hierarchy=true&offset=1", "hierarchy=true&project=a", "hierarchy=true&limit=101", "kind=go%3Atests", "project=a&project=b", "operation=xtests", "operation=testsx", "operation=tests%0A", "operation=tests%20", "operation=deploy", "tool=", "tool=rustc", "tool=Go", "tool=go%0A", "tool=go&tool=make", "confidence=", "confidence=certain", "confidence=high%20", "significant=false", "significant=", "significant=1", "significant=true&significant=true", "hierarchy=true&tool=go", "hierarchy=true&confidence=low", "hierarchy=true&significant=true"} {
 		if w := f.request("GET", "/api/profiles?"+query, "", nil); w.Code != 400 {
 			t.Fatalf("accepted %s: %d", query, w.Code)
 		}
@@ -354,7 +361,7 @@ func TestProductionQueueLogLocations(t *testing.T) {
 
 func TestAPIStaticAndProductionSecurity(t *testing.T) {
 	f := newAPIFixture(t)
-	for _, item := range []struct{ path, mime string }{{"/static/app-icon.png", "image/png"}, {"/static/favicon.png", "image/png"}, {"/static/apple-touch-icon.png", "image/png"}, {"/", "text/html"}, {"/static/app.css", "text/css"}, {"/static/app.js", "javascript"}, {"/static/profiles.js", "javascript"}, {"/static/profile-selection.js", "javascript"}, {"/static/schema.mjs", "javascript"}, {"/static/vendor/zod.mjs", "javascript"}} {
+	for _, item := range []struct{ path, mime string }{{"/static/app-icon.png", "image/png"}, {"/static/favicon.png", "image/png"}, {"/static/apple-touch-icon.png", "image/png"}, {"/", "text/html"}, {"/static/app.css", "text/css"}, {"/static/app.js", "javascript"}, {"/static/profiles.js", "javascript"}, {"/static/ui.js", "javascript"}, {"/static/schema.mjs", "javascript"}, {"/static/vendor/zod.mjs", "javascript"}} {
 		w := f.request("GET", item.path, "", nil)
 		if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Type"), item.mime) {
 			t.Fatal(item.path, w.Code, w.Header())
@@ -412,6 +419,13 @@ func TestControllerRunnerPrivateStdinAndBoundedFailures(t *testing.T) {
 	if _, err := executableRunner(fixture)(context.Background(), []string{"status", "--json"}, nil); err == nil {
 		t.Fatal("accepted trailing status")
 	}
+	// Settings and advice are reads too: their JSON must reach the dashboard.
+	_ = os.WriteFile(fixture, []byte("#!/bin/sh\nprintf '%s' '{\"action\":\"keep\"}'\n"), 0700)
+	for _, read := range [][]string{{"advice", "--json"}, {"settings", "get"}} {
+		if result, err := executableRunner(fixture)(context.Background(), read, nil); err != nil || result["action"] != "keep" {
+			t.Fatal(read, result, err)
+		}
+	}
 	if _, err := readConfigurationInput(io.LimitReader(strings.NewReader(strings.Repeat("x", 4097)), 4097)); err == nil {
 		t.Fatal("accepted oversized configure input")
 	}
@@ -465,5 +479,90 @@ func TestAPIProfileCombineBoundsAndPrivateInput(t *testing.T) {
 	}
 	if len(f.calls) != 1 {
 		t.Fatal("Invalid bulk merge invoked controller")
+	}
+}
+
+func TestPhoneStatusHogsCarryNoPathsOrArguments(t *testing.T) {
+	f := newAPIFixture(t)
+	f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"mode": "fixed", "hogs": []any{
+		map[string]any{"name": "Music", "category": "other", "memoryBytes": 1, "cpuCores": 0, "processes": 1, "path": "/Applications/Music.app", "arguments": []any{"--token"}},
+		map[string]any{"name": "/opt/private/tool", "category": "other"},
+		map[string]any{"category": "other"},
+	}}}
+	w := f.request("GET", "/api/status", "", nil)
+	want := `{"jobs":[],"scheduler":{"hogs":[{"category":"other","cpuCores":0,"memoryBytes":1,"name":"Music","processes":1}],"mode":"fixed"}}`
+	if body := strings.TrimSpace(w.Body.String()); w.Code != 200 || body != want {
+		t.Fatal(w.Code, body)
+	}
+	many := make([]any, 11)
+	for index := range many {
+		many[index] = map[string]any{"name": fmt.Sprintf("App %d", index)}
+	}
+	f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"hogs": many}}
+	if body := f.request("GET", "/api/status", "", nil).Body.String(); strings.Count(body, `"name"`) != 8 || strings.Contains(body, "App 8") {
+		t.Fatal(body)
+	}
+	// Another shape is a broken controller, not a Mac with nothing to point at.
+	for _, hogs := range []any{"Docker", map[string]any{"name": "Docker"}, nil, []any{"Docker"}, []any{map[string]any{"name": "Docker"}, 1}} {
+		f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"hogs": hogs}}
+		if w := f.request("GET", "/api/status", "", nil); w.Code != 502 || strings.Contains(w.Body.String(), "Docker") {
+			t.Fatal(hogs, w.Code, w.Body.String())
+		}
+	}
+	// No list means the Mac has room, and none is invented.
+	f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"mode": "fixed"}}
+	if body := f.request("GET", "/api/status", "", nil).Body.String(); strings.Contains(body, "hogs") {
+		t.Fatal(body)
+	}
+}
+
+func TestAPISettingsAdviceAndQueueActions(t *testing.T) {
+	f := newAPIFixture(t)
+	for path, want := range map[string][]string{"/api/settings": {"settings", "get"}, "/api/advice": {"advice", "--json"}} {
+		before := len(f.calls)
+		if w := f.request("GET", path, "", nil); w.Code != 200 || len(f.calls) != before+1 || !reflect.DeepEqual(f.calls[before].args, want) {
+			t.Fatal(path, w.Code, f.calls[before:])
+		}
+	}
+	for _, valid := range []struct {
+		path, body string
+		want       []string
+	}{
+		{"/api/settings", `{"key":"headroom.memory","percent":5}`, []string{"settings", "set", "headroom.memory", "5"}},
+		{"/api/settings", `{"key":"headroom.cpu","percent":50}`, []string{"settings", "set", "headroom.cpu", "50"}},
+		{"/api/drain", `{"minutes":30}`, []string{"drain", "--for", "30m"}},
+		{"/api/drain", `{"minutes":240}`, []string{"drain", "--for", "240m"}},
+		{"/api/undrain", `{}`, []string{"undrain", "--keep-paused"}},
+		{"/api/resume", `{}`, []string{"resume"}},
+	} {
+		before := len(f.calls)
+		if w := f.request("POST", valid.path, valid.body, nil); w.Code != 200 || len(f.calls) != before+1 || !reflect.DeepEqual(f.calls[before].args, valid.want) {
+			t.Fatal(valid.path, valid.body, w.Code, w.Body.String(), f.calls[before:])
+		}
+	}
+	calls := len(f.calls)
+	for path, bodies := range map[string][]string{
+		"/api/settings": {`{}`, `{"key":"headroom.memory"}`, `{"key":"headroom.memory","percent":4}`, `{"key":"headroom.memory","percent":51}`, `{"key":"headroom.memory","percent":"10"}`, `{"key":"headroom.memory","percent":10.5}`, `{"key":"headroom.disk","percent":10}`, `{"key":"headroom.memory","percent":10,"extra":1}`},
+		"/api/drain":    {`{}`, `{"minutes":0}`, `{"minutes":45}`, `{"minutes":241}`, `{"minutes":"30"}`, `{"minutes":30,"cancelRunning":true}`},
+		"/api/undrain":  {`{"force":true}`},
+		"/api/resume":   {`{"all":true}`},
+	} {
+		for _, body := range bodies {
+			if w := f.request("POST", path, body, nil); w.Code != 400 {
+				t.Fatal("accepted", path, body, w.Code)
+			}
+		}
+	}
+	if w := f.request("POST", "/api/drain", `{"minutes":30}`, map[string]string{"X-CSRFToken": ""}); w.Code != 400 {
+		t.Fatal("drain skipped CSRF", w.Code)
+	}
+	if w := f.request("GET", "/api/drain", "", nil); w.Code != 404 {
+		t.Fatal("a read reached a change route", w.Code)
+	}
+	if w := f.request("POST", "/api/drain", `{"minutes":30}`, map[string]string{"Content-Type": "text/plain"}); w.Code != 415 {
+		t.Fatal("accepted a non-JSON body", w.Code)
+	}
+	if len(f.calls) != calls {
+		t.Fatal("invalid request invoked backend")
 	}
 }

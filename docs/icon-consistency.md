@@ -1,6 +1,6 @@
 # Icon consistency
 
-Agent Queue draws its own stacked-layers mark: a plate on two stacked layers, on a 16-point grid. `native/QueueBrand.swift` owns its geometry and renders it as a one-colour template image. The menu bar, queue header, first-launch setup, and About and updates all use that definition. Other action and status symbols retain their distinct meanings.
+Agent Queue draws its own stacked-layers mark: a plate on two stacked layers, on a 16-point grid. `native/Components/QueueBrand.swift` owns its geometry and renders it as a one-colour template image. The menu bar, queue header, first-launch setup, and About and updates all use that definition. Other action and status symbols retain their distinct meanings.
 
 The menu-bar mark carries the queue state in its top plate, so the outline stays the same in every state:
 

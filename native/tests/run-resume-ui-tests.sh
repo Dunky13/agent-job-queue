@@ -39,6 +39,8 @@ build_before_fixture() {
     -e 's/let inert = fixture\.reads.*/let inert = AppRuntime.store.fixtureMode \&\& AppRuntime.remoteStore.fixtureMode/' \
     -e 's/app: coordinator\.routes, //' \
     -e 's/refreshesOnAppear:/tracksVisibility:/' \
+    -e '/^\/\/ BEGIN current surfaces/,/^\/\/ END current surfaces/d' \
+    -e 's/resumeSurface(store: store, fullWindow: fullWindow)/QueuePanel(store: store, fullWindow: fullWindow, tracksVisibility: false, navigation: QueueNavigation())/' \
     "$root/native/tests/ResumeUITests.swift" > "$temporary/before-ResumeUITests.swift"
   sed '/^@main$/d' "$temporary/before-injected.swift" > "$temporary/before-AgentQueue.swift"
   local sources=("$source/QueueBrand.swift" "$temporary/before-AgentQueue.swift"

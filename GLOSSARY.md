@@ -43,15 +43,15 @@ The learning record of one job attempt: its peaks, duration, outcome and tags.
 _Avoid_: Sample, execution
 
 **Tag**:
-A derived or operator-set attribute of a workload or run, shown as a chip: project, operation, tool, parameter set or cache state.
+A derived attribute of a workload or run, shown as a chip: project, operation, tool, parameter set or cache state.
 _Avoid_: Label (a job's display name)
 
 **Parameter set**:
-The argument shape that tells sibling workloads in a group apart, such as a package path, a flag or a script name, stored without argument values.
+The argument shape that tells sibling workloads in a group apart, such as a package path, a flag or a script name, stored without argument values. The code calls its parts features.
 _Avoid_: Arguments, options
 
 **Significant parameter**:
-A tag value whose runs use measurably different memory, CPU or time than its siblings', so estimates stop borrowing across it.
+A feature whose runs use measurably different memory, CPU or time than the rest of the group, seen in more than one workload unless it is a cache state, or that the operator pinned as such, so estimates stop borrowing across it.
 _Avoid_: Important flag
 
 **Headroom**:
@@ -63,7 +63,7 @@ A hold on starting jobs beyond the parallel limit while the Mac is actively swap
 _Avoid_: Swap limit
 
 **Queue advice**:
-A recommendation to raise, lower or keep the parallel limit, drawn from waits, utilisation and pressure.
+A recommendation to raise, lower or keep the parallel limit, drawn from how often the queue is full, how long jobs wait, memory pressure its own jobs cause and jobs killed under pressure.
 _Avoid_: Autoscaling
 
 **Resource hog**:
@@ -123,5 +123,5 @@ _Avoid_: Auto-fix, self-heal
 ## App
 
 **Surface**:
-Any window or popover that shows live queue data.
-_Avoid_: View, screen, panel
+Any window, or the menu bar panel, that shows live queue data.
+_Avoid_: View, screen, popover
