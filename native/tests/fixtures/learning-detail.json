@@ -54,6 +54,7 @@
   },
   "predictionMachine": "60db8f56debe0f074fc40a0702c94b3125398d2a2509392ec998e6373d23d998",
   "profile": {
+    "confidence": "unknown",
     "cpuFloorCores": 3.5,
     "id": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
     "incompleteCount": 2,
@@ -65,6 +66,7 @@
     "peakCpuCores": 1,
     "peakMemoryBytes": 1073741824,
     "project": "big",
+    "significantFeatures": [],
     "successCount": 4,
     "tool": "go",
     "variantCount": 2

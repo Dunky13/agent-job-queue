@@ -18,6 +18,8 @@ struct LearningProfile: Codable, Identifiable, Equatable, Sendable {
     var project: String? = nil
     var operation: String? = nil
     var tool: String? = nil
+    var confidence: String? = nil
+    var significantFeatures: [String]? = nil
 }
 
 struct LearningCatalog: Codable, Sendable {
@@ -197,6 +199,7 @@ struct LearningDifference: Codable, Sendable {
 struct LearningSignificance: Codable, Sendable {
     let feature: String
     let significant: Bool
+    let oneWorkload: Bool
     let pinned: String?
     let differences: [LearningDifference]
 }

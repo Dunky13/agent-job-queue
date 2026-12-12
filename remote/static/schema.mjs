@@ -90,9 +90,10 @@ export function eligible(job, action) {
 }
 
 const operationSchema = z.literal(["tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"]);
-const featuresSchema = z.array(z.string().max(64)).max(32);
+const featureSchema = z.string().regex(/^(flag:-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}|scope:(all|subset)|script:[A-Za-z0-9:_.-]{1,40}|cache:(cold|warm))$/);
+const featuresSchema = z.array(featureSchema).max(32);
 const significanceSchema = z.object({
-  feature: z.string().max(64), significant: z.boolean(), pinned: z.literal(["significant", "ignored"]).nullable(),
+  feature: featureSchema, significant: z.boolean(), oneWorkload: z.boolean(), pinned: z.literal(["significant", "ignored"]).nullable(),
   differences: z.array(z.object({ metric: z.literal(["memory", "cpu", "duration"]), ratio: z.number().positive(),
     runs: integer.nonnegative(), median: z.number().nonnegative(), otherRuns: integer.nonnegative(), otherMedian: z.number().nonnegative() })).max(3),
 });
@@ -103,6 +104,7 @@ const profileSchema = z.object({
   cpuFloorCores: z.number().positive().max(1024).nullable(),
   // Absent from daemons that predate project grouping.
   project: z.string().min(1).max(120).optional(), operation: operationSchema.optional(), tool: z.string().max(32).optional(),
+  confidence: z.literal(["unknown", "low", "medium", "high"]).optional(), significantFeatures: z.array(featureSchema).max(256).optional(),
 });
 const controllerFields = {
   controllerAppliedRevision: integer.nonnegative().nullable(), controllerStatus: z.string().max(4096),
@@ -134,7 +136,7 @@ export const profileDetailSchema = z.object({
     sampledAt: nonnegative, memoryBytes: integer.nonnegative(), cpuCores: nonnegative, cpuSeconds: nonnegative,
     durationSeconds: nonnegative, success: z.boolean(), features: featuresSchema.optional() })).max(100),
   prediction: predictionSchema.nullable(), predictionMachine: identitySchema.nullable(),
-  significance: z.array(significanceSchema).optional(),
+  significance: z.array(significanceSchema).max(256).optional(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
 });
 // The regroup preview or result the CLI prints; the dashboard does not call it yet.

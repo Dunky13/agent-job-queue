@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -146,32 +147,54 @@ func canonicalJSON(t *testing.T, data []byte) string {
 }
 
 // withoutAddedTags drops the fields tags and parameter significance added after
-// the captures were taken: the captured code had no such data to print. It
-// removes them only where they were added, so a key that already existed, such
-// as a profile's operation, is still compared.
+// the captures were taken: the captured code had no such data to print. Each
+// must hold the value this scenario's tagless history gives before it goes, so
+// stripping cannot hide a wrong one. Keys are removed only where they were
+// added, so one that already existed, such as a profile's operation, is still
+// compared.
 func withoutAddedTags(t *testing.T, data []byte) []byte {
 	t.Helper()
 	var value map[string]any
 	if e := json.Unmarshal(data, &value); e != nil {
 		t.Fatal(e)
 	}
-	drop := func(entry any, keys ...string) {
+	// drop removes key from entry when it holds one of the allowed JSON values.
+	drop := func(entry any, key string, allowed ...string) {
 		object, _ := entry.(map[string]any)
-		for _, key := range keys {
-			delete(object, key)
+		found, present := object[key]
+		if !present {
+			return
 		}
+		encoded, e := json.Marshal(found)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !slices.Contains(allowed, string(encoded)) {
+			t.Errorf("added key %s holds %s, want one of %v", key, encoded, allowed)
+		}
+		delete(object, key)
+	}
+	profile := func(entry any) {
+		// The merged build and lint group mixes two tools.
+		drop(entry, "tool", `"go"`, `"other"`)
+		// Only the confident and pending captures have runs on the controller's Mac.
+		drop(entry, "confidence", `"unknown"`, `"low"`)
+		drop(entry, "significantFeatures", `[]`)
 	}
 	rows := func(key string) []any { list, _ := value[key].([]any); return list }
-	drop(value, "significance")
-	drop(value["profile"], "tool")
+	drop(value, "significance", `[]`)
+	profile(value["profile"])
 	for _, row := range rows("profiles") {
-		drop(row, "tool")
+		profile(row)
 	}
 	for _, row := range rows("members") {
-		drop(row, "features", "operation", "tool")
+		member, _ := row.(map[string]any)
+		drop(row, "features", `[]`)
+		drop(row, "tool", fmt.Sprintf("%q", profileDefault(profileToolOf(text(member["executable"])))))
+		drop(row, "operation", fmt.Sprintf("%q", profileDefault(profileOperation(text(member["label"])))))
 	}
 	for _, row := range rows("runs") {
-		drop(row, "features")
+		drop(row, "features", `[]`)
 	}
 	result, e := json.Marshal(value)
 	if e != nil {

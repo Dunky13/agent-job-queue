@@ -3,6 +3,7 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"math"
 	"sort"
 	"strconv"
@@ -108,9 +109,9 @@ func profilePrediction(c profileSQL, member, family, variant, machine string, ca
 }
 
 // profileEstimate is shared by individual reads and a collection's batched snapshot.
-// significant names the group's features estimates must not borrow across, and
+// significant lists the group's features estimates may not borrow across, and
 // candidate the features of the job being estimated, nil when unknown.
-func profileEstimate(family, variant string, operator Object, envelopes, runs, floors []Object, significant, candidate []string) Object {
+func profileEstimate(family, variant string, operator Object, envelopes, runs, floors []Object, significant []wire.Significance, candidate []string) Object {
 	now := resourceNow()
 	exact := []Object{}
 	sibling := false
@@ -149,8 +150,8 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 	// A significant parameter stops borrowing across it: only siblings that share
 	// it count, and with three of those their runs alone set the estimate.
 	// A group estimate has no family, so it describes every sibling.
-	if len(significant) > 0 && family != "" {
-		matched := profileMatchedRuns(runs, significant, candidate)
+	if narrowing := profileNarrowing(runs, significant, candidate); len(narrowing) > 0 && family != "" {
+		matched := profileMatchedRuns(runs, narrowing, candidate)
 		familySamples = 0
 		for _, row := range matched {
 			if metric(row["sampled"]) >= now-30*profileDay {
@@ -225,10 +226,8 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 		}
 	}
 	confidence := "low"
-	if useExact && recent >= 12 {
-		confidence = "high"
-	} else if useExact && recent >= 5 {
-		confidence = "medium"
+	if useExact {
+		confidence = profileExactConfidence(recent)
 	}
 	if age > 30*profileDay || (latest != nil && metric(latest["success"]) == 0) {
 		confidence = "low"
@@ -349,6 +348,17 @@ func (s *ProfileStore) Record(runToken string, identity Object, machine string, 
 		// one never seen. Kept as a machine floor, it only ever raised every estimate.
 		return profileExec(c, "DELETE FROM learning_retained WHERE rowid IN (SELECT rowid FROM learning_retained ORDER BY sampled DESC LIMIT -1 OFFSET ?)", maxRetainedEnvelopes)
 	})
+}
+
+// profileExactConfidence grades an exact variant by its recent successes.
+func profileExactConfidence(recent int) string {
+	switch {
+	case recent >= 12:
+		return "high"
+	case recent >= 5:
+		return "medium"
+	}
+	return "low"
 }
 
 func profileCeilInteger(value float64) any {

@@ -120,7 +120,7 @@ func profileSummary(profile Object, group *profileGroup) (wire.Profile, error) {
 			incomplete++
 		}
 	}
-	summary := wire.Profile{ID: text(profile["id"]), Label: profileGroupLabel(profile, group.members), Project: profileProject(group.members), Operation: profileGroupOperation(group.members), Tool: profileGroupTool(group.members), MemberCount: len(group.members), VariantCount: len(variants), SuccessCount: successes, IncompleteCount: incomplete, PeakMemoryBytes: int64(peakMemory), PeakCPUCores: peakCPU, LastRunAt: profileOptional(last), CPUFloorCores: profileOptional(profile["cpu_floor"])}
+	summary := wire.Profile{ID: text(profile["id"]), Label: profileGroupLabel(profile, group.members), Project: profileProject(group.members), Operation: profileGroupOperation(group.members), Tool: profileGroupTool(group.members), Confidence: "unknown", SignificantFeatures: []string{}, MemberCount: len(group.members), VariantCount: len(variants), SuccessCount: successes, IncompleteCount: incomplete, PeakMemoryBytes: int64(peakMemory), PeakCPUCores: peakCPU, LastRunAt: profileOptional(last), CPUFloorCores: profileOptional(profile["cpu_floor"])}
 	if floor := profileOptional(profile["memory_floor"]); floor != nil {
 		summary.MemoryFloorBytes = new(int64(*floor))
 	}
@@ -129,9 +129,55 @@ func profileSummary(profile Object, group *profileGroup) (wire.Profile, error) {
 
 // ProfileFilter narrows the catalog before paging. OtherProjects selects the
 // projects the hierarchy collapses; it cannot be combined with Project.
+// Significant keeps groups with a significant feature. Machine is not a filter:
+// it is the Mac that confidence and features are measured on.
 type ProfileFilter struct {
-	Project, Operation string
-	OtherProjects      bool
+	Project, Operation, Tool, Confidence, Machine string
+	OtherProjects, Significant                    bool
+}
+
+var profileConfidences = []string{"unknown", "low", "medium", "high"}
+
+// profileAnnotate adds what is measured on this Mac to a group summary.
+func profileAnnotate(c profileSQL, summary *wire.Profile, runs []Object, machine string) error {
+	local := []Object{}
+	if machine != "" {
+		hashed := profileDigest([]any{"machine-v1", machine})
+		for _, row := range runs {
+			if text(row["machine"]) == hashed {
+				local = append(local, row)
+			}
+		}
+	}
+	recent, latest := map[string]int{}, map[string]Object{}
+	for _, row := range local {
+		key := text(row["family"]) + text(row["variant"])
+		if metric(row["success"]) != 0 && metric(row["sampled"]) >= resourceNow()-30*profileDay {
+			recent[key]++
+		}
+		if latest[key] == nil || metric(row["sampled"]) > metric(latest[key]["sampled"]) {
+			latest[key] = row
+		}
+	}
+	for key, row := range latest {
+		grade := "low"
+		if metric(row["success"]) != 0 {
+			grade = profileExactConfidence(recent[key])
+		}
+		if slices.Index(profileConfidences, grade) > slices.Index(profileConfidences, summary.Confidence) {
+			summary.Confidence = grade
+		}
+	}
+	pins, e := profilePins(c, summary.ID)
+	if e != nil {
+		return e
+	}
+	for _, entry := range profileSignificantFeatures(local, pins) {
+		if len(summary.SignificantFeatures) < maxSignificance {
+			summary.SignificantFeatures = append(summary.SignificantFeatures, entry.Feature)
+		}
+	}
+	return nil
 }
 
 func (f ProfileFilter) validate() error {
@@ -141,13 +187,21 @@ func (f ProfileFilter) validate() error {
 	if f.Operation != "" && !containsString(profileOperations, f.Operation) {
 		return fmt.Errorf("Invalid workload operation filter")
 	}
+	if f.Tool != "" && !containsString(profileTools, f.Tool) {
+		return fmt.Errorf("Invalid workload tool filter")
+	}
+	if f.Confidence != "" && !containsString(profileConfidences, f.Confidence) {
+		return fmt.Errorf("Invalid workload confidence filter")
+	}
 	if f.OtherProjects && f.Project != "" {
 		return fmt.Errorf("Choose a project or the other projects, not both")
 	}
 	return nil
 }
 
-func (f ProfileFilter) any() bool { return f.Project != "" || f.Operation != "" || f.OtherProjects }
+func (f ProfileFilter) any() bool {
+	return f.Project != "" || f.Operation != "" || f.Tool != "" || f.Confidence != "" || f.Significant || f.OtherProjects
+}
 
 // profileProject is the group's display name: its most common member project.
 func profileProject(members []Object) string {
@@ -223,6 +277,9 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			if e != nil {
 				return e
 			}
+			if e = profileAnnotate(c, &summary, groups[id].runs, filter.Machine); e != nil {
+				return e
+			}
 			all = append(all, summary)
 			for _, member := range groups[id].members {
 				memberProjects[id] = append(memberProjects[id], profileFold(text(member["project"])))
@@ -236,7 +293,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 		needle := strings.TrimSpace(profileFold(query))
 		for _, summary := range all {
 			id := summary.ID
-			if filter.Project != "" && summary.Project != filter.Project || filter.Operation != "" && summary.Operation != filter.Operation || filter.OtherProjects && !collapsed[summary.Project] {
+			if filter.Project != "" && summary.Project != filter.Project || filter.Operation != "" && summary.Operation != filter.Operation || filter.OtherProjects && !collapsed[summary.Project] || filter.Tool != "" && summary.Tool != filter.Tool || filter.Confidence != "" && summary.Confidence != filter.Confidence || filter.Significant && len(summary.SignificantFeatures) == 0 {
 				continue
 			}
 			// Search also matches any member project, so groups behind a truncated project list stay reachable.
@@ -439,6 +496,9 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 			return e
 		}
 		originalGroup := group
+		if e = profileAnnotate(c, &summary, group.runs, machine); e != nil {
+			return e
+		}
 		if options.Family != "" {
 			filtered := &profileGroup{}
 			for _, member := range group.members {
@@ -536,7 +596,8 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 		if e != nil {
 			return e
 		}
-		result = wire.Detail{Revision: revision, Profile: summary, Members: members, MemberPage: memberPage, Variants: variantList[:min(100, len(variantList))], Runs: runs, Significance: profileSignificance(local, pins), Prediction: prediction, PredictionMachine: hashedMachine, Truncated: wire.Truncated{Members: memberPage.Total > len(members), Variants: len(variantList) > 100, Runs: len(group.runs) > 30}, InspectedFamily: options.Family}
+		findings := profileSignificance(local, pins)
+		result = wire.Detail{Revision: revision, Profile: summary, Members: members, MemberPage: memberPage, Variants: variantList[:min(100, len(variantList))], Runs: runs, Significance: findings[:min(maxSignificance, len(findings))], Prediction: prediction, PredictionMachine: hashedMachine, Truncated: wire.Truncated{Members: memberPage.Total > len(members), Variants: len(variantList) > 100, Runs: len(group.runs) > 30}, InspectedFamily: options.Family}
 		return nil
 	})
 	return result, e

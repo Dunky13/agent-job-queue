@@ -302,6 +302,14 @@ func (q *fakeQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 					// A partial fixture still lists empty arrays, as the real API does.
 					detail.Members, detail.Variants, detail.Runs = orEmpty(detail.Members), orEmpty(detail.Variants), orEmpty(detail.Runs)
+					detail.Significance, detail.Profile.SignificantFeatures = orEmpty(detail.Significance), orEmpty(detail.Profile.SignificantFeatures)
+					detail.Profile.Confidence = previewOr(detail.Profile.Confidence, "unknown")
+					for index := range detail.Members {
+						detail.Members[index].Features = orEmpty(detail.Members[index].Features)
+					}
+					for index := range detail.Runs {
+						detail.Runs[index].Features = orEmpty(detail.Runs[index].Features)
+					}
 				}
 				q.profiles = profiles
 			}

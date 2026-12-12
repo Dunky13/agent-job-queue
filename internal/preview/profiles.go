@@ -27,7 +27,7 @@ func learningProfiles() map[string]*wire.Detail {
 		}
 		return &wire.Detail{
 			Revision: 4,
-			Profile:  wire.Profile{ID: id, Label: label, Project: project, Operation: operation, Tool: "go", MemberCount: len(members), VariantCount: 1, SuccessCount: 5, IncompleteCount: 1, PeakMemoryBytes: 1610612736, PeakCPUCores: 1.5, LastRunAt: new(1792404000.0)},
+			Profile:  wire.Profile{ID: id, Label: label, Project: project, Operation: operation, Tool: "go", Confidence: "unknown", SignificantFeatures: []string{}, MemberCount: len(members), VariantCount: 1, SuccessCount: 5, IncompleteCount: 1, PeakMemoryBytes: 1610612736, PeakCPUCores: 1.5, LastRunAt: new(1792404000.0)},
 			Members:  members, ControllerAppliedRevision: previewController(), ControllerStatus: previewControllerStatus,
 			Variants:          []wire.Variant{{ID: strings.Repeat("f", 64), Family: families[0], SuccessCount: 5, IncompleteCount: 1, LastRunAt: new(1792404000.0), PeakMemoryBytes: 1610612736, PeakCPUCores: 1.5}},
 			Runs:              []wire.Run{{ID: strings.Repeat("9", 64), Family: families[0], Variant: strings.Repeat("f", 64), Machine: strings.Repeat("2", 64), SampledAt: 1792404000, MemoryBytes: 1610612736, CPUCores: 1.5, CPUSeconds: 20, DurationSeconds: 15, Features: []string{"scope:all"}}},

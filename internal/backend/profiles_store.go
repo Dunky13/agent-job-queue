@@ -68,7 +68,7 @@ func (s *ProfileStore) RecordHostMinute(m hostMinute) error {
 		brake = 1
 	}
 	return s.connection(true, func(c profileSQL) error {
-		if e := profileExec(c, `INSERT INTO host_minutes VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(minute) DO UPDATE SET available_min=MIN(available_min,excluded.available_min),queue_memory_max=MAX(queue_memory_max,excluded.queue_memory_max),busy_max=MAX(busy_max,excluded.busy_max),pressure=CASE WHEN pressure='normal' OR excluded.pressure='critical' THEN excluded.pressure ELSE pressure END,brake=MAX(brake,excluded.brake),occupied_max=MAX(occupied_max,excluded.occupied_max),waiting_max=MAX(waiting_max,excluded.waiting_max),parallel_limit=excluded.parallel_limit,mode=excluded.mode`, minute, m.available, m.queueMemory, m.busy, m.pressure, brake, m.occupied, m.waiting, m.limit, m.mode); e != nil {
+		if e := profileExec(c, `INSERT INTO host_minutes VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(minute) DO UPDATE SET available_min=MIN(available_min,excluded.available_min),queue_memory_max=MAX(queue_memory_max,excluded.queue_memory_max),busy_max=MAX(busy_max,excluded.busy_max),pressure=CASE WHEN pressure='normal' OR excluded.pressure='critical' THEN excluded.pressure ELSE pressure END,brake=MAX(brake,excluded.brake),occupied_max=MAX(occupied_max,excluded.occupied_max),waiting_max=MAX(waiting_max,excluded.waiting_max),parallel_limit=MAX(parallel_limit,excluded.parallel_limit),mode=excluded.mode`, minute, m.available, m.queueMemory, m.busy, m.pressure, brake, m.occupied, m.waiting, m.limit, m.mode); e != nil {
 			return e
 		}
 		return profileExec(c, "DELETE FROM host_minutes WHERE minute<=?", minute-maxHostMinutes)

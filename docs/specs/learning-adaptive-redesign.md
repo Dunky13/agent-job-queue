@@ -80,14 +80,16 @@ Operations still separate groups first, unchanged: an unfiltered `go test ./...`
 
 The wire schema (`internal/wire/learning.go`) publishes them as `Profile.tool` (beside `project` and `operation`, `other` when members differ), `Member.features`, `operation` and `tool` (a member's features are its latest run's, without the cache state), `Run.features` and `Detail.significance`.
 
+Each `Profile` also summarizes what is measured on this Mac: `confidence`, the best exact-variant confidence among its workloads (`unknown`, `low`, `medium` or `high`, graded as in section 5.2), and `significantFeatures`, the features estimates do not borrow across. `profiles list` filters on them before paging with `--tool`, `--confidence` and `--significant`.
+
 ### 3.3 Automatic derivation and manual edits
 
 **Features** are derived at submission by `profileFeatures` (`internal/backend/profiles_features.go`) from the command, its directory and its tool. `MakeDescription` writes them to the job's private metadata file, and the controller stores them with the finalized run. The workload identity file keeps its three keys, because a daemon from an earlier build rejects any other shape while it adopts jobs (section 10.3). `env` and `fnm` wrappers are unwrapped first.
 
-- `flag:<name>` for each flag, with its value dropped. A double-dash name matches `[A-Za-z0-9][A-Za-z0-9-]{0,39}`; a single-dash name is one letter or a lowercase word, so a value glued to a short flag (`-pSecret1`) is never stored. Worker-count flags are removed. At most 16.
-- `scope:subset` when a positional argument names an existing path below the workload directory (a Go `/...` suffix and a pytest `::` selector are ignored), else `scope:all`. A leading subcommand or program word (`go test`, `npm run x`, `bash x.sh`) is not a path, and neither is the value of a known value flag such as `-o` or `--config`. `make` and `just` positionals are targets. An inline shell program yields no features of its own.
-- `script:<name>` for `npm|pnpm|yarn|bun test|start|run <name>` and for each `make` or `just` target, when it matches `[A-Za-z0-9:_.-]{1,40}`.
-- `cache:cold` or `cache:warm`. **Cold** when the command has `--no-cache`, `--force`, `--clean` or `-count=1`, or when its tool keeps a build cache in the workload directory and none exists. **Warm** when one exists. No cache feature otherwise. The directories are `node_modules`, `.next` and `.turbo` for JavaScript, `.venv` and `.pytest_cache` for Python, `target` for cargo and `.build` for Swift. Go's build cache is global.
+- `flag:<name>` for each flag, with its value dropped. A double-dash name matches `[A-Za-z0-9][A-Za-z0-9-]{0,39}`; a single dash takes one letter, so a value glued to a short flag (`-phunter`, `-uroot`) is never stored. Only `go` also keeps a single-dash lowercase word (`-race`). Worker-count flags are removed. At most 16.
+- `scope:subset` when a positional argument names an existing path below the workload directory (a Go `/...` suffix and a pytest `::` selector are ignored), else `scope:all`. A leading subcommand or program word (`go test`, `npm run x`, `bash x.sh`) is not a path, and neither is the value of a known value flag such as `-o` or `--config`. `make` and `just` positionals are targets, never paths. A bare test runner (`vitest`, `jest`, `mocha`, `ava`, `playwright`) is classified as JavaScript, so `npm test` and `vitest path` share a group. An inline shell program yields no features of its own.
+- `script:<name>` for `npm|pnpm|yarn|bun test|start|run <name>`, for each `make` target and for the `just` recipe, when it matches `[A-Za-z0-9:_.-]{1,40}`. Only the first positional after `just` is read, because recipe parameters can be secrets; a `make VAR=value` argument is skipped whole.
+- `cache:cold` or `cache:warm`. **Cold** when the command has `--no-cache`, `--force`, `--clean` or `-count=1`, or when its tool keeps a build cache in the workload directory and none exists. **Warm** when one exists. No cache feature otherwise. The directories are `node_modules`, `.next` and `.turbo` for JavaScript, `.venv` and `.pytest_cache` for Python, `target` for cargo and `.build` for Swift. Go's build cache is global. Cargo incremental compilation is not detected: a warm `target` says nothing about how much is rebuilt. Settings that change it, such as `CARGO_INCREMENTAL` or a manifest, make separate variants, so exact estimates stay separate.
 
 **Manual edits** reuse the existing revision-checked mutations: rename and edit minimums, merge and combine, split a workload out, and reset. One is new: `profiles significance <group>`, which reads `{"revision":N,"feature":"flag:-race","pin":"significant"|"ignored"|null}` from stdin, pins a feature over detection, or clears the pin with `null`. A group that is merged away loses its pins.
 
@@ -95,7 +97,7 @@ The wire schema (`internal/wire/learning.go`) publishes them as `Profile.tool` (
 
 Significance is computed on every read and never stored (`internal/backend/profiles_significance.go`).
 
-**Candidates.** For each feature present in a group, side A is the group's successful runs on this machine from the last 90 days that carry it, and side B is the other runs with recorded features. A cache feature compares only runs whose cache state is known. A feature carried by a single workload counts, because `-race` or `--no-cache` often differ between exactly two workloads.
+**Candidates.** For each feature present in a group, side A is the group's successful runs on this machine from the last 90 days that carry it, and side B is the other runs with recorded features. A cache feature compares only runs whose cache state is known.
 
 **Rule.** A metric (peak memory, peak CPU cores, duration) separates the sides when all of these hold:
 
@@ -104,7 +106,11 @@ Significance is computed on every read and never stored (`internal/backend/profi
 3. The medians differ by at least 256 MiB, 0.5 core or 30 s.
 4. The interquartile ranges do not overlap.
 
-A feature is significant when any metric separates, unless the operator ignored it; a pinned feature is significant without any. The detail lists each significant or pinned feature with, per metric, both medians, both run counts and the ratio.
+A feature is significant when any metric separates, unless the operator ignored it; a pinned feature is significant without any.
+
+**One-workload guard.** A `flag:`, `scope:` or `script:` feature seen in only one workload is not significant: the difference may be that workload's own, so it must not let a new job borrow from the light ones only. For the same reason, a detected argument feature narrows borrowing for a job *without* it only when at least two workloads lack it. Cache features and operator pins are exempt, which keeps a `--no-cache` difference between two commands effective.
+
+The detail lists each feature that separates or is pinned with, per metric, both medians, both run counts and the ratio; `oneWorkload` marks one that was seen in a single workload.
 
 **Effect on estimates.** When a group has significant features, only runs that share the candidate's value for every one of them are its parameter-matched siblings. The family confidence rule (section 5.2) counts only those. A candidate without an exact estimate, with at least 3 matched runs, is estimated from those runs (plus its own exact envelope) instead of the whole group's envelopes. With fewer, it borrows from the whole group as before, which is conservative, and is not confident. A job whose features are unknown matches nothing. The group estimate in a detail describes all members.
 
@@ -119,7 +125,7 @@ CREATE TABLE IF NOT EXISTS host_minutes (minute INTEGER PRIMARY KEY, available_m
 ```
 
 - `run_details` rows are pruned with `runs`. `features` is a JSON array, null when unknown. `created`, `started` and `code` feed queue advice.
-- `host_minutes` folds each controller tick into its minute (least available memory, worst pressure, highest of the rest) and keeps 7 days. A failed write is logged and never holds admissions.
+- `host_minutes` folds each controller tick into its minute (least available memory, worst pressure, highest of the rest, including the parallel limit) and keeps 7 days. A failed write is logged and never holds admissions.
 - Runs recorded before this have no `run_details` row and are left out of significance.
 - The sampled disk I/O counters stay unstored, as today.
 
@@ -479,7 +485,7 @@ The inspector shows the command summary, timing, prediction against observed pea
 
 ### 9.4 Learning section (R7, R16)
 
-**Filter bar.** Search, plus chips for project, operation, tool, confidence, "has significant parameters" and pinned. They map to the existing list filters (`agent-heavy profiles list --project --operation`) plus the new `--tool`, `--confidence` and `--significant`.
+**Filter bar.** Search, plus chips for project, operation, tool, confidence and "has significant parameters". Each maps to a server-side list filter from PR 3b: `agent-heavy profiles list --project --operation --tool --confidence --significant`. A pinned chip is not built.
 
 **List.** Workload groups with tag chips, run count, typical and peak memory, and confidence. Selecting a group shows the inspector:
 
@@ -779,7 +785,7 @@ The stack merges in table order. "Parallel with" means development can start at 
   - Significance boundaries: 7 and 8 runs, ratio 1.49 and 1.5, the floor, overlapping quartiles, pins.
   - Borrowing filtered by significant features.
   - Project separation, and an upgrade of an existing store.
-- **Risks**: noisy findings, contained by the minimums, the floors and pins.
+- **Risks**: noisy findings, contained by the minimums, the floors, the one-workload guard and pins.
 
 ### PR 3c: `feat(scheduler): queue-length advice`
 
@@ -827,7 +833,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 ### PR 5b: `feat(app): Learning, System and Settings sections`
 
-- **Scope**: sections 9.4 to 9.6.
+- **Scope**: sections 9.4 to 9.6. The catalog filters and the `confidence` and `significantFeatures` summary fields come from PR 3b.
 - **Tests**: drag and drop and its keyboard paths, settings round trips, and suggestion source display.
 - **Evidence**: screenshots of learning with significance, system under pressure with hogs, and settings.
 

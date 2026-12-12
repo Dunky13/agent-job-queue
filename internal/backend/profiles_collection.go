@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"maps"
 	"net/url"
 	"os"
@@ -344,7 +345,7 @@ func (c *profileCollection) read(db profileSQL, requests []profileRequest, famil
 		runsByGroup[group] = append(runsByGroup[group], row)
 	}
 	estimates, matches := map[string]Object{}, map[string]Object{}
-	significant := map[string][]string{}
+	significant := map[string][]wire.Significance{}
 	for i, request := range requests {
 		family, variant := text(request.identity["family"]), text(request.identity["variant"])
 		group := family

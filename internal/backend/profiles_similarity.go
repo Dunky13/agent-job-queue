@@ -94,7 +94,7 @@ func profileToolClass(executable string) string {
 		return "python"
 	case containsString([]string{"sh", "bash", "zsh", "dash", "fish", "ksh"}, name):
 		return "shell"
-	case containsString([]string{"npm", "pnpm", "pnpx", "npx", "yarn", "node", "nodejs", "bun", "deno", "fnm"}, name):
+	case containsString([]string{"npm", "pnpm", "pnpx", "npx", "yarn", "node", "nodejs", "bun", "deno", "fnm", "vitest", "jest", "mocha", "ava", "playwright"}, name):
 		return "javascript"
 	case containsString([]string{"go", "cargo", "swift", "make", "gmake"}, name):
 		return name

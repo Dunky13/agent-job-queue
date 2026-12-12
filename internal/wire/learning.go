@@ -6,22 +6,27 @@ package wire
 // "Profile" is the code name for a workload group.
 
 // Profile summarizes one workload group. LastRunAt, MemoryFloorBytes and
-// CPUFloorCores are null until a run or an operator sets them.
+// CPUFloorCores are null until a run or an operator sets them. Confidence is
+// the best exact-variant confidence on this Mac ("unknown", "low", "medium" or
+// "high"), and SignificantFeatures names the features estimates do not borrow
+// across.
 type Profile struct {
-	CPUFloorCores    *float64 `json:"cpuFloorCores"`
-	ID               string   `json:"id"`
-	IncompleteCount  int      `json:"incompleteCount"`
-	Label            string   `json:"label"`
-	LastRunAt        *float64 `json:"lastRunAt"`
-	MemberCount      int      `json:"memberCount"`
-	MemoryFloorBytes *int64   `json:"memoryFloorBytes"`
-	Operation        string   `json:"operation"`
-	PeakCPUCores     float64  `json:"peakCpuCores"`
-	PeakMemoryBytes  int64    `json:"peakMemoryBytes"`
-	Project          string   `json:"project"`
-	SuccessCount     int      `json:"successCount"`
-	Tool             string   `json:"tool"`
-	VariantCount     int      `json:"variantCount"`
+	Confidence          string   `json:"confidence"`
+	CPUFloorCores       *float64 `json:"cpuFloorCores"`
+	ID                  string   `json:"id"`
+	IncompleteCount     int      `json:"incompleteCount"`
+	Label               string   `json:"label"`
+	LastRunAt           *float64 `json:"lastRunAt"`
+	MemberCount         int      `json:"memberCount"`
+	MemoryFloorBytes    *int64   `json:"memoryFloorBytes"`
+	Operation           string   `json:"operation"`
+	PeakCPUCores        float64  `json:"peakCpuCores"`
+	PeakMemoryBytes     int64    `json:"peakMemoryBytes"`
+	Project             string   `json:"project"`
+	SignificantFeatures []string `json:"significantFeatures"`
+	SuccessCount        int      `json:"successCount"`
+	Tool                string   `json:"tool"`
+	VariantCount        int      `json:"variantCount"`
 }
 
 // Catalog is one page of workload groups. ControllerAppliedRevision is null
@@ -139,10 +144,13 @@ type Difference struct {
 
 // Significance is one feature of a group that changes resource use, or that the
 // operator pinned. Pinned is "significant", "ignored" or null. Estimates do not
-// borrow across a significant feature.
+// borrow across a significant feature. OneWorkload marks a feature whose runs
+// all come from one workload; unless it is a cache state or pinned, it is not
+// significant.
 type Significance struct {
 	Differences []Difference `json:"differences"`
 	Feature     string       `json:"feature"`
+	OneWorkload bool         `json:"oneWorkload"`
 	Pinned      *string      `json:"pinned"`
 	Significant bool         `json:"significant"`
 }

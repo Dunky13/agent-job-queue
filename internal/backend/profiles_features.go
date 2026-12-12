@@ -13,9 +13,10 @@ import (
 // scope:subset, script:test and cache:cold. They are the only argument data
 // learning keeps.
 
-// A single-dash name is one letter or a lowercase word, so a value glued to a
-// short flag, as in -pSecret, is never stored.
-var profileFlagName = regexp.MustCompile(`^(?:-(?:[A-Za-z0-9]|[a-z][a-z-]{0,39})|--[A-Za-z0-9][A-Za-z0-9-]{0,39})$`)
+// A single dash takes one letter, so a value glued to a short flag, as in
+// -phunter, is never stored. Only go spells whole words with one dash.
+var profileFlagName = regexp.MustCompile(`^(?:-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9-]{0,39})$`)
+var profileGoFlagName = regexp.MustCompile(`^-[a-z][a-z-]{0,39}$`)
 var profileScriptName = regexp.MustCompile(`^[A-Za-z0-9:_.-]{1,40}$`)
 var profileFeatureName = regexp.MustCompile(`^(?:flag:-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}|scope:(?:all|subset)|script:[A-Za-z0-9:_.-]{1,40}|cache:(?:cold|warm))$`)
 
@@ -93,36 +94,44 @@ func profileFeatures(argv []string, directory, tool string) []string {
 	// How many leading positionals name a subcommand or program rather than a path.
 	skipped := 0
 	switch {
-	case containsString([]string{"go", "cargo", "swift", "npm", "pnpm", "yarn", "bun", "uv", "npx", "docker", "node", "deno"}, executable), shell, pythonInterpreter.MatchString(executable):
+	case containsString([]string{"go", "cargo", "swift", "npm", "pnpm", "yarn", "bun", "uv", "npx", "docker", "node", "deno", "playwright"}, executable), shell, pythonInterpreter.MatchString(executable):
 		skipped = 1
 	}
 	targets := containsString([]string{"make", "gmake", "just"}, executable)
 	scripted := containsString([]string{"npm", "pnpm", "yarn", "bun"}, executable)
 	features, scripts := []string{}, []string{}
-	flags, positional, subset, run := 0, 0, false, false
+	flags, positional, subset, run, recipe := 0, 0, false, false, false
 	noCache := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if shell && strings.HasPrefix(arg, "-") && strings.Contains(arg[1:], "c") {
+		if shell && (shellInline.MatchString(arg) || strings.HasPrefix(arg, "--command")) {
 			// An inline program is one opaque argument.
 			break
 		}
 		if strings.HasPrefix(arg, "-") {
 			name, value, attached := strings.Cut(arg, "=")
 			noCache = noCache || containsString([]string{"--no-cache", "--force", "--clean"}, name) || name == "-count" && (value == "1" || !attached && i+1 < len(args) && args[i+1] == "1")
-			if profileFlagName.MatchString(name) && flags < maxProfileFlags && !slices.Contains(features, "flag:"+name) {
+			if (profileFlagName.MatchString(name) || executable == "go" && profileGoFlagName.MatchString(name)) && flags < maxProfileFlags && !slices.Contains(features, "flag:"+name) {
 				features = append(features, "flag:"+name)
 				flags++
 			}
 			if !attached && containsString(profileValueFlags, name) {
 				i++
 			}
+			// just --set takes a variable and its value.
+			if executable == "just" && name == "--set" {
+				i += 2
+			}
 			continue
 		}
 		positional++
 		if targets {
-			if !strings.Contains(arg, "=") && profileScriptName.MatchString(arg) {
-				scripts = append(scripts, "script:"+arg)
+			// A just recipe's parameters can be secrets, so only its name counts.
+			if !strings.Contains(arg, "=") && !recipe {
+				recipe = executable == "just"
+				if profileScriptName.MatchString(arg) {
+					scripts = append(scripts, "script:"+arg)
+				}
 			}
 			continue
 		}

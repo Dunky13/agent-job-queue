@@ -51,7 +51,7 @@ The argument shape that tells sibling workloads in a group apart, such as a pack
 _Avoid_: Arguments, options
 
 **Significant parameter**:
-A feature whose runs use measurably different memory, CPU or time than the rest of the group, or that the operator pinned as such, so estimates stop borrowing across it.
+A feature whose runs use measurably different memory, CPU or time than the rest of the group, seen in more than one workload unless it is a cache state, or that the operator pinned as such, so estimates stop borrowing across it.
 _Avoid_: Important flag
 
 **Headroom**:

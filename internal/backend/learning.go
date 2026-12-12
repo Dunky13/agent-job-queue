@@ -143,7 +143,7 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 	if identity != "" {
 		return learningDetail(g, identity, options)
 	}
-	_, applied, status := learningController(g)
+	machine, applied, status := learningController(g)
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {
 		return nil, e
@@ -157,6 +157,7 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 		result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
 		return result, e
 	}
+	catalog.Filter.Machine = machine
 	result, e := store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
 	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
 	return result, e
@@ -457,19 +458,20 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 			}
 			return fail(fmt.Errorf("Invalid workload regroup argument"))
 		}
-		if operation == "list" && (arg == "--other-projects" || arg == "--hierarchy") {
+		if operation == "list" && (arg == "--other-projects" || arg == "--hierarchy" || arg == "--significant") {
 			if seenCatalogOptions[arg] {
 				return fail(fmt.Errorf("Duplicate workload profile option"))
 			}
 			seenCatalogOptions[arg] = true
 			catalog.Filter.OtherProjects = catalog.Filter.OtherProjects || arg == "--other-projects"
 			catalog.Hierarchy = catalog.Hierarchy || arg == "--hierarchy"
+			catalog.Filter.Significant = catalog.Filter.Significant || arg == "--significant"
 			continue
 		}
 		if operation == "list" {
 			key, value, attached := strings.Cut(arg, "=")
-			if containsString([]string{"--offset", "--limit", "--query", "--project", "--operation"}, key) {
-				if (key == "--project" || key == "--operation") && seenCatalogOptions[key] {
+			if containsString([]string{"--offset", "--limit", "--query", "--project", "--operation", "--tool", "--confidence"}, key) {
+				if key != "--offset" && key != "--limit" && key != "--query" && seenCatalogOptions[key] {
 					return fail(fmt.Errorf("Duplicate workload profile option"))
 				}
 				seenCatalogOptions[key] = true
@@ -494,15 +496,11 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 					}
 				case "--query":
 					query = value
-				case "--project", "--operation":
+				case "--project", "--operation", "--tool", "--confidence":
 					if value == "" {
 						return fail(fmt.Errorf("Invalid workload %s filter", strings.TrimPrefix(key, "--")))
 					}
-					if key == "--project" {
-						catalog.Filter.Project = value
-					} else {
-						catalog.Filter.Operation = value
-					}
+					*map[string]*string{"--project": &catalog.Filter.Project, "--operation": &catalog.Filter.Operation, "--tool": &catalog.Filter.Tool, "--confidence": &catalog.Filter.Confidence}[key] = value
 				}
 				continue
 			}

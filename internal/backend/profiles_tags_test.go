@@ -52,6 +52,15 @@ func TestProfileFeaturesFromCommandShapes(t *testing.T) {
 		{bare, "bash test", "scope:all"},
 		// A value glued to a flag is never stored.
 		{bare, "mysql -pSecret123 --token=abc", "flag:--token scope:all"},
+		{bare, "mysql -uroot -phunter", "scope:all"},
+		{bare, "rsync -av src", "scope:subset"},
+		// A recipe's parameters and a make variable's value are not stored.
+		{bare, "just login s3cr3tToken", "scope:all script:login"},
+		{bare, "just --set token s3cr3t build prod", "flag:--set scope:all script:build"},
+		{bare, "make deploy TOKEN=s3cr3t", "scope:all script:deploy"},
+		{bare, "bash --norc bin/app src", "flag:--norc scope:subset"},
+		{installed, "vitest src/foo.test.ts", "cache:warm scope:subset"},
+		{installed, "jest src/foo.test.ts", "cache:warm scope:subset"},
 	} {
 		argv := strings.Fields(entry.command)
 		tool, _ := profileClassify(argv, "", argv[0])
@@ -62,6 +71,14 @@ func TestProfileFeaturesFromCommandShapes(t *testing.T) {
 	}
 	if got := profileFeatures([]string{"sh", "-c", "curl -H 'Authorization: x' ."}, bare, "shell"); !slices.Equal(got, []string{"scope:all"}) {
 		t.Fatalf("an inline program leaked features: %q", got)
+	}
+	// A bare test runner shares a group with the package script that runs it.
+	for _, command := range []string{"npm test", "vitest src/foo.test.ts", "jest src/foo.test.ts"} {
+		argv := strings.Fields(command)
+		title, executable := SafeSummary(argv)
+		if tool, operation := profileClassify(argv, title, executable); tool != "javascript" || operation != "tests" {
+			t.Errorf("%q classified as %s %s", command, tool, operation)
+		}
 	}
 	g, _ := schedulerFixtureGate(t)
 	g.ProjectCache = map[string]Object{}
@@ -116,8 +133,8 @@ func TestProfileSignificanceBoundaries(t *testing.T) {
 		t.Fatalf("findings: %+v", full)
 	}
 	pinned := profileSignificantFeatures(runs, map[string]string{"scope:all": pinIgnored, "scope:subset": pinIgnored, "flag:-race": pinSignificant})
-	if !slices.Equal(pinned, []string{"flag:-race"}) {
-		t.Fatalf("pins did not override detection: %q", pinned)
+	if len(pinned) != 1 || pinned[0].Feature != "flag:-race" {
+		t.Fatalf("pins did not override detection: %+v", pinned)
 	}
 	// Cache findings compare only runs whose cache state is known.
 	cached := append(featureRuns(8, 3000*mib, "cache:cold"), featureRuns(8, 1000*mib, "scope:all")...)
@@ -128,29 +145,188 @@ func TestProfileSignificanceBoundaries(t *testing.T) {
 	}
 }
 
-// featureStore holds one Go test group: a full suite family and a package
-// family, each with runs that separate clearly by scope.
+// featureWorkload is one workload of the shared Go test group and its runs.
+type featureWorkload struct {
+	name     string
+	runs     int
+	memory   int
+	features []any
+}
+
+// recordWorkloads stores each workload's runs in one Go test group and returns
+// their identities.
+func recordWorkloads(t *testing.T, store *ProfileStore, workloads ...featureWorkload) []Object {
+	t.Helper()
+	identities := []Object{}
+	for _, workload := range workloads {
+		identity := observeClassified(t, store, workload.name, "project", "Go tests", "go", "repository")
+		for i := range workload.runs {
+			metrics := Object{"memoryBytes": workload.memory, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "features": workload.features}
+			if e := store.Record(fmt.Sprint(workload.name, i), identity, "fixture-machine", metrics, true, profileZero()); e != nil {
+				t.Fatal(e)
+			}
+		}
+		identities = append(identities, identity)
+	}
+	return identities
+}
+
+// featureStore holds one Go test group: two full suite workloads and two
+// package workloads that separate clearly by scope.
 func featureStore(t *testing.T, g *Gate) (*ProfileStore, Object, Object) {
 	t.Helper()
 	store, e := NewProfileStore(g.State, false)
 	if e != nil {
 		t.Fatal(e)
 	}
-	full := observeClassified(t, store, "full suite", "project", "Go tests", "go", "repository")
-	partial := observeClassified(t, store, "one package", "project", "Go tests", "go", "repository")
-	for i := range 8 {
-		for _, entry := range []struct {
-			identity Object
-			memory   int
-			feature  string
-		}{{full, 8 * GiB, "scope:all"}, {partial, GiB, "scope:subset"}} {
-			metrics := Object{"memoryBytes": entry.memory, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "features": []any{entry.feature}}
-			if e = store.Record(fmt.Sprint(entry.feature, i), entry.identity, "fixture-machine", metrics, true, profileZero()); e != nil {
-				t.Fatal(e)
-			}
+	all, subset := []any{"scope:all"}, []any{"scope:subset"}
+	ids := recordWorkloads(t, store,
+		featureWorkload{"full suite", 4, 8 * GiB, all}, featureWorkload{"full again", 4, 8 * GiB, all},
+		featureWorkload{"one package", 4, GiB, subset}, featureWorkload{"other package", 4, GiB, subset})
+	return store, ids[0], ids[2]
+}
+
+// A difference seen in one workload may be that workload's alone, so it must
+// not let a new job borrow from the light ones only.
+func TestOneWorkloadFeatureDoesNotNarrowBorrowing(t *testing.T) {
+	light := featureWorkload{"go test ./a", 8, GiB, []any{"scope:subset"}}
+	heavy := featureWorkload{"go test -v ./b", 8, 8 * GiB, []any{"flag:-v", "scope:subset"}}
+	for name, entry := range map[string]struct {
+		workloads []featureWorkload
+		gib       float64
+	}{
+		"one heavy workload with the flag": {[]featureWorkload{light, heavy}, 12},
+		"one light workload without it":    {[]featureWorkload{light, heavy, {"go test -v ./d", 8, 8 * GiB, heavy.features}}, 12},
+		"two workloads on each side":       {[]featureWorkload{light, heavy, {"go test ./e", 8, GiB, light.features}, {"go test -v ./d", 8, 8 * GiB, heavy.features}}, 1.5},
+		"a cache state needs only one":     {[]featureWorkload{{"warm", 8, GiB, []any{"cache:warm", "scope:subset"}}, {"cold", 8, 8 * GiB, []any{"cache:cold", "scope:subset"}}}, 1.5},
+	} {
+		store := fixtureProfileStore(t)
+		ids := recordWorkloads(t, store, entry.workloads...)
+		candidate := []string{"scope:subset"}
+		if name == "a cache state needs only one" {
+			candidate = []string{"cache:warm", "scope:subset"}
+		}
+		got := predictWithFeatures(t, store, candidate)
+		if metric(got["memoryBytes"]) != entry.gib*GiB || !boolean(got["confident"]) {
+			t.Errorf("%s: %v", name, got)
+		}
+		if name != "one heavy workload with the flag" {
+			continue
+		}
+		group := matchID(t, store, ids[0])
+		detail, e := store.Detail(group, "fixture-machine")
+		if e != nil || len(detail.Significance) != 1 || !detail.Significance[0].OneWorkload || detail.Significance[0].Significant || len(detail.Profile.SignificantFeatures) != 0 {
+			t.Fatalf("one workload finding: %+v %v", detail.Significance, e)
+		}
+		// The operator's pin is exempt from the guard.
+		revision, e := store.Revision()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = store.Pin(group, revision, "flag:-v", pinSignificant); e != nil {
+			t.Fatal(e)
+		}
+		if got = predictWithFeatures(t, store, candidate); metric(got["memoryBytes"]) != 1.5*GiB {
+			t.Fatalf("a pinned feature did not narrow: %v", got)
 		}
 	}
-	return store, full, partial
+}
+
+func TestCatalogFiltersByToolConfidenceAndFindings(t *testing.T) {
+	g, _ := schedulerFixtureGate(t)
+	store, full, _ := featureStore(t, g)
+	group := matchID(t, store, full)
+	other := observeClassified(t, store, "lint", "project", "Lint", "pnpm", "repository")
+	recordProfile(t, store, "lint", other, GiB, 1, true, profileZero(), 0)
+	for name, entry := range map[string]struct {
+		filter ProfileFilter
+		want   int
+	}{
+		"all":               {ProfileFilter{}, 2},
+		"tool":              {ProfileFilter{Tool: "go"}, 1},
+		"low confidence":    {ProfileFilter{Confidence: "low"}, 2},
+		"medium confidence": {ProfileFilter{Confidence: "medium"}, 0},
+		"findings":          {ProfileFilter{Significant: true}, 1},
+	} {
+		entry.filter.Machine = "fixture-machine"
+		catalog, e := store.CatalogFiltered(0, 10, "", entry.filter)
+		if e != nil || catalog.Total != entry.want {
+			t.Errorf("%s: %+v %v", name, catalog, e)
+		}
+	}
+	catalog, e := store.CatalogFiltered(0, 10, "", ProfileFilter{Significant: true, Machine: "fixture-machine"})
+	if e != nil || catalog.Profiles[0].ID != group || !slices.Equal(catalog.Profiles[0].SignificantFeatures, []string{"scope:all", "scope:subset"}) {
+		t.Fatalf("summary: %+v %v", catalog, e)
+	}
+	var out, errs bytes.Buffer
+	if code := LearningCLI(g, []string{"list", "--tool", "go", "--confidence=unknown", "--significant", "--json"}, nil, &out, &errs); code != 0 {
+		t.Fatal(out.String(), errs.String())
+	}
+	if code := LearningCLI(g, []string{"list", "--confidence", "certain", "--json"}, nil, &out, &errs); code == 0 {
+		t.Fatal("accepted an unknown confidence")
+	}
+}
+
+func TestRunDetailsAndPinsFollowTheirOwners(t *testing.T) {
+	store := fixtureProfileStore(t)
+	exec := func(fn func(profileSQL) error) {
+		if e := store.connection(true, fn); e != nil {
+			t.Fatal(e)
+		}
+	}
+	count := func(query string) (n int) {
+		exec(func(c profileSQL) error {
+			return c.QueryRowContext(profileContext, "SELECT COUNT(*) FROM "+query).Scan(&n)
+		})
+		return
+	}
+	// A full run table: the next record drops the oldest run and its details.
+	exec(func(c profileSQL) error {
+		for _, statement := range []string{
+			"INSERT INTO runs WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) SELECT 'old'||i,'f','v','c','m',1,1,1,1,i,1 FROM n",
+			"INSERT INTO run_details(token) SELECT token FROM runs WHERE ?>0",
+		} {
+			if e := profileExec(c, statement, maxProfileRuns); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	a := observeClassified(t, store, "a", "alpha", "Go tests", "go", "alpha")
+	b := observeClassified(t, store, "b", "beta", "Go tests", "go", "beta")
+	recordProfile(t, store, "new a", a, GiB, 1, true, profileZero(), 0)
+	recordProfile(t, store, "new b", b, GiB, 1, true, profileZero(), 0)
+	if runs, details, oldest := count("runs"), count("run_details"), count("run_details WHERE token IN ('old1','old2')"); runs != maxProfileRuns || details != maxProfileRuns || oldest != 0 {
+		t.Fatalf("runs %d, details %d, dropped rows left %d", runs, details, oldest)
+	}
+	revision := func() int {
+		n, e := store.Revision()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return n
+	}
+	source := matchID(t, store, a)
+	for i := range maxProfilePins {
+		if e := store.Pin(source, revision(), fmt.Sprintf("flag:--f%d", i), pinIgnored); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := store.Pin(source, revision(), "flag:--one-more", pinIgnored); e == nil {
+		t.Fatal("pinned past the limit")
+	}
+	if e := store.Pin(source, revision(), "flag:--f0", pinSignificant); e != nil {
+		t.Fatal("could not change a pin at the limit: ", e)
+	}
+	if e := store.Pin(source, revision(), "flag:--f0", "maybe"); e == nil {
+		t.Fatal("stored an unknown pin")
+	}
+	if e := store.Merge(source, matchID(t, store, b), revision()); e != nil {
+		t.Fatal(e)
+	}
+	if left := count("learning_pins"); left != 0 {
+		t.Fatalf("a merged group left %d pins", left)
+	}
 }
 
 func predictWithFeatures(t *testing.T, store *ProfileStore, features []string) Object {
@@ -300,8 +476,11 @@ func TestHostMinutesFoldAndExpire(t *testing.T) {
 	record(base, 500, "normal", 0)
 	record(base+2, 300, "warning", 3)
 	record(base+4, 400, "normal", 1)
+	if e := store.RecordHostMinute(hostMinute{sampled: base + 6, available: 600, pressure: "normal", mode: "fixed", limit: 1}); e != nil {
+		t.Fatal(e)
+	}
 	got := rows()
-	if len(got) != 1 || metric(got[0]["available_min"]) != 300 || text(got[0]["pressure"]) != "warning" || metric(got[0]["waiting_max"]) != 3 {
+	if len(got) != 1 || metric(got[0]["available_min"]) != 300 || text(got[0]["pressure"]) != "warning" || metric(got[0]["waiting_max"]) != 3 || metric(got[0]["parallel_limit"]) != 2 {
 		t.Fatalf("folded minute: %v", got)
 	}
 	record(base+maxHostMinutes*60, 100, "normal", 0)

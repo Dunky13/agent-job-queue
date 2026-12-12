@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
@@ -20,6 +21,8 @@ const (
 	pinIgnored          = "ignored"
 	maxProfilePins      = 64
 	significanceHistory = 90 * profileDay
+	// A list this long only happens with runaway script names.
+	maxSignificance = 256
 )
 
 var significanceMetrics = []struct {
@@ -135,9 +138,26 @@ func profileDifference(with, without []float64, floor float64) (wire.Difference,
 	return wire.Difference{Ratio: a / b, Runs: len(with), Median: a, OtherRuns: len(without), OtherMedian: b}, true
 }
 
-// profileSignificance lists the group's significant and pinned features. runs
+func profileCacheFeature(name string) bool { return strings.HasPrefix(name, "cache:") }
+
+// profileWorkloads counts the workloads among the successful runs that carry the
+// feature, or that lack it when carrying is false.
+func profileWorkloads(runs []Object, feature string, carrying bool) int {
+	families := map[string]bool{}
+	for _, row := range runs {
+		features, known := row["features"].([]string)
+		if known && metric(row["success"]) != 0 && slices.Contains(features, feature) == carrying {
+			families[text(row["family"])] = true
+		}
+	}
+	return len(families)
+}
+
+// profileSignificance lists the group's significant, pinned and measured features. runs
 // are one group's runs on one machine; only recent successful runs with known
 // features count. Cache features compare only runs whose cache state is known.
+// A flag, scope or script seen in one workload is listed but not significant:
+// the difference may be that workload's alone.
 func profileSignificance(runs []Object, pins map[string]string) []wire.Significance {
 	type sample struct {
 		row      Object
@@ -162,7 +182,7 @@ func profileSignificance(runs []Object, pins map[string]string) []wire.Significa
 	for _, m := range significanceMetrics {
 		sort.Slice(samples, func(i, j int) bool { return metric(samples[i].row[m.column]) < metric(samples[j].row[m.column]) })
 		for name := range names {
-			cache := name == "cache:cold" || name == "cache:warm"
+			cache := profileCacheFeature(name)
 			with, without := []float64{}, []float64{}
 			for _, entry := range samples {
 				if entry.features[name] {
@@ -180,6 +200,10 @@ func profileSignificance(runs []Object, pins map[string]string) []wire.Significa
 	for name := range pins {
 		names[name] = true
 	}
+	eligible := make([]Object, len(samples))
+	for i, entry := range samples {
+		eligible[i] = entry.row
+	}
 	result := []wire.Significance{}
 	for name := range names {
 		entry := wire.Significance{Feature: name, Differences: []wire.Difference{}}
@@ -189,8 +213,10 @@ func profileSignificance(runs []Object, pins map[string]string) []wire.Significa
 		if pin := pins[name]; pin != "" {
 			entry.Pinned = new(pin)
 		}
-		entry.Significant = pins[name] == pinSignificant || pins[name] == "" && len(entry.Differences) > 0
-		if entry.Significant || entry.Pinned != nil {
+		workloads := profileWorkloads(eligible, name, true)
+		entry.OneWorkload = workloads == 1
+		entry.Significant = pins[name] == pinSignificant || pins[name] == "" && len(entry.Differences) > 0 && (workloads > 1 || profileCacheFeature(name))
+		if len(entry.Differences) > 0 || entry.Pinned != nil {
 			result = append(result, entry)
 		}
 	}
@@ -198,15 +224,24 @@ func profileSignificance(runs []Object, pins map[string]string) []wire.Significa
 	return result
 }
 
-// profileSignificantFeatures names the features estimates must not borrow across.
-func profileSignificantFeatures(runs []Object, pins map[string]string) []string {
-	result := []string{}
-	for _, entry := range profileSignificance(runs, pins) {
-		if entry.Significant {
-			result = append(result, entry.Feature)
+// profileSignificantFeatures are the entries estimates may not borrow across.
+func profileSignificantFeatures(runs []Object, pins map[string]string) []wire.Significance {
+	return slices.DeleteFunc(profileSignificance(runs, pins), func(entry wire.Significance) bool { return !entry.Significant })
+}
+
+// profileNarrowing names the significant features that narrow borrowing for one
+// candidate. A detected argument feature also needs two workloads on the side a
+// candidate without it would borrow from, so one workload never sets the
+// estimate. Cache features and operator pins are exempt.
+func profileNarrowing(runs []Object, significant []wire.Significance, candidate []string) []string {
+	names := []string{}
+	for _, entry := range significant {
+		if candidate != nil && entry.Pinned == nil && !profileCacheFeature(entry.Feature) && !slices.Contains(candidate, entry.Feature) && profileWorkloads(runs, entry.Feature, false) < 2 {
+			continue
 		}
+		names = append(names, entry.Feature)
 	}
-	return result
+	return names
 }
 
 // profileMatchedRuns are the successful runs that share the candidate's value
@@ -234,6 +269,9 @@ func profileMatchedRuns(runs []Object, significant, candidate []string) []Object
 func (s *ProfileStore) Pin(id string, revision int, feature, pin string) error {
 	if !profileFeatureName.MatchString(feature) {
 		return fmt.Errorf("Invalid workload feature")
+	}
+	if pin != "" && pin != pinSignificant && pin != pinIgnored {
+		return fmt.Errorf("Invalid workload significance pin")
 	}
 	return s.connection(true, func(c profileSQL) error {
 		if e := profileExpectedRevision(c, revision); e != nil {
