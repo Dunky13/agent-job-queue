@@ -31,11 +31,19 @@ A second round asked of each tool, script, CI step and doc whether the queue, th
 | `TestPrePush` step in the commit policy job | 2 | both `tooling-tests` shards run the test and `ci-required` needs them |
 | `run-resume-ui-tests.sh --before-ref`, `--capture-only` and the job's full-history checkout | about 55 | `before-ref\|capture-only` matched only the runner, the test and the one CI step; the historical run asserted nothing about current code |
 
+A third round, from a necessity audit:
+
+| Cut | What went | Evidence |
+|---|---|---|
+| Direct `google/uuid` requirement | two `uuid.Parse` calls, now one pattern (`bootUUIDPattern`) | both callers also required `String()` to equal the input, so only the canonical lowercase form passed; `input_identity_test.go` covers it. The module stays indirect |
+| Direct `x/term` requirement | one `term.IsTerminal` call, now a termios ioctl from `x/sys` | the only use; tests cover a file, a pipe and a pseudo-terminal. The module stays indirect |
+| The 20 HTML copies of handoffs | every remaining committed file under `docs/**/*.html` | `internal/pages` and `site/` publish none, the app and README link none; only handoffs linked them, and each Markdown twin holds the same text. All 25 committed HTML files are now gone, none kept |
+
 `Drain(path, offset)` is now `readLogFrom`, so it no longer reads as part of the queue drain.
 
 ## Size
 
-`git diff --shortstat <base>`: 47 files changed. Outside `docs/`: 27 files, 103 insertions, 214 deletions.
+`git diff --shortstat <base>`: 82 files changed. Outside `docs/`: 34 files, 207 insertions, 224 deletions, of which the new em dash check and tests account for most insertions.
 
 ## Recommended removals
 
@@ -51,9 +59,10 @@ Larger, riskier or the owner's call, so none of these were made.
 | `native/install.sh` | 14 lines | nothing references it; it replaces the installed app without draining. It is named like the installer, which is never cut |
 | `scripts/generate-readme-art.py` | 110 lines of Python | keep the three SVGs; loses regeneration |
 | Native screenshot capture | `capture-native-screenshots.sh`, `shift-fixture` (56 lines), `native-fixture.json` | regenerates three doc images; decide when the UI rewrite lands |
-| HTML twins of handoffs | 20 files | the working style keeps HTML out of git, but this pass was told to keep handoffs |
 | Six screenshots only old handoffs link | `adaptive-*.png`, `app-updates.png`, `mac-learning.png`, `phone-learning.png` | would break links in `pr-6.md` and `pr-7.md` |
 | `docs/specs/sparkle-updates.md`, `docs/learning-grouping.md` | a shipped spec and an unlinked note | `updates.md` and `learning.md` cover current behaviour; merge with the learning work |
+| Legacy Pueue migration | the `pueue` paths in `install.go`, `install_preflight.go`, `drain.go`, `execution.go` and `common.go` | the queue moved to Go on 2026-10-20; retire after declaring the oldest version an upgrade may start from. Untouched here |
+| Notarization tooling | 2820 lines in `scripts/macos-*`, `scripts/distribution-*`, `with-apple-signing.sh` and the `notarization-stage` action, plus `internal/notaryapi` | release-only, and tied to the `notarytool` question in the first row. Untouched here |
 
 ## Left on purpose
 
@@ -64,7 +73,7 @@ Larger, riskier or the owner's call, so none of these were made.
 - Functions only tests call (`Run`, `RunInLane`, `runArguments`, `PersistedLimit`, `ValidateQueueState`, `decodeQueueHandoverStatus`): existing tests drive behaviour through them.
 - Test-only or unused code in the scheduler, learning store and `internal/remote` (`ResourceDecision`, `SchedulingPermit`, `ProfileOperations`, `ProfileStore.Catalog`, `Prediction`, `Observe`, `Match`, `controller.configure`): owned by those pull requests.
 - The `check` methods in the three UI suites: they also record each result for their reports.
-- Handoffs and their HTML copies: the record stays. `README.md` in this directory now indexes them.
+- The Markdown handoffs: the record stays. `README.md` in this directory now indexes them.
 
 ## Validation
 
