@@ -125,7 +125,12 @@ func NewHandler(settings Settings, runner Runner, options APIOptions) (http.Hand
 				}
 			}
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		limit := int64(4096)
+		// An injected fixture takes whole status snapshots, which outgrow a request body.
+		if options.FixtureHandler != nil && strings.HasPrefix(r.URL.Path, "/__fixture/") {
+			limit = 64 << 10
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if scheme == "http" {
 			r = csrf.PlaintextHTTPRequest(r)
 		}
@@ -154,6 +159,20 @@ func (api *queueAPI) invoke(w http.ResponseWriter, r *http.Request, arguments []
 	if err != nil {
 		jsonError(w, 502, err.Error())
 		return
+	}
+	jsonResponse(w, 200, value)
+}
+
+// status publishes the queue snapshot. The dashboard does not show resource hogs,
+// so the names of the Mac's apps are not sent to it.
+func (api *queueAPI) status(w http.ResponseWriter, r *http.Request) {
+	value, err := api.run(r.Context(), []string{"status", "--json"}, nil)
+	if err != nil {
+		jsonError(w, 502, err.Error())
+		return
+	}
+	if scheduler, ok := value["scheduler"].(map[string]any); ok {
+		delete(scheduler, "hogs")
 	}
 	jsonResponse(w, 200, value)
 }
@@ -281,7 +300,7 @@ func (api *queueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			jsonResponse(w, 200, map[string]any{"token": csrf.Token(r)})
 			return
 		case "/api/status":
-			api.invoke(w, r, []string{"status", "--json"}, nil)
+			api.status(w, r)
 			return
 		case "/api/profiles":
 			api.profiles(w, r)

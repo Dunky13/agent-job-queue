@@ -199,6 +199,23 @@
       "reason": "Paused extra jobs: the Mac is swapping"
     },
     "floorOverHeadroom": true,
+    "hogs": [
+      {
+        "category": "containers",
+        "cpuCores": 1.25,
+        "memoryBytes": 4294967296,
+        "name": "Docker",
+        "processes": 5,
+        "suggestion": "Stop idle containers (docker ps, then docker stop) or shut down unused VMs. Docker's memory limit is in Docker Desktop \u003e Settings \u003e Resources \u003e Memory."
+      },
+      {
+        "category": "other",
+        "cpuCores": 0,
+        "memoryBytes": 2147483648,
+        "name": "Music",
+        "processes": 1
+      }
+    ],
     "host": {
       "availableMemoryBytes": 4294967296,
       "complete": false,

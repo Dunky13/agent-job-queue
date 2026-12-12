@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -399,7 +400,10 @@ func TestIntegrationUserRegistryRunnerRoundTrip(t *testing.T) {
 	t.Setenv("EXAMPLE_HARNESS_HOME", "")
 	os.Unsetenv("EXAMPLE_HARNESS_HOME")
 	integrationTestWrite(t, filepath.Join(f.home, ".config/agent-heavy/runners.json"),
-		[]byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME"}]`))
+		[]byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME","processPatterns":["*/bin/gemini"]}]`))
+	if runners, err := integrationRunners(); err != nil || len(runners) != 3 || !slices.Equal(runners[2].ProcessPatterns, []string{"*/bin/gemini"}) {
+		t.Fatalf("user process patterns were not loaded: %v %+v", err, runners)
+	}
 	row := integrationTestRow(t, "gemini")
 	want := filepath.Join(f.home, ".gemini/GEMINI.md")
 	if row["path"] != want || row["configured"] != false || row["error"] != nil {
@@ -433,8 +437,8 @@ func TestIntegrationRejectsInvalidRegistry(t *testing.T) {
 		fields := map[string]string{"id": `"x"`, "name": `"X"`, "instructionFile": `"a.md"`}
 		fields[field] = value
 		out := `[{"id":` + fields["id"] + `,"name":` + fields["name"] + `,"instructionFile":` + fields["instructionFile"]
-		if field == "homeVariable" {
-			out += `,"homeVariable":` + value
+		if field == "homeVariable" || field == "processPatterns" {
+			out += `,"` + field + `":` + value
 		}
 		return out + `}]`
 	}
@@ -444,7 +448,15 @@ func TestIntegrationRejectsInvalidRegistry(t *testing.T) {
 		"trailing":        `[] []`,
 		"trailing junk":   `[]x`,
 		"unknown field":   `[{"id":"x","name":"X","instructionFile":"a.md","extra":1}]`,
-		"process pattern": `[{"id":"x","name":"X","instructionFile":"a.md","processPatterns":["x"]}]`,
+		"patterns empty":  entry("processPatterns", `[]`),
+		"patterns string": entry("processPatterns", `"x"`),
+		"pattern empty":   entry("processPatterns", `[""]`),
+		"pattern null":    entry("processPatterns", `[null]`),
+		"pattern all":     entry("processPatterns", `["*/*"]`),
+		"pattern control": entry("processPatterns", `["abc\u0007"]`),
+		"pattern short":   entry("processPatterns", `["*/a*b/*"]`),
+		"pattern long":    entry("processPatterns", `["`+strings.Repeat("a", 257)+`"]`),
+		"pattern count":   entry("processPatterns", `[`+strings.Repeat(`"abc",`, 16)+`"abc"]`),
 		"assist command":  `[{"id":"x","name":"X","instructionFile":"a.md","assistCommand":["x"]}]`,
 		"built-in id":     `[{"id":"codex","name":"X","instructionFile":"a.md"}]`,
 		"duplicate":       `[` + good + `,` + good + `]`,

@@ -137,13 +137,16 @@ type Prediction struct {
 // the controller is unavailable. FloorOverHeadroom is true while the jobs the
 // parallel limit guarantees leave less than the operator's headroom free.
 type Scheduler struct {
-	Available         bool    `json:"available"`
-	Brake             *Brake  `json:"brake"`
-	FloorOverHeadroom bool    `json:"floorOverHeadroom"`
-	Host              *Host   `json:"host"`
-	Mode              string  `json:"mode"`
-	Reason            string  `json:"reason"`
-	UpdatedAt         *string `json:"updatedAt"`
+	Available         bool   `json:"available"`
+	Brake             *Brake `json:"brake"`
+	FloorOverHeadroom bool   `json:"floorOverHeadroom"`
+	// Hogs is omitted unless the Mac is short of resources; an empty list then
+	// means no app is large enough to name.
+	Hogs      []Hog   `json:"hogs,omitzero"`
+	Host      *Host   `json:"host"`
+	Mode      string  `json:"mode"`
+	Reason    string  `json:"reason"`
+	UpdatedAt *string `json:"updatedAt"`
 }
 
 // Brake is the swap brake. While Engaged, no job starts above the parallel
@@ -151,6 +154,19 @@ type Scheduler struct {
 type Brake struct {
 	Engaged bool   `json:"engaged"`
 	Reason  string `json:"reason"`
+}
+
+// Hog is one app's, or one category's, share of the machine. Name is an app
+// bundle name, an executable name or the category's label, never a path or an
+// argument. Category is containers, simulators, agents, browsers, ides, other,
+// or queue for the queue's own jobs.
+type Hog struct {
+	Category    string  `json:"category"`
+	CPUCores    float64 `json:"cpuCores"`
+	MemoryBytes int64   `json:"memoryBytes"`
+	Name        string  `json:"name"`
+	Processes   int     `json:"processes"`
+	Suggestion  string  `json:"suggestion,omitempty"`
 }
 
 // Host is one sample of the machine's resources.

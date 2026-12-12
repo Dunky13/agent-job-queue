@@ -278,34 +278,39 @@ Physical memory comes from the controller's last host sample in `resource-status
 
 **When.** Sampling starts in any of these cases:
 
-- above-floor admission has waited on headroom, pressure or the brake for at least 2 minutes with jobs waiting;
-- available memory falls below the reserve;
-- the System section is open.
+- adaptive admission has held waiting jobs on headroom, pressure or the swap brake for at least 2 minutes;
+- the floor runs over the headroom (`floorOverHeadroom`, section 5.3).
 
 It samples every 15 s while triggered, and not at all otherwise.
 
-**How.** A new `census.Apps()` in `internal/census` runs one `ps -axo pid=,ppid=,uid=,rss=,%cpu=,comm=` through the existing command helper.
+The triggers use PR 3a's headroom settings, floor and swap brake. The third trigger, an open System section, waits for that section (PR 5b).
+
+**How.** A new `census.Apps()` in `internal/census` parses `ps -axwwo pid=,ppid=,pgid=,uid=,rss=,%cpu=,comm=` and `ps -axo pid=,ucomm=`, both run through the existing command helper at the same time. `%cpu` is a decaying average over up to a minute.
 
 - For the 20 largest same-user processes it refines memory with the `proc_pid_rusage` physical footprint, which `monitor_darwin.go` already reads.
-- Processes in the queue's owned job groups are excluded and shown as "Queue jobs".
-- Processes of other users are shown only with what `ps` reports.
+- Processes in the queue's owned job groups are excluded and shown as "Queue jobs", which follows the same size threshold as any other group.
+- A process that matches no category but descends from an agent session counts toward that session: its MCP servers and tools are usually most of its memory. The suggestion counts sessions, not processes, and a session started by another session counts once.
+- A WebKit helper process counts toward the app macOS holds responsible for it, not as a browser.
+- CPU is `ps %cpu` as sampled; no history is kept to average it.
+- Processes of other users keep the memory and CPU `ps` reports, with no footprint refinement. Bundle names come from `proc_pidpath` for every process.
 
-`comm` is a bare name for some processes and a full path for others. For example, Claude Code runs as `~/.local/share/claude/versions/<version>` and as `claude`. Matching therefore uses ordered **path patterns** against the whole `comm`, never the basename alone:
+`comm` is a bare name for some processes and a full path for others, and a process can rewrite it to hold arguments, so it is only matched, never published. For example, Claude Code runs as `~/.local/share/claude/versions/<version>` and as `claude`. Matching therefore uses ordered **path patterns** against the whole `comm`, never the basename alone:
 
 | Category | Path patterns (first match wins) | Suggestion |
 |---|---|---|
-| Containers and VMs | `*/Docker.app/*`, `*com.docker.*`, `*/OrbStack.app/*`, `*/limactl`, `*/colima`, `*com.apple.Virtualization.VirtualMachine*`, `*/UTM.app/*`, `*/Parallels Desktop.app/*`, `*/VMware Fusion.app/*` | Lower the VM memory limit in its settings or stop idle containers (`docker ps`, `docker stop`). |
-| Simulators and emulators | `*/Simulator.app/*`, `*/CoreSimulator/*`, `*launchd_sim*`, `*/Android/sdk/emulator/*`, `*/emulator/qemu/*` | Shut down unused simulators (`xcrun simctl shutdown all`) or emulators. |
-| Agent sessions | patterns from the runner registry (section 8.7): built-ins `*/claude/versions/*`, `claude`, `*/bin/claude`, `codex`, `*/bin/codex`, `*/codex/*` | N sessions use X GiB: close idle sessions. |
-| Browsers | `*/Safari.app/*`, `*com.apple.WebKit.*`, `*/Google Chrome*.app/*`, `*/Firefox.app/*`, `*/Arc.app/*`, `*/Microsoft Edge.app/*` | Close unused tabs or windows. |
-| IDEs | `*/Xcode.app/*`, `*/Visual Studio Code.app/*`, `*/Cursor.app/*`, JetBrains `*.app/*` bundles | Pause indexing or close unused projects. |
-| Other | the outermost `*.app` bundle name, else the basename | Shown by name only. |
+| Containers and VMs | `*/Docker.app/*`, `*com.docker.*`, `*/OrbStack.app/*`, `*/limactl`, `*/colima`, `*com.apple.Virtualization.VirtualMachine*`, `*/UTM.app/*`, `*/Parallels Desktop.app/*`, `*/VMware Fusion.app/*` | Stop idle containers (`docker ps`, then `docker stop`) or shut down unused VMs. Docker's memory limit is in Docker Desktop > Settings > Resources > Memory. |
+| Simulators and emulators | `*/Simulator.app/*`, `*/CoreSimulator/*`, `*launchd_sim*`, `*/Android/sdk/emulator/*`, `*/emulator/qemu/*` | Shut down unused simulators (`xcrun simctl shutdown all`) or emulators (`adb emu kill`). |
+| Agent sessions | patterns from the runner registry (section 8.7): built-ins `*/claude/versions/*`, `claude`, `*/bin/claude`, `codex`, `*/bin/codex`, `*/codex/codex` | N sessions use X GiB: close idle sessions. |
+| Browsers | `*/Safari.app/*`, `*/Google Chrome*.app/*`, `*/Firefox.app/*`, `*/Arc.app/*`, `*/Microsoft Edge.app/*` | Close unused tabs or windows. |
+| IDEs | `*/Xcode.app/*`, `*/Visual Studio Code.app/*`, `*/Cursor.app/*`, JetBrains `*.app/*` bundles; never `*/Xcode.app/Contents/Developer/*`, whose compilers and tools are not the IDE | Pause indexing or close unused projects. |
+| Other | the outermost `*.app` bundle name, else the kernel's process name (`ucomm`) | Shown by name only. |
 
-Within a category, processes are grouped by the outermost `*.app` bundle name, or by the category for non-bundle matches. A group is surfaced when it uses at least 1 GiB or 10 percent of memory, or at least one core averaged over a minute. Suggestions are copyable text; the app never runs them.
+Within a category, processes are grouped by the outermost `*.app` bundle name, or by the category for non-bundle matches. A group is surfaced when it uses at least 1 GiB or 10 percent of memory, or at least one core. The list holds at most the 8 largest groups. Suggestions are copyable text; the app never runs them.
 
 **Privacy.**
 
-- Only category names, bundle names or executable basenames, counts, memory and CPU leave the parser. No arguments, environment, other apps' PIDs or paths are stored or sent.
+- Only category names, bundle names or kernel process names, counts, memory and CPU leave the parser. No arguments, environment, other apps' PIDs or paths are stored or sent. Bundle names come from the kernel's executable path (`proc_pidpath`), never from `comm`.
+- The phone snapshot omits hogs until the dashboard shows them (PR 5c).
 - The latest snapshot lives only in `resource-status.json` (private) and is never written to history.
 - The assist report includes hogs only after consent.
 
@@ -417,8 +422,8 @@ Today the runner list is hard-coded. `internal/backend/integration.go` names `co
   - `claude`: `CLAUDE_CONFIG_DIR` and `CLAUDE.md`.
 
   Each later also carries its hog path patterns (PR 4a) and assist preset (PR 4c).
-- **User entries** live in `~/.config/agent-heavy/runners.json`. Each has an `id`, `name` and `instructionFile`, plus an optional `homeVariable`. The reader is the private integration reader (no symlinks, owned by the user, not group or world writable, 1 MiB limit), decoding is strict (unknown fields, trailing data and `null` are errors), validation runs at load time, and any error exposes only the built-ins plus a reserved `runners.json` error row.
-- **Deferral.** `processPatterns` and `assistCommand` are not accepted yet. The built-in hog patterns and assist presets, and these user fields with their validation, arrive with their consumers in PR 4a and PR 4c.
+- **User entries** live in `~/.config/agent-heavy/runners.json`. Each has an `id`, `name` and `instructionFile`, plus an optional `homeVariable` and `processPatterns`. The reader is the private integration reader (no symlinks, owned by the user, not group or world writable, 1 MiB limit), decoding is strict (unknown fields, trailing data and `null` are errors), validation runs at load time, and any error exposes only the built-ins plus a reserved `runners.json` error row.
+- **Deferral.** `assistCommand` is not accepted yet. The built-in assist presets and this user field with its validation arrive with their consumer in PR 4c.
 - `agents install|remove|status --runner ID` works for any entry, and the Swift decoder accepts any list.
 - A generic "Other harness" row shows copy-paste instructions (`docs/agents.md`).
 
@@ -800,6 +805,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 ### PR 4a: `feat(system): resource hogs`
 
 - **Scope**: section 7, including the runner registry's hog path patterns (built-in and user `processPatterns` with validation).
+- **Cut or deferred**: the open-System-section trigger and the new views (PR 5b); the headroom setting, floor and swap brake triggers (at the rebase onto PR 3a); `agent-heavy system --json` and hogs in the assist report (PR 4c); hogs in the phone snapshot (PR 5c); CPU history (`ps %cpu` already averages); showing small queue jobs.
 - **Tests**: synthetic fixtures per category, and the real sanitised capture.
 - **Risks**: path patterns drift as apps change, but the table is data and the "Other" category stays correct.
 

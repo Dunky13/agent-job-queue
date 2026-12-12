@@ -1,6 +1,7 @@
-// Package census parses the process table and answers identity and liveness
-// questions from it. It takes text, so callers keep their own execution
-// mechanism and timeouts, and it reads no arguments, environment or paths.
+// Package census parses the process table and answers identity, liveness and
+// app usage questions from it. It takes text, so callers keep their own
+// execution mechanism and timeouts. It asks for no arguments or environment,
+// and only app usage (apps.go) reads executable paths.
 //
 // A listing that cannot be trusted is an error, never an empty answer: a
 // process missing from a rejected census must not read as a process that exited.

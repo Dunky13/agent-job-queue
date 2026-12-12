@@ -467,3 +467,12 @@ func TestAPIProfileCombineBoundsAndPrivateInput(t *testing.T) {
 		t.Fatal("Invalid bulk merge invoked controller")
 	}
 }
+
+func TestPhoneStatusOmitsResourceHogs(t *testing.T) {
+	f := newAPIFixture(t)
+	f.result = map[string]any{"jobs": []any{}, "scheduler": map[string]any{"mode": "fixed", "hogs": []any{map[string]any{"name": "Music"}}}}
+	w := f.request("GET", "/api/status", "", nil)
+	if body := w.Body.String(); w.Code != 200 || strings.Contains(body, "hogs") || strings.Contains(body, "Music") || !strings.Contains(body, `"mode":"fixed"`) {
+		t.Fatal(w.Code, body)
+	}
+}

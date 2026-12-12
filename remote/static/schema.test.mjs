@@ -32,6 +32,15 @@ test("accepts every learning response the Go producer generates and declares eve
     assert.deepEqual(schema.parse(value), value, name);
   }
 });
+test("reads resource hogs and rejects an unknown category", () => {
+  const hogs = snapshotSchema.parse(golden).scheduler.hogs;
+  assert.deepEqual(hogs.map((hog) => hog.name), ["Docker", "Music"]);
+  const bad = { ...golden, scheduler: { ...golden.scheduler, hogs: [{ ...hogs[0], category: "games" }] } };
+  assert.equal(snapshotSchema.safeParse(bad).success, false);
+  const long = { ...golden, scheduler: { ...golden.scheduler, hogs: Array(9).fill(hogs[0]) } };
+  assert.equal(snapshotSchema.safeParse(long).success, false);
+});
+
 test("accepts the real queue timestamp precision and explicit nullable lifecycle fields", () => {
   assert.deepEqual(snapshotSchema.parse(snapshot), snapshot);
 });
