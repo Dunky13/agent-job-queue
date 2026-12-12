@@ -418,3 +418,72 @@ func TestTickRecordsARunOutsideTheWindowOnce(t *testing.T) {
 		t.Fatalf("second tick read history: %d full reads", full)
 	}
 }
+
+func TestRecentScopesReadIndexesInsteadOfHistory(t *testing.T) {
+	_, s := edgeQueueStore(t)
+	for _, filter := range []string{queueRecentJobs, queueRecentCommands} {
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN SELECT "+queueColumns+" FROM queue_jobs"+filter+" ORDER BY id", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		plan := []string{}
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err = rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		if err = rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(plan, "\n")
+		// A bare table scan would parse the JSON of every finished job.
+		if slices.Contains(plan, "SCAN queue_jobs") || strings.Count(text, "queue_jobs_ended") != 2 || strings.Contains(text, "TEMP B-TREE FOR ORDER BY") {
+			t.Fatalf("plan for %q:\n%s", filter, text)
+		}
+	}
+}
+
+// An older daemon's store stays at version 2, so the index arrives beside it.
+func TestDaemonAddsTheEndTimeIndexToAnExistingStore(t *testing.T) {
+	g, s := edgeQueueStore(t)
+	insert := func(s *queueStore, id int, task string) {
+		t.Helper()
+		if _, err := s.db.Exec("INSERT INTO queue_jobs(id,token,task,phase) VALUES(?,?,?,'done')", id, fmt.Sprintf("%032d", id), task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexes := func(s *queueStore) (count int) {
+		t.Helper()
+		if err := s.db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name='queue_jobs_ended'").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if _, err := s.db.Exec("DROP INDEX queue_jobs_ended"); err != nil {
+		t.Fatal(err)
+	}
+	insert(s, 1, "not JSON")
+	s.close()
+	for _, create := range []bool{false, true} {
+		reopened, err := openQueueStore(g.State, create)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.close()
+		if got := indexes(reopened); (got == 1) != create {
+			t.Fatalf("create=%v left %d end time indexes", create, got)
+		}
+		s = reopened
+	}
+	// A worker of an older build writes with no knowledge of the index, and a
+	// damaged row still reaches the reader that refuses it.
+	insert(s, 2, `{"status":{"Done":{"end":"2026-10-01T10:00:00Z"}}}`)
+	insert(s, 3, "not JSON either")
+	if _, err := s.readJobs(queueRecentJobs, 1); err == nil {
+		t.Fatal("a damaged finished row was left out of the recent scope")
+	}
+}

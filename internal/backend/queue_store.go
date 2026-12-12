@@ -40,6 +40,16 @@ CREATE TABLE queue_jobs(id INTEGER PRIMARY KEY CHECK(id>=0),token TEXT NOT NULL 
 const queueUnfinishedIndex = "CREATE INDEX queue_jobs_unfinished ON queue_jobs(id) WHERE phase!='done'"
 const queueSchemaV2 = queueUnfinishedIndex + "; PRAGMA user_version=2;"
 
+// A finished job's end time. A malformed task has none, so it cannot block the
+// index and still reaches readers.
+const queueEnded = "CASE WHEN json_valid(task) THEN json_extract(task,'$.status.Done.end') END"
+
+// Additive within version 2, because older builds reject any other version and a
+// worker of one must still publish across an update. SQLite maintains the index
+// for their writes too. Only the daemon adds it: workers and the installer may be
+// newer than the daemon that owns the store.
+const queueEndedIndex = "CREATE INDEX IF NOT EXISTS queue_jobs_ended ON queue_jobs(" + queueEnded + ") WHERE phase='done'"
+
 func ensureQueueSchema(db *sql.DB, create bool) error {
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -150,6 +160,9 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	db.SetMaxOpenConns(1)
 	s := &queueStore{state: state, path: path, db: db}
 	err = ensureQueueSchema(db, create)
+	if err == nil && create {
+		_, err = db.Exec(queueEndedIndex)
+	}
 	if err == nil {
 		var index string
 		err = db.QueryRow("SELECT sql FROM sqlite_schema WHERE type='index' AND name='queue_jobs_unfinished'").Scan(&index)
@@ -219,17 +232,17 @@ const queueColumns = "id,token,task,attempt,phase,worker,outcome"
 // finished row with no end time, because its status may disagree with its phase
 // and a reader that validates statuses must still see it.
 // The scheduler counts only commands, so finished leases must not fill its window.
-//
-// shortcut: the recent scopes sort every finished row, so they still grow with
-// history; give the end time its own indexed column if status or ticks show up in
-// a profile.
+// Each arm reads an index and the rows are then fetched by ID: filtering the table
+// itself would parse the JSON of all history.
 const (
 	queueOneJob         = " WHERE id=?"
 	queueActiveJobs     = " WHERE phase!='done'"
 	queueRecentJobs     = queueRecentFirst + queueRecentLast
 	queueRecentCommands = queueRecentFirst + " AND json_extract(task,'$.kind') IS NOT 'lease'" + queueRecentLast
-	queueRecentFirst    = " WHERE phase!='done' OR json_extract(task,'$.status.Done.end') IS NULL OR id IN (SELECT id FROM queue_jobs WHERE phase='done'"
-	queueRecentLast     = " ORDER BY json_extract(task,'$.status.Done.end') DESC, id DESC LIMIT ?)"
+	queueRecentFirst    = " WHERE id IN (SELECT id FROM queue_jobs WHERE phase!='done'" +
+		" UNION ALL SELECT id FROM queue_jobs WHERE phase='done' AND " + queueEnded + " IS NULL" +
+		" UNION ALL SELECT id FROM (SELECT id FROM queue_jobs WHERE phase='done'"
+	queueRecentLast = " ORDER BY " + queueEnded + " DESC, id DESC LIMIT ?))"
 )
 
 func (s *queueStore) jobs() ([]queueJob, error) {
