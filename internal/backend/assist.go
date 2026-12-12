@@ -37,6 +37,11 @@ const (
 // Script names common enough to say nothing about a project; others are pseudonymised.
 var assistScripts = []string{"test", "build", "lint", "start", "check", "dev", "format", "fmt", "typecheck", "type-check", "clean", "install", "all", "ci", "verify", "coverage", "bench", "e2e", "test:unit", "test:e2e", "serve", "watch", "compile", "release", "dist", "preview"}
 
+// Flag names common enough to say nothing about a project; others are pseudonymised.
+var assistFlags = []string{"-race", "-count", "-run", "-short", "-cover", "-coverprofile", "-tags", "-bench", "-benchmem", "-timeout", "-parallel", "-failfast", "-trimpath", "-ldflags", "-gcflags", "-mod", "-json", "-shuffle",
+	"--race", "--release", "--verbose", "--quiet", "--watch", "--coverage", "--no-cache", "--ci", "--debug", "--production", "--prod", "--dev", "--all", "--all-features", "--all-targets", "--workspace", "--locked", "--frozen", "--offline",
+	"--fix", "--check", "--update", "--updateSnapshot", "--bail", "--runInBand", "--silent", "--parallel", "--headed", "--frozen-lockfile", "--recursive", "--filter", "--project", "--config", "--force", "--no-verify", "--help", "--version"}
+
 var assistOperation = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
 
 // assistReportOf redacts learning and status into the report, plus the map from
@@ -88,7 +93,7 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 	catalog.Profiles = catalog.Profiles[:min(len(catalog.Profiles), assistReportGroups)]
 	report.Revision = catalog.Revision
 	groups, workloads := map[string]wire.AssistTarget{}, map[string]wire.AssistWorkItem{}
-	projects, scripts := map[string]string{}, map[string]string{}
+	projects, pseudonyms, counts := map[string]string{}, map[string]string{}, map[string]int{}
 	pseudonym := func(project string) string {
 		if names || project == "" {
 			return project
@@ -99,14 +104,18 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 		return projects[project]
 	}
 	// Script features name make targets and package scripts, which can name anything.
+	// Long flag names can name a customer or project too; single letters cannot.
 	features := func(list []string) []string {
 		result := []string{}
 		for _, feature := range assistFeatures(list) {
-			if script, ok := strings.CutPrefix(feature, "script:"); ok && !names && !slices.Contains(assistScripts, script) {
-				if scripts[script] == "" {
-					scripts[script] = fmt.Sprintf("script:script-%d", len(scripts)+1)
+			kind, name, _ := strings.Cut(feature, ":")
+			common := map[string][]string{"script": assistScripts, "flag": assistFlags}[kind]
+			if !names && common != nil && !slices.Contains(common, name) && !(kind == "flag" && len(name) == 2) {
+				if pseudonyms[feature] == "" {
+					counts[kind]++
+					pseudonyms[feature] = fmt.Sprintf("%s:%s-%d", kind, kind, counts[kind])
 				}
-				feature = scripts[script]
+				feature = pseudonyms[feature]
 			}
 			result = append(result, feature)
 		}

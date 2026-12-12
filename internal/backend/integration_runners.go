@@ -50,7 +50,8 @@ var integrationBuiltinRunners = []integrationRunner{
 		assistPreset: []string{"exec", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--color", "never",
 			"--disable", "shell_tool", "--disable", "unified_exec", "--disable", "code_mode_host", "--disable", "view_image", "--disable", "image_generation",
 			"--disable", "apps", "--disable", "plugins", "--disable", "browser_use", "--disable", "computer_use", "--disable", "in_app_browser",
-			"--disable", "multi_agent", "--disable", "memories", "--disable", "hooks", "-"}},
+			"--disable", "multi_agent", "--disable", "memories", "--disable", "hooks", "--disable", "skill_search", "--disable", "tool_suggest", "--disable", "remote_plugin",
+			"--disable", "in_app_local_automation", "--disable", "workspace_dependencies", "--disable", "browser_use_external", "-"}},
 	{ID: "claude", Name: "Claude Code", InstructionFile: "CLAUDE.md", HomeVariable: "CLAUDE_CONFIG_DIR", directory: ".claude",
 		ProcessPatterns: []string{"*/claude/versions/*", "claude", "*/bin/claude"},
 		// Pinned against Claude Code 2.1.346 `claude --help`: print mode reads the prompt from

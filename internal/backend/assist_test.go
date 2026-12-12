@@ -25,7 +25,7 @@ func assistSecretStore(t *testing.T) *ProfileStore {
 		observeClassified(t, store, "build", "other-private-repo", "pnpm build --password hunter2", "pnpm", "/srv/bob/work"),
 	}
 	// A make target and a package run script become script features.
-	features := [][]string{{"script:acme-secret-project", "flag:-race"}, {"script:deploy-alice-prod", "script:test"}, {"script:build"}}
+	features := [][]string{{"script:acme-secret-project", "flag:-race", "flag:--customer-acme", "flag:-v"}, {"script:deploy-alice-prod", "script:test"}, {"script:build"}}
 	for i, identity := range identities {
 		for run := 0; run < i+2; run++ {
 			metrics := Object{"memoryBytes": (i + 1) * GiB, "cpuCores": 1.0, "cpuSeconds": 10.0, "durationSeconds": 10, "sampledAt": 1_790_000_000 + float64(run), "features": features[i]}
@@ -55,9 +55,9 @@ func assistSnapshot() wire.Snapshot {
 func TestAssistReportRedactsSecrets(t *testing.T) {
 	store := assistSecretStore(t)
 	advice := wire.Advice{Action: "keep", Reason: "The limit fits."}
-	secrets := []string{"ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "bob", "/srv", "secret-tool", "private", "acme-secret-project", "other-private-repo", "LABELSECRET", "deploy-alice-prod", "alice-secret-app", "Editor.app", "alice-macbook"}
+	secrets := []string{"ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "bob", "/srv", "secret-tool", "private", "acme-secret-project", "other-private-repo", "LABELSECRET", "deploy-alice-prod", "customer-acme", "alice-secret-app", "Editor.app", "alice-macbook"}
 	// Names reveal projects and labels, which the operator sees before sending, and nothing else.
-	revealed := []string{"deploy-alice-prod", "acme-secret-project", "other-private-repo", "LABELSECRET", "ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "private", "bob", "/srv"}
+	revealed := []string{"deploy-alice-prod", "customer-acme", "acme-secret-project", "other-private-repo", "LABELSECRET", "ARGVSECRET", "ENVSECRET", "AWS_SECRET", "hunter2", "/Volumes", "alice", "private", "bob", "/srv"}
 	longHash := regexp.MustCompile(`[0-9a-f]{9,}`)
 	for _, names := range []bool{false, true} {
 		report, groups, workloads, e := assistReportOf(store, "fixture-machine", assistSnapshot(), wire.Settings{HeadroomCPU: 10, HeadroomMemory: 20}, advice, names)
@@ -93,7 +93,7 @@ func TestAssistReportRedactsSecrets(t *testing.T) {
 				scripts = append(scripts, workload.Features...)
 			}
 		}
-		if want := []string{"script:build", "script:script-1", "script:test", "script:script-2", "flag:-race"}; !names && !slices.Equal(scripts, want) {
+		if want := []string{"script:build", "script:script-1", "script:test", "script:script-2", "flag:-race", "flag:flag-1", "flag:-v"}; !names && !slices.Equal(scripts, want) {
 			t.Fatalf("script features: got %v, want %v", scripts, want)
 		}
 		if report.Groups[0].SuccessCount != 4 || report.Groups[2].SuccessCount != 2 {
@@ -240,7 +240,7 @@ func TestAssistCommands(t *testing.T) {
 		t.Fatalf("claude preset loads customizations: %v", command)
 	}
 	codex, _ := integrationLookup("codex")
-	for _, feature := range []string{"shell_tool", "unified_exec", "code_mode_host", "view_image", "image_generation", "apps", "plugins", "multi_agent", "memories", "hooks"} {
+	for _, feature := range []string{"shell_tool", "unified_exec", "code_mode_host", "view_image", "image_generation", "apps", "plugins", "multi_agent", "memories", "hooks", "skill_search", "tool_suggest", "remote_plugin", "in_app_local_automation", "workspace_dependencies", "browser_use_external"} {
 		if i := slices.Index(codex.assistPreset, feature); i < 1 || codex.assistPreset[i-1] != "--disable" {
 			t.Fatalf("codex preset leaves %s on: %v", feature, codex.assistPreset)
 		}
