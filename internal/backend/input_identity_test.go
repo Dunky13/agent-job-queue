@@ -1,6 +1,10 @@
 package backend
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestBootUUIDMustBeCanonical(t *testing.T) {
 	const canonical = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -26,6 +30,25 @@ func TestBootUUIDMustBeCanonical(t *testing.T) {
 			Worker: Object{"pid": 2, "pgid": 2, "boot_uuid": value, "members": []any{Object{"pid": 2, "birth": "1"}}}}
 		if err := validateRuntimeGenerationAttempt(worker); (err == nil) != valid {
 			t.Errorf("worker boot UUID %q: %v", value, err)
+		}
+	}
+}
+
+func TestFilesAndPipesAreNotTerminals(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "input"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	for _, input := range []*os.File{file, read} {
+		if isTerminal(int(input.Fd())) {
+			t.Errorf("%s reported as a terminal", input.Name())
 		}
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
 func readLogFrom(path string, offset int64) (int64, error) {
@@ -599,6 +598,10 @@ func cancelJob(g *Gate, id int, expectedToken string, sentAt *time.Time) (*int, 
 	}
 	return nil, fmt.Errorf("Cancellation of job %d did not finish; its exclusion lock is retained", id)
 }
+func isTerminal(fd int) bool {
+	_, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
+	return err == nil
+}
 func RejectPipedInput() error {
 	fd := int(os.Stdin.Fd())
 	events := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
@@ -614,7 +617,7 @@ func RejectPipedInput() error {
 	}
 	// A terminal remains available for ordinary shell use. Queued workers always
 	// receive EOF; a readable pipe with data is rejected without blocking.
-	if term.IsTerminal(fd) {
+	if isTerminal(fd) {
 		return nil
 	}
 	flags, err := unix.FcntlInt(os.Stdin.Fd(), unix.F_GETFL, 0)
