@@ -215,7 +215,7 @@ func TestAdviceWithoutHistory(t *testing.T) {
 	}
 	const none = `{"action":"keep","limit":null,"otherAppsPressure":false,`
 	g, _ := schedulerFixtureGate(t)
-	if got := run(g); !strings.HasPrefix(got, none) {
+	if got := run(g); !strings.HasPrefix(got, none) || !strings.Contains(got, "memory size is not known") {
 		t.Fatal(got)
 	}
 	// A store an earlier build wrote has no host history.
@@ -229,7 +229,7 @@ func TestAdviceWithoutHistory(t *testing.T) {
 	}); e != nil {
 		t.Fatal(e)
 	}
-	if got := run(g); !strings.HasPrefix(got, none) {
+	if got := run(g); !strings.HasPrefix(got, none) || !strings.Contains(got, "No queue history yet") {
 		t.Fatal(got)
 	}
 	var out bytes.Buffer

@@ -44,7 +44,8 @@ struct QueueAdvice: Codable, Equatable, Sendable {
         let queuePressureShare: Double
         let waitSeconds: Double
     }
-    let action: String
+    enum Action: String, Codable, Sendable { case raise, lower, keep }
+    let action: Action
     /// Nil before the queue has any history.
     let limit: Int?
     /// Pressure or kills came from outside the queue.

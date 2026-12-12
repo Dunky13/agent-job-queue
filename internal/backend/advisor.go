@@ -85,7 +85,10 @@ func adviseQueue(limit int, signals wire.AdviceSignals) wire.Advice {
 // recently recorded limit. totalMemory is the Mac's physical memory.
 func (s *ProfileStore) Advice(totalMemory int64, now float64) (wire.Advice, error) {
 	signals, limit := wire.AdviceSignals{}, 0
-	if s.empty || totalMemory <= 0 {
+	if totalMemory <= 0 {
+		return wire.Advice{Action: "keep", Reason: "This Mac's memory size is not known yet. Advice starts once Agent Queue has sampled it."}, nil
+	}
+	if s.empty {
 		return adviseQueue(limit, signals), nil
 	}
 	firstMinute := int64(now)/60 - maxHostMinutes
