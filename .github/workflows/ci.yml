@@ -47,7 +47,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: go run -p 2 ./cmd/queue-tool check-commits --base "$BASE_SHA" --head "$HEAD_SHA" --github-repository "$GITHUB_REPOSITORY"
+        run: |
+          # Manual runs have no PR base or push "before"; bound them at the main merge-base.
+          [ -n "$BASE_SHA" ] || BASE_SHA="$(git merge-base origin/main "$HEAD_SHA")"
+          go run -p 2 ./cmd/queue-tool check-commits --base "$BASE_SHA" --head "$HEAD_SHA" --github-repository "$GITHUB_REPOSITORY"
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
