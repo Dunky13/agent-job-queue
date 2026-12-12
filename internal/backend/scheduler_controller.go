@@ -29,6 +29,9 @@ type Controller struct {
 	retryHistory   time.Time
 }
 
+// controllerInterval is how often the controller samples and decides.
+const controllerInterval = 2 * time.Second
+
 // A failed git probe looks like "not a repository", so an answer must not last.
 const learningScopeLifetime = 10 * time.Minute
 
@@ -1081,7 +1084,7 @@ func serveScheduler(g *Gate, sampler *ResourceSampler, once bool) error {
 		if once && !regrouped {
 			return nil
 		}
-		delay := 2*time.Second - time.Since(started)
+		delay := controllerInterval - time.Since(started)
 		if delay < 0 {
 			delay = 0
 		}

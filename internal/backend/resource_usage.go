@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 	"syscall"
 )
 
@@ -12,9 +13,9 @@ import (
 // evidence. The worker writes the figures wait4 returned for its child, and the
 // controller merges them with the sampled peaks when it records the run.
 
-// shortJobSeconds is about one sampler interval: a job this short can pass
-// between samples, and its exit usage is then all there is to measure.
-const shortJobSeconds = 2.0
+// shortJobSeconds is one controller interval: a job this short can pass between
+// samples, and its exit usage is then all there is to measure.
+const shortJobSeconds = float64(controllerInterval) / float64(time.Second)
 
 func resourceUsagePath(g *Gate, value string) string {
 	return filepath.Join(g.State, "resource-usage", value+".json")
