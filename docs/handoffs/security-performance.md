@@ -91,4 +91,4 @@ Finite developer benchmarks are `BenchmarkQueueHistoryTick`, `BenchmarkQueueHist
 
 All local fixtures use private temporary state and artificial workload data. The installed queue and unrelated jobs are preserved. Existing signing/DCO, mandatory CI, companion tap ordering, and the human merge gate remain required. Main-only artifact publication, Homebrew delivery, production installation, and Apple notarization are separate evidence.
 
-This handoff has a complete self-contained [HTML version](security-performance.html). The earlier [Go migration handoff](go-migration.md) records the migration and prior CI evidence.
+The earlier [Go migration handoff](go-migration.md) records the migration and prior CI evidence.

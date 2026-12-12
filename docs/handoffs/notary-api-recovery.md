@@ -121,5 +121,3 @@ a rerun. The existing production observer remains disabled at its unresolved
 submission boundary.
 
 The complete signing guide is [Markdown](../apple-signing.md).
-This handoff also has a
-[standalone HTML version](notary-api-recovery.html).

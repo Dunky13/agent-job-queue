@@ -89,8 +89,7 @@ Local mocked recovery tests, real credential-import/signing checks, exact-head
 hosted CI, independent review and post-merge production proof must be reported
 separately. No operator installation is authorized. The standing
 [signing guide](../apple-signing.md) contains the recovery commands and trust
-boundaries. A standalone [HTML version](production-signing-preflight.html)
-accompanies this handoff.
+boundaries.
 
 ## Completed local checks
 

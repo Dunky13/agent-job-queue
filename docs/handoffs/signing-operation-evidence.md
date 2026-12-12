@@ -101,8 +101,7 @@ The old run's workflow cannot acquire these changes through a rerun. Preserve
 its initial checkpoint and require human approval for this new PR. Any later
 production run still requires full Developer ID/notarization, fresh ARM/Intel
 runtime, publication and exact-build Homebrew delivery evidence. No operator
-installation is authorized. A [standalone HTML version](signing-operation-evidence.html)
-accompanies this handoff.
+installation is authorized.
 
 ## Hosted reproduction and approved CI boundary
 

@@ -50,4 +50,4 @@ Polling cannot observe workers or peaks that exist entirely between samples. CPU
 
 The live operator queue, installed controller, concurrency setting, credentials and active jobs were not changed by implementation or validation. After installing a published build, use Learn only to collect representative history before explicitly choosing Adaptive. Verify actual workload behavior before treating learned estimates as capacity guarantees.
 
-The detailed design and operating contract is available in [Markdown](../adaptive-scheduling.md). This handoff's HTML includes the complete text and embedded screenshots for offline reading.
+The detailed design and operating contract is available in [Markdown](../adaptive-scheduling.md).

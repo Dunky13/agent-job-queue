@@ -53,5 +53,3 @@ Developer ID signing, Apple acceptance and stapling, both architecture acceptanc
 jobs, public release assets, and exact Homebrew tap readback. Follow
 [Homebrew delivery](https://github.com/Dunky13/agent-job-queue/blob/8015b73531218665d4ac216b76fa34ba7d9ae177/docs/homebrew-delivery.md) and
 [Apple signing and notarization](../apple-signing.md).
-
-This handoff has a complete standalone [HTML version](pr-22-notarization-checkpoint.html).
