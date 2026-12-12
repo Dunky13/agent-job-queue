@@ -266,7 +266,11 @@ macos_notarize() {
   deadline=$((SECONDS + budget))
   for attempt in 1 2 3; do
     remaining=$((deadline - SECONDS))
-    ((remaining > 0)) || break
+    # The first wait always runs, with at least one second, even if the clock ticked since the deadline was set.
+    if ((remaining < 1)); then
+      ((attempt > 1)) || remaining=1
+      ((attempt == 1)) || break
+    fi
     wait_result=0
     (umask 077; xcrun notarytool wait "$submission" "${MACOS_NOTARY_AUTH[@]}" --timeout "${remaining}s" \
       --output-format json > "$prefix.status.json" 2> "$prefix.wait.stderr") || wait_result=$?
