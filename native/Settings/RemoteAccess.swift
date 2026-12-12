@@ -169,7 +169,7 @@ struct RemoteAccessSettings: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let error = store.effectiveError {
-                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.orange)
                             .textSelection(.enabled)
                     }
                     if let notice = store.notice, !store.needsAttention { Label(notice, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary) }
@@ -227,9 +227,9 @@ struct RemoteAccessSettings: View {
     }
 
     private var statusColor: Color {
-        if store.needsAttention { return .orange }
-        if store.status?.running == true { return .green }
-        return store.status?.enabled == true ? .orange : .secondary
+        if store.needsAttention { return Theme.orange }
+        if store.status?.running == true { return Theme.green }
+        return store.status?.enabled == true ? Theme.orange : .secondary
     }
     private func instruction(_ number: Int, _ title: String, _ explanation: String) -> some View {
         HStack(alignment: .top, spacing: 10) {

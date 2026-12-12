@@ -145,6 +145,8 @@ extension AppDelegate {
             ("--snapshot-agent-integration", .agents), ("--snapshot-learning", .learning), ("--snapshot-updates", .updates),
             ("--snapshot-system", .system), ("--snapshot-permissions", .permissions)]
         for (option, destination) in destinations where arguments.contains(option) { coordinator.shell.destination = destination }
+        // Holds the page's refresh button in its busy state for a screenshot.
+        if arguments.contains("--snapshot-refreshing") { coordinator.store.isRefreshing = true }
         if arguments.contains("--snapshot-menu") {
             // The panel closes when another window of the app takes key, as the main window would here.
             coordinator.mainWindow?.orderOut(nil)

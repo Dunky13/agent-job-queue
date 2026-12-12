@@ -237,7 +237,7 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if let reason = resources?.decision?.reason, !reason.isEmpty { return reason }
         return distinctPhase
     }
-    /// The wait reason as it follows the word "Waiting": "for memory headroom", or "· held by the operator".
+    /// The wait reason as it follows the word "Waiting": "for memory headroom", or "· queue paused".
     var waitDetail: String {
         let reason = waitReason ?? "Waiting for a free slot"
         let lead = "waiting "
@@ -254,7 +254,12 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         return tags
     }
     /// The one status word every surface shows: the state while running, Waiting while it waits, the outcome once finished.
-    var statusLabel: String { isRunning ? stateLabel : isWaiting ? "Waiting" : outcome }
+    var statusLabel: String {
+        if isLease && isRunning { return StatusWord.leased }
+        if state == "paused" { return StatusWord.paused }
+        if isRunning { return state == "running" ? StatusWord.running : stateLabel }
+        return isWaiting ? StatusWord.waiting : outcome
+    }
     var stateLabel: String {
         if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
         return state.capitalized

@@ -595,11 +595,12 @@ struct QueueUpdatesSettings: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     // One version when the app and its controller agree, both when an update left them apart.
-                    let installed = store.installed?.displayVersion
+                    // The two display strings are formatted differently, so compare the values.
+                    let installed = store.installed
                     VStack(alignment: .leading, spacing: 5) {
-                        if let installed, installed != store.running.displayVersion {
+                        if let installed, installed.version != store.running.version || installed.build != store.running.build {
                             versionRow("Running app", value: store.running.displayVersion)
-                            versionRow("Installed controller", value: installed)
+                            versionRow("Installed controller", value: installed.displayVersion)
                         } else {
                             versionRow("Version", value: store.running.displayVersion)
                         }
@@ -620,7 +621,7 @@ struct QueueUpdatesSettings: View {
                     }
                     if let error = store.error {
                         Label(error, systemImage: "exclamationmark.triangle").font(.callout)
-                            .foregroundStyle(.orange).textSelection(.enabled)
+                            .foregroundStyle(Theme.orange).textSelection(.enabled)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(Theme.space5)
             }

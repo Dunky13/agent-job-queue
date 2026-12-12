@@ -467,7 +467,7 @@ Every list uses one click model (R23):
 - **Row click** opens its detail: in the main window, the inspector; in the menu bar panel, the main window at that detail.
 - **Actions** are explicit trailing buttons with an icon, help text and an accessible name, and the same actions are in the row's context menu. Rows contain no `Menu` controls.
 - **Row states**: hover shows a quaternary fill and selection the accent fill, both across the whole row including its trailing buttons; a press scales the row to 0.98 (not under Reduce Motion), and keyboard focus shows the system focus ring. Start now and Cancel confirm in a card over the whole dimmed window (sidebar, page header and list), which is disabled and hidden from VoiceOver until the card closes.
-- **Status words**: a row and its inspector say the same word: the state while a job runs, Waiting while it waits (the row adds the reason: "Waiting for memory headroom"), the outcome once it finished. Status text uses `Theme.green`, `Theme.orange` and `Theme.red`, darker in light mode, so it keeps 4.5:1 on the window and the light panel. Every duration goes through one formatter ("4m 35s").
+- **Status words**: a row and its inspector say the same word: the state while a job runs (Leased for a lease holding its slot), Waiting while it waits (the row adds the reason: "Waiting for memory headroom"), the outcome once it finished. `StatusWord` holds these words for every surface. Status colours come only from `Theme.green`, `Theme.orange` and `Theme.red`, tuned per appearance to keep 4.5:1 on the window, the panel and their hover and selection fills; the panel's background is opaque for the same reason. Every duration goes through one formatter ("4m 35s").
 - **Empty states**: every list section that is empty, and the panel, shows the same `EmptyState`: a symbol in the rows' glyph column, what is missing and how it fills.
 - **Drag and drop** exists only in native Learning (section 9.4), always with a keyboard equivalent.
 
@@ -845,6 +845,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 - **Scope**: sections 9.4 to 9.6. The catalog filters and the `confidence` and `significantFeatures` summary fields come from PR 3b.
 - **Tests**: drag and drop and its keyboard paths, settings round trips, and suggestion source display.
+- **Required fixes carried from the 5a review**, on the pages 5b rebuilds: content widths on Learning, System, Agents and Phone access; the bare merge checkbox in Learning's list; the Agents checkbox shown next to a radio-like status circle; and the Phone access password field, which shows no visible input.
 - **Evidence**: screenshots of learning with significance, system under pressure with hogs, and settings.
 
 ### PR 5c: `feat(dashboard): mirror the four sections`

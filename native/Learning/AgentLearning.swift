@@ -857,12 +857,12 @@ struct LearningWindow: View {
                     Spacer()
                     Button("Reload selected") { store.reloadSelection() }.disabled(store.isMutating)
                         .help("Reload the current workload and discard its unsaved edits")
-                }.font(.callout).padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3).background(Color.orange.opacity(0.1))
+                }.font(.callout).padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3).background(Theme.orange.opacity(0.1))
                 Divider()
             }
             if let notice = store.notice {
                 Label(notice, systemImage: "checkmark.circle").font(.callout)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3).background(Color.green.opacity(0.08))
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3).background(Theme.green.opacity(0.08))
                 Divider()
             }
             HSplitView {
@@ -1197,7 +1197,7 @@ struct LearningWindow: View {
                 Button("Search members") { store.loadMembers() }
             }.disabled(store.isMutating || store.isMemberPageLoading)
             if let error = store.memberError, store.inspectedFamily == nil {
-                Text(error).font(.caption).foregroundStyle(.orange)
+                Text(error).font(.caption).foregroundStyle(Theme.orange)
             }
             if store.isMemberPageLoading { ProgressView("Loading group members…").controlSize(.small) }
             ForEach(detail.members) { member in
@@ -1256,7 +1256,7 @@ struct LearningWindow: View {
             if store.isMemberLoading {
                 ProgressView("Loading workload measurements…").controlSize(.small)
             } else if let error = store.memberError {
-                Text(error).font(.caption).foregroundStyle(.orange)
+                Text(error).font(.caption).foregroundStyle(Theme.orange)
                 Button("Retry inspection") { store.inspectMember(member.family) }
             } else if let inspected = store.memberDetail, inspected.inspectedFamily == member.family {
                 Text("Measurements for this workload").font(.callout.weight(.semibold))
@@ -1361,7 +1361,7 @@ private struct LearningTargetPicker: View {
                 TextField("Search target workloads", text: $store.query).textFieldStyle(.roundedBorder).onSubmit { store.loadPage() }
                 Button("Search") { store.loadPage() }
             }.disabled(store.isLoading)
-            if let error = store.error { Text(error).font(.caption).foregroundStyle(.orange) }
+            if let error = store.error { Text(error).font(.caption).foregroundStyle(Theme.orange) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach((store.catalog?.profiles ?? []).filter { $0.id != sourceID }) { profile in

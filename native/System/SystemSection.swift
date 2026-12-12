@@ -18,7 +18,7 @@ struct SystemSection: View {
                             Text("Host measurements unavailable.").font(.callout).foregroundStyle(.secondary)
                         }
                         if !scheduler.reason.isEmpty {
-                            Text(scheduler.reason).font(.callout).foregroundStyle(scheduler.available ? Color.secondary : .orange)
+                            Text(scheduler.reason).font(.callout).foregroundStyle(scheduler.available ? Color.secondary : Theme.orange)
                         }
                     }
                 } else {

@@ -32,7 +32,7 @@ struct JobConfirmationPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Image(systemName: starts ? "play.circle" : "stop.circle")
-                        .font(.system(size: 34, weight: .regular)).foregroundStyle(starts ? Color.orange : Color.red)
+                        .font(.system(size: 34, weight: .regular)).foregroundStyle(starts ? Theme.orange : Theme.red)
                         .accessibilityHidden(true)
                     Text(title).font(.title2.weight(.semibold))
                     VStack(alignment: .leading, spacing: 7) {
@@ -46,7 +46,7 @@ struct JobConfirmationPanel: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let error {
-                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                        Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Theme.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
@@ -55,8 +55,8 @@ struct JobConfirmationPanel: View {
             HStack(spacing: 10) {
                 Spacer()
                 Button(declineLabel, action: onDecline).keyboardShortcut(.cancelAction)
-                Button(confirmLabel, action: onConfirm).buttonStyle(.borderedProminent)
-                    .tint(starts ? Color.accentColor : Color.red)
+                // A destructive role gives Cancel the system's red button with legible white text.
+                Button(confirmLabel, role: starts ? nil : .destructive, action: onConfirm).buttonStyle(.borderedProminent)
                     .disabled(disabled || unavailable != nil)
                     .accessibilityIdentifier("confirm-\(kind.rawValue)-job")
             }.padding(18)

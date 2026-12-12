@@ -105,12 +105,12 @@ struct AgentIntegrationSettings: View {
                                     .font(.headline).disabled(store.isBusy || runner.error != nil)
                                 Label(runner.configured ? "Instructions installed" : "Not configured by this app",
                                       systemImage: runner.configured ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption).foregroundStyle(runner.configured ? .green : .secondary)
+                                    .font(.caption).foregroundStyle(runner.configured ? Theme.green : Color.secondary)
                                 Text(runner.path ?? "Instruction path unavailable").font(.system(.caption, design: .monospaced))
                                     .foregroundStyle(.secondary).textSelection(.enabled)
                                 if let error = runner.error {
                                     Label(error, systemImage: "exclamationmark.triangle")
-                                        .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                                        .font(.caption).foregroundStyle(Theme.orange).textSelection(.enabled)
                                 }
                             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(.quaternary.opacity(0.35)).clipShape(RoundedRectangle(cornerRadius: 10))
@@ -132,10 +132,10 @@ struct AgentIntegrationSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if let error = store.error {
                         Label(error, systemImage: "exclamationmark.triangle")
-                            .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                            .font(.callout).foregroundStyle(Theme.orange).textSelection(.enabled)
                     }
                     if let notice = store.notice {
-                        Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.green)
+                        Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(Theme.green)
                     }
                 }.padding(Theme.space5)
             }

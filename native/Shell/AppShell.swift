@@ -42,7 +42,6 @@ struct AppShell: View {
             }
             // Attached to the whole page: inside it, the inspector laid a toolbar band over the Queue controls.
             .modifier(JobInspector(store: store, navigation: navigation, app: routes, isActive: destination == .queue))
-            .navigationTitle(destination.title)
         }
         // A confirmation covers the whole window: sidebar, header and list are disabled and dimmed under it.
         .disabled(navigation.confirmation != nil)

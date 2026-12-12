@@ -189,7 +189,7 @@ struct QueueFooter: View {
                 Label(notice, systemImage: "checkmark.circle").foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
                     .transition(.opacity)
             } else {
-                Circle().fill(store.error != nil ? Color.orange : Color.green).frame(width: 6, height: 6)
+                Circle().fill(store.error != nil ? Theme.orange : Theme.green).frame(width: 6, height: 6)
                 if store.isMutating { Text("Updating queue…") }
                 else if let updated = store.lastRefreshed { Text("Last change \(updated.formatted(date: .omitted, time: .shortened))") }
                 else { Text("Connecting…") }

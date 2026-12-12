@@ -20,7 +20,8 @@ final class QueueMenuBarPanel: NSPanel {
         animationBehavior = .utilityWindow
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
         let material = NSVisualEffectView()
-        material.material = .popover
+        // An opaque background, so status text keeps its contrast whatever is behind the panel.
+        material.material = .windowBackground
         material.blendingMode = .behindWindow
         material.state = .active
         material.wantsLayer = true

@@ -134,7 +134,7 @@ struct QueueBanners: View {
         if store.isPaused {
             banner("Queue paused. Waiting jobs will not start automatically.", symbol: "pause.circle") {
                 Button(store.isResuming ? "Resuming…" : "Resume", systemImage: "play.fill") { store.dispatch(.resume) }
-                    .buttonStyle(.borderedProminent).tint(.orange)
+                    .buttonStyle(.borderedProminent)
                     .disabled(store.actionsDisabled)
                     .accessibilityLabel("Resume queue").accessibilityIdentifier("queue.resume")
                     .help("Resume automatic starts for waiting jobs.")
@@ -175,7 +175,7 @@ struct QueueErrorBanner: View {
     var body: some View {
         if let error = store.error {
             HStack(alignment: .top, spacing: Theme.space2) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.orange)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(store.snapshot == nil ? "Queue unavailable" : "Connection interrupted").font(.headline)
                     Text(error).font(.caption).textSelection(.enabled).lineLimit(4)
@@ -186,7 +186,7 @@ struct QueueErrorBanner: View {
                 Spacer(minLength: 0)
             }
             .padding(Theme.space3)
-            .background(RoundedRectangle(cornerRadius: Theme.radiusM).fill(.orange.opacity(0.1)))
+            .background(RoundedRectangle(cornerRadius: Theme.radiusM).fill(Theme.orange.opacity(0.1)))
         }
     }
 }

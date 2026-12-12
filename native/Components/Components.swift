@@ -71,7 +71,7 @@ struct HostMeters: View {
         HStack(spacing: Theme.space2) {
             Text("Memory")
             Meter(fraction: 1 - Double(host.availableMemoryBytes) / Double(max(host.totalMemoryBytes, 1)),
-                  tint: ["normal": .green, "warning": .orange, "critical": .red][host.memoryPressure] ?? .secondary)
+                  tint: ["normal": Theme.green, "warning": Theme.orange, "critical": Theme.red][host.memoryPressure] ?? .secondary)
             Text("\(resourceBytes(host.availableMemoryBytes)) free")
             Spacer(minLength: Theme.space2)
             Text("CPU")
@@ -92,11 +92,11 @@ struct StatusPill: View {
     var body: some View {
         let mark = QueueStatusPresentation(snapshot: snapshot, error: error).mark
         let (word, color): (String, Color) = switch mark {
-        case .attention: (error == nil ? "Drain needs attention" : "Unavailable", .orange)
-        case .paused: ("Paused", .orange)
-        case .draining: ("Draining", .yellow)
-        case .running: ("Running", .green)
-        case .idle: ("Idle", .secondary)
+        case .attention: (error == nil ? StatusWord.drainAttention : StatusWord.unavailable, Theme.red)
+        case .paused: (StatusWord.paused, Theme.orange)
+        case .draining: (StatusWord.draining, Theme.orange)
+        case .running: (StatusWord.running, Theme.green)
+        case .idle: (StatusWord.idle, .secondary)
         }
         HStack(spacing: 6) {
             Circle().fill(color).frame(width: 7, height: 7)
@@ -172,7 +172,7 @@ struct RowAction: View {
     var body: some View {
         Button(role: role, action: action) { Image(systemName: symbol).frame(width: 22, height: 22).contentShape(Rectangle()) }
             .buttonStyle(.borderless)
-            .foregroundStyle(role == .destructive ? AnyShapeStyle(Color.red.opacity(0.85)) : AnyShapeStyle(.secondary))
+            .foregroundStyle(role == .destructive ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.secondary))
             .help(title).accessibilityLabel(title)
     }
 }

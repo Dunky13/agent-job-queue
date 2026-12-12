@@ -179,7 +179,11 @@ enum AppDestination: String, CaseIterable, Identifiable {
             }
         destinationObservation = shell.$destination.dropFirst().removeDuplicates().sink { [weak self] destination in
             // The publisher fires before the value is stored; act once it is.
-            DispatchQueue.main.async { self?.arrived(at: destination) }
+            DispatchQueue.main.async {
+                // The hidden title still names the window in the Window menu and Mission Control.
+                self?.mainWindow?.title = destination.title
+                self?.arrived(at: destination)
+            }
         }
     }
 
@@ -284,7 +288,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
         let host = NSHostingController(rootView: AppShell(shell: shell, store: store, navigation: navigation, routes: routes,
             learningStore: learningStore, integrationStore: integrationStore, remoteStore: remoteStore, updateStore: updateStore,
             refresh: { [weak self] in self?.refresh($0) }))
-        host.sceneBridgingOptions = [.title, .toolbars]
+        // Toolbars only: a bridged navigation title made the hidden window title visible again on every page switch.
+        host.sceneBridgingOptions = [.toolbars]
         host.sizingOptions = [.minSize]
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
