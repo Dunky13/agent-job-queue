@@ -25,6 +25,9 @@ func ProfileOperations() []string { return append([]string{}, profileOperations.
 
 var profileTools = []string{"python", "shell", "javascript", "go", "cargo", "swift", "make", "gmake", "other"}
 
+// ProfileTools is the fixed tool vocabulary, as ProfileOperations.
+func ProfileTools() []string { return append([]string{}, profileTools...) }
+
 // A class is shared only when it is verified (repository) and recognized (tool).
 // Everything else is stored for browsing only.
 type profileClass struct{ repository, tool, operation string }

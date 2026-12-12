@@ -382,11 +382,13 @@ func TestProfileCollectionControllerIncludesSameTickCompletion(t *testing.T) {
 		t.Fatal(e)
 	}
 	resources := obj(obj(state["jobs"])[waiting])
-	if metric(obj(resources["prediction"])["memoryBytes"]) < 32*GiB || boolean(obj(resources["decision"])["allowed"]) {
+	// Within the limit the daemon starts the job whatever it is predicted to need;
+	// the raised prediction is what an extra would be held to.
+	if metric(obj(resources["prediction"])["memoryBytes"]) < 32*GiB {
 		t.Fatalf("Same-collection completion failed to raise candidate reservation: %v", resources)
 	}
 	if data, _ := os.ReadFile(g.Config + ".calls"); strings.Contains(string(data), "start") {
-		t.Fatal("Started using pre-completion prediction")
+		t.Fatal("The controller started a job the daemon dispatches itself")
 	}
 }
 

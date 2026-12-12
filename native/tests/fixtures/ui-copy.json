@@ -1,0 +1,54 @@
+{
+  "jobs": [
+    { "job": { "state": "running" }, "word": "Running" },
+    { "job": { "state": "starting" }, "word": "Starting" },
+    { "job": { "state": "cancelling" }, "word": "Cancelling" },
+    { "job": { "state": "paused" }, "word": "Paused" },
+    { "job": { "state": "held", "kind": "lease" }, "word": "Leased" },
+    { "job": { "state": "queued" }, "word": "Waiting" },
+    { "job": { "state": "stashed" }, "word": "Waiting" },
+    { "job": { "state": "done", "exitCode": 0 }, "word": "Succeeded" },
+    { "job": { "state": "succeeded" }, "word": "Succeeded" },
+    { "job": { "state": "done", "exitCode": 7 }, "word": "Failed (exit 7)" },
+    { "job": { "state": "released", "kind": "lease" }, "word": "Released" },
+    { "job": { "state": "released", "kind": "lease", "reason": "expired" }, "word": "Cancelled" },
+    { "job": { "state": "cancelled" }, "word": "Cancelled" },
+    { "job": { "state": "canceled" }, "word": "Cancelled" },
+    { "job": { "state": "expired" }, "word": "Expired" }
+  ],
+  "durations": [[0, "0s"], [0.4, "0s"], [59.6, "1m"], [275, "4m 35s"], [360, "6m"], [3875, "1h 5m"], [3599.6, "1h"], [90000, "1d 1h"]],
+  "cores": [[0, "0 CPU cores"], [1, "1 CPU core"], [1.5, "1.5 CPU cores"], [8, "8 CPU cores"]],
+  "estimates": [
+    { "confidence": "low", "familySamples": 16, "text": "Low confidence, from 16 successful runs on this Mac in the last 30 days. A workload new to the group borrows this estimate." },
+    { "confidence": "high", "familySamples": 1, "text": "High confidence, from 1 successful run on this Mac in the last 30 days. A workload new to the group borrows this estimate." },
+    { "confidence": "unknown", "text": "Unknown confidence. A workload new to the group borrows this estimate." }
+  ],
+  "learning": [
+    "Search groups, workloads and projects", "Significant", "Any project", "Any tool", "Any confidence",
+    "No matching groups", "Clear a filter or the search to see more groups.",
+    "Nothing learned yet", "Learning fills as jobs run through the queue with resource monitoring on.",
+    "No learned workloads", "Previous page", "Next page", "Loading group…",
+    "Clear", "Merge…", "Merge", "Keep", "Add to merge selection", "Remove from merge selection",
+    "Add the group to keep to the selection first.", " (kept)", " (moves with its group)",
+    "Group unavailable", "Reload the group to try again.",
+    "Controller has applied these corrections.",
+    "Estimate on this Mac", "No estimate until this Mac is identified. Nothing is invented meanwhile.",
+    "Runs", "Successful", "Incomplete or failed", "Peak memory", "Peak CPU", "Last run",
+    "Parameters", "None yet. One counts once 8 runs with it and 8 without differ by half again or more.",
+    "Pinned as significant", "Ignored", "Not significant",
+    "Workloads", "Find a workload in this group", "Previous workloads", "Next workloads", "No workload matches this search.",
+    "Split into its own group", "Split this workload out?", "Split",
+    "Corrections", "Name", "Minimum RAM", "Minimum CPU", "cores", "Minimums only raise the learned reservation. Leave a field blank for automatic.", "Save Corrections",
+    "Variants", "Recent runs", "No retained runs.",
+    "Reset Measurements…", "Reset measured runs?", "Reset", "Reload Group"
+  ],
+  "system": [
+    "Resources", "Scheduler now", "Swap brake", "Holding extra jobs", "Not needed", "Off in Fixed",
+    "Queue advice", "From the last 7 days at the current limit", "Advice only; nothing changes by itself.",
+    "Using the most", "Listed while the Mac is short of memory or CPU", "Nothing to point at", "No single app stands out",
+    "Parallel jobs", "Always allowed to run", "Limit", "That many jobs may always run, whatever the Mac has free. Lowering it lets active jobs finish.",
+    "Mode", "Whether extra jobs may start", "Scheduling",
+    "Fixed runs the limit. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically.",
+    "Headroom", "Kept free when Adaptive adds jobs", "Memory", "CPU"
+  ]
+}

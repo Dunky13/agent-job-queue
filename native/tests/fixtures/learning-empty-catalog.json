@@ -1,6 +1,6 @@
 {
   "controllerAppliedRevision": null,
-  "controllerStatus": "Saved learning is awaiting fresh controller predictions. Resource controller is unavailable; adaptive jobs remain waiting",
+  "controllerStatus": "Saved learning is awaiting fresh controller predictions. Resource controller is unavailable; adaptive scheduling runs as fixed",
   "limit": 100,
   "offset": 0,
   "profiles": [],

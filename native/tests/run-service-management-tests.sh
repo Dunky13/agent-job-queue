@@ -9,7 +9,7 @@ trap 'rm -rf -- "$temporary"' EXIT
 for architecture in arm64 x86_64; do
   xcrun swiftc -warnings-as-errors -swift-version 6 -parse-as-library -Onone \
     -target "$architecture-apple-macos15.0" -framework Foundation -framework AppKit -framework ServiceManagement \
-    "$root/native/AgentServices.swift" "$root/native/tests/ServiceManagementTests.swift" \
+    "$root/native/Setup/AgentServices.swift" "$root/native/tests/ServiceManagementTests.swift" \
     -o "$temporary/ServiceManagementTests-$architecture"
 done
 case "$(uname -m)" in
