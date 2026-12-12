@@ -292,7 +292,7 @@ PR 4a builds on the admission rules that exist before PR 3a, so the reserve is t
 - A process that matches no category but descends from an agent session counts toward that session: its MCP servers and tools are usually most of its memory. The suggestion counts sessions, not processes, and a session started by another session counts once.
 - A WebKit helper process counts toward the app macOS holds responsible for it, not as a browser.
 - CPU is `ps %cpu` as sampled; no history is kept to average it.
-- Processes of other users are shown only with what `ps` reports.
+- Processes of other users keep the memory and CPU `ps` reports, with no footprint refinement. Bundle names come from `proc_pidpath` for every process.
 
 `comm` is a bare name for some processes and a full path for others, and a process can rewrite it to hold arguments, so it is only matched, never published. For example, Claude Code runs as `~/.local/share/claude/versions/<version>` and as `claude`. Matching therefore uses ordered **path patterns** against the whole `comm`, never the basename alone:
 

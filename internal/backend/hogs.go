@@ -105,7 +105,7 @@ func (c *Controller) noteShortage(adaptive bool, candidates []schedulerCandidate
 // must never hold admissions.
 func (c *Controller) sampleHogs(host Object, settings ResourceSettings, now time.Time) {
 	if !shortOfResources(host, settings, c.blockedSince, now) {
-		c.hogs, c.hogsSampled = nil, time.Time{}
+		c.hogs, c.hogsSampled, c.hogsFailing = nil, time.Time{}, false
 		return
 	}
 	if now.Sub(c.hogsSampled) < hogInterval {

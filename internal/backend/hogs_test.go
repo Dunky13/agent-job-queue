@@ -309,7 +309,7 @@ func TestHogSampleFailuresLogOncePerStreak(t *testing.T) {
 	host := fixtureResourceHost()
 	host["availableMemoryBytes"] = GiB
 	start := time.Now()
-	// Two streaks of failures, split by one good sample.
+	// Streaks of failures, split by one good sample.
 	for i, failing := range []bool{true, true, true, false, true, true} {
 		failure = nil
 		if failing {
@@ -317,9 +317,12 @@ func TestHogSampleFailuresLogOncePerStreak(t *testing.T) {
 		}
 		c.sampleHogs(host, start.Add(time.Duration(i)*hogInterval))
 	}
+	// Recovered resources end the streak, so the next failure is news again.
+	c.sampleHogs(fixtureResourceHost(), start.Add(6*hogInterval))
+	c.sampleHogs(host, start.Add(7*hogInterval))
 	writer.Close()
 	logged, err := io.ReadAll(reader)
-	if err != nil || strings.Count(string(logged), "Resource hog sample failed") != 2 {
+	if err != nil || strings.Count(string(logged), "Resource hog sample failed") != 3 {
 		t.Fatalf("%v: %q", err, logged)
 	}
 }
