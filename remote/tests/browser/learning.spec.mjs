@@ -31,7 +31,7 @@ const sheet = (page) => page.getByRole("dialog");
 test("groups list their tags and confidence, and a row opens its measured detail", async ({ page, queueFixture }) => {
   await openLearning(page);
   // Nothing measured yet reads as words, and the list carries no controller sentence.
-  await expect(page.locator("#profiles-list .row", { hasText: bench.label })).toContainText("No runs yet");
+  await expect(page.locator("#profiles-list .row", { hasText: bench.label })).toContainText("0 runs · 0 incomplete · peak 0 GiB · 0 CPU cores");
   await expect(page.locator("#learning")).not.toContainText("revision");
   const significant = page.locator("#profiles-list .row", { hasText: "project · go tests" });
   await expect(significant).toContainText("Low confidence");
@@ -186,12 +186,13 @@ test("corrections save exact minimums, refuse invalid ones and survive polls unt
   // A draft blocks the changes that would discard it.
   await page.getByRole("button", { name: "Reset Measurements…", exact: true }).click();
   await expect(page.locator("#profiles-error")).toContainText("Save your correction draft first.");
+  // The header's Refresh keeps the draft; Reload Group drops it, neither asking, as in the Mac app.
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await sheet(page).getByRole("button", { name: "Keep editing", exact: true }).click();
+  await expect(sheet(page)).toBeHidden();
   await expect(name).toHaveValue("My unsaved correction");
   await page.getByRole("button", { name: "Reload Group", exact: true }).click();
-  await sheet(page).getByRole("button", { name: "Discard and reload", exact: true }).click();
   await expect(name).toHaveValue(edited.label);
+  await expect(sheet(page)).toBeHidden();
   expect(await queueFixture.events()).toEqual([]);
   await ram.fill("");
   await name.fill("Renamed");

@@ -79,14 +79,14 @@ function go(hash) { if (location.hash === hash) route(); else location.hash = ha
 function moved(hash) { history.pushState(null, "", hash); state.hash = hash; }
 
 function route({ initial = false } = {}) {
-  const [, section = "queue", id] = /^#(queue|learning|system|settings|job)(?:\/([0-9a-f]+))?$/.exec(location.hash) ?? [];
+  const [, section = "queue", id] = /^#(queue|learning|system|settings|job)(?:\/([^/]*))?$/.exec(location.hash) ?? [];
   // A question asked on one view is never answered from another.
   byId("sheet").close();
   // A learning change in flight keeps the operator on its view until it is answered.
   if (state.section === "learning" && !profiles.leave()) { history.replaceState(null, "", state.hash); return; }
   state.hash = location.hash;
-  if (section === "learning") { void profiles.open(id?.length === 64 ? id : null); return; }
-  if (section === "job" && id) { openJob(Number(id)); return; }
+  if (section === "learning") { void profiles.open(/^[0-9a-f]{64}$/.test(id) ? id : null); return; }
+  if (section === "job" && id !== undefined) { openJob(/^\d+$/.test(id) ? Number(id) : null); return; }
   const view = section === "job" ? "queue" : section;
   const left = state.job;
   show(view);
@@ -374,11 +374,11 @@ function resourcesCard(scheduler, jobs) {
     const brake = !scheduler.brake ? ["Unknown", "The resource controller has not reported the swap brake.", "secondary"]
       : scheduler.mode === "fixed" ? ["Off in Fixed", "The swap brake only holds back the extra jobs Adaptive adds.", "secondary"]
         : scheduler.brake.engaged ? ["Holding extra jobs", scheduler.brake.reason, "orange"] : ["Not needed", "The Mac is not swapping, so Adaptive may add jobs.", "green"];
-    content.push(el("p", {}, el("strong", { text: "Swap brake " }), el("strong", { class: brake[2], text: brake[0] }), ` ${brake[1]}`),
+    content.push(el("p", {}, el("strong", { text: "Swap brake" }), " ", el("strong", { class: brake[2], text: brake[0] }), ` ${brake[1]}`),
       el("p", { class: "secondary", text: `Swap ${bytes(host.swapUsedBytes)} used · disk ${bytes(host.diskFreeBytes)} free${host.complete === false ? " · collecting rates" : ""}` }));
   } else content.push(el("p", { class: "secondary", text: "Host measurements unavailable." }));
   // Labelled, so the controller's word on this moment is not read as the 7-day advice.
-  if (scheduler.reason) content.push(el("p", {}, el("strong", { text: "Scheduler now " }), el("span", { class: scheduler.available ? "secondary" : "orange", text: scheduler.reason })));
+  if (scheduler.reason) content.push(el("p", {}, el("strong", { text: "Scheduler now" }), " ", el("span", { class: scheduler.available ? "secondary" : "orange", text: scheduler.reason })));
   return card("Resources", `${capitalized(scheduler.mode)} · Resource monitoring ${scheduler.available ? "active" : "unavailable"}`, ...content);
 }
 
@@ -400,7 +400,7 @@ function adviceCard() {
     el("p", {}, el("strong", { class: advice.action === "keep" ? "green" : "orange", text: capitalized(advice.action) }), ` ${advice.reason}`),
     el("p", { class: "secondary", text: `${signals.finishedJobs} finished jobs · at the limit ${Math.round(signals.fullShare * 100)}% of the time · ${durationText(signals.waitSeconds)} waiting · ${plural(signals.kills, "kill")}` }),
     advice.otherAppsPressure && el("p", { class: "secondary", text: "The pressure came from other apps, not the queue. The apps using the most are below while the Mac is short." }),
-    el("p", { class: "secondary" }, "Advice only; nothing changes by itself. ", el("a", { href: "#settings", text: "Change the limit in Settings" })));
+    el("p", { class: "secondary" }, "Advice only; nothing changes by itself.", " ", el("a", { href: "#settings", text: "Change the limit in Settings" })));
 }
 
 // The floor running over the headroom, in numbers, as the Mac app says it; empty while it does not.
@@ -529,6 +529,15 @@ function openJob(id) {
   state.job = id;
   state.jobKey = "";
   state.renderKey = "";
+  // A null job is an address that names none: there is nothing to act on or read.
+  for (const node of document.querySelectorAll("#job .section-header, #log-output")) node.hidden = id === null;
+  if (id === null) {
+    byId("job-title").textContent = "Job not found";
+    byId("job-status").textContent = "This address does not name a job.";
+    for (const name of ["actions", "facts", "learning"]) byId(`job-${name}`).replaceChildren();
+    byId("log-error").hidden = true;
+    document.title = "Job not found | Agent Queue";
+  }
   render();
   focusView(byId("job-title"));
   window.scrollTo(0, 0);

@@ -176,7 +176,12 @@ test("the dashboard uses the Mac app's shared status words, formats and labels",
   for (const [seconds, text] of copy.durations) assert.equal(durationText(seconds), text, String(seconds));
   for (const [count, text] of copy.cores) assert.equal(cores(count), text, String(count));
   for (const { text, ...prediction } of copy.estimates) assert.equal(estimateBasis(prediction), text);
-  const read = (...names) => names.map((name) => readFileSync(new URL(name, import.meta.url), "utf8")).join("");
-  for (const label of copy.learning) assert.ok(read("profiles.js", "index.html").includes(label), label);
-  for (const label of copy.system) assert.ok(read("app.js", "index.html").includes(label), label);
+  // A label is a whole quoted string or element text, as in the Swift check, so "Clear all" is not "Clear".
+  const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+  const texts = new Set(Array.from(read("index.html").matchAll(/>([^<>]+)</g), (match) => match[1].trim()));
+  for (const [labels, scripts] of [[copy.learning, ["profiles.js", "ui.js"]], [copy.system, ["app.js"]]]) {
+    const source = scripts.map(read).join("");
+    // A disclosure title carries its count, and a field its unit, so either may open a literal without closing it.
+    for (const label of labels) assert.ok(texts.has(label) || [`"${label}"`, `"${label} (`, `\`${label} (`].some((literal) => source.includes(literal)), label);
+  }
 });

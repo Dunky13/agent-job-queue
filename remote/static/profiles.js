@@ -4,8 +4,7 @@ import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capi
 const gib = 1073741824;
 const PAGE = 100;
 const toolNames = { javascript: "JavaScript", gmake: "GNU make" };
-const when = (value) => value === null ? "No runs yet" : dateTime(value * 1000);
-const hasRuns = (stats) => stats.successCount + stats.incompleteCount > 0;
+const when = (value) => dateTime(value * 1000);
 
 // The Mac app's line about whether the resource controller has these corrections.
 function controllerMessage({ controllerAppliedRevision: applied, controllerStatus: status, revision }) {
@@ -102,7 +101,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     const open = button(profile.label, () => navigate(`#learning/${profile.id}`), { class: "row-open" });
     return el("li", { class: "row" },
       el("div", { class: "row-main" }, el("h3", {}, open), el("p", { class: "row-detail" }, confidenceWord(profile.confidence)), tags(profile),
-        el("p", { class: "row-detail", text: hasRuns(profile) ? `${plural(profile.successCount, "run")} · ${profile.incompleteCount} incomplete · peak ${bytes(profile.peakMemoryBytes)} · ${cores(profile.peakCpuCores)}${profile.lastRunAt === null ? "" : ` · last run ${day(profile.lastRunAt * 1000)}`}` : "No runs yet" })),
+        el("p", { class: "row-detail", text: `${plural(profile.successCount, "run")} · ${profile.incompleteCount} incomplete · peak ${bytes(profile.peakMemoryBytes)} · ${cores(profile.peakCpuCores)}${profile.lastRunAt === null ? "" : ` · last run ${day(profile.lastRunAt * 1000)}`}` })),
       el("div", { class: "row-actions" }, mergeToggle({ kind: "group", id: profile.id, label: profile.label, group: profile.id }, state.catalog.revision)));
   }
 
@@ -168,7 +167,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       return el("li", { class: "row" },
         el("div", { class: "row-main" }, el("p", { class: "row-name", text: member.label }), el("p", { class: "row-detail", text: [member.project, member.executable].filter(Boolean).join(" · ") }),
           el("p", { class: "tags" }, ...(member.features ?? []).map((feature) => featureChip(feature, significant.has(feature)))),
-          stats && el("p", { class: "row-detail", text: hasRuns(stats) ? `${plural(stats.successCount, "run")} · peak ${bytes(stats.peakMemoryBytes)} · ${cores(stats.peakCpuCores)}` : "No runs yet" })),
+          stats && el("p", { class: "row-detail", text: `${plural(stats.successCount, "run")} · peak ${bytes(stats.peakMemoryBytes)} · ${cores(stats.peakCpuCores)}` })),
         el("div", { class: "row-actions" }, mergeToggle({ kind: "workload", id: member.family, label: member.label, group: data.profile.id }, data.revision), split));
     });
     const result = card("Workloads", plural(page?.total ?? data.members.length, "workload"),
@@ -254,10 +253,9 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
         prediction ? el("p", { text: `${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)}${prediction.durationSeconds === null ? "" : ` · about ${durationText(prediction.durationSeconds)}`}` }) : el("p", { class: "secondary", text: "No estimate until this Mac is identified. Nothing is invented meanwhile." }),
         prediction && el("p", { class: "secondary", text: estimateBasis(prediction) }),
         el("p", { class: "secondary", text: `Your minimums: RAM ${memoryMinimum(profile.memoryFloorBytes)} · CPU ${cpuMinimum(profile.cpuFloorCores)}` })),
-      card("Runs", "", hasRuns(profile)
-        ? facts([["Successful", String(profile.successCount)], ["Incomplete or failed", String(profile.incompleteCount)],
-          ["Peak memory", bytes(profile.peakMemoryBytes)], ["Peak CPU", cores(profile.peakCpuCores)], ["Last run", when(profile.lastRunAt)]])
-        : el("p", { class: "secondary", text: "No runs yet" })),
+      card("Runs", "", facts([["Successful", String(profile.successCount)], ["Incomplete or failed", String(profile.incompleteCount)],
+        ["Peak memory", bytes(profile.peakMemoryBytes)], ["Peak CPU", cores(profile.peakCpuCores)],
+        ...(profile.lastRunAt === null ? [] : [["Last run", when(profile.lastRunAt)]])])),
       card("Parameters", "",
         el("p", { class: "secondary", text: "A significant parameter, such as a flag or a test scope, changes the cost, so jobs with and without it are estimated separately." }),
         significance.length
@@ -274,7 +272,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
         ...data.runs.map((run) => el("p", { class: "secondary", text: `${memberName(data, run.family)} · ${when(run.sampledAt)} · ${run.success ? "Succeeded" : "Incomplete or failed"} · ${bytes(run.memoryBytes)} · ${cores(run.cpuCores)} · ${durationText(run.durationSeconds)}` })),
         !data.runs.length && el("p", { class: "secondary", text: "No retained runs." }),
         data.truncated.runs && el("p", { class: "secondary", text: "Showing a bounded selection of retained runs." })),
-      el("div", { class: "button-row" }, button("Reset Measurements…", () => void reset(), { class: "destructive" }), button("Reload Group", () => void reload())));
+      el("div", { class: "button-row" }, button("Reset Measurements…", () => void reset(), { class: "destructive" }), button("Reload Group", reload)));
     controls();
   }
 
@@ -367,13 +365,10 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     void mutate("combine", { profileIds, families }, "Selected groups and workloads merged. History and minimum reservations are preserved.", id, revision);
   }
 
-  // Reads again, asking first if that would discard an unsaved correction.
-  async function reload() {
+  // As in the Mac app, Reload Group discards an unsaved correction without asking.
+  function reload() {
     if (state.busy) return;
     if (state.selected === null) { void loadProjects(); void loadCatalog(); return; }
-    if (state.dirty && !await confirmSheet({ title: "Discard unsaved corrections?", action: "Discard and reload", cancel: "Keep editing", destructive: true,
-      copy: "Reloading replaces your draft with the saved group." })) return;
-    state.dirty = false;
     void loadDetail(state.selected);
   }
 
@@ -415,7 +410,8 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
 
   return {
     open,
-    refresh: () => void reload(),
+    // The header's Refresh keeps a draft, as the Mac app's does.
+    refresh: () => { if (!state.dirty) reload(); },
     // A change in flight keeps the operator here until it is answered.
     leave() { if (state.busy) return false; state.generation += 1; state.loading = false; return true; },
     isBusy: () => state.busy,

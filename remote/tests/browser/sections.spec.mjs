@@ -187,6 +187,24 @@ test("the section bar stays on screen while a page scrolls", async ({ page, queu
   await expect(page.getByRole("heading", { level: 2, name: "Queue", exact: true })).toBeVisible();
 });
 
+test("an address that names no job says so and offers nothing", async ({ page, queueFixture }) => {
+  const reads = [];
+  page.on("request", (request) => { if (request.url().includes("/api/jobs/")) reads.push(request.url()); });
+  for (const id of ["ab", "102x", "-1", ""]) {
+    await page.goto(`/#job/${id}`);
+    await page.reload();
+    await expect(page.locator("#connection-text")).toContainText("Connected");
+    await expect(page.locator("#job-title")).toHaveText("Job not found");
+    await expect(page.locator("#job-actions button")).toHaveCount(0);
+    await expect(page.locator("#log-output")).toBeHidden();
+  }
+  expect(reads).toEqual([]);
+  await page.goto("/#job/102");
+  await expect(page.locator("#job-title")).toHaveText("Run browser tests");
+  await expect(page.locator("#log-output")).toContainText("Passed fixture step");
+  expect(await queueFixture.events()).toEqual([]);
+});
+
 // The WCAG AA ratio of every rendered text against the surface behind it.
 const lowContrast = () => {
   const channels = (value) => value.match(/[\d.]+/g).map(Number);
