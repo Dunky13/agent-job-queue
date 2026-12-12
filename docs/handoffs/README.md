@@ -19,6 +19,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Dependency batch: PRs 32, 34, 35, 36, and 37](dependabot-32-37.md)
 - [Dependency batch: PRs 82 and 85](dependabot-82-85.md)
 - [Disable phone access and continue](disable-phone-access-continue.md)
+- [Drop the pre-Go upgrade path](drop-legacy-pueue.md)
 - [Distribution fixture exit delay](distribution-fixture-exit-delay.md)
 - [Separate build and distribution workflow](distribution-workflow.md)
 - [Drag-to-Applications installer handoff](drag-installer.md)

@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -22,9 +21,8 @@ func (err *installReviewError) Error() string {
 }
 
 type installApprovedStep struct {
-	action   string
-	jobID    *int
-	revision string
+	action string
+	jobID  *int
 }
 
 // The native automatic flow delegates this fixed issue/action contract here.
@@ -39,10 +37,6 @@ func installApprovedIssue(issue installPreflightIssue) (installApprovedStep, boo
 		return installApprovedStep{action: installFinishPending}, has(installFinishPending)
 	case "service-definitions-missing":
 		return installApprovedStep{action: installRestoreServices}, has(installRestoreServices)
-	case "legacy-phone-access", "remote-migration":
-		return installApprovedStep{action: "disable-phone-access"}, has("disable-phone-access")
-	case "custom-callback":
-		return installApprovedStep{action: "reset-callback"}, has("reset-callback")
 	case "service-not-ready":
 		if has("repair-service") {
 			return installApprovedStep{action: "repair-service"}, true
@@ -57,7 +51,7 @@ func installApprovedIssue(issue installPreflightIssue) (installApprovedStep, boo
 			return installApprovedStep{action: "cleanup-job", jobID: &id}, true
 		}
 		return wait()
-	case "legacy-jobs", "managed-jobs":
+	case "managed-jobs":
 		if len(issue.Jobs) == 0 {
 			return installApprovedStep{}, false
 		}
@@ -86,21 +80,14 @@ func installApprovedNext(report installPreflightReport) (installApprovedStep, er
 		if !supported {
 			return installApprovedStep{}, &installReviewError{issue.Title, issue.Detail}
 		}
-		if step.action == "reset-callback" {
-			if decoded, err := hex.DecodeString(report.Revision); err != nil || len(decoded) != 32 {
-				return installApprovedStep{}, errors.New("Automatic callback replacement requires the exact configuration revision")
-			}
-			step.revision = report.Revision
-		}
 		steps = append(steps, step)
 		busy = busy || slices.Contains([]string{"installer-busy", "scheduling-busy", "remote-busy", "controller-stopping"}, issue.ID)
-		draining = draining || (step.action == "" && slices.Contains([]string{"legacy-jobs", "managed-jobs", "pending-cleanup", "service-approval"}, issue.ID))
+		draining = draining || (step.action == "" && slices.Contains([]string{"managed-jobs", "pending-cleanup", "service-approval"}, issue.ID))
 	}
 	if !busy {
-		for _, action := range []string{installFinishPending, installRestoreServices, "repair-service", "cleanup-job", "disable-phone-access", "reset-callback"} {
+		for _, action := range []string{installFinishPending, installRestoreServices, "repair-service", "cleanup-job"} {
 			// Restoring a verified service and cleaning a completed job can help
-			// the queue drain. Configuration and phone changes require that drain
-			// to finish first, just as their authoritative recovery paths do.
+			// the queue drain. Finishing a pending installation waits for it.
 			if draining && !slices.Contains([]string{installRestoreServices, "repair-service", "cleanup-job"}, action) {
 				continue
 			}
@@ -114,7 +101,7 @@ func installApprovedNext(report installPreflightReport) (installApprovedStep, er
 	return installApprovedStep{}, nil
 }
 
-func installRunApprovedRepair(ctx context.Context, inspect func(context.Context) installPreflightReport, recover func(context.Context, string, *int, string) error, execute func(context.Context) error, pause func(context.Context) error, progress func(string)) error {
+func installRunApprovedRepair(ctx context.Context, inspect func(context.Context) installPreflightReport, recover func(context.Context, string, *int) error, execute func(context.Context) error, pause func(context.Context) error, progress func(string)) error {
 	performed := map[string]bool{}
 	var pendingApproval error
 	approvalObserved := false
@@ -197,7 +184,7 @@ func installRunApprovedRepair(ctx context.Context, inspect func(context.Context)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := recover(ctx, step.action, step.jobID, step.revision); err != nil {
+		if err := recover(ctx, step.action, step.jobID); err != nil {
 			return err
 		}
 	}
@@ -225,13 +212,6 @@ func (install *installer) repairAndExecute(ctx context.Context) error {
 		operation, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		report := install.preflight(operation)
-		if install.keepCustomCallback {
-			// The setup window never replaces a callback. Without its recovery
-			// any issue relying on it is unsupported, so the normal review stop applies.
-			for i, issue := range report.Issues {
-				report.Issues[i].Actions = slices.DeleteFunc(slices.Clone(issue.Actions), func(action installRecoveryAction) bool { return action.ID == "reset-callback" })
-			}
-		}
 		if err := operation.Err(); err != nil {
 			report.add("inspection-failed", "Installation inspection did not complete", err.Error(), "")
 		}
@@ -267,15 +247,15 @@ func (install *installer) repairAndExecute(ctx context.Context) error {
 		}
 	}
 	install.automaticSetup = true
-	return installRunApprovedRepair(run, inspect, func(_ context.Context, action string, jobID *int, revision string) error {
+	return installRunApprovedRepair(run, inspect, func(_ context.Context, action string, jobID *int) error {
 		if action == installFinishPending {
 			// Its retained installer owns bounded individual operations and
 			// may need an arbitrarily long drain or OS approval wait.
-			return install.recover(ctx, action, jobID, revision)
+			return install.recover(ctx, action, jobID)
 		}
 		operation, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		return install.recover(operation, action, jobID, revision)
+		return install.recover(operation, action, jobID)
 	}, func(_ context.Context) error {
 		operation, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()

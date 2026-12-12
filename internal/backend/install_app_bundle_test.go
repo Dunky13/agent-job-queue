@@ -109,51 +109,6 @@ func TestInstallerAppBundlePreservesApplicationAndLaunchesSuppliedPath(t *testin
 	}
 }
 
-func TestInstallerAppBundleLegacyCallbackMigrationAndFailureRetry(t *testing.T) {
-	m := managedTestFixture(t)
-	f := m.installFixture
-	f.legacy(t)
-	install := f.installer
-	configuration := install.freshConfig()
-	configuration["daemon"].(Object)["callback"] = "/opt/homebrew/bin/python3 " + installQuote(filepath.Join(install.root, "agent_heavy.py")) + " cleanup {{ id }}"
-	integrationTestWrite(t, filepath.Join(install.config, "pueue.yml"), mustMetadataJSON(t, configuration))
-	f.tasks = Object{"17": Object{"status": Object{"Done": Object{"result": "Success"}}, "command": "completed fixture"}}
-	before := installBundleSnapshot(t, install.app)
-	m.nativeFailure = "register login"
-	if err := f.run(t); err == nil {
-		t.Fatal("failed login registration reported completion")
-	}
-	if _, err := os.Stat(filepath.Join(install.root, "install-in-progress.json")); err != nil {
-		t.Fatalf("failed setup did not retain retry marker: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(install.root, "build-info.json")); !os.IsNotExist(err) {
-		t.Fatal("failed setup advanced installed identity")
-	}
-	m.nativeFailure = ""
-	if err := f.run(t); err != nil {
-		t.Fatalf("setup could not retry after backend publication: %v", err)
-	}
-	config, err := installConfig(filepath.Join(install.config, "pueue.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	callback, err := installConfigCallback(config)
-	if err != nil || callback != installQuote(filepath.Join(install.home, ".local/bin/agent-heavy"))+" cleanup {{ id }}" {
-		t.Fatalf("legacy callback not migrated: %q %v", callback, err)
-	}
-	if _, err := os.Stat(filepath.Join(install.root, "agent_heavy.py")); !os.IsNotExist(err) {
-		t.Fatal("legacy Python runtime not retired")
-	}
-	snapshot, err := ReadPrivate(filepath.Join(install.state, "legacy-queue-import.json"))
-	if err != nil || text(obj(obj(snapshot["tasks"])["17"])["command"]) != "completed fixture" {
-		t.Fatalf("queue history was not preserved: %v %v", snapshot, err)
-	}
-	if after := installBundleSnapshot(t, install.app); !reflect.DeepEqual(before, after) {
-		t.Fatal("migration or retry changed the application")
-	}
-	assertInstallerNoAppCommands(t, f)
-}
-
 func TestInstallerAppBundleUpgradePreservesActiveGoJobs(t *testing.T) {
 	f := installTestFixture(t)
 	if err := f.run(t); err != nil {
@@ -332,8 +287,8 @@ func TestInstallerAppBundlePrivatePathsRemainStrict(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "config-writable", "marker-writable":
-				filename := filepath.Join(install.config, "pueue.yml")
-				raw := mustMetadataJSON(t, install.freshConfig())
+				filename := filepath.Join(install.config, "remote.json")
+				raw := []byte(`{"enabled":false}`)
 				if kind == "marker-writable" {
 					filename = filepath.Join(install.root, "build-info.json")
 					raw = mustMetadataJSON(t, metadataTestInfo(t, "123"))

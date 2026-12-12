@@ -190,7 +190,6 @@ func TestPrivateLockRejectsSymlinkAndHardlink(t *testing.T) {
 }
 func TestMissingDaemonNeverFallsBack(t *testing.T) {
 	g := testGate(t)
-	g.ControlEnv["AGENT_HEAVY_PUEUE"] = "/bin/true"
 	if _, err := g.Snapshot(); err == nil {
 		t.Fatal("missing embedded daemon accepted")
 	}

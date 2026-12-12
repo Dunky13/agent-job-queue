@@ -372,7 +372,7 @@ func TestManagedAutomaticRelocationWaitsThroughFinalCallerReadback(t *testing.T)
 	state := ""
 	err := installRunApprovedRepair(context.Background(), func(context.Context) installPreflightReport {
 		return approvedTestReport()
-	}, func(context.Context, string, *int, string) error {
+	}, func(context.Context, string, *int) error {
 		t.Fatal("unexpected repair action")
 		return nil
 	}, func(context.Context) error {
