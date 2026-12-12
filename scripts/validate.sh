@@ -9,10 +9,12 @@ go run -p 2 golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/agent-heavy ./cmd/age
 # workers and that budget per partition, and together cover every Go package exactly once.
 bash scripts/test-go-runtime.sh core-1
 bash scripts/test-go-runtime.sh core-2
+bash scripts/test-go-runtime.sh core-3
 bash scripts/test-go-runtime.sh https
 bash scripts/test-go-runtime.sh installer
 bash scripts/test-go-tooling.sh 1
 bash scripts/test-go-tooling.sh 2
+bash scripts/test-go-tooling.sh 3
 bash scripts/build-go.sh
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o build/queue-preview-linux ./cmd/queue-preview
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o build/queue-tool-linux ./cmd/queue-tool

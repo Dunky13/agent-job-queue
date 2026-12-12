@@ -13,70 +13,64 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/caddyserver/caddy/v2"
-	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
-	"github.com/caddyserver/caddy/v2/modules/caddyhttp/caddyauth"
 )
 
-func fixtureAdmission(t *testing.T, limits AuthAdmissionSettings) *authAdmission {
+// antitimingHash is Caddy's published cost-14 anti-timing fixture hash for
+// the password "antitiming". It never configures a real installation.
+const antitimingHash = "$2a$14$X3ulqf/iGxnf1k6oMZ.RZeJUoqI9PX2PM4rS5lkIKJXduLGXGPrt6"
+
+func fixtureAdmission(t *testing.T, limits AuthAdmissionSettings) (*authAdmission, *basicAuth) {
 	t.Helper()
-	c := fixtureController(t)
 	settings := testSettings()
-	settings.PasswordHash = string((caddyauth.BcryptHash{}).FakeHash())
+	settings.PasswordHash = antitimingHash
 	settings.AuthAdmission = &limits
-	app := fixtureGatewayHTTPConfig(t, c.p, &settings)
-	raw := app.Servers["remote"].Routes[0].HandlersRaw
-	if len(raw) != 3 {
-		t.Fatal("unexpected gateway handler chain")
-	}
-	var admission authAdmission
-	var module struct {
-		Handler string `json:"handler"`
-	}
-	if err := json.Unmarshal(raw[1], &module); err != nil || module.Handler != "agent_queue_auth_admission" {
-		t.Fatal("generated gateway does not route authentication through admission", err)
-	}
-	if err := json.Unmarshal(raw[1], &admission); err != nil {
+	g, err := newGateway(&settings, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
-	t.Cleanup(cancel)
-	if err := admission.Provision(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return &admission
+	return g.admission, g.auth
 }
 
 func admissionRequest(peer, password string) *http.Request {
 	r := httptest.NewRequest("GET", "https://queue.local/", nil)
 	r.RemoteAddr = peer
 	r.SetBasicAuth(username, password)
-	return r.WithContext(context.WithValue(r.Context(), caddy.ReplacerCtxKey, caddy.NewReplacer()))
+	return r
 }
 
 func admissionStatus(err error) int {
 	if err == nil {
 		return 200
 	}
-	var handler caddyhttp.HandlerError
-	if errors.As(err, &handler) {
-		return handler.StatusCode
+	var status statusError
+	if errors.As(err, &status) {
+		return status.status
 	}
 	return 500
 }
 
-func TestAuthAdmissionRealCaddyCacheAndDistinctGuesses(t *testing.T) {
+type countingCompare struct {
+	delegate func(hash, password []byte) (bool, error)
+	calls    atomic.Int64
+}
+
+func (c *countingCompare) compare(hash, password []byte) (bool, error) {
+	c.calls.Add(1)
+	return c.delegate(hash, password)
+}
+
+var allowNext = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+
+func TestAuthAdmissionRealBcryptCacheAndDistinctGuesses(t *testing.T) {
 	limits := defaultAuthAdmission()
 	limits.Burst = 16
-	a := fixtureAdmission(t, limits)
+	a, auth := fixtureAdmission(t, limits)
 	clock := time.Now()
 	a.now = func() time.Time { return clock }
-	provider := a.Authentication.Providers["http_basic"].(*caddyauth.HTTPBasicAuth)
-	counter := &countingGatewayComparer{delegate: provider.Hash}
-	provider.Hash = counter
-	next := caddyhttp.HandlerFunc(func(http.ResponseWriter, *http.Request) error { return nil })
-	// One real cost-14 comparison warms the unmodified upstream cache. Initial
+	counter := &countingCompare{delegate: auth.compare}
+	auth.compare = counter.compare
+	next := allowNext
+	// One real cost-14 comparison warms the credential cache. Initial
 	// assets and cached dashboard polling consume only that single comparison.
 	var assets sync.WaitGroup
 	start := make(chan struct{})
@@ -143,16 +137,14 @@ func (g *gatedAdmissionComparer) Compare(_, _ []byte) (bool, error) {
 func TestAuthAdmissionBoundsDistinctConcurrentBcryptAndCancelsWaiters(t *testing.T) {
 	limits := defaultAuthAdmission()
 	limits.MaxConcurrent, limits.Burst = 1, 2
-	a := fixtureAdmission(t, limits)
+	a, auth := fixtureAdmission(t, limits)
 	gate := &gatedAdmissionComparer{entered: make(chan struct{}, 4), proceed: make(chan struct{})}
-	a.Authentication.Providers["http_basic"].(*caddyauth.HTTPBasicAuth).Hash = gate
-	next := caddyhttp.HandlerFunc(func(http.ResponseWriter, *http.Request) error {
+	auth.compare = gate.Compare
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("invalid password reached upstream")
-		return nil
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	first := admissionRequest("192.0.2.1:1", "distinct-one")
-	first = first.WithContext(context.WithValue(ctx, caddy.ReplacerCtxKey, caddy.NewReplacer()))
+	first := admissionRequest("192.0.2.1:1", "distinct-one").WithContext(ctx)
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- a.ServeHTTP(httptest.NewRecorder(), first, next) }()
 	<-gate.entered
@@ -168,8 +160,7 @@ func TestAuthAdmissionBoundsDistinctConcurrentBcryptAndCancelsWaiters(t *testing
 	for i := range limits.Burst {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancels[i] = cancel
-		r := admissionRequest(fmt.Sprintf("192.0.2.%d:1", i+2), fmt.Sprintf("distinct-%d", i+2))
-		r = r.WithContext(context.WithValue(ctx, caddy.ReplacerCtxKey, caddy.NewReplacer()))
+		r := admissionRequest(fmt.Sprintf("192.0.2.%d:1", i+2), fmt.Sprintf("distinct-%d", i+2)).WithContext(ctx)
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
@@ -210,7 +201,7 @@ func TestAuthAdmissionBoundsDistinctConcurrentBcryptAndCancelsWaiters(t *testing
 func TestAuthAdmissionPeerBoundExpiryAndSocketIdentity(t *testing.T) {
 	limits := defaultAuthAdmission()
 	limits.Burst, limits.RequestsPerSecond, limits.MaxPeers, limits.PeerTTLSeconds = 1, 1, 2, 2
-	a := fixtureAdmission(t, limits)
+	a, _ := fixtureAdmission(t, limits)
 	clock := time.Now()
 	a.now = func() time.Time { return clock }
 	peer := netip.MustParseAddr("192.0.2.1")
@@ -236,9 +227,8 @@ func TestAuthAdmissionPeerBoundExpiryAndSocketIdentity(t *testing.T) {
 	if !a.allowPeer(netip.MustParseAddr("192.0.2.3")) || len(a.peers) != 1 {
 		t.Fatal("idle peer state did not expire")
 	}
-	next := caddyhttp.HandlerFunc(func(http.ResponseWriter, *http.Request) error {
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("unauthenticated request reached API")
-		return nil
 	})
 	r := admissionRequest("[::ffff:192.0.2.10]:1234", "")
 	r.Header.Del("Authorization")
@@ -259,21 +249,18 @@ func TestAuthAdmissionPeerBoundExpiryAndSocketIdentity(t *testing.T) {
 }
 
 func TestAuthAdmissionReleasesBeforeProxyAndOnPanic(t *testing.T) {
-	a := fixtureAdmission(t, defaultAuthAdmission())
-	// Inject a provider at Caddy's documented interface to exercise boundary
-	// ownership without another cost-14 comparison.
-	a.Authentication.Providers = map[string]caddyauth.Authenticator{"fixture": admissionAuthenticator(func(http.ResponseWriter, *http.Request) (caddyauth.User, bool, error) {
-		return caddyauth.User{ID: username}, true, nil
-	})}
-	if err := a.ServeHTTP(httptest.NewRecorder(), admissionRequest("192.0.2.1:1", "fixture"), caddyhttp.HandlerFunc(func(http.ResponseWriter, *http.Request) error {
+	a, _ := fixtureAdmission(t, defaultAuthAdmission())
+	// Inject an authenticator to exercise boundary ownership without another
+	// cost-14 comparison.
+	a.authenticate = func(http.ResponseWriter, *http.Request) error { return nil }
+	if err := a.ServeHTTP(httptest.NewRecorder(), admissionRequest("192.0.2.1:1", "fixture"), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		if len(a.slots) != 0 {
 			t.Error("API work held authentication slot")
 		}
-		return nil
 	})); err != nil {
 		t.Fatal(err)
 	}
-	a.Authentication.Providers["fixture"] = admissionAuthenticator(func(http.ResponseWriter, *http.Request) (caddyauth.User, bool, error) { panic("fixture") })
+	a.authenticate = func(http.ResponseWriter, *http.Request) error { panic("fixture") }
 	func() {
 		defer func() {
 			if recover() == nil {
@@ -285,12 +272,6 @@ func TestAuthAdmissionReleasesBeforeProxyAndOnPanic(t *testing.T) {
 	if len(a.slots) != 0 {
 		t.Fatal("panic leaked authentication slot")
 	}
-}
-
-type admissionAuthenticator func(http.ResponseWriter, *http.Request) (caddyauth.User, bool, error)
-
-func (f admissionAuthenticator) Authenticate(w http.ResponseWriter, r *http.Request) (caddyauth.User, bool, error) {
-	return f(w, r)
 }
 
 func TestAuthAdmissionConfigurationAndRotation(t *testing.T) {
@@ -348,32 +329,17 @@ func TestAuthAdmissionConfigurationAndRotation(t *testing.T) {
 	}
 }
 
-type shortCacheComparer struct {
-	calls      atomic.Int64
-	sharedTail atomic.Bool
-}
-
-func (c *shortCacheComparer) Compare(hash, password []byte) (bool, error) {
-	c.calls.Add(1)
-	if cap(hash) != len(hash) {
-		c.sharedTail.Store(true)
-	}
-	return string(password) == "0124", nil
-}
-
-func TestGatewayConcurrentShortCredentialsHaveIndependentCaddyCacheKeys(t *testing.T) {
-	c := fixtureController(t)
-	settings := testSettings()
-	settings.PasswordHash = string((caddyauth.BcryptHash{}).FakeHash())
-	provider := fixtureGatewayBasicAuth(t, c.p, &settings)
-	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
-	defer cancel()
-	if err := provider.Provision(ctx); err != nil {
+func TestGatewayConcurrentShortCredentialsHaveIndependentCacheKeys(t *testing.T) {
+	auth, err := newBasicAuth(antitimingHash)
+	if err != nil {
 		t.Fatal(err)
 	}
-	counter := new(shortCacheComparer)
-	provider.Hash = counter
-	// Exercise the real upstream cache twice, including unknown users and all
+	var calls atomic.Int64
+	auth.compare = func(_, password []byte) (bool, error) {
+		calls.Add(1)
+		return string(password) == "0124", nil
+	}
+	// Exercise the real cache twice, including unknown users and all
 	// four-character guesses. The fixture comparer avoids 500 bcrypt calls;
 	// the separate real-bcrypt fixture proves credential semantics and cost.
 	for round := range 2 {
@@ -391,20 +357,18 @@ func TestGatewayConcurrentShortCredentialsHaveIndependentCaddyCacheKeys(t *testi
 				}
 				r := httptest.NewRequest("GET", "https://queue.local/", nil)
 				r.SetBasicAuth(account, password)
-				_, accepted, err := provider.Authenticate(httptest.NewRecorder(), r)
-				if err != nil || accepted != (account == username && password == "0124") {
-					t.Error("upstream cache confused distinct credentials", round, i, accepted, err)
+				w := httptest.NewRecorder()
+				accepted := auth.authenticate(w, r) == nil
+				if accepted != (account == username && password == "0124") || !accepted && w.Header().Get("Www-Authenticate") != `Basic realm="restricted"` {
+					t.Error("cache confused distinct credentials", round, i, accepted)
 				}
 			}()
 		}
 		close(start)
 		wait.Wait()
 	}
-	if counter.calls.Load() != 500 {
-		t.Fatal("upstream cache no longer reused short credential results", counter.calls.Load())
-	}
-	if counter.sharedTail.Load() {
-		t.Fatal("Caddy hash backing slice permits shared cache-key append writes")
+	if calls.Load() != 500 {
+		t.Fatal("cache no longer reused short credential results", calls.Load())
 	}
 }
 
@@ -417,27 +381,24 @@ func TestGatewayRealBcryptShortCredentialPreservesSettingsAndCache(t *testing.T)
 	if err := writePrivate(c.p.config, settings); err != nil {
 		t.Fatal(err)
 	}
-	provider := fixtureGatewayBasicAuth(t, c.p, &settings)
-	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
-	defer cancel()
-	if err := provider.Provision(ctx); err != nil {
+	g, err := newGateway(&settings, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	counter := &countingGatewayComparer{delegate: provider.Hash}
-	provider.Hash = counter
+	counter := &countingCompare{delegate: g.auth.compare}
+	g.auth.compare = counter.compare
 	for _, password := range []string{"1234", "1234", "4321", "4321"} {
 		r := httptest.NewRequest("GET", "https://queue.local/", nil)
 		r.SetBasicAuth(username, password)
-		user, accepted, err := provider.Authenticate(httptest.NewRecorder(), r)
-		if err != nil || accepted != (password == "1234") || accepted && user.ID != username {
-			t.Fatal("supported hash encoding changed real bcrypt authentication", accepted, err)
+		if accepted := g.auth.authenticate(httptest.NewRecorder(), r) == nil; accepted != (password == "1234") {
+			t.Fatal("real bcrypt authentication changed", password, accepted)
 		}
 	}
 	if counter.calls.Load() != 2 {
-		t.Fatal("short credentials bypassed Caddy cache", counter.calls.Load())
+		t.Fatal("short credentials bypassed the cache", counter.calls.Load())
 	}
 	loaded, err := loadSettings(c.p)
 	if err != nil || loaded.PasswordHash != settings.PasswordHash {
-		t.Fatal("gateway hash encoding changed durable bcrypt settings", err)
+		t.Fatal("gateway changed durable bcrypt settings", err)
 	}
 }

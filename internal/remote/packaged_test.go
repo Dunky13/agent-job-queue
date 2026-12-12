@@ -176,9 +176,8 @@ func TestRemotePackagedGateway(t *testing.T) {
 	if err != nil || generation == nil || generation.Gateway != embeddedGateway || generation.Supervisor.PID != process.Process.Pid {
 		t.Fatal("packaged service did not establish embedded gateway ownership", err)
 	}
-	gateway, err := os.ReadFile(c.p.gatewayConfig)
-	if err != nil || !bytes.Contains(gateway, []byte(`"hash_cache":{}`)) {
-		t.Fatal("packaged gateway omitted Caddy's bounded auth cache", err)
+	if _, err := os.Lstat(c.p.gatewayConfig); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("packaged gateway wrote the retired hash-bearing configuration", err)
 	}
 	certificate, err := os.ReadFile(c.p.certificate)
 	if err != nil {
@@ -190,7 +189,7 @@ func TestRemotePackagedGateway(t *testing.T) {
 	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: fixtureGatewayRequestBudget(t, c.p, settings)}
+	client := &http.Client{Transport: transport, Timeout: gatewayResponseTimeout}
 	url := "https://" + listener.Addr().String()
 	request, _ := http.NewRequest("GET", url+"/api/csrf", nil)
 	request.SetBasicAuth(username, password)

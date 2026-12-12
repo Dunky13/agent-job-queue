@@ -56,10 +56,10 @@ func TestMacOSGoAndNativeValidationHaveIndependentBudgets(t *testing.T) {
 		if job.Timeout != 20 || job.ContinueOnError || job.If != "" || job.RunsOn != "${{ matrix.os }}" || job.Strategy.FailFast == nil || *job.Strategy.FailFast || !reflect.DeepEqual(job.Strategy.Matrix.OS, []string{"macos-15", "macos-15-intel"}) {
 			t.Fatalf("%s changed the existing budget or architecture requirements", name)
 		}
-		if name == "tooling-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Shard, []int{1, 2}) {
-			t.Fatal("both tooling shards must run on every required architecture")
+		if name == "tooling-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Shard, []int{1, 2, 3}) {
+			t.Fatal("all tooling shards must run on every required architecture")
 		}
-		if name == "macos-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Scope, []string{"core-1", "core-2", "https", "installer"}) {
+		if name == "macos-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https", "installer"}) {
 			t.Fatal("complete core, HTTPS and installer partitions must run independently on every required architecture")
 		}
 		found := false
