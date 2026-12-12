@@ -138,6 +138,9 @@ type ProfileFilter struct {
 
 var profileConfidences = []string{"unknown", "low", "medium", "high"}
 
+// ProfileConfidences is the fixed confidence vocabulary, as ProfileOperations.
+func ProfileConfidences() []string { return append([]string{}, profileConfidences...) }
+
 // profileAnnotate adds what is measured on this Mac to a group summary.
 func profileAnnotate(c profileSQL, summary *wire.Profile, runs []Object, machine string) error {
 	local := []Object{}

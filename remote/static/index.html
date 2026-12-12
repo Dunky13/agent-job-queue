@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f5f5f7">
-  <title>Agent Queue</title>
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)">
+  <title>Queue | Agent Queue</title>
   <link rel="icon" type="image/png" sizes="64x64" href="/static/favicon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/app.css">
@@ -15,68 +16,111 @@
   <a class="skip-link" href="#content">Skip to content</a>
   <div class="shell">
     <header class="app-header">
-      <div class="brand"><img class="app-symbol" src="/static/app-icon.png" width="52" height="52" alt=""><div><p class="eyebrow">YOUR MAC</p><h1>Agent Queue</h1></div></div>
-      <button type="button" id="refresh" class="quiet-button">Refresh</button>
+      <div class="brand"><img class="app-symbol" src="/static/app-icon.png" width="44" height="44" alt=""><h1>Agent Queue</h1></div>
+      <button type="button" id="refresh">Refresh</button>
     </header>
+    <nav class="sections" aria-label="Sections">
+      <button type="button" data-section="queue" aria-current="page">Queue</button>
+      <button type="button" data-section="learning">Learning</button>
+      <button type="button" data-section="system">System</button>
+      <button type="button" data-section="settings">Settings</button>
+    </nav>
     <main id="content" tabindex="-1">
-      <div id="connection" class="connection"><span class="connection-dot" aria-hidden="true"></span><span id="connection-text">Connecting to your Mac…</span></div>
+      <p id="connection" class="connection"><span class="connection-dot" aria-hidden="true"></span><span id="connection-text">Connecting to your Mac…</span></p>
       <div id="error" class="notice error" role="alert" hidden></div>
       <p id="announcement" class="visually-hidden" role="status" aria-live="polite"></p>
-      <nav class="view-navigation" aria-label="Views"><button id="nav-queue" type="button" aria-current="page">Queue</button><button id="nav-profiles" type="button" class="quiet-button">Learned workloads</button></nav>
-      <section id="profiles-view" hidden>
-        <div class="section-title"><div><h2 id="profiles-title" tabindex="-1">Learned workloads</h2><p class="learning-copy">Inspect what your Mac has measured and correct how similar jobs share learning.</p></div><button id="profiles-refresh" type="button" class="quiet-button">Refresh learning</button></div>
-        <p id="profiles-error" class="notice error" role="alert" hidden></p>
-        <p id="profiles-controller" class="notice" role="status"></p>
-        <section id="profile-combine" class="profile-panel" aria-label="Merge selection" hidden></section>
-        <div id="profiles-catalog">
-          <form id="profiles-search-form" action="/api/profiles" method="get" class="profile-search"><label for="profiles-query">Find a workload</label><div class="button-row"><input id="profiles-query" name="query" type="search" maxlength="120" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><button type="submit">Search</button></div></form>
-          <nav id="profiles-breadcrumb" class="profile-breadcrumb" aria-label="Learned workload location" hidden></nav>
-          <h3 id="profiles-level" tabindex="-1"></h3>
-          <p id="profiles-count" class="learning-copy"></p><ul id="profiles-list" class="job-list" role="list"></ul>
-          <div id="profiles-pager" class="button-row pagination"><button id="profiles-previous" type="button" class="quiet-button">Previous</button><button id="profiles-next" type="button" class="quiet-button">Next</button></div>
+
+      <section id="queue" aria-labelledby="queue-title">
+        <div class="page-header"><h2 id="queue-title" tabindex="-1">Queue</h2><p>Heavy commands your agents run through the queue.</p></div>
+        <p id="status-pill" class="status-pill">Connecting…</p>
+        <div class="controls">
+          <label>Parallel <select class="limit" aria-label="Parallel job limit" disabled></select></label>
+          <label class="mode-control">Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label>
+          <label>Drain <select id="drain" aria-label="Drain queue" disabled><option value="">Choose…</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option></select></label>
         </div>
-        <section id="profile-detail" hidden></section>
-        <section id="profile-confirmation" class="confirmation" aria-labelledby="profile-confirmation-title" hidden><h3 id="profile-confirmation-title" tabindex="-1"></h3><p id="profile-confirmation-copy"></p><div class="button-row"><button id="profile-confirm" type="button">Confirm</button><button id="profile-dismiss" type="button" class="quiet-button">Keep profile</button></div></section>
+        <p id="host-meters" class="host-meters"></p>
+        <div id="banners"></div>
+        <div class="section-header"><h3>Running</h3><p>Jobs running now</p><span id="running-count" class="count"></span></div>
+        <ul id="running-jobs" class="rows" role="list"><li class="empty-state">Loading your queue…</li></ul>
+        <div class="section-header"><h3>Waiting</h3><p>In start order</p><span id="waiting-count" class="count"></span></div>
+        <ul id="waiting-jobs" class="rows" role="list"><li class="empty-state">Loading your queue…</li></ul>
+        <div class="section-header"><h3>Finished</h3><p>Newest first</p><span id="finished-count" class="count"></span></div>
+        <ul id="finished-jobs" class="rows" role="list"></ul>
       </section>
-      <section id="queue-view">
-        <div class="summary" aria-label="Queue overview"><div><strong id="running-count">—</strong><span>running</span></div><div><strong id="waiting-count">—</strong><span>waiting</span></div><div><strong id="limit-count">—</strong><span>parallel limit</span></div></div>
-        <section class="settings">
-          <form id="limit-form" action="/api/limit" method="post">
-            <div><label for="limit">Parallel jobs</label><p id="limit-hint">Lowering the limit lets active jobs finish.</p></div>
-            <div class="limit-controls"><select id="limit" name="limit" aria-describedby="limit-hint" disabled><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select><button id="apply-limit" type="submit" disabled>Apply</button></div>
-          </form>
-          <form id="scheduling-form" action="/api/scheduling" method="post">
-            <fieldset id="scheduling-modes" aria-describedby="scheduling-hint" disabled>
-              <legend>Scheduling</legend>
-              <div class="mode-options">
-                <label><input type="radio" name="mode" value="fixed"> Fixed</label>
-                <label><input type="radio" name="mode" value="adaptive"> Adaptive</label>
-              </div>
-              <p id="scheduling-hint">Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.</p>
-            </fieldset>
-            <button id="apply-scheduling" type="submit" disabled>Set mode</button>
-          </form>
-          <p id="scheduler-status">Resource monitoring unavailable.</p>
-          <p id="host-status"></p>
-        </section>
-        <p id="queue-notice" class="notice" hidden></p>
-        <section id="confirmation" class="confirmation" aria-labelledby="confirmation-title" hidden>
-          <h2 id="confirmation-title" tabindex="-1"></h2><p id="confirmation-copy"></p>
-          <div class="button-row"><button id="confirm-action" type="button"></button><button id="dismiss-confirmation" type="button" class="quiet-button">Keep waiting</button></div>
-        </section>
-        <section class="job-section"><div class="section-title"><h2>Running</h2><span id="running-label"></span></div><ul id="running-jobs" class="job-list" role="list"><li class="empty">Loading your queue…</li></ul></section>
-        <section class="job-section"><div class="section-title"><h2>Up next</h2><span id="waiting-label"></span></div><ul id="waiting-jobs" class="job-list" role="list"><li class="empty">Loading your queue…</li></ul></section>
-        <details class="recent-section"><summary>Recent jobs <span id="recent-count"></span></summary><ul id="recent-jobs" class="job-list" role="list"></ul></details>
+
+      <section id="job" aria-labelledby="job-title" hidden>
+        <button id="back" type="button" class="link">‹ Queue</button>
+        <h2 id="job-title" tabindex="-1"></h2><p id="job-status" class="secondary"></p>
+        <div id="job-actions" class="button-row"></div>
+        <dl id="job-facts" class="facts"></dl>
+        <div id="job-learning"></div>
+        <div class="section-header"><h3>Output</h3><p id="log-size">Latest 64 KB</p><button id="refresh-log" type="button">Refresh output</button></div>
+        <p id="log-error" class="notice error" role="alert" hidden></p><pre id="log-output" tabindex="0" role="region" aria-label="Job output">Loading output…</pre>
       </section>
-      <section id="detail-view" hidden>
-        <button id="back" type="button" class="back-button">‹ Queue</button>
-        <h2 id="detail-title" tabindex="-1"></h2><p id="detail-status" class="detail-status"></p>
-        <dl id="detail-metadata" class="metadata"></dl><button id="detail-profile" type="button" hidden>View learned workload</button><p id="detail-profile-reason" class="learning-copy" hidden></p>
-        <div class="section-title output-heading"><div><h3>Output</h3><p id="log-size">Latest 64 KB</p></div><button id="refresh-log" type="button" class="quiet-button">Refresh output</button></div>
-        <p id="log-error" class="notice error" role="alert" hidden></p><pre id="log-output" tabindex="0" aria-label="Job output">Loading output…</pre>
+
+      <section id="learning" aria-labelledby="learning-title" hidden>
+        <div class="page-header"><h2 id="learning-title" tabindex="-1">Learning</h2><p>Measured costs, and how future jobs share them.</p></div>
+        <p id="profiles-error" class="notice error" role="alert" hidden></p>
+        <p id="profiles-controller" class="secondary" role="status"></p>
+        <div id="selection" class="selection" hidden><p id="selection-summary" role="status"></p><div class="button-row"><button id="selection-clear" type="button">Clear</button><button id="selection-merge" type="button" class="primary">Merge…</button></div></div>
+        <div id="profiles-catalog">
+          <search class="filters">
+            <form id="profiles-search">
+              <label for="profiles-query">Search groups, workloads and projects</label>
+              <div class="search-row"><input id="profiles-query" type="search" maxlength="120" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="submit">Search</button></div>
+            </form>
+            <div class="controls">
+              <select id="filter-project" aria-label="Project filter"><option value="">Any project</option></select>
+              <select id="filter-tool" aria-label="Tool filter"><option value="">Any tool</option><option value="go">Go</option><option value="javascript">JavaScript</option><option value="python">Python</option><option value="swift">Swift</option><option value="cargo">Cargo</option><option value="make">Make</option><option value="gmake">GNU make</option><option value="shell">Shell</option><option value="other">Other</option></select>
+              <select id="filter-confidence" aria-label="Confidence filter"><option value="">Any confidence</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="unknown">Unknown</option></select>
+              <label class="check"><input id="filter-significant" type="checkbox"> Significant parameters only</label>
+            </div>
+          </search>
+          <ul id="profiles-list" class="rows" role="list" aria-label="Workload groups"></ul>
+          <div class="pager"><button id="profiles-previous" type="button">Previous</button><p id="profiles-count" class="secondary"></p><button id="profiles-next" type="button">Next</button></div>
+        </div>
+        <div id="profile-detail" hidden></div>
+      </section>
+
+      <section id="system" aria-labelledby="system-title" hidden>
+        <div class="page-header"><h2 id="system-title" tabindex="-1">System</h2><p>This Mac's memory and CPU as the scheduler sees them.</p></div>
+        <p id="system-error" class="notice error" role="alert" hidden></p>
+        <div id="system-content"></div>
+      </section>
+
+      <section id="settings" aria-labelledby="settings-title" hidden>
+        <div class="page-header"><h2 id="settings-title" tabindex="-1">Settings</h2><p>How many jobs run, and how much of the Mac stays free.</p></div>
+        <p id="settings-error" class="notice error" role="alert" hidden></p>
+        <section class="card">
+          <div class="section-header"><h3>Parallel jobs</h3><p>Always allowed to run</p></div>
+          <div class="controls">
+            <label>Parallel <select class="limit" aria-label="Parallel job limit" disabled></select></label>
+            <label class="mode-control">Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label>
+          </div>
+          <p class="secondary">The limit is the floor: that many jobs may always run. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically.</p>
+        </section>
+        <section class="card">
+          <div class="section-header"><h3>Headroom</h3><p>Kept free when Adaptive adds jobs</p></div>
+          <form id="headroom-form" novalidate>
+            <div class="controls">
+              <label>Memory headroom (%) <input id="headroom-memory" type="number" inputmode="numeric" min="5" max="50" step="1" required aria-describedby="headroom-hint" disabled></label>
+              <label>CPU headroom (%) <input id="headroom-cpu" type="number" inputmode="numeric" min="5" max="50" step="1" required aria-describedby="headroom-hint" disabled></label>
+            </div>
+            <p id="headroom-hint" class="secondary">Extra jobs above the limit start only while this much stays free. It never holds back the jobs the limit allows. From 5 to 50 percent.</p>
+            <p id="headroom-error" class="notice error" role="alert" hidden></p>
+            <button id="headroom-save" type="submit" class="primary" disabled>Save headroom</button>
+          </form>
+        </section>
+        <p id="settings-over" class="notice warning" hidden>Over headroom: the jobs your parallel limit guarantees leave less than this headroom free. They keep running; lower the limit or the headroom to clear it.</p>
       </section>
     </main>
     <footer><span>Private access · Wi-Fi &amp; VPN</span><span>Your Mac needs to stay awake.</span></footer>
   </div>
+  <dialog id="sheet" aria-labelledby="sheet-title" aria-describedby="sheet-copy">
+    <form method="dialog">
+      <h2 id="sheet-title"></h2><p id="sheet-copy"></p><div id="sheet-body"></div>
+      <div class="button-row end"><button id="sheet-cancel" value="cancel">Cancel</button><button id="sheet-confirm" value="confirm" class="primary">Confirm</button></div>
+    </form>
+  </dialog>
 </body>
 </html>

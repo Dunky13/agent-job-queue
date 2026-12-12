@@ -1,0 +1,82 @@
+// What every section shares: DOM building, the words and number formats the Mac app uses, and the
+// one confirmation sheet.
+
+export const byId = (id) => document.getElementById(id);
+
+export function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  node.append(...children.filter((child) => child !== undefined && child !== null && child !== false));
+  return node;
+}
+
+export const button = (text, onclick, props = {}) => el("button", { type: "button", text, onclick, ...props });
+
+const gib = 1073741824;
+const decimals = (value, digits) => value.toLocaleString(undefined, { maximumFractionDigits: digits });
+export const bytes = (value) => `${decimals(value / gib, 2)} GiB`;
+export const cores = (value) => `${decimals(value, 1)} CPU cores`;
+// An operator's minimum is exact, so a tiny one is not rounded away.
+export const memoryMinimum = (value) => value === null ? "automatic" : value < 1048576 ? `${value.toLocaleString()} bytes` : value < gib ? `${decimals(value / 1048576, 2)} MiB` : bytes(value);
+export const cpuMinimum = (value) => value === null ? "automatic" : `${value} CPU cores`;
+export const plural = (count, word) => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
+export const capitalized = (value) => value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+
+/** A duration such as "4m 35s": the two largest units, rounded to the smaller one. */
+export function durationText(seconds) {
+  const units = [["d", 86400], ["h", 3600], ["m", 60], ["s", 1]];
+  let total = Math.round(seconds);
+  const first = units.findIndex(([, size]) => total >= size);
+  if (first < 0) return "0s";
+  const smallest = units[Math.min(first + 1, units.length - 1)][1];
+  total = Math.round(total / smallest) * smallest;
+  const parts = [];
+  for (const [unit, size] of units) {
+    const count = Math.floor(total / size);
+    total -= count * size;
+    if (count) parts.push(`${count}${unit}`);
+  }
+  return parts.slice(0, 2).join(" ");
+}
+
+/** A short label. The accent marks a learned group or a significant parameter. */
+export const chip = (text, accent = false) => el("span", { class: accent ? "chip accent" : "chip", text });
+
+/** A parameter that changes the cost, marked by a symbol as well as the accent. */
+export const featureChip = (feature, significant) => significant
+  ? el("span", { class: "chip accent" }, el("span", { "aria-hidden": "true", text: "! " }), el("span", { class: "visually-hidden", text: "Significant parameter " }), feature)
+  : chip(feature);
+
+export const card = (title, subtitle, ...children) => el("section", { class: "card" },
+  el("div", { class: "section-header" }, el("h3", { text: title }), subtitle && el("p", { text: subtitle })), ...children);
+
+export const emptyState = (title, message, ...extra) => el("div", { class: "empty-state" }, el("p", { class: "empty-title", text: title }), el("p", { text: message }), ...extra);
+
+export const facts = (rows) => el("dl", { class: "facts" }, ...rows.flatMap(([label, value]) => [el("dt", { text: label }), el("dd", { text: value })]));
+
+/**
+ * Asks before a change. The dialog element traps focus, closes on Escape and returns focus.
+ * Resolves true only for the confirm button.
+ */
+export function confirmSheet({ title, copy, body = [], action, cancel = "Cancel", destructive = false, ready = true }) {
+  const dialog = byId("sheet");
+  byId("sheet-title").textContent = title;
+  byId("sheet-copy").textContent = copy;
+  byId("sheet-body").replaceChildren(...body);
+  const confirm = byId("sheet-confirm");
+  confirm.textContent = action;
+  confirm.className = destructive ? "primary destructive-fill" : "primary";
+  confirm.disabled = !ready;
+  byId("sheet-cancel").textContent = cancel;
+  // Escape leaves the previous return value in place, so it is cleared first.
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), { once: true }));
+}
