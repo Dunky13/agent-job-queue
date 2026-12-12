@@ -1,0 +1,315 @@
+import AppKit
+import SwiftUI
+import Foundation
+import Darwin
+import Combine
+
+struct QueueSnapshot: Codable, Sendable {
+    let updatedAt: String
+    let queue: QueueSummary
+    let jobs: [QueueJob]
+    var scheduler: QueueScheduler? = nil
+    // Daemons that predate plugin lanes omit these; treat that as the default lane alone.
+    var lanes: [QueueLane]? = nil
+    var plugins: [QueuePlugin]? = nil
+
+    func hasSameContent(as other: QueueSnapshot) -> Bool {
+        queue == other.queue && jobs == other.jobs && scheduler == other.scheduler && lanes == other.lanes && plugins == other.plugins
+    }
+}
+
+struct QueueLane: Codable, Sendable, Equatable {
+    let name: String
+    let label: String
+    let plugin: String?
+    let concurrency: Int
+    let priority: Int
+    let sharesLimit: Bool
+    let running: Int
+    let held: Int
+    let waiting: Int
+    var removed: Bool? = nil
+}
+
+struct QueuePlugin: Codable, Sendable, Equatable {
+    let name: String
+    let loaded: Bool
+    let error: String?
+    var warning: String? = nil
+    let lanes: [String]
+}
+
+struct QueueSummary: Codable, Sendable, Equatable {
+    let status: String
+    let limit: Int
+    let running: Int
+    let waiting: Int
+    let legacyOccupied: Bool
+    // Set by the daemon only while a drain closes intake, or when its drain file cannot be trusted.
+    var drainUntil: String? = nil
+    var drainError: String? = nil
+}
+
+enum SchedulingMode: String, Codable, CaseIterable, Sendable {
+    case fixed, adaptive
+    var label: String {
+        switch self { case .fixed: "Fixed"; case .adaptive: "Adaptive" }
+    }
+}
+
+struct QueueScheduler: Codable, Sendable, Equatable {
+    let mode: SchedulingMode
+    let available: Bool
+    let reason: String
+    let updatedAt: String?
+    let host: HostResources?
+    // Present only while the Mac is short of resources.
+    var hogs: [ResourceHog]? = nil
+    // Absent from controllers that predate the swap brake.
+    var brake: QueueBrake? = nil
+    var floorOverHeadroom: Bool? = nil
+    /// What the Queue header and the panel add to the status pill: the floor running over the headroom,
+    /// and, in adaptive mode, the swap brake holding back extra jobs.
+    var notes: [SchedulerNote] {
+        var result: [SchedulerNote] = []
+        if floorOverHeadroom == true {
+            result.append(SchedulerNote(text: "Over headroom", detail: "The jobs your parallel limit guarantees leave less than your headroom free. They keep running."))
+        }
+        if mode == .adaptive, let brake, brake.engaged {
+            result.append(SchedulerNote(text: "Swap brake", detail: brake.reason))
+        }
+        return result
+    }
+    var summary: String { "\(mode.label) · Resource monitoring \(available ? "active" : "unavailable")" }
+    static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
+        // Acquisition timestamps and hogs, which no view shows yet, do not change the rendered dashboard.
+        lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
+            && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom
+    }
+}
+
+struct QueueBrake: Codable, Sendable, Equatable {
+    let engaged: Bool
+    let reason: String
+}
+
+struct SchedulerNote: Sendable, Equatable {
+    let text: String
+    let detail: String
+}
+
+struct ResourceHog: Codable, Sendable, Equatable {
+    let category: String
+    let cpuCores: Double
+    let memoryBytes: Int64
+    let name: String
+    let processes: Int
+    var suggestion: String? = nil
+}
+
+struct HostResources: Codable, Sendable, Equatable {
+    let sampledAt: Double
+    let totalMemoryBytes: Int64
+    let availableMemoryBytes: Int64
+    let cpuCores: Int
+    let cpuBusyCores: Double
+    let memoryPressure: String
+    let swapUsedBytes: Int64
+    let swapInBytesPerSecond: Double
+    let swapOutBytesPerSecond: Double
+    let diskFreeBytes: Int64
+    let machine: String
+    var complete: Bool? = nil
+    static func == (lhs: HostResources, rhs: HostResources) -> Bool {
+        lhs.totalMemoryBytes == rhs.totalMemoryBytes && lhs.availableMemoryBytes == rhs.availableMemoryBytes &&
+        lhs.cpuCores == rhs.cpuCores && lhs.cpuBusyCores == rhs.cpuBusyCores && lhs.memoryPressure == rhs.memoryPressure &&
+        lhs.swapUsedBytes == rhs.swapUsedBytes && lhs.swapInBytesPerSecond == rhs.swapInBytesPerSecond &&
+        lhs.swapOutBytesPerSecond == rhs.swapOutBytesPerSecond && lhs.diskFreeBytes == rhs.diskFreeBytes &&
+        lhs.machine == rhs.machine && lhs.complete == rhs.complete
+    }
+    var summary: String {
+        "Memory pressure \(memoryPressure) · \(resourceBytes(availableMemoryBytes)) available · CPU \(cpuBusyCores.formatted(.number.precision(.fractionLength(1))))/\(cpuCores) cores\(complete == false ? " · Collecting rates" : "")"
+    }
+}
+
+struct ResourcePrediction: Codable, Sendable, Equatable {
+    let memoryBytes: Int64
+    let cpuCores: Double
+    let durationSeconds: Double?
+    let samples: Int
+    let confidence: String
+    let source: String
+    var familySamples: Int? = nil
+    var summary: String {
+        "Estimate \(resourceBytes(memoryBytes)) · \(resourceCores(cpuCores)) · \(confidence) confidence (\(samples) runs, \(source))"
+    }
+}
+
+struct ResourceObservation: Codable, Sendable, Equatable {
+    let memoryBytes: Int64
+    let peakMemoryBytes: Int64
+    let cpuSeconds: Double
+    let cpuCores: Double
+    let durationSeconds: Double
+    let samples: Int
+    let complete: Bool
+    var summary: String {
+        "Memory \(resourceBytes(memoryBytes)) · peak \(resourceBytes(peakMemoryBytes)) · \(resourceCores(cpuCores))\(complete ? "" : samples > 0 ? " · partial sample coverage" : " · collecting")"
+    }
+}
+
+struct ResourceDecision: Codable, Sendable, Equatable { let allowed: Bool; let reason: String }
+struct JobResources: Codable, Sendable, Equatable {
+    let prediction: ResourcePrediction
+    let observed: ResourceObservation?
+    let decision: ResourceDecision?
+    var learning: JobLearningReference? = nil
+}
+
+func resourceBytes(_ value: Int64) -> String {
+    "\((Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)))) GiB"
+}
+func resourceCores(_ value: Double) -> String {
+    "\(value.formatted(.number.precision(.fractionLength(0...1)))) CPU cores"
+}
+
+struct QueueJob: Codable, Identifiable, Sendable, Equatable {
+    let id: Int
+    let state: String
+    let title: String
+    let project: String
+    let branch: String
+    let directory: String
+    let executable: String
+    let priority: Int
+    let queuePosition: Int?
+    let submittedAt: String?
+    let startedAt: String?
+    let finishedAt: String?
+    let exitCode: Int?
+    let logPath: String
+    let canReorder: Bool
+    let canCancel: Bool
+    let phase: String
+    var canStart: Bool? = nil
+    var resources: JobResources? = nil
+    var lane: String? = nil
+    var kind: String? = nil
+    // Lease fields; absent for ordinary commands.
+    var label: String? = nil
+    var meta: [String: String]? = nil
+    var ownerPid: Int? = nil
+    var ownerAlive: Bool? = nil
+    var position: Int? = nil
+    var queuedAt: String? = nil
+    var grantedAt: String? = nil
+    var renewedAt: String? = nil
+    var expiresAt: String? = nil
+    var reason: String? = nil
+
+    var isLease: Bool { kind == "lease" }
+    var name: String { title.isEmpty ? executable : title }
+    var isWaiting: Bool { ["queued", "waiting", "stashed"].contains(state) }
+    // The daemon counts paused commands and held leases as active.
+    var isRunning: Bool { ["running", "starting", "cancelling", "paused", "held"].contains(state) }
+    var distinctPhase: String? {
+        let display = phase.replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedState = state.replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !display.isEmpty, display.caseInsensitiveCompare(normalizedState) != .orderedSame else { return nil }
+        // Sentence case: the phase is a sentence such as "waiting for memory headroom", not a title.
+        return display.prefix(1).uppercased() + display.dropFirst()
+    }
+    var context: String { [project, branch].filter { !$0.isEmpty }.joined(separator: " / ") }
+    /// One row line combining phase, resource use and the waiting reason; `details` holds the full figures.
+    var resourceLine: (text: String, details: String)? {
+        var parts: [String] = []
+        if let phase = distinctPhase { parts.append(phase) }
+        var details: [String] = []
+        if let resources {
+            let prediction = resources.prediction
+            if let observed = resources.observed, isRunning {
+                parts.append("\(resourceBytes(observed.memoryBytes)) now · peak \(resourceBytes(observed.peakMemoryBytes)) · est. \(resourceBytes(prediction.memoryBytes))")
+            } else {
+                parts.append("Est. \(resourceBytes(prediction.memoryBytes)) · \(resourceCores(prediction.cpuCores))")
+            }
+            details.append(prediction.summary)
+            if let observed = resources.observed { details.append(observed.summary) }
+            if isWaiting, let reason = resources.decision?.reason, !reason.isEmpty {
+                details.append(reason)
+                if reason.caseInsensitiveCompare(distinctPhase ?? "") != .orderedSame { parts.append(reason) }
+            }
+        }
+        return parts.isEmpty ? nil : (parts.joined(separator: " · "), details.joined(separator: "\n"))
+    }
+    /// A finished job's outcome in one word, with the exit code when it failed.
+    var outcome: String {
+        if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
+        switch state {
+        case "done", "succeeded": return "Succeeded"
+        case "released": return (reason ?? "released") == "released" ? "Released" : "Cancelled"
+        case "cancelled", "canceled": return "Cancelled"
+        default: return state.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+    /// How long the job ran, or has run so far.
+    func elapsed(at now: Date = Date()) -> TimeInterval? {
+        guard let start = startedAt.flatMap(parseDate) else { return nil }
+        return max(0, (finishedAt.flatMap(parseDate) ?? now).timeIntervalSince(start))
+    }
+    /// Why a waiting job has not started, in the admission's words.
+    var waitReason: String? {
+        if let reason = resources?.decision?.reason, !reason.isEmpty { return reason }
+        return distinctPhase
+    }
+    /// The wait reason as it follows the word "Waiting": "for memory headroom", or "· queue paused".
+    var waitDetail: String {
+        let reason = waitReason ?? "Waiting for a free slot"
+        let lead = "waiting "
+        return reason.lowercased().hasPrefix(lead) ? String(reason.dropFirst(lead.count)) : "· \(reason)"
+    }
+    /// The labels a row shows: the learned workload group first, then where the job comes from.
+    var tags: [String] {
+        var tags: [String] = []
+        if let learning = resources?.learning { tags.append(learning.label) }
+        if !project.isEmpty { tags.append(project) }
+        if !branch.isEmpty { tags.append(branch) }
+        if let lane, lane != "default" { tags.append(lane) }
+        if isLease { tags.append("Lease") }
+        return tags
+    }
+    /// The one status word every surface shows: the state while running, Waiting while it waits, the outcome once finished.
+    var statusLabel: String {
+        if isLease && isRunning { return StatusWord.leased }
+        if state == "paused" { return StatusWord.paused }
+        if isRunning { return state == "running" ? StatusWord.running : stateLabel }
+        return isWaiting ? StatusWord.waiting : outcome
+    }
+    var stateLabel: String {
+        if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
+        return state.capitalized
+    }
+    var symbol: String {
+        if state == "paused" { return "pause.fill" }
+        if isRunning { return "play.fill" }
+        if state == "failed" || (exitCode ?? 0) != 0 { return "exclamationmark.circle" }
+        if isWaiting { return "clock" }
+        // A lease that was cancelled or corrupted is also reported as released, with the reason.
+        let succeeded = state == "done" || (state == "released" && (reason ?? "released") == "released")
+        return succeeded ? "checkmark.circle" : "xmark.circle"
+    }
+    var color: Color {
+        if state == "failed" || (exitCode ?? 0) != 0 { return Theme.red }
+        if state == "cancelled" || state == "canceled" { return Theme.secondary }
+        if state == "paused" { return Theme.orange }
+        if isRunning { return Theme.green }
+        if isWaiting { return Theme.orange }
+        return Theme.secondary
+    }
+}
+
+/// A duration such as "4m 35s".
+func durationText(_ seconds: TimeInterval) -> String {
+    Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+}

@@ -1,11 +1,14 @@
 #!/bin/bash
-# Compile the app's code, every native/*.swift, as the one library the app and tests link.
+# Compile the app's code, every Swift file in the source directories below, as the one library the app and tests link.
 # release is what ships. test adds internal access for @testable and the hooks in tests/hooks.
 set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 output=${1:?Usage: native/build-library.sh OUTPUT_DIRECTORY ARCHITECTURE release|test}
 architecture=${2:?Usage: native/build-library.sh OUTPUT_DIRECTORY ARCHITECTURE release|test}
-sources=("$source_dir"/*.swift)
+sources=()
+for directory in Shell Components Client Queue Learning System Settings MenuBar Setup Updates; do
+  sources+=("$source_dir/$directory"/*.swift)
+done
 # Sparkle.framework comes from the pinned, checksum-verified download; callers may export SPARKLE_DIR.
 sparkle=${SPARKLE_DIR:-$(bash "$source_dir/../packaging/sparkle/fetch.sh")}
 case "${3:-}" in

@@ -89,24 +89,10 @@ final class AgentIntegrationStore: ObservableObject {
 
 struct AgentIntegrationSettings: View {
     @ObservedObject var store: AgentIntegrationStore
-    var onDone: () -> Void
     @State private var showInstructions = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Agent integration", systemImage: "terminal").font(.title2.weight(.semibold))
-                    Spacer()
-                    Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.borderless).help("Refresh agent integration status")
-                        .accessibilityLabel("Refresh agent integration status")
-                        .disabled(store.isBusy)
-                }
-                Text("Help your coding agents share the heavy-command queue.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }.padding(22)
-            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Select the agents that should receive queue instructions for this macOS account.")
@@ -119,12 +105,12 @@ struct AgentIntegrationSettings: View {
                                     .font(.headline).disabled(store.isBusy || runner.error != nil)
                                 Label(runner.configured ? "Instructions installed" : "Not configured by this app",
                                       systemImage: runner.configured ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption).foregroundStyle(runner.configured ? .green : .secondary)
+                                    .font(.caption).foregroundStyle(runner.configured ? Theme.green : Theme.secondary)
                                 Text(runner.path ?? "Instruction path unavailable").font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary).textSelection(.enabled)
+                                    .foregroundStyle(Theme.secondary).textSelection(.enabled)
                                 if let error = runner.error {
                                     Label(error, systemImage: "exclamationmark.triangle")
-                                        .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                                        .font(.caption).foregroundStyle(Theme.orange).textSelection(.enabled)
                                 }
                             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(.quaternary.opacity(0.35)).clipShape(RoundedRectangle(cornerRadius: 10))
@@ -132,7 +118,7 @@ struct AgentIntegrationSettings: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Other harness").font(.headline)
                             Text("Copy the queue instructions below into the harness's shared instructions, or list it in ~/.config/agent-heavy/runners.json to manage it here.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(Theme.secondary)
                         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                             .background(.quaternary.opacity(0.35)).clipShape(RoundedRectangle(cornerRadius: 10))
                         DisclosureGroup("Preview queue instructions", isExpanded: $showInstructions) {
@@ -141,27 +127,24 @@ struct AgentIntegrationSettings: View {
                         }
                     } else if store.isBusy { ProgressView("Checking instruction files…") }
                     Text("Existing instructions stay in place. Saving adds a marked queue section and backs up existing files. Deselecting an agent removes only the section added by this app.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                     Text("These are instructions, not enforcement. Agents can still run commands directly. Start new sessions after saving.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Theme.secondary)
                     if let error = store.error {
                         Label(error, systemImage: "exclamationmark.triangle")
-                            .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                            .font(.callout).foregroundStyle(Theme.orange).textSelection(.enabled)
                     }
                     if let notice = store.notice {
-                        Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.green)
+                        Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(Theme.green)
                     }
-                }.padding(22)
+                }.padding(Theme.space5)
             }
             Divider()
             HStack {
                 if store.isBusy { ProgressView().controlSize(.small); Text("Updating…").font(.caption) }
                 Spacer()
-                Button(store.hasChanges || store.snapshot?.runners.contains(where: \.configured) != true ? "Not now" : "Done",
-                       action: onDone).disabled(store.isBusy)
                 Button("Save instructions") { store.save() }.buttonStyle(.borderedProminent).disabled(!store.canSave)
-            }.padding(18)
-        }.background(Color(nsColor: .windowBackgroundColor))
-            .task { await store.refresh() }
+            }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
+        }
     }
 }

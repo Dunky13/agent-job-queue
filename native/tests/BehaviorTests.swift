@@ -71,6 +71,8 @@ struct BehaviorTests {
             throw ClientError.message("Native behavior tests require --fixture JSONFILE with a waiting job.")
         }
         try await checkFinishedRowsRedraw(coordinator.routes, original, check)
+        try checkMainWindowActivation(coordinator, check)
+        try await checkPageTitles(coordinator, check)
         let navigation = QueueNavigation()
         let paused = QueueSnapshot(updatedAt: original.updatedAt,
             queue: QueueSummary(status: "paused", limit: original.queue.limit, running: 0,
@@ -292,7 +294,7 @@ struct BehaviorTests {
         let integrationFixture = IntegrationFixture()
         let integration = AgentIntegrationStore(command: { try await integrationFixture.load($0.arguments) })
         let initialIntegrationCalls = await integrationFixture.calls
-        try check(initialIntegrationCalls.isEmpty && !integration.canSave && QueueAppAction.settings.contains(.integration),
+        try check(initialIntegrationCalls.isEmpty && !integration.canSave && AppDestination.settings.contains(.agents),
             "Agent integration remains opt-in through settings and performs no implicit I/O")
         await integration.refresh()
         try check(integration.selected.isEmpty && !integration.canSave, "Integration starts with no runners selected")
@@ -376,11 +378,22 @@ struct BehaviorTests {
         try check(key != nil && QueueStatusActivation.from(key) == .accessible && QueueStatusActivation.from(nil) == .accessible,
                   "Keyboard and accessibility activation never inspect mouse clickCount")
 
-        try check(QueueAppAction.allCases == [.openWindow] + QueueAppAction.settings + [.quit],
-                  "Context menu and footer share all application actions in order")
-        try check(QueueAppAction.settings.map(\.title) == ["Learned workloads…", "About and updates…", "Agent integration…", "Remote access settings…"]
-            && QueueAppAction.quitExplanation == "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.",
-                  "Application actions retain existing settings and the quit explanation")
+        try check(QueueAppAction.allCases.map(\.title) == ["Open Agent Queue", "Settings…", "Quit Agent Queue"]
+            && QueueAppAction.allCases.map(\.keyEquivalent) == ["", ",", "q"],
+                  "The status menu and main menu share the application actions, names and shortcuts")
+        let open = AEEventID(kAEOpenApplication), login = OSType(keyAELaunchedAsLogInItem)
+        try check(AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: nil, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: login, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: nil, launchProperty: nil, explicit: false, updateRelaunch: false)
+            && !AppDelegate.opensWindowAtLaunch(openEvent: open, launchProperty: nil, explicit: false, updateRelaunch: true)
+            && AppDelegate.opensWindowAtLaunch(openEvent: nil, launchProperty: nil, explicit: true, updateRelaunch: true),
+                  "Finder and Dock launches open the window; login, direct exec and update relaunches stay in the menu bar")
+        try check(QueueAppAction.quitExplanation == "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.",
+                  "Application actions retain the quit explanation")
+        try check(AppDestination.sections.map(\.title) == ["Queue", "Learning", "System"]
+            && AppDestination.settings.map(\.title) == ["Agents", "Phone access", "About and updates", "Permissions"]
+            && Set(AppDestination.sections + AppDestination.settings) == Set(AppDestination.allCases),
+                  "The sidebar lists every section and settings group once")
         let summary = QueueSummary(status: "running", limit: 1, running: 2, waiting: 3, legacyOccupied: false)
         let snapshot = QueueSnapshot(updatedAt: "fixture", queue: summary, jobs: [])
         let presentation = QueueStatusPresentation(snapshot: snapshot, error: nil)
@@ -434,6 +447,11 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
         var other = scheduler
         other.hogs = []
         try check(other == scheduler, "A new hog sample does not redraw the dashboard")
+        try check(scheduler.notes == [SchedulerNote(text: "Over headroom", detail: scheduler.notes.first?.detail ?? ""),
+                                      SchedulerNote(text: "Swap brake", detail: "Paused extra jobs: the Mac is swapping")],
+                  "The status pill says when the floor runs over the headroom and when the swap brake is engaged")
+        let fixed = QueueScheduler(mode: .fixed, available: true, reason: "", updatedAt: nil, host: nil, brake: scheduler.brake, floorOverHeadroom: false)
+        try check(fixed.notes.isEmpty && other != fixed, "The brake only shows in adaptive mode, and a calm floor shows nothing")
     }
     var older = snapshot
     older.lanes = nil
@@ -456,7 +474,7 @@ func checkQueueRowSummaries(_ check: (Bool, String) throws -> Void) throws {
               && runningLine?.details.contains(running.resources?.prediction.summary ?? "?") == true,
               "Running row shows observed memory against the estimate")
     let waitingLine = waiting.resourceLine
-    try check(waitingLine?.text.hasPrefix("Waiting For Memory Headroom · Est. ") == true
+    try check(waitingLine?.text.hasPrefix("Waiting for memory headroom · Est. ") == true
               && waitingLine?.text.lowercased().components(separatedBy: reason.lowercased()).count == 2
               && waitingLine?.details.hasSuffix(reason) == true,
               "Waiting row states its reason once")
@@ -480,7 +498,58 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     lease.reason = "cancelled"
     var released = stateJob(1, "released")
     released.reason = "released"
+    var holding = stateJob(1, "held")
+    holding.kind = "lease"
+    try check(holding.statusLabel == "Leased" && stateJob(1, "running").statusLabel == "Running"
+              && stateJob(1, "queued").statusLabel == "Waiting", "A running lease says Leased, distinct from waiting reasons")
+    let running = RunningQueueVersion(version: "1.2.0", bundleBuild: "120")
+    func installed(_ version: String, _ build: Int) -> InstalledQueueVersion {
+        InstalledQueueVersion(version: version, build: build, bundleBuild: String(build), commit: nil, tracked: true, displayVersion: "\(version) (\(build))")
+    }
+    try check(QueueUpdatesSettings.versionRows(running: running, installed: installed("1.2.0", 120)).map(\.0) == ["Version"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: nil).map(\.0) == ["Version"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.3.0", 130)).map(\.0) == ["Running app", "Installed controller"]
+              && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.2.0", 121)).count == 2,
+              "About shows one version when app and controller agree and both when they differ")
     try check(lease.symbol == "xmark.circle" && released.symbol == "checkmark.circle" && stateJob(1, "stashed").isWaiting, "A cancelled lease gets a cross and a stashed job waits")
+}
+
+// The policy switch alone neither activates the app nor shows the window; the coordinator does all three.
+@MainActor func checkMainWindowActivation(_ coordinator: WindowCoordinator, _ check: (Bool, String) throws -> Void) throws {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    coordinator.show(.system)
+    let window = coordinator.mainWindow
+    try check(application.activationPolicy() == .regular && window?.isVisible == true && coordinator.shell.destination == .system,
+              "Opening the main window adds the Dock icon and shows the requested section")
+    window?.close()
+    try check(application.activationPolicy() == .accessory && window?.isVisible == false,
+              "Closing the main window removes the Dock icon")
+    guard let job = coordinator.store.snapshot?.jobs.first else { throw ClientError.message("Activation check needs a fixture job") }
+    coordinator.showJob(job)
+    try check(coordinator.mainWindow === window && window?.isVisible == true && coordinator.shell.destination == .queue
+              && coordinator.navigation.selected?.id == job.id && application.activationPolicy() == .regular,
+              "A panel row reopens the same window at that job's detail")
+    window?.close()
+    coordinator.navigation.back()
+}
+
+// Each page is titled once, by its header: the window title stays hidden across page switches.
+@MainActor func checkPageTitles(_ coordinator: WindowCoordinator, _ check: (Bool, String) throws -> Void) async throws {
+    coordinator.show(.system)
+    for destination in AppDestination.allCases {
+        coordinator.shell.destination = destination
+        // The coordinator applies the title on the next main-queue turn; wait for it instead of guessing a delay.
+        let deadline = ContinuousClock.now + .seconds(5)
+        func settled() -> Bool {
+            coordinator.mainWindow?.titleVisibility == .hidden && coordinator.mainWindow?.title == destination.title
+        }
+        while !settled() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try check(settled(), "Every page keeps the window title hidden and names the window for the Window menu "
+                  + "(\(destination)): visibility \(String(describing: coordinator.mainWindow?.titleVisibility)), "
+                  + "title \(coordinator.mainWindow?.title ?? "nil"), expected \(destination.title)")
+    }
+    coordinator.mainWindow?.close()
 }
 
 // A row that changes section must look the same as one drawn there from the start.
@@ -492,7 +561,7 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     func draw(_ snapshots: [QueueSnapshot]) async throws -> Data {
         let store = QueueStore(statusLoader: { throw CancellationError() }, command: { _ in Data() })
         store.snapshot = snapshots[0]
-        let view = NSHostingView(rootView: QueuePanel(store: store, app: routes, refreshesOnAppear: false))
+        let view = NSHostingView(rootView: QueueJobList(store: store, navigation: QueueNavigation(), app: routes))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 650), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -504,10 +573,10 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
             view.layoutSubtreeIfNeeded()
         }
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-            throw ClientError.message("Cannot draw the queue panel")
+            throw ClientError.message("Cannot draw the queue list")
         }
         view.cacheDisplay(in: view.bounds, to: bitmap)
-        guard let image = bitmap.tiffRepresentation else { throw ClientError.message("Cannot read the queue panel drawing") }
+        guard let image = bitmap.tiffRepresentation else { throw ClientError.message("Cannot read the queue list drawing") }
         return image
     }
     let running = try await draw([snapshot("running")])

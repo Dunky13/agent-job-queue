@@ -197,7 +197,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             throw ClientError.message("Ready menu missing")
         }
         try check(controller.statusItem === item && startup.isTornDown && delegate.startupMenuBarController == nil &&
-            delegate.setupWindow == nil && coordinator.windows.isEmpty && runsFixture(coordinator) &&
+            delegate.setupWindow == nil && coordinator.mainWindow == nil && runsFixture(coordinator) &&
             delegate.supervisor == nil && coordinator.remoteStore.supervisor == nil &&
             delegate.applicationShouldTerminate(NSApp) == .terminateNow,
             "Readiness transfers the exact status item once, keeps default launch menu-bar-only and starts no helpers for fixtures")
@@ -240,23 +240,23 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         // AppKit's native mouse tracking consumes the paired mouse-up first.
         NSApp.postEvent(up, atStart: true)
         window.sendEvent(down)
-        try await waitUntil("the transferred status item's queue popover") { controller.popover.isShown }
+        try await waitUntil("the transferred status item's queue panel") { controller.isVisible && controller.panel.isVisible }
         if CommandLine.arguments.contains("--pending-status-layout") {
             try await waitUntil("the queued status-layout update") {
                 (NSApp as? BootstrapFixtureApplication)?.statusLayoutUpdates == 1
             }
             button.frame = originalFrame
-            try check(controller.popover.isShown, "A pending status layout cannot steal the fixture's native click")
+            try check(controller.isVisible, "A pending status layout cannot steal the fixture's native click")
         }
-        try check(controller.popover.contentViewController != nil, "Retained menu item opens the normal usable queue popover")
-        if let window = controller.popover.contentViewController?.view.window { try snapshot(window, name: "03-ready-popover") }
-        controller.closePopover()
-        try await waitUntil { !controller.popover.isShown }
+        try check(controller.panel.contentView != nil, "Retained menu item opens the normal usable queue panel")
+        try snapshot(controller.panel, name: "03-ready-panel")
+        controller.closePanel()
+        try await waitUntil { !controller.panel.isVisible }
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         startup.tearDown()
         controller.tearDown()
         try check(delegate.coordinator === coordinator && coordinator.menuBarController == nil &&
-            delegate.startupMenuBarController == nil && !controller.popover.isShown,
+            delegate.startupMenuBarController == nil && !controller.isVisible,
             "Repeated teardown leaves no startup or normal menu controller")
     }
 
@@ -366,14 +366,14 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         await executor.update(.init(schemaVersion: 1, issues: [phoneIssue]))
         await model.start()?.value
         await model.perform(actionID: "disable-phone-access", issueID: phoneIssue.id)?.value
-        try await waitUntil { model.phase == .complete && delegate.coordinator?.windows[.queue]?.isVisible == true }
+        try await waitUntil { model.phase == .complete && delegate.coordinator?.mainWindow?.isVisible == true }
         let requests = await executor.requests
         let mutations = await executor.mutations
         try check(mutations == 2 && requests.contains(where: { $0.arguments.suffix(2) == ["--recover", "restore-service-definitions"] }) &&
             requests.contains(where: { $0.arguments.suffix(2) == ["--recover", "disable-phone-access"] }) &&
             delegate.setupWindow == nil && runsFixture(delegate.coordinator),
             "Explicit preflight recovery refreshes requirements, verifies installation, and continues simulated queue startup")
-        guard let queue = delegate.coordinator?.windows[.queue] else { throw ClientError.message("Preflight recovery did not open its simulated queue") }
+        guard let queue = delegate.coordinator?.mainWindow else { throw ClientError.message("Preflight recovery did not open its simulated queue") }
         try snapshot(queue, name: "04-normal-fixture-startup")
     }
 
@@ -454,14 +454,14 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             "One approval waits for the controller before changing anything")
         try snapshot(setup, name: "02-approved-waiting")
         await executor.holdRepairWaiting(false)
-        try await waitUntil { model.phase == .complete && delegate.coordinator?.windows[.queue]?.isVisible == true }
+        try await waitUntil { model.phase == .complete && delegate.coordinator?.mainWindow?.isVisible == true }
         let requests = await executor.requests
         let installs = await executor.installations
         try check(installs == 1 && !requests.contains { $0.arguments.contains("--recover") } &&
             requests.filter { $0.arguments.suffix(2) == ["--repair-and-continue", "--keep-custom-callback"] }.count == 1 &&
             delegate.setupWindow == nil && runsFixture(delegate.coordinator),
             "One accepted dialog runs the controller's repair once and verifies normal startup without further intervention")
-        guard let queue = delegate.coordinator?.windows[.queue] else { throw ClientError.message("Approved repair did not start the simulated queue") }
+        guard let queue = delegate.coordinator?.mainWindow else { throw ClientError.message("Approved repair did not start the simulated queue") }
         try snapshot(queue, name: "03-approved-startup")
     }
 

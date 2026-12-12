@@ -589,27 +589,18 @@ struct QueueUpdateButton: View {
 struct QueueUpdatesSettings: View {
     @ObservedObject var store: QueueUpdateStore
     let desktop: QueueDesktop
-    var onDone: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                Image(nsImage: QueueBrand.image(height: 40)).renderingMode(.template).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Agent Queue").font(.title2.weight(.semibold))
-                    Text("About and updates").font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }.padding(22)
-            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    versionRow("Running app", value: store.running.displayVersion)
+                    // One version when the app and its controller agree, both when an update left them apart.
+                    // The two display strings are formatted differently, so compare the values.
                     VStack(alignment: .leading, spacing: 5) {
-                        versionRow("Installed controller", value: store.installed?.displayVersion ?? "Not yet read")
+                        ForEach(Self.versionRows(running: store.running, installed: store.installed), id: \.0) { versionRow($0.0, value: $0.1) }
                         if let installed = store.installed, !installed.tracked {
                             Text("This installation has no published build number.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(Theme.secondary)
                         }
                     }
                     if let reason = store.unavailableReason {
@@ -620,28 +611,33 @@ struct QueueUpdatesSettings: View {
                         }
                     } else {
                         Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(Theme.secondary)
                     }
                     if let error = store.error {
                         Label(error, systemImage: "exclamationmark.triangle").font(.callout)
-                            .foregroundStyle(.orange).textSelection(.enabled)
+                            .foregroundStyle(Theme.orange).textSelection(.enabled)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(Theme.space5)
             }
             Divider()
             HStack {
-                Button("Done", action: onDone)
                 Spacer()
                 Button("Check for Updates…") { store.checkForUpdates() }
                     .buttonStyle(.borderedProminent).disabled(!store.canCheckForUpdates)
-            }.padding(18)
-        }.background(Color(nsColor: .windowBackgroundColor))
-            .task { await store.refreshInstalled() }
+            }.padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
+        }
+    }
+
+    nonisolated static func versionRows(running: RunningQueueVersion, installed: InstalledQueueVersion?) -> [(String, String)] {
+        guard let installed, installed.version != running.version || installed.build != running.build else {
+            return [("Version", running.displayVersion)]
+        }
+        return [("Running app", running.displayVersion), ("Installed controller", installed.displayVersion)]
     }
 
     private func versionRow(_ title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(.caption).foregroundStyle(Theme.secondary)
             Text(value).font(.headline).textSelection(.enabled)
         }
     }

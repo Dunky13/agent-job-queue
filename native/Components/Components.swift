@@ -1,0 +1,251 @@
+import SwiftUI
+
+/// A job's state as a symbol in its semantic colour.
+struct StatusGlyph: View {
+    let job: QueueJob
+
+    var body: some View {
+        Image(systemName: job.symbol)
+            .font(.callout)
+            .foregroundStyle(job.color)
+            .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A short label: a learned workload group, a project, a branch or a lane.
+struct TagChip: View {
+    let text: String
+    var prominent = false
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            // The learned group reads in primary text on an accent tint, legible on window and panel materials.
+            .foregroundStyle(prominent ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.secondary))
+            .background(Capsule().fill(prominent ? AnyShapeStyle(Color.accentColor.opacity(0.3)) : AnyShapeStyle(.quaternary)))
+    }
+}
+
+/// A row of tag chips; the first is the learned workload group when the job has one.
+struct TagRow: View {
+    let job: QueueJob
+
+    var body: some View {
+        let tags = job.tags
+        if !tags.isEmpty {
+            HStack(spacing: Theme.space1) {
+                ForEach(Array(tags.enumerated()), id: \.offset) { index, tag in
+                    TagChip(text: tag, prominent: index == 0 && job.resources?.learning != nil)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// A thin capacity bar. Drawn rather than a ProgressView, which ignores the tint in inactive panels.
+struct Meter: View {
+    let fraction: Double
+    let tint: Color
+    var width: CGFloat = 64
+
+    var body: some View {
+        Capsule().fill(.quaternary).frame(width: width, height: 5)
+            .overlay(alignment: .leading) { Capsule().fill(tint).frame(width: width * min(max(fraction, 0), 1)) }
+            .queueMotion(fraction)
+    }
+}
+
+/// Memory and CPU use of the Mac, with the pressure as the memory colour.
+struct HostMeters: View {
+    let host: HostResources
+    /// The scheduler's own words on the measurements, read after them by VoiceOver.
+    var reason = ""
+
+    var body: some View {
+        HStack(spacing: Theme.space2) {
+            Text("Memory")
+            Meter(fraction: 1 - Double(host.availableMemoryBytes) / Double(max(host.totalMemoryBytes, 1)),
+                  tint: ["normal": Theme.green, "warning": Theme.orange, "critical": Theme.red][host.memoryPressure] ?? Theme.secondary)
+            Text("\(resourceBytes(host.availableMemoryBytes)) free")
+            Spacer(minLength: Theme.space2)
+            Text("CPU")
+            Meter(fraction: host.cpuBusyCores / Double(max(host.cpuCores, 1)), tint: .accentColor)
+            Text("\(host.cpuBusyCores.formatted(.number.precision(.fractionLength(1))))/\(host.cpuCores)")
+        }
+        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([host.summary, reason].filter { !$0.isEmpty }.joined(separator: ". "))
+    }
+}
+
+/// The queue's state in one capsule: running, paused, draining or unavailable, with the counts.
+struct StatusPill: View {
+    let snapshot: QueueSnapshot?
+    let error: String?
+
+    var body: some View {
+        let mark = QueueStatusPresentation(snapshot: snapshot, error: error).mark
+        let (word, color): (String, Color) = switch mark {
+        case .attention: (error == nil ? StatusWord.drainAttention : StatusWord.unavailable, Theme.red)
+        case .paused: (StatusWord.paused, Theme.orange)
+        case .draining: (StatusWord.draining, Theme.orange)
+        case .running: (StatusWord.running, Theme.green)
+        case .idle: (StatusWord.idle, Theme.secondary)
+        }
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(word).fontWeight(.medium)
+            if let queue = snapshot?.queue, error == nil {
+                Text("\(queue.running) running · \(queue.waiting) waiting")
+                    .foregroundStyle(Theme.secondary).contentTransition(.numericText())
+                ForEach(snapshot?.scheduler?.notes ?? [], id: \.text) { note in
+                    Text(note.text).fontWeight(.medium).foregroundStyle(Theme.orange).help(note.detail)
+                }
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .padding(.horizontal, Theme.space2).padding(.vertical, 3)
+        .background(Capsule().fill(.quaternary.opacity(0.6)))
+        .queueMotion(snapshot?.queue)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A list section's title with a one-line subtitle and a count.
+struct SectionHeader: View {
+    let title: String
+    let subtitle: String
+    var count: Int?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
+            Text(title).font(.headline).foregroundStyle(.primary)
+            Text(subtitle).font(.caption).foregroundStyle(Theme.secondary)
+            Spacer()
+            if let count { Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).contentTransition(.numericText()) }
+        }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// What an empty list shows: a symbol, one sentence and, optionally, how to fill it.
+struct EmptyState: View {
+    let symbol: String
+    let title: String
+    let message: String
+    var snippet: String?
+    var copy: ((String) -> Void)?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.space3) {
+            // The same 18-point column and type as a row's status glyph, so titles line up with job names.
+            Image(systemName: symbol).font(.callout).foregroundStyle(Theme.secondary).frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                Text(title).font(.callout.weight(.medium))
+                Text(message).font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                if let snippet, let copy {
+                    HStack(spacing: Theme.space1) {
+                        Text(snippet).font(.caption.monospaced()).textSelection(.enabled)
+                        Button { copy(snippet) } label: { Image(systemName: "doc.on.doc") }
+                            .buttonStyle(.borderless).help("Copy command").accessibilityLabel("Copy command")
+                    }
+                    .padding(.horizontal, Theme.space2).padding(.vertical, Theme.space1)
+                    .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(.quaternary.opacity(0.6)))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, Theme.space2)
+    }
+}
+
+/// A trailing row action: an icon with help text and an accessible name.
+struct RowAction: View {
+    let title: String
+    let symbol: String
+    var role: ButtonRole?
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) { Image(systemName: symbol).frame(width: 22, height: 22).contentShape(Rectangle()) }
+            .buttonStyle(.borderless)
+            .foregroundStyle(role == .destructive ? AnyShapeStyle(Theme.red) : AnyShapeStyle(Theme.secondary))
+            .help(title).accessibilityLabel(title)
+    }
+}
+
+/// The press feedback of a clickable row: it scales down slightly while held.
+struct RowPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(Theme.motion(reduceMotion: reduceMotion), value: configuration.isPressed)
+    }
+}
+
+/// A clickable row: the whole row opens its detail, trailing actions sit inside the same hover and selection fill.
+struct ClickableRow<Content: View, Actions: View>: View {
+    var selected = false
+    let help: String
+    let action: () -> Void
+    @ViewBuilder let content: Content
+    @ViewBuilder var actions: Actions
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: Theme.space1) {
+            Button(action: action) {
+                content.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(RowPressStyle())
+            .help(help)
+            actions
+        }
+        .padding(.horizontal, Theme.space2).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(Theme.rowFill(hovering: hovering, selected: selected)))
+        .onHover { hovering = $0 }
+    }
+}
+
+extension ClickableRow where Actions == EmptyView {
+    init(selected: Bool = false, help: String, action: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.init(selected: selected, help: help, action: action, content: content, actions: { EmptyView() })
+    }
+}
+
+/// The top of every main window page: its sidebar name, one line on what it holds and its refresh button.
+struct PageHeader: View {
+    let title: String
+    let subtitle: String
+    /// While the page's store is busy the button is disabled and shows progress.
+    var busy = false
+    var refresh: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.space3) {
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                // The window title is hidden, so this is the page's only title.
+                Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(subtitle).font(.callout).foregroundStyle(Theme.secondary)
+            }
+            Spacer(minLength: Theme.space3)
+            if let refresh {
+                Button(action: refresh) {
+                    Group {
+                        if busy { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                    }.frame(width: 22, height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).keyboardShortcut("r").disabled(busy)
+                .help("Refresh (Command-R)").accessibilityLabel(busy ? "Refreshing \(title)" : "Refresh \(title)")
+            }
+        }
+        .padding(.horizontal, Theme.space5).padding(.top, Theme.space4).padding(.bottom, Theme.space3)
+    }
+}
