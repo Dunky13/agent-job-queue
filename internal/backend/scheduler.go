@@ -320,7 +320,7 @@ var resourceShortages = map[string]bool{
 	"Waiting for active swapping to settle":                true,
 	"Waiting for a stable recovery interval":               true,
 	"Waiting for predicted peak memory headroom":           true,
-	"Waiting for background CPU activity to settle":        true,
+	"Waiting for swapping to settle":                       true,
 	"Waiting for predicted CPU headroom":                   true,
 	"Waiting for memory headroom for the lane reservation": true,
 	"Waiting for CPU headroom for the lane reservation":    true,

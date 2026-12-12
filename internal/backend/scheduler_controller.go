@@ -460,7 +460,7 @@ func (c *Controller) Tick() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	c.sampleHogs(host, settings, time.Now())
+	c.sampleHogs(host, settings, len(active) > 0, time.Now())
 	reason := "Resource predictions are ready"
 	if configuration["mode"] == "fixed" {
 		reason = "Collecting workload history"

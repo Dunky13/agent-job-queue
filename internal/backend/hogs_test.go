@@ -315,11 +315,11 @@ func TestHogSampleFailuresLogOncePerStreak(t *testing.T) {
 		if failing {
 			failure = errors.New("ps failed")
 		}
-		c.sampleHogs(host, start.Add(time.Duration(i)*hogInterval))
+		c.sampleHogs(host, defaultResourceSettings(), true, start.Add(time.Duration(i)*hogInterval))
 	}
 	// Recovered resources end the streak, so the next failure is news again.
-	c.sampleHogs(fixtureResourceHost(), start.Add(6*hogInterval))
-	c.sampleHogs(host, start.Add(7*hogInterval))
+	c.sampleHogs(fixtureResourceHost(), defaultResourceSettings(), true, start.Add(6*hogInterval))
+	c.sampleHogs(host, defaultResourceSettings(), true, start.Add(7*hogInterval))
 	writer.Close()
 	logged, err := io.ReadAll(reader)
 	if err != nil || strings.Count(string(logged), "Resource hog sample failed") != 3 {
@@ -368,10 +368,10 @@ func TestHogsAreSampledOnlyWhileShortOfResources(t *testing.T) {
 	start := time.Now()
 	host := fixtureResourceHost()
 	short := fixtureResourceHost()
-	short["availableMemoryBytes"] = 2 * GiB // below the 2.4 GiB reserve of 16 GiB
+	short["availableMemoryBytes"] = GiB // below the 1.6 GiB reserve of 16 GiB
 	step := func(host Object, after time.Duration, wantSamples int, wantHogs bool) {
 		t.Helper()
-		c.sampleHogs(host, defaultResourceSettings(), start.Add(after))
+		c.sampleHogs(host, defaultResourceSettings(), true, start.Add(after))
 		if samples != wantSamples || (c.hogs != nil) != wantHogs {
 			t.Fatalf("at %v: %d samples, hogs %v", after, samples, c.hogs)
 		}
@@ -420,24 +420,26 @@ func TestShortageClockRunsOnlyWhileAdaptiveWorkIsHeld(t *testing.T) {
 // Every listed shortage must be a reason admission really gives.
 func TestResourceShortagesAreRealRefusals(t *testing.T) {
 	given := map[string]bool{"Waiting for a stable recovery interval": true} // set by the controller
-	decide := func(change func(host, prediction Object), active []Object) {
+	settings := defaultResourceSettings()
+	decide := func(brake bool, change func(host, prediction Object)) {
 		host, prediction := fixtureResourceHost(), fixturePrediction()
 		change(host, prediction)
-		_, reason := ResourceDecision(host, prediction, active, 8)
+		_, reason := resourceDecision(host, prediction, nil, 8, 8, leaseReservations{}, admissionContext{settings: settings, brake: brake, headConfident: true})
 		given[reason] = true
 	}
-	decide(func(host, _ Object) { host["memoryPressure"] = "warning" }, nil)
-	decide(func(host, _ Object) { host["swapOutBytesPerSecond"] = 2 * 1024 * 1024 }, nil)
-	decide(func(host, p Object) { host["availableMemoryBytes"] = 3 * GiB; p["memoryBytes"] = 2 * GiB }, nil)
-	decide(func(host, _ Object) { host["cpuBusyCores"] = 7.0 }, nil)
-	decide(func(host, p Object) { host["cpuBusyCores"] = 4.0; p["cpuCores"] = 4.0 }, nil)
+	decide(false, func(host, _ Object) { host["memoryPressure"] = "warning" })
+	decide(true, func(Object, Object) {})
+	decide(false, func(host, p Object) { host["availableMemoryBytes"] = 3 * GiB; p["memoryBytes"] = 2 * GiB })
+	decide(false, func(host, _ Object) { host["cpuBusyCores"] = 7.0 })
+	decide(false, func(host, p Object) { host["cpuBusyCores"] = 4.0; p["cpuCores"] = 4.0 })
 	for _, lease := range []struct {
 		available int
 		busy      float64
-	}{{3 * GiB, 0}, {8 * GiB, 6}} {
+		swap      int
+	}{{3 * GiB, 0, 0}, {8 * GiB, 7, 0}, {8 * GiB, 0, 2 * 1024 * 1024}} {
 		host := fixtureResourceHost()
-		host["availableMemoryBytes"], host["cpuBusyCores"] = lease.available, lease.busy
-		_, reason := leaseDecision(host, float64(2*GiB), 1, nil, leaseReservations{})
+		host["availableMemoryBytes"], host["cpuBusyCores"], host["swapOutBytesPerSecond"] = lease.available, lease.busy, lease.swap
+		_, reason := leaseDecision(host, float64(2*GiB), 1, nil, leaseReservations{}, settings)
 		given[reason] = true
 	}
 	for reason := range resourceShortages {
@@ -447,8 +449,37 @@ func TestResourceShortagesAreRealRefusals(t *testing.T) {
 	}
 }
 
+// The floor running over the headroom is a trigger by itself, the swap brake
+// holds waiting jobs for the same clock, and idle queues never trigger.
+func TestHogTriggersFollowTheFloorAndTheBrake(t *testing.T) {
+	settings, now := defaultResourceSettings(), time.Now()
+	over := fixtureResourceHost()
+	over["availableMemoryBytes"] = GiB // under the 1.6 GiB reserve of 16 GiB
+	for name, entry := range map[string]struct {
+		host    Object
+		running bool
+		want    bool
+	}{
+		"floor over headroom":       {over, true, true},
+		"over headroom but idle":    {over, false, false},
+		"floor within the headroom": {fixtureResourceHost(), true, false},
+	} {
+		if got := shortOfResources(entry.host, settings, entry.running, time.Time{}, now); got != entry.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	c := &Controller{}
+	braked := []schedulerCandidate{{resources: Object{"decision": Object{"allowed": false, "reason": "Waiting for swapping to settle"}}}}
+	c.noteShortage(true, braked, nil, now)
+	if !shortOfResources(fixtureResourceHost(), settings, false, c.blockedSince, now.Add(hogBlockedAfter)) {
+		t.Fatal("jobs held by the swap brake never triggered sampling")
+	}
+}
+
 func TestControllerPublishesHogsInStatusWhenMemoryIsLow(t *testing.T) {
-	g, _, controller := laneControllerFixture(t, Object{}, false)
+	g, snapshot, controller := laneControllerFixture(t, Object{}, false)
+	// The hogs are named when the floor runs over the headroom, so one job runs.
+	writeSchedulerSnapshot(t, g, snapshot)
 	backend := controller.sampler.backend.(*fakeResourceBackend)
 	controller.readApps = func() ([]census.AppProcess, error) {
 		return []census.AppProcess{{PID: 1, UID: 0, RSSBytes: 4 * GiB, Command: "/Applications/Docker.app/x"}}, nil
@@ -469,8 +500,10 @@ func TestControllerPublishesHogsInStatusWhenMemoryIsLow(t *testing.T) {
 		return scheduler.Hogs
 	}
 	if hogs := published(); hogs != nil {
-		t.Fatalf("hogs with memory free: %v", hogs)
+		t.Fatalf("hogs with no job running: %v", hogs)
 	}
+	obj(snapshot["tasks"])["1"] = Object{"command": "sleep 60", "group": "default", "status": Object{"Running": Object{"start": time.Now().UTC().Format(time.RFC3339Nano)}}, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "priority": 0}
+	writeSchedulerSnapshot(t, g, snapshot)
 	backend.raw["availableMemoryBytes"] = GiB
 	// The name comes from the kernel's path for PID 1, so only the category is asserted.
 	if hogs := published(); len(hogs) != 1 || hogs[0].Category != "containers" || hogs[0].MemoryBytes != 4*GiB {

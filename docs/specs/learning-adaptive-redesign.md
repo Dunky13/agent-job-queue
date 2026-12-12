@@ -278,12 +278,12 @@ Physical memory comes from the controller's last host sample in `resource-status
 
 **When.** Sampling starts in any of these cases:
 
-- adaptive admission has held waiting jobs on headroom or pressure for at least 2 minutes;
-- available memory falls below the reserve.
+- adaptive admission has held waiting jobs on headroom, pressure or the swap brake for at least 2 minutes;
+- the floor runs over the headroom (`floorOverHeadroom`, section 5.3).
 
 It samples every 15 s while triggered, and not at all otherwise.
 
-PR 4a builds on the admission rules that exist before PR 3a, so the reserve is today's fixed 15 percent and the held reasons are today's refusals. When PR 4a is rebased onto PR 3a, both triggers move to the headroom settings, the floor and the swap brake. The third trigger, an open System section, waits for that section (PR 5b).
+The triggers use PR 3a's headroom settings, floor and swap brake. The third trigger, an open System section, waits for that section (PR 5b).
 
 **How.** A new `census.Apps()` in `internal/census` parses `ps -axwwo pid=,ppid=,pgid=,uid=,rss=,%cpu=,comm=` and `ps -axo pid=,ucomm=`, both run through the existing command helper at the same time. `%cpu` is a decaying average over up to a minute.
 

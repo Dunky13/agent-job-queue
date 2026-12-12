@@ -75,10 +75,11 @@ func listApps(ps func(arguments ...string) (string, error)) ([]census.AppProcess
 	return census.Apps(listing, names)
 }
 
-// shortOfResources is when hogs are worth naming: available memory is below the
-// headroom reserve, or waiting jobs have been held for resources for a while.
-func shortOfResources(host Object, settings ResourceSettings, blockedSince, now time.Time) bool {
-	return metric(host["availableMemoryBytes"]) < headroomReserve(host, settings) ||
+// shortOfResources is when hogs are worth naming: the floor runs over the
+// headroom (floorOverHeadroom), or waiting jobs have been held for headroom,
+// pressure or the swap brake for a while.
+func shortOfResources(host Object, settings ResourceSettings, running bool, blockedSince, now time.Time) bool {
+	return floorOverHeadroom(host, running, settings) ||
 		!blockedSince.IsZero() && now.Sub(blockedSince) >= hogBlockedAfter
 }
 
@@ -103,8 +104,8 @@ func (c *Controller) noteShortage(adaptive bool, candidates []schedulerCandidate
 // sampleHogs refreshes the hog list while the Mac is short of resources and
 // drops it otherwise. A failed sample only hides the list: it is advice, and
 // must never hold admissions.
-func (c *Controller) sampleHogs(host Object, settings ResourceSettings, now time.Time) {
-	if !shortOfResources(host, settings, c.blockedSince, now) {
+func (c *Controller) sampleHogs(host Object, settings ResourceSettings, running bool, now time.Time) {
+	if !shortOfResources(host, settings, running, c.blockedSince, now) {
 		c.hogs, c.hogsSampled, c.hogsFailing = nil, time.Time{}, false
 		return
 	}
