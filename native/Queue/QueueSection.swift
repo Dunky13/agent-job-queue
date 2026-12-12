@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The main window's Queue: what runs, what waits and what finished, with the selected job's
-/// detail in the inspector. A row click opens the detail; actions are trailing buttons.
+/// The main window's Queue: what runs, what waits and what finished. A row click opens the job's
+/// detail in the window's inspector (`JobInspector`); actions are trailing buttons.
 struct QueueSection: View {
     @ObservedObject var store: QueueStore
     @ObservedObject var navigation: QueueNavigation
@@ -28,19 +28,6 @@ struct QueueSection: View {
         .disabled(navigation.confirmation != nil)
         .accessibilityHidden(navigation.confirmation != nil)
         .overlay { confirmation }
-        .inspector(isPresented: Binding(get: { navigation.selected != nil }, set: { if !$0 { navigation.back() } })) {
-            Group {
-                if let job = navigation.selected {
-                    JobDetail(job: store.snapshot?.jobs.first(where: { $0.id == job.id }) ?? job, logTail: app.logTail,
-                              desktop: app.desktop, openLearning: app.openLearning, onClose: navigation.back)
-                        .id(job.id)
-                }
-            }
-            .disabled(navigation.confirmation != nil)
-            .accessibilityHidden(navigation.confirmation != nil)
-            .inspectorColumnWidth(min: 320, ideal: 380, max: 560)
-        }
-        .queueMotion(navigation.selected?.id)
     }
 
     @ViewBuilder private var confirmation: some View {
@@ -126,7 +113,7 @@ struct QueueControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
-            // Stacked, so the controls fit beside an open inspector; ViewThatFits drew the AppKit pickers blurred.
+            // Stacked, so the controls fit beside an open inspector.
             status
             controls
             if let scheduler = store.snapshot?.scheduler, let host = scheduler.host {
@@ -210,5 +197,30 @@ struct QueueFooter: View {
             guard let shown = store.notice, (try? await Task.sleep(for: .seconds(5))) != nil, store.notice == shown else { return }
             store.notice = nil
         }
+    }
+}
+
+/// The selected job's detail, shown in the main window's inspector column beside the whole page.
+struct JobInspector: ViewModifier {
+    @ObservedObject var store: QueueStore
+    @ObservedObject var navigation: QueueNavigation
+    let app: QueueAppRoutes
+    let isActive: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .inspector(isPresented: Binding(get: { isActive && navigation.selected != nil }, set: { if !$0 { navigation.back() } })) {
+                Group {
+                    if let job = navigation.selected {
+                        JobDetail(job: store.snapshot?.jobs.first(where: { $0.id == job.id }) ?? job, logTail: app.logTail,
+                                  desktop: app.desktop, openLearning: app.openLearning, onClose: navigation.back)
+                            .id(job.id)
+                    }
+                }
+                .disabled(navigation.confirmation != nil)
+                .accessibilityHidden(navigation.confirmation != nil)
+                .inspectorColumnWidth(min: 320, ideal: 380, max: 560)
+            }
+            .queueMotion(navigation.selected?.id)
     }
 }

@@ -39,6 +39,8 @@ struct AppShell: View {
                 Divider()
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            // Attached to the whole page: inside it, the inspector laid a toolbar band over the Queue controls.
+            .modifier(JobInspector(store: store, navigation: navigation, app: routes, isActive: destination == .queue))
             .navigationTitle(destination.title)
         }
         .frame(minWidth: 760, minHeight: 520)
