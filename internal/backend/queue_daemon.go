@@ -250,7 +250,7 @@ func ServeQueue(g *Gate) error {
 		return e
 	}
 	defer store.close()
-	if e = store.importLegacy(); e != nil {
+	if e = store.seedIDs(); e != nil {
 		return e
 	}
 	settings, e := store.settings()

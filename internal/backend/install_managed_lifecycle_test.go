@@ -166,7 +166,7 @@ func TestManagedLifecycleOptionParsing(t *testing.T) {
 	if err != nil || !options.unregisterServices || options.preflight || options.recovery != "" {
 		t.Fatalf("valid lifecycle request %v: %+v %v", args, options, err)
 	}
-	for _, extra := range [][]string{{"--preflight", "--json"}, {"--preflight"}, {"--json"}, {"--recover", "disable-phone-access"}, {"--disable-phone-access"}, {"--repair-and-continue"}, {"--unregister-services"}} {
+	for _, extra := range [][]string{{"--preflight", "--json"}, {"--preflight"}, {"--json"}, {"--recover", "repair-service"}, {"--disable-phone-access"}, {"--repair-and-continue"}, {"--unregister-services"}} {
 		if _, err := installParseOptions(append(slices.Clone(args), extra...)); err == nil {
 			t.Fatal("invalid lifecycle combination accepted", args, extra)
 		}
@@ -454,42 +454,6 @@ func TestManagedLifecycleIncompleteUnregistrationPreservesAppAndMetadata(t *test
 		if _, err := os.Stat(filepath.Join(i.root, filename)); err != nil {
 			t.Fatal("incomplete unregistration retired custody", filename, err)
 		}
-	}
-}
-
-func TestManagedRemovalPreservesPueueImportAndSlotForReinstall(t *testing.T) {
-	m := managedTestFixture(t)
-	m.legacy(t)
-	i := m.installer
-	filename := filepath.Join(i.launch, "io.went.agent-resources.plist")
-	definition, err := readBundlePlist(filename)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(definition, "EnvironmentVariables")
-	if err := i.writePlist(filename, definition); err != nil {
-		t.Fatal(err)
-	}
-	m.tasks["41"] = Object{"id": 41, "status": Object{"Done": Object{"result": "Success"}}}
-	managedRemovalTarget(i)
-	if err := m.run(t); err != nil {
-		t.Fatal(err)
-	}
-	for _, filename := range []string{filepath.Join(i.state, "legacy-queue-import.json"), filepath.Join(i.state, "legacy-slot.json"), filepath.Join(i.root, "agent_heavy.py"), filepath.Join(i.root, ".venv/bin/python")} {
-		if _, err := os.Stat(filename); err != nil {
-			t.Fatal("removal lost legacy retry state", filename, err)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(i.home, ".local/bin/agent-heavy")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("removal published a wrapper", err)
-	}
-	i.unregisterServices = false
-	if err := m.run(t); err != nil {
-		t.Fatal("reinstall after Pueue removal", err)
-	}
-	legacy, err := ReadPrivate(filepath.Join(i.state, "legacy-queue-import.json"))
-	if err != nil || obj(obj(legacy["tasks"])["41"]) == nil {
-		t.Fatal("reinstall lost completed legacy history", legacy, err)
 	}
 }
 

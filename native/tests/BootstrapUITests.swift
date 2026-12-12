@@ -119,8 +119,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let fixture = try BootstrapFixture(parent: temporary)
-        let phoneAccessBlocker = !CommandLine.arguments.contains("--generic-retry")
-        let executor = BootstrapExecutorFixture(fixture, phoneAccessBlocker: phoneAccessBlocker)
+        let executor = BootstrapExecutorFixture(fixture)
         let delegate = AppDelegate(environment: fixture.environment) { request, output in
             try await executor.execute(request, output: output)
         }
@@ -139,10 +138,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         await executor.release()
         try await waitUntil { model.phase == .failed }
         try await waitUntil { startup.menu.items.contains { $0.title == "Retry" && !$0.isHidden } }
-        let expectedFailure = phoneAccessBlocker ? model.canDisablePhoneAccess && model.message.contains("Phone access") :
-            !model.canDisablePhoneAccess && model.output.contains("Fixture service could not start")
-        try check(delegate.setupWindow == nil && expectedFailure &&
-            !model.output.contains("AGENT_QUEUE_SETUP_RECOVERY") && delegate.coordinator == nil &&
+        try check(delegate.setupWindow == nil && model.output.contains("Fixture service could not start") && delegate.coordinator == nil &&
             delegate.applicationShouldTerminate(NSApp) == .terminateNow && startup.menu.items.contains { $0.title == "Retry" && !$0.isHidden },
             "Failure stays in the menu with its diagnostic, Retry and Quit")
         try check(startup.menu.items[0].title == model.message && !startup.menu.items[1].isHidden,
@@ -303,15 +299,15 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         let waitingIssue = QueueBootstrapIssue(id: "installer-busy", title: "Another installation is running",
             detail: "Wait for the other installation to finish. Its lock and files will be preserved.",
             actions: [.init(id: "wait", title: "Wait and continue", destructive: false)])
-        let phoneIssue = QueueBootstrapIssue(id: "legacy-phone-access", title: "Phone access needs to be disabled",
-            detail: "Your credentials, configuration, and trusted certificates will be preserved. You can enable phone access again in settings after setup.",
-            actions: [.init(id: "disable-phone-access", title: "Disable phone access and continue", destructive: false)])
+        let stoppedIssue = QueueBootstrapIssue(id: "service-not-ready", title: "Queue service is stopped",
+            detail: "Start the verified installed service before continuing. Existing jobs will not be restarted automatically.",
+            actions: [.init(id: "repair-service", title: "Start verified service", destructive: false)])
         let missingIssue = QueueBootstrapIssue(id: "service-definitions-missing", title: "Restore missing background service files",
             detail: "The services are still running, but their startup files are missing. Setup can restore standard files after checking the loaded commands and installation paths. Lost custom startup settings cannot be recovered. Running services and jobs will stay active.",
             actions: [.init(id: "restore-service-definitions", title: "Restore verified service files", destructive: true)])
         let executor = BootstrapPreflightExecutorFixture(fixture,
-            report: .init(schemaVersion: 1, issues: [missingIssue, waitingIssue, phoneIssue]),
-            afterRecovery: .init(schemaVersion: 1, issues: [waitingIssue, phoneIssue]))
+            report: .init(schemaVersion: 1, issues: [missingIssue, waitingIssue, stoppedIssue]),
+            afterRecovery: .init(schemaVersion: 1, issues: [waitingIssue, stoppedIssue]))
         let delegate = AppDelegate(environment: fixture.environment) { request, output in
             try await executor.execute(request, output: output)
         }
@@ -340,7 +336,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             "Missing service files cannot be restored without confirmation")
         await model.perform(actionID: "restore-service-definitions", issueID: missingIssue.id, confirmed: true)?.value
         let restoredInstalls = await executor.installations
-        try check(model.phase == .reviewing && model.issues == [waitingIssue, phoneIssue] && restoredInstalls == 0,
+        try check(model.phase == .reviewing && model.issues == [waitingIssue, stoppedIssue] && restoredInstalls == 0,
             "Confirmed service file recovery preserves the setup window until other requirements are resolved")
         try snapshot(setup, name: "01-service-files-restored")
         await executor.updateAfterRecovery(.clear)
@@ -363,14 +359,14 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             "Stopping a pending preflight prevents its late result from installing")
         try snapshot(setup, name: "03-wait-stopped")
 
-        await executor.update(.init(schemaVersion: 1, issues: [phoneIssue]))
+        await executor.update(.init(schemaVersion: 1, issues: [stoppedIssue]))
         await model.start()?.value
-        await model.perform(actionID: "disable-phone-access", issueID: phoneIssue.id)?.value
+        await model.perform(actionID: "repair-service", issueID: stoppedIssue.id)?.value
         try await waitUntil { model.phase == .complete && delegate.coordinator?.windows[.queue]?.isVisible == true }
         let requests = await executor.requests
         let mutations = await executor.mutations
         try check(mutations == 2 && requests.contains(where: { $0.arguments.suffix(2) == ["--recover", "restore-service-definitions"] }) &&
-            requests.contains(where: { $0.arguments.suffix(2) == ["--recover", "disable-phone-access"] }) &&
+            requests.contains(where: { $0.arguments.suffix(2) == ["--recover", "repair-service"] }) &&
             delegate.setupWindow == nil && runsFixture(delegate.coordinator),
             "Explicit preflight recovery refreshes requirements, verifies installation, and continues simulated queue startup")
         guard let queue = delegate.coordinator?.windows[.queue] else { throw ClientError.message("Preflight recovery did not open its simulated queue") }
@@ -410,11 +406,11 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         let missing = QueueBootstrapIssue(id: "service-definitions-missing", title: "Restore missing background service files",
             detail: "The existing services and jobs will stay active while their verified startup files are restored.",
             actions: [.init(id: "restore-service-definitions", title: "Restore verified service files", destructive: true)])
-        let phone = QueueBootstrapIssue(id: "legacy-phone-access", title: "Phone access needs to be disabled",
-            detail: "Credentials and trusted certificates are preserved. Phone access can be enabled again after setup.",
-            actions: [.init(id: "disable-phone-access", title: "Disable phone access and continue", destructive: false)])
+        let stopped = QueueBootstrapIssue(id: "service-not-ready", title: "Queue service is stopped",
+            detail: "Start the verified installed service before continuing. Existing jobs will not be restarted automatically.",
+            actions: [.init(id: "repair-service", title: "Start verified service", destructive: false)])
         let executor = BootstrapPreflightExecutorFixture(fixture,
-            report: .init(schemaVersion: 1, issues: [busy, missing, phone]))
+            report: .init(schemaVersion: 1, issues: [busy, missing, stopped]))
         await executor.holdRepairWaiting(true)
         let delegate = AppDelegate(environment: fixture.environment) { request, output in
             try await executor.execute(request, output: output)
@@ -458,7 +454,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         let requests = await executor.requests
         let installs = await executor.installations
         try check(installs == 1 && !requests.contains { $0.arguments.contains("--recover") } &&
-            requests.filter { $0.arguments.suffix(2) == ["--repair-and-continue", "--keep-custom-callback"] }.count == 1 &&
+            requests.filter { $0.arguments.suffix(1) == ["--repair-and-continue"] }.count == 1 &&
             delegate.setupWindow == nil && runsFixture(delegate.coordinator),
             "One accepted dialog runs the controller's repair once and verifies normal startup without further intervention")
         guard let queue = delegate.coordinator?.windows[.queue] else { throw ClientError.message("Approved repair did not start the simulated queue") }

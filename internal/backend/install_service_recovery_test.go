@@ -15,7 +15,7 @@ import (
 func missingServiceFixture(t *testing.T) (*installFixture, map[string]string) {
 	t.Helper()
 	f := installTestFixture(t)
-	f.legacy(t)
+	f.older(t)
 	outputs := map[string]string{}
 	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
 		p := filepath.Join(f.installer.launch, label+".plist")
@@ -26,9 +26,6 @@ func missingServiceFixture(t *testing.T) (*installFixture, map[string]string) {
 		args, err := stringsFrom(definition["ProgramArguments"])
 		if err != nil {
 			t.Fatal(err)
-		}
-		if label == "io.went.agent-heavy" {
-			args[0] = "/opt/homebrew/bin/pueued"
 		}
 		outputs[label] = fmt.Sprintf("%s/%s = {\n\tpath = %s\n\ttype = LaunchAgent\n\tprogram = %s\n\targuments = {\n\t\t%s\n\t}\n\tenvironment = {\n\t\tHOME => %s\n\t\tPATH => /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin\n\t\tXPC_SERVICE_NAME => %s\n\t}\n}\n", f.installer.domain(), label, p, args[0], strings.Join(args, "\n\t\t"), f.installer.home, label)
 		if err := os.Remove(p); err != nil {
@@ -64,7 +61,7 @@ func TestInstallerMissingServiceDefinitionsRecovery(t *testing.T) {
 	if !reflect.DeepEqual(before, installTreeWitness(t, f.installer.home)) {
 		t.Fatal("preflight mutated files")
 	}
-	if err := f.installer.recover(context.Background(), "restore-service-definitions", nil, ""); err != nil {
+	if err := f.installer.recover(context.Background(), "restore-service-definitions", nil); err != nil {
 		t.Fatal(err)
 	}
 	for label := range outputs {
@@ -128,7 +125,7 @@ func TestInstallerMissingServiceDefinitionsRejectUnowned(t *testing.T) {
 			if !reflect.DeepEqual(before, installTreeWitness(t, f.installer.home)) {
 				t.Fatal("rejected preflight changed files")
 			}
-			if err := f.installer.recover(context.Background(), "restore-service-definitions", nil, ""); err == nil {
+			if err := f.installer.recover(context.Background(), "restore-service-definitions", nil); err == nil {
 				t.Fatal("unsafe restoration accepted")
 			}
 			// Recovery may create private coordination locks, but no service definition.
@@ -173,11 +170,11 @@ func TestInstallerMissingServiceDefinitionsLoadedEnvironment(t *testing.T) {
 				output = strings.Replace(output, "\t\tPATH => /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin\n", "", 1)
 				output = strings.Replace(output, "\tenvironment = {", "\tdefault environment = {\n\t\tPATH => /unreviewed/bin\n\t}\n\tenvironment = {", 1)
 			case "argument-whitespace":
-				output = strings.Replace(output, "\t\t--config\n", "\t\t--config \n", 1)
+				output = strings.Replace(output, "\t\tdaemon\n", "\t\tdaemon \n", 1)
 			case "argument-leading-space":
-				output = strings.Replace(output, "\t\t--config\n", "\t\t --config\n", 1)
+				output = strings.Replace(output, "\t\tdaemon\n", "\t\t daemon\n", 1)
 			case "argument-leading-tab":
-				output = strings.Replace(output, "\t\t--config\n", "\t\t\t--config\n", 1)
+				output = strings.Replace(output, "\t\tdaemon\n", "\t\t\tdaemon\n", 1)
 			case "argument-empty":
 				output = strings.Replace(output, "\targuments = {", "\targuments = {\n\t\t", 1)
 			case "home-whitespace":
@@ -191,7 +188,7 @@ func TestInstallerMissingServiceDefinitionsLoadedEnvironment(t *testing.T) {
 				t.Fatalf("unexpected offer %v for %s", offered, kind)
 			}
 			if offered {
-				if err := f.installer.recover(context.Background(), installRestoreServices, nil, ""); err != nil {
+				if err := f.installer.recover(context.Background(), installRestoreServices, nil); err != nil {
 					t.Fatal(err)
 				}
 				value, err := readBundlePlist(filepath.Join(f.installer.launch, label+".plist"))
@@ -211,6 +208,9 @@ func TestInstallerMissingServiceDefinitionsLoadedEnvironment(t *testing.T) {
 
 func TestInstallerMissingServiceDefinitionsRequiresLaunchDirectory(t *testing.T) {
 	f, _ := missingServiceFixture(t)
+	if err := os.Remove(filepath.Join(f.installer.launch, "io.went.agent-queue.plist")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(f.installer.launch); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestInstallerMissingServiceDefinitionsRequiresLaunchDirectory(t *testing.T)
 	if !reflect.DeepEqual(before, installTreeWitness(t, f.installer.home)) {
 		t.Fatal("preflight created the missing launch directory")
 	}
-	if err := f.installer.recover(context.Background(), installRestoreServices, nil, ""); err == nil {
+	if err := f.installer.recover(context.Background(), installRestoreServices, nil); err == nil {
 		t.Fatal("recovery accepted a missing launch directory")
 	}
 	if _, err := os.Lstat(f.installer.launch); !os.IsNotExist(err) {
@@ -235,7 +235,7 @@ func TestInstallerMissingServiceDefinitionsRemoteAndExisting(t *testing.T) {
 			f, outputs := missingServiceFixture(t)
 			if kind == "all-three" || kind == "missing-remote-state" {
 				label := "io.went.agent-remote"
-				args := []string{filepath.Join(f.installer.root, "remote/.venv/bin/python"), filepath.Join(f.installer.root, "remote/control.py"), "serve"}
+				args := []string{filepath.Join(f.installer.root, "bin/agent-remote"), "serve"}
 				outputs[label] = fmt.Sprintf("%s/%s = {\n\tpath = %s\n\ttype = LaunchAgent\n\tprogram = %s\n\targuments = {\n\t\t%s\n\t}\n\tenvironment = {\n\t\tHOME => %s\n\t\tPATH => /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin\n\t}\n}\n", f.installer.domain(), label, filepath.Join(f.installer.launch, label+".plist"), args[0], strings.Join(args, "\n\t\t"), f.installer.home)
 				f.loaded[label] = true
 				if err := os.Mkdir(filepath.Join(f.installer.state, "remote"), 0700); err != nil {
@@ -248,7 +248,7 @@ func TestInstallerMissingServiceDefinitionsRemoteAndExisting(t *testing.T) {
 				}
 			} else {
 				filename := filepath.Join(f.installer.launch, "io.went.agent-resources.plist")
-				value := Object{"Label": "io.went.agent-resources", "ProgramArguments": []string{filepath.Join(f.installer.root, ".venv/bin/python"), filepath.Join(f.installer.root, "agent_heavy.py"), "scheduler"}}
+				value := Object{"Label": "io.went.agent-resources", "ProgramArguments": []string{filepath.Join(f.installer.root, "bin/agent-heavy"), "scheduler"}}
 				if kind == "existing-custom" {
 					value["ProgramArguments"] = []string{"/custom", "scheduler"}
 				}
@@ -269,7 +269,7 @@ func TestInstallerMissingServiceDefinitionsRemoteAndExisting(t *testing.T) {
 			if !reflect.DeepEqual(before, installTreeWitness(t, f.installer.launch)) {
 				t.Fatal("preflight changed plists")
 			}
-			err := f.installer.recover(context.Background(), installRestoreServices, nil, "")
+			err := f.installer.recover(context.Background(), installRestoreServices, nil)
 			if (err == nil) != eligible {
 				t.Fatalf("unexpected recovery result %v", err)
 			}
@@ -288,8 +288,8 @@ func TestInstallerMissingServiceDefinitionsRemoteAndExisting(t *testing.T) {
 				}
 				f.installer.automaticSetup = true
 				after := f.installer.preflight(context.Background())
-				if offersServiceRestore(after) || !preflightIDs(after)["legacy-phone-access"] {
-					t.Fatalf("did not advance to phone migration choice: %+v", after)
+				if offersServiceRestore(after) {
+					t.Fatalf("restoration offered again: %+v", after)
 				}
 			}
 		})
@@ -326,7 +326,7 @@ func TestInstallerMissingServiceDefinitionsRechecksAndPreservesRaceWinner(t *tes
 				}
 				return original(label)
 			}
-			if err := f.installer.recover(context.Background(), installRestoreServices, nil, ""); err == nil {
+			if err := f.installer.recover(context.Background(), installRestoreServices, nil); err == nil {
 				t.Fatal("stale service or concurrent file accepted")
 			}
 			if _, err := os.Lstat(filepath.Join(f.installer.launch, "io.went.agent-heavy.plist")); !os.IsNotExist(err) {
@@ -361,7 +361,7 @@ func TestInstallerMissingServiceDefinitionsRestrictiveUmask(t *testing.T) {
 	previous := unix.Umask(0777)
 	func() {
 		defer unix.Umask(previous)
-		if err := f.installer.recover(context.Background(), installRestoreServices, nil, ""); err != nil {
+		if err := f.installer.recover(context.Background(), installRestoreServices, nil); err != nil {
 			t.Fatal(err)
 		}
 	}()

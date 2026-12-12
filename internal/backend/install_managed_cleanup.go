@@ -30,7 +30,7 @@ func (install *installer) recoverManagedCleanup(ctx context.Context, id int) err
 	if status != "Done" {
 		return errors.New("Only a completed managed job can be cleaned during installation")
 	}
-	gate := install.recoveryGate(nil)
+	gate := install.recoveryGate()
 	gate.controlContext = ctx
 	gate.queueControl = func(operation string, _ Object) (Object, error) {
 		if operation != "snapshot" {

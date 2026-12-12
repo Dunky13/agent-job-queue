@@ -427,8 +427,7 @@ func (c *controller) processBirth(pid int) (string, error) {
 	if !present || census.IsZombie(process.State) {
 		return "", nil
 	}
-	// Keep ps's internal spacing so pre-migration Python process records remain
-	// recognizable during an upgrade and can be stopped safely.
+	// Keep ps's internal spacing: retained process records compare it byte for byte.
 	return process.RawBirth, nil
 }
 

@@ -18,21 +18,18 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
 	"golang.org/x/sys/unix"
-	"gopkg.in/yaml.v3"
 	"howett.net/plist"
 )
 
 type managedPlan struct {
-	previous              *appservices.Installation
-	statuses              map[string]string
-	legacy                map[string]Object
-	loaded                map[string]bool
-	orphanedMenu          bool
-	node                  *yaml.Node
-	python, pueue, remote bool
-	remoteCleanup         bool
-	live                  *managedLiveUpgrade
-	relocation            *managedRelocation
+	previous      *appservices.Installation
+	statuses      map[string]string
+	legacy        map[string]Object
+	loaded        map[string]bool
+	remote        bool
+	remoteCleanup bool
+	live          *managedLiveUpgrade
+	relocation    *managedRelocation
 }
 
 func (install *installer) managedStatus(ctx context.Context, app, service string) (string, error) {
@@ -255,9 +252,6 @@ func (install *installer) managedDrain(ctx context.Context, p *managedPlan) erro
 	if appRunning {
 		return install.managedRunningAppDrained(ctx)
 	}
-	if p.pueue {
-		return nil
-	} // queueMigration already applies the Pueue drain and cleanup gates.
 	if live, err := install.resumeManagedLive(ctx, p); err != nil {
 		return err
 	} else if live != nil {
@@ -481,8 +475,8 @@ func (install *installer) planManaged(ctx context.Context) (*managedPlan, error)
 	if stale, err := install.managedStaleInstallation(ctx, p.previous); err != nil {
 		return nil, err
 	} else if stale {
-		// The managed runtime was installed before, so legacy migrations stay
-		// complete. Setup adopts this bundle and rewrites the location record.
+		// The managed runtime was installed before, so this is not a first
+		// setup. Setup adopts this bundle and rewrites the location record.
 		p.previous = &appservices.Installation{SchemaVersion: 1, App: install.app, ServiceManagement: true}
 	}
 	if p.previous != nil {
@@ -498,27 +492,6 @@ func (install *installer) planManaged(ctx context.Context) (*managedPlan, error)
 	}
 	if err := install.managedPublicationAccess(); err != nil {
 		return nil, err
-	}
-	if exists, err := pathExists(filepath.Join(install.config, "pueue.yml")); err != nil {
-		return nil, err
-	} else if exists {
-		p.node, err = installConfig(filepath.Join(install.config, "pueue.yml"))
-		if err != nil {
-			return nil, err
-		}
-		callback, err := installConfigCallback(p.node)
-		if err != nil {
-			return nil, err
-		}
-		if !install.standardCleanupCallback(callback) {
-			if !install.automaticSetup || p.previous == nil {
-				return nil, errInstallCustomCallback
-			}
-			// The managed Go runtime never executes Pueue callbacks. Preserve
-			// an obsolete customized config byte-for-byte instead of treating
-			// it as a legacy service or rewriting inactive operator settings.
-			p.node = nil
-		}
 	}
 	if install.serviceSlot, err = install.validateServices(); err != nil {
 		return nil, err
@@ -552,24 +525,7 @@ func (install *installer) planManaged(ctx context.Context) (*managedPlan, error)
 			}
 		} else {
 			if label == "io.went.agent-queue" {
-				// Historical Homebrew removal deleted this plist without bootout.
-				// Accept only the exact canonical old open command, including its
-				// real executable. A matching label alone establishes no custody.
-				if p.previous != nil {
-					return nil, errors.New("Loaded menu launch service has no owned definition")
-				}
-				for _, app := range []string{install.app, filepath.Join(install.home, "Applications/Agent Queue.app"), "/Applications/Agent Queue.app"} {
-					arguments := []string{"/usr/bin/open", "-a", app}
-					if installLoadedServiceProgramMatches(output, "/usr/bin/open", arguments) {
-						p.legacy[label] = Object{"Label": label, "ProgramArguments": arguments}
-						p.orphanedMenu = true
-						break
-					}
-				}
-				if !p.orphanedMenu {
-					return nil, errors.New("Loaded menu launch service has no owned canonical command")
-				}
-				continue
+				return nil, errors.New("The old menu launch service is still loaded without its definition. Log out or restart your Mac, then open Agent Queue again")
 			}
 			// A pending retry can have registered the bundle before metadata was
 			// published. The signed target plus exact loaded argv establishes ownership.
@@ -611,25 +567,6 @@ func (install *installer) planManaged(ctx context.Context) (*managedPlan, error)
 				}
 			}
 			p.statuses[service] = status
-		}
-	}
-	if p.previous != nil {
-		p.python, err = pathExists(filepath.Join(install.root, "agent_heavy.py"))
-	} else {
-		p.python, err = install.pythonMigration(ctx, p.node)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if p.python {
-		if err := install.validateRetirement(); err != nil {
-			return nil, err
-		}
-	}
-	if p.previous == nil {
-		p.pueue, err = install.queueMigration(ctx, p.node)
-		if err != nil {
-			return nil, err
 		}
 	}
 	p.remote, err = install.remoteEnabled()
@@ -675,13 +612,6 @@ func (install *installer) planManaged(ctx context.Context) (*managedPlan, error)
 	}
 	if err := install.managedDrain(ctx, p); err != nil {
 		return nil, err
-	}
-	if p.previous == nil && (p.pueue || p.python) {
-		report := installPreflightReport{}
-		install.preflightLegacyProcesses(ctx, &report, true)
-		if len(report.Issues) != 0 {
-			return nil, errors.New(report.Issues[0].Detail)
-		}
 	}
 	return p, nil
 }
@@ -841,46 +771,33 @@ func (install *installer) stopManagedLegacy(ctx context.Context, p *managedPlan)
 			}
 		}
 	}
-	if p.pueue || p.python && !install.embeddedDefinition() {
-		if err := install.stopLegacy(ctx, p.node); err != nil {
+	for _, label := range []string{"io.went.agent-resources", "io.went.agent-heavy"} {
+		if p.legacy[label] == nil || !p.loaded[label] {
+			continue
+		}
+		current, err := readBundlePlist(filepath.Join(install.launch, label+".plist"))
+		if err != nil {
 			return err
 		}
-	} else {
-		for _, label := range []string{"io.went.agent-resources", "io.went.agent-heavy"} {
-			if p.legacy[label] == nil || !p.loaded[label] {
-				continue
-			}
-			current, err := readBundlePlist(filepath.Join(install.launch, label+".plist"))
-			if err != nil {
-				return err
-			}
-			if !reflect.DeepEqual(current, p.legacy[label]) {
-				return errors.New("Legacy definition changed before shutdown; no uncertain process was stopped")
-			}
-			output, loaded, err := install.inspectService(ctx, label)
-			if err != nil {
-				return err
-			}
-			if !loaded {
-				continue
-			}
-			arguments, err := stringsFrom(current["ProgramArguments"])
-			if err != nil || !installLoadedServiceMatches(output, arguments) {
-				return errors.New("Loaded legacy ownership changed before shutdown; no uncertain process was stopped")
-			}
-			if err := install.loginServices().Bootout(ctx, label); err != nil {
-				return err
-			}
+		if !reflect.DeepEqual(current, p.legacy[label]) {
+			return errors.New("Legacy definition changed before shutdown; no uncertain process was stopped")
+		}
+		output, loaded, err := install.inspectService(ctx, label)
+		if err != nil {
+			return err
+		}
+		if !loaded {
+			continue
+		}
+		arguments, err := stringsFrom(current["ProgramArguments"])
+		if err != nil || !installLoadedServiceMatches(output, arguments) {
+			return errors.New("Loaded legacy ownership changed before shutdown; no uncertain process was stopped")
+		}
+		if err := install.loginServices().Bootout(ctx, label); err != nil {
+			return err
 		}
 	}
 	if p.legacy["io.went.agent-queue"] != nil && p.loaded["io.went.agent-queue"] {
-		if p.orphanedMenu {
-			if exists, err := pathExists(filepath.Join(install.launch, "io.went.agent-queue.plist")); err != nil {
-				return err
-			} else if exists {
-				return errors.New("Menu definition reappeared before shutdown; review its ownership")
-			}
-		}
 		output, loaded, err := install.inspectService(ctx, "io.went.agent-queue")
 		if err != nil {
 			return err
@@ -902,9 +819,6 @@ func (install *installer) stopManagedLegacy(ctx context.Context, p *managedPlan)
 		// Re-read before removing: never unlink a definition replaced by another operator.
 		filename := filepath.Join(install.launch, label+".plist")
 		current, err := readBundlePlist(filename)
-		if p.orphanedMenu && label == "io.went.agent-queue" && errors.Is(err, os.ErrNotExist) {
-			continue
-		}
 		if err != nil {
 			return err
 		}
@@ -1062,13 +976,7 @@ func (install *installer) managedWrappers() (map[string][]byte, error) {
 			return nil, err
 		}
 		legacy := []byte("#!/bin/sh\nexec \"$HOME/.local/share/agent-heavy/bin/" + name + "\" \"$@\"\n")
-		pythonModule := "agent_heavy.py"
-		if name == "agent-remote" {
-			pythonModule = "remote/control.py"
-		}
-		// Exact wrappers shipped before the Go migration (452f076's parent).
-		python := []byte("#!/bin/sh\nset -eu\nroot=\"${HOME:?}/.local/share/agent-heavy\"\nexec \"$root/.venv/bin/python\" \"$root/" + pythonModule + "\" \"$@\"\n")
-		if !bytes.Equal(raw, install.managedWrapper(name)) && !bytes.Equal(raw, legacy) && !bytes.Equal(raw, python) && !bytes.Equal(raw, recorded[name]) {
+		if !bytes.Equal(raw, install.managedWrapper(name)) && !bytes.Equal(raw, legacy) && !bytes.Equal(raw, recorded[name]) {
 			return nil, fmt.Errorf("CLI wrapper %s is customized; it was left in place", name)
 		}
 		wrappers[filename] = raw
@@ -1450,22 +1358,6 @@ func (install *installer) quiesceManaged(ctx context.Context, p *managedPlan) er
 			return err
 		}
 	}
-	if p.pueue {
-		snapshot, err := install.legacySnapshot(ctx, p.node, false)
-		if err != nil {
-			return err
-		}
-		if err := installRequireDrained(obj(snapshot["tasks"])); err != nil {
-			return err
-		}
-		data, err := json.Marshal(snapshot)
-		if err != nil {
-			return err
-		}
-		if err := installAtomic(filepath.Join(install.state, "legacy-queue-import.json"), data, 0600); err != nil {
-			return err
-		}
-	}
 	if install.serviceSlot != "" {
 		data, _ := json.Marshal(Object{"slot": install.serviceSlot})
 		filename := filepath.Join(install.state, "legacy-slot.json")
@@ -1484,44 +1376,6 @@ func (install *installer) quiesceManaged(ctx context.Context, p *managedPlan) er
 	return install.managedStopped(ctx)
 }
 
-// Disabling phone access only unblocks an upgrade that must still wait for the
-// queue to drain, so doing it earlier would only cut phone control of live jobs.
-func (install *installer) requirePhoneAccessDrained(ctx context.Context, node *yaml.Node) error {
-	if install.embeddedDefinition() {
-		snapshot, err := install.managedSnapshot(ctx)
-		if err != nil {
-			return err
-		}
-		if obj(snapshot["tasks"]) == nil {
-			return errors.New("Invalid queue snapshot during phone access recovery")
-		}
-		if err := installRequireDrained(obj(snapshot["tasks"])); err != nil {
-			return err
-		}
-	} else {
-		if node == nil {
-			return errors.New("Cannot inspect the legacy queue without its dedicated configuration")
-		}
-		output, loaded, err := install.inspectService(ctx, "io.went.agent-heavy")
-		if err != nil {
-			return err
-		}
-		if loaded {
-			if err := install.matchQueueService(output); err != nil {
-				return err
-			}
-		}
-		tasks, err := install.tasks(ctx, node, loaded)
-		if err != nil {
-			return err
-		}
-		if err := installRequireDrained(tasks); err != nil {
-			return err
-		}
-	}
-	return install.requireLegacyCleanup()
-}
-
 func (install *installer) executeManaged(ctx context.Context) error {
 	if err := install.managedPublicationAccess(); err != nil {
 		return err
@@ -1531,29 +1385,7 @@ func (install *installer) executeManaged(ctx context.Context) error {
 		return err
 	}
 	if _, err := install.planManaged(ctx); err != nil {
-		if !errors.Is(err, errInstallLegacyPhoneAccess) || !install.disablePhoneAccess {
-			return err
-		}
-		// Explicit recovery remains ownership-checked and cannot precede drain.
-		if err := install.validateRetirement(); err != nil {
-			return err
-		}
-		node, err := installConfig(filepath.Join(install.config, "pueue.yml"))
-		if err != nil {
-			return err
-		}
-		if err := install.validatePhoneAccessRecovery(ctx); err != nil {
-			return err
-		}
-		if err := install.requirePhoneAccessDrained(ctx, node); err != nil {
-			return err
-		}
-		if err := install.runRemote(ctx, "disable"); err != nil {
-			return err
-		}
-		if _, err := install.planManaged(ctx); err != nil {
-			return err
-		}
+		return err
 	}
 	for _, directory := range []string{install.root, install.state, install.config, filepath.Join(install.home, ".local/bin"), filepath.Join(install.state, "remote")} {
 		if err := installDirectory(directory); err != nil {
@@ -1639,27 +1471,6 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	if err := install.managedSupport(); err != nil {
 		return err
 	}
-	if p.node != nil {
-		current, err := installConfigCallback(p.node)
-		if err != nil {
-			return err
-		}
-		if !install.standardCleanupCallback(current) && current != installQuote(filepath.Join(install.home, ".local/bin/agent-heavy"))+" cleanup {{ id }}" {
-			return errors.New("Custom cleanup callback cannot be silently changed during managed migration")
-		}
-		callback := installYAMLValue(installYAMLValue(p.node, "daemon"), "callback")
-		if callback == nil {
-			return errors.New("Missing migration callback")
-		}
-		callback.Value = installQuote(filepath.Join(install.home, ".local/bin/agent-heavy")) + " cleanup {{ id }}"
-		data, err := yaml.Marshal(p.node)
-		if err != nil {
-			return err
-		}
-		if err := installAtomic(filepath.Join(install.config, "pueue.yml"), data, 0600); err != nil {
-			return err
-		}
-	}
 	metadata, err := json.MarshalIndent(appservices.Installation{SchemaVersion: 1, App: install.app, ServiceManagement: true}, "", "  ")
 	if err != nil {
 		return err
@@ -1671,11 +1482,6 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	loginPending, err := install.managedActivate(ctx, published, supervised)
 	if err != nil {
 		return err
-	}
-	if p.python {
-		if err := install.removeLegacy(); err != nil {
-			return err
-		}
 	}
 	if err := remote.Close(); err != nil {
 		return err
@@ -1937,21 +1743,12 @@ func (install *installer) preflightManaged(ctx context.Context, report installPr
 					break
 				}
 				report.add("pending-cleanup", "Finishing completed queue cleanup", err.Error(), install.state, "wait")
-				install.preflightCleanupJobs(&report, true, obj(snapshot["tasks"]))
+				install.preflightCleanupJobs(&report, obj(snapshot["tasks"]))
 				break
 			}
-			return install.preflightLegacy(ctx, report)
-		case errors.Is(err, errInstallCustomCallback), errors.Is(err, errInstallLegacyPhoneAccess):
-			return install.preflightLegacy(ctx, report)
+			return install.preflightServices(ctx, report)
 		case errors.As(err, &drain):
-			install.preflightJobs(&report, drain.tasks, false)
-			for i := range report.Issues {
-				if report.Issues[i].ID == "legacy-jobs" {
-					report.Issues[i].ID = "managed-jobs"
-					report.Issues[i].Title = "Waiting for queue jobs"
-					report.Issues[i].Detail = "Existing jobs continue while setup waits. Installation will resume automatically once the queue is drained. Paused or stashed jobs require an operator decision."
-				}
-			}
+			install.preflightJobs(&report, drain.tasks)
 		default:
 			report.add("managed-setup-blocked", "Review managed service setup", err.Error(), install.app, "download-release", "reveal", "wait")
 		}

@@ -81,7 +81,7 @@ func TestInstallerRecoveryRejectsSymlinkedExecutableParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.calls = nil
-	if err := f.installer.recover(context.Background(), "repair-service", nil, ""); err == nil {
+	if err := f.installer.recover(context.Background(), "repair-service", nil); err == nil {
 		t.Fatal("recovery started an executable through a symlinked parent")
 	}
 	for _, args := range f.calls {
@@ -91,64 +91,21 @@ func TestInstallerRecoveryRejectsSymlinkedExecutableParent(t *testing.T) {
 	}
 }
 
-func TestInstallerPreflightExplainsLegacyStateWithoutConfiguration(t *testing.T) {
-	f := installTestFixture(t)
-	f.legacy(t)
-	if err := os.Remove(filepath.Join(f.installer.root, "agent_heavy.py")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(f.installer.config, "pueue.yml")); err != nil {
-		t.Fatal(err)
-	}
-	integrationTestWrite(t, filepath.Join(f.installer.state, "pueue/state.json"), mustMetadataJSON(t, f.snapshot()))
-	report := f.installer.preflightLegacy(context.Background(), installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}})
-	if !preflightIDs(report)["configuration-missing"] {
-		t.Fatal("retained legacy state received no configuration recovery guidance")
-	}
-}
-
-func TestInstallerPreflightSuppressesJobsBlockedByCustomCallback(t *testing.T) {
-	f := installTestFixture(t)
-	f.legacy(t)
-	f.tasks = Object{"7": Object{"id": 7, "status": Object{"Queued": Object{}}}}
-	configuration := f.installer.freshConfig()
-	configuration["daemon"].(Object)["callback"] = "custom-hook {{ id }}"
-	integrationTestWrite(t, filepath.Join(f.installer.config, "pueue.yml"), mustMetadataJSON(t, configuration))
-	integrationTestWrite(t, filepath.Join(f.installer.state, "receipts/8.json"), []byte(`{"task_id":8,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
-	report := f.installer.preflight(context.Background())
-	for _, issue := range report.Issues {
-		for _, action := range issue.Actions {
-			if action.ID == "cancel-job" || action.ID == "cleanup-job" {
-				t.Fatal("custom callback report offers a permanently ineligible job recovery")
-			}
-		}
-	}
-	if _, err := os.Stat(filepath.Join(f.installer.state, "receipts/8.json")); errors.Is(err, os.ErrNotExist) {
-		t.Fatal("receipt lost")
-	}
-}
-
 func TestInstallerPreflightOnlyOffersCleanupForCompletedJobs(t *testing.T) {
 	f := installTestFixture(t)
-	f.legacy(t)
-	f.tasks = Object{
+	tasks := Object{
 		"7": Object{"id": 7, "status": Object{"Running": Object{}}},
 		"8": Object{"id": 8, "status": Object{"Done": Object{"result": "Success"}}},
 	}
-	integrationTestWrite(t, filepath.Join(f.installer.config, "remote.json"), []byte(`{"enabled":true}`))
 	for _, id := range []string{"7", "8", "9"} {
 		integrationTestWrite(t, filepath.Join(f.installer.state, "receipts", id+".json"), []byte(`{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
 	}
-	report := f.installer.preflight(context.Background())
-	for _, issue := range report.Issues {
-		if issue.ID == "pending-cleanup" {
-			if len(issue.Jobs) != 1 || issue.Jobs[0].ID != 8 {
-				t.Fatal("cleanup includes active or missing tasks", issue.Jobs)
-			}
-			return
-		}
+	report := installPreflightReport{}
+	report.add("pending-cleanup", "Cleanup", "Detail", "", "wait")
+	f.installer.preflightCleanupJobs(&report, tasks)
+	if jobs := report.Issues[0].Jobs; len(jobs) != 1 || jobs[0].ID != 8 {
+		t.Fatal("cleanup includes active or missing tasks", jobs)
 	}
-	t.Fatal("pending cleanup issue missing")
 }
 
 // Nothing in an invalid bundle can be trusted, so preflight reviews the existing
@@ -158,8 +115,7 @@ func TestInstallerPreflightReviewsStateBesideAnInvalidBundle(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			f := installTestFixture(t)
 			i := f.installer
-			f.legacy(t)
-			integrationTestWrite(t, filepath.Join(i.config, "remote.json"), []byte(`{"enabled":true}`))
+			f.older(t)
 			if kind == "unmarked" {
 				info, err := readBundlePlist(filepath.Join(i.app, "Contents/Info.plist"))
 				if err != nil {
@@ -178,7 +134,7 @@ func TestInstallerPreflightReviewsStateBesideAnInvalidBundle(t *testing.T) {
 			f.calls = nil
 			report := i.preflight(context.Background())
 			ids := preflightIDs(report)
-			if !ids["payload-invalid"] || !ids["legacy-phone-access"] || ids["managed-setup-blocked"] {
+			if !ids["payload-invalid"] || !ids["service-not-ready"] || ids["managed-setup-blocked"] {
 				t.Fatalf("invalid bundle did not get the detailed review: %+v", report)
 			}
 			wantMove := kind != "unmarked"
@@ -195,7 +151,7 @@ func TestInstallerPreflightReviewsStateBesideAnInvalidBundle(t *testing.T) {
 	}
 }
 
-func TestInstallerPreflightLegacyDiagnostics(t *testing.T) {
+func TestInstallerPreflightServiceDiagnostics(t *testing.T) {
 	failing := func(f *installFixture, label, output string) {
 		original := f.services.print
 		f.services.print = func(asked string) ([]byte, error) {
@@ -228,9 +184,6 @@ func TestInstallerPreflightLegacyDiagnostics(t *testing.T) {
 		"remote busy": {func(t *testing.T, f *installFixture) {
 			holdInstallLock(t, filepath.Join(f.installer.state, "remote"), "control.lock")
 		}, "Phone access settings are changing", false},
-		"invalid configuration": {func(t *testing.T, f *installFixture) {
-			integrationTestWrite(t, filepath.Join(f.installer.config, "pueue.yml"), []byte("daemon: [unterminated"))
-		}, "Review queue configuration", false},
 		"customized service": {func(t *testing.T, f *installFixture) {
 			if err := f.installer.writePlist(filepath.Join(f.installer.launch, "io.went.agent-resources.plist"), Object{"Label": "io.went.agent-resources", "ProgramArguments": []string{"/custom/controller"}}); err != nil {
 				t.Fatal(err)
@@ -239,22 +192,6 @@ func TestInstallerPreflightLegacyDiagnostics(t *testing.T) {
 		"loaded service differs": {func(t *testing.T, f *installFixture) {
 			failing(f, "io.went.agent-resources", foreign)
 		}, "Review loaded background service ownership", false},
-		"queue inspection fails": {func(t *testing.T, f *installFixture) {
-			failing(f, "io.went.agent-heavy", "")
-		}, "Cannot inspect the old queue service", false},
-		"loaded queue changes": {func(t *testing.T, f *installFixture) {
-			original := f.services.print
-			reads := 0
-			f.services.print = func(label string) ([]byte, error) {
-				if label == "io.went.agent-heavy" {
-					// Finding missing definitions and checking loaded services read it first.
-					if reads++; reads > 2 {
-						return []byte(foreign), nil
-					}
-				}
-				return original(label)
-			}
-		}, "Review loaded queue ownership", false},
 		"phone inspection fails": {func(t *testing.T, f *installFixture) {
 			failing(f, "io.went.agent-remote", "")
 		}, "Cannot inspect phone access service", false},
@@ -267,13 +204,13 @@ func TestInstallerPreflightLegacyDiagnostics(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := installTestFixture(t)
-			f.legacy(t)
+			f.older(t)
 			if err := os.MkdirAll(filepath.Join(f.installer.state, "remote"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			test.prepare(t, f)
 			before := installTreeWitness(t, f.installer.home)
-			report := f.installer.preflightLegacy(context.Background(), installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}})
+			report := f.installer.preflightServices(context.Background(), installPreflightReport{SchemaVersion: 1, Issues: []installPreflightIssue{}})
 			if !slices.ContainsFunc(report.Issues, func(issue installPreflightIssue) bool { return issue.Title == test.title }) {
 				t.Fatalf("missing %q: %+v", test.title, report)
 			}

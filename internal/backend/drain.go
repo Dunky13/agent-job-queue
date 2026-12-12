@@ -347,7 +347,7 @@ func readQueueIdle(g *Gate) (queueIdleState, error) {
 	for _, raw := range tasks {
 		task := obj(raw)
 		if task == nil {
-			return queueIdleState{}, errors.New("Cannot safely inspect an existing Pueue task")
+			return queueIdleState{}, errors.New("Cannot safely inspect an existing queue task")
 		}
 		name, _, err := TaskStatus(task)
 		if err != nil {

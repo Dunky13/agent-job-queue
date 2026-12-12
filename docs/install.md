@@ -33,6 +33,34 @@ Releases from the distribution workflow are Developer ID signed, notarized and s
 
 If macOS blocks a downloaded build you trust, open **System Settings > Privacy & Security**, choose **Open Anyway** next to **Agent Queue**, and confirm. Do not clear quarantine to work around a failed verification of a release advertised as notarized. See [Apple's opening instructions](https://support.apple.com/102445).
 
+## Remove a pre-Go install
+
+The Python and Pueue versions of Agent Queue cannot be upgraded. When this version finds one, setup stops with **Remove the old install, then reinstall** and changes nothing. It recognizes one by `~/.local/share/agent-heavy/agent_heavy.py`, saved Pueue state under `~/.local/state/agent-heavy/pueue/` or a `pueued` launch agent, in an account with no Agent Queue database or installation record. Installs from any Go build upgrade as usual, including those that moved a queue off Pueue earlier.
+
+1. Let queued and running jobs finish, or cancel them. Stopping the old services ends running jobs. To list them: `pueue --config ~/.config/agent-heavy/pueue.yml status`.
+2. Quit Agent Queue. In Terminal, stop the old services and remove their definitions:
+
+   ```sh
+   for label in io.went.agent-resources io.went.agent-heavy io.went.agent-remote io.went.agent-queue; do
+     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null
+     rm -f "$HOME/Library/LaunchAgents/$label.plist"
+   done
+   ```
+
+3. Move the old data aside and remove the old command wrappers. Nothing is deleted from the data folders, which hold job history, phone access settings and certificates. A folder that already has a `.pre-go` copy stays where it is:
+
+   ```sh
+   for folder in "$HOME/.local/share/agent-heavy" "$HOME/.local/state/agent-heavy" "$HOME/.config/agent-heavy"; do
+     if [ -e "$folder" ] && [ ! -e "$folder.pre-go" ]; then mv "$folder" "$folder.pre-go"; fi
+   done
+   rm -f "$HOME/.local/bin/agent-heavy" "$HOME/.local/bin/agent-remote"
+   ```
+
+4. Move any old **Agent Queue** app in `/Applications` or `~/Applications` to the Trash.
+5. Download the DMG, drag **Agent Queue** onto **Applications** and open it. Set up phone access and [agent integration](agents.md) again.
+
+The new app does not read the `.pre-go` folders. Delete them once you no longer need them. Pueue, Python, uv and Caddy are no longer used by Agent Queue; keep or uninstall them as you like.
+
 ## Upgrading from the installer
 
 Earlier releases shipped `Agent Job Queue Installer.app`, which installed `~/Applications/Agent Queue.app` and ran the services from that copy. That location stays recorded as the managed one, and setup refuses a new copy placed anywhere else (for example `/Applications` from the new DMG) while the recorded copy exists. Either:

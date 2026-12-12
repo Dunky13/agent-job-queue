@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
 	"golang.org/x/sys/unix"
-	"gopkg.in/yaml.v3"
 )
 
 type installRecoveryAction struct {
@@ -46,26 +44,23 @@ type installPreflightIssue struct {
 }
 
 type installPreflightReport struct {
-	SchemaVersion int                     `json:"schemaVersion"`
-	Revision      string                  `json:"revision,omitempty"`
-	Issues        []installPreflightIssue `json:"issues"`
+	SchemaVersion int `json:"schemaVersion"`
+
+	Issues []installPreflightIssue `json:"issues"`
 }
 
 type installOptions struct {
 	app                string
 	preflight          bool
-	disablePhoneAccess bool
 	unregisterServices bool
 	repairAndContinue  bool
-	keepCustomCallback bool
 	recovery           string
 	jobID              *int
-	revision           string
 }
 
 func installParseOptions(args []string) (installOptions, error) {
 	options := installOptions{}
-	usage := errors.New("Usage: agent-heavy install --app-bundle ABSOLUTE_APP_PATH [--preflight --json | --recover ACTION [--job-id ID] [--expected-revision SHA] | --disable-phone-access | --repair-and-continue [--keep-custom-callback] | --unregister-services]")
+	usage := errors.New("Usage: agent-heavy install --app-bundle ABSOLUTE_APP_PATH [--preflight --json | --recover ACTION [--job-id ID] | --repair-and-continue | --unregister-services]")
 	if len(args) < 2 || args[0] != "--app-bundle" || !integrationValidPath(args[1]) || filepath.Clean(args[1]) != args[1] {
 		return options, usage
 	}
@@ -81,15 +76,12 @@ func installParseOptions(args []string) (installOptions, error) {
 		case "--preflight":
 			options.preflight = true
 		case "--json":
-		case "--disable-phone-access":
-			options.disablePhoneAccess = true
+
 		case "--unregister-services":
 			options.unregisterServices = true
 		case "--repair-and-continue":
 			options.repairAndContinue = true
-		case "--keep-custom-callback":
-			options.keepCustomCallback = true
-		case "--recover", "--job-id", "--expected-revision":
+		case "--recover", "--job-id":
 			if i+1 >= len(args) {
 				return options, usage
 			}
@@ -101,8 +93,7 @@ func installParseOptions(args []string) (installOptions, error) {
 			switch flag {
 			case "--recover":
 				options.recovery = value
-			case "--expected-revision":
-				options.revision = value
+
 			case "--job-id":
 				id, err := strconv.Atoi(value)
 				if err != nil || id < 0 {
@@ -120,29 +111,16 @@ func installParseOptions(args []string) (installOptions, error) {
 			return options, usage
 		}
 	}
-	if options.preflight != seen["--json"] || options.preflight && (options.recovery != "" || options.disablePhoneAccess) || options.recovery != "" && options.disablePhoneAccess || options.recovery == "" && (options.jobID != nil || options.revision != "") {
+	if options.preflight != seen["--json"] || options.preflight && options.recovery != "" || options.recovery == "" && options.jobID != nil {
 		return options, usage
 	}
-	if options.keepCustomCallback && !options.repairAndContinue {
+	if options.repairAndContinue && (options.preflight || options.recovery != "") {
 		return options, usage
 	}
-	if options.repairAndContinue && (options.preflight || options.recovery != "" || options.disablePhoneAccess) {
+	if options.recovery != "" && !slices.Contains([]string{"cleanup-job", "repair-service", installRestoreServices, installFinishPending}, options.recovery) {
 		return options, usage
 	}
-	if options.recovery != "" && !slices.Contains([]string{"cancel-job", "cleanup-job", "repair-service", "disable-phone-access", "reset-callback", installRestoreServices, installFinishPending}, options.recovery) {
-		return options, usage
-	}
-	if options.recovery != "" && ((options.recovery == "cancel-job" || options.recovery == "cleanup-job") != (options.jobID != nil)) {
-		return options, usage
-	}
-	if options.recovery == "reset-callback" {
-		if len(options.revision) != 64 {
-			return options, usage
-		}
-		if _, err := hex.DecodeString(options.revision); err != nil {
-			return options, usage
-		}
-	} else if options.revision != "" {
+	if options.recovery != "" && (options.recovery == "cleanup-job") != (options.jobID != nil) {
 		return options, usage
 	}
 	return options, nil
@@ -150,15 +128,14 @@ func installParseOptions(args []string) (installOptions, error) {
 
 func installAction(id string) installRecoveryAction {
 	values := map[string]installRecoveryAction{
-		"wait":                 {ID: "wait", Title: "Wait and continue"},
-		"review-jobs":          {ID: "review-jobs", Title: "Review jobs"},
-		"cancel-job":           {ID: "cancel-job", Title: "Cancel selected job", Destructive: true},
+		"wait":        {ID: "wait", Title: "Wait and continue"},
+		"review-jobs": {ID: "review-jobs", Title: "Review jobs"},
+
 		"cleanup-job":          {ID: "cleanup-job", Title: "Run verified cleanup"},
 		"repair-service":       {ID: "repair-service", Title: "Start verified service"},
 		installRestoreServices: {ID: installRestoreServices, Title: "Restore verified service files", Destructive: true},
 		installFinishPending:   {ID: installFinishPending, Title: "Finish the retained pending installation", Destructive: true},
-		"disable-phone-access": {ID: "disable-phone-access", Title: "Disable phone access and continue"},
-		"reset-callback":       {ID: "reset-callback", Title: "Back up and replace callback", Destructive: true},
+
 		"review-configuration": {ID: "review-configuration", Title: "Review configuration"},
 		"reveal":               {ID: "reveal", Title: "Show affected file"},
 		"download-release":     {ID: "download-release", Title: "Download current release"},
@@ -302,31 +279,6 @@ func (install *installer) validateLoadedServices(ctx context.Context) error {
 	return nil
 }
 
-func (install *installer) legacyInstallation(node *yaml.Node) bool {
-	if install.embeddedDefinition() {
-		return false
-	}
-	if exists, _ := pathExists(filepath.Join(install.root, "agent_heavy.py")); exists {
-		return true
-	}
-	for _, name := range []string{"state.json", "state.json.gz"} {
-		if parent, err := integrationParent(filepath.Join(install.state, "pueue", name), false); err == nil {
-			var info unix.Stat_t
-			err = unix.Fstatat(int(parent.Fd()), name, &info, unix.AT_SYMLINK_NOFOLLOW)
-			parent.Close()
-			if err == nil {
-				return true
-			}
-		}
-	}
-	if definition, err := readBundlePlist(filepath.Join(install.launch, "io.went.agent-heavy.plist")); err == nil {
-		if arguments, err := stringsFrom(definition["ProgramArguments"]); err == nil && len(arguments) > 0 && filepath.Base(arguments[0]) == "pueued" {
-			return true
-		}
-	}
-	return node != nil
-}
-
 func (install *installer) installedExecutableReady() (bool, error) {
 	filename := filepath.Join(install.root, "bin/agent-heavy")
 	parent, err := integrationParent(filename, false)
@@ -371,6 +323,14 @@ func (install *installer) preflight(ctx context.Context) installPreflightReport 
 		report.add("platform-unsupported", "macOS is required", "Agent Queue installation requires macOS.", "")
 		return report
 	}
+	var preGo *installPreGoError
+	if err := install.refusePreGo(); errors.As(err, &preGo) {
+		report.add("pre-go-install", "Remove the old install, then reinstall", preGo.Error(), preGo.trace, "download-release", "reveal")
+		return report
+	} else if err != nil {
+		report.add("configuration-invalid", "Cannot check for a pre-Go install", err.Error(), install.launch, "reveal")
+		return report
+	}
 	identity, err := install.validateBundle()
 	if err != nil {
 		var pending *installPendingError
@@ -389,7 +349,7 @@ func (install *installer) preflight(ctx context.Context) installPreflightReport 
 		report.add("payload-invalid", "Review the application package", err.Error(), install.app, actions...)
 		if install.validateMarkedBundle() != nil {
 			// Nothing in this bundle can be trusted yet, including its helpers.
-			return install.preflightLegacy(ctx, report)
+			return install.preflightServices(ctx, report)
 		}
 	}
 	install.identity = identity
@@ -408,9 +368,9 @@ func (report *installPreflightReport) addPendingInstallation(detail, path string
 	}
 }
 
-func (install *installer) preflightLegacy(ctx context.Context, report installPreflightReport) installPreflightReport {
+func (install *installer) preflightServices(ctx context.Context, report installPreflightReport) installPreflightReport {
 	privateSafe := true
-	for _, directory := range []string{install.root, filepath.Join(install.root, "bin"), install.state, filepath.Join(install.state, "pueue"), install.config, install.launch, filepath.Join(install.home, ".local/bin")} {
+	for _, directory := range []string{install.root, filepath.Join(install.root, "bin"), install.state, install.config, install.launch, filepath.Join(install.home, ".local/bin")} {
 		if err := installInspectDirectory(directory); err != nil {
 			report.add("private-path-unsafe", "Review private installation permissions", err.Error()+" No permissions or ownership were changed.", directory, "reveal")
 			privateSafe = false
@@ -430,24 +390,6 @@ func (install *installer) preflightLegacy(ctx context.Context, report installPre
 			report.add("private-path-unsafe", "Review installation coordination", err.Error(), filepath.Join(entry.directory, entry.name), "reveal")
 		} else if busy {
 			report.add(entry.id, entry.title, "Wait for the current operation to finish. Setup will recheck before making changes.", "", "wait")
-		}
-	}
-	var node *yaml.Node
-	configPath := filepath.Join(install.config, "pueue.yml")
-	if exists, err := pathExists(configPath); err != nil {
-		report.add("configuration-invalid", "Review queue configuration", err.Error(), configPath, "reveal")
-	} else if exists {
-		raw, readErr := readOwnedFile(configPath, 4*1024*1024)
-		if readErr != nil {
-			err = readErr
-		} else {
-			node, err = installDecodeConfig(raw)
-		}
-		if err != nil {
-			report.add("configuration-invalid", "Review queue configuration", err.Error()+" Restore a verified original or backup; setup will not replace it with defaults.", configPath, "review-configuration", "reveal")
-		} else {
-			hash := sha256.Sum256(raw)
-			report.Revision = hex.EncodeToString(hash[:])
 		}
 	}
 	missingDefinitions := map[string]bool{}
@@ -478,72 +420,7 @@ func (install *installer) preflightLegacy(ctx context.Context, report installPre
 			report.add("service-configuration", "Review loaded background service ownership", detail, install.launch, "reveal")
 		}
 	}
-	legacy := install.legacyInstallation(node)
-	callbackSafe := false
-	if node != nil {
-		callback, err := installConfigCallback(node)
-		callbackSafe = err == nil && install.standardCleanupCallback(callback)
-	}
-	if legacy && node == nil {
-		report.add("configuration-missing", "Restore the legacy queue configuration", "Retained legacy queue state or its service definition exists without a valid configuration. Restore a verified original or backup before migrating; setup will not guess defaults.", configPath, "review-configuration", "reveal")
-	}
-	if legacy && node != nil {
-		callback, err := installConfigCallback(node)
-		if err != nil {
-			report.add("configuration-invalid", "Review queue cleanup configuration", err.Error(), configPath, "review-configuration", "reveal")
-		} else if !install.standardCleanupCallback(callback) {
-			replacement := install.recoveryCallback()
-			detail := "The current custom callback is preserved in the configuration file. Review that file before replacing it.\n- Current custom hook (open the file to inspect)\n+ " + replacement + "\nThe original configuration will be backed up privately. Its custom hook will no longer run. Replacement is allowed only after jobs and cleanup have finished."
-			report.add("custom-callback", "Review the custom cleanup callback", detail, configPath, "review-configuration", "reveal", "reset-callback")
-		}
-	}
-	var legacyTasks Object
-	if legacy && node != nil {
-		output, loaded, err := install.inspectService(ctx, "io.went.agent-heavy")
-		if err != nil {
-			report.add("service-configuration", "Cannot inspect the old queue service", err.Error(), install.launch, "reveal")
-		} else {
-			if loaded && servicesSafe {
-				if err := install.matchQueueService(output); err != nil {
-					report.add("service-configuration", "Review loaded queue ownership", err.Error(), install.launch, "reveal")
-					servicesSafe = false
-				}
-			}
-			if !loaded || servicesSafe {
-				tasks, err := install.tasks(ctx, node, loaded)
-				if err != nil {
-					report.add("configuration-invalid", "Cannot inspect legacy jobs", err.Error(), configPath, "review-configuration", "reveal")
-				} else {
-					legacyTasks = tasks
-					install.preflightJobs(&report, tasks, loaded && callbackSafe)
-				}
-			}
-		}
-	}
-	if legacy {
-		if err := install.requireLegacyCleanup(); err != nil {
-			path := filepath.Join(install.state, "receipts")
-			var pending *installCleanupPendingError
-			if errors.As(err, &pending) {
-				path = pending.path
-			}
-			detail := err.Error() + " Review jobs in the existing queue; completed jobs can use verified cleanup when offered. Do not delete lease or receipt files."
-			actions := []string{"review-jobs", "reveal", "wait"}
-			// Native file navigation is restricted to the account or app folder.
-			// A configured external lease can be reported without offering an
-			// inert button or widening that boundary.
-			if path != install.home && !strings.HasPrefix(path, filepath.Clean(install.home)+string(filepath.Separator)) {
-				actions = []string{"review-jobs", "wait"}
-				detail += " This lease is outside your account folder. Inspect the displayed path manually; setup cannot open it automatically."
-			}
-			report.add("pending-cleanup", "Wait for queue work and cleanup", detail, path, actions...)
-			install.preflightCleanupJobs(&report, callbackSafe, legacyTasks)
-		}
-		if err := install.validateRetirement(); err != nil {
-			report.add("private-path-unsafe", "Review old runtime files", err.Error(), install.root, "reveal")
-		}
-	}
-	if enabled, err := install.remoteEnabled(); err != nil {
+	if _, err := install.remoteEnabled(); err != nil {
 		report.add("configuration-invalid", "Review phone access configuration", err.Error(), filepath.Join(install.config, "remote.json"), "reveal")
 	} else {
 		_, loaded, inspectErr := install.inspectService(ctx, "io.went.agent-remote")
@@ -553,12 +430,6 @@ func (install *installer) preflightLegacy(ctx context.Context, report installPre
 			// The explicit service-file recovery must finish before phone recovery.
 		} else if loaded && install.validatePhoneAccessRecovery(ctx) != nil {
 			report.add("service-configuration", "Review loaded phone access ownership", "The loaded phone access service does not match a safe canonical definition. Setup will not stop it or replace its configuration.", filepath.Join(install.launch, "io.went.agent-remote.plist"), "reveal")
-		} else if legacy && (enabled || loaded) {
-			report.add("legacy-phone-access", "Phone access must be disabled", "Credentials, configuration and trusted certificates will be preserved. You can enable phone access in settings after setup. Disabling is allowed only after jobs and cleanup have finished.", "", "disable-phone-access")
-		} else if !legacy && enabled {
-			if exists, _ := pathExists(filepath.Join(install.state, "remote/error.json")); exists {
-				report.add("remote-migration", "Phone access needs attention", "Review phone service diagnostics, or disable phone access and finish upgrading. Credentials and trusted certificates will be preserved. Disabling is allowed only after jobs and cleanup have finished.", filepath.Join(install.state, "remote/error.json"), "reveal", "disable-phone-access")
-			}
 		}
 	}
 	if install.embeddedDefinition() && servicesSafe {
@@ -576,93 +447,16 @@ func (install *installer) preflightLegacy(ctx context.Context, report installPre
 			report.add("service-not-ready", "The queue service is not ready", "Inspect its startup diagnostics. Setup will not restart a running service or uncertain job attempts.", filepath.Join(install.state, "daemon.log"), "reveal", "wait")
 		}
 	}
-	if legacy && len(missingDefinitions) == 0 {
-		install.preflightLegacyProcesses(ctx, &report, servicesSafe)
-	}
 	return report
 }
 
-func installLoadedPID(output []byte) (int, bool) {
-	pid := 0
-	count := 0
-	for _, line := range strings.Split(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "pid = ") {
-			count++
-			value, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "pid = ")))
-			if err != nil || value <= 1 {
-				return 0, false
-			}
-			pid = value
-		}
-	}
-	return pid, count == 1
-}
-
-func (install *installer) preflightLegacyProcesses(ctx context.Context, report *installPreflightReport, servicesSafe bool) {
-	owned := map[int]bool{}
-	resourcesLoaded := false
-	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources", "io.went.agent-remote"} {
-		output, loaded, err := install.inspectService(ctx, label)
-		if err != nil {
-			report.add("service-configuration", "Cannot establish background process ownership", err.Error(), filepath.Join(install.launch, label+".plist"), "reveal")
-			continue
-		}
-		if label == "io.went.agent-resources" {
-			resourcesLoaded = loaded
-		}
-		if !loaded {
-			continue
-		}
-		if label == "io.went.agent-remote" {
-			if err := install.validatePhoneAccessRecovery(ctx); err != nil {
-				report.add("service-configuration", "Review phone service ownership", err.Error(), filepath.Join(install.launch, label+".plist"), "reveal")
-				continue
-			}
-		} else if !servicesSafe {
-			continue
-		}
-		definition, err := readBundlePlist(filepath.Join(install.launch, label+".plist"))
-		if err != nil {
-			continue
-		}
-		arguments, err := stringsFrom(definition["ProgramArguments"])
-		if err != nil || !installLoadedServiceMatches(output, arguments) {
-			continue
-		}
-		if pid, ok := installLoadedPID(output); ok {
-			owned[pid] = true
-		}
-	}
-	busy, err := installInspectLock(install.state, "resource-controller.lock")
-	if err != nil {
-		report.add("private-path-unsafe", "Review resource controller ownership", err.Error(), filepath.Join(install.state, "resource-controller.lock"), "reveal")
-	} else if busy && !resourcesLoaded {
-		report.add("controller-stopping", "The old resource controller is still stopping", "Wait for its lifetime lock to be released. Setup will not remove the lock or force-stop its holder.", "", "wait")
-	}
-	processes, err := install.hostQueries().Processes(ctx)
-	if err != nil {
-		report.add("legacy-processes", "Cannot inspect old queue processes", err.Error(), "", "wait")
-		return
-	}
-	for _, process := range processes {
-		line := process.Command
-		legacy := strings.Contains(line, filepath.Join(install.root, ".venv/bin/python")) || strings.Contains(line, filepath.Join(install.root, "agent_heavy.py")) || strings.Contains(line, filepath.Join(install.root, "remote/control.py")) || (strings.Contains(line, "pueued") && strings.Contains(line, filepath.Join(install.config, "pueue.yml")))
-		if !legacy || process.Unparsed || owned[process.PID] {
-			continue
-		}
-		report.add("legacy-processes", "Review old queue processes", "An old queue process remains outside a verified loaded service. Finish its work and stop it in the existing installation; setup will not kill an unidentified process.", install.root, "reveal", "wait")
-		return
-	}
-}
-
-func (install *installer) preflightJobs(report *installPreflightReport, tasks Object, canCancel bool) {
+func (install *installer) preflightJobs(report *installPreflightReport, tasks Object) {
 	jobs := []installRecoveryJob{}
 	for key, raw := range tasks {
 		id, err := strconv.Atoi(key)
 		status, _, statusErr := TaskStatus(obj(raw))
 		if err != nil || id < 0 || statusErr != nil {
-			report.add("configuration-invalid", "Cannot inspect legacy jobs", "A task has an invalid identity or status.", filepath.Join(install.config, "pueue.yml"), "reveal")
+			report.add("configuration-invalid", "Cannot inspect queue jobs", "A task has an invalid identity or status.", install.state, "reveal")
 			return
 		}
 		if status != "Done" {
@@ -678,14 +472,7 @@ func (install *installer) preflightJobs(report *installPreflightReport, tasks Ob
 		return
 	}
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].ID < jobs[j].ID })
-	detail := fmt.Sprintf("%d legacy jobs must finish or be cancelled before migration. Paused and stashed jobs will not finish until resumed in the existing queue. Normal Go upgrades preserve active jobs.", len(jobs))
-	actions := []string{"review-jobs", "wait"}
-	if canCancel {
-		actions = append(actions, "cancel-job")
-	} else {
-		detail += " Review and finish or cancel these jobs in the existing installation; setup cannot run a custom callback or control an unavailable queue."
-	}
-	index := report.add("legacy-jobs", "Review unfinished legacy jobs", detail, "", actions...)
+	index := report.add("managed-jobs", "Waiting for queue jobs", "Existing jobs continue while setup waits. Installation will resume automatically once the queue is drained. Paused or stashed jobs require an operator decision.", "", "review-jobs", "wait")
 	if len(jobs) > 25 {
 		jobs = jobs[:25]
 	}
@@ -694,7 +481,7 @@ func (install *installer) preflightJobs(report *installPreflightReport, tasks Ob
 	}
 }
 
-func (install *installer) preflightCleanupJobs(report *installPreflightReport, callbackSafe bool, tasks Object) {
+func (install *installer) preflightCleanupJobs(report *installPreflightReport, tasks Object) {
 	parent, err := integrationParent(filepath.Join(install.state, "receipts/.preflight-probe"), false)
 	if err != nil {
 		return
@@ -723,80 +510,18 @@ func (install *installer) preflightCleanupJobs(report *installPreflightReport, c
 			}
 			report.Issues[i].Jobs = append(report.Issues[i].Jobs, installRecoveryJob{ID: id, Label: fmt.Sprintf("Job %d", id), Status: "Cleanup pending"})
 		}
-		if len(report.Issues[i].Jobs) > 0 && callbackSafe {
+		if len(report.Issues[i].Jobs) > 0 {
 			report.Issues[i].Actions = append(report.Issues[i].Actions, installAction("cleanup-job"))
 		}
 	}
 }
 
-func (install *installer) matchQueueService(output []byte) error {
-	definition, err := readBundlePlist(filepath.Join(install.launch, "io.went.agent-heavy.plist"))
-	if err != nil {
-		return err
-	}
-	arguments, err := stringsFrom(definition["ProgramArguments"])
-	if err != nil {
-		return err
-	}
-	if !installLoadedServiceMatches(output, arguments) {
-		return errors.New("Loaded queue service differs from its owned definition; no process was stopped")
-	}
-	return nil
-}
-
-func (install *installer) recoveryCallback() string {
-	if install.embeddedDefinition() {
-		return installQuote(filepath.Join(install.root, "bin/agent-heavy")) + " cleanup {{ id }}"
-	}
-	return installQuote(filepath.Join(install.root, ".venv/bin/python")) + " " + installQuote(filepath.Join(install.root, "agent_heavy.py")) + " cleanup {{ id }}"
-}
-
-func (install *installer) recoveryGate(node *yaml.Node) *Gate {
+func (install *installer) recoveryGate() *Gate {
 	g := &Gate{Config: filepath.Join(install.config, "pueue.yml"), State: install.state, Slot: install.serviceSlot, ControlEnv: map[string]string{"HOME": install.home, "PATH": install.path, "AGENT_HEAVY_STATE": install.state, "AGENT_HEAVY_CONFIG": filepath.Join(install.config, "pueue.yml")}, ControlDeadline: time.Now().Add(20 * time.Second)}
 	g.Jobs = filepath.Join(g.State, "jobs")
 	g.Receipts = filepath.Join(g.State, "receipts")
 	g.Cancelled = filepath.Join(g.State, "cancelled")
 	g.Metadata = filepath.Join(g.State, "metadata")
-	if !install.embeddedDefinition() {
-		g.queueControl = func(operation string, payload Object) (Object, error) {
-			if operation == "snapshot" {
-				snapshot, err := install.legacySnapshot(context.Background(), node, true)
-				return snapshot, err
-			}
-			if operation != "cancel" && operation != "kill" {
-				return nil, errors.New("Unsupported legacy recovery operation")
-			}
-			id, ok := integer(payload["id"])
-			if !ok || id < 0 {
-				return nil, errors.New("Invalid recovery job identity")
-			}
-			tasks, err := install.tasks(context.Background(), node, true)
-			if err != nil {
-				return nil, err
-			}
-			status, _, err := TaskStatus(obj(tasks[strconv.Itoa(id)]))
-			if err != nil {
-				return nil, err
-			}
-			args := []string{"pueue", "--config", g.Config, "--color", "never"}
-			switch status {
-			case "Queued":
-				args = append(args, "stash", strconv.Itoa(id))
-			case "Stashed":
-				args = append(args, "remove", strconv.Itoa(id))
-			case "Running", "Paused":
-				args = append(args, "kill")
-				if operation == "cancel" {
-					args = append(args, "--signal", "SIGINT")
-				}
-				args = append(args, strconv.Itoa(id))
-			default:
-				return Object{}, nil
-			}
-			_, err = install.run(context.Background(), args...)
-			return Object{}, err
-		}
-	}
 	return g
 }
 
@@ -826,15 +551,18 @@ func installValidateRecoveryFiles(g *Gate, id int) error {
 	return nil
 }
 
-func (install *installer) recover(ctx context.Context, action string, jobID *int, revision string) error {
-	if !slices.Contains([]string{"cancel-job", "cleanup-job", "repair-service", "disable-phone-access", "reset-callback", installRestoreServices, installFinishPending}, action) {
+func (install *installer) recover(ctx context.Context, action string, jobID *int) error {
+	if !slices.Contains([]string{"cleanup-job", "repair-service", installRestoreServices, installFinishPending}, action) {
 		return errors.New("Unsupported installation recovery action")
 	}
-	if (action == "cancel-job" || action == "cleanup-job") != (jobID != nil) {
+	if (action == "cleanup-job") != (jobID != nil) {
 		return errors.New("This recovery action requires exactly one selected job")
 	}
 	if jobID != nil && *jobID < 0 {
 		return errors.New("Recovery job ID must be nonnegative")
+	}
+	if err := install.refusePreGo(); err != nil {
+		return err
 	}
 	if action == installFinishPending {
 		return install.finishPendingInstallation(ctx)
@@ -844,7 +572,7 @@ func (install *installer) recover(ctx context.Context, action string, jobID *int
 		return err
 	}
 	install.identity = identity
-	for _, directory := range []string{install.root, filepath.Join(install.root, "bin"), install.state, filepath.Join(install.state, "pueue"), install.config, install.launch} {
+	for _, directory := range []string{install.root, filepath.Join(install.root, "bin"), install.state, install.config, install.launch} {
 		if err := installInspectDirectory(directory); err != nil {
 			return err
 		}
@@ -899,32 +627,9 @@ func (install *installer) recover(ctx context.Context, action string, jobID *int
 		}
 	}
 	if !allowed {
-		if (action == "cancel-job" || action == "cleanup-job") && !install.embeddedDefinition() {
-			for _, issue := range report.Issues {
-				if issue.ID == "custom-callback" {
-					return errors.New("Review the custom callback before job recovery; setup will not run it implicitly")
-				}
-			}
-		}
 		return errors.New("The selected recovery is no longer offered; check the current installation again")
 	}
-	configPath := filepath.Join(install.config, "pueue.yml")
-	var node *yaml.Node
-	if exists, _ := pathExists(configPath); exists {
-		node, err = installConfig(configPath)
-		if err != nil {
-			return err
-		}
-	}
 	switch action {
-	case "disable-phone-access":
-		if err := install.validatePhoneAccessRecovery(ctx); err != nil {
-			return err
-		}
-		if err := install.requirePhoneAccessDrained(ctx, node); err != nil {
-			return err
-		}
-		return install.runRemote(ctx, "disable")
 	case "repair-service":
 		if !install.embeddedDefinition() {
 			return errors.New("Only an installed Go service can be started by this recovery")
@@ -940,136 +645,6 @@ func (install *installer) recover(ctx context.Context, action string, jobID *int
 			return errors.New("The installed backend is not executable; setup retires it instead of starting its service")
 		}
 		return install.loginServices().Bootstrap(ctx, filepath.Join(install.launch, "io.went.agent-heavy.plist"))
-	case "cancel-job", "cleanup-job":
-		if node == nil {
-			return errors.New("Legacy job recovery requires its dedicated configuration")
-		}
-		callback, callbackErr := installConfigCallback(node)
-		if callbackErr != nil {
-			return callbackErr
-		}
-		if !install.standardCleanupCallback(callback) {
-			return errors.New("Review the custom callback before job recovery; setup will not run it implicitly")
-		}
-		if err := install.validateRetirement(); err != nil {
-			return err
-		}
-		output, loaded, err := install.inspectService(ctx, "io.went.agent-heavy")
-		if err != nil {
-			return err
-		}
-		if loaded {
-			if err := install.matchQueueService(output); err != nil {
-				return err
-			}
-		}
-		if action == "cancel-job" && !loaded {
-			return errors.New("Start the existing queue to cancel this job safely")
-		}
-		tasks, err := install.tasks(ctx, node, loaded)
-		if err != nil {
-			return err
-		}
-		task := obj(tasks[strconv.Itoa(*jobID)])
-		if task == nil {
-			return errors.New("The selected job no longer exists; inspect jobs again")
-		}
-		status, _, err := TaskStatus(task)
-		if err != nil {
-			return err
-		}
-		if action == "cleanup-job" {
-			if status != "Done" {
-				return errors.New("Only a completed job can be cleaned up during migration")
-			}
-			gate := install.recoveryGate(node)
-			if err := installValidateRecoveryFiles(gate, *jobID); err != nil {
-				return err
-			}
-			return Cleanup(gate, *jobID)
-		}
-		if status == "Done" {
-			return errors.New("The selected job already finished; it was not cancelled")
-		}
-		gate := install.recoveryGate(node)
-		if err := installValidateRecoveryFiles(gate, *jobID); err != nil {
-			return err
-		}
-		return Cancel(gate, *jobID)
-	case "reset-callback":
-		if node == nil {
-			return errors.New("Missing configuration cannot be replaced with guessed defaults")
-		}
-		raw, err := readOwnedFile(configPath, 4*1024*1024)
-		if err != nil {
-			return err
-		}
-		hash := sha256.Sum256(raw)
-		if revision == "" || revision != hex.EncodeToString(hash[:]) {
-			return errors.New("Configuration changed since review; inspect the new proposal before applying it")
-		}
-		node, err := installDecodeConfig(raw)
-		if err != nil {
-			return err
-		}
-		serviceOutput, loaded, err := install.inspectService(ctx, "io.went.agent-heavy")
-		if err != nil {
-			return err
-		}
-		if loaded {
-			if err := install.matchQueueService(serviceOutput); err != nil {
-				return err
-			}
-		}
-		tasks, err := install.tasks(ctx, node, loaded)
-		if err != nil {
-			return err
-		}
-		if err := installRequireDrained(tasks); err != nil {
-			return err
-		}
-		if err := install.requireLegacyCleanup(); err != nil {
-			return err
-		}
-		callback := installYAMLValue(installYAMLValue(node, "daemon"), "callback")
-		if callback == nil || callback.Kind != yaml.ScalarNode {
-			return errors.New("The callback cannot be repaired without reviewing the configuration structure")
-		}
-		backup := filepath.Join(install.config, "pueue.before-upgrade-"+revision+".yml")
-		if existing, err := readOwnedFile(backup, 4*1024*1024); err == nil {
-			if !bytes.Equal(existing, raw) {
-				return errors.New("The retained configuration backup has changed")
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		} else {
-			parent, err := integrationParent(backup, false)
-			if err != nil {
-				return err
-			}
-			err = integrationPrivateWrite(parent, filepath.Base(backup), raw)
-			if err == nil {
-				err = parent.Sync()
-			}
-			parent.Close()
-			if err != nil {
-				return fmt.Errorf("Original configuration backup could not be created exclusively: %w", err)
-			}
-		}
-		current, err := readOwnedFile(configPath, 4*1024*1024)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(current, raw) {
-			return errors.New("Configuration changed during backup; original retained and no replacement applied")
-		}
-		callback.Value = install.recoveryCallback()
-		callback.Tag = "!!str"
-		replacement, err := yaml.Marshal(node)
-		if err != nil {
-			return err
-		}
-		return installAtomic(configPath, replacement, 0600)
 	}
 	return errors.New("Unsupported installation recovery action")
 }
