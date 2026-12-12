@@ -3,8 +3,11 @@ package backend
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +24,34 @@ func builtinAgentPatterns() []string {
 	return patterns
 }
 
-func noFootprint(int) (int64, bool) { return 0, false }
+// fakeProbe answers like the kernel would for these processes: an absolute
+// command is the executable path, and responsible names each helper's app.
+func fakeProbe(processes []census.AppProcess, responsible map[int]int) processProbe {
+	return processProbe{
+		footprint: func(int) (int64, bool) { return 0, false },
+		path: func(pid int) string {
+			for _, process := range processes {
+				if process.PID == pid && strings.HasPrefix(process.Command, "/") {
+					return process.Command
+				}
+			}
+			return ""
+		},
+		responsible: func(pid int) int { return responsible[pid] },
+	}
+}
+
+func groupFake(processes []census.AppProcess, queueGroups map[int]bool, totalMemory int) []wire.Hog {
+	return groupHogs(processes, builtinAgentPatterns(), queueGroups, float64(totalMemory), 501, fakeProbe(processes, nil))
+}
+
+func hogsByName(hogs []wire.Hog) map[string]wire.Hog {
+	named := map[string]wire.Hog{}
+	for _, hog := range hogs {
+		named[hog.Category+":"+hog.Name] = hog
+	}
+	return named
+}
 
 func TestHogCategoriesMatchWholePaths(t *testing.T) {
 	for command, want := range map[string][2]string{
@@ -33,7 +63,7 @@ func TestHogCategoriesMatchWholePaths(t *testing.T) {
 		"/Applications/UTM.app/Contents/MacOS/UTM":                                                       {"containers", "UTM"},
 		"/Applications/Parallels Desktop.app/Contents/MacOS/prl_vm_app":                                  {"containers", "Parallels Desktop"},
 		"/Applications/VMware Fusion.app/Contents/Library/vmware-vmx":                                    {"containers", "VMware Fusion"},
-		"/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator": {"simulators", "Xcode"},
+		"/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator": {"simulators", "Simulators and emulators"},
 		"/Library/Developer/CoreSimulator/Volumes/iOS/usr/libexec/backboardd":                            {"simulators", "Simulators and emulators"},
 		"launchd_sim": {"simulators", "Simulators and emulators"},
 		"/Users/user/Library/Android/sdk/emulator/emulator":                {"simulators", "Simulators and emulators"},
@@ -41,23 +71,23 @@ func TestHogCategoriesMatchWholePaths(t *testing.T) {
 		"/Users/user/.local/share/claude/versions/2.1.345":                 {"agents", "Agent sessions"},
 		"claude":                       {"agents", "Agent sessions"},
 		"/Users/user/.local/bin/codex": {"agents", "Agent sessions"},
-		"/opt/homebrew/lib/node_modules/@openai/codex/vendor/codex/codex":                                                                    {"agents", "Agent sessions"},
-		"/Applications/Safari.app/Contents/MacOS/Safari":                                                                                     {"browsers", "Safari"},
-		"/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent": {"browsers", "Browsers"},
-		"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary":                                                         {"browsers", "Google Chrome Canary"},
-		"/Applications/Firefox.app/Contents/MacOS/firefox":                                                                                   {"browsers", "Firefox"},
-		"/Applications/Arc.app/Contents/MacOS/Arc":                                                                                           {"browsers", "Arc"},
-		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge":                                                                     {"browsers", "Microsoft Edge"},
-		"/Applications/Xcode.app/Contents/MacOS/Xcode":                                                                                       {"ides", "Xcode"},
-		"/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper":                                {"ides", "Visual Studio Code"},
-		"/Applications/Cursor.app/Contents/MacOS/Cursor":                                                                                     {"ides", "Cursor"},
-		"/Applications/IntelliJ IDEA CE.app/Contents/MacOS/idea":                                                                             {"ides", "IntelliJ IDEA CE"},
-		"/Applications/Music.app/Contents/MacOS/Music":                                                                                       {"other", "Music"},
-		"/usr/local/bin/kernel-name":                                                                                                         {"other", "kernel-name"},
+		"/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex":                {"agents", "Agent sessions"},
+		"/Applications/Safari.app/Contents/MacOS/Safari":                                                      {"browsers", "Safari"},
+		"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary":                          {"browsers", "Google Chrome Canary"},
+		"/Applications/Firefox.app/Contents/MacOS/firefox":                                                    {"browsers", "Firefox"},
+		"/Applications/Arc.app/Contents/MacOS/Arc":                                                            {"browsers", "Arc"},
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge":                                      {"browsers", "Microsoft Edge"},
+		"/Applications/Xcode.app/Contents/MacOS/Xcode":                                                        {"ides", "Xcode"},
+		"/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper": {"ides", "Visual Studio Code"},
+		"/Applications/Cursor.app/Contents/MacOS/Cursor":                                                      {"ides", "Cursor"},
+		"/Applications/IntelliJ IDEA CE.app/Contents/MacOS/idea":                                              {"ides", "IntelliJ IDEA CE"},
+		"/Applications/Music.app/Contents/MacOS/Music":                                                        {"other", "Music"},
+		"/usr/local/bin/kernel-name":                                                                          {"other", "kernel-name"},
 		// The basename alone never decides a category.
-		"/Users/user/notclaude": {"other", "kernel-name"},
+		"/Users/user/notclaude":                {"other", "kernel-name"},
+		"/Users/user/code/codex/scripts/serve": {"other", "kernel-name"},
 	} {
-		hogs := groupHogs([]census.AppProcess{{PID: 1, UID: 501, RSSBytes: 2 * GiB, Command: command, Name: "kernel-name"}}, builtinAgentPatterns(), nil, float64(16*GiB), 501, noFootprint)
+		hogs := groupFake([]census.AppProcess{{PID: 1, UID: 501, RSSBytes: 2 * GiB, Command: command, Name: "kernel-name"}}, nil, 16*GiB)
 		if len(hogs) != 1 || hogs[0].Category != want[0] || hogs[0].Name != want[1] {
 			t.Errorf("%s: %+v, want %v", command, hogs, want)
 		}
@@ -78,17 +108,18 @@ func TestHogThresholdsFootprintAndQueueJobs(t *testing.T) {
 		{PID: 7, PGID: 7, UID: 501, RSSBytes: 2048, Command: "/bin/footprint", Name: "footprint"},
 	}
 	var refined []int
-	footprint := func(pid int) (int64, bool) {
+	probe := fakeProbe(processes, nil)
+	probe.footprint = func(pid int) (int64, bool) {
 		refined = append(refined, pid)
 		return 2 * GiB, pid == 7
 	}
-	hogs := groupHogs(processes, builtinAgentPatterns(), map[int]bool{9: true}, float64(64*GiB), 501, footprint)
+	hogs := groupHogs(processes, builtinAgentPatterns(), map[int]bool{9: true}, float64(64*GiB), 501, probe)
 	got := []string{}
 	for _, hog := range hogs {
 		got = append(got, hog.Category+":"+hog.Name)
 	}
 	// The queue's own processes are never attributed to an app.
-	queued := groupHogs([]census.AppProcess{{PID: 1, PGID: 9, UID: 0, RSSBytes: 2 * GiB, Command: "claude"}}, builtinAgentPatterns(), map[int]bool{9: true}, float64(64*GiB), 501, noFootprint)
+	queued := groupFake([]census.AppProcess{{PID: 1, PGID: 9, UID: 0, RSSBytes: 2 * GiB, Command: "claude"}}, map[int]bool{9: true}, 64*GiB)
 	if len(queued) != 1 || queued[0].Name != "Queue jobs" || queued[0].Suggestion != "" {
 		t.Fatalf("queue jobs: %+v", queued)
 	}
@@ -102,7 +133,7 @@ func TestHogThresholdsFootprintAndQueueJobs(t *testing.T) {
 		t.Fatalf("cpu %v, refined %v", hogs[4].CPUCores, refined)
 	}
 	// Ten percent of a small Mac is below 1 GiB.
-	small := groupHogs(processes[:1], builtinAgentPatterns(), nil, float64(4*GiB), 501, noFootprint)
+	small := groupFake(processes[:1], nil, 4*GiB)
 	if len(small) != 1 || small[0].Suggestion != "1 session uses 0.5 GiB: close idle sessions." {
 		t.Fatalf("small Mac: %+v", small)
 	}
@@ -121,7 +152,7 @@ func TestAgentSessionsIncludeWhatTheyStarted(t *testing.T) {
 		{PID: 18, PPID: 17, UID: 501, Command: "loop", Name: "loop"},
 	}
 	got := map[string]wire.Hog{}
-	for _, hog := range groupHogs(processes, builtinAgentPatterns(), map[int]bool{9: true}, float64(16*GiB), 501, noFootprint) {
+	for _, hog := range groupFake(processes, map[int]bool{9: true}, 16*GiB) {
 		got[hog.Name] = hog
 	}
 	agents := got["Agent sessions"]
@@ -134,24 +165,162 @@ func TestAgentSessionsIncludeWhatTheyStarted(t *testing.T) {
 }
 
 func TestHogsPublishNoPathsOrArguments(t *testing.T) {
-	processes := []census.AppProcess{}
-	for i, command := range []string{
-		"/Users/secretuser/SecretProject/bin/server",
-		"npm exec @secret/project --token=SECRET",
-		"/usr/local/bin/node /Users/secretuser/Secret.app/main.js",
-		"tool --data=/Users/secretuser/Secret.app/x",
-		"/Users/secretuser/.local/share/claude/versions/9.9.9",
+	// Each command is a title or argument list; path is what the kernel says.
+	processes, paths := []census.AppProcess{}, map[int]string{}
+	for i, process := range []struct{ command, path string }{
+		{"/Users/secretuser/SecretProject/bin/server", "/Users/secretuser/SecretProject/bin/server"},
+		{"npm exec @secret/project --token=SECRET", "/usr/local/bin/node"},
+		{"/usr/local/bin/node --data=/Users/u/ClientX.app/x", "/usr/local/bin/node"},
+		{"/usr/local/bin/node build/ClientX.app/Contents/x", "/usr/local/bin/node"},
+		{"/usr/local/bin/node /Users/secretuser/Secret.app/main.js", "/usr/local/bin/node"},
+		{"tool --data=/Users/secretuser/Docker.app/x", ""},
+		{"/Users/secretuser/.local/share/claude/versions/9.9.9", "/Users/secretuser/.local/share/claude/versions/9.9.9"},
 	} {
-		processes = append(processes, census.AppProcess{PID: i + 1, UID: 501, RSSBytes: 2 * GiB, Command: command, Name: "node"})
+		processes = append(processes, census.AppProcess{PID: i + 1, UID: 501, RSSBytes: 2 * GiB, Command: process.command, Name: "node"})
+		paths[i+1] = process.path
 	}
-	body, err := json.Marshal(groupHogs(processes, builtinAgentPatterns(), nil, float64(16*GiB), 501, noFootprint))
+	probe := fakeProbe(processes, nil)
+	probe.path = func(pid int) string { return paths[pid] }
+	hogs := groupHogs(processes, builtinAgentPatterns(), nil, float64(16*GiB), 501, probe)
+	names := []string{}
+	for _, hog := range hogs {
+		names = append(names, hog.Name)
+	}
+	slices.Sort(names)
+	// Nothing but kernel names and category labels may appear.
+	if want := []string{"Agent sessions", "Containers and VMs", "node"}; !slices.Equal(names, want) {
+		t.Fatalf("names %q, want %q", names, want)
+	}
+	body, err := json.Marshal(hogs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leak := range []string{"/", "ecret", "--"} {
+	for _, leak := range []string{"ClientX", "ecret", "data", "token", "main", "server", "Users", "/usr"} {
 		if strings.Contains(string(body), leak) {
 			t.Fatalf("%q leaked: %s", leak, body)
 		}
+	}
+}
+
+func TestNestedAgentSessionsCountOnce(t *testing.T) {
+	processes := []census.AppProcess{
+		{PID: 10, PPID: 2, UID: 501, RSSBytes: GiB, Command: "/Users/user/.local/bin/claude"},
+		{PID: 11, PPID: 10, UID: 501, RSSBytes: GiB, Command: "/Users/user/.local/share/claude/versions/2.1.345"},
+		{PID: 12, PPID: 11, UID: 501, Command: "bash", Name: "bash"},
+		{PID: 13, PPID: 12, UID: 501, RSSBytes: GiB, Command: "codex"},
+	}
+	agents := hogsByName(groupFake(processes, nil, 16*GiB))["agents:Agent sessions"]
+	if agents.Processes != 4 || agents.Suggestion != "1 session uses 3.0 GiB: close idle sessions." {
+		t.Fatalf("agents: %+v", agents)
+	}
+}
+
+func TestXcodeToolchainIsNotTheIDE(t *testing.T) {
+	tools := "/Applications/Xcode.app/Contents/Developer/"
+	processes := []census.AppProcess{
+		{PID: 10, PPID: 2, UID: 501, RSSBytes: GiB, Command: "claude"},
+		{PID: 11, PPID: 10, UID: 501, RSSBytes: GiB, Command: tools + "usr/bin/git", Name: "git"},
+		{PID: 12, PPID: 2, UID: 501, RSSBytes: GiB, Command: tools + "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", Name: "clang"},
+		{PID: 13, PPID: 2, UID: 501, RSSBytes: GiB, Command: "/Applications/Xcode.app/Contents/MacOS/Xcode", Name: "Xcode"},
+	}
+	got := hogsByName(groupFake(processes, nil, 16*GiB))
+	if got["agents:Agent sessions"].Processes != 2 || got["other:clang"].Processes != 1 || got["ides:Xcode"].Processes != 1 || len(got) != 3 {
+		t.Fatalf("toolchain: %+v", got)
+	}
+}
+
+func TestWebViewsCountTowardTheirApp(t *testing.T) {
+	webContent := "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+	processes := []census.AppProcess{
+		{PID: 20, UID: 501, RSSBytes: GiB, Command: "/Applications/Safari.app/Contents/MacOS/Safari"},
+		{PID: 21, UID: 501, RSSBytes: GiB, Command: webContent, Name: "com.apple.WebKit"},
+		{PID: 30, UID: 501, RSSBytes: GiB, Command: "/System/Applications/Mail.app/Contents/MacOS/Mail"},
+		{PID: 31, UID: 501, RSSBytes: GiB, Command: webContent, Name: "com.apple.WebKit"},
+		{PID: 41, UID: 501, RSSBytes: GiB, Command: webContent, Name: "com.apple.WebKit"},
+	}
+	got := hogsByName(groupHogs(processes, nil, nil, float64(16*GiB), 501, fakeProbe(processes, map[int]int{21: 20, 31: 30, 41: 41})))
+	// An unowned web view keeps its own name rather than passing for a browser.
+	if got["browsers:Safari"].Processes != 2 || got["other:Mail"].Processes != 2 || got["other:com.apple.WebKit"].Processes != 1 || len(got) != 3 {
+		t.Fatalf("web views: %+v", got)
+	}
+}
+
+func TestHogListKeepsTheEightLargest(t *testing.T) {
+	processes := []census.AppProcess{}
+	for i := range 12 {
+		processes = append(processes, census.AppProcess{PID: i + 2, UID: 501, RSSBytes: int64(i+1) * GiB, Name: fmt.Sprintf("app-%02d", i)})
+	}
+	hogs := groupFake(processes, nil, 16*GiB)
+	if len(hogs) != 8 || hogs[0].Name != "app-11" || hogs[7].Name != "app-04" {
+		t.Fatalf("hogs: %+v", hogs)
+	}
+}
+
+func TestHogSuggestionsNameTheAction(t *testing.T) {
+	for category, wants := range map[string][]string{
+		"containers": {"docker stop", "Docker Desktop > Settings > Resources > Memory"},
+		"simulators": {"xcrun simctl shutdown all", "adb emu kill"},
+	} {
+		suggestion := hogCategories[slices.IndexFunc(hogCategories, func(c hogCategory) bool { return c.id == category })].suggestion
+		for _, want := range wants {
+			if !strings.Contains(suggestion, want) {
+				t.Errorf("%s does not say %q: %s", category, want, suggestion)
+			}
+		}
+	}
+}
+
+func TestAppListingsRunConcurrently(t *testing.T) {
+	started := make(chan struct{}, 2)
+	both := make(chan struct{})
+	go func() {
+		<-started
+		<-started
+		close(both)
+	}()
+	processes, err := listApps(func(arguments ...string) (string, error) {
+		started <- struct{}{}
+		select {
+		case <-both:
+		case <-time.After(5 * time.Second): // only reached if the calls are sequential
+			return "", errors.New("the other listing never started")
+		}
+		if arguments[1] == census.NameColumns {
+			return "7 sleep", nil
+		}
+		return "7 1 7 501 10 0.0 /bin/sleep", nil
+	})
+	if err != nil || len(processes) != 1 || processes[0].Name != "sleep" {
+		t.Fatal(err, processes)
+	}
+}
+
+func TestHogSampleFailuresLogOncePerStreak(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = writer
+	t.Cleanup(func() { os.Stderr = stderr })
+	var failure error
+	c := &Controller{gate: &Gate{Receipts: t.TempDir()}, readApps: func() ([]census.AppProcess, error) { return nil, failure }}
+	host := fixtureResourceHost()
+	host["availableMemoryBytes"] = GiB
+	start := time.Now()
+	// Two streaks of failures, split by one good sample.
+	for i, failing := range []bool{true, true, true, false, true, true} {
+		failure = nil
+		if failing {
+			failure = errors.New("ps failed")
+		}
+		c.sampleHogs(host, start.Add(time.Duration(i)*hogInterval))
+	}
+	writer.Close()
+	logged, err := io.ReadAll(reader)
+	if err != nil || strings.Count(string(logged), "Resource hog sample failed") != 2 {
+		t.Fatalf("%v: %q", err, logged)
 	}
 }
 
@@ -171,12 +340,9 @@ func TestHogsFromACapturedProcessTable(t *testing.T) {
 	}
 	// A zero total drops the size threshold: the capture has resident size only,
 	// without the footprint that names an idle Docker in a live sample.
-	hogs := groupHogs(processes, builtinAgentPatterns(), nil, 0, 501, noFootprint)
-	found := map[string]wire.Hog{}
-	for _, hog := range hogs {
-		found[hog.Category+":"+hog.Name] = hog
-	}
-	if agents := found["agents:Agent sessions"]; agents.Processes <= 7 || !strings.HasPrefix(agents.Suggestion, "7 sessions use ") {
+	hogs := groupHogs(processes, builtinAgentPatterns(), nil, 0, 501, fakeProbe(processes, nil))
+	found := hogsByName(hogs)
+	if agents := found["agents:Agent sessions"]; agents.Processes <= 7 || !strings.HasPrefix(agents.Suggestion, "6 sessions use ") {
 		t.Fatalf("Claude Code sessions: %+v", hogs)
 	}
 	if docker := found["containers:Docker"]; docker.Processes != 8 || docker.Suggestion == "" {
@@ -303,7 +469,8 @@ func TestControllerPublishesHogsInStatusWhenMemoryIsLow(t *testing.T) {
 		t.Fatalf("hogs with memory free: %v", hogs)
 	}
 	backend.raw["availableMemoryBytes"] = GiB
-	if hogs := published(); len(hogs) != 1 || hogs[0].Name != "Docker" || hogs[0].MemoryBytes != 4*GiB {
+	// The name comes from the kernel's path for PID 1, so only the category is asserted.
+	if hogs := published(); len(hogs) != 1 || hogs[0].Category != "containers" || hogs[0].MemoryBytes != 4*GiB {
 		t.Fatalf("hogs: %v", hogs)
 	}
 }

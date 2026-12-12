@@ -73,7 +73,7 @@ export const snapshotSchema = z.object({
   jobs: z.array(jobSchema).max(10000),
   scheduler: z.object({
     mode: schedulingModeSchema, available: z.boolean(), reason: z.string(),
-    updatedAt: timestamp.nullable(), host: hostSchema.nullable(), hogs: z.array(hogSchema).optional(),
+    updatedAt: timestamp.nullable(), host: hostSchema.nullable(), hogs: z.array(hogSchema).max(8).optional(),
     // Absent from controllers that predate the swap brake.
     brake: z.object({ engaged: z.boolean(), reason: z.string() }).nullable().optional(),
     floorOverHeadroom: z.boolean().optional(),

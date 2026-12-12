@@ -67,8 +67,8 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     var hogs: [ResourceHog]? = nil
     var summary: String { "\(mode.label) · Resource monitoring \(available ? "active" : "unavailable")" }
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
-        // Acquisition timestamps alone do not change the rendered dashboard.
-        lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host && lhs.hogs == rhs.hogs
+        // Acquisition timestamps and hogs, which no view shows yet, do not change the rendered dashboard.
+        lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
     }
 }
 

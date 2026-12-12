@@ -35,7 +35,7 @@ type integrationRunner struct {
 
 var integrationBuiltinRunners = []integrationRunner{
 	{ID: "codex", Name: "Codex", InstructionFile: "AGENTS.md", HomeVariable: "CODEX_HOME", directory: ".codex", override: "AGENTS.override.md", maxBytes: integrationCodexMaxBytes,
-		ProcessPatterns: []string{"codex", "*/bin/codex", "*/codex/*"}},
+		ProcessPatterns: []string{"codex", "*/bin/codex", "*/codex/codex"}},
 	{ID: "claude", Name: "Claude Code", InstructionFile: "CLAUDE.md", HomeVariable: "CLAUDE_CONFIG_DIR", directory: ".claude",
 		ProcessPatterns: []string{"*/claude/versions/*", "claude", "*/bin/claude"}},
 }
@@ -43,6 +43,8 @@ var integrationBuiltinRunners = []integrationRunner{
 const (
 	processPatternCount  = 16
 	processPatternLength = 256
+
+	processPatternLiterals = 3
 )
 
 func validProcessPatterns(p []string) error {
@@ -50,10 +52,15 @@ func validProcessPatterns(p []string) error {
 		return fmt.Errorf("processPatterns must list 1 to %d patterns", processPatternCount)
 	}
 	for _, pattern := range p {
-		// A pattern of only wildcards and separators would claim every process.
-		literal := strings.IndexFunc(pattern, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
-		if !literal || utf8.RuneCountInString(pattern) > processPatternLength || strings.IndexFunc(pattern, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
-			return fmt.Errorf("each processPatterns entry must be 1 to %d printable characters with at least one letter or digit", processPatternLength)
+		// A pattern that is mostly wildcards would claim unrelated processes.
+		literals := 0
+		for _, r := range pattern {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				literals++
+			}
+		}
+		if literals < processPatternLiterals || utf8.RuneCountInString(pattern) > processPatternLength || strings.IndexFunc(pattern, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			return fmt.Errorf("each processPatterns entry must be 1 to %d printable characters with at least %d letters or digits", processPatternLength, processPatternLiterals)
 		}
 	}
 	return nil

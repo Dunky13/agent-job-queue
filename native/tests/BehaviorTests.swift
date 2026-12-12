@@ -430,6 +430,11 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
     try check(snapshot.plugins?.first?.loaded == true && snapshot.plugins?.first?.lanes == ["qa"], "Plugins decode")
     try check(snapshot.scheduler?.hogs?.map(\.name) == ["Docker", "Music"] && snapshot.scheduler?.hogs?.first?.suggestion != nil
               && variants["shadowLearning"]?.scheduler?.hogs == nil, "Resource hogs decode, and are absent with memory free")
+    if let scheduler = snapshot.scheduler {
+        var other = scheduler
+        other.hogs = []
+        try check(other == scheduler, "A new hog sample does not redraw the dashboard")
+    }
     var older = snapshot
     older.lanes = nil
     older.plugins = nil

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
@@ -20,6 +21,7 @@ const (
 	hogInterval     = 15 * time.Second
 	hogBlockedAfter = 2 * time.Minute
 	hogFootprints   = 20
+	hogLimit        = 8
 )
 
 // hogCategory is one row of the matching table; the first category with a
@@ -32,20 +34,41 @@ type hogCategory struct {
 // hogCategories is the built-in table. The agents row's patterns come from the
 // runner registry, and its suggestion is worded with the session count.
 var hogCategories = []hogCategory{
-	{"containers", "Containers and VMs", "Lower the VM memory limit in its settings or stop idle containers (docker ps, docker stop).",
+	{"containers", "Containers and VMs", "Stop idle containers (docker ps, then docker stop) or shut down unused VMs. Docker's memory limit is in Docker Desktop > Settings > Resources > Memory.",
 		[]string{"*/Docker.app/*", "*com.docker.*", "*/OrbStack.app/*", "*/limactl", "*/colima", "*com.apple.Virtualization.VirtualMachine*", "*/UTM.app/*", "*/Parallels Desktop.app/*", "*/VMware Fusion.app/*"}},
-	{"simulators", "Simulators and emulators", "Shut down unused simulators (xcrun simctl shutdown all) or emulators.",
+	{"simulators", "Simulators and emulators", "Shut down unused simulators (xcrun simctl shutdown all) or emulators (adb emu kill).",
 		[]string{"*/Simulator.app/*", "*/CoreSimulator/*", "*launchd_sim*", "*/Android/sdk/emulator/*", "*/emulator/qemu/*"}},
 	{"agents", "Agent sessions", "", nil},
 	{"browsers", "Browsers", "Close unused tabs or windows.",
-		[]string{"*/Safari.app/*", "*com.apple.WebKit.*", "*/Google Chrome*.app/*", "*/Firefox.app/*", "*/Arc.app/*", "*/Microsoft Edge.app/*"}},
+		[]string{"*/Safari.app/*", "*/Google Chrome*.app/*", "*/Firefox.app/*", "*/Arc.app/*", "*/Microsoft Edge.app/*"}},
 	{"ides", "IDEs", "Pause indexing or close unused projects.",
 		[]string{"*/Xcode.app/*", "*/Visual Studio Code.app/*", "*/Cursor.app/*", "*/Android Studio*.app/*", "*/IntelliJ IDEA*.app/*", "*/PyCharm*.app/*", "*/WebStorm*.app/*", "*/GoLand*.app/*", "*/CLion*.app/*", "*/Rider*.app/*", "*/RubyMine*.app/*", "*/PhpStorm*.app/*", "*/DataGrip*.app/*", "*/RustRover*.app/*"}},
 }
 
-func readApps() ([]census.AppProcess, error) {
-	listing, listingError := psOutput("-axwwo", census.AppColumns)
-	names, namesError := psOutput("-axo", census.NameColumns)
+// xcodeToolchain holds git, clang, ld and the rest, which are not Xcode the app.
+const xcodeToolchain = "/Xcode.app/Contents/Developer/"
+
+// processProbe reads what ps cannot say. Each lookup may come back empty.
+type processProbe struct {
+	footprint func(pid int) (int64, bool)
+	// path is the kernel's executable path, which a process cannot rewrite.
+	path func(pid int) string
+	// responsible is the app a helper process, such as a web view, works for.
+	responsible func(pid int) int
+}
+
+var systemProbe = processProbe{processFootprint, processPath, responsiblePID}
+
+func readApps() ([]census.AppProcess, error) { return listApps(psOutput) }
+
+// listApps runs both listings at once, so a tick waits for one ps timeout, not two.
+func listApps(ps func(arguments ...string) (string, error)) ([]census.AppProcess, error) {
+	var names string
+	var namesError error
+	var wait sync.WaitGroup
+	wait.Go(func() { names, namesError = ps("-axo", census.NameColumns) })
+	listing, listingError := ps("-axwwo", census.AppColumns)
+	wait.Wait()
 	if err := errors.Join(listingError, namesError); err != nil {
 		return nil, err
 	}
@@ -95,16 +118,21 @@ func (c *Controller) sampleHogs(host Object, settings ResourceSettings, now time
 		queued, err = queueProcessGroups(c.gate)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Resource hog sample failed:", err)
+		// Once per run of failures: the next sample is only seconds away.
+		if !c.hogsFailing {
+			fmt.Fprintln(os.Stderr, "Resource hog sample failed:", err)
+		}
+		c.hogsFailing = true
 		return
 	}
+	c.hogsFailing = false
 	// A broken registry still returns the built-ins; "agents status" reports it.
 	runners, _ := integrationRunners()
 	var agents []string
 	for _, runner := range runners {
 		agents = append(agents, runner.ProcessPatterns...)
 	}
-	c.hogs = groupHogs(processes, agents, queued, metric(host["totalMemoryBytes"]), os.Getuid(), processFootprint)
+	c.hogs = groupHogs(processes, agents, queued, metric(host["totalMemoryBytes"]), os.Getuid(), systemProbe)
 }
 
 // queueProcessGroups are the process groups of the queue's own jobs, one per
@@ -138,14 +166,10 @@ func pathPatterns(patterns []string) []*regexp.Regexp {
 	return compiled
 }
 
-// appBundle names the outermost .app bundle of an executable path, or "". A
-// rewritten process title can carry argument paths, which never name a bundle.
-func appBundle(command string) string {
-	if !strings.HasPrefix(command, "/") {
-		return ""
-	}
-	before, _, found := strings.Cut(command, ".app/")
-	if !found || strings.Contains(before, " /") {
+// appBundle names the outermost .app bundle of the kernel's executable path, or "".
+func appBundle(path string) string {
+	before, _, found := strings.Cut(path, ".app/")
+	if !found || strings.Contains(path, xcodeToolchain) {
 		return ""
 	}
 	return before[strings.LastIndexByte(before, '/')+1:]
@@ -154,8 +178,8 @@ func appBundle(command string) string {
 // groupHogs groups processes by app and keeps the groups large enough to name.
 // Only the category, a bundle, kernel or category name, and totals leave it.
 // What an agent session started counts toward it, unless it is a queue job or
-// matches a category of its own.
-func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroups map[int]bool, totalMemory float64, uid int, footprint func(int) (int64, bool)) []wire.Hog {
+// matches a category of its own. A web view counts toward the app that opened it.
+func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroups map[int]bool, totalMemory float64, uid int, probe processProbe) []wire.Hog {
 	compiled := make([][]*regexp.Regexp, len(hogCategories))
 	for i, category := range hogCategories {
 		if category.id == "agents" {
@@ -176,45 +200,66 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 			continue
 		}
 		refined++
-		if bytes, ok := footprint(processes[i].PID); ok {
+		if bytes, ok := probe.footprint(processes[i].PID); ok {
 			processes[i].RSSBytes = bytes
 		}
 	}
 	type key struct{ category, name string }
-	matched, parents, sessions := map[int]key{}, map[int]int{}, map[int]key{}
+	byPID, matched, agents := map[int]census.AppProcess{}, map[int]key{}, map[int]key{}
 	for _, process := range processes {
-		parents[process.PID] = process.PPID
+		byPID[process.PID] = process
 		if queueGroups[process.PGID] {
 			matched[process.PID] = key{"queue", "Queue jobs"}
 			continue
 		}
 		for i, category := range hogCategories {
+			if category.id == "ides" && strings.Contains(process.Command, xcodeToolchain) {
+				continue
+			}
 			if slices.ContainsFunc(compiled[i], func(pattern *regexp.Regexp) bool { return pattern.MatchString(process.Command) }) {
-				matched[process.PID] = key{category.id, cmp.Or(appBundle(process.Command), category.label)}
+				matched[process.PID] = key{category.id, cmp.Or(appBundle(probe.path(process.PID)), category.label)}
 				if category.id == "agents" {
-					sessions[process.PID] = matched[process.PID]
+					agents[process.PID] = matched[process.PID]
 				}
 				break
 			}
 		}
 	}
+	// session is the outermost agent session that started a process.
+	session := func(process census.AppProcess) (id key, found bool) {
+		// The depth bound keeps a reused PID from looping.
+		for parent, depth := process.PPID, 0; parent > 1 && depth < 64; parent, depth = byPID[parent].PPID, depth+1 {
+			if outer, ok := agents[parent]; ok {
+				id, found = outer, true
+			}
+		}
+		return id, found
+	}
 	groups, sessionCounts := map[key]*wire.Hog{}, map[key]int{}
 	for _, process := range processes {
-		id, found := matched[process.PID]
-		// The depth bound keeps a reused PID from looping.
-		for parent, depth := process.PPID, 0; !found && parent > 1 && depth < 64; parent, depth = parents[parent], depth+1 {
-			id, found = sessions[parent]
+		// A web view runs as a system service; it is identified as its app.
+		subject := process
+		if strings.Contains(process.Command, "/com.apple.WebKit.") {
+			if owner, ok := byPID[probe.responsible(process.PID)]; ok {
+				subject = owner
+			}
+		}
+		id, found := matched[subject.PID]
+		_, agent := agents[subject.PID]
+		if !found || agent {
+			if outer, ok := session(subject); ok {
+				id, found = outer, true
+			} else if agent && subject.PID == process.PID {
+				sessionCounts[id]++
+			}
 		}
 		if !found {
-			id = key{"other", cmp.Or(appBundle(process.Command), process.Name, "Unnamed process")}
+			id = key{"other", cmp.Or(appBundle(probe.path(subject.PID)), subject.Name, "Unnamed process")}
 		}
 		group := groups[id]
 		if group == nil {
 			group = &wire.Hog{Category: id.category, Name: id.name}
 			groups[id] = group
-		}
-		if _, session := sessions[process.PID]; session {
-			sessionCounts[id]++
 		}
 		group.Processes++
 		group.MemoryBytes += process.RSSBytes
@@ -244,5 +289,5 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 	slices.SortFunc(hogs, func(a, b wire.Hog) int {
 		return cmp.Or(cmp.Compare(b.MemoryBytes, a.MemoryBytes), cmp.Compare(a.Category, b.Category), cmp.Compare(a.Name, b.Name))
 	})
-	return hogs
+	return hogs[:min(len(hogs), hogLimit)]
 }

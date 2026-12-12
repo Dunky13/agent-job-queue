@@ -37,6 +37,7 @@ type Controller struct {
 	blockedSince time.Time
 	hogs         []wire.Hog
 	hogsSampled  time.Time
+	hogsFailing  bool
 }
 
 // controllerInterval is how often the controller samples and decides.
