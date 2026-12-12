@@ -572,22 +572,6 @@ func ValidatePriority(value int) error {
 	}
 	return nil
 }
-func PersistedLimit(g *Gate) (int, error) {
-	s, e := openQueueStore(g.State, false)
-	if e != nil {
-		return 0, e
-	}
-	defer s.close()
-	settings, e := s.settings()
-	if e != nil {
-		return 0, e
-	}
-	n, ok := integer(settings["parallel_tasks"])
-	if !ok {
-		return 0, errors.New("Invalid persisted queue limit")
-	}
-	return n, nil
-}
 func SetLimit(g *Gate, value int) error {
 	if e := ValidateLimit(value); e != nil {
 		return e

@@ -97,5 +97,3 @@ The tests simulate pagination, requested release validation, checksum failures, 
 ```sh
 go test -p 2 ./internal/pages ./internal/tooling -v
 ```
-
-This guide has a complete standalone [HTML version](pages-delivery.html).

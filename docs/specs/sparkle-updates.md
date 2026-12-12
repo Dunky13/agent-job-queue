@@ -83,7 +83,7 @@ This work ships as stacked pull requests, merged in this order:
 
 ### Docs
 
-- Rewrite `docs/updates.md`, and regenerate `docs/updates.html` the way the other docs are generated.
+- Rewrite `docs/updates.md`.
 - Update `docs/upgrade-recovery.md`.
 - Add a handoff in `docs/handoffs/sparkle-updates.md`.
 

@@ -4,10 +4,6 @@ import ServiceManagement
 private typealias Management = QueueServiceManagement
 private typealias Replacement = QueueAppReplacement
 
-private struct TestFailure: Error {
-    let message: String
-}
-
 private final class Fixture {
     var status: Management.Status
     var afterRegister: Management.Status = .enabled
@@ -101,13 +97,6 @@ struct ServiceManagementTests {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        var passed = 0
-
-        func check(_ condition: Bool, _ name: String) throws {
-            guard condition else { throw TestFailure(message: name) }
-            passed += 1
-            print("PASS \(name)")
-        }
 
         func failure(_ expected: Management.Failure, _ name: String,
                      operation: () throws -> Void) throws {
@@ -632,6 +621,6 @@ struct ServiceManagementTests {
             _ = try Replacement.handle(arguments: replacementArguments, owningBundle: owner,
                                        home: home, currentUserID: 501, currentProcessID: 99) { throw replacementError }
         }
-        print("PASS \(passed) service-management checks; all mutations simulated")
+        print("PASS \(passedChecks.load(ordering: .relaxed)) service-management checks; all mutations simulated")
     }
 }

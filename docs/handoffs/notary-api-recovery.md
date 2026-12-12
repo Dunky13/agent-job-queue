@@ -120,6 +120,4 @@ exact main run, head and build; build 54 cannot acquire these changes through
 a rerun. The existing production observer remains disabled at its unresolved
 submission boundary.
 
-The complete signing guide is [Markdown](../apple-signing.md) and
-[standalone HTML](../apple-signing.html). This handoff also has a
-[standalone HTML version](notary-api-recovery.html).
+The complete signing guide is [Markdown](../apple-signing.md).

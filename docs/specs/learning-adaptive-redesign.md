@@ -743,10 +743,10 @@ The stack merges in table order. "Parallel with" means development can start at 
 
 | PR | Base | Parallel with | Scope |
 |---|---|---|---|
-| 1a | `main` | 1b, 2, 4b, 5a (shell only) | Typed learning wire schema, glossary entries, `AGENTS.md` rule and map |
-| 1b | 1a | 1a, 2 | Bounded cut pass, lint glob, em dash check, Swift test support |
-| 2 | 1b | 1a, 1b | Update re-adopt |
-| 3a | 2 | 3b | Admission: settings, floor, confident extras, headroom, swap brake, retire `shadow` |
+| 1a | `main` | 2, 4b, 5a (shell only) | Typed learning wire schema, glossary entries, `AGENTS.md` rule and map |
+| 2 | 1a | 1a | Update re-adopt |
+| 1b | 2 | 3a | Bounded cut pass, lint glob, em dash check, Swift test support |
+| 3a | 2 | 1b, 3b | Admission: settings, floor, confident extras, headroom, swap brake, retire `shadow` |
 | 3b | 3a | 3a | Tags, features, cache state, significance, `split-by` |
 | 3c | 3b | 4a | Queue advisor |
 | 4a | 3c | 3c, 4b | Resource hogs |

@@ -187,14 +187,6 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	return s, nil
 }
 
-// ValidateQueueState validates the private database without starting a daemon.
-func ValidateQueueState(state string) error {
-	s, e := openQueueStore(state, false)
-	if e != nil {
-		return e
-	}
-	return s.db.Close()
-}
 func (s *queueStore) close() { s.db.Close() }
 func (s *queueStore) settings() (Object, error) {
 	if e := queuePrivateFiles(s.path); e != nil {

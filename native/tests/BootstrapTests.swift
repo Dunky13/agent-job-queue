@@ -5,10 +5,6 @@ import Darwin
 @main
 struct BootstrapTests {
     @MainActor static func main() async throws {
-        func check(_ value: Bool, _ name: String) throws {
-            print("\(value ? "PASS" : "FAIL") \(name)")
-            if !value { throw ClientError.message(name) }
-        }
         let temporary = try BootstrapFixture.canonicalDirectory(FileManager.default.temporaryDirectory)
             .appendingPathComponent("agent-queue-bootstrap-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

@@ -119,7 +119,8 @@ func TestQueueEdgeVersionAloneDoesNotEstablishValidSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.close()
-	if err := ValidateQueueState(g.State); err == nil {
+	if reopened, err := openQueueStore(g.State, false); err == nil {
+		reopened.close()
 		t.Fatal("database with missing lifecycle table reported healthy")
 	}
 }
@@ -315,7 +316,7 @@ func TestQueueEdgeLostSubmitResponseRetainsCommittedPayload(t *testing.T) {
 		}
 		return nil, fmt.Errorf("unexpected operation %s", op)
 	}
-	_, err := Run(g, []string{"/usr/bin/true"}, "lost acknowledgement")
+	_, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "lost acknowledgement", "", drainWait)
 	if !errors.Is(err, lost) {
 		t.Fatalf("submission error=%v", err)
 	}
@@ -358,7 +359,7 @@ func TestQueueEdgeLostAcknowledgementReconcilesSameJobAndExecutesOnce(t *testing
 		return result, nil
 	}
 	marker := filepath.Join(f.root, "executed-once")
-	code, err := Run(f.gate, []string{"/bin/sh", "-c", "printf x >> \"$1\"", "sh", marker}, "lost response")
+	code, err := RunInLaneOnDrain(f.gate, []string{"/bin/sh", "-c", "printf x >> \"$1\"", "sh", marker}, "lost response", "", drainWait)
 	if err != nil || code != 0 {
 		t.Fatalf("lost acknowledgement not reconciled: code=%d err=%v", code, err)
 	}

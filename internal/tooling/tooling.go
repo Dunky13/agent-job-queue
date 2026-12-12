@@ -153,6 +153,8 @@ func WriteLicenses(destination string) error {
 var homePath = regexp.MustCompile(`/Users/[A-Za-z0-9_.-]+/|/home/[A-Za-z0-9_.-]+/`)
 var privateKey = regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----`)
 
+const emDash = "\u2014"
+
 func CheckSource(root string) error {
 	cmd := exec.Command("git", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	cmd.Dir = root
@@ -201,6 +203,10 @@ func CheckSource(root string) error {
 		}
 		if privateKey.Match(body) {
 			failures = append(failures, name+": private key material")
+		}
+		// Binary assets can hold these bytes by chance.
+		if !bytes.Contains(body, []byte{0}) && bytes.Contains(body, []byte(emDash)) {
+			failures = append(failures, name+": em dash")
 		}
 	}
 	if len(failures) > 0 {
@@ -319,42 +325,4 @@ func RenderRelease(archive, version, tag, commit string, build int, output strin
 		return err
 	}
 	return os.WriteFile(filepath.Join(output, "agent-job-queue.json"), append(data, '\n'), 0o644)
-}
-func VerifyRelease(existing, assets, commit string) error {
-	data, err := os.ReadFile(filepath.Join(existing, "release.json"))
-	if err != nil {
-		return err
-	}
-	var release struct {
-		Target string `json:"targetCommitish"`
-	}
-	if err = json.Unmarshal(data, &release); err != nil {
-		return err
-	}
-	if release.Target != commit {
-		return errors.New("Existing immutable release has a different target commit")
-	}
-	entries, err := os.ReadDir(assets)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			return errors.New("Release assets must be regular files")
-		}
-		left, err := os.ReadFile(filepath.Join(assets, entry.Name()))
-		if err != nil {
-			return err
-		}
-		right, err := os.ReadFile(filepath.Join(existing, entry.Name()))
-		if err != nil {
-			return err
-		}
-		a, b := sha256.Sum256(left), sha256.Sum256(right)
-		if !bytes.Equal(a[:], b[:]) {
-			return fmt.Errorf("Existing immutable release differs: %s", entry.Name())
-		}
-	}
-	fmt.Println("Existing release target and all assets match; no overwrite performed.")
-	return nil
 }

@@ -11,7 +11,7 @@ const actionsDisabled = () => state.busy || profiles.isBusy() || stale();
 const jobName = (job) => job.title || job.executable || `Job #${job.id}`;
 const readable = (value) => value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
 const jobStatus = (job) => job.exitCode !== null && job.exitCode !== 0 ? `Failed (${job.exitCode})` : readable(job.state);
-const when = (value) => value ? dateFormat.format(new Date(value)) : "—";
+const when = (value) => value ? dateFormat.format(new Date(value)) : "Not available";
 const errorMessage = (error) => error instanceof Error ? error.message : "The request could not be completed.";
 const modeLabel = (mode) => ({ fixed: "Fixed", shadow: "Learn only", adaptive: "Adaptive" })[mode];
 const modeInput = () => document.querySelector('input[name="mode"]:checked');
@@ -298,7 +298,7 @@ function renderDetail() {
   byId("detail-title").textContent = jobName(job);
   byId("detail-status").textContent = `Job #${job.id} · ${jobStatus(job)}`;
   document.title = `${jobName(job)} | Agent Queue`;
-  const rows = [["Project", job.project || "—"], ["Branch", job.branch || "—"], ["Directory", job.directory || "—"], ["Executable", job.executable || "—"], ["Phase", readable(job.phase || job.state)], ["Submitted", when(job.submittedAt)], ["Started", when(job.startedAt)], ["Finished", when(job.finishedAt)]];
+  const rows = [["Project", job.project || "Not available"], ["Branch", job.branch || "Not available"], ["Directory", job.directory || "Not available"], ["Executable", job.executable || "Not available"], ["Phase", readable(job.phase || job.state)], ["Submitted", when(job.submittedAt)], ["Started", when(job.startedAt)], ["Finished", when(job.finishedAt)]];
   if (job.exitCode !== null) rows.push(["Exit code", String(job.exitCode)]);
   if (job.resources) {
     rows.push(["Prediction", predictionText(job.resources.prediction)]);

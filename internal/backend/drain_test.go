@@ -85,7 +85,7 @@ func TestDrainUntilFailsClosed(t *testing.T) {
 	if _, _, err := drainUntil(g); err == nil {
 		t.Fatal("followed a symlink")
 	}
-	if _, err := Run(g, []string{"/usr/bin/true"}, ""); err == nil {
+	if _, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "", drainWait); err == nil {
 		t.Fatal("run went ahead on an unsafe drain file")
 	}
 }
@@ -815,7 +815,7 @@ func TestRunInLaneOnDrainRaceAppliesThePolicy(t *testing.T) {
 		defer signal.Stop(probe)
 		g.queueControl = func(operation string, payload Object) (Object, error) {
 			if operation == "snapshot" {
-				// RunInLane has registered its handler; the signal arrives while it prepares.
+				// RunInLaneOnDrain has registered its handler; the signal arrives while it prepares.
 				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 					t.Error(err)
 				}

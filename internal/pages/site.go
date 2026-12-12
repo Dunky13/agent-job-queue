@@ -374,7 +374,7 @@ func (d *delivery) verifyLive(outDir, artifact string) error {
 		if attempt > 1 {
 			d.pause()
 		}
-		superseded, err := d.checkLive(expected, wantLatest, wantFeed, archive)
+		superseded, err := d.checkLive(expected, wantFeed, archive)
 		if err == nil {
 			if superseded {
 				fmt.Fprintf(d.output, "The live site already serves a newer build than %s; nothing to verify.\n", expected.Tag)
@@ -388,7 +388,7 @@ func (d *delivery) verifyLive(outDir, artifact string) error {
 	return fmt.Errorf("The live site did not serve the deployed build after %d attempts: %w", d.attempts, last)
 }
 
-func (d *delivery) checkLive(expected latest, wantLatest, wantFeed, archive []byte) (bool, error) {
+func (d *delivery) checkLive(expected latest, wantFeed, archive []byte) (bool, error) {
 	body, err := d.fetch(siteURL + "/" + latestName)
 	if err != nil {
 		return false, err

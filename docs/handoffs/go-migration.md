@@ -118,6 +118,4 @@ agent-heavy run --label "Agent Queue validation" -- bash scripts/validate.sh
 
 Inspect `agent-heavy status` after a paused recovery before explicitly choosing `agent-heavy resume`. Do not remove locks or discard an unknown process owner to resume work.
 
-This handoff has a complete self-contained [HTML version](go-migration.html).
-
-The subsequent [security and performance implementation](security-performance.md), with its self-contained [HTML version](security-performance.html), records authentication admission, operational indexing, profile batching, native cancellation/capture, off-main snapshot preparation, measurements, and validation boundaries.
+The subsequent [security and performance implementation](security-performance.md) records authentication admission, operational indexing, profile batching, native cancellation/capture, off-main snapshot preparation, measurements, and validation boundaries.

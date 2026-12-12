@@ -2,11 +2,6 @@
 import Foundation
 import Darwin
 
-private func check(_ value: Bool, _ name: String) throws {
-    print("\(value ? "PASS" : "FAIL") \(name)")
-    if !value { throw ClientError.message(name) }
-}
-
 private final class ConcurrentRuns: @unchecked Sendable {
     private let lock = NSLock()
     private var current = 0

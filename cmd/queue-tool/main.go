@@ -15,7 +15,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("Expected check-source, check-commits, render-manifest, verify-release, verify-app, or notarize")
+		return errors.New("Expected check-source, check-commits, render-manifest, verify-app, or notarize")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -95,14 +95,6 @@ func run(args []string) error {
 			return errors.New("Output directory is required")
 		}
 		return tooling.RenderRelease(*archive, *version, *tag, *commit, *build, *output)
-	case "verify-release":
-		existing := flags.String("existing", "", "downloaded release directory")
-		assets := flags.String("assets", "dist", "local assets directory")
-		commit := flags.String("commit", "", "expected target commit")
-		if err := flags.Parse(args[1:]); err != nil {
-			return err
-		}
-		return tooling.VerifyRelease(*existing, *assets, *commit)
 	}
 	return fmt.Errorf("Unknown tool %q", args[0])
 }

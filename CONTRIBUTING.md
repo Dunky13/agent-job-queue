@@ -15,7 +15,7 @@ Run the complete finite validation batch through your shared heavy-job queue:
 agent-heavy run --label "Agent Queue validation" -- bash scripts/validate.sh
 ```
 
-The batch checks source portability, Go formatting and vet, known reachable Go vulnerabilities, shell and workflow lint, Go race tests run as the same partitions hosted CI requires (`scripts/test-go-runtime.sh core-1`, `core-2`, `https` and `installer`, then `scripts/test-go-tooling.sh 1` and `2`; `-timeout` applies per package, so one `go test` over `internal/backend` or `internal/tooling` cannot fit the 12-minute budget, which stays unchanged), Pages delivery tests, Linux compilation of CI tools, browser schema and interaction tests, native regressions, and the universal installer. Hosted CI runs separate required runtime, tooling/installer, and native test matrices on Apple Silicon and Intel Macs. Each keeps its 20-minute job budget; Go tests retain race detection, two package/test workers and the 12-minute test timeout. The runtime adapter dynamically enumerates the original Go scope and excludes only `internal/tooling`, which runs completely in its own matrix. Tooling emits per-test timings for timeout diagnosis. All matrices remain required by `ci-required`.
+The batch checks source portability and em dashes, Go formatting and vet, known reachable Go vulnerabilities, shell and workflow lint, Go race tests run as the same partitions hosted CI requires (`scripts/test-go-runtime.sh core-1`, `core-2`, `https` and `installer`, then `scripts/test-go-tooling.sh 1` and `2`; `-timeout` applies per package, so one `go test` over `internal/backend` or `internal/tooling` cannot fit the 12-minute budget, which stays unchanged), Pages delivery tests, Linux compilation of CI tools, browser schema and interaction tests, native regressions, and the universal installer. Hosted CI runs separate required runtime, tooling/installer, and native test matrices on Apple Silicon and Intel Macs. Each keeps its 20-minute job budget; Go tests retain race detection, two package/test workers and the 12-minute test timeout. The runtime adapter dynamically enumerates the original Go scope and excludes only `internal/tooling`, which runs completely in its own matrix. Tooling emits per-test timings for timeout diagnosis. All matrices remain required by `ci-required`.
 
 The tooling matrix uses two deterministic shards on each architecture, invoked with `bash scripts/test-go-tooling.sh 1` and `bash scripts/test-go-tooling.sh 2`. Their complete discovered test, example and fuzz-seed inventory is partitioned exactly once; malformed or incomplete enumeration fails before testing. Every shard remains required, with the same race detection, worker limits and time budgets.
 
@@ -92,8 +92,7 @@ README HTML, so the banner carries its own CSS, the homepage display font and th
 the icon, the font or the banner, regenerate them with `python3 scripts/generate-readme-art.py`.
 
 ```sh
-bash scripts/build-go.sh
-bash scripts/preview-screenshots.sh --bind YOUR_PRIVATE_LAN_IPV4 --port 8080
+go run -p 2 ./cmd/queue-preview --screenshots --bind YOUR_PRIVATE_LAN_IPV4 --port 8080
 ```
 
 The Go preview serves the actual dashboard with public simulated jobs, including mobile and desktop layouts. It cannot read installed queue state, change instructions, or load real credentials. Share the printed LAN URL and keep the process running for the review window. Stop it with Ctrl+C afterward.

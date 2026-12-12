@@ -93,7 +93,6 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
         let original = try JSONDecoder().decode(QueueSnapshot.self,
             from: Data(contentsOf: URL(fileURLWithPath: try option("--input"))))
         guard let queued = original.jobs.first(where: \.isWaiting) else { throw ClientError.message("Waiting fixture job missing") }
-        let captureOnly = CommandLine.arguments.contains("--capture-only")
         let fixture = QueueFixture(arguments: CommandLine.arguments)
         let coordinator = fixture.coordinator()
         for fullWindow in [false, true] {
@@ -121,27 +120,25 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
             try await Task.sleep(for: .milliseconds(400))
             try check(store.snapshot?.queue.status == "paused", "\(name): paused fixture loaded")
             try capture(view, to: output.appendingPathComponent("paused-\(name).png"))
-            if !captureOnly {
-                guard let list = list(in: view), list.bounds.height > 0 else {
-                    throw ClientError.message("Paused fixture list missing")
-                }
-                let pausedHeight = list.bounds.height
-                window.makeKeyAndOrderFront(nil)
-                try pressResume(in: list, window: window)
-                let deadline = ContinuousClock.now + .seconds(5)
-                while store.snapshot?.queue.status != "running" && ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(10))
-                }
-                try check(store.snapshot?.queue.status == "running" && store.waiting.count == jobs.count,
-                          "\(name): Resume refreshes state and preserves jobs")
-                try check(await backend.commands == [["resume"]], "\(name): one exact resume command")
-                let renderDeadline = ContinuousClock.now + .seconds(5)
-                while list.bounds.height == pausedHeight && ContinuousClock.now < renderDeadline {
-                    try await Task.sleep(for: .milliseconds(10))
-                }
-                try check(list.bounds.height < pausedHeight, "\(name): paused control disappears after resume")
-                try capture(view, to: output.appendingPathComponent("resumed-\(name).png"))
+            guard let list = list(in: view), list.bounds.height > 0 else {
+                throw ClientError.message("Paused fixture list missing")
             }
+            let pausedHeight = list.bounds.height
+            window.makeKeyAndOrderFront(nil)
+            try pressResume(in: list, window: window)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while store.snapshot?.queue.status != "running" && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try check(store.snapshot?.queue.status == "running" && store.waiting.count == jobs.count,
+                      "\(name): Resume refreshes state and preserves jobs")
+            try check(await backend.commands == [["resume"]], "\(name): one exact resume command")
+            let renderDeadline = ContinuousClock.now + .seconds(5)
+            while list.bounds.height == pausedHeight && ContinuousClock.now < renderDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try check(list.bounds.height < pausedHeight, "\(name): paused control disappears after resume")
+            try capture(view, to: output.appendingPathComponent("resumed-\(name).png"))
             let readsBeforeRefresh = fixture.reads.count
             await coordinator.store.refresh()
             let inert = fixture.reads.count > readsBeforeRefresh && fixture.reads.last == .status
@@ -151,7 +148,7 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
             window.close()
         }
         let report = try JSONSerialization.data(withJSONObject: ["passed": checks.values.allSatisfy { $0 },
-                                                                 "captureOnly": captureOnly, "checks": checks],
+                                                                 "checks": checks],
                                                 options: [.prettyPrinted, .sortedKeys])
         try report.write(to: output.appendingPathComponent("verification.json"))
     }

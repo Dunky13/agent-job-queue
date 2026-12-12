@@ -707,14 +707,6 @@ func (d *queueDaemon) leaseView(id int) (Object, error) {
 	return leaseFields(id, j.task, position), nil
 }
 
-func (d *queueDaemon) laneList() []Object {
-	snapshot, err := d.snapshot(queueActiveJobs)
-	if err != nil {
-		return []Object{}
-	}
-	return sortedLanes(obj(snapshot["lanes"]))
-}
-
 func sortedLanes(lanes Object) []Object {
 	result := []Object{}
 	for _, raw := range lanes {

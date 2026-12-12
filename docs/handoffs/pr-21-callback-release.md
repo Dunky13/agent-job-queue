@@ -54,5 +54,3 @@ Follow [Homebrew delivery](https://github.com/Dunky13/agent-job-queue/blob/8015b
 recovery. A published release alone does not prove tap delivery or installation
 on the operator's Mac. Python migration still requires a drained legacy queue
 and disabled old phone access; preserve those installer checks.
-
-This handoff has a complete standalone [HTML version](pr-21-callback-release.html).
