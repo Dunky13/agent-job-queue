@@ -108,62 +108,6 @@ func fileDigest(filename string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// VerifyCheckpointOrigin also binds legacy state, whose metadata predates
-// artifact IDs, to the exact original app contents. Recompression is
-// expected; bytes and modes inside the envelope must remain identical.
-func VerifyCheckpointOrigin(original, initial string) error {
-	left, err := zip.OpenReader(original)
-	if err != nil {
-		return err
-	}
-	defer left.Close()
-	right, err := zip.OpenReader(initial)
-	if err != nil {
-		return err
-	}
-	defer right.Close()
-	leftFiles, err := checkedZIP(left.File)
-	if err != nil {
-		return err
-	}
-	rightFiles, err := checkedZIP(right.File)
-	if err != nil {
-		return err
-	}
-	if len(leftFiles) != len(rightFiles) {
-		return errors.New("Checkpoint initial app differs from the original source artifact")
-	}
-	for name, source := range leftFiles {
-		retained := rightFiles[name]
-		if retained == nil || retained.Mode() != source.Mode() || retained.UncompressedSize64 != source.UncompressedSize64 {
-			return errors.New("Checkpoint source contents or modes differ")
-		}
-		if source.Mode().IsDir() {
-			continue
-		}
-		original, err := source.Open()
-		if err != nil {
-			return err
-		}
-		checkpoint, err := retained.Open()
-		if err != nil {
-			original.Close()
-			return err
-		}
-		first, second := sha256.New(), sha256.New()
-		_, firstErr := io.Copy(first, original)
-		_, secondErr := io.Copy(second, checkpoint)
-		err = errors.Join(firstErr, secondErr, original.Close(), checkpoint.Close())
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(first.Sum(nil), second.Sum(nil)) {
-			return errors.New("Checkpoint source bytes differ")
-		}
-	}
-	return nil
-}
-
 // VerifyBuildArtifact reads only metadata and hashes. It never executes source
 // binaries or source scripts. The caller supplies API-verified build identity.
 func VerifyBuildArtifact(archive, digest, commit string, build int, output string) (string, error) {

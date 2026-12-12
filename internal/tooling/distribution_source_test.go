@@ -9,42 +9,42 @@ import (
 	"testing"
 )
 
-func newDistributionSourceFixture(t *testing.T, event string) checkpointFixture {
+func newDistributionSourceFixture(t *testing.T, event string) distributionFixture {
 	t.Helper()
-	f := newCheckpointFixture(t)
+	f := newDistributionFixture(t)
 	f.script, _ = filepath.Abs("../../scripts/distribution-source.sh")
 	tools := filepath.Join(f.root, "tools")
-	testTool(t, tools, "gh", `printf '%s\n' "$*" >> "$CHECKPOINT_TEST_ROOT/calls"
+	testTool(t, tools, "gh", `printf '%s\n' "$*" >> "$FIXTURE_ROOT/calls"
 [ "$1" = api ] || exit 99
 case "$2" in
- repos/owner/project/actions/runs/123) cat "$CHECKPOINT_TEST_ROOT/run.json";;
- repos/owner/project/actions/runs/123/artifacts\?per_page=100\&page=*) page=${2##*=}; cat "$CHECKPOINT_TEST_ROOT/page-$page.json";;
- repos/owner/project/actions/runs/123/jobs\?filter=latest\&per_page=100\&page=*) cat "$CHECKPOINT_TEST_ROOT/effective-jobs.json";;
- repos/owner/project/actions/runs/123/attempts/*/jobs\?per_page=100\&page=*) cat "$CHECKPOINT_TEST_ROOT/jobs.json";;
+ repos/owner/project/actions/runs/123) cat "$FIXTURE_ROOT/run.json";;
+ repos/owner/project/actions/runs/123/artifacts\?per_page=100\&page=*) page=${2##*=}; cat "$FIXTURE_ROOT/page-$page.json";;
+ repos/owner/project/actions/runs/123/jobs\?filter=latest\&per_page=100\&page=*) cat "$FIXTURE_ROOT/effective-jobs.json";;
+ repos/owner/project/actions/runs/123/attempts/*/jobs\?per_page=100\&page=*) cat "$FIXTURE_ROOT/jobs.json";;
  repos/owner/project/actions/artifacts/800/zip) printf 'fixture archive bytes';;
  *) exit 99;;
 esac
 `)
-	testTool(t, tools, "queue-tool", `printf '%s\n' "$*" >> "$CHECKPOINT_TEST_ROOT/verifier-calls"
-printf '%s\n' "${GH_TOKEN-unset}" >> "$CHECKPOINT_TEST_ROOT/verifier-token"
+	testTool(t, tools, "queue-tool", `printf '%s\n' "$*" >> "$FIXTURE_ROOT/verifier-calls"
+printf '%s\n' "${GH_TOKEN-unset}" >> "$FIXTURE_ROOT/verifier-token"
 [ "$1" = verify-build-artifact ] || exit 98
 printf '0.1.0\n'
 `)
-	f.env = append(f.env, "GITHUB_EVENT_NAME="+event, "GITHUB_RUN_ID=999", "GITHUB_RUN_NUMBER=101", "GITHUB_RUN_ATTEMPT=1", "GITHUB_SHA="+strings.Repeat("b", 40), "INPUT_BUILD_RUN_ID=123", "QUEUE_NOTARY_TOOL="+filepath.Join(tools, "queue-tool"), "GITHUB_EVENT_PATH="+filepath.Join(f.root, "event.json"))
-	run := map[string]any{"id": 123, "run_number": 45, "run_attempt": 3, "path": ".github/workflows/ci.yml", "event": "push", "head_branch": "main", "head_sha": checkpointSHA, "status": "completed", "conclusion": "success", "repository": map[string]any{"full_name": "owner/project"}, "head_repository": map[string]any{"full_name": "owner/project"}}
+	f.env = append(f.env, "GITHUB_EVENT_NAME="+event, "GITHUB_RUN_ID=999", "GITHUB_RUN_NUMBER=101", "GITHUB_RUN_ATTEMPT=1", "GITHUB_SHA="+strings.Repeat("b", 40), "INPUT_BUILD_RUN_ID=123", "QUEUE_TOOL="+filepath.Join(tools, "queue-tool"), "GITHUB_EVENT_PATH="+filepath.Join(f.root, "event.json"))
+	run := map[string]any{"id": 123, "run_number": 45, "run_attempt": 3, "path": ".github/workflows/ci.yml", "event": "push", "head_branch": "main", "head_sha": sourceSHA, "status": "completed", "conclusion": "success", "repository": map[string]any{"full_name": "owner/project"}, "head_repository": map[string]any{"full_name": "owner/project"}}
 	f.writeJSON(t, "run.json", run)
 	f.writeJSON(t, "event.json", map[string]any{"action": "completed", "workflow_run": run, "repository": map[string]any{"full_name": "owner/project"}})
-	f.inventory(t, map[string]any{"id": 800, "name": "Agent-Queue-App-1", "expired": false, "digest": "sha256:" + strings.Repeat("c", 64), "workflow_run": map[string]any{"id": 123, "head_branch": "main", "head_sha": checkpointSHA}})
+	f.inventory(t, map[string]any{"id": 800, "name": "Agent-Queue-App-1", "expired": false, "digest": "sha256:" + strings.Repeat("c", 64), "workflow_run": map[string]any{"id": 123, "head_branch": "main", "head_sha": sourceSHA}})
 	f.writeJSON(t, "effective-jobs.json", map[string]any{"total_count": 1, "jobs": []map[string]any{
-		{"id": 3, "run_id": 123, "name": "ci-required", "head_sha": checkpointSHA, "run_attempt": 3, "status": "completed", "conclusion": "success"}}})
+		{"id": 3, "run_id": 123, "name": "ci-required", "head_sha": sourceSHA, "run_attempt": 3, "status": "completed", "conclusion": "success"}}})
 	// A partial rerun can retain the successful app artifact from attempt 1.
 	f.writeJSON(t, "jobs.json", map[string]any{"total_count": 2, "jobs": []map[string]any{
-		{"id": 1, "run_id": 123, "name": "Universal app", "head_sha": checkpointSHA, "run_attempt": 1, "conclusion": "success"},
-		{"id": 2, "run_id": 123, "name": "ci-required", "head_sha": checkpointSHA, "run_attempt": 1, "conclusion": "success"}}})
+		{"id": 1, "run_id": 123, "name": "Universal app", "head_sha": sourceSHA, "run_attempt": 1, "conclusion": "success"},
+		{"id": 2, "run_id": 123, "name": "ci-required", "head_sha": sourceSHA, "run_attempt": 1, "conclusion": "success"}}})
 	return f
 }
 
-func (f checkpointFixture) changeJSON(t *testing.T, name string, change func(map[string]any)) {
+func (f distributionFixture) changeJSON(t *testing.T, name string, change func(map[string]any)) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.root, name))
 	if err != nil {
@@ -70,7 +70,7 @@ func TestDistributionSelectsOriginalArtifactAcrossCIPartialReruns(t *testing.T) 
 				t.Fatalf("select: %v: %s", err, output)
 			}
 			result, _ := os.ReadFile(filepath.Join(f.root, "output"))
-			for _, want := range []string{"run_id=123\n", "run_number=45\n", "run_attempt=1\n", "sha=" + checkpointSHA + "\n", "artifact_id=800\n", "artifact_digest=sha256:" + strings.Repeat("c", 64) + "\n", "version=0.1.0\n", "tag=build-45-1111111\n", "automation_sha="} {
+			for _, want := range []string{"run_id=123\n", "run_number=45\n", "run_attempt=1\n", "sha=" + sourceSHA + "\n", "artifact_id=800\n", "artifact_digest=sha256:" + strings.Repeat("c", 64) + "\n", "version=0.1.0\n", "tag=build-45-1111111\n", "automation_sha="} {
 				if !strings.Contains(string(result), want) {
 					t.Errorf("missing %q: %s", want, result)
 				}
@@ -80,7 +80,7 @@ func TestDistributionSelectsOriginalArtifactAcrossCIPartialReruns(t *testing.T) 
 				t.Fatalf("wrong source selection: %s", calls)
 			}
 			verifier, _ := os.ReadFile(filepath.Join(f.root, "verifier-calls"))
-			if !strings.Contains(string(verifier), "--commit "+checkpointSHA+" --build 45") {
+			if !strings.Contains(string(verifier), "--commit "+sourceSHA+" --build 45") {
 				t.Fatalf("original bytes were not bound to build identity: %s", verifier)
 			}
 		})
@@ -211,7 +211,7 @@ func TestDistributionDownloadRejectsSourceArtifactChanges(t *testing.T) {
 	for _, field := range []string{"BUILD_RUN_ID", "BUILD_RUN_NUMBER", "BUILD_RUN_ATTEMPT", "BUILD_SHA", "BUILD_ARTIFACT_ID", "BUILD_ARTIFACT_DIGEST", "BUILD_VERSION", "BUILD_TAG"} {
 		t.Run(field, func(t *testing.T) {
 			f := newDistributionSourceFixture(t, "workflow_dispatch")
-			extra := []string{"BUILD_RUN_ID=123", "BUILD_RUN_NUMBER=45", "BUILD_RUN_ATTEMPT=1", "BUILD_SHA=" + checkpointSHA, "BUILD_ARTIFACT_ID=800", "BUILD_ARTIFACT_DIGEST=sha256:" + strings.Repeat("c", 64), "BUILD_VERSION=0.1.0", "BUILD_TAG=build-45-1111111", field + "=999"}
+			extra := []string{"BUILD_RUN_ID=123", "BUILD_RUN_NUMBER=45", "BUILD_RUN_ATTEMPT=1", "BUILD_SHA=" + sourceSHA, "BUILD_ARTIFACT_ID=800", "BUILD_ARTIFACT_DIGEST=sha256:" + strings.Repeat("c", 64), "BUILD_VERSION=0.1.0", "BUILD_TAG=build-45-1111111", field + "=999"}
 			output, err := f.run(t, extra, "download", "verified-source")
 			if err == nil {
 				t.Fatalf("changed source identity accepted: %s", output)

@@ -261,65 +261,7 @@ func TestWorkflowPreservesDownloadedArtifacts(t *testing.T) {
 	}
 }
 
-func TestNotarizationPersistsReceiptsBeforeWaiting(t *testing.T) {
-	// A successful Apple upload must reach durable storage before any wait.
-	// Otherwise a timeout or runner loss could turn a retry into a duplicate.
-	body, err := os.ReadFile("../../.github/actions/notarization-stage/action.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var action struct {
-		Runs struct {
-			Steps []struct {
-				ID              string            `yaml:"id"`
-				Run             string            `yaml:"run"`
-				Uses            string            `yaml:"uses"`
-				If              string            `yaml:"if"`
-				ContinueOnError bool              `yaml:"continue-on-error"`
-				With            map[string]string `yaml:"with"`
-			} `yaml:"steps"`
-		} `yaml:"runs"`
-	}
-	if err := yaml.Unmarshal(body, &action); err != nil {
-		t.Fatal(err)
-	}
-	var operations []string
-	for _, step := range action.Runs.Steps {
-		if step.ContinueOnError {
-			t.Fatal("notarization must stop after failed signing, persistence or Apple acceptance")
-		}
-		if strings.Contains(step.Run, "macos-resume.sh prepare ") && step.ID != "prepare" {
-			t.Fatal("preparation must expose its outcome for failure checkpointing")
-		}
-		if step.ID == "finished-snapshot" && step.If != "always() && steps.prepare.outcome != 'skipped'" {
-			t.Fatal("the final checkpoint must run after every attempted preparation, including failure before submission")
-		}
-		for _, operation := range []string{"prepare", "submit", "finish"} {
-			if strings.Contains(step.Run, "macos-resume.sh "+operation+" ") {
-				if step.If != "" {
-					t.Fatalf("%s must require all preceding persistence steps to succeed", operation)
-				}
-				operations = append(operations, operation)
-			}
-		}
-		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
-			if step.With["overwrite"] == "true" || step.With["retention-days"] != "90" || step.With["if-no-files-found"] != "error" {
-				t.Fatalf("checkpoint upload must be immutable, required and retained: %+v", step.With)
-			}
-			if strings.HasPrefix(step.With["name"], "Apple-notarization-") {
-				operations = append(operations, "persist")
-			}
-			if strings.Contains(step.With["name"], "finished-slot") && !strings.Contains(step.If, "always()") {
-				t.Fatal("pending or rejected state must survive a failed wait")
-			}
-		}
-	}
-	if expected := []string{"prepare", "persist", "submit", "persist", "finish", "persist"}; !reflect.DeepEqual(operations, expected) {
-		t.Fatalf("unsafe notarization ordering: %v, want %v", operations, expected)
-	}
-}
-
-func TestNotarizationUsesTrustedAttemptScopedArtifacts(t *testing.T) {
+func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 	body, err := os.ReadFile("../../.github/workflows/distribution.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -330,9 +272,12 @@ func TestNotarizationUsesTrustedAttemptScopedArtifacts(t *testing.T) {
 			Environment environmentName   `yaml:"environment"`
 			Permissions map[string]string `yaml:"permissions"`
 			Steps       []struct {
-				Run  string            `yaml:"run"`
-				Uses string            `yaml:"uses"`
-				With map[string]string `yaml:"with"`
+				Run             string            `yaml:"run"`
+				Uses            string            `yaml:"uses"`
+				If              string            `yaml:"if"`
+				ContinueOnError bool              `yaml:"continue-on-error"`
+				Env             map[string]string `yaml:"env"`
+				With            map[string]string `yaml:"with"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
@@ -341,21 +286,40 @@ func TestNotarizationUsesTrustedAttemptScopedArtifacts(t *testing.T) {
 	}
 	signing := workflow.Jobs["notarize"]
 	if signing.If != "" || signing.Environment != "apple-signing" || signing.Permissions["actions"] != "read" {
-		t.Fatal("resumption must preserve the protected validated-source dependency and read-only artifact access")
+		t.Fatal("signing must keep the protected validated-source dependency and read-only artifact access")
 	}
-	var stages, slots []string
+	verified, packaged := false, 0
 	for _, step := range signing.Steps {
-		if step.Uses == "./.github/actions/notarization-stage" {
-			stages = append(stages, step.With["stage"])
-			slots = append(slots, step.With["prepared-slot"], step.With["submitted-slot"], step.With["finished-slot"])
+		if step.ContinueOnError {
+			t.Fatal("notarization must stop after any failed signing, Apple acceptance or stapling step")
 		}
-		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") && (!strings.Contains(step.With["name"], "github.run_attempt") || step.With["overwrite"] == "true") {
-			t.Fatal("reruns must preserve previous final artifacts with unique attempt-scoped names")
+		if strings.Contains(step.Run, "verify-app --app") {
+			verified = true
+		}
+		for _, secret := range []string{"APPLE_DEVELOPER_ID_P12_BASE64", "APPLE_DEVELOPER_ID_P12_PASSWORD", "APPLE_NOTARY_KEY_P8"} {
+			if value, ok := step.Env[secret]; ok {
+				if value != "${{ secrets."+secret+" }}" || step.Run != `scripts/with-apple-signing.sh scripts/macos-signing.sh package 'prepared-app/Agent Queue.app' dist "$BUILD_VERSION"` {
+					t.Fatalf("credentials must reach only the wrapped notarytool packaging step: %q", step.Run)
+				}
+			}
+		}
+		if strings.Contains(step.Run, "macos-signing.sh package") {
+			if !verified || step.If != "" {
+				t.Fatal("packaging must follow app verification and run unconditionally")
+			}
+			packaged++
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+			if !strings.Contains(step.With["name"], "github.run_attempt") || step.With["overwrite"] == "true" || step.With["retention-days"] != "90" {
+				t.Fatalf("reruns must preserve earlier uploads under attempt-scoped names: %+v", step.With)
+			}
+			if strings.HasPrefix(step.With["name"], "Apple-notarization-logs-") && step.If != "always()" {
+				t.Fatal("Apple submission logs must survive a rejected or timed-out submission")
+			}
 		}
 	}
-	// Slots 04 to 06 belonged to the removed enclosing installer stage.
-	if !reflect.DeepEqual(stages, []string{"app", "dmg"}) || !reflect.DeepEqual(slots, []string{"01", "02", "03", "07", "08", "09"}) {
-		t.Fatalf("incorrect checkpoint ordering: stages=%v slots=%v", stages, slots)
+	if packaged != 1 {
+		t.Fatalf("expected exactly one notarytool packaging step, found %d", packaged)
 	}
 	for _, job := range []string{"notarized-tests", "publish", "delivery"} {
 		found := false
@@ -367,54 +331,6 @@ func TestNotarizationUsesTrustedAttemptScopedArtifacts(t *testing.T) {
 		if !found {
 			t.Errorf("%s must consume the exact successful signing attempt's artifact", job)
 		}
-	}
-}
-
-func TestNotarizationPersistsInitialStateBeforeCredentials(t *testing.T) {
-	body, err := os.ReadFile("../../.github/workflows/distribution.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Run             string            `yaml:"run"`
-				Uses            string            `yaml:"uses"`
-				If              string            `yaml:"if"`
-				ContinueOnError bool              `yaml:"continue-on-error"`
-				With            map[string]string `yaml:"with"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(body, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	verified, snapshotted, persisted, stageSeen := false, false, false, false
-	for _, step := range workflow.Jobs["notarize"].Steps {
-		if strings.Contains(step.Run, "macos-resume.sh verify-state") {
-			verified = true
-		}
-		if strings.Contains(step.Run, "macos-checkpoint.sh snapshot") {
-			if !verified {
-				t.Fatal("initial state must be verified before snapshotting")
-			}
-			snapshotted = true
-		}
-		if strings.HasSuffix(step.With["name"], "-s00") {
-			if !snapshotted || !strings.HasPrefix(step.Uses, "actions/upload-artifact@") || step.With["if-no-files-found"] != "error" || step.With["retention-days"] != "90" || step.With["overwrite"] == "true" || step.If != "" || step.ContinueOnError {
-				t.Fatal("a required immutable initial checkpoint must precede credential setup")
-			}
-			persisted = true
-		}
-		if step.Uses == "./.github/actions/notarization-stage" {
-			if !persisted {
-				t.Fatal("signing can fail before any recoverable state is retained")
-			}
-			stageSeen = true
-		}
-	}
-	if !stageSeen || !persisted {
-		t.Fatal("workflow lacks initial checkpoint or signing stages")
 	}
 }
 
@@ -467,7 +383,7 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 		t.Fatal("distribution lost read-only default or source-build serialization")
 	}
 	if !strings.HasPrefix(ci.Concurrency.Group, "ci-") || !strings.Contains(ci.Concurrency.Group, "github.run_id") || dist.Concurrency.Group != "ci-${{ inputs.build_run_id || github.event.workflow_run.id }}" {
-		t.Fatal("distribution must share the original main CI run's concurrency lock so legacy signing cannot overlap recovery")
+		t.Fatal("distribution must share the original main CI run's concurrency lock")
 	}
 	for name, want := range map[string][]string{"notarize": {"source"}, "notarized-tests": {"source", "notarize"}, "publish": {"source", "notarize", "notarized-tests"}, "delivery": {"source", "publish", "notarize"}} {
 		if !reflect.DeepEqual(dist.Jobs[name].Needs, want) {
@@ -518,13 +434,6 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 		if !strings.Contains(string(body), guard) {
 			t.Errorf("missing source/publication guard %s", guard)
 		}
-	}
-	action, err := os.ReadFile("../../.github/actions/notarization-stage/action.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(action), "cat VERSION") || !strings.Contains(string(action), "$BUILD_VERSION") || !strings.Contains(string(action), "env.BUILD_RUN_ID") {
-		t.Fatal("composite action lost explicit source identity")
 	}
 }
 

@@ -229,41 +229,42 @@ macos_sign_code() {
 }
 
 macos_notarize() {
-  local stage=$1 archive=$2 prefix="$MACOS_NOTARY_LOG_DIR/$1" submission status
-  local submit_result=0 wait_result=0 log_result=0
-  printf 'Submitting %s for Apple notarization.\n' "$stage" >&2
-  # Submit separately so an interruption or a long first submission cannot
-  # discard the identifier needed to inspect or resume Apple's processing.
-  (umask 077; xcrun notarytool submit "$archive" "${MACOS_NOTARY_AUTH[@]}" \
+  local stage=$1 archive=$2 prefix="$MACOS_NOTARY_LOG_DIR/$1" submission status hash
+  local submit_result=0 log_result=0
+  printf 'Submitting %s for Apple notarization; waiting up to %s.\n' "$stage" "$NOTARY_TIMEOUT" >&2
+  (umask 077; xcrun notarytool submit "$archive" "${MACOS_NOTARY_AUTH[@]}" --wait --timeout "$NOTARY_TIMEOUT" \
     --output-format json --no-progress > "$prefix.submission.json" 2> "$prefix.submit.stderr") || submit_result=$?
-  if [[ $submit_result != 0 ]]; then
-    macos_signing_error "$stage upload failed; inspect $prefix.submit.stderr and $prefix.submission.json"; return 1
-  fi
   submission=$(plutil -extract id raw -expect string -o - "$prefix.submission.json" 2>/dev/null) || {
-    macos_signing_error "$stage upload did not return a submission identifier; inspect $prefix.submission.json"; return 1;
+    cat "$prefix.submit.stderr" >&2
+    macos_signing_error "$stage upload did not return a submission identifier (exit $submit_result); inspect $prefix.submit.stderr and $prefix.submission.json"; return 1;
   }
   local id_pattern='^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$'
   [[ $submission =~ $id_pattern ]] || {
     macos_signing_error "$stage returned an invalid submission identifier; inspect $prefix.submission.json"; return 1;
   }
-  printf 'Apple submission %s (%s); waiting up to %s.\n' "$submission" "$stage" "$NOTARY_TIMEOUT" >&2
-  (umask 077; xcrun notarytool wait "$submission" "${MACOS_NOTARY_AUTH[@]}" \
-    --timeout "$NOTARY_TIMEOUT" --output-format json > "$prefix.status.json" 2> "$prefix.wait.stderr") || wait_result=$?
-  # Successful submissions may still contain warnings. Always retain the log.
+  printf 'Apple submission %s (%s) finished waiting with exit %s.\n' "$submission" "$stage" "$submit_result" >&2
+  # Rejections explain themselves only in the log, and accepted submissions can carry warnings.
   (umask 077; xcrun notarytool log "$submission" "${MACOS_NOTARY_AUTH[@]}" "$prefix.log.json" \
     > "$prefix.log.stdout" 2> "$prefix.log.stderr") || log_result=$?
-  if [[ $wait_result != 0 ]]; then
-    macos_signing_error "$stage processing did not complete successfully; submission $submission remains recorded in $prefix.submission.json. Inspect $prefix.wait.stderr and $prefix.log.json"; return 1
+  if [[ $log_result == 0 ]]; then
+    printf 'Apple notarization log for %s (%s):\n' "$stage" "$submission" >&2
+    cat "$prefix.log.json" >&2 && printf '\n' >&2
   fi
-  status=$(plutil -extract status raw -expect string -o - "$prefix.status.json" 2>/dev/null) || {
-    macos_signing_error "$stage did not return a notarization status; inspect $prefix.status.json"; return 1;
-  }
-  [[ $status == Accepted ]] || {
-    macos_signing_error "$stage was not Accepted; inspect $prefix.status.json and $prefix.log.json"; return 1;
+  status=$(plutil -extract status raw -expect string -o - "$prefix.submission.json" 2>/dev/null) || status=
+  [[ $submit_result == 0 && $status == Accepted ]] || {
+    cat "$prefix.submit.stderr" >&2
+    macos_signing_error "$stage was not Accepted (status '${status:-unknown}', exit $submit_result); submission $submission. Inspect $prefix.submission.json and $prefix.log.json"; return 1;
   }
   [[ $log_result == 0 ]] || {
     macos_signing_error "$stage was Accepted but its diagnostic log could not be retrieved; inspect $prefix.log.stderr"; return 1;
   }
+  hash=$(shasum -a 256 "$archive") || return
+  jq -e --arg id "$submission" --arg hash "${hash%% *}" '.status == "Accepted" and .jobId == $id and .sha256 == $hash' \
+    "$prefix.log.json" >/dev/null || {
+    macos_signing_error "$stage log does not bind Accepted to submission $submission and the submitted archive."; return 1;
+  }
+  jq -S --arg stage "$stage" '{stage:$stage, submission_id:.jobId, status, archive_sha256:.sha256}' \
+    "$prefix.log.json" > "$prefix.evidence.json"
 }
 
 # Stapling and validation both fetch Apple's current ticket. Retry only the
@@ -355,9 +356,6 @@ macos_ticket_operation() (
     fi
     if [[ $attempt -ge $max_attempts ]]; then
       printf 'Apple ticket %s: CloudKit connection lost; exhausted %s attempts.\n' "$operation" "$max_attempts" >&2
-      if [[ -n ${MACOS_TICKET_RECOVERY_FILE:-} ]]; then
-        printf 'ticket-connection-loss\n' > "$MACOS_TICKET_RECOVERY_FILE" || return 1
-      fi
       return "$status"
     fi
     printf 'Apple ticket %s: CloudKit connection lost; retrying after %s seconds (attempt %s of %s).\n' "$operation" "$delay" "$((attempt + 1))" "$max_attempts" >&2
@@ -572,8 +570,23 @@ macos_package_app() (
   if [[ $build_dmg == 1 ]]; then
     (cd "$staging" && shasum -a 256 "$base.dmg" > "$base.dmg.sha256") || return
   fi
+  local evidence=()
+  if [[ $SIGNING_MODE == developer-id ]]; then
+    # Public record that Apple accepted each submission, bound to the final stapled bytes.
+    local stage asset hash
+    for stage in app dmg; do
+      [[ -f $MACOS_NOTARY_LOG_DIR/$stage.evidence.json ]] || continue
+      asset="$base.zip"; [[ $stage == app ]] || asset="$base.dmg"
+      hash=$(cd "$staging" && shasum -a 256 "$asset") || return
+      jq -S --arg hash "${hash%% *}" '. + {completed_sha256:$hash}' "$MACOS_NOTARY_LOG_DIR/$stage.evidence.json" \
+        > "$staging/$stage.evidence.json" || return
+    done
+    jq -S -s --arg team "$APPLE_TEAM_ID" --arg version "$version" '{schema:2, team:$team, version:$version, stages:.}' \
+      "$staging"/*.evidence.json > "$staging/apple-notarization.json" || return
+    evidence=("$staging/apple-notarization.json")
+  fi
   mkdir -p "$destination" || return
-  mv "$staging/$base.zip" "$staging/$base.zip.sha256" "$destination/" || return
+  mv "$staging/$base.zip" "$staging/$base.zip.sha256" ${evidence[@]+"${evidence[@]}"} "$destination/" || return
   if [[ $build_dmg == 1 ]]; then
     mv "$staging/$base.dmg" "$staging/$base.dmg.sha256" "$destination/" || return
   fi

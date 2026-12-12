@@ -1,5 +1,7 @@
 # Notarization stage record owned by Go
 
+Superseded: [ADR 0010](../adr/0010-notarize-only-with-notarytool.md) removed this code; releases notarize only with `notarytool`.
+
 Base: `7b4b27c`. Branch: `arch/notarization-record`. Endpoint: draft PR for
 independent review. Merge, release and distribution runs need separate
 authorization.

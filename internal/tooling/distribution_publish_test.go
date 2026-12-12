@@ -101,12 +101,12 @@ case "$method $endpoint" in
 esac
 `
 
-func newPublishFixture(t *testing.T) checkpointFixture {
+func newPublishFixture(t *testing.T) distributionFixture {
 	t.Helper()
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("publication fixture requires jq")
 	}
-	f := checkpointFixture{root: t.TempDir()}
+	f := distributionFixture{root: t.TempDir()}
 	var err error
 	f.script, err = filepath.Abs("../../scripts/distribution-publish.sh")
 	if err != nil {
@@ -126,8 +126,8 @@ func newPublishFixture(t *testing.T) checkpointFixture {
 		f.env = append(f.env, entry)
 	}
 	f.env = append(f.env, "PATH="+filepath.Join(f.root, "tools")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"GITHUB_REPOSITORY=owner/project", "BUILD_SHA="+checkpointSHA, "BUILD_RUN_NUMBER=45",
-		"BUILD_TAG=build-45-1111111", "BUILD_RUN_ID=123", "BUILD_RUN_ATTEMPT=1", "BUILD_ARTIFACT_ID=800", "BUILD_ARTIFACT_DIGEST=sha256:"+strings.Repeat("c", 64), "GH_TOKEN=fixture-only", "PUBLISH_TEST_ROOT="+f.root, "QUEUE_NOTARY_TOOL="+stageRecordTool(t))
+		"GITHUB_REPOSITORY=owner/project", "BUILD_SHA="+sourceSHA, "BUILD_RUN_NUMBER=45",
+		"BUILD_TAG=build-45-1111111", "BUILD_RUN_ID=123", "BUILD_RUN_ATTEMPT=1", "BUILD_ARTIFACT_ID=800", "BUILD_ARTIFACT_DIGEST=sha256:"+strings.Repeat("c", 64), "GH_TOKEN=fixture-only", "PUBLISH_TEST_ROOT="+f.root)
 	f.writeJSON(t, "assets.json", []any{})
 	f.writeJSON(t, "refs.json", []any{})
 	for _, extension := range []string{"zip", "dmg"} {
@@ -136,27 +136,22 @@ func newPublishFixture(t *testing.T) checkpointFixture {
 		f.publishWrite(t, "dist/"+name, data)
 		f.publishWrite(t, "dist/"+name+".sha256", []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name)))
 	}
-	f.writeJSON(t, "dist/agent-job-queue.json", map[string]any{"schemaVersion": 1, "repository": "owner/project", "version": "0.1.0", "commit": checkpointSHA, "build": 45, "tag": "build-45-1111111", "asset": "Agent-Queue-0.1.0-universal.zip", "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("accepted zip bytes")))})
-	var stages, logs []map[string]any
+	f.writeJSON(t, "dist/agent-job-queue.json", map[string]any{"schemaVersion": 1, "repository": "owner/project", "version": "0.1.0", "commit": sourceSHA, "build": 45, "tag": "build-45-1111111", "asset": "Agent-Queue-0.1.0-universal.zip", "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("accepted zip bytes")))})
+	var stages []map[string]any
 	for i, name := range []string{"app", "dmg"} {
-		id := fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1)
 		extension := "zip"
 		if name == "dmg" {
 			extension = "dmg"
 		}
 		completed := fmt.Sprintf("%x", sha256.Sum256([]byte("accepted "+extension+" bytes")))
-		stages = append(stages, map[string]any{"stage": name, "phase": "finished", "prepared_attempt": "1", "prepared_run_id": "999", "submission_id": id, "archive_sha256": strings.Repeat("d", 64), "completed_sha256": completed})
-		logs = append(logs, map[string]any{"jobId": id, "sha256": strings.Repeat("d", 64), "status": "Accepted"})
+		stages = append(stages, map[string]any{"stage": name, "status": "Accepted", "submission_id": fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1), "archive_sha256": strings.Repeat("d", 64), "completed_sha256": completed})
 	}
-	f.writeJSON(t, "dist/apple-notarization.json", map[string]any{"schema": 1, "metadata": map[string]any{
-		"schema": 2, "repository": "owner/project", "source_sha": checkpointSHA, "version": "0.1.0", "team": signingTestTeam,
-		"run_id": "123", "run_number": "45", "build_attempt": "1", "artifact_id": "800", "artifact_digest": "sha256:" + strings.Repeat("c", 64),
-	}, "stages": stages, "logs": logs})
+	f.writeJSON(t, "dist/apple-notarization.json", map[string]any{"schema": 2, "team": signingTestTeam, "version": "0.1.0", "stages": stages})
 	f.canonicalPublishEvidence(t)
 	return f
 }
 
-func (f checkpointFixture) canonicalPublishEvidence(t *testing.T) {
+func (f distributionFixture) canonicalPublishEvidence(t *testing.T) {
 	t.Helper()
 	// Match the real producer without bypassing semantic binding checks.
 	path := filepath.Join(f.root, "dist/apple-notarization.json")
@@ -167,14 +162,14 @@ func (f checkpointFixture) canonicalPublishEvidence(t *testing.T) {
 	f.publishWrite(t, "dist/apple-notarization.json", data)
 }
 
-func (f checkpointFixture) publishWrite(t *testing.T, name string, data []byte) {
+func (f distributionFixture) publishWrite(t *testing.T, name string, data []byte) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(f.root, name), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (f checkpointFixture) publishCalls(t *testing.T) string {
+func (f distributionFixture) publishCalls(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.root, "calls"))
 	if err != nil && !os.IsNotExist(err) {
@@ -183,20 +178,20 @@ func (f checkpointFixture) publishCalls(t *testing.T) string {
 	return string(data)
 }
 
-func (f checkpointFixture) publish(t *testing.T, failure string, success bool, extra ...string) string {
+func (f distributionFixture) publish(t *testing.T, failure string, success bool, extra ...string) string {
 	t.Helper()
 	env := append([]string{"PUBLISH_FAIL=" + failure}, extra...)
 	output, err := f.run(t, env, "dist")
 	if (err == nil) != success {
 		t.Fatalf("publication success=%t, error=%v: %s", success, err, output)
 	}
-	if success && !strings.Contains(output, "Verified immutable prerelease build-45-1111111 at "+checkpointSHA) {
+	if success && !strings.Contains(output, "Verified immutable prerelease build-45-1111111 at "+sourceSHA) {
 		t.Fatalf("missing verification result: %s", output)
 	}
 	return output
 }
 
-func (f checkpointFixture) publishDraft(t *testing.T) {
+func (f distributionFixture) publishDraft(t *testing.T) {
 	t.Helper()
 	f.publish(t, "publish", false)
 	if strings.Contains(f.publishCalls(t), "PATCH") {
@@ -375,33 +370,33 @@ func TestDistributionPublishExistingPublicReleaseIsReadOnlyAndExact(t *testing.T
 
 func TestDistributionPublishRejectsUnboundAppleEvidenceBeforeProviderAccess(t *testing.T) {
 	t.Parallel()
-	for _, variant := range []string{"source", "artifact", "phase", "uuid", "hash", "status", "completed"} {
+	for _, variant := range []string{"version", "schema", "extra", "order", "uuid", "hash", "status", "completed"} {
 		t.Run(variant, func(t *testing.T) {
 			f := newPublishFixture(t)
 			f.changeJSON(t, "dist/apple-notarization.json", func(v map[string]any) {
-				metadata := v["metadata"].(map[string]any)
 				stages := v["stages"].([]any)
-				logs := v["logs"].([]any)
 				switch variant {
-				case "source":
-					metadata["source_sha"] = strings.Repeat("e", 40)
-				case "artifact":
-					metadata["artifact_id"] = "801"
-				case "phase":
-					stages[1].(map[string]any)["phase"] = "submitted"
+				case "version":
+					v["version"] = "0.1.1"
+				case "schema":
+					v["schema"] = 1
+				case "extra":
+					stages[0].(map[string]any)["private"] = "must not publish"
+				case "order":
+					v["stages"] = []any{stages[1], stages[0]}
 				case "uuid":
-					logs[1].(map[string]any)["jobId"] = "00000000-0000-0000-0000-000000000009"
+					stages[1].(map[string]any)["submission_id"] = "not-a-uuid"
 				case "hash":
-					logs[1].(map[string]any)["sha256"] = strings.Repeat("e", 64)
+					stages[1].(map[string]any)["archive_sha256"] = strings.Repeat("E", 64)
 				case "status":
-					logs[1].(map[string]any)["status"] = "Rejected"
+					stages[1].(map[string]any)["status"] = "Invalid"
 				case "completed":
 					stages[0].(map[string]any)["completed_sha256"] = strings.Repeat("e", 64)
 				}
 			})
 			f.canonicalPublishEvidence(t)
 			output := f.publish(t, "", false)
-			if !strings.Contains(output, "Public Apple evidence does not bind Accepted stages to this source and final candidate.") {
+			if !strings.Contains(output, "Public Apple evidence does not bind Accepted stages to this final candidate.") {
 				t.Fatalf("semantic binding refusal was masked by another gate: %s", output)
 			}
 			if calls := f.publishCalls(t); calls != "" {
@@ -430,10 +425,10 @@ func TestDistributionPublishVerifiesExistingTagIdentity(t *testing.T) {
 	for _, variant := range []string{"lightweight", "annotated", "annotated wrong commit", "tag moves", "tag disappears"} {
 		t.Run(variant, func(t *testing.T) {
 			f := newPublishFixture(t)
-			object := map[string]any{"type": "commit", "sha": checkpointSHA}
+			object := map[string]any{"type": "commit", "sha": sourceSHA}
 			if strings.HasPrefix(variant, "annotated") {
 				object = map[string]any{"type": "tag", "sha": strings.Repeat("3", 40)}
-				commit := checkpointSHA
+				commit := sourceSHA
 				if variant == "annotated wrong commit" {
 					commit = strings.Repeat("2", 40)
 				}
@@ -488,7 +483,7 @@ func TestDistributionPublishRejectsDuplicateEvidenceKeysBeforeProviderAccess(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := append([]byte(`{"metadata":{"private":"must not publish"},`), data[1:]...)
+	changed := append([]byte(`{"team":"PRIVATE123",`), data[1:]...)
 	if err := os.WriteFile(path, changed, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +496,7 @@ func TestDistributionPublishRejectsDuplicateEvidenceKeysBeforeProviderAccess(t *
 const diskImage = "Agent-Queue-0.1.0-universal.dmg"
 
 // replaceDiskImage swaps the candidate disk image and keeps its checksum file consistent.
-func (f checkpointFixture) replaceDiskImage(t *testing.T, body string) {
+func (f distributionFixture) replaceDiskImage(t *testing.T, body string) {
 	t.Helper()
 	f.publishWrite(t, "dist/"+diskImage, []byte(body))
 	f.publishWrite(t, "dist/"+diskImage+".sha256", []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(body)), diskImage)))
