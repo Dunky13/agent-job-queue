@@ -71,6 +71,8 @@ Run on `46da143` through `agent-heavy` with `GOTOOLCHAIN=go1.26.11` (the `go.mod
 | Linux `queue-tool` build | PASS | 18 |
 | govulncheck | FAIL, unchanged | 38 |
 
+Review fixes (`e49f332`, `98748e9`: submit then wait, retries, `app_submission_id` resume) were run again through `agent-heavy`: check-source, gofmt, vet, ShellCheck, actionlint, go core-1 (219 s), core-2 (249 s), https (59 s), installer (87 s), tooling 1 (105 s) and tooling 2 (88 s) all PASS. The app and DMG builds were not rerun; those commits do not touch them.
+
 `npm run lint:web` was skipped: no web file changed and `node_modules` is not installed in this worktree. govulncheck reports the same 9 findings as the cut-pass base (`x/net` 0.63.0, the standard library, Caddy's `go-jose/v3`); none come from this change. The tooling suite went from 205 and 193 seconds per shard (cut-pass) to 121 and 68, so one shard may now fit the 12-minute budget; that is left to the owner.
 
 ## Not covered, needs a real release run
