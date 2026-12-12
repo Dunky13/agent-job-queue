@@ -1,6 +1,6 @@
 module github.com/Dunky13/agent-job-queue
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.0
@@ -11,8 +11,8 @@ require (
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/csrf v1.7.3
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 	golang.org/x/text v0.44.0
