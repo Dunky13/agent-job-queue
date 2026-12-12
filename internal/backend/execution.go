@@ -124,9 +124,6 @@ func waitCleanupWithToken(g *Gate, id int, expectedToken string, signals <-chan 
 		}
 	}
 }
-func Follow(g *Gate, id int, signals <-chan os.Signal) (int, error) {
-	return followWithToken(g, id, signals, "", nil)
-}
 
 // followWithToken is the only place that rides out a queue outage. One outage
 // budget covers every step of a continuous outage: reading the job, delivering a
@@ -972,9 +969,6 @@ func submissionPrecheck(g *Gate, lane string) (Object, int, error) {
 		}
 	}
 	return snapshot, 0, nil
-}
-func Execute(g *Gate, value string) (int, error) {
-	return executeWithAttempt(g, value, "")
 }
 func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	if err := g.Prepare(); err != nil {
