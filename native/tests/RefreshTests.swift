@@ -346,10 +346,6 @@ struct RefreshTests {
             try JSONEncoder().encode(QueueSnapshot(updatedAt: stamp,
                 queue: QueueSummary(status: "running", limit: limit, running: 0, waiting: 0, legacyOccupied: false), jobs: []))
         }
-        func check(_ value: Bool, _ name: String) throws {
-            FileHandle.standardOutput.write(Data("\(value ? "PASS" : "FAIL") \(name)\n".utf8))
-            if !value { throw ClientError.message(name) }
-        }
         let fixture = StatusFixture(try snapshot("2026-10-18T10:00:00Z"))
         let store = QueueStore(statusLoader: { try await fixture.load() },
             command: { _ in throw ClientError.message("A refresh check sent a command") })

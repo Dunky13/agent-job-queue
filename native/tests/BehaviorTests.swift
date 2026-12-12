@@ -55,10 +55,6 @@ actor RemoteFixture {
 @main
 struct BehaviorTests {
     @MainActor static func main() async throws {
-        func check(_ value: Bool, _ name: String) throws {
-            FileHandle.standardOutput.write(Data("\(value ? "PASS" : "FAIL") \(name)\n".utf8))
-            if !value { throw ClientError.message(name) }
-        }
         try checkMenuBarBehavior(check)
         try checkLaneStatusDecoding(check)
         try checkQueueRowSummaries(check)

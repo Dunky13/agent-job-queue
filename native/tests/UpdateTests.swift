@@ -15,8 +15,6 @@ actor DrainFixture {
 
     func reset() { calls = []; drainUntil = nil; paused = false; failDrain = false; failUndrain = false; status = nil; prepareScript = ["ok"] }
     func setPrepare(_ script: [String]) { prepareScript = script }
-    /// The drain lapsed or was removed behind the flow's back.
-    func clearDrain() { drainUntil = nil }
     var liveDrain: String? { drainUntil }
     func setStatus(_ value: String) { status = value }
     func setOperatorDrain(_ until: String = "2099-01-01T00:00:00Z") { drainUntil = until }
@@ -60,10 +58,6 @@ actor DrainFixture {
 @main
 struct UpdateTests {
     @MainActor static func main() async throws {
-        func check(_ value: Bool, _ name: String) throws {
-            FileHandle.standardOutput.write(Data("\(value ? "PASS" : "FAIL") \(name)\n".utf8))
-            if !value { throw ClientError.message(name) }
-        }
         /// A wait that fails the test instead of hanging it.
         func until(_ name: String, _ predicate: () async -> Bool) async throws {
             let end = ContinuousClock.now + .seconds(20)
