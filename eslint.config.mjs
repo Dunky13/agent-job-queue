@@ -6,7 +6,8 @@ export default defineConfig([
   { ignores: ["remote/static/vendor/**", "node_modules/**", "test-results/**", "playwright-report/**"] },
   js.configs.recommended,
   {
-    files: ["site/download.js", "site/home.js", "remote/static/app.js", "remote/static/profiles.js", "remote/static/profile-selection.js", "remote/static/schema.mjs"],
+    files: ["site/**/*.js", "remote/static/**/*.{js,mjs}"],
+    ignores: ["**/*.test.mjs"],
     languageOptions: { globals: globals.browser },
   },
   {
