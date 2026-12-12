@@ -92,8 +92,7 @@ README HTML, so the banner carries its own CSS, the homepage display font and th
 the icon, the font or the banner, regenerate them with `python3 scripts/generate-readme-art.py`.
 
 ```sh
-bash scripts/build-go.sh
-bash scripts/preview-screenshots.sh --bind YOUR_PRIVATE_LAN_IPV4 --port 8080
+go run -p 2 ./cmd/queue-preview --screenshots --bind YOUR_PRIVATE_LAN_IPV4 --port 8080
 ```
 
 The Go preview serves the actual dashboard with public simulated jobs, including mobile and desktop layouts. It cannot read installed queue state, change instructions, or load real credentials. Share the printed LAN URL and keep the process running for the review window. Stop it with Ctrl+C afterward.
