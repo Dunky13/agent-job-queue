@@ -27,7 +27,7 @@ test("accepts every state the Go producer generates", () => {
 test("accepts every learning response the Go producer generates and declares every key", () => {
   const detail = fixture("learning-detail.json");
   assert.ok(detail.prediction, "the detail fixture carries a prediction");
-  for (const [name, schema] of [["catalog", profileCatalogSchema], ["hierarchy", profileHierarchySchema], ["detail", profileDetailSchema], ["members", profileDetailSchema], ["regroup", profileRegroupSchema], ["family", profileDetailSchema], ["confident", profileDetailSchema], ["pending", profileDetailSchema], ["empty-catalog", profileCatalogSchema], ["empty-hierarchy", profileHierarchySchema]]) {
+  for (const [name, schema] of [["catalog", profileCatalogSchema], ["hierarchy", profileHierarchySchema], ["detail", profileDetailSchema], ["members", profileDetailSchema], ["regroup", profileRegroupSchema], ["family", profileDetailSchema], ["confident", profileDetailSchema], ["pending", profileDetailSchema], ["significance", profileDetailSchema], ["empty-catalog", profileCatalogSchema], ["empty-hierarchy", profileHierarchySchema]]) {
     const value = fixture(`learning-${name}.json`);
     assert.deepEqual(schema.parse(value), value, name);
   }

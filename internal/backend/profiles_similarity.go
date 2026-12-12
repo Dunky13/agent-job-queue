@@ -300,6 +300,9 @@ func profileSimilarityDescription(description Object, identities map[string]prof
 			result[key] = value
 		}
 	}
+	if features := profileFeatureList(description["learningFeatures"]); features != nil {
+		result["learningFeatures"] = features
+	}
 	kind := text(description["learningKind"])
 	if !validProfileSimilarityKind(kind) {
 		kind = profileSimilarityKind(text(result["title"]), text(result["executable"]))

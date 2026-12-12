@@ -90,13 +90,19 @@ export function eligible(job, action) {
 }
 
 const operationSchema = z.literal(["tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"]);
+const featuresSchema = z.array(z.string().max(64)).max(32);
+const significanceSchema = z.object({
+  feature: z.string().max(64), significant: z.boolean(), pinned: z.literal(["significant", "ignored"]).nullable(),
+  differences: z.array(z.object({ metric: z.literal(["memory", "cpu", "duration"]), ratio: z.number().positive(),
+    runs: integer.nonnegative(), median: z.number().nonnegative(), otherRuns: integer.nonnegative(), otherMedian: z.number().nonnegative() })).max(3),
+});
 const profileSchema = z.object({
   id: identitySchema, label: labelSchema, memberCount: integer.nonnegative(), variantCount: integer.nonnegative(),
   successCount: integer.nonnegative(), incompleteCount: integer.nonnegative(), peakMemoryBytes: integer.nonnegative(),
   peakCpuCores: nonnegative, lastRunAt: nonnegative.nullable(), memoryFloorBytes: integer.positive().max(2 ** 50).nullable(),
   cpuFloorCores: z.number().positive().max(1024).nullable(),
   // Absent from daemons that predate project grouping.
-  project: z.string().min(1).max(120).optional(), operation: operationSchema.optional(),
+  project: z.string().min(1).max(120).optional(), operation: operationSchema.optional(), tool: z.string().max(32).optional(),
 });
 const controllerFields = {
   controllerAppliedRevision: integer.nonnegative().nullable(), controllerStatus: z.string().max(4096),
@@ -116,6 +122,7 @@ export const profileHierarchySchema = z.object({
 export const profileDetailSchema = z.object({
   revision: integer.nonnegative(), profile: profileSchema, ...controllerFields,
   members: z.array(z.object({ family: identitySchema, label: labelSchema, project: z.string().max(120), executable: z.string().max(120),
+    features: featuresSchema.optional(), operation: operationSchema.optional(), tool: z.string().max(32).optional(),
     measurements: z.object({ variantCount: integer.nonnegative(), successCount: integer.nonnegative(), incompleteCount: integer.nonnegative(),
       peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative, lastRunAt: nonnegative.nullable() }).optional(),
   })).max(256),
@@ -125,8 +132,9 @@ export const profileDetailSchema = z.object({
     incompleteCount: integer.nonnegative(), lastRunAt: nonnegative.nullable(), peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative })).max(256),
   runs: z.array(z.object({ id: z.string().min(1).max(128), family: identitySchema, variant: identitySchema, machine: identitySchema,
     sampledAt: nonnegative, memoryBytes: integer.nonnegative(), cpuCores: nonnegative, cpuSeconds: nonnegative,
-    durationSeconds: nonnegative, success: z.boolean() })).max(100),
+    durationSeconds: nonnegative, success: z.boolean(), features: featuresSchema.optional() })).max(100),
   prediction: predictionSchema.nullable(), predictionMachine: identitySchema.nullable(),
+  significance: z.array(significanceSchema).optional(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
 });
 // The regroup preview or result the CLI prints; the dashboard does not call it yet.

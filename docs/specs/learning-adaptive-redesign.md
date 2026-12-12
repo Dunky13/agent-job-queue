@@ -29,7 +29,7 @@ Every requirement maps to a section, a PR and an acceptance check. A PR in brack
 | R7 | Browse and filter learning, merge and split | 9.4 | 5b, 5c | Native UI test: filter by project, operation, tool, tag and confidence; dragging a workload onto a group merges after confirmation; dragging one out splits; keyboard paths exist. Playwright: the dashboard does the same with buttons. |
 | R8 | Reconsider UI and settings | 9 | 5a, 5b | A four-section shell replaces five windows. Before and after screenshots, and the owner walkthrough of a 5a build. |
 | R9 | Project as a grouping | 3.2 | 3b (5b) | The same command in two repositories never auto-groups; project is a tag and a filter. Go test. |
-| R10 | Detect parameters that change resource use | 3.4 | 3b (5b) | Synthetic histories are flagged or not per the rule, including single-family, near-threshold, identical-partition and hysteresis cases. Estimates stop borrowing across a significant split. Go tests. |
+| R10 | Detect parameters that change resource use | 3.4 | 3b (5b) | Synthetic histories are flagged or not per the rule at its boundaries. Estimates stop borrowing across a significant feature. Go tests. |
 | R11 | Adaptive runs at least the parallel limit | 5.3 | 3a | With limit 2, memory pressure critical and the swap brake engaged, two queued jobs both start. Real-daemon test. |
 | R12 | Queue-length advice in every mode | 6 | 3c (5b) | Synthetic observation windows produce raise, lower and keep advice, and the hogs pointer, per the rule. No code path changes the limit by itself. Go tests. |
 | R13 | Identify apps using resources and suggest actions | 7 | 4a (5b) | Fixture and real captured, sanitised `ps` output group into the documented categories with their suggestions; no arguments leave the parser. Go tests. |
@@ -65,102 +65,71 @@ Workload groups (`learning_profiles`, `learning_members`) group families automat
 
 ### 3.2 Tags
 
-A tag is a derived or operator-set attribute shown as a chip. Tags are stored as data, never as raw arguments.
+A tag is a derived attribute shown as a chip. Tags are stored as data, never as raw arguments.
 
 | Tag | Level | Derived from | Values |
 |---|---|---|---|
 | project | workload | `learning_members.project` (`ProjectDescription`, `internal/backend/inspection.go`) | repository basename, at most 120 characters |
 | operation | workload | `learning_classification.operation` | the fixed `profileOperations` vocabulary |
 | tool | workload | `learning_classification.tool` | the fixed `profileTools` vocabulary |
-| parameter set | workload | argument shape, section 3.3 | features such as `scope:subset`, `flag:-race`, `script:test:unit` |
-| cache state | run | section 3.3 | `cold`, `warm`, `unknown` |
+| features | run | the command's shape, section 3.3 | `scope:subset`, `flag:-race`, `script:test:unit`, `cache:cold` |
 
-Projects already keep grouping apart, because the classification key includes the repository digest (R9). PR 3b adds a test that pins this and exposes project as a filter on every learning list. A manual merge across projects stays allowed, and its confirmation names both projects.
+Projects already keep grouping apart, because the classification key includes the repository digest (R9). A test pins this, and `profiles list --project` filters on it. A manual merge across projects stays allowed.
+
+Operations still separate groups first, unchanged: an unfiltered `go test ./...` is `full-tests` and `-race` is `race-tests`, so neither ever shares a group, or an estimate, with focused `go test` runs. Features compare the workloads inside one group.
+
+The wire schema (`internal/wire/learning.go`) publishes them as `Profile.tool` (beside `project` and `operation`, `other` when members differ), `Member.features`, `operation` and `tool` (a member's features are its latest run's, without the cache state), `Run.features` and `Detail.significance`.
 
 ### 3.3 Automatic derivation and manual edits
 
-**Parameter features** are computed per family in `IdentifyWorkload` from the `familyCommand` it already builds. They keep the existing privacy rule: `SafeSummary` stores no raw arguments.
+**Features** are derived at submission by `profileFeatures` (`internal/backend/profiles_features.go`) from the command, its directory and its tool. `MakeDescription` writes them to the job's private metadata file, and the controller stores them with the finalized run. The workload identity file keeps its three keys, because a daemon from an earlier build rejects any other shape while it adopts jobs (section 10.3). `env` and `fnm` wrappers are unwrapped first.
 
-- `flag:<name>` for each flag token matching `^-{1,2}[A-Za-z0-9][A-Za-z0-9-]{0,39}$`, with its value dropped. Worker-count flags are already removed. At most 16 per family.
-- `scope:all` when there is no positional path argument, or only `.` or `./...`. `scope:subset` when a positional argument resolves to an existing path inside the repository other than its root.
-- `script:<name>` for the script or target after `npm|pnpm|yarn|bun run`, `make` and `just`, when it matches `^[A-Za-z0-9:_.-]{1,40}$`.
+- `flag:<name>` for each flag, with its value dropped. A double-dash name matches `[A-Za-z0-9][A-Za-z0-9-]{0,39}`; a single-dash name is one letter or a lowercase word, so a value glued to a short flag (`-pSecret1`) is never stored. Worker-count flags are removed. At most 16.
+- `scope:subset` when a positional argument names an existing path below the workload directory (a Go `/...` suffix and a pytest `::` selector are ignored), else `scope:all`. A leading subcommand or program word (`go test`, `npm run x`, `bash x.sh`) is not a path, and neither is the value of a known value flag such as `-o` or `--config`. `make` and `just` positionals are targets. An inline shell program yields no features of its own.
+- `script:<name>` for `npm|pnpm|yarn|bun test|start|run <name>` and for each `make` or `just` target, when it matches `[A-Za-z0-9:_.-]{1,40}`.
+- `cache:cold` or `cache:warm`. **Cold** when the command has `--no-cache`, `--force`, `--clean` or `-count=1`, or when its tool keeps a build cache in the workload directory and none exists. **Warm** when one exists. No cache feature otherwise. The directories are `node_modules`, `.next` and `.turbo` for JavaScript, `.venv` and `.pytest_cache` for Python, `target` for cargo and `.build` for Swift. Go's build cache is global.
 
-**Cache state** is computed per run at submission, from the workload's tool. A cache directory counts only for the tool that owns it:
-
-| Tool | Cache directories in the workload directory |
-|---|---|
-| javascript | `node_modules`, `.next`, `.turbo` |
-| python | `.venv`, `.pytest_cache` |
-| cargo | `target` |
-| swift | `.build` |
-| go, make, shell, other | none (Go's build cache is global) |
-
-The state is then:
-
-- `cold` when a no-cache flag is present (`-count=1`, `--no-cache`, `--force`, `--clean`), or one of the tool's named directories is absent.
-- `warm` when the tool has named directories, all of them exist, and no no-cache flag is present.
-- `unknown` otherwise.
-
-**Manual edits** reuse the existing revision-checked mutations in `profiles_store.go` and `profiles_combine.go`:
-
-- rename and edit minimums (`:590`);
-- merge (`:621`) and combine (at most 32 items);
-- split a workload out (`:667`);
-- reset (`:711`).
-
-Two new mutations follow the same `LearningCorrect` path in `internal/backend/learning.go`:
-
-- `significance set|clear <group> <feature>` pins a feature as significant or as ignored, overriding detection.
-- `split-by <group> <feature>` moves each value's workloads into its own pinned group, in one transaction and one revision.
+**Manual edits** reuse the existing revision-checked mutations: rename and edit minimums, merge and combine, split a workload out, and reset. One is new: `profiles significance <group>`, which reads `{"revision":N,"feature":"flag:-race","pin":"significant"|"ignored"|null}` from stdin, pins a feature over detection, or clears the pin with `null`. A group that is merged away loses its pins.
 
 ### 3.4 Parameter significance (R10)
 
-Detection runs in the resource controller after a run finalizes, and only for that run's workload group, so the cost stays bounded by the 4096-run table.
+Significance is computed on every read and never stored (`internal/backend/profiles_significance.go`).
 
-**Candidates.** For each feature key `k` in the group (each `flag:`, `scope`, `script`, and `cache`) and each value `v`, side A is the group's successful, complete runs from the last 90 days on this machine that have value `v`, and side B is the rest.
+**Candidates.** For each feature present in a group, side A is the group's successful runs on this machine from the last 90 days that carry it, and side B is the other runs with recorded features. A cache feature compares only runs whose cache state is known. A feature carried by a single workload counts, because `-race` or `--no-cache` often differ between exactly two workloads.
 
-- For a workload-level feature, side A must include runs from at least 2 families. A value carried by a single family is that family's own learning, which exact-variant estimates already cover.
-- `cache` is run-level and has no family requirement.
-- Features whose A and B sets are identical, for example `flag:--coverage` always appearing with `script:test:ci`, collapse into one finding named after all of them.
-
-**Rule.** For each metric `m` (peak memory, peak CPU cores, duration), a feature becomes significant when all of these hold:
+**Rule.** A metric (peak memory, peak CPU cores, duration) separates the sides when all of these hold:
 
 1. At least 8 runs on each side.
-2. Effect size: `r = median(A) / median(B)` is at least 1.5, or at most 1/1.5.
-3. Absolute floor, so tiny jobs do not flag: a memory difference of at least 256 MiB, a CPU difference of at least 0.5 core, or a duration difference of at least 30 s.
-4. Separation: the interquartile ranges do not overlap. That is, A's 25th percentile is above B's 75th, or the reverse.
+2. The larger median is at least 1.5 times the smaller.
+3. The medians differ by at least 256 MiB, 0.5 core or 30 s.
+4. The interquartile ranges do not overlap.
 
-**Hysteresis.** An existing finding clears only when the ratio falls below 1.25 (or above 1/1.25), or a side drops below 8 runs as history ages out.
+A feature is significant when any metric separates, unless the operator ignored it; a pinned feature is significant without any. The detail lists each significant or pinned feature with, per metric, both medians, both run counts and the ratio.
 
-**Confidence.** High with at least 16 runs per side, else medium. A finding is hidden from estimates, but kept, while the newest run on either side is older than 30 days.
-
-The rule uses ranks and quartiles because learning samples are small and skewed. It needs no distribution assumption and explains itself in one sentence: "Full suite uses 3.1x more memory: typical 4.2 GiB over 14 runs vs 1.3 GiB over 9."
-
-**Effect on estimates.** In `profileEstimate` (`internal/backend/profiles_prediction.go`), a family with fewer than 5 exact successes borrows only from sibling runs that share its value for every significant feature, provided at least 3 such runs exist. Otherwise it borrows as today, which is conservative. Operator pins override detection both ways.
+**Effect on estimates.** When a group has significant features, only runs that share the candidate's value for every one of them are its parameter-matched siblings. The family confidence rule (section 5.2) counts only those. A candidate without an exact estimate, with at least 3 matched runs, is estimated from those runs (plus its own exact envelope) instead of the whole group's envelopes. With fewer, it borrows from the whole group as before, which is conservative, and is not confident. A job whose features are unknown matches nothing. The group estimate in a detail describes all members.
 
 ### 3.5 Storage and migration
 
-All changes stay in `resource-history.sqlite3` at `user_version=1`. They use the existing additive mechanism: `CREATE TABLE IF NOT EXISTS` executed on every writable open (`NewProfileStore`, `profiles_store.go:48`). No existing table is altered, so read-only openers (`scheduler.go:170`, `learning.go:120`) and an older build keep working. New tables:
+All changes stay in `resource-history.sqlite3` at `user_version=1`, as `CREATE TABLE IF NOT EXISTS` on every writable open. No existing table is altered, so read-only openers and an older build keep working, and a read-only open of an older store reads without tags. New tables:
 
 ```sql
-CREATE TABLE IF NOT EXISTS learning_features (family TEXT NOT NULL, feature TEXT NOT NULL, PRIMARY KEY(family, feature));
-CREATE TABLE IF NOT EXISTS run_details (token TEXT PRIMARY KEY, cache TEXT NOT NULL, created REAL, started REAL, overlap INTEGER NOT NULL, limit_at_start INTEGER NOT NULL, code INTEGER);
-CREATE TABLE IF NOT EXISTS learning_significance (profile TEXT NOT NULL, feature TEXT NOT NULL, metric TEXT NOT NULL, ratio REAL NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, confidence TEXT NOT NULL, pinned TEXT, computed REAL NOT NULL, PRIMARY KEY(profile, feature, metric));
+CREATE TABLE IF NOT EXISTS run_details (token TEXT PRIMARY KEY, features TEXT, created REAL, started REAL, code INTEGER);
+CREATE TABLE IF NOT EXISTS learning_pins (profile TEXT NOT NULL, feature TEXT NOT NULL, significant INTEGER NOT NULL, PRIMARY KEY(profile, feature));
 CREATE TABLE IF NOT EXISTS host_minutes (minute INTEGER PRIMARY KEY, available_min INTEGER NOT NULL, queue_memory_max INTEGER NOT NULL, busy_max REAL NOT NULL, pressure TEXT NOT NULL, brake INTEGER NOT NULL, occupied_max INTEGER NOT NULL, waiting_max INTEGER NOT NULL, parallel_limit INTEGER NOT NULL, mode TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS learning_suggestions (id TEXT PRIMARY KEY, source TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL, created REAL NOT NULL);
 ```
 
-- `run_details` rows are pruned with `runs`.
-- `host_minutes` keeps 7 days, which is 10,080 rows.
-- `learning_suggestions` keeps the newest 50.
-- Existing families get their features on their next run. Older runs have no `run_details` row and are left out of cache significance.
+- `run_details` rows are pruned with `runs`. `features` is a JSON array, null when unknown. `created`, `started` and `code` feed queue advice.
+- `host_minutes` folds each controller tick into its minute (least available memory, worst pressure, highest of the rest) and keeps 7 days. A failed write is logged and never holds admissions.
+- Runs recorded before this have no `run_details` row and are left out of significance.
 - The sampled disk I/O counters stay unstored, as today.
+
+**Cut** from the draft, as smaller than the requirement needs: the `learning_significance` table, `split-by` (a significant feature already stops borrowing, and manual split covers R7), hysteresis, confidence tiers, hiding findings after 30 days, the two-workload requirement, collapsing identical partitions, the per-family `learning_features` table, and the `overlap` and `limit_at_start` columns (they fed the cut Slowdown signal). `learning_suggestions` is cut with the suggestions inbox (section 8).
 
 ## 4. Learning and adaptive (R1, R2)
 
 Learning is always on. The resource controller (`agent-heavy scheduler`, `scheduler_controller.go`) samples the host and every owned job and records runs in every mode, as it already does (`:475`). This PR set makes that explicit:
 
-- Learning writes runs, tags, features, significance and a decision for every candidate in every mode. `host_minutes` is written from PR 3b, which creates the table; PR 3a publishes the brake state in the status only.
+- Learning writes runs, features, `host_minutes` and a decision for every candidate in every mode; significance is computed when read.
 - The scheduling mode only decides whether the controller may start jobs above the parallel limit. **Fixed** never does. **Adaptive** does when headroom allows (section 5).
 - Fixed mode records the decision adaptive would have made, as today's shadow decision. That powers "Adaptive could have started 3 more jobs today" and feeds the advisor.
 - The `shadow` ("Learn only") mode is retired (section 14). `scheduling.json` containing `shadow` reads as `fixed`, because that is existing data. The CLI rejects `shadow` with a message that names `fixed`.
@@ -185,7 +154,7 @@ A new Go-owned file `state/resource-settings.json` holds these settings. It is p
 `profileEstimate` stays the source of the predicted peak, with today's margins unchanged: 1.25 for exact estimates and 1.5 otherwise (`profiles_prediction.go:188`). The margined peak is the value every fit check uses. The prediction gains a `confident` flag, which is true in either of two cases:
 
 - **Exact.** The source is `variant` and the confidence is medium or high. Today's rules for that are at least 5 successful exact runs in the last 30 days, with the latest run successful.
-- **Family.** The source is `family`, the estimate borrows from at least 5 successful parameter-matched sibling runs (section 3.4) from the last 30 days, and the candidate workload's latest run did not fail. Until PR 3b adds the parameter features, sibling runs are not filtered by parameters: every successful sibling run in the group counts, and parameter matching arrives with the 3b features.
+- **Family.** The source is `family`, the group has at least 5 successful parameter-matched sibling runs (section 3.4) from the last 30 days, and the candidate workload's latest run did not fail.
 
 Every other estimate, including the prior, is not confident. An active job's reservation is its margined predicted peak, raised while it runs to at least 1.2 times its observed peak, as today.
 
@@ -216,7 +185,7 @@ Swap is never counted as free memory: available memory stays free plus inactive 
 
 **Restart.** After the controller starts or restarts, the brake is engaged until it has observed one full 60 s window. Missing history never reads as calm.
 
-The 30 s release replaces the 10 s `resourceRecoverySeconds` for swap. Memory pressure other than normal keeps its own existing hold and 10 s recovery. The absolute level of swap used is not a trigger, because macOS keeps stale swap long after pressure ends. The brake state is published in `resource-status.json`; recording it in `host_minutes` arrives in PR 3b with the table.
+The 30 s release replaces the 10 s `resourceRecoverySeconds` for swap. Memory pressure other than normal keeps its own existing hold and 10 s recovery. The absolute level of swap used is not a trigger, because macOS keeps stale swap long after pressure ends. The brake state is published in `resource-status.json` and recorded in `host_minutes`.
 
 ### 5.5 Unknown and low-confidence jobs
 
@@ -266,7 +235,7 @@ The memory check is today's `memoryFits` with growth written out (`scheduler.go:
 ### 5.7 Code touched
 
 - `internal/backend/scheduler.go`: `hostHeadroom`, `resourceDecision`, `schedulingPermit`, `SetSchedulingMode`.
-- `scheduler_controller.go`: `Tick`, `admit`, the brake state and pacing. `host_minutes` arrives in PR 3b.
+- `scheduler_controller.go`: `Tick`, `admit`, the brake state, pacing and `host_minutes`.
 - `profiles_prediction.go`: the `confident` flag.
 - New `resource_settings.go`, plus `settings` in `cli.go`.
 - `ResourceDecision` is removed with the signature change. It is exported but used only by `scheduler_test.go`.
@@ -386,7 +355,7 @@ The harness must print one JSON object, optionally inside a fenced `json` block;
   "summary": "string, at most 2000 characters",
   "suggestions": [
     {
-      "kind": "merge | split | split-by | label | floor | significance | parallel-limit | headroom | note",
+      "kind": "merge | split | label | floor | parallel-limit | headroom | note",
       "title": "at most 120 characters",
       "rationale": "at most 1000 characters",
       "target": { "groups": ["short id"], "workload": "short id", "feature": "flag:-race" },
@@ -412,9 +381,9 @@ Valid suggestions go to `learning_suggestions` with the report's revision and th
 
 Every surface shows the source on each suggestion. The title, rationale and summary are rendered as plain text only: the dashboard uses `textContent`, never `innerHTML`, and SwiftUI uses `Text(verbatim:)`.
 
-**Apply** maps each kind to an existing revision-checked mutation: `LearningCorrect`; `profiles edit`, `merge`, `split` and `combine`; the new `significance` and `split-by`; `agent-heavy limit`; and `agent-heavy settings`. A changed revision refuses with "Learning changed since this suggestion; ask again". Each suggestion is applied by its own operator click; there is no apply-all.
+**Apply** maps each kind to an existing revision-checked mutation: `LearningCorrect`; `profiles edit`, `merge`, `split` and `combine`; `profiles significance`; `agent-heavy limit`; and `agent-heavy settings`. A changed revision refuses with "Learning changed since this suggestion; ask again". Each suggestion is applied by its own operator click; there is no apply-all.
 
-The phone dashboard may apply only learning-shape kinds: merge, split, split-by, label and significance. It shows `parallel-limit`, `headroom` and `floor` suggestions as "Apply on the Mac", and the server refuses those kinds on its routes.
+The phone dashboard may apply only learning-shape kinds: merge, split, label and significance. It shows `parallel-limit`, `headroom` and `floor` suggestions as "Apply on the Mac", and the server refuses those kinds on its routes.
 
 ### 8.6 Read-only CLI surface
 
@@ -515,7 +484,7 @@ The inspector shows the command summary, timing, prediction against observed pea
 **List.** Workload groups with tag chips, run count, typical and peak memory, and confidence. Selecting a group shows the inspector:
 
 - its members (workloads), with their parameter-set chips;
-- significance findings, one sentence each, with **Pin**, **Ignore** and **Split by this**;
+- significance findings, one sentence each, with **Pin** and **Ignore**;
 - its variants;
 - a Swift Charts scatter of peak memory per run, colored by a chosen tag;
 - the editor for the label and minimums.
@@ -524,7 +493,6 @@ The inspector shows the command summary, timing, prediction against observed pea
 
 - Dragging a workload or group onto another group shows a `ConfirmSheet` with the effect, then calls combine.
 - Dragging a workload onto the "New group" drop zone calls split.
-- `split-by` is a button on the finding, not a drag.
 - The keyboard equivalent is multi-select plus **Merge into...** and **Split out**.
 - The existing 32-item selection limit and revision checks apply.
 
@@ -747,7 +715,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 | 1b | 1a | 1a, 2 | Bounded cut pass, lint glob, em dash check, Swift test support |
 | 2 | 1b | 1a, 1b | Update re-adopt |
 | 3a | 2 | 3b | Admission: settings, floor, confident extras, headroom, swap brake, retire `shadow` |
-| 3b | 3a | 3a | Tags, features, cache state, significance, `split-by` |
+| 3b | 3a | 3a | Tags, features, cache state, significance, `host_minutes` |
 | 3c | 3b | 4a | Queue advisor |
 | 4a | 3c | 3c, 4b | Resource hogs |
 | 4b | 1a (rebased into the stack after 4a) | anything after 1a | Runner registry |
@@ -803,14 +771,15 @@ The stack merges in table order. "Parallel with" means development can start at 
 - **Evidence**: test logs, plus a 30-minute local run with real builds showing the decisions.
 - **Risks**: underestimated peaks above the floor, and the change of the default reserve from 15 to 10 percent.
 
-### PR 3b: `feat(learning): tags, parameter significance and split-by`
+### PR 3b: `feat(learning): tags and parameter significance`
 
 - **Scope**: sections 3.2 to 3.5.
 - **Tests**:
-  - Significance cases: a single-family value is ignored, near-threshold cases, identical-partition collapse, hysteresis set and clear, 8-sample minimums, and cache state per tool.
+  - Features from real command shapes, including cached and `--no-cache` builds.
+  - Significance boundaries: 7 and 8 runs, ratio 1.49 and 1.5, the floor, overlapping quartiles, pins.
   - Borrowing filtered by significant features.
-  - Project separation.
-- **Risks**: noisy findings, contained by the multi-family rule, the minimums and hysteresis.
+  - Project separation, and an upgrade of an existing store.
+- **Risks**: noisy findings, contained by the minimums, the floors and pins.
 
 ### PR 3c: `feat(scheduler): queue-length advice`
 

@@ -17,6 +17,7 @@ struct LearningProfile: Codable, Identifiable, Equatable, Sendable {
     /// Absent from daemons that predate project grouping.
     var project: String? = nil
     var operation: String? = nil
+    var tool: String? = nil
 }
 
 struct LearningCatalog: Codable, Sendable {
@@ -118,6 +119,9 @@ struct LearningMember: Codable, Identifiable, Sendable {
     let project: String
     let executable: String
     var measurements: LearningMeasurements? = nil
+    var features: [String]? = nil
+    var operation: String? = nil
+    var tool: String? = nil
     var id: String { family }
 }
 
@@ -178,6 +182,23 @@ struct LearningRun: Codable, Identifiable, Sendable {
     let cpuSeconds: Double
     let durationSeconds: Double
     let success: Bool
+    var features: [String]? = nil
+}
+
+struct LearningDifference: Codable, Sendable {
+    let metric: String
+    let ratio: Double
+    let runs: Int
+    let median: Double
+    let otherRuns: Int
+    let otherMedian: Double
+}
+
+struct LearningSignificance: Codable, Sendable {
+    let feature: String
+    let significant: Bool
+    let pinned: String?
+    let differences: [LearningDifference]
 }
 
 struct LearningTruncation: Codable, Sendable {
@@ -199,6 +220,7 @@ struct LearningDetail: Codable, Sendable {
     var controllerStatus: String? = nil
     var memberPage: LearningMemberPage? = nil
     var inspectedFamily: String? = nil
+    var significance: [LearningSignificance]? = nil
 }
 
 struct JobLearningReference: Codable, Equatable, Sendable {

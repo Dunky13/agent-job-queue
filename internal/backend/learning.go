@@ -19,7 +19,7 @@ import (
 const maxLearningInput = 16384
 
 func ValidateLearningRequest(operation string, value Object) (Object, error) {
-	fields := map[string][]string{"edit": {"revision", "label", "memoryFloorBytes", "cpuFloorCores"}, "merge": {"revision", "targetId"}, "combine": {"revision", "profileIds", "families"}, "split": {"revision", "family"}, "reset": {"revision", "confirm"}}
+	fields := map[string][]string{"edit": {"revision", "label", "memoryFloorBytes", "cpuFloorCores"}, "merge": {"revision", "targetId"}, "combine": {"revision", "profileIds", "families"}, "split": {"revision", "family"}, "reset": {"revision", "confirm"}, "significance": {"revision", "feature", "pin"}}
 	expected, ok := fields[operation]
 	if !ok || value == nil || len(value) != len(expected) {
 		return nil, fmt.Errorf("Invalid workload correction fields")
@@ -55,6 +55,13 @@ func ValidateLearningRequest(operation string, value Object) (Object, error) {
 			if !ok || n <= 0 || n > 1024 {
 				return nil, fmt.Errorf("Minimum CPU must be greater than zero and no greater than 1024 cores")
 			}
+		}
+	} else if operation == "significance" {
+		if !profileFeatureName.MatchString(text(value["feature"])) {
+			return nil, fmt.Errorf("Invalid workload feature")
+		}
+		if value["pin"] != nil && value["pin"] != pinSignificant && value["pin"] != pinIgnored {
+			return nil, fmt.Errorf(`A significance pin is "significant", "ignored" or null`)
 		}
 	} else if operation == "merge" {
 		if e := profileID(text(value["targetId"])); e != nil {
@@ -245,6 +252,8 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.De
 		identity, e = store.Split(identity, text(request["family"]), revision)
 	case "reset":
 		e = store.Reset(identity, revision)
+	case "significance":
+		e = store.Pin(identity, revision, text(request["feature"]), text(request["pin"]))
 	}
 	if e != nil {
 		return wire.Detail{}, e
@@ -389,7 +398,7 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 		return fail(fmt.Errorf("A workload profile operation is required"))
 	}
 	operation := args[0]
-	if !containsString([]string{"list", "show", "edit", "merge", "combine", "split", "reset", "regroup"}, operation) {
+	if !containsString([]string{"list", "show", "edit", "merge", "combine", "split", "reset", "regroup", "significance"}, operation) {
 		return fail(fmt.Errorf("Invalid workload profile operation"))
 	}
 	identity, query := "", ""

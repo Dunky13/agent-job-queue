@@ -34,7 +34,7 @@ func TestProfileEstimateConfidentTable(t *testing.T) {
 		{"no history is the prior", nil, nil, "prior", false},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
-			got := profileEstimate(family, variant, Object{}, entry.envelopes, entry.runs, nil)
+			got := profileEstimate(family, variant, Object{}, entry.envelopes, entry.runs, nil, nil, nil)
 			if got["source"] != entry.source || boolean(got["confident"]) != entry.confident {
 				t.Fatalf("source %v confident %v (confidence %v), want %s %v", got["source"], got["confident"], got["confidence"], entry.source, entry.confident)
 			}

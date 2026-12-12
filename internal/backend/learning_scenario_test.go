@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
 
@@ -144,6 +145,74 @@ func canonicalJSON(t *testing.T, data []byte) string {
 	return string(canonical)
 }
 
+// withoutAddedTags drops the fields tags and parameter significance added after
+// the captures were taken: the captured code had no such data to print. It
+// removes them only where they were added, so a key that already existed, such
+// as a profile's operation, is still compared.
+func withoutAddedTags(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var value map[string]any
+	if e := json.Unmarshal(data, &value); e != nil {
+		t.Fatal(e)
+	}
+	drop := func(entry any, keys ...string) {
+		object, _ := entry.(map[string]any)
+		for _, key := range keys {
+			delete(object, key)
+		}
+	}
+	rows := func(key string) []any { list, _ := value[key].([]any); return list }
+	drop(value, "significance")
+	drop(value["profile"], "tool")
+	for _, row := range rows("profiles") {
+		drop(row, "tool")
+	}
+	for _, row := range rows("members") {
+		drop(row, "features", "operation", "tool")
+	}
+	for _, row := range rows("runs") {
+		drop(row, "features")
+	}
+	result, e := json.Marshal(value)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return result
+}
+
+// significanceScenario prints a group whose full and package test runs differ,
+// with one feature pinned. The findings need recent runs, so its timestamps are
+// replaced by a fixed one to keep the fixture stable.
+func significanceScenario(t *testing.T) []byte {
+	t.Helper()
+	g, _ := schedulerFixtureGate(t)
+	store, full, _ := featureStore(t, g)
+	group := matchID(t, store, full)
+	revision, e := store.Revision()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = store.Pin(group, revision, "flag:-race", pinSignificant); e != nil {
+		t.Fatal(e)
+	}
+	settings, e := SchedulingSettings(g)
+	if e != nil {
+		t.Fatal(e)
+	}
+	boot, e := BootIdentity()
+	if e != nil {
+		t.Fatal(e)
+	}
+	host := fixtureResourceHost()
+	host["machine"] = "fixture-machine"
+	mustWrite(t, filepath.Join(g.State, "resource-status.json"), Object{"generation": settings["generation"], "boot": boot, "sampledAt": resourceNow(), "updatedAt": "fixture", "host": host, "jobs": Object{}, "available": true, "admissionReady": true, "learningRevision": revision + 1})
+	var out, errs bytes.Buffer
+	if code := LearningCLI(g, []string{"show", group, "--members-limit", "1", "--json"}, nil, &out, &errs); code != 0 {
+		t.Fatal(out.String(), errs.String())
+	}
+	return regexp.MustCompile(`"(sampledAt|lastRunAt)":[0-9.e+]+`).ReplaceAll(out.Bytes(), []byte(`"$1":1790000000`))
+}
+
 // TestLearningCharacterization holds the learning CLI's JSON to the output the
 // untyped producers printed before the typed wire schema replaced them. The
 // files were captured from that code; they are not regenerated.
@@ -153,7 +222,7 @@ func TestLearningCharacterization(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if canonicalJSON(t, got) != canonicalJSON(t, want) {
+		if canonicalJSON(t, withoutAddedTags(t, got)) != canonicalJSON(t, want) {
 			t.Errorf("%s drifted from the characterization capture:\n got %s\nwant %s", name, got, want)
 		}
 	}
@@ -174,7 +243,9 @@ const learningFixtureDirectory = "../../native/tests/fixtures"
 // print. After an intended change to internal/wire/learning.go, regenerate
 // them with `go test -p 2 ./internal/backend -run '^TestLearningContractGolden$' -update`.
 func TestLearningContractGolden(t *testing.T) {
-	for name, output := range learningScenario(t) {
+	outputs := learningScenario(t)
+	outputs["significance"] = significanceScenario(t)
+	for name, output := range outputs {
 		var indented bytes.Buffer
 		if e := json.Indent(&indented, bytes.TrimSpace(output), "", "  "); e != nil {
 			t.Fatal(e)

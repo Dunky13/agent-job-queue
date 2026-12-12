@@ -17,6 +17,7 @@
       "peakMemoryBytes": 1073741824,
       "project": "big",
       "successCount": 4,
+      "tool": "go",
       "variantCount": 2
     },
     {
@@ -32,6 +33,7 @@
       "peakMemoryBytes": 0,
       "project": "big",
       "successCount": 0,
+      "tool": "go",
       "variantCount": 0
     },
     {
@@ -47,6 +49,7 @@
       "peakMemoryBytes": 2147483648,
       "project": "big",
       "successCount": 4,
+      "tool": "other",
       "variantCount": 2
     },
     {
@@ -62,6 +65,7 @@
       "peakMemoryBytes": 2684354560,
       "project": "small",
       "successCount": 2,
+      "tool": "go",
       "variantCount": 1
     },
     {
@@ -77,6 +81,7 @@
       "peakMemoryBytes": 1073741824,
       "project": "legacy",
       "successCount": 1,
+      "tool": "other",
       "variantCount": 1
     },
     {
@@ -92,6 +97,7 @@
       "peakMemoryBytes": 2147483648,
       "project": "legacy",
       "successCount": 1,
+      "tool": "other",
       "variantCount": 1
     },
     {
@@ -107,6 +113,7 @@
       "peakMemoryBytes": 3221225472,
       "project": "legacy",
       "successCount": 0,
+      "tool": "other",
       "variantCount": 1
     }
   ],

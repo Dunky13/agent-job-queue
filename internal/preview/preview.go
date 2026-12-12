@@ -286,7 +286,7 @@ func (q *fakeQueue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				detail.Members = make([]wire.Member, 0, count)
 				for index := range count {
-					detail.Members = append(detail.Members, wire.Member{Family: fmt.Sprintf("%064x", index), Label: fmt.Sprintf("Member %03d", index), Project: "example-project", Executable: "go"})
+					detail.Members = append(detail.Members, wire.Member{Family: fmt.Sprintf("%064x", index), Label: fmt.Sprintf("Member %03d", index), Project: "example-project", Executable: "go", Features: []string{}, Operation: detail.Profile.Operation, Tool: "go"})
 				}
 				detail.Profile.MemberCount = count
 				retainProfileMembers(detail)

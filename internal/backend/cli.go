@@ -30,7 +30,7 @@ const usage = `Usage: agent-heavy <command>
   scheduling fixed|adaptive
   settings get | set headroom.memory|headroom.cpu PERCENT
   scheduler [--once]
-  profiles list|show|edit|merge|combine|split|reset|regroup
+  profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner codex|claude] [--json]
   version [--json]
 Commands receive stdin EOF. Supply input as argv or an explicit file.

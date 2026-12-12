@@ -11,6 +11,7 @@
     {
       "executable": "go",
       "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "features": [],
       "label": "Go tests",
       "measurements": {
         "incompleteCount": 1,
@@ -20,11 +21,14 @@
         "successCount": 2,
         "variantCount": 1
       },
-      "project": "big"
+      "operation": "tests",
+      "project": "big",
+      "tool": "go"
     },
     {
       "executable": "go",
       "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "features": [],
       "label": "Go tests",
       "measurements": {
         "incompleteCount": 1,
@@ -34,7 +38,9 @@
         "successCount": 2,
         "variantCount": 1
       },
-      "project": "big"
+      "operation": "tests",
+      "project": "big",
+      "tool": "go"
     }
   ],
   "prediction": {
@@ -60,6 +66,7 @@
     "peakMemoryBytes": 1073741824,
     "project": "big",
     "successCount": 4,
+    "tool": "go",
     "variantCount": 2
   },
   "revision": 3,
@@ -69,6 +76,7 @@
       "cpuSeconds": 10,
       "durationSeconds": 10,
       "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "features": [],
       "id": "d11243fd11e19e66225f0f5d4d76378550f32c3afef7c29feefbb7e1369d9469",
       "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
       "memoryBytes": 1073741824,
@@ -81,6 +89,7 @@
       "cpuSeconds": 10,
       "durationSeconds": 10,
       "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "features": [],
       "id": "5ebe053bdfc388ee650eb7a6769c67e0397fe350f7933d09a4d35d06a95538aa",
       "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
       "memoryBytes": 1073741824,
@@ -93,6 +102,7 @@
       "cpuSeconds": 10,
       "durationSeconds": 10,
       "family": "48b8b25f3d96f52714c87fd024928622e2c741d69eeabaa76091717335a86d29",
+      "features": [],
       "id": "fe524468c52b2611129da18b5f13708ec448bd91dae998c04c1f8983dc873a26",
       "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
       "memoryBytes": 1073741824,
@@ -105,6 +115,7 @@
       "cpuSeconds": 5,
       "durationSeconds": 10,
       "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "features": [],
       "id": "637a12c1da86dcdc511e0e708c00cdcec1bad00998db2f5af07ee22a6cc9f9eb",
       "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
       "memoryBytes": 536870912,
@@ -117,6 +128,7 @@
       "cpuSeconds": 5,
       "durationSeconds": 10,
       "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "features": [],
       "id": "6de937b79eaed6737ebc1b06194ef969da0bbd2cae982273ede78083d00c7456",
       "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
       "memoryBytes": 536870912,
@@ -129,6 +141,7 @@
       "cpuSeconds": 5,
       "durationSeconds": 10,
       "family": "dfb0ce618328c4b25b90490f7e9cacb9d24e319659da4410f4a24ecd5ef3cb46",
+      "features": [],
       "id": "ca76811357abc4d173123bdf69fc5ff9bde06467e27095a91436a2c05d159828",
       "machine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
       "memoryBytes": 536870912,
@@ -137,6 +150,7 @@
       "variant": "77dbc6d2eb164e098e33eea47566f62bf5d08a8d720c8079c7a5409dc177cb2d"
     }
   ],
+  "significance": [],
   "truncated": {
     "members": false,
     "runs": false,

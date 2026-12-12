@@ -132,7 +132,9 @@ func MakeDescription(g *Gate, argv []string, directory, label string) (Object, e
 	if kind := profileCommandKind(argv, title, executable); kind != "" {
 		result["learningKind"] = kind
 	}
-	result["learningTool"], result["learningOperation"] = profileClassify(argv, title, executable)
+	tool, operation := profileClassify(argv, title, executable)
+	result["learningTool"], result["learningOperation"] = tool, operation
+	result["learningFeatures"] = profileFeatures(argv, directory, tool)
 	return result, nil
 }
 func payloadLabel(payload Object) string {
@@ -255,7 +257,7 @@ func DescribeTask(g *Gate, task Object, state string) (Object, error) {
 		for k, v := range result {
 			persisted[k] = v
 		}
-		for _, key := range []string{"learningTool", "learningOperation"} {
+		for _, key := range []string{"learningTool", "learningOperation", "learningFeatures"} {
 			if v, ok := description[key]; ok {
 				persisted[key] = v
 			}
