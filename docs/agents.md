@@ -47,10 +47,14 @@ For other runners, add this rule to their shared instructions:
 
 ```text
 Run resource-intensive builds, broad tests, type checks, browser suites, and
-expensive generators through agent-heavy -- <command> [arguments...].
+expensive generators through ~/.local/bin/agent-heavy -- <command> [arguments...].
 Use the same shared queue across repositories and worktrees. Keep each tool's
-internal worker count conservative. Run small focused checks directly.
+internal worker count conservative. Run small focused checks directly. If a
+tool call times out, run ~/.local/bin/agent-heavy wait JOB_ID with the job ID
+that run printed instead of starting the command again.
 ```
+
+The rule uses the full path because an agent's shell may not have `~/.local/bin` on its `PATH`.
 
 ## Ask agent and the read-only surface
 

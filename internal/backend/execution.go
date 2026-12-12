@@ -120,6 +120,59 @@ func waitCleanupWithToken(g *Gate, id int, expectedToken string, signals <-chan 
 	}
 }
 
+// runNested runs a command that a running queued job started through
+// agent-heavy. The outer job already holds a slot and is measured as one
+// process group, so the command runs inline in that group rather than waiting
+// for a second slot it might never get. Anything else carrying the marker, such
+// as a command run outside the queue, is refused as before.
+func runNested(g *Gate, argv []string, lane, active string) (int, error) {
+	snapshot, err := g.ActiveSnapshot()
+	if err != nil {
+		return 125, fmt.Errorf("Nested agent-heavy cannot confirm its outer queued job: %w", err)
+	}
+	running := false
+	for _, raw := range obj(snapshot["tasks"]) {
+		task := obj(raw)
+		name, _, err := TaskStatus(task)
+		running = running || err == nil && name == "Running" && !taskIsLease(task) && CommandToken(task) == active
+	}
+	if !running {
+		return 125, errors.New("Nested agent-heavy outside a running queued job would deadlock or bypass the queue; wrap the outer command once")
+	}
+	if lane != "" {
+		fmt.Fprintf(os.Stderr, "agent-heavy: a command inside a queued job cannot take lane %q, because lanes protect exclusive resources; no command was run\n", lane)
+		return laneExitUsage, nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return 125, err
+	}
+	fmt.Fprintln(os.Stderr, "agent-heavy: already inside a queued job; running this command inline in its slot")
+	code, err := commandExitCode(runExecutableObserved(argv, cwd, envMap(), os.Stdout, os.Stderr, nil))
+	if err != nil {
+		return 125, err
+	}
+	return code, nil
+}
+
+// WaitJob re-attaches to a queued, running or finished command job: it streams
+// the job's output from the start of its log and returns its exit status. It
+// takes no signals, so stopping a wait never cancels the job.
+func WaitJob(g *Gate, id int) (int, error) {
+	task, err := g.Task(id)
+	if err != nil {
+		return 125, err
+	}
+	if task == nil {
+		return 125, fmt.Errorf("Job %d does not exist", id)
+	}
+	value := CommandToken(task)
+	if taskIsLease(task) || value == "" {
+		return 125, fmt.Errorf("Job %d is not a queued command", id)
+	}
+	return followWithToken(g, id, nil, value, nil)
+}
+
 // followWithToken is the only place that rides out a queue outage. One outage
 // budget covers every step of a continuous outage: reading the job, delivering a
 // held interrupt and the cancellation it triggers. The budget is per continuous
@@ -638,11 +691,11 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 	if lane == defaultLaneName {
 		lane = ""
 	}
-	if os.Getenv("AGENT_HEAVY_ACTIVE") != "" {
-		return 125, errors.New("Nested agent-heavy would deadlock; wrap the outer command once")
-	}
 	if len(argv) == 0 {
 		return 125, errors.New("Specify a command after --")
+	}
+	if active := os.Getenv("AGENT_HEAVY_ACTIVE"); active != "" {
+		return runNested(g, argv, lane, active)
 	}
 	for _, arg := range argv {
 		if strings.ContainsRune(arg, 0) {
@@ -853,7 +906,7 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 		return 125, errors.New("Queue did not acknowledge a numeric task ID")
 	}
 	unlock()
-	fmt.Fprintf(os.Stderr, "agent-heavy: job %d queued\n", id)
+	fmt.Fprintf(os.Stderr, "agent-heavy: job %d queued; if this caller is killed, agent-heavy wait %d re-attaches\n", id, id)
 	if pausedByRestart(defaultGroup(snapshot)) {
 		fmt.Fprintf(os.Stderr, "agent-heavy: the queue paused itself after an unclean restart; job %d waits until agent-heavy resume\n", id)
 	}

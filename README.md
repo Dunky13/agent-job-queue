@@ -58,7 +58,7 @@ agent-heavy run --label "Build and unit tests" -- npm run build
 agent-heavy -- go test -p 2 ./...
 ```
 
-`agent-heavy` waits for a slot, streams the output and returns the command's exit status. Queue builds and broad test suites; run small focused checks directly. See [Queue and manage jobs](docs/usage.md) for what a paused queue does and what happens when the app quits.
+`agent-heavy` waits for a slot, streams the output and returns the command's exit status. It prints the job ID on standard error; if the caller is killed, `agent-heavy wait JOB_ID` re-attaches. Queue builds and broad test suites; run small focused checks directly. The app installs `agent-heavy` in `~/.local/bin`; add that directory to your `PATH` or call `~/.local/bin/agent-heavy`. See [Queue and manage jobs](docs/usage.md) for output streams, what a paused queue does and what happens when the app quits.
 
 ## Manage jobs
 

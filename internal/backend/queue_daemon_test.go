@@ -152,6 +152,7 @@ func TestRealDaemonWorkerOutcomeSurvivesDaemonDeath(t *testing.T) {
 		t.Fatalf("caller lost the job result: %q", got)
 	}
 }
+
 // An operator's pause stays the operator's across an unclean restart, so a new
 // default-lane caller still runs outside the queue; the restart marks only a
 // queue it paused itself.

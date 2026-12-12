@@ -120,6 +120,35 @@ func TestIntegrationInstallIsExplicitAndIdempotent(t *testing.T) {
 	}
 }
 
+// A section with the first instruction text is still this app's: status reads
+// it as configured, install replaces it in place with the current text and
+// keeps the text before it, and remove removes it.
+func TestIntegrationUpgradesAnEarlierInstructionInPlace(t *testing.T) {
+	f := integrationTestFixture(t)
+	old := append([]byte("# Mine\n\n"), integrationBlockOf(integrationInstructionV1(), 2)...)
+	integrationTestWrite(t, f.claude, old)
+	if integrationTestRow(t, "claude")["configured"] != true {
+		t.Fatal("an earlier section must read as configured")
+	}
+	if err := IntegrationChange("claude", "install"); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]byte("# Mine\n\n"), integrationBlock(2)...)
+	if got := integrationTestRead(t, f.claude); !bytes.Equal(got, want) {
+		t.Fatalf("install did not replace the earlier section in place:\n%s", got)
+	}
+	if got := string(integrationTestRead(t, f.claude)); !strings.Contains(got, " wait JOB_ID") || strings.Contains(got, "progress with agent-heavy status") {
+		t.Fatalf("the current instruction must name wait and the full status command:\n%s", got)
+	}
+	integrationTestWrite(t, f.claude, old)
+	if err := IntegrationChange("claude", "remove"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(integrationTestRead(t, f.claude)); got != "# Mine" {
+		t.Fatalf("remove left %q", got)
+	}
+}
+
 func TestIntegrationPreservesBytesModesAndBackups(t *testing.T) {
 	for _, original := range [][]byte{nil, []byte("no final newline"), []byte("import shared.md\n"), []byte("# Heading\r\n\r\nPrivate text\r\n"), {0xff, 0xfe, 0}} {
 		t.Run(string(original), func(t *testing.T) {

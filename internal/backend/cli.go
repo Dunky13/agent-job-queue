@@ -24,6 +24,7 @@ const usage = `Usage: agent-heavy <command>
   idle --json
   update-restart prepare --json | cancel
   daemon
+  wait JOB_ID
   cancel|logs|start|next|last JOB_ID
   priority JOB_ID PRIORITY
   limit COUNT
@@ -104,7 +105,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -324,6 +325,15 @@ func dispatch(g *Gate, args []string) (int, error) {
 			fmt.Printf("agent-heavy: job %d priority %d\n", first, priority)
 		}
 		return 0, err
+	case "wait":
+		if len(rest) != 1 {
+			return 125, errors.New("Usage: agent-heavy wait JOB_ID")
+		}
+		id, err := argumentInt(rest[0])
+		if err != nil || id < 0 {
+			return 125, errors.New("Usage: agent-heavy wait JOB_ID")
+		}
+		return WaitJob(g, id)
 	case "cancel", "logs", "cleanup", "next", "last", "limit", "start":
 		if len(rest) != 1 {
 			return 125, errors.New("Expected one integer argument")
