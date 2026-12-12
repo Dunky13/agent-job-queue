@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 
-/// A popover or window that shows live data. Stores ask each tracked surface on every poll,
+/// A window or the menu bar panel that shows live data. Stores ask each tracked surface on every poll,
 /// so closing, miniaturising or hiding one needs no notification.
 @MainActor protocol QueueSurface: AnyObject { var isVisible: Bool { get } }
 extension NSWindow: QueueSurface {}

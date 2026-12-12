@@ -202,14 +202,6 @@ func integrationReadPath(path string) ([]byte, *integrationIdentity, error) {
 	return integrationRead(parent, filepath.Base(path))
 }
 
-func integrationTarget(id string) (string, error) {
-	runner, err := integrationLookup(id)
-	if err != nil {
-		return "", err
-	}
-	return runner.target()
-}
-
 func (runner integrationRunner) target() (string, error) {
 	home, configured := "", false
 	if runner.HomeVariable != "" {

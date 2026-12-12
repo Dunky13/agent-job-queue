@@ -180,12 +180,6 @@ final class QueueNavigation: ObservableObject {
         confirmation = QueueConfirmation(kind: kind, job: job)
     }
     func decline() { confirmation = nil }
-    /// Leaves the confirmation or job details; false when only the queue shows.
-    func dismiss() -> Bool {
-        guard confirmation != nil || selected != nil else { return false }
-        if confirmation != nil { decline() } else { back() }
-        return true
-    }
 
     /// The one entry point for surfaces: asks first when the action needs confirmation.
     @discardableResult
