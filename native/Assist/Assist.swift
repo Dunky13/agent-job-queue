@@ -79,7 +79,6 @@ extension QueueClient.Command {
               cancellation: .discard)
     }
     static func assistParse(_ path: String) -> Self { .init(arguments: ["assist", "parse", path, "--json"], cancellation: .discard) }
-    static func setting(_ key: String, _ value: Int) -> Self { .init(arguments: ["settings", "set", key, String(value)]) }
 }
 
 enum AssistApply {
@@ -162,8 +161,8 @@ enum AssistApply {
             guard let limit = suggestion.limit else { throw ClientError.message("This suggestion has no limit.") }
             return [.limit(limit)]
         case "headroom":
-            let commands = [suggestion.memoryPercent.map { QueueClient.Command.setting("headroom.memory", $0) },
-                            suggestion.cpuPercent.map { QueueClient.Command.setting("headroom.cpu", $0) }].compactMap { $0 }
+            let commands = [suggestion.memoryPercent.map { QueueClient.Command.setting(.memory, percent: $0) },
+                            suggestion.cpuPercent.map { QueueClient.Command.setting(.cpu, percent: $0) }].compactMap { $0 }
             guard !commands.isEmpty else { throw ClientError.message("This suggestion has no headroom.") }
             return commands
         default:

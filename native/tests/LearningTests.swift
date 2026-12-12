@@ -82,7 +82,6 @@ private actor LearningFixture {
     var revision = 7
     var shouldFail = false
     var shouldFailRead = false
-    var hierarchyEmpty = false
     var catalogTotal = 104
     var shouldFailHierarchy = false
     private var shouldHold = false
@@ -94,7 +93,6 @@ private actor LearningFixture {
     func failRead(_ value: Bool) { shouldFailRead = value }
     /// Group selection follows every list read with a detail read; this finds the list read itself.
     func lastList() -> [String]? { calls.last(where: { $0.arguments.count > 1 && $0.arguments[1] == "list" })?.arguments }
-    func emptyHierarchy(_ value: Bool) { hierarchyEmpty = value }
     func setCatalogTotal(_ value: Int) { catalogTotal = value }
     func failHierarchy(_ value: Bool) { shouldFailHierarchy = value }
     func waitUntilHeld() async {
@@ -117,7 +115,7 @@ private actor LearningFixture {
         let operation = arguments[1]
         if operation == "list" && arguments.contains("--hierarchy") {
             if shouldFailHierarchy { throw ClientError.message("Overview unavailable") }
-            return try encoder.encode(hierarchyEmpty ? LearningHierarchy(revision: revision, projects: [], total: 0, limit: 100) : hierarchyFixture)
+            return try encoder.encode(hierarchyFixture)
         }
         if operation == "list" {
             let offset = arguments.firstIndex(of: "--offset").flatMap { Int(arguments[$0 + 1]) } ?? 0
@@ -175,6 +173,64 @@ private func keyPaths(_ value: Any, _ prefix: String = "", nulls: Bool = false) 
     return []
 }
 
+// The words the phone dashboard shares with the app; its tests read the same file, so neither side
+// can change one alone.
+private struct SharedCopy: Decodable {
+    struct Case: Decodable {
+        struct Job: Decodable { let state: String; let kind: String?; let exitCode: Int?; let reason: String? }
+        let job: Job
+        let word: String
+    }
+    enum Example: Decodable {
+        case number(Double), text(String)
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            self = if let number = try? value.decode(Double.self) { .number(number) } else { .text(try value.decode(String.self)) }
+        }
+    }
+    struct Estimate: Decodable { let confidence: String; let familySamples: Int?; let text: String }
+    let jobs: [Case]
+    let estimates: [Estimate]
+    let durations: [[Example]]
+    let cores: [[Example]]
+    let learning: [String]
+    let system: [String]
+}
+
+private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
+    let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let copy = try JSONDecoder().decode(SharedCopy.self, from: Data(contentsOf: tests.appendingPathComponent("fixtures/ui-copy.json")))
+    for example in copy.jobs {
+        let job = QueueJob(id: 1, state: example.job.state, title: "", project: "", branch: "", directory: "", executable: "", priority: 0,
+            queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: example.job.exitCode, logPath: "",
+            canReorder: false, canCancel: false, phase: "", kind: example.job.kind, reason: example.job.reason)
+        try check(job.statusLabel == example.word, "Shared status word for \(example.job.state): \(job.statusLabel) is \(example.word)")
+    }
+    for (examples, format) in [(copy.durations, durationText as (Double) -> String), (copy.cores, resourceCores)] {
+        for example in examples {
+            guard example.count == 2, case .number(let value) = example[0], case .text(let text) = example[1] else { throw ClientError.message("Malformed shared example") }
+            // The app follows the Mac's decimal separator; the examples are written with a point.
+            let shown = format(value).replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+            try check(shown == text, "Shared format of \(value): \(shown) is \(text)")
+        }
+    }
+    for example in copy.estimates {
+        let prediction = ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0,
+            confidence: example.confidence, source: "family", familySamples: example.familySamples)
+        try check(learningEstimateBasis(prediction) == example.text, "Shared estimate line: \(learningEstimateBasis(prediction))")
+    }
+    // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
+    let native = tests.deletingLastPathComponent()
+    for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system)] {
+        let sources = try directories.flatMap { try FileManager.default.contentsOfDirectory(at: native.appendingPathComponent($0), includingPropertiesForKeys: nil) }
+            .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+        for label in labels {
+            // A disclosure title carries its count, so it opens a literal without closing it.
+            try check(sources.contains("\"\(label)\"") || sources.contains("\"\(label) ("), "Shared \(area) label \(label)")
+        }
+    }
+}
+
 // The fixtures are generated by the Go producer (TestLearningContractGolden). Decoding validates their
 // shape; re-encoding must keep every key, so a field the Swift type lacks fails here.
 private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throws {
@@ -219,6 +275,7 @@ struct LearningTests {
             if !value { throw ClientError.message(name) }
         }
         try checkLearningFixtures(check)
+        try checkSharedCopy(check)
         guard let transparent = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0) else { throw ClientError.message("Could not create transparent capture fixture") }

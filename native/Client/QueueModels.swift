@@ -180,7 +180,8 @@ func resourceBytes(_ value: Int64) -> String {
     "\((Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)))) GiB"
 }
 func resourceCores(_ value: Double) -> String {
-    "\(value.formatted(.number.precision(.fractionLength(0...1)))) CPU cores"
+    let count = value.formatted(.number.precision(.fractionLength(0...1)))
+    return "\(count) CPU \(count == "1" ? "core" : "cores")"
 }
 
 struct QueueJob: Codable, Identifiable, Sendable, Equatable {
@@ -232,27 +233,6 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         return display.prefix(1).uppercased() + display.dropFirst()
     }
     var context: String { [project, branch].filter { !$0.isEmpty }.joined(separator: " / ") }
-    /// One row line combining phase, resource use and the waiting reason; `details` holds the full figures.
-    var resourceLine: (text: String, details: String)? {
-        var parts: [String] = []
-        if let phase = distinctPhase { parts.append(phase) }
-        var details: [String] = []
-        if let resources {
-            let prediction = resources.prediction
-            if let observed = resources.observed, isRunning {
-                parts.append("\(resourceBytes(observed.memoryBytes)) now · peak \(resourceBytes(observed.peakMemoryBytes)) · est. \(resourceBytes(prediction.memoryBytes))")
-            } else {
-                parts.append("Est. \(resourceBytes(prediction.memoryBytes)) · \(resourceCores(prediction.cpuCores))")
-            }
-            details.append(prediction.summary)
-            if let observed = resources.observed { details.append(observed.summary) }
-            if isWaiting, let reason = resources.decision?.reason, !reason.isEmpty {
-                details.append(reason)
-                if reason.caseInsensitiveCompare(distinctPhase ?? "") != .orderedSame { parts.append(reason) }
-            }
-        }
-        return parts.isEmpty ? nil : (parts.joined(separator: " · "), details.joined(separator: "\n"))
-    }
     /// A finished job's outcome in one word, with the exit code when it failed.
     var outcome: String {
         if let code = exitCode, code != 0 { return "Failed (exit \(code))" }

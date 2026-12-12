@@ -711,7 +711,7 @@ final class LearningStore: ObservableObject {
 
 
 func learningCPUFloor(_ value: Double) -> String {
-    "\(String(value)) CPU cores"
+    "\(String(value)) CPU \(value == 1 ? "core" : "cores")"
 }
 
 func learningMemoryFloor(_ value: Int64) -> String {

@@ -501,15 +501,17 @@ The inspector shows the existing `JobDetail`: the command summary, timing, predi
 **Inspector.** The window's inspector column, as in Queue:
 
 - the name, confidence, workload and variant counts, the tags and the controller's state;
-- the estimate on this Mac, with its confidence, the runs of the exact command and of the whole group behind it, and the operator's minimums;
+- the estimate on this Mac, with its confidence, the group's successful runs on this Mac in the last 30 days behind it, and the operator's minimums;
 - the runs: successful, incomplete or failed, peak memory and CPU, the last run;
 - **Parameters**: one caption on what significance does (jobs with and without the parameter are estimated separately) and why to pin or ignore; then each finding in one sentence ("Runs with it use 2.5× more memory than runs without it (9 against 11 runs)."), its state word in primary text (Significant, Not significant, Pinned as significant, Ignored), and **Pin** and **Ignore**, **Unpin** or **Stop Ignoring** (`profiles significance`);
 - the workloads, each with its parameter chips (significant ones marked), its runs and peak, and trailing **Add to merge selection** and **Split into its own group** buttons; a search and paging appear only when the group has more workloads than one page;
 - the corrections editor (name and minimums), variants and recent runs in disclosures, **Reset Measurements…** and **Reload Group**.
 
-**Merge and split.** The selection holds groups and workloads across pages, filters and groups. A bar over the list counts it ("To merge: 2 groups and 1 workload") with the rows' own check mark, **Clear** and **Merge…**. Merge opens a sheet that names what moves, asks which selected group to keep and calls `profiles combine` with the reviewed selection. The store refuses a destination that is not in the selection, and sends a workload once when its own group is merged too. Split and reset confirm in the same sheet. The 32-item limit and the revision checks apply.
+**Merge and split.** The selection holds groups and workloads across pages, filters and groups. A bar over the list counts it ("To merge: 2 groups and 1 workload") with the rows' own check mark, **Clear** and **Merge…**. Merge opens a sheet that names what moves, asks which selected group to keep and calls `profiles combine` with the reviewed selection. The store refuses a destination that is not in the selection, and sends a workload once when its own group is merged too, neither counting it on its own and marking it as moving with its group. Split and reset confirm in the same sheet. The 32-item limit and the revision checks apply.
 
 **Drag and drop** is a thin layer over the same actions. Dropping a group or workload on a group row, or **Merge Selection into This Group…** in its context menu, adds the items and that group to the selection and opens the merge sheet with that group kept, only once both joined. Dropping a workload on the group's "split it into its own group" zone opens the split confirmation.
+
+**On the phone.** The dashboard mirrors the filters, the group row, the inspector's facts and merge and split, as buttons only and without pins (section 9.9).
 
 **Not built.** The Swift Charts scatter (manager amendment), per-workload drill-in (each workload row already shows its runs and peak), and the single-group "Share learning with…" picker (the selection's merge covers it).
 
@@ -553,14 +555,18 @@ The app requests nothing at launch. Settings > Permissions explains that macOS m
 
 ### 9.9 Web dashboard (PR 5c)
 
-`remote/static` mirrors the same four sections, the same copy and the same click rule:
+`remote/static` mirrors the Mac app's information architecture and copy: the sections **Queue**, **Learning**, **System** and **Settings** as four links in a sticky bar, each with the Mac page's title and one-line subtitle. The address holds the view (`#queue`, `#job/<id>`, `#learning`, `#learning/<id>`, `#system`, `#settings`), so Back and a reload stay in place, and moving closes an open confirmation. A job address without a job number shows **Job not found**, a state the Mac app has no need for. The row model matches section 9.2, dates show an abbreviated date and short time (a group row's last run shows the date only), and `native/tests/fixtures/ui-copy.json` holds the status and outcome words, duration and core formats and the Learning, System and Settings labels that the Swift and dashboard tests both assert. Where the Mac app names its Scheduling page, the dashboard names Settings. The header's **Refresh** reloads the queue and the open section. It uses the layout tokens of section 9.2 as CSS custom properties, keeps text at 4.5:1 or better in light and dark, and confirms in a modal `dialog`.
 
-- **Queue** adds drain, undrain and resume, which closes today's parity gap.
-- **Learning** merges and splits with selection plus **Merge into...** and **Split out** buttons. There is no drag and drop on the web.
-- **System** shows the meters, advice and hogs only, with no suggestions and no Apply (section 8.5).
-- **Settings** exposes only the limit, mode and headroom.
+- **Queue**: the status pill (with "Over headroom" and "Swap brake"), the parallel limit, scheduling mode and drain menus, which apply on choice, memory and CPU meters, the pause, drain and legacy banners with **Resume queue** and **Stop draining**, then Running, Waiting and Finished. A tap anywhere on a row opens the job: its facts, **Run next**, **Move to end**, **Start now** and **Cancel**, the learned group and the log tail. Finished rows have no separate **Open log**, because the row opens it.
+- **Learning**: search and the project, tool, confidence and significant filters, applied by the server. `GET /api/profiles` takes `tool`, `confidence` and `significant=true` beside `project` and `query`. A group row shows what the Mac's row shows (section 9.4) and opens the group: the controller's state, the estimate, the runs, parameter findings (read only, with the neutral weight marker), workloads with **Split into its own group**, the name and minimums editor, variants, recent runs, **Reset Measurements…** and **Reload Group**. **Add to merge selection** builds the selection, counted in a bar with **Clear** and **Merge…**; merge asks which selected group to keep and sends a workload once when its own group is merged too. Labels and messages are the Mac app's. There is no drag and drop.
+- **System**: read only. Memory and CPU bars split into queue jobs, other apps and free with the headroom mark, the swap brake in plain words, **Scheduler now** with the controller's reason, the over-headroom notice in numbers, "Using the most" and the queue advice. The notice and the advice link to Settings.
+- **Settings**: the Scheduling page's cards: **Parallel jobs**, **Mode** and **Headroom** (whole percents from 5 to 50, checked in the page and on the server, saved with **Save headroom**).
 
-The assist command, the runner registry and Ask agent are absent, because a remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+The server adds `GET /api/settings`, `GET /api/advice`, and `POST /api/settings`, `/api/drain` (30, 60, 120 or 240 minutes), `/api/undrain` (keeps a pause) and `/api/resume`, each a fixed controller command. `GET /api/status` now carries `scheduler.hogs` for the System view: the declared hog fields only, and no row whose name holds a path separator. A name is an app or executable name or a category label, never a path or an argument.
+
+Not on the web: assist, **Ask agent**, suggestion apply, significance pins, split-by, the runner registry, phone access settings and the per-workload drill-in. A remote surface that sets or starts a local command would be remote code execution. Every response is validated with the Zod schemas pinned to the golden fixtures (section 11).
+
+The dashboard preview serves the Go golden learning fixtures (`native/tests/fixtures`) in place of its own simulation; merge and split only move groups and workloads enough to show a result.
 
 ### 9.10 Source layout
 
@@ -847,8 +853,9 @@ The stack merges in table order. "Parallel with" means development can start at 
 ### PR 5c: `feat(dashboard): mirror the four sections`
 
 - **Scope**: section 9.9. `GET /api/profiles` gains the `tool`, `confidence` and `significant` query parameters for the catalog filters PR 3b added to the CLI.
-- **Tests**: Playwright across the sections, merge and split buttons, suggestion apply limits, no assist controls, and plain-text rendering.
-- **Evidence**: desktop and 390-point mobile screenshots.
+- **Cut**: phone suggestion apply, significance pins and split-by (manager amendment); the project and operation drill-down and the per-workload drill-in, as in 5b; the preview's own learning simulation.
+- **Tests**: Playwright across the four sections, the filters, merge and split, settings validation, error states, no assist controls, plain-text rendering and contrast; Go tests for the query parameters, the new routes and the hog fields.
+- **Evidence**: 390-point screenshots in light and dark, before and after.
 
 ## 14. Decisions
 
