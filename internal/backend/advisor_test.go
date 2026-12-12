@@ -266,3 +266,21 @@ func TestControllerRecordsOnlyWhatAdviceMayCount(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestHeldLeaseReservationIsQueueMemory(t *testing.T) {
+	g, snapshot, controller := laneControllerFixture(t, Object{"qa": fixtureLane("qa", 1, 0, 1, true, 2048)}, true)
+	obj(snapshot["tasks"])["1"] = Object{"kind": "lease", "lane": "qa", "label": "QA", "priority": 0, "status": Object{"Running": Object{"start": time.Now().UTC().Format(time.RFC3339Nano)}}}
+	writeSchedulerSnapshot(t, g, snapshot)
+	if _, e := controller.Tick(); e != nil {
+		t.Fatal(e)
+	}
+	if e := controller.store.connection(false, func(c profileSQL) error {
+		row, e := profileRow(c, "SELECT queue_memory_max AS memory FROM host_minutes")
+		if e == nil && (row == nil || metric(row["memory"]) != 2*GiB) {
+			e = fmt.Errorf("host minute: %v", row)
+		}
+		return e
+	}); e != nil {
+		t.Fatal(e)
+	}
+}
