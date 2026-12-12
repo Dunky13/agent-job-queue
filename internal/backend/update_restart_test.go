@@ -472,12 +472,31 @@ func TestUpdateRestartPrepareRefusedUntilAdoptionFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := d.control("prepare-restart", nil)
-	if err != nil || result["ready"] != false || !d.restartUntil.IsZero() {
+	if err != nil || result["ready"] != false || result["adopting"] != true || !d.restartUntil.IsZero() {
 		t.Fatalf("prepare must be refused without stopping dispatch while adopting: %v %v", result, err)
+	}
+	// A cancel must neither remove the adoption marker nor end the adoption.
+	if err = WritePrivate(updateRestartPath(d.g), Object{"version": updateRestartVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.control("cancel-restart", nil); err != nil || d.adopted == nil || !fileExistsPath(updateRestartPath(d.g)) {
+		t.Fatalf("cancel must leave an adoption alone: %v", err)
 	}
 	corruptedTick(t, d)
 	d.finishAdoption()
+	if fileExistsPath(updateRestartPath(d.g)) {
+		t.Fatal("finishing the adoption must remove the marker")
+	}
 	if result, err = d.control("prepare-restart", nil); err != nil || result["ready"] != true {
 		t.Fatalf("prepare must succeed once adoption has finished: %v %v", result, err)
+	}
+}
+
+func fileExistsPath(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+func TestUpdateRestartPrepareRefusalNamesAdoption(t *testing.T) {
+	adopting := func(string) (Object, error) { return Object{"ready": false, "adopting": true}, nil }
+	if _, err := prepareUntilReady(adopting, 0, io.Discard); err == nil || !strings.Contains(err.Error(), "resuming after an update") {
+		t.Fatalf("an adoption in progress needs its own message: %v", err)
 	}
 }

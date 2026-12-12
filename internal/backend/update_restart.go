@@ -86,7 +86,7 @@ func updateRestartAdoptable(g *Gate, now time.Time, own int) error {
 func (d *queueDaemon) prepareRestart() (Object, error) {
 	// finishAdoption would cancel a restart prepared before it ran, so refuse until it has.
 	if d.adopted != nil {
-		return Object{"ready": false}, nil
+		return Object{"ready": false, "adopting": true}, nil
 	}
 	now := d.clock()
 	if d.restartUntil.IsZero() {
@@ -126,6 +126,10 @@ func (d *queueDaemon) prepareRestart() (Object, error) {
 
 // cancelRestart resumes dispatch and removes the marker.
 func (d *queueDaemon) cancelRestart() error {
+	// While adopting, the marker is the crash-safe record of the resume; only finishAdoption removes it.
+	if d.adopted != nil {
+		return nil
+	}
 	d.restartUntil = time.Time{}
 	if e := os.Remove(updateRestartPath(d.g)); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return e
@@ -151,12 +155,13 @@ func (d *queueDaemon) noteAdopted() error {
 
 // finishAdoption runs after the first successful tick; a crash before it finds the marker again.
 func (d *queueDaemon) finishAdoption() {
+	count := len(d.adopted)
+	// Only workers that vanished during the gap are "lost during update"; a later death is an ordinary one.
+	d.adopted = nil
 	if e := d.cancelRestart(); e != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot remove the update restart marker:", e)
 	}
-	fmt.Fprintf(os.Stderr, "agent-heavy daemon: Resumed after update: %d running jobs re-adopted\n", len(d.adopted))
-	// Only workers that vanished during the gap are "lost during update"; a later death is an ordinary one.
-	d.adopted = nil
+	fmt.Fprintf(os.Stderr, "agent-heavy daemon: Resumed after update: %d running jobs re-adopted\n", count)
 }
 
 // noteLostWorker tells the attached caller, through the job's own log, why it exits 125.
@@ -201,6 +206,7 @@ func UpdateRestartMain(g *Gate, args []string) (int, error) {
 // so dispatch resumes, and says so only if the cancel worked.
 func prepareUntilReady(control func(op string) (Object, error), wait time.Duration, out io.Writer) (int, error) {
 	deadline := time.Now().Add(wait)
+	adopting := false
 	for {
 		result, err := control("prepare-restart")
 		if err != nil {
@@ -209,9 +215,13 @@ func prepareUntilReady(control func(op string) (Object, error), wait time.Durati
 		if ready, _ := result["ready"].(bool); ready {
 			return 0, json.NewEncoder(out).Encode(result)
 		}
+		adopting, _ = result["adopting"].(bool)
 		if time.Now().After(deadline) {
 			if cancelErr := cancelAfterRefusal(control); cancelErr != nil {
 				return 1, cancelErr
+			}
+			if adopting {
+				return 1, errors.New("The queue is still resuming after an update; try again shortly")
 			}
 			return 1, errors.New("Jobs are still starting; dispatch resumed, try again shortly")
 		}
