@@ -203,7 +203,7 @@ struct RemoteAccessSettings: View {
                             copied = true
                         }
                         Button("Open", systemImage: "arrow.up.forward.square") { desktop(.open(remoteURL)) }
-                            .disabled(store.status?.running != true)
+                            .secondaryAction(enabled: store.status?.running == true)
                     }
                 } else { Text("The phone address appears after setup.").font(.caption).foregroundStyle(Theme.secondary) }
                 VStack(alignment: .leading, spacing: Theme.space3) {

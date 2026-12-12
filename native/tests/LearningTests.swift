@@ -243,6 +243,14 @@ struct LearningTests {
         let converted = try precise.editPayload()
         try check(converted.memoryFloorBytes == unusual.profile.memoryFloorBytes,
             "Changing RAM display units preserves an odd byte count below the maximum floor")
+        let groupEstimate = ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0, confidence: "low",
+                                               source: "family", familySamples: 16)
+        try check(learningEstimateBasis(groupEstimate) == "Low confidence, from 16 successful runs on this Mac in the last 30 days. A workload new to the group borrows this estimate."
+                  && !learningEstimateBasis(groupEstimate).contains("exact"),
+                  "The group estimate names the runs it rests on, never the empty exact-command count")
+        try check(learningEstimateBasis(ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0,
+                                                           confidence: "unknown", source: "prior")) == "Unknown confidence. A workload new to the group borrows this estimate.",
+                  "A daemon without the group count names no number")
         try check(learningCPUFloor(1e-20) == "1e-20 CPU cores" && learningCPUFloor(0.125) == "0.125 CPU cores",
             "Explicit CPU floor labels retain positive values and clear units without rounding to zero")
         try check(learningMemoryFloor(1).hasSuffix(" bytes") && learningMemoryFloor(1_048_576).hasSuffix(" MiB") &&
@@ -331,6 +339,8 @@ struct LearningTests {
         bulk.toggleMergeItem(selectedTarget)
         bulk.toggleMergeItem(selectedWorkload)
         await bulk.select(targetID)?.value
+        try check(bulk.movesWithItsGroup(selectedWorkload) && !bulk.movesWithItsGroup(selectedGroup),
+            "A workload whose own group is selected moves with it instead of counting on its own")
         try check(bulk.mergeSelection.count == 3 && bulk.canMergeSelection,
             "Mixed group and run-workload selections persist when changing the visible group")
         let reviewed = bulk.mergeSelection

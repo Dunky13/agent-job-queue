@@ -322,7 +322,7 @@ final class QueueFixture {
                 LearningRun(id: String(repeating: "e", count: 64), family: family, variant: variant, machine: "preview-machine", sampledAt: 1_789_999_000,
                     memoryBytes: 1_073_741_824, cpuCores: 1.2, cpuSeconds: 20, durationSeconds: 24, success: false)],
             prediction: ResourcePrediction(memoryBytes: 2_147_483_648, cpuCores: 2.4, durationSeconds: 45,
-                samples: 0, confidence: "low", source: "family"), predictionMachine: "preview-machine",
+                samples: 0, confidence: "low", source: "family", familySamples: 16), predictionMachine: "preview-machine",
             truncated: LearningTruncation(members: false, variants: false, runs: false),
             controllerAppliedRevision: 4, controllerStatus: "applied",
             significance: [

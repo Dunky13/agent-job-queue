@@ -334,6 +334,11 @@ extension View {
         if enabled { buttonStyle(.borderedProminent) } else { buttonStyle(UnavailableActionStyle()).disabled(true) }
     }
 
+    /// A secondary action with the same legible look while it cannot run.
+    @ViewBuilder func secondaryAction(enabled: Bool) -> some View {
+        if enabled { self } else { buttonStyle(UnavailableActionStyle()).disabled(true) }
+    }
+
     /// A link in the app's link colour, which keeps 4.5:1 on the window and on cards.
     func linkStyle() -> some View { buttonStyle(.link).foregroundStyle(Theme.link) }
 }

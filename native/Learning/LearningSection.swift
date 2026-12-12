@@ -138,7 +138,7 @@ struct LearningSelectionBar: View {
 
     private var summary: String {
         let groups = store.mergeSelection.filter(\.isGroup).count
-        let workloads = store.mergeSelection.count - groups
+        let workloads = store.mergeSelection.filter { !$0.isGroup && !store.movesWithItsGroup($0) }.count
         let parts = [groups > 0 ? learningPlural(groups, "group") : nil,
                      workloads > 0 ? learningPlural(workloads, "workload") : nil].compactMap { $0 }
         return "To merge: " + parts.joined(separator: " and ")
@@ -338,7 +338,7 @@ struct LearningDetailView: View {
             if let prediction = detail.prediction {
                 Text("\(resourceBytes(prediction.memoryBytes)) · \(resourceCores(prediction.cpuCores))\(prediction.durationSeconds.map { " · about \(durationText($0))" } ?? "")")
                     .font(.callout.monospacedDigit())
-                Text("\(prediction.confidence.capitalized) confidence: \(learningPlural(prediction.samples, "successful run")) of this exact command, \((prediction.familySamples ?? detail.profile.successCount).formatted()) in the whole group. A workload new to the group borrows this estimate.")
+                Text(learningEstimateBasis(prediction))
                     .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("No estimate until this Mac is identified. Nothing is invented meanwhile.").font(.callout).foregroundStyle(Theme.secondary)
@@ -594,7 +594,7 @@ struct LearningConfirmSheet: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Theme.space1) {
                             ForEach(reviewed) { item in
-                                Text("\(item.isGroup ? "Group" : "Workload"): \(item.label)\(item.identity == target ? " (kept)" : "")")
+                                Text("\(item.isGroup ? "Group" : "Workload"): \(item.label)\(item.identity == target ? " (kept)" : store.movesWithItsGroup(item) ? " (moves with its group)" : "")")
                                     .font(.caption)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -624,7 +624,7 @@ struct LearningConfirmSheet: View {
 
     private var title: String {
         switch confirmation {
-        case .merge: "Merge \(learningPlural(reviewed.count, "item"))?"
+        case .merge: "Merge \(learningPlural(reviewed.filter { !store.movesWithItsGroup($0) }.count, "item"))?"
         case .split: "Split this workload out?"
         case .reset: "Reset measured runs?"
         }
@@ -685,6 +685,13 @@ func learningFinding(_ finding: LearningSignificance) -> String {
     }
     if finding.oneWorkload { sentence += " Only one workload has it." }
     return sentence
+}
+
+/// What a group's estimate rests on. The group view asks for no particular command, so it rests on the group's
+/// successful runs on this Mac in the last 30 days, a subset of the Successful count below it.
+func learningEstimateBasis(_ prediction: ResourcePrediction) -> String {
+    let runs = prediction.familySamples.map { ", from \(learningPlural($0, "successful run")) on this Mac in the last 30 days" } ?? ""
+    return "\(prediction.confidence.capitalized) confidence\(runs). A workload new to the group borrows this estimate."
 }
 
 /// "1 run", "3 runs"; `plural` for words that take more than an s.

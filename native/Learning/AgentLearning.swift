@@ -513,6 +513,10 @@ final class LearningStore: ObservableObject {
     /// The selected groups, which are the possible destinations of a merge.
     var mergeTargets: [LearningMergeItem] { mergeSelection.filter(\.isGroup) }
     func isSelected(_ item: LearningMergeItem) -> Bool { mergeSelection.contains { $0.id == item.id } }
+    /// A selected workload whose own group is selected too moves with that group: it is neither sent nor counted on its own.
+    func movesWithItsGroup(_ item: LearningMergeItem) -> Bool {
+        !item.isGroup && mergeTargets.contains { $0.identity == item.sourceGroup }
+    }
     var hasUnsavedCorrections: Bool {
         guard let detail else { return false }
         guard let edit = try? editPayload() else { return true }
@@ -544,9 +548,7 @@ final class LearningStore: ObservableObject {
             error = "Add the group to keep to the selection first."; return nil
         }
         let profiles = mergeSelection.filter { $0.isGroup && $0.identity != targetID }.map(\.identity)
-        // A workload moves with its own group when that group is selected too, so it is sent once.
-        let groups = Set(mergeTargets.map(\.identity))
-        let families = mergeSelection.filter { !$0.isGroup && !groups.contains($0.sourceGroup) }.map(\.identity)
+        let families = mergeSelection.filter { !$0.isGroup && !movesWithItsGroup($0) }.map(\.identity)
         guard !profiles.isEmpty || !families.isEmpty else { error = "Select another group or workload for this destination."; return nil }
         do {
             return mutate("combine", payload: try JSONEncoder().encode(LearningCombine(revision: revision, profileIds: profiles, families: families)),
