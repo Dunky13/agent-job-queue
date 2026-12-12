@@ -319,7 +319,7 @@ struct LearningDetailView: View {
             }
             if let group = store.ungroupedFrom, group.id != detail.profile.id {
                 Button("Back to \(group.label)", systemImage: "chevron.left") { store.select(group.id) }
-                    .buttonStyle(.link).disabled(store.isMutating)
+                    .linkStyle().disabled(store.isMutating)
             }
             HStack(spacing: Theme.space2) {
                 LearningConfidence(confidence: detail.profile.confidence)

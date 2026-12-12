@@ -328,9 +328,23 @@ struct Card<Content: View>: View {
 }
 
 extension View {
-    /// A page's main action: prominent while it can run, plain while disabled, where the faded prominent fill measured under 3:1.
+    /// A page's main action: prominent while it can run; while it cannot, plain secondary text on a quiet fill,
+    /// because the system's faded disabled buttons measured under 3:1.
     @ViewBuilder func primaryAction(enabled: Bool) -> some View {
-        if enabled { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered).disabled(true) }
+        if enabled { buttonStyle(.borderedProminent) } else { buttonStyle(UnavailableActionStyle()).disabled(true) }
+    }
+
+    /// A link in the app's link colour, which keeps 4.5:1 on the window and on cards.
+    func linkStyle() -> some View { buttonStyle(.link).foregroundStyle(Theme.link) }
+}
+
+/// A main action that cannot run yet: legible, but flat, so it does not invite a click.
+struct UnavailableActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Theme.secondary)
+            .padding(.horizontal, Theme.space3).padding(.vertical, Theme.space1)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(.quaternary.opacity(0.6)))
     }
 }
 
@@ -345,10 +359,11 @@ struct NoticeLine: View {
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: Theme.space1) {
-                Text(text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                if let link { Button(link.title, action: link.action).buttonStyle(.link).font(.caption) }
+                Text(text).foregroundStyle(color).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                // In the link colour, not the notice's, so it reads as something to click.
+                if let link { Button(link.title, action: link.action).linkStyle().font(.caption) }
             }
-        } icon: { Image(systemName: symbol) }
-        .font(.callout).foregroundStyle(color)
+        } icon: { Image(systemName: symbol).foregroundStyle(color) }
+        .font(.callout)
     }
 }

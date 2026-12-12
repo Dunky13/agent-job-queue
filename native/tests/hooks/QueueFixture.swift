@@ -36,7 +36,7 @@ final class QueueFixture {
     private(set) var desktopRequests: [QueueDesktopRequest] = []
     /// The login item as Settings > General sees it; changes only flip this value.
     let loginItem: LoginItemFixture
-    /// `--fixture-learning-empty` answers every Learning list with nothing learned.
+    /// `--snapshot-learning-empty` answers every Learning list with nothing learned.
     private let learningEmpty: Bool
     /// What `settings get` answers; `settings set` changes it.
     private(set) var resourceSettings = ResourceSettings(memory: 10, cpu: 10)
@@ -55,8 +55,8 @@ final class QueueFixture {
     init(arguments: [String]) {
         remoteStopFailure = arguments.contains("--snapshot-remote-stop-failure")
             || arguments.contains("--verify-remote-stop-state")
-        loginItem = LoginItemFixture(arguments.contains("--fixture-login-pending") ? .requiresApproval : .enabled)
-        learningEmpty = arguments.contains("--fixture-learning-empty")
+        loginItem = LoginItemFixture(arguments.contains("--snapshot-login-pending") ? .requiresApproval : .enabled)
+        learningEmpty = arguments.contains("--snapshot-learning-empty")
         do {
             guard let index = arguments.firstIndex(of: "--fixture"), arguments.indices.contains(index + 1) else {
                 throw ClientError.message("--fixture requires a JSONFILE argument.")

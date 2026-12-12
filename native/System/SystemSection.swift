@@ -119,7 +119,7 @@ struct SystemSection: View {
 
     /// A mention of the Scheduling page, as a link that opens it.
     private func schedulingLink(_ title: String) -> some View {
-        Button(title, action: openScheduling).buttonStyle(.link).font(.caption)
+        Button(title, action: openScheduling).linkStyle().font(.caption)
     }
 
     private func pressureWords(_ pressure: String) -> (String, Color) {

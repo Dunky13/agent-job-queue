@@ -604,7 +604,7 @@ struct QueueUpdatesSettings: View {
             Card(title: "Updates") {
                 if let reason = store.unavailableReason {
                     Label(reason, systemImage: "info.circle").font(.callout)
-                    Link("Open the releases page", destination: QueueUpdatePolicy.releasesPage)
+                    Link("Open the releases page", destination: QueueUpdatePolicy.releasesPage).foregroundStyle(Theme.link)
                         .environment(\.openURL, OpenURLAction { desktop(.open($0)); return .handled })
                 } else {
                     Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")

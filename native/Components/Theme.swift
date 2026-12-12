@@ -30,6 +30,8 @@ enum Theme {
     static let secondary = Color(nsColor: secondaryLabel)
     /// The same secondary text colour for AppKit labels.
     static let secondaryLabel = adaptiveColor(light: NSColor(white: 0.32, alpha: 1), dark: NSColor(white: 0.74, alpha: 1))
+    /// Link text: the system link blue measured 3.8:1 on light cards, so light mode uses a darker blue.
+    static let link = Color(nsColor: adaptiveColor(light: NSColor(srgbRed: 0.0, green: 0.30, blue: 0.72, alpha: 1), dark: .linkColor))
     /// A prominent destructive button's fill: white text on it keeps 4.5:1 in both appearances.
     static let destructiveFill = Color(nsColor: NSColor(srgbRed: 0.72, green: 0.07, blue: 0.07, alpha: 1))
 
