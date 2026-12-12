@@ -54,7 +54,7 @@ func TestGoToolingShardsCoverCompleteInventoryExactlyOnce(t *testing.T) {
 	names := []string{"TestZulu", "ExampleOutput", "FuzzInputs", "TestAlpha", "TestFuturePackageAddition"}
 	inventory := strings.Join(names, "\n") + "\nBenchmarkIgnored\n" + toolingInventorySummary
 	coverage := map[string]int{}
-	for _, shard := range []string{"1", "2"} {
+	for _, shard := range []string{"1", "2", "3"} {
 		root, err, output := toolingShardFixture(t, inventory, []string{shard}, "0", "0")
 		if err != nil {
 			t.Fatalf("shard %s failed: %v: %s", shard, err, output)
@@ -97,20 +97,20 @@ func TestGoToolingShardsCoverCompleteInventoryExactlyOnce(t *testing.T) {
 }
 
 func TestGoToolingShardsRejectIncompleteOrUnsafeInventory(t *testing.T) {
-	valid := "TestAlpha\nTestBeta\n" + toolingInventorySummary
+	valid := "TestAlpha\nTestBeta\nTestGamma\n" + toolingInventorySummary
 	for _, entry := range []struct{ name, inventory, status string }{
 		{"list error", "", "23"},
 		{"partial list error", valid, "23"},
 		{"empty", "", "0"},
-		{"missing summary", "TestAlpha\nTestBeta\n", "0"},
+		{"missing summary", "TestAlpha\nTestBeta\nTestGamma\n", "0"},
 		{"duplicate", "TestAlpha\nTestAlpha\n" + toolingInventorySummary, "0"},
 		{"malformed name", "TestAlpha -run=Other\nTestBeta\n" + toolingInventorySummary, "0"},
-		{"blank record", "TestAlpha\n\nTestBeta\n" + toolingInventorySummary, "0"},
-		{"foreign package", "TestAlpha\nTestBeta\nok example.com/foreign 0.001s\n", "0"},
+		{"blank record", "TestAlpha\n\nTestBeta\nTestGamma\n" + toolingInventorySummary, "0"},
+		{"foreign package", "TestAlpha\nTestBeta\nTestGamma\nok example.com/foreign 0.001s\n", "0"},
 		{"duplicate summary", valid + toolingInventorySummary, "0"},
 		{"test after summary", valid + "TestUnaccounted\n", "0"},
 		{"benchmark only", "BenchmarkOnly\n" + toolingInventorySummary, "0"},
-		{"empty second shard", "TestOnly\n" + toolingInventorySummary, "0"},
+		{"empty third shard", "TestOnly\nTestTwo\n" + toolingInventorySummary, "0"},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			root, err, output := toolingShardFixture(t, entry.inventory, []string{"1"}, entry.status, "0")
@@ -126,13 +126,13 @@ func TestGoToolingShardsRejectIncompleteOrUnsafeInventory(t *testing.T) {
 }
 
 func TestGoToolingShardsPreserveFailureAndRejectInvalidSelection(t *testing.T) {
-	valid := "TestAlpha\nTestBeta\n" + toolingInventorySummary
+	valid := "TestAlpha\nTestBeta\nTestGamma\n" + toolingInventorySummary
 	_, err, output := toolingShardFixture(t, valid, []string{"1"}, "0", "37")
 	var exited *exec.ExitError
 	if !errors.As(err, &exited) || exited.ExitCode() != 37 {
 		t.Fatal("test failure status was lost", err, output)
 	}
-	for _, args := range [][]string{nil, {"0"}, {"3"}, {"01"}, {"1", "2"}, {"-run=Other"}} {
+	for _, args := range [][]string{nil, {"0"}, {"4"}, {"01"}, {"1", "2"}, {"-run=Other"}} {
 		root, err, output := toolingShardFixture(t, valid, args, "0", "0")
 		if err == nil {
 			t.Fatal("invalid shard accepted", args, output)

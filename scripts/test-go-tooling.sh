@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $# == 1 && ( $1 == 1 || $1 == 2 ) ]] || {
-  printf 'Usage: test-go-tooling.sh SHARD (1 or 2)\n' >&2
+[[ $# == 1 && ( $1 == 1 || $1 == 2 || $1 == 3 ) ]] || {
+  printf 'Usage: test-go-tooling.sh SHARD (1, 2 or 3)\n' >&2
   exit 1
 }
 shard=$1
@@ -30,19 +30,19 @@ while IFS= read -r name || [[ -n "$name" ]]; do
     summary=true
   fi
 done <<< "$inventory"
-[[ $summary == true && ${#tests[@]} -ge 2 ]] || {
-  printf 'Tooling enumeration requires a complete nonempty two-shard suite.\n' >&2
+[[ $summary == true && ${#tests[@]} -ge 3 ]] || {
+  printf 'Tooling enumeration requires a complete nonempty three-shard suite.\n' >&2
   exit 1
 }
 sorted=$(printf '%s\n' "${tests[@]}" | LC_ALL=C sort)
 selected=()
 index=0
 while IFS= read -r name; do
-  if (( index % 2 + 1 == shard )); then selected+=("$name"); fi
+  if (( index % 3 + 1 == shard )); then selected+=("$name"); fi
   index=$((index + 1))
 done <<< "$sorted"
 [[ ${#selected[@]} -gt 0 ]] || { printf 'Empty tooling shard.\n' >&2; exit 1; }
-printf 'Tooling shard %s/2: %s of %s top-level tests\n' "$shard" "${#selected[@]}" "${#tests[@]}"
+printf 'Tooling shard %s/3: %s of %s top-level tests\n' "$shard" "${#selected[@]}" "${#tests[@]}"
 printf '  %s\n' "${selected[@]}"
 pattern=$(IFS='|'; printf '%s' "${selected[*]}")
 go test -p 2 -parallel 2 -race -v ./internal/tooling -run "^($pattern)$" -timeout 12m
