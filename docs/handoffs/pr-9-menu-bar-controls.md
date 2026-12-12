@@ -49,5 +49,3 @@ The recovery change records this incident without changing application, installe
 For the recovery squash, follow [the existing squash author instructions](../../CONTRIBUTING.md#squash-author-and-sign-off): explicitly pass `--author-email` matching the final `Signed-off-by` trailer, pin the reviewed head, then independently verify the resulting author, trailer and signature. The installed `gh pr merge` command supports this flag. Verify successful main CI, the immutable release's source commit and installer checksum, and the tap's signed commit, manifest and cask before calling delivery complete.
 
 The recovery PR still needs its own human merge approval. Installer publication, verified Homebrew delivery and operator installation remain separate outcomes. Nothing has been installed as part of this work. Native compatibility remains macOS 15 or later on Apple Silicon and Intel; the graphical verification limits above still apply.
-
-This handoff also has a complete standalone [HTML version](pr-9-menu-bar-controls.html).

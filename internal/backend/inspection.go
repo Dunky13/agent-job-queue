@@ -54,7 +54,7 @@ func SafeSummary(argv []string) (string, string) {
 	if strings.HasPrefix(base, "python") {
 		return "Python batch", executable
 	}
-	verbs := map[string]string{"typecheck": "Typecheck", "type-check": "Typecheck", "tsc": "Typecheck", "tsgo": "Typecheck", "test": "Tests", "tests": "Tests", "vitest": "Tests", "pytest": "Tests", "playwright": "Browser tests", "build": "Build", "lint": "Lint", "check": "Checks", "vet": "Go vet"}
+	verbs := map[string]string{"typecheck": "Typecheck", "type-check": "Typecheck", "tsc": "Typecheck", "tsgo": "Typecheck", "test": "Tests", "tests": "Tests", "vitest": "Tests", "jest": "Tests", "mocha": "Tests", "ava": "Tests", "pytest": "Tests", "playwright": "Browser tests", "build": "Build", "lint": "Lint", "check": "Checks", "vet": "Go vet"}
 	if base == "go" && len(argv) > 1 {
 		title := map[string]string{"test": "Go tests", "build": "Go build", "vet": "Go vet"}[argv[1]]
 		if title == "" {
@@ -132,7 +132,9 @@ func MakeDescription(g *Gate, argv []string, directory, label string) (Object, e
 	if kind := profileCommandKind(argv, title, executable); kind != "" {
 		result["learningKind"] = kind
 	}
-	result["learningTool"], result["learningOperation"] = profileClassify(argv, title, executable)
+	tool, operation := profileClassify(argv, title, executable)
+	result["learningTool"], result["learningOperation"] = tool, operation
+	result["learningFeatures"] = profileFeatures(argv, directory, tool)
 	return result, nil
 }
 func payloadLabel(payload Object) string {
@@ -255,7 +257,7 @@ func DescribeTask(g *Gate, task Object, state string) (Object, error) {
 		for k, v := range result {
 			persisted[k] = v
 		}
-		for _, key := range []string{"learningTool", "learningOperation"} {
+		for _, key := range []string{"learningTool", "learningOperation", "learningFeatures"} {
 			if v, ok := description[key]; ok {
 				persisted[key] = v
 			}
@@ -393,6 +395,11 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 			value, err := decodeWire[wire.Resources](resources)
 			if err != nil {
 				return wire.Snapshot{}, err
+			}
+			// A decision describes a waiting job. The status file can lag the queue,
+			// so a job that has started must not keep its refusal.
+			if name != "Queued" && name != "Stashed" {
+				value.Decision = nil
 			}
 			job.Resources = &value
 		}
@@ -571,22 +578,6 @@ func ValidatePriority(value int) error {
 		return errors.New("Priority must be a signed 32-bit integer")
 	}
 	return nil
-}
-func PersistedLimit(g *Gate) (int, error) {
-	s, e := openQueueStore(g.State, false)
-	if e != nil {
-		return 0, e
-	}
-	defer s.close()
-	settings, e := s.settings()
-	if e != nil {
-		return 0, e
-	}
-	n, ok := integer(settings["parallel_tasks"])
-	if !ok {
-		return 0, errors.New("Invalid persisted queue limit")
-	}
-	return n, nil
 }
 func SetLimit(g *Gate, value int) error {
 	if e := ValidateLimit(value); e != nil {

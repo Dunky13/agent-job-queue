@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
-	"github.com/google/uuid"
 )
 
 // The installer retains a whole signed runtime, rather than copying worker
@@ -77,8 +76,7 @@ func validateRuntimeGenerationAttempt(attempt runtimeGenerationAttempt) error {
 	}
 	pgid, groupOK := integer(attempt.Worker["pgid"])
 	pid, pidOK := integer(attempt.Worker["pid"])
-	boot, err := uuid.Parse(text(attempt.Worker["boot_uuid"]))
-	if !groupOK || !pidOK || pgid <= 1 || pid != pgid || err != nil || boot.String() != text(attempt.Worker["boot_uuid"]) {
+	if !groupOK || !pidOK || pgid <= 1 || pid != pgid || !bootUUIDPattern.MatchString(text(attempt.Worker["boot_uuid"])) {
 		return errors.New("Invalid retained runtime process identity")
 	}
 	members := list(attempt.Worker["members"])

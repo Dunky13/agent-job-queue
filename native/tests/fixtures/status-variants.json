@@ -91,9 +91,11 @@
     },
     "scheduler": {
       "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
-      "reason": "Resource controller is unavailable; adaptive jobs remain waiting",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -234,9 +236,11 @@
     },
     "scheduler": {
       "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
-      "reason": "Resource controller is unavailable; adaptive jobs remain waiting",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -290,9 +294,11 @@
     },
     "scheduler": {
       "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
-      "reason": "Resource controller is unavailable; adaptive jobs remain waiting",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -322,10 +328,101 @@
     },
     "scheduler": {
       "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
-      "reason": "Resource controller is unavailable; adaptive jobs remain waiting",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
       "updatedAt": null
+    },
+    "updatedAt": "2026-10-18T19:44:39.127731+00:00"
+  },
+  "fixedLearning": {
+    "jobs": [
+      {
+        "branch": "main",
+        "canCancel": true,
+        "canReorder": true,
+        "canStart": true,
+        "directory": "/example/project",
+        "executable": "python3",
+        "exitCode": null,
+        "finishedAt": null,
+        "id": 2,
+        "kind": "command",
+        "lane": "default",
+        "logPath": "/example/state/logs/2.log",
+        "phase": "Queued",
+        "priority": 0,
+        "project": "Example",
+        "queuePosition": 1,
+        "resources": {
+          "decision": {
+            "allowed": true,
+            "reason": "Within the parallel job limit"
+          },
+          "observed": null,
+          "prediction": {
+            "confidence": "high",
+            "cpuCores": 2,
+            "durationSeconds": null,
+            "familySamples": 12,
+            "memoryBytes": 1073741824,
+            "samples": 12,
+            "source": "variant"
+          }
+        },
+        "startedAt": null,
+        "state": "queued",
+        "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "title": "Fixture validation"
+      }
+    ],
+    "lanes": [
+      {
+        "concurrency": 1,
+        "held": 0,
+        "label": "Default",
+        "name": "default",
+        "plugin": null,
+        "priority": 0,
+        "running": 0,
+        "sharesLimit": true,
+        "waiting": 1
+      }
+    ],
+    "plugins": [],
+    "queue": {
+      "legacyOccupied": false,
+      "limit": 1,
+      "running": 0,
+      "status": "running",
+      "waiting": 1
+    },
+    "scheduler": {
+      "available": true,
+      "brake": {
+        "engaged": false,
+        "reason": "Swap is calm"
+      },
+      "floorOverHeadroom": false,
+      "host": {
+        "availableMemoryBytes": 4294967296,
+        "complete": false,
+        "cpuBusyCores": 2.5,
+        "cpuCores": 8,
+        "diskFreeBytes": 21474836480,
+        "machine": "arm64",
+        "memoryPressure": "warning",
+        "sampledAt": 1792404000,
+        "swapInBytesPerSecond": 0,
+        "swapOutBytesPerSecond": 0,
+        "swapUsedBytes": 1073741824,
+        "totalMemoryBytes": 17179869184
+      },
+      "mode": "fixed",
+      "reason": "Fixture resource controller",
+      "updatedAt": "2026-10-19T10:00:00Z"
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
   },
@@ -355,9 +452,11 @@
     },
     "scheduler": {
       "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
-      "reason": "Resource controller is unavailable; adaptive jobs remain waiting",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -623,6 +722,11 @@
     },
     "scheduler": {
       "available": true,
+      "brake": {
+        "engaged": true,
+        "reason": "Paused extra jobs: the Mac is swapping"
+      },
+      "floorOverHeadroom": true,
       "host": {
         "availableMemoryBytes": 4294967296,
         "complete": false,
@@ -703,6 +807,8 @@
     },
     "scheduler": {
       "available": true,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": {
         "availableMemoryBytes": 4294967296,
         "complete": false,
@@ -748,9 +854,11 @@
     },
     "scheduler": {
       "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
-      "reason": "Resource controller is unavailable; adaptive jobs remain waiting",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -825,91 +933,12 @@
     },
     "scheduler": {
       "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
-      "reason": "Resource controller is unavailable; adaptive jobs remain waiting",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
       "updatedAt": null
-    },
-    "updatedAt": "2026-10-18T19:44:39.127731+00:00"
-  },
-  "shadowLearning": {
-    "jobs": [
-      {
-        "branch": "main",
-        "canCancel": true,
-        "canReorder": true,
-        "canStart": true,
-        "directory": "/example/project",
-        "executable": "python3",
-        "exitCode": null,
-        "finishedAt": null,
-        "id": 2,
-        "kind": "command",
-        "lane": "default",
-        "logPath": "/example/state/logs/2.log",
-        "phase": "Queued",
-        "priority": 0,
-        "project": "Example",
-        "queuePosition": 1,
-        "resources": {
-          "decision": null,
-          "observed": null,
-          "prediction": {
-            "confidence": "unknown",
-            "cpuCores": 2,
-            "durationSeconds": null,
-            "familySamples": 0,
-            "memoryBytes": 1073741824,
-            "samples": 0,
-            "source": "prior"
-          }
-        },
-        "startedAt": null,
-        "state": "queued",
-        "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
-      }
-    ],
-    "lanes": [
-      {
-        "concurrency": 1,
-        "held": 0,
-        "label": "Default",
-        "name": "default",
-        "plugin": null,
-        "priority": 0,
-        "running": 0,
-        "sharesLimit": true,
-        "waiting": 1
-      }
-    ],
-    "plugins": [],
-    "queue": {
-      "legacyOccupied": false,
-      "limit": 1,
-      "running": 0,
-      "status": "running",
-      "waiting": 1
-    },
-    "scheduler": {
-      "available": true,
-      "host": {
-        "availableMemoryBytes": 4294967296,
-        "complete": false,
-        "cpuBusyCores": 2.5,
-        "cpuCores": 8,
-        "diskFreeBytes": 21474836480,
-        "machine": "arm64",
-        "memoryPressure": "warning",
-        "sampledAt": 1792404000,
-        "swapInBytesPerSecond": 0,
-        "swapOutBytesPerSecond": 0,
-        "swapUsedBytes": 1073741824,
-        "totalMemoryBytes": 17179869184
-      },
-      "mode": "shadow",
-      "reason": "Fixture resource controller",
-      "updatedAt": "2026-10-19T10:00:00Z"
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
   }

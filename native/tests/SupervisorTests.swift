@@ -4,10 +4,6 @@ import Foundation
 private typealias Helper = QueueHelper
 private typealias Supervisor = QueueHelperSupervisor
 
-private struct TestFailure: Error {
-    let message: String
-}
-
 /// Records launches and lets a test decide when and how each fake child exits. It never
 /// starts a process or signals a real pid.
 private final class FakeSpawner: @unchecked Sendable {
@@ -231,12 +227,6 @@ private final class Fixture {
 struct SupervisorTests {
     @MainActor static func main() async throws {
         setvbuf(stdout, nil, _IOLBF, 0)
-        var passed = 0
-        func check(_ condition: Bool, _ name: String) throws {
-            guard condition else { throw TestFailure(message: name) }
-            passed += 1
-            print("PASS \(name)")
-        }
         func scenario(throttle: Duration = .milliseconds(300), _ body: (Fixture) async throws -> Void) async throws {
             let fixture = try Fixture(throttle: throttle)
             defer { fixture.cleanup() }
@@ -813,6 +803,6 @@ struct SupervisorTests {
             try check(await waiter.waitUntilQueueReachable(timeout: .seconds(5)), "waiting succeeds as soon as the queue answers")
         }
 
-        print("PASS \(passed) supervisor checks; no real helper or user state touched")
+        print("PASS \(passedChecks.load(ordering: .relaxed)) supervisor checks; no real helper or user state touched")
     }
 }

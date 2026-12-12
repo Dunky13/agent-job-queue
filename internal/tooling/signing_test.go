@@ -2,10 +2,12 @@ package tooling
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -71,7 +73,7 @@ func signingTestEnvironment(extra ...string) []string {
 	var environment []string
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name == "SIGNING_MODE" || name == "QUEUE_NOTARY_TOOL" || strings.HasPrefix(name, "APPLE_") || strings.HasPrefix(name, "NOTARY_") || strings.HasPrefix(name, "SIGNING_TEST_") || name == "BUILD_DMG" {
+		if name == "SIGNING_MODE" || strings.HasPrefix(name, "APPLE_") || strings.HasPrefix(name, "NOTARY_") || strings.HasPrefix(name, "SIGNING_TEST_") || name == "BUILD_DMG" {
 			continue
 		}
 		environment = append(environment, entry)
@@ -199,6 +201,11 @@ func (f signingFixture) run(t *testing.T, extra []string, arguments ...string) (
 
 func signingProductionEnvironment() []string {
 	return []string{"SIGNING_MODE=developer-id", "APPLE_SIGNING_IDENTITY=Developer ID Application: Fixture (" + signingTestTeam + ")", "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture-profile"}
+}
+
+func eventsOrEmpty(path string) string {
+	data, _ := os.ReadFile(path)
+	return string(data)
 }
 
 func (f signingFixture) recorded(t *testing.T) string {
@@ -354,11 +361,11 @@ func TestMacOSSigningPackagesInsideOutAndHashesStapledBytes(t *testing.T) {
 	assertNotarySubmissionNames(t, record, "1.2.3")
 	ordered := []string{
 		"codesign|--force|--sign|Developer ID Application: Fixture (" + signingTestTeam + ")|--timestamp|--options|runtime|--keychain|" + keychain + "|" + f.app + "\n",
-		"xcrun|notarytool|submit|", "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000001",
+		"xcrun|notarytool|submit|", "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000001|", "|--timeout|420s|",
 		"xcrun|notarytool|log|00000000-0000-0000-0000-000000000001", "xcrun|stapler|staple|" + f.app + "\n",
 		"syspolicy_check|distribution|" + f.app + "|--verbose\n",
 		"hdiutil|create|", "xcrun|notarytool|submit|",
-		"xcrun|notarytool|wait|00000000-0000-0000-0000-000000000002", "xcrun|stapler|staple|",
+		"xcrun|notarytool|wait|00000000-0000-0000-0000-000000000002|", "xcrun|stapler|staple|",
 		"spctl|--assess|--type|open|--context|context:primary-signature", "shasum|-a|256|Agent-Queue-1.2.3-universal.zip",
 		"shasum|-a|256|Agent-Queue-1.2.3-universal.dmg",
 	}
@@ -370,7 +377,7 @@ func TestMacOSSigningPackagesInsideOutAndHashesStapledBytes(t *testing.T) {
 		}
 		remaining = remaining[index+len(expected):]
 	}
-	if strings.Contains(record, "--deep|--sign") || strings.Contains(record, "--sign|-|") || !strings.Contains(record, "--timeout|7m") {
+	if strings.Contains(record, "--deep|--sign") || strings.Contains(record, "--sign|-|") || !strings.Contains(record, "--timeout|420s") {
 		t.Fatalf("unexpected production signing options:\n%s", record)
 	}
 	for _, line := range strings.Split(record, "\n") {
@@ -386,8 +393,41 @@ func TestMacOSSigningPackagesInsideOutAndHashesStapledBytes(t *testing.T) {
 		}
 	}
 	entries, err := os.ReadDir(f.destination)
-	if err != nil || len(entries) != 4 {
-		t.Fatalf("expected only final ZIP, DMG, and their checksums: %v: %v", entries, err)
+	if err != nil || len(entries) != 5 {
+		t.Fatalf("expected only final ZIP, DMG, their checksums and the Apple evidence: %v: %v", entries, err)
+	}
+	evidence, err := os.ReadFile(filepath.Join(f.destination, "apple-notarization.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidenceRecord struct {
+		Schema  int    `json:"schema"`
+		Team    string `json:"team"`
+		Version string `json:"version"`
+		Stages  []struct {
+			Stage           string `json:"stage"`
+			SubmissionID    string `json:"submission_id"`
+			Status          string `json:"status"`
+			ArchiveSHA256   string `json:"archive_sha256"`
+			CompletedSHA256 string `json:"completed_sha256"`
+		} `json:"stages"`
+	}
+	if err := json.Unmarshal(evidence, &evidenceRecord); err != nil {
+		t.Fatal(err)
+	}
+	if evidenceRecord.Schema != 2 || evidenceRecord.Team != signingTestTeam || evidenceRecord.Version != "1.2.3" || len(evidenceRecord.Stages) != 2 {
+		t.Fatalf("unexpected Apple evidence: %s", evidence)
+	}
+	for i, extension := range []string{"zip", "dmg"} {
+		data, err := os.ReadFile(filepath.Join(f.destination, "Agent-Queue-1.2.3-universal."+extension))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stage := evidenceRecord.Stages[i]
+		if stage.Stage != []string{"app", "dmg"}[i] || stage.Status != "Accepted" || stage.SubmissionID != fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1) ||
+			len(stage.ArchiveSHA256) != 64 || stage.CompletedSHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) {
+			t.Fatalf("Apple evidence does not bind stage %d to its final asset: %s", i, evidence)
+		}
 	}
 	for _, extension := range []string{"zip", "dmg"} {
 		name := "Agent-Queue-1.2.3-universal." + extension
@@ -502,7 +542,7 @@ func TestMacOSSigningRejectsPrivatePathsInsideAppOrArtifacts(t *testing.T) {
 }
 
 func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *testing.T) {
-	for _, failure := range []string{"app-rejected", "dmg-rejected", "app-timeout", "app-malformed-status", "app-malformed-id", "app-upload", "app-log", "app-staple", "app-validate", "helper-signature", "intel-team", "missing-runtime", "missing-timestamp", "syspolicy", "gatekeeper", "dmg-signature"} {
+	for _, failure := range []string{"app-rejected", "dmg-rejected", "app-timeout", "app-malformed-status", "app-malformed-id", "app-upload", "app-wait-crash", "app-log", "app-log-hash", "dmg-log-hash", "app-staple", "app-validate", "helper-signature", "intel-team", "missing-runtime", "missing-timestamp", "syspolicy", "gatekeeper", "dmg-signature"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newSigningFixture(t)
 			environment := append(signingProductionEnvironment(), "SIGNING_TEST_FAILURE="+failure)
@@ -515,11 +555,18 @@ func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *test
 				t.Fatalf("failure published artifacts: %v: %v: %s", entries, readErr, output)
 			}
 			record := f.recorded(t)
-			if strings.Contains(record, "shasum|") {
+			if strings.Contains(record, "shasum|-a|256|Agent-Queue-") {
 				t.Fatalf("failure reached artifact checksums:\n%s", record)
 			}
 			if strings.HasPrefix(failure, "app-") && strings.Contains(record, "hdiutil|create|") {
 				t.Fatalf("app failure proceeded to disk image creation:\n%s", record)
+			}
+			if failure == "app-upload" && strings.Count(record, "xcrun|notarytool|submit|") != 2 {
+				t.Fatalf("a submission without an identifier must be retried exactly once:\n%s", record)
+			}
+			if failure == "app-wait-crash" && (!strings.Contains(output, "Apple submission 00000000-0000-0000-0000-000000000001") ||
+				strings.Count(record, "xcrun|notarytool|wait|") != 3 || strings.Count(record, "xcrun|notarytool|submit|") != 1) {
+				t.Fatalf("a crashing wait must print the identifier first, retry twice and never resubmit: %s\n%s", output, record)
 			}
 			if failure == "app-timeout" {
 				if !strings.Contains(output, "00000000-0000-0000-0000-000000000001") || !strings.Contains(record, "xcrun|notarytool|log|") {
@@ -535,6 +582,84 @@ func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *test
 				t.Fatalf("failed packaging retained unpublished archives: %v: %v", staging, err)
 			}
 		})
+	}
+}
+
+func TestMacOSSigningRetriesTransientNotarytoolFailuresAndResumesTheApp(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		extra   []string
+		submits int
+		waits   int
+	}{
+		{"submit-flake", []string{"SIGNING_TEST_FAILURE=app-submit-flake"}, 3, 2},
+		{"wait-flake", []string{"SIGNING_TEST_FAILURE=app-wait-flake"}, 2, 3},
+		{"resume", []string{"NOTARY_APP_SUBMISSION_ID=00000000-0000-0000-0000-000000000007"}, 1, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newSigningFixture(t)
+			output, err := f.run(t, append(signingProductionEnvironment(), test.extra...), "package", f.app, f.destination, "1.2.3")
+			if err != nil {
+				t.Fatalf("packaging failed: %v: %s", err, output)
+			}
+			record := f.recorded(t)
+			if strings.Count(record, "xcrun|notarytool|submit|") != test.submits || strings.Count(record, "xcrun|notarytool|wait|") != test.waits {
+				t.Fatalf("want %d submits and %d waits:\n%s", test.submits, test.waits, record)
+			}
+			if test.name == "resume" {
+				evidence, _ := os.ReadFile(filepath.Join(f.destination, "apple-notarization.json"))
+				if !strings.Contains(record, "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000007|") ||
+					regexp.MustCompile(`notarytool\|submit\|[^\n]*universal\.zip\|`).MatchString(record) ||
+					!strings.Contains(string(evidence), "00000000-0000-0000-0000-000000000007") {
+					t.Fatalf("resume must wait on the given app submission without submitting the app: %s\n%s", evidence, record)
+				}
+			}
+		})
+	}
+	f := newSigningFixture(t)
+	if output, err := f.run(t, append(signingProductionEnvironment(), "NOTARY_APP_SUBMISSION_ID=not-a-uuid"), "package", f.app, f.destination, "1.2.3"); err == nil ||
+		!strings.Contains(output, "NOTARY_APP_SUBMISSION_ID must be an Apple submission UUID.") || strings.Contains(eventsOrEmpty(f.events), "codesign|--force") {
+		t.Fatalf("an invalid resume identifier must stop before signing: %v: %s", err, output)
+	}
+}
+
+func TestMacOSSigningWaitRetriesShareOneDeadline(t *testing.T) {
+	for _, test := range []struct {
+		failure, timeout string
+		success          bool
+		waits            int
+	}{
+		// A status-less timeout that uses the whole budget is never retried.
+		{"app-wait-silent-timeout", "2s", false, 1},
+		// A retry after a slow failure gets only the time left.
+		{"app-wait-slow-flake", "5s", true, 3},
+	} {
+		t.Run(test.failure, func(t *testing.T) {
+			f := newSigningFixture(t)
+			output, err := f.run(t, append(signingProductionEnvironment(), "NOTARY_TIMEOUT="+test.timeout, "SIGNING_TEST_FAILURE="+test.failure), "package", f.app, f.destination, "1.2.3")
+			if (err == nil) != test.success {
+				t.Fatalf("success=%t: %v: %s", test.success, err, output)
+			}
+			record := f.recorded(t)
+			if strings.Count(record, "xcrun|notarytool|wait|") != test.waits {
+				t.Fatalf("want %d waits:\n%s", test.waits, record)
+			}
+			if test.success && (!strings.Contains(record, "|--timeout|5s|") || !regexp.MustCompile(`wait\|00000000-0000-0000-0000-000000000001\|[^\n]*\|--timeout\|[1-3]s\|`).MatchString(record)) {
+				t.Fatalf("the retry must get only the remaining time:\n%s", record)
+			}
+		})
+	}
+}
+
+func TestMacOSSigningFailsWhenNotarizationEvidenceIsMissing(t *testing.T) {
+	f := newSigningFixture(t)
+	logs := filepath.Join(f.root, "notary-logs")
+	output, err := f.run(t, append(signingProductionEnvironment(), "NOTARY_LOG_DIR="+logs, "SIGNING_TEST_FAILURE=app-evidence-missing"), "package", f.app, f.destination, "1.2.3")
+	if err == nil || !strings.Contains(output, "Missing app notarization evidence.") {
+		t.Fatalf("missing evidence must stop packaging: %v: %s", err, output)
+	}
+	if entries, _ := os.ReadDir(f.destination); len(entries) != 0 {
+		t.Fatalf("missing evidence published artifacts: %v", entries)
 	}
 }
 
@@ -637,28 +762,46 @@ case "$tool" in
     case "$1:$2" in
       notarytool:submit)
         case "$3" in */Agent-Queue-*-universal.zip) number=1; stage=app;; *.dmg) number=2; stage=dmg;; *) exit 92;; esac
+        [[ " $* " != *' --wait '* ]] || exit 93
         [[ $failure != "$stage-upload" ]] || exit 18
+        if [[ $failure == "$stage-submit-flake" && ! -e $SIGNING_TEST_EVENTS.submit-flake ]]; then
+          touch "$SIGNING_TEST_EVENTS.submit-flake"; exit 134
+        fi
+        /usr/bin/shasum -a 256 "$3" | cut -d ' ' -f 1 > "$SIGNING_TEST_EVENTS.$number"
         if [[ $failure == "$stage-malformed-id" ]]; then printf '{}\n'; else printf '{"id":"00000000-0000-0000-0000-%012d"}\n' "$number"; fi
         ;;
       notarytool:wait)
-        case "$3" in *001) stage=app;; *002) stage=dmg;; *) exit 92;; esac
-        if [[ $failure == "$stage-malformed-status" ]]; then printf '{}\n'; exit 0; fi
+        stage=app; [[ $3 != *002 ]] || stage=dmg
+        [[ $failure != "$stage-wait-crash" ]] || exit 133
+        # A slow wait that dies without a status: once only for the flake, every time for the silent timeout.
+        if [[ $failure == "$stage-wait-silent-timeout" ]] || [[ $failure == "$stage-wait-slow-flake" && ! -e $SIGNING_TEST_EVENTS.wait-flake ]]; then
+          touch "$SIGNING_TEST_EVENTS.wait-flake"; /bin/sleep 2; exit 133
+        fi
+        if [[ $failure == "$stage-wait-flake" && ! -e $SIGNING_TEST_EVENTS.wait-flake ]]; then
+          touch "$SIGNING_TEST_EVENTS.wait-flake"; exit 133
+        fi
+        if [[ $failure == "$stage-malformed-status" ]]; then printf '{"id":"%s"}\n' "$3"; exit 0; fi
         status=Accepted
         [[ $failure != "$stage-rejected" ]] || status=Invalid
         [[ $failure != "$stage-timeout" ]] || status='In Progress'
-        printf '{"status":"%s"}\n' "$status"
+        printf '{"id":"%s","status":"%s","message":"fixture"}\n' "$3" "$status"
         [[ $failure != "$stage-timeout" ]] || exit 75
         ;;
       notarytool:log)
-        case "$3" in *001) stage=app;; *002) stage=dmg;; *) exit 92;; esac
+        number=$((10#${3##*-})); stage=app; [[ $number != 2 ]] || stage=dmg
         [[ $failure != "$stage-log" ]] || exit 19
-        printf '{"issues":[]}\n' > "$last"
+        status=Accepted
+        [[ $failure != "$stage-rejected" ]] || status=Invalid
+        hash=$(cat "$SIGNING_TEST_EVENTS.$number" 2>/dev/null || printf '%064d' "$number")
+        [[ $failure != "$stage-log-hash" ]] || hash=0000000000000000000000000000000000000000000000000000000000000000
+        printf '{"jobId":"%s","status":"%s","sha256":"%s","issues":[]}\n' "$3" "$status" "$hash" > "$last"
         ;;
       stapler:staple)
         stage=dmg
         [[ ! -d $last ]] || stage=app
         [[ $failure != "$stage-staple" ]] || exit 20
         if [[ -d $last ]]; then printf 'stapled' > "$last/.stub-staple"; else printf '\nstapled' >> "$last"; fi
+        [[ $failure != "$stage-evidence-missing" ]] || rm -f "$NOTARY_LOG_DIR"/notarization.*/"$stage".evidence.json
         ;;
       stapler:validate)
         stage=dmg

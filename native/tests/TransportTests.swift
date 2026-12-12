@@ -2,11 +2,6 @@
 import Foundation
 import Darwin
 
-private func check(_ value: Bool, _ name: String) throws {
-    print("\(value ? "PASS" : "FAIL") \(name)")
-    if !value { throw ClientError.message(name) }
-}
-
 private final class ConcurrentRuns: @unchecked Sendable {
     private let lock = NSLock()
     private var current = 0
@@ -150,7 +145,7 @@ struct TransportTests {
         // The app cannot combine preflight with other options. Its real mutating
         // forms, and any setup argv without a named policy, keep their response.
         let retainedForms: [(QueueClient.InstallTarget) -> QueueClient.Command] = [
-            { .installRecovery($0, action: "repair-service") }, { .installDisablingPhoneAccess($0) },
+            { .installRecovery($0, action: "repair-service") },
             { .setup(["install", "--app-bundle", $0.path, "--preflight", "--json", "--unexpected"]) },
         ]
         for (index, form) in retainedForms.enumerated() {
@@ -296,7 +291,8 @@ struct TransportTests {
             ("limit", .limit(3), queue(["limit", "3"])),
             ("scheduling", .scheduling(.adaptive), queue(["scheduling", SchedulingMode.adaptive.rawValue])),
             ("version", .version, queue(["version", "--json"])),
-            ("idle", .idle, queue(["idle", "--json"], timeout: 8, cancellation: .discard)),
+            ("update prepare", .prepareUpdateRestart, queue(["update-restart", "prepare", "--json"], timeout: 45)),
+            ("update cancel", .cancelUpdateRestart, queue(["update-restart", "cancel"])),
             ("update drain", .drain, queue(["drain", "--for", "4h"])),
             ("update undrain", .undrain, queue(["undrain"])),
             ("update undrain keep paused", .undrainKeepPaused, queue(["undrain", "--keep-paused"])),
@@ -305,13 +301,12 @@ struct TransportTests {
             ("agents remove", .agents("remove", runner: "claude"), queue(["agents", "remove", "--runner", "claude", "--json"])),
             ("profiles list", .profilesList(offset: 50, limit: 50, query: "go"),
              profiles(["list", "--offset", "50", "--limit", "50", "--query", "go"], cancellation: .discard)),
-            ("profiles list project", .profilesList(offset: 0, limit: 50, query: "", project: "Sample app", operation: "race-tests"),
-             profiles(["list", "--offset", "0", "--limit", "50", "--query", "", "--project", "Sample app", "--operation", "race-tests"], cancellation: .discard)),
-            ("profiles list other projects", .profilesList(offset: 0, limit: 50, query: "", otherProjects: true),
-             profiles(["list", "--offset", "0", "--limit", "50", "--query", "", "--other-projects"], cancellation: .discard)),
+            ("profiles list filters", .profilesList(offset: 0, limit: 50, query: "",
+                filter: LearningFilter(project: "Sample app", tool: "go", confidence: "high", significant: true)),
+             profiles(["list", "--offset", "0", "--limit", "50", "--query", "", "--project", "Sample app", "--tool", "go",
+                       "--confidence", "high", "--significant"], cancellation: .discard)),
             ("profiles hierarchy", .profilesHierarchy(limit: 100), profiles(["list", "--hierarchy", "--limit", "100"], cancellation: .discard)),
             ("profiles show", .profilesShow("id"), profiles(["show", "id"], cancellation: .discard)),
-            ("profiles show family", .profilesShow("id", family: "f"), profiles(["show", "id", "--family", "f"], cancellation: .discard)),
             ("profiles show members", .profilesShow("id", membersQuery: "q", membersOffset: 2),
              profiles(["show", "id", "--members-query", "q", "--members-offset", "2"], cancellation: .discard)),
             ("remote status", .remoteStatus, remote(["status", "--json"], timeout: 8, cancellation: .discard)),
@@ -322,12 +317,9 @@ struct TransportTests {
             ("install preflight", .installPreflight(app), setup(appArguments + ["--preflight", "--json"], cancellation: .discard)),
             ("install repair and continue", .installRepairAndContinue(app),
              setup(appArguments + ["--repair-and-continue"], timeout: .infinity, cancellation: .stopWhileWaiting)),
-            ("install disabling phone access", .installDisablingPhoneAccess(app), setup(appArguments + ["--disable-phone-access"])),
             ("install recovery", .installRecovery(app, action: "repair-service"), setup(appArguments + ["--recover", "repair-service"])),
             ("install recovery job", .installRecovery(app, action: "cleanup-job", jobID: 4),
              setup(appArguments + ["--recover", "cleanup-job", "--job-id", "4"])),
-            ("install recovery revision", .installRecovery(app, action: "reset-callback", expectedRevision: "abc"),
-             setup(appArguments + ["--recover", "reset-callback", "--expected-revision", "abc"])),
             // A path that is not exactly absolute earns neither a discardable nor an unbounded policy.
             ("relative preflight", .installPreflight(.init(option: .appBundle, path: "relative")),
              setup(["install", "--app-bundle", "relative", "--preflight", "--json"])),

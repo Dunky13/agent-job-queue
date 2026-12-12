@@ -22,14 +22,19 @@ const usage = `Usage: agent-heavy <command>
   drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running]
   undrain [--force | --keep-paused]
   idle --json
+  update-restart prepare --json | cancel
   daemon
   cancel|logs|start|next|last JOB_ID
   priority JOB_ID PRIORITY
   limit COUNT
-  scheduling fixed|shadow|adaptive
+  scheduling fixed|adaptive
+  settings get | set headroom.memory|headroom.cpu PERCENT
   scheduler [--once]
-  profiles list|show|edit|merge|combine|split|reset|regroup
-  agents status|install|remove [--runner codex|claude] [--json]
+  advice [--json]
+  system --json
+  assist report [--json] [--names] | prepare [--runner ID] [--names] --json | parse FILE --json
+  profiles list|show|edit|merge|combine|split|reset|regroup|significance
+  agents status|install|remove [--runner ID] [--json]
   version [--json]
 Commands receive stdin EOF. Supply input as argv or an explicit file.
 `
@@ -99,7 +104,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "scheduler", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -114,10 +119,6 @@ func argumentInt(value string) (int, error) {
 		return 0, errors.New("Expected an integer argument")
 	}
 	return id, nil
-}
-func runArguments(rest []string) ([]string, string, error) {
-	argv, label, _, _, err := runLaneArguments(rest, false)
-	return argv, label, err
 }
 
 // runLaneArguments also accepts --lane when lanes is true. Without it, a
@@ -216,6 +217,13 @@ func dispatch(g *Gate, args []string) (int, error) {
 		}
 		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", data.Queue.Status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)
 		fmt.Printf("Scheduling %s: %s\n", data.Scheduler.Mode, data.Scheduler.Reason)
+		if len(data.Scheduler.Hogs) > 0 {
+			fmt.Println("Low on resources. Using the most:")
+			for _, hog := range data.Scheduler.Hogs {
+				line := fmt.Sprintf("  %s: %.1f GiB, %.1f cores, processes %d. %s", hog.Name, float64(hog.MemoryBytes)/float64(GiB), hog.CPUCores, hog.Processes, hog.Suggestion)
+				fmt.Println(strings.TrimRight(line, " "))
+			}
+		}
 		for _, job := range data.Jobs {
 			context := job.Project
 			if job.Branch != "" {
@@ -254,6 +262,8 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return UndrainMain(g, rest)
 	case "idle":
 		return IdleMain(g, rest)
+	case "update-restart":
+		return UpdateRestartMain(g, rest)
 	case "pause", "resume":
 		if len(rest) != 0 {
 			return 125, errors.New("Usage: agent-heavy pause|resume")
@@ -278,13 +288,21 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return 0, ServeScheduler(g, len(rest) == 1)
 	case "scheduling":
 		if len(rest) != 1 {
-			return 125, errors.New("Usage: agent-heavy scheduling fixed|shadow|adaptive")
+			return 125, errors.New("Usage: agent-heavy scheduling fixed|adaptive")
 		}
 		if err := SetSchedulingMode(g, rest[0]); err != nil {
 			return 125, err
 		}
 		fmt.Printf("agent-heavy: scheduling mode %s saved\n", rest[0])
 		return 0, nil
+	case "advice":
+		return 0, AdviceMain(g, rest, os.Stdout)
+	case "system":
+		return 0, SystemMain(g, rest, os.Stdout)
+	case "assist":
+		return 0, AssistMain(g, rest, os.Stdout)
+	case "settings":
+		return 0, SettingsMain(g, rest, os.Stdout)
 	case "priority":
 		if len(rest) != 2 {
 			return 125, errors.New("Expected two arguments")
@@ -320,7 +338,7 @@ func dispatch(g *Gate, args []string) (int, error) {
 				fmt.Fprintf(os.Stderr, "agent-heavy: job %d cancelled\n", value)
 			}
 		case "logs":
-			_, err = Drain(g.LogPath(value), 0)
+			_, err = readLogFrom(g.LogPath(value), 0)
 		case "cleanup":
 			err = Cleanup(g, value)
 		case "next", "last":

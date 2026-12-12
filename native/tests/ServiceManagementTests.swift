@@ -4,11 +4,8 @@ import ServiceManagement
 private typealias Management = QueueServiceManagement
 private typealias Replacement = QueueAppReplacement
 
-private struct TestFailure: Error {
-    let message: String
-}
-
-private final class Fixture {
+// Single-threaded test state behind the adapter's Sendable closures.
+private final class Fixture: @unchecked Sendable {
     var status: Management.Status
     var afterRegister: Management.Status = .enabled
     var afterUnregister: Management.Status = .notRegistered
@@ -101,13 +98,6 @@ struct ServiceManagementTests {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        var passed = 0
-
-        func check(_ condition: Bool, _ name: String) throws {
-            guard condition else { throw TestFailure(message: name) }
-            passed += 1
-            print("PASS \(name)")
-        }
 
         func failure(_ expected: Management.Failure, _ name: String,
                      operation: () throws -> Void) throws {
@@ -127,6 +117,23 @@ struct ServiceManagementTests {
                 try check(error === expected, name)
             }
         }
+
+        // Settings' login switch writes and removes the marker setup reads, so turning it off survives a re-run.
+        let marker = temporary.appendingPathComponent("state/agent-heavy/login-declined")
+        let login = Fixture(.enabled)
+        let switchAdapter = Management.loginItemAdapter(declinedMarker: marker, system: login.adapter)
+        try switchAdapter.unregister()
+        let mode = (try FileManager.default.attributesOfItem(atPath: marker.path)[.posixPermissions] as? NSNumber)?.intValue
+        try check(login.status == .notRegistered && mode == 0o600 && login.events == ["unregister"],
+                  "Turning the login item off unregisters it and writes a private declined marker")
+        try switchAdapter.register()
+        try check(login.status == .enabled && !FileManager.default.fileExists(atPath: marker.path),
+                  "Turning the login item on removes the declined marker and registers it")
+        login.registerError = NSError(domain: "fixture", code: 1)
+        try switchAdapter.unregister()
+        try? switchAdapter.register()
+        try check(!FileManager.default.fileExists(atPath: marker.path) && login.status == .notRegistered,
+                  "A failed registration still leaves the marker removed, so setup registers it next time")
 
         func bundle(overrides: [String: Any] = [:], omitted: [String] = [],
                     extension suffix: String = "app", executable: Bool = true) throws -> Bundle {
@@ -632,6 +639,6 @@ struct ServiceManagementTests {
             _ = try Replacement.handle(arguments: replacementArguments, owningBundle: owner,
                                        home: home, currentUserID: 501, currentProcessID: 99) { throw replacementError }
         }
-        print("PASS \(passed) service-management checks; all mutations simulated")
+        print("PASS \(passedChecks.load(ordering: .relaxed)) service-management checks; all mutations simulated")
     }
 }
