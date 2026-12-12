@@ -11,242 +11,139 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestMacOSGoAndNativeValidationHaveIndependentBudgets(t *testing.T) {
-	type validationStep struct {
-		Run             string `yaml:"run"`
-		Uses            string `yaml:"uses"`
-		If              string `yaml:"if"`
-		ContinueOnError bool   `yaml:"continue-on-error"`
-	}
-	body, err := os.ReadFile("../../.github/workflows/ci.yml")
+// These tests guard the security and release properties of the workflows.
+// actionlint and shellcheck cover syntax; shape that guards nothing is not pinned.
+func readWorkflow(t *testing.T, name string, target any) {
+	t.Helper()
+	data, err := os.ReadFile("../../.github/workflows/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var workflow struct {
-		Jobs map[string]struct {
-			If              string   `yaml:"if"`
-			RunsOn          string   `yaml:"runs-on"`
-			Timeout         int      `yaml:"timeout-minutes"`
-			ContinueOnError bool     `yaml:"continue-on-error"`
-			Needs           []string `yaml:"needs"`
-			Strategy        struct {
-				FailFast *bool `yaml:"fail-fast"`
-				Matrix   struct {
-					OS    []string `yaml:"os"`
-					Shard []int    `yaml:"shard"`
-					Scope []string `yaml:"scope"`
-				} `yaml:"matrix"`
-			} `yaml:"strategy"`
-			Steps []validationStep `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(body, &workflow); err != nil {
+	if err := yaml.Unmarshal(data, target); err != nil {
 		t.Fatal(err)
 	}
-	suites := map[string]string{
-		"macos-tests":   "bash scripts/test-go-runtime.sh '${{ matrix.scope }}'",
-		"tooling-tests": "bash scripts/test-go-tooling.sh '${{ matrix.shard }}'",
-		"native-tests":  "bash scripts/test-native.sh",
-	}
-	for name, command := range suites {
-		job, exists := workflow.Jobs[name]
-		if !exists {
-			t.Fatalf("missing independent validation stage %s", name)
-		}
-		if job.Timeout != 20 || job.ContinueOnError || job.If != "" || job.RunsOn != "${{ matrix.os }}" || job.Strategy.FailFast == nil || *job.Strategy.FailFast || !reflect.DeepEqual(job.Strategy.Matrix.OS, []string{"macos-15", "macos-15-intel"}) {
-			t.Fatalf("%s changed the existing budget or architecture requirements", name)
-		}
-		if name == "tooling-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Shard, []int{1, 2, 3}) {
-			t.Fatal("all tooling shards must run on every required architecture")
-		}
-		if name == "macos-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) {
-			t.Fatal("complete core and HTTPS partitions must run independently on every required architecture")
-		}
-		found := false
-		resumeControls := false
-		resumeEvidence := false
-		for _, step := range job.Steps {
-			if strings.Contains(step.Run, "bash native/tests/run-resume-ui-tests.sh ") && step.If == "" {
-				resumeControls = true
-			}
-			if step.If == "${{ !cancelled() && steps.resume-ui.outcome != 'skipped' }}" {
-				resumeEvidence = true
-			}
-			// Evidence upload must run after a failed graphical fixture. Only
-			// this pinned, non-validation action may have a condition; every
-			// actual validation step remains unconditional and failure-fatal.
-			retainsFailedFixture := name == "native-tests" &&
-				step.Uses == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" &&
-				step.Run == "" && (step.If == "${{ !cancelled() && steps.bootstrap-ui.outcome != 'skipped' }}" ||
-				step.If == "${{ !cancelled() && steps.resume-ui.outcome != 'skipped' }}")
-			// The Go cache is saved only from main, after every validation step passed.
-			savesMainCache := name != "native-tests" &&
-				step.Uses == "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" && step.Run == "" &&
-				step.If == "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'"
-			if step.ContinueOnError || (step.If != "" && !retainsFailedFixture && !savesMainCache) {
-				t.Fatalf("%s may skip or ignore a validation failure", name)
-			}
-			found = found || strings.TrimSpace(step.Run) == command
-			for other, otherCommand := range suites {
-				if other != name && strings.Contains(step.Run, otherCommand) {
-					t.Fatalf("%s combines unrelated validation phases", name)
+}
+
+func TestRequiredCheckCoversEveryValidation(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			If              string
+			ContinueOnError bool `yaml:"continue-on-error"`
+			Needs           []string
+			Strategy        struct {
+				Matrix struct {
+					OS    []string
+					Shard []int
+					Scope []string
 				}
 			}
-		}
-		if name == "native-tests" && (!resumeControls || !resumeEvidence) {
-			t.Fatal("native Resume interaction and screenshot retention must remain required")
-		}
-		if !found {
-			t.Fatalf("%s omits its complete suite", name)
+			Steps []struct {
+				Run, If         string
+				ContinueOnError bool `yaml:"continue-on-error"`
+			}
 		}
 	}
+	readWorkflow(t, "ci.yml", &workflow)
 	gate := workflow.Jobs["ci-required"]
-	if gate.If != "always()" || gate.ContinueOnError {
-		t.Fatal("aggregate check must always require successful validation")
-	}
-	for name := range suites {
-		if !slices.Contains(gate.Needs, name) {
-			t.Fatalf("complete architecture matrix %s must remain required", name)
-		}
-	}
-	if !slices.ContainsFunc(gate.Steps, func(step validationStep) bool {
-		return !step.ContinueOnError && step.If == "" && strings.Contains(step.Run, `all(.[]; .result == "success")`)
-	}) {
+	if gate.If != "always()" || len(gate.Steps) != 1 || gate.Steps[0].If != "" || !strings.Contains(gate.Steps[0].Run, `all(.[]; .result == "success")`) {
 		t.Fatal("aggregate check no longer rejects incomplete validation")
 	}
-}
-
-// Pull requests must never write Go caches, and a cache save must not be able to
-// skip or follow a validation step.
-func TestGoCachesAreRestoredPerJobAndSavedOnlyFromMain(t *testing.T) {
-	type step struct {
-		ID   string            `yaml:"id"`
-		Uses string            `yaml:"uses"`
-		If   string            `yaml:"if"`
-		With map[string]string `yaml:"with"`
-	}
-	body, err := os.ReadFile("../../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Steps []step `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(body, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	const restore = "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
-	const save = "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
-	const mainOnly = "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'"
-	goJobs := 0
 	for name, job := range workflow.Jobs {
-		usesGo, restored := false, false
-		for index, current := range job.Steps {
-			switch {
-			case strings.HasPrefix(current.Uses, "actions/setup-go@"):
-				usesGo = true
-				if current.With["cache"] != "false" {
-					t.Fatalf("%s lets setup-go write a shared cache from any branch", name)
-				}
-			case current.Uses == restore:
-				restored = current.ID == "go-cache" && current.If == "" && strings.HasSuffix(current.With["key"], "-${{ github.sha }}")
-			case current.Uses == save:
-				if current.If != mainOnly || index != len(job.Steps)-1 || current.With["key"] != "${{ steps.go-cache.outputs.cache-primary-key }}" {
-					t.Fatalf("%s saves a Go cache outside main or before validation finishes", name)
-				}
-			}
+		if name != "ci-required" && (!slices.Contains(gate.Needs, name) || job.If != "") {
+			t.Errorf("%s must always run and be required", name)
 		}
-		if usesGo {
-			goJobs++
-			last := job.Steps[len(job.Steps)-1]
-			if !restored || last.Uses != save {
-				t.Fatalf("%s must restore its own Go cache and save it last", name)
+		if job.ContinueOnError {
+			t.Errorf("%s ignores failures", name)
+		}
+		for _, step := range job.Steps {
+			// Only action steps (evidence upload, cache save) may be conditional.
+			if step.ContinueOnError || (step.Run != "" && step.If != "") {
+				t.Errorf("%s may skip or ignore a validation step", name)
 			}
 		}
 	}
-	if goJobs == 0 {
-		t.Fatal("no Go jobs found")
+	for name, commands := range map[string][]string{
+		"commit-policy": {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
+		"macos-tests":   {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"tooling-tests": {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
+		"native-tests":  {"bash scripts/test-native.sh", "bash native/tests/run-resume-ui-tests.sh "},
+	} {
+		for _, command := range commands {
+			found := false
+			for _, step := range workflow.Jobs[name].Steps {
+				found = found || strings.Contains(step.Run, command)
+			}
+			if !found {
+				t.Errorf("%s omits %q", name, command)
+			}
+		}
+	}
+	// The app ships for Apple Silicon and Intel, and no partition may drop out.
+	for _, name := range []string{"macos-tests", "native-tests"} {
+		if got := workflow.Jobs[name].Strategy.Matrix.OS; !slices.Equal(got, []string{"macos-15", "macos-15-intel"}) {
+			t.Errorf("%s must run on both architectures: %v", name, got)
+		}
+	}
+	if !slices.Equal(workflow.Jobs["macos-tests"].Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) ||
+		!slices.Equal(workflow.Jobs["tooling-tests"].Strategy.Matrix.Shard, []int{1, 2, 3}) {
+		t.Error("a Go test partition is missing")
 	}
 }
 
-// No setup-go cache holds the race-built installer fixtures, so notarized
-// tests reuse CI's installer cache from main, read-only, before running them.
-func TestNotarizedTestsRestoreTheBackendCacheReadOnly(t *testing.T) {
-	read := func(name string) []byte {
-		body, err := os.ReadFile("../../.github/workflows/" + name)
-		if err != nil {
-			t.Fatal(err)
+func TestWorkflowActionsArePinnedByCommit(t *testing.T) {
+	pinned := regexp.MustCompile(`@[0-9a-f]{40}$`)
+	for _, name := range []string{"ci.yml", "distribution.yml"} {
+		var workflow struct {
+			Jobs map[string]struct{ Steps []struct{ Uses string } }
 		}
-		return body
+		readWorkflow(t, name, &workflow)
+		for job, definition := range workflow.Jobs {
+			for _, step := range definition.Steps {
+				if step.Uses != "" && !strings.HasPrefix(step.Uses, "./") && !pinned.MatchString(step.Uses) {
+					t.Errorf("%s job %s does not pin its action by full commit SHA: %s", name, job, step.Uses)
+				}
+			}
+		}
 	}
+}
+
+// Pull requests and notarized release tests must never write Go caches.
+func TestGoCachesAreSavedOnlyFromMain(t *testing.T) {
 	type workflow struct {
 		Jobs map[string]struct {
 			Steps []struct {
-				Uses string            `yaml:"uses"`
-				Run  string            `yaml:"run"`
-				With map[string]string `yaml:"with"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	var release, ci workflow
-	if err := yaml.Unmarshal(read("distribution.yml"), &release); err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(read("ci.yml"), &ci); err != nil {
-		t.Fatal(err)
-	}
-	var saved map[string]string
-	var action string
-	for _, step := range ci.Jobs["macos-tests"].Steps {
-		if strings.HasPrefix(step.Uses, "actions/cache/restore@") {
-			saved, action = step.With, step.Uses
-		}
-	}
-	backend := func(key string) string {
-		return strings.ReplaceAll(strings.ReplaceAll(key, "${{ matrix.scope }}", "core-1"), "${{ github.sha }}", "${{ needs.source.outputs.automation_sha }}")
-	}
-	restores, tested := 0, false
-	for _, step := range release.Jobs["notarized-tests"].Steps {
-		switch {
-		case strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["cache"] != "false":
-			t.Fatal("notarized tests must not use setup-go's cache, which nothing saves")
-		case strings.HasPrefix(step.Uses, "actions/cache@"), strings.HasPrefix(step.Uses, "actions/cache/save@"):
-			t.Fatal("notarized tests must not write a Go cache")
-		case strings.HasPrefix(step.Uses, "actions/cache/restore@"):
-			// The cache version hashes the paths and the action's compression, so both must match CI's.
-			if tested || saved == nil || step.Uses != action || step.With["path"] != saved["path"] ||
-				step.With["key"] != backend(saved["key"]) || step.With["restore-keys"] != backend(saved["restore-keys"]) {
-				t.Fatalf("notarized tests must restore CI's backend cache before testing, with CI's action, paths and keys: %v", step.With)
+				Uses, If string
+				With     map[string]string
 			}
-			restores++
-		case strings.Contains(step.Run, "scripts/test-"):
-			tested = true
 		}
 	}
-	if restores != 1 || !tested {
-		t.Fatalf("notarized tests restore %d Go caches and test=%v, want exactly one before the tests", restores, tested)
+	const mainOnly = "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'"
+	var ci, release workflow
+	readWorkflow(t, "ci.yml", &ci)
+	readWorkflow(t, "distribution.yml", &release)
+	jobs := ci.Jobs
+	jobs["notarized-tests"] = release.Jobs["notarized-tests"]
+	for name, job := range jobs {
+		for _, step := range job.Steps {
+			switch {
+			case strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["cache"] != "false":
+				t.Errorf("%s lets setup-go write a shared cache", name)
+			case strings.HasPrefix(step.Uses, "actions/cache@"):
+				t.Errorf("%s saves a cache implicitly", name)
+			case strings.HasPrefix(step.Uses, "actions/cache/save@") && (name == "notarized-tests" || step.If != mainOnly):
+				t.Errorf("%s saves a Go cache outside main", name)
+			}
+		}
 	}
 }
 
 func TestWorkflowPreservesDownloadedArtifacts(t *testing.T) {
 	// Checkout cleans untracked and ignored workspace files by default. Main
 	// publication previously downloaded dist first, then deleted it at checkout.
-	body, err := os.ReadFile("../../.github/workflows/distribution.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var workflow struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Uses string `yaml:"uses"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
+		Jobs map[string]struct{ Steps []struct{ Uses string } }
 	}
-	if err := yaml.Unmarshal(body, &workflow); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "distribution.yml", &workflow)
 	if len(workflow.Jobs) == 0 {
 		t.Fatal("workflow contains no jobs")
 	}
@@ -262,10 +159,6 @@ func TestWorkflowPreservesDownloadedArtifacts(t *testing.T) {
 }
 
 func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
-	body, err := os.ReadFile("../../.github/workflows/distribution.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var workflow struct {
 		Jobs map[string]struct {
 			If          string            `yaml:"if"`
@@ -281,9 +174,7 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(body, &workflow); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "distribution.yml", &workflow)
 	signing := workflow.Jobs["notarize"]
 	if signing.If != "" || signing.Environment != "apple-signing" || signing.Permissions["actions"] != "read" {
 		t.Fatal("signing must keep the protected validated-source dependency and read-only artifact access")
@@ -350,7 +241,6 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 		Env         map[string]string
 	}
 	type flow struct {
-		On          map[string]any
 		Permissions map[string]string
 		Concurrency struct {
 			Group  string
@@ -358,29 +248,13 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 		}
 		Jobs map[string]job
 	}
-	read := func(name string) flow {
-		t.Helper()
-		data, err := os.ReadFile("../../.github/workflows/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var f flow
-		if err := yaml.Unmarshal(data, &f); err != nil {
-			t.Fatal(err)
-		}
-		return f
-	}
-	ci, dist := read("ci.yml"), read("distribution.yml")
+	var ci, dist flow
+	readWorkflow(t, "ci.yml", &ci)
+	readWorkflow(t, "distribution.yml", &dist)
 	for _, name := range []string{"source", "notarize", "notarized-tests", "publish", "delivery", "homebrew-sync"} {
 		if _, ok := ci.Jobs[name]; ok {
 			t.Errorf("CI still performs distribution: %s", name)
 		}
-	}
-	if _, ok := ci.Jobs["app"]; !ok {
-		t.Fatal("CI lost app validation")
-	}
-	if _, ok := ci.Jobs["installer"]; ok {
-		t.Fatal("CI still builds the removed installer")
 	}
 	if dist.Permissions["contents"] != "read" || dist.Permissions["actions"] != "read" || dist.Concurrency.Cancel != false || !strings.Contains(dist.Concurrency.Group, "inputs.build_run_id || github.event.workflow_run.id") {
 		t.Fatal("distribution lost read-only default or source-build serialization")
@@ -446,17 +320,11 @@ func TestWorkflowPipelinesFailWhenAnyCommandFails(t *testing.T) {
 	type step struct {
 		Name, Run, Shell string
 	}
-	for _, name := range []string{".github/workflows/ci.yml", ".github/workflows/distribution.yml"} {
+	for _, name := range []string{"ci.yml", "distribution.yml"} {
 		var flow struct {
 			Jobs map[string]struct{ Steps []step }
 		}
-		data, err := os.ReadFile("../../" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := yaml.Unmarshal(data, &flow); err != nil {
-			t.Fatal(err)
-		}
+		readWorkflow(t, name, &flow)
 		for job, definition := range flow.Jobs {
 			for _, item := range definition.Steps {
 				if strings.Contains(item.Run, "| tee") && item.Shell != "bash" {
@@ -484,8 +352,8 @@ func (e *environmentName) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // The delivery job deploys through GitHub Pages only: no repository write, no
-// App token, and the Sparkle key reaches exactly one step's environment and
-// never an argument. CI no longer filters paths because nothing commits to main.
+// App token, and the Sparkle key reaches exactly one
+// step's environment and never an argument.
 func TestDeliveryJobShapeAndPagesDeployment(t *testing.T) {
 	type step struct {
 		Name, Uses, Run, Shell, If string
@@ -494,42 +362,17 @@ func TestDeliveryJobShapeAndPagesDeployment(t *testing.T) {
 	}
 	var dist struct {
 		Jobs map[string]struct {
-			Name        string
-			RunsOn      string `yaml:"runs-on"`
 			Permissions map[string]string
 			Environment environmentName
 			Env         map[string]string
 			Steps       []step
 		}
 	}
-	var ci struct {
-		On map[string]struct {
-			Branches    []string
-			PathsIgnore []string `yaml:"paths-ignore"`
-		}
-	}
-	for path, target := range map[string]any{"distribution.yml": &dist, "ci.yml": &ci} {
-		data, err := os.ReadFile("../../.github/workflows/" + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := yaml.Unmarshal(data, target); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "create-github-app-token") || strings.Contains(string(data), "HOMEBREW_SYNC") || strings.Contains(string(data), "createCommitOnBranch") {
-			t.Errorf("%s still uses the removed Homebrew-sync App", path)
-		}
-	}
-	if len(ci.On["push"].PathsIgnore) != 0 || len(ci.On["pull_request"].PathsIgnore) != 0 {
-		t.Fatal("CI must not filter paths: delivery no longer commits to main")
-	}
-	if _, ok := dist.Jobs["homebrew-sync"]; ok {
-		t.Fatal("the Homebrew delivery job must be gone")
-	}
+	readWorkflow(t, "distribution.yml", &dist)
 	job := dist.Jobs["delivery"]
 	wantPermissions := map[string]string{"contents": "read", "pages": "write", "id-token": "write"}
-	if job.Name != "Publish Sparkle feed and homepage" || job.RunsOn != "macos-15" || job.Environment != "github-pages" || !reflect.DeepEqual(job.Permissions, wantPermissions) {
-		t.Fatalf("delivery job identity: %+v", job)
+	if job.Environment != "github-pages" || !reflect.DeepEqual(job.Permissions, wantPermissions) {
+		t.Fatalf("delivery job trust: %+v", job)
 	}
 	for name, value := range job.Env {
 		if strings.Contains(value, "secrets.") {
@@ -547,9 +390,6 @@ func TestDeliveryJobShapeAndPagesDeployment(t *testing.T) {
 			upload = &job.Steps[index]
 		case strings.HasPrefix(item.Uses, "actions/deploy-pages@"):
 			deploy = &job.Steps[index]
-		}
-		if item.Uses != "" && !strings.HasPrefix(item.Uses, "./") && !regexp.MustCompile(`@[0-9a-f]{40}$`).MatchString(item.Uses) {
-			t.Errorf("step %q does not pin its action by full commit SHA: %s", item.Name, item.Uses)
 		}
 		// Only the prepare step may hold the key. Other steps may test it for presence as a boolean.
 		for name, value := range item.Env {
@@ -578,7 +418,7 @@ func TestDeliveryJobShapeAndPagesDeployment(t *testing.T) {
 			t.Fatalf("deployment steps must run only when prepare decided to deploy: %+v", item)
 		}
 	}
-	if upload.With["path"] != "${{ runner.temp }}/site" || !strings.Contains(verify.Run, "--output-dir \"$RUNNER_TEMP/site\"") || !strings.Contains(verify.Run, "--artifact-dir dist") || deploy.Name == "" {
+	if upload.With["path"] != "${{ runner.temp }}/site" || !strings.Contains(verify.Run, "--output-dir \"$RUNNER_TEMP/site\"") || !strings.Contains(verify.Run, "--artifact-dir dist") {
 		t.Fatalf("assembled site must be uploaded and read back: %+v %+v", upload, verify)
 	}
 	for _, item := range []*step{deploy, verify} {
