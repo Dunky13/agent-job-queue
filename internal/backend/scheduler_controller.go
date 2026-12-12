@@ -389,9 +389,11 @@ func (c *Controller) Tick() (Object, error) {
 					run["durationSeconds"] = ended - metric(run["started"])
 				}
 				metrics := Object{"memoryBytes": run["peakMemoryBytes"], "cpuSeconds": run["cpuSeconds"], "cpuCores": run["peakCpuCores"], "durationSeconds": run["durationSeconds"], "sampledAt": observedAt, "features": description["learningFeatures"], "started": run["started"]}
-				if created, ok := resourceTimestamp(task["created_at"]); ok {
+				// Queue advice reads waits for the parallel limit only.
+				if created, ok := resourceTimestamp(task["created_at"]); ok && snapshotSharesLimit(snapshot, taskLane(task)) {
 					metrics["created"] = created
 				}
+				metrics["cancelled"] = task["cancelled"]
 				if !c.finalized[value] {
 					code, codeError := ResultCode(details["result"])
 					var codePtr *int
@@ -574,7 +576,8 @@ func (c *Controller) Tick() (Object, error) {
 	unlockScheduling()
 	schedulingLocked = false
 	if boolean(host["complete"]) {
-		queueMemory := 0.0
+		// A held lease is queue work: it counts at its reservation, unmeasured.
+		queueMemory := pass.leaseMemory
 		for _, job := range active {
 			queueMemory += metric(obj(job["observed"])["memoryBytes"])
 		}
@@ -674,6 +677,7 @@ type admissionPass struct {
 	leases                    Object
 	// What this pass counted against the limit, for host history.
 	occupied, waiting, limit int
+	leaseMemory              float64
 }
 
 // admit orders the candidates, adds queued leases, and records a decision for
@@ -753,7 +757,7 @@ func (c *Controller) admit(pass *admissionPass) error {
 			occupied++
 		}
 	}
-	pass.occupied, pass.limit = occupied, limit
+	pass.occupied, pass.limit, pass.leaseMemory = occupied, limit, held.memoryBytes
 	// The daemon's lane counts include started work; a grant still counts
 	// against its lane until the daemon has started it.
 	pendingByLane := map[string]int{}
