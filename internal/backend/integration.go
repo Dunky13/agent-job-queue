@@ -498,7 +498,9 @@ func IntegrationMain(args []string) int {
 		}
 		if row["error"] != nil {
 			status = row["error"].(string)
-			exit = 1
+			if runner == "" || row["id"] == runner {
+				exit = 1
+			}
 		}
 		path := "Invalid instruction directory"
 		if row["path"] != nil {

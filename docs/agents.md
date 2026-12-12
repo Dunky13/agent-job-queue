@@ -27,7 +27,7 @@ Any harness can be listed in `~/.config/agent-heavy/runners.json`, a JSON array 
 - `instructionFile`: a cleaned path, absolute or relative to your home directory, with no `..` and no leading `~`, whose file name ends in `.md`.
 - `homeVariable` (optional): an environment variable name such as `MY_HARNESS_HOME`, not `HOME`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. When it is set, its directory holds the instruction file's base name.
 
-The file must be a regular file you own, not a symlink, not group or world writable and under 1 MiB. Unknown fields, trailing data and `null` are rejected. Any error shows one `runners.json` error row, loads none of your entries and leaves Codex and Claude Code unaffected.
+The `.config/agent-heavy` directory and every directory above it must be real directories: a symlink there (a common dotfiles setup) makes the registry unreadable and the error row names the link, so keep the registry in a real directory. The file must be a regular file you own, not a symlink, not group or world writable and under 1 MiB. Unknown fields, trailing data and `null` are rejected. An entry whose file is already managed by a built-in runner or another entry is an error. Any error shows one `runners.json` error row, loads none of your entries and leaves Codex and Claude Code unaffected; `agents install|remove --runner codex` still succeeds and exits 0, while `agents status` exits 1.
 
 ```json
 [{"id": "gemini", "name": "Gemini CLI", "instructionFile": ".gemini/GEMINI.md"}]

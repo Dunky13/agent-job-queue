@@ -464,6 +464,9 @@ func TestIntegrationRejectsInvalidRegistry(t *testing.T) {
 		"uncleaned":       entry("instructionFile", `"a//b.md"`),
 		"not markdown":    entry("instructionFile", `"a.txt"`),
 		"empty file":      entry("instructionFile", `""`),
+		"codex file":      entry("instructionFile", `".codex/AGENTS.md"`),
+		"codex override":  entry("instructionFile", `".codex/AGENTS.override.md"`),
+		"claude file":     entry("instructionFile", `".claude/CLAUDE.md"`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			// A valid first entry must not be exposed when a later one is invalid.
@@ -501,6 +504,15 @@ func TestIntegrationRegistryReadIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRejected("world-writable file")
+	for _, mode := range []os.FileMode{0620, 0660} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		assertRejected("group-writable file")
+		if err := IntegrationSnapshot()["runners"].([]Object)[2]["error"].(string); !strings.Contains(err, "runners.json must not be group/world-writable") || strings.Contains(err, "Instructions") {
+			t.Fatalf("unclear message: %s", err)
+		}
+	}
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -521,4 +533,47 @@ func TestIntegrationRegistryReadIsPrivate(t *testing.T) {
 	}
 	integrationTestWrite(t, path, append([]byte("["), bytes.Repeat([]byte(" "), integrationMaxBytes)...))
 	assertRejected("oversized file")
+}
+
+func TestIntegrationRegistryClearErrors(t *testing.T) {
+	f := integrationTestFixture(t)
+	// "claude by base" needs the variable to point at the built-in's directory.
+	t.Setenv("X_HOME", filepath.Join(f.home, ".claude"))
+	registry := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	integrationTestWrite(t, registry, []byte(`[{"id":"x","name":"X","instructionFile":"elsewhere/CLAUDE.md","homeVariable":"X_HOME"}]`))
+	if row := IntegrationSnapshot()["runners"].([]Object); len(row) != 3 || !strings.Contains(row[2]["error"].(string), "already manages") {
+		t.Fatalf("shared target accepted: %v", row)
+	}
+
+	// A broken registry only fails the exit code of its own row or a full status.
+	if err := os.Chmod(registry, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if code := IntegrationMain([]string{"remove", "--runner", "codex"}); code != 0 {
+		t.Fatalf("targeted remove exit %d", code)
+	}
+	if code := IntegrationMain([]string{"status"}); code != 1 {
+		t.Fatalf("status exit %d", code)
+	}
+	if err := os.Remove(registry); err != nil {
+		t.Fatal(err)
+	}
+
+	// A symlinked registry directory names the link, even when runners.json does not exist.
+	real := filepath.Join(f.home, "real-agent-heavy")
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.home, ".config/agent-heavy")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	rows := IntegrationSnapshot()["runners"].([]Object)
+	message, _ := rows[len(rows)-1]["error"].(string)
+	if !strings.Contains(message, link+" is a symlink") || strings.Contains(message, "runners.json runners.json") {
+		t.Fatalf("symlink message: %q", message)
+	}
 }
