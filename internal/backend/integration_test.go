@@ -577,3 +577,40 @@ func TestIntegrationRegistryClearErrors(t *testing.T) {
 		t.Fatalf("symlink message: %q", message)
 	}
 }
+
+func TestIntegrationRegistryCaseFoldedCollisionsAndMessages(t *testing.T) {
+	f := integrationTestFixture(t)
+	registry := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	rejected := func(content, want string) {
+		t.Helper()
+		integrationTestWrite(t, registry, []byte(content))
+		rows := IntegrationSnapshot()["runners"].([]Object)
+		message, _ := rows[len(rows)-1]["error"].(string)
+		if len(rows) != 3 || !strings.Contains(message, want) || strings.Contains(message, "Instructions") {
+			t.Fatalf("%s: %v", content, rows)
+		}
+	}
+	rejected(`[{"id":"x","name":"X","instructionFile":".claude/claude.md"}]`, "already manages")
+	rejected(`[{"id":"x","name":"X","instructionFile":".Codex/AGENTS.md"}]`, "already manages")
+	rejected(`[{"id":"x","name":"X","instructionFile":"a/B.md"},{"id":"y","name":"Y","instructionFile":"A/b.md"}]`, "already manages")
+
+	// A targeted runner that itself errors keeps exit 1 even for status --runner.
+	if err := os.WriteFile(registry, []byte(`[]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", "relative")
+	if code := IntegrationMain([]string{"status", "--runner", "codex"}); code != 1 {
+		t.Fatalf("targeted runner error exit %d", code)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(f.home, ".codex"))
+
+	// The shared reader's directory message is reworded for the registry.
+	if err := os.Chmod(filepath.Dir(registry), 0777); err != nil {
+		t.Fatal(err)
+	}
+	rows := IntegrationSnapshot()["runners"].([]Object)
+	message, _ := rows[len(rows)-1]["error"].(string)
+	if !strings.Contains(message, "runners.json directory path has a group/world-writable parent") || strings.Contains(message, "Instructions") {
+		t.Fatalf("directory message: %q", message)
+	}
+}

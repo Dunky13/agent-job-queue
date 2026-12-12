@@ -79,7 +79,7 @@ func integrationRegistryEntries(builtins []integrationRunner) ([]integrationRunn
 		seen[runner.ID] = true
 		reserved[runner.HomeVariable] = true
 		for _, path := range runner.fixedTargets() {
-			targets[path] = true
+			targets[strings.ToLower(path)] = true
 		}
 	}
 	for _, entry := range entries {
@@ -92,10 +92,12 @@ func integrationRegistryEntries(builtins []integrationRunner) ([]integrationRunn
 		seen[entry.ID] = true
 		// An entry that shares a built-in's file (or another entry's) would fight over one marked block.
 		if path, err := entry.target(); err == nil {
-			if targets[path] {
+			// shortcut: case-folded keys assume a case-insensitive volume (the macOS default) everywhere.
+			key := strings.ToLower(path)
+			if targets[key] {
 				return nil, fmt.Errorf("runners.json entry %q: instructionFile resolves to %s, which another runner already manages", entry.ID, path)
 			}
-			targets[path] = true
+			targets[key] = true
 		}
 	}
 	return entries, nil
