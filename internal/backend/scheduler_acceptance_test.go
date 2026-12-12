@@ -628,3 +628,28 @@ func TestRealDaemonControllerNeverStartsALeaseAboveTheLimit(t *testing.T) {
 		t.Fatalf("the lease did not take the freed slot: %d %v", code, granted)
 	}
 }
+
+// Jobs far shorter than the sampler's interval still count as successful runs,
+// so their prediction becomes confident.
+func TestRealDaemonInstantJobsLeaveSuccessfulLearningRuns(t *testing.T) {
+	f := daemonAcceptance(t)
+	acceptanceProfile(f, "instant-acceptance")
+	startAcceptanceController(t, f, "normal")
+	command := []string{"/bin/sh", "-c", "exit 0"}
+	for i := 0; i < 5; i++ {
+		f.launch(command...).wait(t, 0)
+	}
+	identity, e := IdentifyWorkload(command, f.root, acceptanceEnvironment(f.environment))
+	if e != nil {
+		t.Fatal(e)
+	}
+	fixtureUntil(t, 20*time.Second, func() bool {
+		store, e := NewProfileStore(f.gate.State, true)
+		if e != nil {
+			return false
+		}
+		defer store.Close()
+		prediction, e := store.Prediction(identity, "acceptance-machine")
+		return e == nil && prediction["source"] == "variant" && boolean(prediction["confident"]) && metric(prediction["samples"]) == 5
+	})
+}

@@ -91,6 +91,13 @@ func TestControllerStartsOneExtraPerIntervalAndWaitsForItsMeasurement(t *testing
 	if !boolean(decisionOf(state, f.tokens[0])["allowed"]) {
 		t.Fatalf("the head job was not admitted: %v", decisionOf(state, f.tokens[0]))
 	}
+	// The others fit too, but only one extra starts per interval, and their
+	// status and audit record must not say they were admitted.
+	for _, token := range f.tokens[1:] {
+		if decision := decisionOf(state, token); boolean(decision["allowed"]) || !strings.Contains(text(decision["reason"]), "waiting for its turn") {
+			t.Fatalf("a fitting job that was not started reads as admitted: %v", decision)
+		}
+	}
 	for i := 0; i < 3; i++ {
 		state = f.tick(t)
 	}

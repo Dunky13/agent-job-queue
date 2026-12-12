@@ -355,11 +355,25 @@ func (c *Controller) Tick() (Object, error) {
 					return nil, e
 				}
 			}
+			// The worker's exit usage covers the whole life of a job the sampler may
+			// have seen once or never.
+			usage, e := readResourceUsage(g, value)
+			if e != nil {
+				return nil, e
+			}
+			ended, endOK := resourceTimestamp(details["end"])
+			if started, startOK := resourceTimestamp(details["start"]); run == nil && usage != nil && startOK && endOK {
+				run = Object{"started": started, "sampledAt": ended, "boot": c.boot, "machine": host["machine"], "samples": 0, "complete": true, "peakMemoryBytes": 0, "cpuSeconds": 0.0, "peakCpuCores": 0.0, "durationSeconds": 0.0}
+				observedHere = true
+			}
 			if run != nil {
 				if !observedHere {
 					run["complete"] = false
 				}
-				ended, endOK := resourceTimestamp(details["end"])
+				if usage != nil {
+					run["peakMemoryBytes"] = int64(max(metric(run["peakMemoryBytes"]), metric(usage["peakMemoryBytes"])))
+					run["cpuSeconds"] = max(metric(run["cpuSeconds"]), metric(usage["cpuSeconds"]))
+				}
 				observedAt := metric(run["sampledAt"])
 				if run["sampledAt"] == nil {
 					observedAt = metric(run["started"]) + metric(run["durationSeconds"])
@@ -378,8 +392,12 @@ func (c *Controller) Tick() (Object, error) {
 					if codeError == nil {
 						codePtr = &code
 					}
-					complete := boolean(run["complete"]) && metric(run["samples"]) >= 2 && run["boot"] == c.boot
+					// Exit usage is a lifetime measurement, so it completes a run the sampler saw once or not at all.
+					complete := run["boot"] == c.boot && (usage != nil || boolean(run["complete"]) && metric(run["samples"]) >= 2)
 					if e = c.store.Record(value, workload, text(run["machine"]), metrics, complete, codePtr); e != nil {
+						return nil, e
+					}
+					if e = os.Remove(resourceUsagePath(g, value)); e != nil && !os.IsNotExist(e) {
 						return nil, e
 					}
 				}
@@ -590,7 +608,7 @@ func (c *Controller) Tick() (Object, error) {
 			delete(c.finalized, value)
 		}
 	}
-	for _, directory := range []string{"resource-runs", "workloads"} {
+	for _, directory := range []string{"resource-runs", "resource-usage", "workloads"} {
 		paths, e := filepath.Glob(filepath.Join(g.State, directory, "*.json"))
 		if e != nil {
 			return nil, e
@@ -871,13 +889,18 @@ func (c *Controller) admit(pass *admissionPass) error {
 		if !containsString([]string{"Queued", "Stashed", "Running"}, state) || entry.lease && state != "Queued" {
 			allowed, why, floor = false, "Job changed while resources were sampled", false
 		}
+		if allowed && !floor {
+			if selected < 0 {
+				selected = index
+			} else {
+				// One extra starts per interval; this one fits but waits for its turn.
+				allowed, why = false, "Fits the headroom; waiting for its turn, one extra starts per interval"
+			}
+		}
 		if entry.lease {
 			leaseDecisions[strconv.Itoa(entry.id)] = Object{"decision": Object{"allowed": allowed, "reason": why}}
 		} else {
 			entry.resources["decision"] = Object{"allowed": allowed, "reason": why}
-		}
-		if selected < 0 && allowed && !floor {
-			selected = index
 		}
 	}
 	pass.candidates, pass.selected, pass.leases = candidates, selected, leaseDecisions

@@ -1107,9 +1107,18 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 		return 130, nil
 	default:
 	}
-	code, err := commandExitCode(runExecutableForEnvironment(argv, cwd, queueCommandEnvironment(forwarded, value), os.Stdout, os.Stderr))
+	var usage *syscall.Rusage
+	code, err := commandExitCode(runExecutableObserved(argv, cwd, queueCommandEnvironment(forwarded, value), os.Stdout, os.Stderr, &executableHooks{waited: func(cmd *exec.Cmd) {
+		if cmd.ProcessState != nil {
+			usage, _ = cmd.ProcessState.SysUsage().(*syscall.Rusage)
+		}
+	}}))
 	if err != nil {
 		return 125, err
+	}
+	// Best effort: the exit status stands even if this measurement cannot be kept.
+	if usageError := writeResourceUsage(g, value, usage); usageError != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy: could not record the job's exit usage:", usageError)
 	}
 	members, err = ProcessGroupMembers(pgid)
 	if err != nil {

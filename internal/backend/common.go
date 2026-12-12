@@ -311,7 +311,7 @@ func LeaseSlot(state string) (string, error) {
 	return value, nil
 }
 func (g *Gate) Prepare() error {
-	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "run"), filepath.Join(g.State, "logs")} {
+	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "resource-usage"), filepath.Join(g.State, "run"), filepath.Join(g.State, "logs")} {
 		if err := privateDirectory(path); err != nil {
 			return err
 		}

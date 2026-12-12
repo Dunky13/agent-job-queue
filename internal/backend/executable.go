@@ -18,7 +18,8 @@ func runExecutableForEnvironment(argv []string, cwd string, environment map[stri
 
 // executableHooks let a caller own its child: prepare runs before each start
 // attempt and started after each child that did start.
-type executableHooks struct{ prepare, started func(*exec.Cmd) }
+// waited runs after Wait has reaped the child, when its exit usage is known.
+type executableHooks struct{ prepare, started, waited func(*exec.Cmd) }
 
 // runExecutableObserved is runExecutableForEnvironment with optional hooks.
 func runExecutableObserved(argv []string, cwd string, environment map[string]string, stdout, stderr io.Writer, hooks *executableHooks) error {
@@ -62,7 +63,11 @@ func runExecutableObserved(argv []string, cwd string, environment map[string]str
 		if hooks != nil && hooks.started != nil {
 			hooks.started(cmd)
 		}
-		return cmd.Wait()
+		err := cmd.Wait()
+		if hooks != nil && hooks.waited != nil {
+			hooks.waited(cmd)
+		}
+		return err
 	}
 	if firstError != nil {
 		return firstError
