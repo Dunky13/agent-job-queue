@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -22,8 +23,17 @@ func TestWorkerKeepsTheChildsExitUsageInBytesAndSeconds(t *testing.T) {
 	}}); e != nil {
 		t.Fatal(e)
 	}
-	if usage == nil || usage.Maxrss < 500_000 {
-		t.Fatalf("a shell's peak resident size is more than a megabyte-sized count of bytes, got %v", usage)
+	if usage == nil {
+		t.Fatal("no exit usage")
+	}
+	if runtime.GOOS == "darwin" && usage.Maxrss < 500_000 {
+		t.Fatalf("macOS reports a shell's peak resident size in bytes, got %d", usage.Maxrss)
+	}
+	if maxrssBytes(1000, "darwin") != 1000 || maxrssBytes(1000, "linux") != 1024000 {
+		t.Fatal("ru_maxrss is bytes on macOS and kilobytes elsewhere")
+	}
+	if runtime.GOOS != "darwin" {
+		return
 	}
 	if e := writeResourceUsage(g, value, &syscall.Rusage{Maxrss: 123456789, Utime: syscall.Timeval{Sec: 1, Usec: 500000}, Stime: syscall.Timeval{Usec: 250000}}); e != nil {
 		t.Fatal(e)
@@ -41,16 +51,21 @@ func TestWorkerKeepsTheChildsExitUsageInBytesAndSeconds(t *testing.T) {
 // kept its exit usage, and the larger of the sampled and exit peaks is recorded.
 func TestControllerRecordsShortJobsFromTheirExitUsage(t *testing.T) {
 	for _, entry := range []struct {
-		name        string
-		usage       bool
-		run         Object
-		success     float64
-		minMemory   float64
-		leavesUsage bool
+		name      string
+		usage     bool
+		run       Object
+		success   float64
+		minMemory float64
+		seconds   float64 // how long the job ran; one by default
+		restarted bool    // the run was read back from disk by a new controller
 	}{
 		{name: "never sampled", usage: true, success: 1, minMemory: 200 << 20},
 		{name: "sampled once", usage: true, run: Object{"samples": 1, "complete": true, "peakMemoryBytes": 50 << 20}, success: 1, minMemory: 200 << 20},
 		{name: "sampled peak is larger", usage: true, run: Object{"samples": 1, "complete": true, "peakMemoryBytes": 3 << 30}, success: 1, minMemory: 3 << 30},
+		{name: "run found after a controller restart stays incomplete", usage: true, restarted: true, run: Object{"samples": 1, "complete": true, "peakMemoryBytes": 50 << 20}, success: 0, minMemory: 200 << 20},
+		{name: "censored run with exit usage stays incomplete", usage: true, run: Object{"samples": 1, "complete": false, "peakMemoryBytes": 50 << 20}, success: 0, minMemory: 200 << 20},
+		{name: "run the sampler missed that was long stays incomplete", usage: true, seconds: 30, success: 0, minMemory: 200 << 20},
+		{name: "long run seen once stays incomplete", usage: true, seconds: 30, run: Object{"samples": 1, "complete": true, "peakMemoryBytes": 50 << 20}, success: 0, minMemory: 200 << 20},
 		{name: "sampled once without exit usage", run: Object{"samples": 1, "complete": true, "peakMemoryBytes": 50 << 20}, success: 0},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
@@ -70,16 +85,21 @@ func TestControllerRecordsShortJobsFromTheirExitUsage(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer controller.Close()
+			ran := time.Duration(max(entry.seconds, 1) * float64(time.Second))
 			ended := time.Now().Add(-time.Second)
-			obj(snapshot["tasks"])["1"] = Object{"command": "agent-heavy execute " + value, "status": Object{"Done": Object{"start": ended.Add(-time.Second).UTC().Format(time.RFC3339Nano), "end": ended.UTC().Format(time.RFC3339Nano), "result": "Success"}}}
+			obj(snapshot["tasks"])["1"] = Object{"command": "agent-heavy execute " + value, "status": Object{"Done": Object{"start": ended.Add(-ran).UTC().Format(time.RFC3339Nano), "end": ended.UTC().Format(time.RFC3339Nano), "result": "Success"}}}
 			writeSchedulerSnapshot(t, g, snapshot)
 			if entry.run != nil {
-				run := Object{"started": float64(ended.Add(-time.Second).UnixNano()) / 1e9, "sampledAt": float64(ended.UnixNano()) / 1e9, "boot": controller.boot, "machine": "opaque-capacity", "attempts": 1, "cpuSeconds": 0.1, "cpuCores": 0.1, "peakCpuCores": 0.1, "durationSeconds": 1.0}
+				run := Object{"started": float64(ended.Add(-ran).UnixNano()) / 1e9, "sampledAt": float64(ended.UnixNano()) / 1e9, "boot": controller.boot, "machine": "opaque-capacity", "attempts": 1, "cpuSeconds": 0.1, "cpuCores": 0.1, "peakCpuCores": 0.1, "durationSeconds": ran.Seconds()}
 				for key, v := range entry.run {
 					run[key] = v
 				}
-				if e = WritePrivate(filepath.Join(g.State, "resource-runs", value+".json"), run); e != nil {
-					t.Fatal(e)
+				if entry.restarted {
+					if e = WritePrivate(filepath.Join(g.State, "resource-runs", value+".json"), run); e != nil {
+						t.Fatal(e)
+					}
+				} else {
+					controller.runs[value] = run
 				}
 			}
 			if entry.usage {

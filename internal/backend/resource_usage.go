@@ -3,6 +3,7 @@ package backend
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 )
 
@@ -11,18 +12,29 @@ import (
 // evidence. The worker writes the figures wait4 returned for its child, and the
 // controller merges them with the sampled peaks when it records the run.
 
+// shortJobSeconds is about one sampler interval: a job this short can pass
+// between samples, and its exit usage is then all there is to measure.
+const shortJobSeconds = 2.0
+
 func resourceUsagePath(g *Gate, value string) string {
 	return filepath.Join(g.State, "resource-usage", value+".json")
 }
 
-// writeResourceUsage keeps the child's peak resident memory and CPU time. macOS
-// reports ru_maxrss in bytes, unlike Linux, which reports kilobytes.
+// maxrssBytes converts ru_maxrss: macOS reports bytes, Linux kilobytes.
+func maxrssBytes(raw int64, goos string) int64 {
+	if goos == "darwin" {
+		return raw
+	}
+	return raw * 1024
+}
+
+// writeResourceUsage keeps the child's peak resident memory and CPU time.
 func writeResourceUsage(g *Gate, value string, usage *syscall.Rusage) error {
 	if usage == nil {
 		return nil
 	}
 	cpu := float64(usage.Utime.Sec) + float64(usage.Utime.Usec)/1e6 + float64(usage.Stime.Sec) + float64(usage.Stime.Usec)/1e6
-	return WritePrivate(resourceUsagePath(g, value), Object{"peakMemoryBytes": usage.Maxrss, "cpuSeconds": cpu})
+	return WritePrivate(resourceUsagePath(g, value), Object{"peakMemoryBytes": maxrssBytes(usage.Maxrss, runtime.GOOS), "cpuSeconds": cpu})
 }
 
 // readResourceUsage returns the worker's exit usage, or nil when there is none.

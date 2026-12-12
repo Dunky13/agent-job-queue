@@ -392,8 +392,10 @@ func (c *Controller) Tick() (Object, error) {
 					if codeError == nil {
 						codePtr = &code
 					}
-					// Exit usage is a lifetime measurement, so it completes a run the sampler saw once or not at all.
-					complete := run["boot"] == c.boot && (usage != nil || boolean(run["complete"]) && metric(run["samples"]) >= 2)
+					// Exit usage is one process's peak, not the group's, so it only raises a
+					// peak. It completes a run no flag has censored only when the job was
+					// too short for the sampler to see twice.
+					complete := run["boot"] == c.boot && boolean(run["complete"]) && (metric(run["samples"]) >= 2 || usage != nil && metric(run["durationSeconds"]) <= shortJobSeconds)
 					if e = c.store.Record(value, workload, text(run["machine"]), metrics, complete, codePtr); e != nil {
 						return nil, e
 					}
