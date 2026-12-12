@@ -450,6 +450,9 @@ func IdentifyWorkload(argv []string, cwd string, env map[string]string) (Object,
 		if profileIncidentalEnvironment(key) {
 			continue
 		}
+		if key == "PATH" {
+			value = profileStablePath(value)
+		}
 		environment[key] = profileRelative(value, root, alias)
 	}
 	toolchain, e := profileToolchain(argv, directory, env)
@@ -485,15 +488,37 @@ func profileIncidentalEnvironment(key string) bool {
 		"SSH_AUTH_SOCK", "SSH_AGENT_PID", "CLAUDECODE", "AI_AGENT",
 		// macOS launch services: the service name carries per-launch process ids.
 		"XPC_SERVICE_NAME", "XPC_FLAGS", "__CFBundleIdentifier", "__CF_USER_TEXT_ENCODING",
+		// The macOS login and security session ids change with every login.
+		"LaunchInstanceID", "SECURITYSESSIONID",
+		// W3C trace context: agents give every shell call a new span id.
+		"TRACEPARENT", "TRACESTATE",
+		// Per-shell and per-terminal handles: fnm links each shell's Node
+		// through its own directory, and GPG_TTY names the shell's tty.
+		"FNM_MULTISHELL_PATH", "GPG_TTY", "TERM_PROGRAM_VERSION", "COLORTERM",
+		"OSC7577_TOKEN", "ITERM_SESSION_ID", "TMUX", "TMUX_PANE", "WEZTERM_PANE", "KITTY_WINDOW_ID",
+		// The Herdr terminal's hc CLI names the pane and space it runs in.
+		"HC_SCOPE",
 	}, key) {
 		return true
 	}
-	for _, prefix := range []string{"AGENT_HEAVY_", "PUEUE_", "CLAUDE_", "CODEX_", "T3CODE_"} {
+	for _, prefix := range []string{"AGENT_HEAVY_", "PUEUE_", "CLAUDE_", "CODEX_", "T3CODE_", "HERDR_", "HC_TERMINAL_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+// profileStablePath hides the per-shell directory fnm puts on PATH. Its name
+// is a process id and timestamp, so it never said which Node a job used.
+func profileStablePath(value string) string {
+	entries := filepath.SplitList(value)
+	for i, entry := range entries {
+		if strings.Contains(entry, string(os.PathSeparator)+"fnm_multishells"+string(os.PathSeparator)) {
+			entries[i] = "<fnm-shell>"
+		}
+	}
+	return strings.Join(entries, string(os.PathListSeparator))
 }
 func errorsOptionalPath(e error) bool {
 	return os.IsNotExist(e) || strings.Contains(e.Error(), "not a directory") || strings.Contains(e.Error(), "file name too long")
