@@ -15,6 +15,7 @@ import (
 type admissionFixtureBackend struct {
 	mu           sync.Mutex
 	pressure     string
+	available    uint64
 	hostCount    uint64
 	processCount map[int]uint64
 }
@@ -24,7 +25,7 @@ func (b *admissionFixtureBackend) HostCounters() (Object, error) {
 	defer b.mu.Unlock()
 	b.hostCount++
 	n := b.hostCount
-	return Object{"totalMemoryBytes": 16 * GiB, "availableMemoryBytes": 12 * GiB, "cpuCores": 12, "cpuTicks": []any{n * 100, 0, n * 900, 0}, "memoryPressure": b.pressure, "swapUsedBytes": 0, "swapInBytes": 0, "swapOutBytes": 0, "diskFreeBytes": 100 * GiB, "machine": "acceptance-machine"}, nil
+	return Object{"totalMemoryBytes": 16 * GiB, "availableMemoryBytes": b.available, "cpuCores": 12, "cpuTicks": []any{n * 100, 0, n * 900, 0}, "memoryPressure": b.pressure, "swapUsedBytes": 0, "swapInBytes": 0, "swapOutBytes": 0, "diskFreeBytes": 100 * GiB, "machine": "acceptance-machine"}, nil
 }
 func (b *admissionFixtureBackend) Members(pgid int) ([]Object, error) {
 	return resourceProcessListing(pgid)
@@ -34,6 +35,11 @@ func (b *admissionFixtureBackend) Process(pid, pgid int) (Object, error) {
 	defer b.mu.Unlock()
 	b.processCount[pid]++
 	return Object{"start": uint64(pid), "memoryBytes": uint64(16 * 1024 * 1024), "cpuNanoseconds": b.processCount[pid] * 1e6, "readBytes": uint64(0), "writeBytes": uint64(0)}, nil
+}
+func (b *admissionFixtureBackend) setAvailable(bytes uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.available = bytes
 }
 func (b *admissionFixtureBackend) setPressure(value string) {
 	b.mu.Lock()
@@ -49,14 +55,28 @@ type acceptanceController struct {
 	once       sync.Once
 	mu         sync.Mutex
 	failure    error
+	// running is the number of running commands after each tick.
+	running []int
 }
 
+// startAcceptanceController starts a private controller that has already
+// observed a calm minute, so the swap brake does not delay the tests that are
+// about something else.
 func startAcceptanceController(t *testing.T, f *daemonFixture, pressure string) *acceptanceController {
+	return startAcceptanceControllerWithBrake(t, f, pressure, false)
+}
+
+// startAcceptanceControllerWithBrake keeps the brake engaged, as after a
+// restart, when engaged is true.
+func startAcceptanceControllerWithBrake(t *testing.T, f *daemonFixture, pressure string, engaged bool) *acceptanceController {
 	t.Helper()
-	backend := &admissionFixtureBackend{pressure: pressure, processCount: map[int]uint64{}}
+	backend := &admissionFixtureBackend{pressure: pressure, available: 12 * GiB, processCount: map[int]uint64{}}
 	controller, e := NewController(f.gate, NewResourceSampler(f.root, backend), nil)
 	if e != nil {
 		t.Fatal(e)
+	}
+	if !engaged {
+		releaseBrake(t, controller, resourceNow())
 	}
 	run := &acceptanceController{backend: backend, controller: controller, stop: make(chan struct{}), done: make(chan struct{})}
 	go func() {
@@ -75,6 +95,17 @@ func startAcceptanceController(t *testing.T, f *daemonFixture, pressure string) 
 					_ = controller.CensorRuns()
 					return
 				}
+				count := 0
+				if snapshot, e := f.gate.ActiveSnapshot(); e == nil {
+					for _, raw := range obj(snapshot["tasks"]) {
+						if state, _, e := TaskStatus(obj(raw)); e == nil && state == "Running" && !taskIsLease(obj(raw)) {
+							count++
+						}
+					}
+				}
+				run.mu.Lock()
+				run.running = append(run.running, count)
+				run.mu.Unlock()
 			}
 		}
 	}()
@@ -88,6 +119,11 @@ func startAcceptanceController(t *testing.T, f *daemonFixture, pressure string) 
 	})
 	fixtureUntil(t, 8*time.Second, func() bool { state, e := SchedulingView(f.gate); return e == nil && boolean(state["available"]) })
 	return run
+}
+func (c *acceptanceController) runningHistory() []int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]int(nil), c.running...)
 }
 func (c *acceptanceController) close() {
 	c.once.Do(func() { close(c.stop); <-c.done; c.controller.Close() })
@@ -113,6 +149,12 @@ func acceptanceEnvironment(values []string) map[string]string {
 	return result
 }
 func seedAcceptanceDemand(t *testing.T, f *daemonFixture, commands ...[]string) string {
+	return seedAcceptanceDemandSized(t, f, 256*1024*1024, .2, commands...)
+}
+
+// seedAcceptanceDemandSized records five successful runs of each command, which
+// makes the next one confident.
+func seedAcceptanceDemandSized(t *testing.T, f *daemonFixture, memory int, cores float64, commands ...[]string) string {
 	t.Helper()
 	environment := acceptanceEnvironment(f.environment)
 	environment["AGENT_HEAVY_PROFILE"] = "adaptive-acceptance"
@@ -129,7 +171,7 @@ func seedAcceptanceDemand(t *testing.T, f *daemonFixture, commands ...[]string) 
 		}
 		family = text(identity["family"])
 		for sample := 0; sample < 5; sample++ {
-			e = store.Record(fmt.Sprintf("acceptance-%d-%d", index, sample), identity, "acceptance-machine", Object{"memoryBytes": 256 * 1024 * 1024, "cpuSeconds": .1, "cpuCores": .2, "durationSeconds": 1}, true, profileZero())
+			e = store.Record(fmt.Sprintf("acceptance-%d-%d", index, sample), identity, "acceptance-machine", Object{"memoryBytes": memory, "cpuSeconds": .1, "cpuCores": cores, "durationSeconds": 1}, true, profileZero())
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -153,44 +195,260 @@ func acceptanceWaitStarted(t *testing.T, path string) {
 	t.Helper()
 	fixtureUntil(t, 10*time.Second, func() bool { return acceptanceFileExists(path) })
 }
-func TestRealDaemonAdaptiveKnownOverlapLoweredCapAndLearningCorrection(t *testing.T) {
-	f := daemonAcceptance(t)
-	starts, releases := []string{}, []string{}
-	commands := [][]string{}
-	for i := 0; i < 3; i++ {
-		start, release := filepath.Join(f.root, fmt.Sprintf("adaptive-%d.started", i)), filepath.Join(f.root, fmt.Sprintf("adaptive-%d.release", i))
-		starts = append(starts, start)
-		releases = append(releases, release)
-		commands = append(commands, acceptanceHoldingCommand(start, release))
+
+// acceptanceSharedCommand is the one command every job runs, so every job has
+// the same workload identity. Each job writes a marker of its own and holds
+// until the release file appears.
+func acceptanceSharedCommand(prefix, release string) []string {
+	return []string{"/bin/sh", "-c", `printf started > "$1.$$"; i=0; while [ ! -f "$2" ]; do i=$((i+1)); [ "$i" -lt 1200 ] || exit 99; sleep .05; done`, "queue-fixture", prefix, release}
+}
+
+// acceptanceProfile names the workload group the next launched jobs belong to.
+func acceptanceProfile(f *daemonFixture, name string) {
+	environment := acceptanceEnvironment(f.environment)
+	environment["AGENT_HEAVY_PROFILE"] = name
+	f.environment = envList(environment)
+}
+func acceptanceStarted(prefix string) int {
+	matches, _ := filepath.Glob(prefix + ".*")
+	return len(matches)
+}
+func acceptanceWaitStartedCount(t *testing.T, prefix string, want int) {
+	t.Helper()
+	fixtureUntil(t, 60*time.Second, func() bool { return acceptanceStarted(prefix) >= want })
+}
+
+// acceptanceReason is the controller's latest admission reason for a job.
+func acceptanceReason(f *daemonFixture, id int) string {
+	task, e := f.gate.Task(id)
+	if e != nil {
+		return ""
 	}
-	family := seedAcceptanceDemand(t, f, commands...)
-	startAcceptanceController(t, f, "normal")
-	if _, e := f.gate.QueueControl("limit", Object{"limit": 2}); e != nil {
+	state, e := SchedulingView(f.gate)
+	if e != nil {
+		return ""
+	}
+	return text(obj(obj(obj(state["jobs"])[CommandToken(task)])["decision"])["reason"])
+}
+func acceptanceWaitReason(t *testing.T, f *daemonFixture, id int, fragment string) {
+	t.Helper()
+	fixtureUntil(t, 20*time.Second, func() bool { return strings.Contains(acceptanceReason(f, id), fragment) })
+}
+func acceptanceSetLimit(t *testing.T, f *daemonFixture, limit int) {
+	t.Helper()
+	if _, e := f.gate.QueueControl("limit", Object{"limit": limit}); e != nil {
 		t.Fatal(e)
 	}
+}
+func acceptanceAdaptive(t *testing.T, f *daemonFixture) {
+	t.Helper()
 	if e := SetSchedulingMode(f.gate, "adaptive"); e != nil {
 		t.Fatal(e)
 	}
-	first := f.launch(commands[0]...)
-	acceptanceWaitStarted(t, starts[0])
-	second := f.launch(commands[1]...)
-	acceptanceWaitStarted(t, starts[1])
-	if _, e := f.gate.QueueControl("limit", Object{"limit": 1}); e != nil {
+}
+
+// The floor is fixed mode. With limit 2, critical memory pressure, the swap
+// brake engaged and less free memory than any headroom, two queued jobs both
+// start, a third takes the next free slot, and the status says why it is over
+// headroom.
+func TestRealDaemonFloorRunsUnderCriticalPressureTheBrakeAndOverHeadroom(t *testing.T) {
+	f := daemonAcceptance(t)
+	controller := startAcceptanceControllerWithBrake(t, f, "critical", true)
+	controller.backend.setAvailable(GiB / 2)
+	acceptanceSetLimit(t, f, 2)
+	acceptanceAdaptive(t, f)
+	prefix, release := filepath.Join(f.root, "floor.started"), filepath.Join(f.root, "floor.release")
+	clients := []*queueClient{f.launch(acceptanceSharedCommand(prefix, release)...), f.launch(acceptanceSharedCommand(prefix, release)...)}
+	acceptanceWaitStartedCount(t, prefix, 2)
+	third := f.launch(acceptanceSharedCommand(prefix, release)...)
+	f.waitJobs(3)
+	fixtureUntil(t, 20*time.Second, func() bool {
+		status, e := StatusData(f.gate)
+		return e == nil && status.Scheduler != nil && status.Scheduler.Brake != nil && status.Scheduler.Brake.Engaged && status.Scheduler.FloorOverHeadroom && status.Scheduler.Host != nil && status.Scheduler.Host.MemoryPressure == "critical"
+	})
+	if started := acceptanceStarted(prefix); started != 2 {
+		t.Fatalf("a job above the limit started under critical pressure: %d", started)
+	}
+	// Release the whole group: the third job takes a freed floor slot, under the same pressure.
+	acceptanceRelease(t, release)
+	acceptanceWaitStartedCount(t, prefix, 3)
+	for _, client := range append(clients, third) {
+		client.wait(t, 0)
+	}
+}
+
+// Above the limit a confident job starts only when its margined peak fits
+// after the active jobs' predicted peaks, using the operator's headroom.
+func TestRealDaemonConfidentExtraStartsOnlyWhenItsPeakFitsTheOperatorsHeadroom(t *testing.T) {
+	f := daemonAcceptance(t)
+	prefix, release := filepath.Join(f.root, "fit.started"), filepath.Join(f.root, "fit.release")
+	command := acceptanceSharedCommand(prefix, release)
+	seedAcceptanceDemandSized(t, f, 3*GiB, .2, command)
+	controller := startAcceptanceController(t, f, "normal")
+	controller.backend.setAvailable(8 * GiB)
+	acceptanceSetLimit(t, f, 1)
+	acceptanceAdaptive(t, f)
+	first := f.launch(command...)
+	acceptanceWaitStartedCount(t, prefix, 1)
+	second := f.launch(command...)
+	f.waitJobs(2)
+	id := f.latestTask()
+	// Two predicted peaks of 3.75 GiB and the default 10 percent reserve do not fit in 8 GiB.
+	acceptanceWaitReason(t, f, id, "peak memory headroom")
+	// The operator's headroom is read by the next decision: 50 percent does not fit 11 GiB either.
+	if code := f.cli("settings", "set", "headroom.memory", "50").wait(t, 0); !strings.Contains(code, "saved") {
+		t.Fatal(code)
+	}
+	controller.backend.setAvailable(11 * GiB)
+	acceptanceWaitReason(t, f, id, "peak memory headroom")
+	if started := acceptanceStarted(prefix); started != 1 {
+		t.Fatalf("an extra started without headroom: %d", started)
+	}
+	// At 10 percent it fits, and starts above the limit while the first still runs.
+	f.cli("settings", "set", "headroom.memory", "10").wait(t, 0)
+	acceptanceWaitStartedCount(t, prefix, 2)
+	select {
+	case <-first.done:
+		t.Fatal("starting an extra stopped the job already running")
+	default:
+	}
+	acceptanceRelease(t, release)
+	first.wait(t, 0)
+	second.wait(t, 0)
+}
+
+// Twenty small known jobs that fit all run, one start per controller interval.
+func TestRealDaemonManySmallConfidentJobsAllStartAboveTheLimitPacedByInterval(t *testing.T) {
+	f := daemonAcceptance(t)
+	prefix, release := filepath.Join(f.root, "many.started"), filepath.Join(f.root, "many.release")
+	command := acceptanceSharedCommand(prefix, release)
+	seedAcceptanceDemand(t, f, command)
+	controller := startAcceptanceController(t, f, "normal")
+	acceptanceSetLimit(t, f, 2)
+	acceptanceAdaptive(t, f)
+	const jobs = 12
+	clients := []*queueClient{}
+	for i := 0; i < jobs; i++ {
+		clients = append(clients, f.launch(command...))
+	}
+	acceptanceWaitStartedCount(t, prefix, jobs)
+	history := controller.runningHistory()
+	// Past the floor, the running count grows by at most one per controller interval.
+	for i := 1; i < len(history); i++ {
+		if history[i-1] >= 2 && history[i]-history[i-1] > 1 {
+			t.Fatalf("more than one extra started in one interval: %v", history)
+		}
+	}
+	if len(history) == 0 || history[len(history)-1] != jobs {
+		t.Fatalf("not every job runs above the limit: %v", history)
+	}
+	acceptanceRelease(t, release)
+	for _, client := range clients {
+		client.wait(t, 0)
+	}
+}
+
+// An unfamiliar job never runs above the limit; while it is the head of the
+// queue nothing behind it does either. It takes the next floor slot, and the
+// known job behind it does not overlap it while it is still being learned.
+func TestRealDaemonUnfamiliarHeadJobBlocksExtrasAndRunsInTheNextFloorSlot(t *testing.T) {
+	f := daemonAcceptance(t)
+	prefix, release := filepath.Join(f.root, "head.started"), filepath.Join(f.root, "head.release")
+	known := acceptanceSharedCommand(prefix, release)
+	seedAcceptanceDemand(t, f, known)
+	controller := startAcceptanceController(t, f, "normal")
+	_ = controller
+	acceptanceSetLimit(t, f, 1)
+	acceptanceAdaptive(t, f)
+	firstRelease, unknownRelease := filepath.Join(f.root, "first.release"), filepath.Join(f.root, "unknown.release")
+	unknownPrefix := filepath.Join(f.root, "unknown.started")
+	first := f.launch(acceptanceSharedCommand(prefix, firstRelease)...)
+	acceptanceWaitStartedCount(t, prefix, 1)
+	// The unfamiliar job is first in line, the known job second. Its own
+	// profile name puts it in a workload group with no history.
+	acceptanceProfile(f, "unfamiliar-acceptance")
+	unknown := f.launch(acceptanceSharedCommand(unknownPrefix, unknownRelease)...)
+	acceptanceProfile(f, "adaptive-acceptance")
+	f.waitJobs(2)
+	unknownID := f.latestTask()
+	behind := f.launch(known...)
+	f.waitJobs(3)
+	behindID := f.latestTask()
+	acceptanceWaitReason(t, f, unknownID, "unfamiliar job is next")
+	acceptanceWaitReason(t, f, behindID, "unfamiliar job is next")
+	if acceptanceStarted(unknownPrefix) != 0 || acceptanceStarted(prefix) != 1 {
+		t.Fatal("a job started above the limit behind an unfamiliar head job")
+	}
+	// The next free slot goes to the head job.
+	acceptanceRelease(t, firstRelease)
+	first.wait(t, 0)
+	acceptanceWaitStartedCount(t, unknownPrefix, 1)
+	// While the unfamiliar job is measured, the known job behind it still waits.
+	acceptanceWaitReason(t, f, behindID, "unfamiliar workload")
+	if acceptanceStarted(prefix) != 1 {
+		t.Fatal("a known job overlapped an unfamiliar job still being learned")
+	}
+	acceptanceRelease(t, unknownRelease)
+	unknown.wait(t, 0)
+	acceptanceRelease(t, release)
+	behind.wait(t, 0)
+}
+
+// A job that is not confident yet never starts above the limit, even when
+// alone, and runs in the next floor slot.
+func TestRealDaemonLowConfidenceJobNeverStartsAboveTheLimitAndRunsInTheNextSlot(t *testing.T) {
+	f := daemonAcceptance(t)
+	prefix, release := filepath.Join(f.root, "low.started"), filepath.Join(f.root, "low.release")
+	command := acceptanceSharedCommand(prefix, release)
+	// Four successful runs are one short of confident.
+	environment := acceptanceEnvironment(f.environment)
+	environment["AGENT_HEAVY_PROFILE"] = "adaptive-acceptance"
+	f.environment = envList(environment)
+	identity, e := IdentifyWorkload(command, f.root, environment)
+	if e != nil {
 		t.Fatal(e)
 	}
-	third := f.launch(commands[2]...)
-	f.waitJobs(3)
-	ids := f.taskIDs()
-	thirdID := 0
-	for _, id := range ids {
-		thirdID = max(thirdID, id)
+	store, e := NewProfileStore(f.gate.State, false)
+	if e != nil {
+		t.Fatal(e)
 	}
-	fixtureUntil(t, 8*time.Second, func() bool { return acceptanceTaskState(t, f, thirdID) == "Stashed" })
-	acceptanceRelease(t, releases[0])
-	first.wait(t, 0)
-	if acceptanceFileExists(starts[2]) {
-		t.Fatal("Lowered cap overlapped a waiting adaptive job")
+	for sample := 0; sample < 4; sample++ {
+		if e = store.Record(fmt.Sprintf("low-%d", sample), identity, "acceptance-machine", Object{"memoryBytes": 256 * 1024 * 1024, "cpuSeconds": .1, "cpuCores": .2, "durationSeconds": 1}, true, profileZero()); e != nil {
+			t.Fatal(e)
+		}
 	}
+	store.Close()
+	startAcceptanceController(t, f, "normal")
+	acceptanceSetLimit(t, f, 1)
+	acceptanceAdaptive(t, f)
+	otherRelease := filepath.Join(f.root, "other.release")
+	holder := f.launch(acceptanceSharedCommand(filepath.Join(f.root, "other.started"), otherRelease)...)
+	acceptanceWaitStartedCount(t, filepath.Join(f.root, "other.started"), 1)
+	low := f.launch(command...)
+	f.waitJobs(2)
+	acceptanceWaitReason(t, f, f.latestTask(), "unfamiliar job is next")
+	if acceptanceStarted(prefix) != 0 {
+		t.Fatal("a low-confidence job started above the limit")
+	}
+	acceptanceRelease(t, otherRelease)
+	holder.wait(t, 0)
+	acceptanceWaitStartedCount(t, prefix, 1)
+	acceptanceRelease(t, release)
+	low.wait(t, 0)
+}
+
+// An operator's learning correction still holds a job back above the limit, and
+// removing it lets the job start without stopping the one already running.
+func TestRealDaemonLearningCorrectionHoldsAndReleasesAnExtra(t *testing.T) {
+	f := daemonAcceptance(t)
+	prefix, release := filepath.Join(f.root, "fix.started"), filepath.Join(f.root, "fix.release")
+	command := acceptanceSharedCommand(prefix, release)
+	family := seedAcceptanceDemand(t, f, command)
+	startAcceptanceController(t, f, "normal")
+	acceptanceSetLimit(t, f, 1)
+	acceptanceAdaptive(t, f)
+	first := f.launch(command...)
+	acceptanceWaitStartedCount(t, prefix, 1)
 	detail, e := LearningInspect(f.gate, family)
 	if e != nil {
 		t.Fatal(e)
@@ -200,32 +458,14 @@ func TestRealDaemonAdaptiveKnownOverlapLoweredCapAndLearningCorrection(t *testin
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = f.gate.QueueControl("limit", Object{"limit": 2}); e != nil {
-		t.Fatal(e)
-	}
-	fixtureUntil(t, 8*time.Second, func() bool {
-		state, e := SchedulingView(f.gate)
-		if e != nil {
-			return false
-		}
-		applied, _ := integer(state["learningRevision"])
-		savedRevision, _ := integer(saved.Revision)
-		if applied != savedRevision {
-			return false
-		}
-		for _, raw := range obj(state["jobs"]) {
-			decision := obj(obj(raw)["decision"])
-			if strings.Contains(text(decision["reason"]), "exceeds") {
-				return true
-			}
-		}
-		return false
-	})
-	if acceptanceFileExists(starts[2]) {
-		t.Fatal("Corrected operator floor did not hold waiting work")
+	second := f.launch(command...)
+	f.waitJobs(2)
+	acceptanceWaitReason(t, f, f.latestTask(), "exceeds")
+	if acceptanceStarted(prefix) != 1 {
+		t.Fatal("Corrected operator floor did not hold the extra")
 	}
 	select {
-	case <-second.done:
+	case <-first.done:
 		t.Fatal("Learning correction stopped active work")
 	default:
 	}
@@ -233,66 +473,104 @@ func TestRealDaemonAdaptiveKnownOverlapLoweredCapAndLearningCorrection(t *testin
 	if _, e = LearningCorrect(f.gate, "edit", family, Object{"revision": savedRevision, "label": "Operator corrected tests", "memoryFloorBytes": nil, "cpuFloorCores": nil}); e != nil {
 		t.Fatal(e)
 	}
-	acceptanceWaitStarted(t, starts[2])
-	acceptanceRelease(t, releases[1])
-	acceptanceRelease(t, releases[2])
+	acceptanceWaitStartedCount(t, prefix, 2)
+	acceptanceRelease(t, release)
+	first.wait(t, 0)
 	second.wait(t, 0)
-	third.wait(t, 0)
 }
-func TestRealDaemonResourceControllerLossRequiresExplicitManualStart(t *testing.T) {
+
+// Adaptive degrades to fixed when the controller is gone: the floor runs.
+func TestRealDaemonControllerLossRunsTheFloorLikeFixedMode(t *testing.T) {
 	f := daemonAcceptance(t)
 	controller := startAcceptanceController(t, f, "normal")
-	if e := SetSchedulingMode(f.gate, "adaptive"); e != nil {
-		t.Fatal(e)
-	}
+	acceptanceAdaptive(t, f)
 	controller.close()
-	started := filepath.Join(f.root, "manual.started")
+	started := filepath.Join(f.root, "floor-alone.started")
 	client := f.launch("/bin/sh", "-c", `printf started > "$1"`, "fixture", started)
-	f.waitJobs(1)
-	id := f.taskIDs()[0]
-	fixtureUntil(t, 5*time.Second, func() bool { return acceptanceTaskState(t, f, id) == "Stashed" })
-	if acceptanceFileExists(started) {
-		t.Fatal("Controller loss authorized a new admission")
-	}
-	if e := StartJob(f.gate, id); e != nil {
-		t.Fatal(e)
-	}
-	acceptanceWaitStarted(t, started)
 	client.wait(t, 0)
+	if !acceptanceFileExists(started) {
+		t.Fatal("A job within the limit did not run without a controller")
+	}
 }
-func TestRealDaemonResourcePressureRecoveryAndShadowMode(t *testing.T) {
+
+// Every mode learns: a finished job adds a run and, while it waits, a shadow
+// decision; adaptive writes the same kind of rows, and history made in fixed
+// mode lets adaptive run the same job above the limit with no warm-up.
+func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t *testing.T) {
 	f := daemonAcceptance(t)
-	controller := startAcceptanceController(t, f, "warning")
-	if e := SetSchedulingMode(f.gate, "shadow"); e != nil {
+	prefix, gate := filepath.Join(f.root, "learn.started"), filepath.Join(f.root, "learn.gate")
+	environment := acceptanceEnvironment(f.environment)
+	environment["AGENT_HEAVY_PROFILE"] = "adaptive-acceptance"
+	f.environment = envList(environment)
+	// One command for every run: it works for a second, then holds while the gate file exists.
+	command := []string{"/bin/sh", "-c", `sleep 1; printf done > "$1.$$"; while [ -e "$2" ]; do sleep .05; done`, "learn", prefix, gate}
+	startAcceptanceController(t, f, "normal")
+	runs := func() (rows []string) {
+		store, e := NewProfileStore(f.gate.State, true)
+		if e != nil {
+			return nil
+		}
+		defer store.Close()
+		_ = store.connection(false, func(c profileSQL) error {
+			found, e := profileRows(c, "SELECT family,variant,success FROM runs ORDER BY sampled")
+			for _, row := range found {
+				rows = append(rows, fmt.Sprintf("%s|%s|%v", row["family"], row["variant"], row["success"]))
+			}
+			return e
+		})
+		return rows
+	}
+	shadowDecisions := func() (count int) {
+		store, e := NewProfileStore(f.gate.State, true)
+		if e != nil {
+			return 0
+		}
+		defer store.Close()
+		_ = store.connection(false, func(c profileSQL) error {
+			return c.QueryRowContext(profileContext, "SELECT COUNT(*) FROM decisions WHERE mode='shadow'").Scan(&count)
+		})
+		return count
+	}
+	// Fixed mode: each finished job adds a successful run.
+	for i := 1; i <= 5; i++ {
+		f.launch(command...).wait(t, 0)
+		want := i
+		fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= want })
+	}
+	fixedRows := runs()
+	for _, row := range fixedRows {
+		if !strings.HasSuffix(row, "|1") {
+			t.Fatalf("a finished fixed-mode job did not record a successful run: %v", fixedRows)
+		}
+	}
+	// While a job waits behind a running one, fixed mode records the decision adaptive would make.
+	if e := os.WriteFile(gate, nil, 0600); e != nil {
 		t.Fatal(e)
 	}
-	shadow := f.launch("/bin/sh", "-c", "printf SHADOW")
-	if got := shadow.wait(t, 0); got != "SHADOW" {
-		t.Fatalf("Shadow affected execution: %q", got)
-	}
-	if e := SetSchedulingMode(f.gate, "adaptive"); e != nil {
+	holder := f.launch(command...)
+	acceptanceWaitStartedCount(t, prefix, 6)
+	waiting := f.launch(command...)
+	fixtureUntil(t, 20*time.Second, func() bool { return shadowDecisions() > 0 })
+	os.Remove(gate)
+	holder.wait(t, 0)
+	waiting.wait(t, 0)
+	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 7 })
+	// Adaptive: the history made in fixed mode lets the same job run above the limit at once.
+	acceptanceAdaptive(t, f)
+	if e := os.WriteFile(gate, nil, 0600); e != nil {
 		t.Fatal(e)
 	}
-	started := filepath.Join(f.root, "pressure.started")
-	client := f.launch("/bin/sh", "-c", `printf started > "$1"`, "fixture", started)
-	f.waitJobs(2)
-	id := 0
-	for _, taskID := range f.taskIDs() {
-		id = max(id, taskID)
-	}
-	fixtureUntil(t, 8*time.Second, func() bool { return acceptanceTaskState(t, f, id) == "Stashed" })
-	if acceptanceFileExists(started) {
-		t.Fatal("Memory pressure authorized start")
-	}
-	controller.backend.setPressure("normal")
-	fixtureUntil(t, 20*time.Second, func() bool { return acceptanceFileExists(started) })
-	client.wait(t, 0)
-	snapshot, e := f.gate.Snapshot()
-	if e != nil {
-		t.Fatal(e)
-	}
-	_, limit, e := schedulingGroup(snapshot)
-	if e != nil || limit != 1 {
-		t.Fatal("Pressure controller changed operator parallel limit")
+	blocker := f.launch(command...)
+	extra := f.launch(command...)
+	// Both hold while the gate exists, so both markers appear only if they overlap.
+	acceptanceWaitStartedCount(t, prefix, 9)
+	os.Remove(gate)
+	blocker.wait(t, 0)
+	extra.wait(t, 0)
+	fixtureUntil(t, 20*time.Second, func() bool { return len(runs()) >= 9 })
+	for _, row := range runs() {
+		if !strings.HasSuffix(row, "|1") || strings.Split(row, "|")[0] != strings.Split(fixedRows[0], "|")[0] {
+			t.Fatalf("adaptive mode did not learn into the same workload: %v", runs())
+		}
 	}
 }

@@ -171,7 +171,7 @@ pre code{background:none;padding:0;font-size:1em}
 .shots{display:grid;gap:3rem 2rem;align-items:center}
 @media(min-width:53.75em){.shots{grid-template-columns:1fr 1fr 1fr}}
 .modes{display:grid;grid-template-columns:minmax(0,1fr);gap:1.6rem;margin-top:1.5rem}
-@media(min-width:53.75em){.modes{grid-template-columns:repeat(3,1fr)}}
+@media(min-width:53.75em){.modes{grid-template-columns:repeat(2,1fr)}}
 .mode{border:4px solid var(--ink);background:var(--paper);padding:1rem 1.1rem;box-shadow:7px 7px 0 var(--ink)}
 .mode:nth-child(2){background:var(--pink)} .mode:nth-child(3){background:var(--gold)}
 .mode h3 .tag{font:800 .72rem/1 var(--body);letter-spacing:.08em;border:2px solid var(--ink);border-radius:99px;padding:.15rem .5rem;vertical-align:middle;margin-left:.4rem}

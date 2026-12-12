@@ -38,7 +38,7 @@ test("accepts the real queue timestamp precision and explicit nullable lifecycle
 test("accepts optional scheduler telemetry and typed job resources without inventing missing values", () => {
   assert.equal(snapshotSchema.parse(snapshot).scheduler, undefined);
   assert.equal(snapshotSchema.parse(snapshot).jobs[0].resources, undefined);
-  const value = { ...snapshot, scheduler: { mode: "shadow", available: true, reason: "Learning",
+  const value = { ...snapshot, scheduler: { mode: "fixed", available: true, reason: "Learning",
     updatedAt: snapshot.updatedAt, host }, jobs: [{ ...job, resources }] };
   assert.deepEqual(snapshotSchema.parse(value), value);
   assert.equal(snapshotSchema.safeParse({ ...value, scheduler: { ...value.scheduler, mode: "auto" } }).success, false);

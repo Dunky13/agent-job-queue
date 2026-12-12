@@ -447,19 +447,19 @@ struct RefreshTests {
         try check(telemetryPublishes == 0, "Scheduler acquisition timestamp alone does not republish unchanged data")
         telemetrySubscription.cancel()
         let change = scheduling.dispatch(.scheduling(.adaptive))
-        try check(change != nil && scheduling.isMutating && scheduling.dispatch(.scheduling(.shadow)) == nil,
+        try check(change != nil && scheduling.isMutating && scheduling.dispatch(.scheduling(.fixed)) == nil,
                   "Scheduling mutation reserves before I/O and rejects duplicate changes")
         await change?.value
         let commands = await schedulingFixture.commands
         try check(commands == [["scheduling", "adaptive"]] && scheduling.snapshot?.scheduler?.mode == .adaptive,
                   "Scheduling dispatch uses allowlisted mode and refreshes actual status")
-        telemetry.scheduler = QueueScheduler(mode: .fixed, available: false, reason: "Sampling failed", updatedAt: nil, host: nil)
+        telemetry.scheduler = QueueScheduler(mode: .adaptive, available: false, reason: "Sampling failed", updatedAt: nil, host: nil)
         await schedulingFixture.set(try JSONEncoder().encode(telemetry))
         await scheduling.refresh()
-        await scheduling.dispatch(.scheduling(.shadow))?.value
-        try check(scheduling.snapshot?.scheduler?.mode == .shadow, "Learning mode remains available without sampler")
+        await scheduling.dispatch(.scheduling(.fixed))?.value
+        try check(scheduling.snapshot?.scheduler?.mode == .fixed, "Fixed mode remains available without sampler")
         await scheduling.dispatch(.scheduling(.adaptive))?.value
-        try check(scheduling.error?.contains("Resource sampler unavailable") == true && scheduling.snapshot?.scheduler?.mode == .shadow,
+        try check(scheduling.error?.contains("Resource sampler unavailable") == true && scheduling.snapshot?.scheduler?.mode == .fixed,
                   "Unavailable adaptive mode reports failure and preserves confirmed mode")
         let olderData = try snapshot("2026-10-19T10:00:01Z")
         let unsupported = QueueStore(statusLoader: { olderData }, command: { _ in

@@ -395,7 +395,7 @@ func TestProfileUnicodeSearchAndLargePredictionsRemainSafe(t *testing.T) {
 	if metric(estimate["memoryBytes"]) <= 0 {
 		t.Fatal("Large prediction wrapped negative")
 	}
-	if allowed, _ := ResourceDecision(fixtureResourceHost(), estimate, nil, 2); allowed {
+	if allowed, _ := decideExtra(fixtureResourceHost(), estimate, nil); allowed {
 		t.Fatal("Machine-exceeding prediction authorized work")
 	}
 	if profileRoundedCPU(1.2345) != 1.234 {

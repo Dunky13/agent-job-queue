@@ -48,11 +48,9 @@ func schedulerCalls(t *testing.T, g *Gate) string {
 	return string(calls)
 }
 
-// A plugin-lane command the daemon already started counts in its lane's
-// running total. When its pending grant is dropped before the worker gets the
-// slot, the controller must grant it again rather than wait for lane capacity
-// it already holds.
-func TestControllerRegrantsStartedLaneCommandAfterGrantDrop(t *testing.T) {
+// A command the daemon already started within the limit needs no grant: the
+// floor is fixed mode, and the worker passes by the fixed rule.
+func TestControllerLeavesAStartedFloorCommandToTheDaemon(t *testing.T) {
 	g, snapshot, controller := laneControllerFixture(t, Object{"qa": fixtureLane("qa", 1, 1, 0, true, 0)}, true)
 	value := strings.Repeat("1", 32)
 	if e := WritePrivate(filepath.Join(g.State, "workloads", value+".json"), fixtureIdentity()); e != nil {
@@ -65,18 +63,18 @@ func TestControllerRegrantsStartedLaneCommandAfterGrantDrop(t *testing.T) {
 		t.Fatal(e)
 	}
 	decision := obj(obj(obj(state["jobs"])[value])["decision"])
-	if !boolean(decision["allowed"]) {
-		t.Fatalf("started lane command was not re-admitted: %v", decision)
+	if !boolean(decision["allowed"]) || decision["reason"] != "Within the parallel job limit" {
+		t.Fatalf("started floor command was not admitted: %v", decision)
 	}
 	admissions, e := ReadPrivate(filepath.Join(g.State, "resource-admissions.json"))
 	if e != nil {
 		t.Fatal(e)
 	}
-	if grant := obj(obj(admissions["grants"])[value]); grant == nil || mustInteger(grant["task_id"]) != 1 {
-		t.Fatalf("no grant for the started lane command: %v", admissions)
+	if grant := obj(obj(admissions["grants"])[value]); grant != nil {
+		t.Fatalf("a floor command was granted: %v", admissions)
 	}
 	if calls := schedulerCalls(t, g); strings.Contains(calls, "start") {
-		t.Fatalf("a running command was started again: %s", calls)
+		t.Fatalf("the controller started a floor command: %s", calls)
 	}
 }
 
@@ -120,7 +118,8 @@ func requireOnlyLeaseStarted(t *testing.T, g *Gate, leases Object, reserved stri
 }
 
 // Before the controller has a complete interval, a zero-reservation lease is
-// admitted and started; reserved leases and commands keep waiting.
+// admitted and started; reserved leases keep waiting. A command within the
+// limit needs no sample and is left to the daemon.
 func TestControllerStartsUnreservedLeaseBeforeHostInterval(t *testing.T) {
 	g, snapshot, controller := laneControllerFixture(t, leaseLanes(), false)
 	value := leaseLanesSnapshot(t, g, snapshot)
@@ -132,8 +131,8 @@ func TestControllerStartsUnreservedLeaseBeforeHostInterval(t *testing.T) {
 		t.Fatal("the first host sample reported a complete interval")
 	}
 	requireOnlyLeaseStarted(t, g, obj(state["leases"]), "Collecting a complete resource interval")
-	if decision := obj(obj(obj(state["jobs"])[value])["decision"]); boolean(decision["allowed"]) {
-		t.Fatalf("a command was admitted without a complete interval: %v", decision)
+	if decision := obj(obj(obj(state["jobs"])[value])["decision"]); decision["reason"] != "Within the parallel job limit" {
+		t.Fatalf("a command within the limit must not wait for an interval: %v", decision)
 	}
 }
 
@@ -177,9 +176,9 @@ func TestJobAndLeaseAdmissionShareHeadroom(t *testing.T) {
 		memoryBytes, cpu     float64
 		jobReason, leaseNote string
 	}{
-		{"fits", float64(8 * GiB), 1, float64(GiB), 1, "fits the current headroom", "fits the current headroom"},
+		{"fits", float64(8 * GiB), 1, float64(GiB), 1, "fits the headroom", "fits the current headroom"},
 		{"memory", float64(5 * GiB), 1, float64(GiB), 1, "peak memory headroom", "memory headroom for the lane reservation"},
-		{"cpu", float64(8 * GiB), 4.5, float64(GiB), 1, "predicted CPU headroom", "CPU headroom for the lane reservation"},
+		{"cpu", float64(8 * GiB), 5.5, float64(GiB), 1, "predicted CPU headroom", "CPU headroom for the lane reservation"},
 		{"pressure", float64(8 * GiB), 1, float64(GiB), 1, "memory pressure", "memory pressure"},
 		{"budget", float64(8 * GiB), 1, float64(15 * GiB), 1, "exceeds this machine's budget", "exceeds this machine's budget"},
 	} {
@@ -192,8 +191,8 @@ func TestJobAndLeaseAdmissionShareHeadroom(t *testing.T) {
 			}
 			prediction := fixturePrediction()
 			prediction["memoryBytes"], prediction["cpuCores"] = int64(entry.memoryBytes), entry.cpu
-			jobAllowed, jobReason := resourceDecision(host, prediction, active, 0, 4, held)
-			leaseAllowed, leaseReason := leaseDecision(host, entry.memoryBytes, entry.cpu, active, held)
+			jobAllowed, jobReason := resourceDecision(host, prediction, active, len(active), len(active), held, fixtureContext())
+			leaseAllowed, leaseReason := leaseDecision(host, entry.memoryBytes, entry.cpu, active, held, defaultResourceSettings())
 			if jobAllowed != leaseAllowed || jobAllowed != (entry.name == "fits") {
 				t.Fatalf("job %v %q, lease %v %q", jobAllowed, jobReason, leaseAllowed, leaseReason)
 			}

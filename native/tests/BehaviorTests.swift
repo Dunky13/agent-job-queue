@@ -213,7 +213,7 @@ struct BehaviorTests {
             (.drain(minutes: 120), ["drain", "--for", "120m"], "Draining for 2 hours. New jobs are not accepted; queued and running jobs are unaffected.", false),
             (.undrain, ["undrain", "--keep-paused"], "Drain removed. New jobs are accepted.", false),
             (.limit(3), ["limit", "3"], "Parallel job limit changed to 3.", false),
-            (.scheduling(.shadow), ["scheduling", "shadow"], "Scheduling changed to Learn only.", false)]
+            (.scheduling(.fixed), ["scheduling", "fixed"], "Scheduling changed to Fixed.", false)]
         for (action, arguments, notice, confirms) in sent {
             try check(action.command.arguments == arguments, "\(action.name) sends its controller arguments")
             try check(action.notice == notice, "\(action.name) shows its notice")

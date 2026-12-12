@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Adaptive admission keeps operator headroom, brakes on swap and never runs fewer jobs than the limit

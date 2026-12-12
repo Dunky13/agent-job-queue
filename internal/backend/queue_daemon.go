@@ -865,20 +865,11 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	if e != nil || len(argv) == 0 {
 		return nil, errors.New("Invalid private command")
 	}
-	configuration, e := SchedulingSettings(d.g)
-	if e != nil {
-		return nil, e
-	}
-	managed := configuration["mode"] == "adaptive"
-	state := "Queued"
-	if managed {
-		state = "Stashed"
-	}
 	next, validNext := integer(settings["next_id"])
 	if !validNext || next < 0 || next == math.MaxInt {
 		return nil, errors.New("Queue job ID space exhausted")
 	}
-	task := Object{"token": value, "path": payload["cwd"], "label": payload["label"], "priority": 0, "group": "default", "created_at": queueNow(), "status": Object{state: Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(next)+".log")}
+	task := Object{"token": value, "path": payload["cwd"], "label": payload["label"], "priority": 0, "group": "default", "created_at": queueNow(), "status": Object{"Queued": Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(next)+".log")}
 	if lane != defaultLaneName {
 		task["lane"] = lane
 	}
@@ -888,7 +879,6 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	}
 	e = d.store.enqueue(next, value, task, func() error {
 		payload["task_id"] = next
-		payload["resource_managed"] = managed
 		if e := WriteJobPayload(path, payload); e != nil {
 			return e
 		}
@@ -1145,6 +1135,13 @@ func (d *queueDaemon) tick() error {
 				}
 				continue
 			}
+			// A job an older build stashed for adaptive admission is simply waiting.
+			if name == "Stashed" {
+				if e = d.store.setWaiting(j, false); e != nil && !queueRowRefused(e) {
+					return e
+				}
+				name = "Queued"
+			}
 			if name == "Queued" {
 				waiting = append(waiting, j)
 			}
@@ -1187,9 +1184,6 @@ func (d *queueDaemon) tick() error {
 	if e != nil {
 		return e
 	}
-	if configuration["mode"] == "adaptive" {
-		return nil
-	}
 	sort.Slice(waiting, func(i, j int) bool {
 		laneA, _ := d.lane(taskLane(waiting[i].task), limit)
 		laneB, _ := d.lane(taskLane(waiting[j].task), limit)
@@ -1203,9 +1197,20 @@ func (d *queueDaemon) tick() error {
 		}
 		return waiting[i].id < waiting[j].id
 	})
+	// In adaptive mode the resource controller grants leases, which can reserve
+	// resources. A lease that shares the limit and has waited too long holds the
+	// next slot, so a stream of jobs cannot keep it waiting for ever.
+	blocked := false
 	for _, j := range waiting {
 		lane, _ := d.lane(taskLane(j.task), limit)
 		if !laneAdmissible(lane, count(lane.Name), sharing, limit) {
+			continue
+		}
+		if configuration["mode"] == "adaptive" && taskIsLease(j.task) {
+			blocked = blocked || lane.SharesLimit && leaseStarving(j.task, d.clock())
+			continue
+		}
+		if blocked && lane.SharesLimit {
 			continue
 		}
 		if taskIsLease(j.task) {

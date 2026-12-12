@@ -74,7 +74,7 @@ A waiting job or lease may start only when all hold:
 1. The queue is running (not paused).
 2. Its lane's running jobs plus held leases are below the lane's `concurrency`.
 3. If the lane `sharesLimit`, total running jobs plus held leases of all limit-sharing lanes are below the global parallel limit.
-4. Adaptive mode (when enabled): ordinary jobs keep today's resource admission. A lease is admitted by rules 1 through 3 plus its lane `reservation` fitting the current headroom; leases are never treated as "unfamiliar workloads that must run alone". Held lease reservations reduce headroom for every later admission.
+4. Adaptive mode (when enabled): ordinary jobs run up to the limit as in fixed mode and above it only when they are known and fit (see [adaptive scheduling](adaptive-scheduling.md)). A lease is admitted by rules 1 through 3 plus its lane `reservation` fitting the current headroom; leases are never treated as "unfamiliar workloads that must run alone". Held lease reservations reduce headroom for every later admission.
 
 Ordering: among candidates that may start, the highest lane priority wins; within a lane, queue order applies. `agent-heavy next <id>` and `last <id>` reorder within that item's lane only. Lanes of equal priority interleave by queue order (job ID order after reordering).
 
@@ -174,6 +174,7 @@ go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update
 - `phase` describes the lease: `Held`, `Waiting for lane capacity` (or the adaptive decision), or how it ended.
 - Held leases count in `queue.running` and queued leases in `queue.waiting`.
 - `queue.drainUntil` (an RFC 3339 UTC string) is present only while `agent-heavy drain` has closed intake, and `queue.drainError` (a string) only when the drain file cannot be trusted, which also closes intake. Both are absent otherwise. The Swift and dashboard consumers ignore them for now.
+- `scheduler.brake` is `{engaged, reason}`, the swap brake that holds jobs above the parallel limit, or `null` while the resource controller is unavailable. `scheduler.floorOverHeadroom` is `true` while running jobs leave less than the operator's headroom free; the jobs within the limit run regardless. `scheduler.mode` is `fixed` or `adaptive`. Older controllers omit these; consumers treat missing values as unknown.
 - `lanes` entries add `removed: true` for a removed lane that still has work. `plugins` entries add `warning`, which reports skipped hooks and dropped hook events.
 - Status from a daemon without lane support has no `lanes` or `plugins`; `agent-heavy status --json` then reports the default lane alone.
 - The live handover payload is unchanged (protocol 1). Setup no longer starts a live handover, so it waits for unfinished lane work and queued or held leases to finish or be released, as for any other job.

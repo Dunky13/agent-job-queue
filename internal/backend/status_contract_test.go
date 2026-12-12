@@ -69,7 +69,7 @@ func statusPrediction() Object {
 }
 
 func statusResources(mode string, jobs, leases Object) Object {
-	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 4294967296, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
+	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 4294967296, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
 }
 
 func statusScenarios() []statusScenario {
@@ -97,10 +97,17 @@ func statusScenarios() []statusScenario {
 			"2": statusCommand(statusQueuedToken, queued, 5),
 			"3": statusCommand("", queued, 2),
 		}}},
-		{name: "shadowLearning", consumer: true, mode: "shadow", resources: statusResources("shadow", Object{statusQueuedToken: Object{"prediction": Object{"memoryBytes": 1073741824, "cpuCores": 2.0, "durationSeconds": nil, "samples": 0, "familySamples": 0, "confidence": "unknown", "source": "prior"}, "observed": nil, "decision": nil}}, Object{}), snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{"2": statusCommand(statusQueuedToken, queued, 0)}}},
+		{name: "fixedLearning", consumer: true, mode: "fixed", resources: func() Object {
+			value := statusResources("fixed", Object{statusQueuedToken: Object{"prediction": Object{"memoryBytes": 1073741824, "cpuCores": 2.0, "durationSeconds": nil, "samples": 12, "familySamples": 12, "confidence": "high", "source": "variant"}, "observed": nil, "decision": Object{"allowed": true, "reason": "Within the parallel job limit"}}}, Object{})
+			value["brake"] = Object{"engaged": false, "reason": "Swap is calm"}
+			value["floorOverHeadroom"] = false
+			return value
+		}(), snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{"2": statusCommand(statusQueuedToken, queued, 0)}}},
 		{name: "olderController", consumer: true, mode: "adaptive", resources: func() Object {
 			value := statusResources("adaptive", Object{statusQueuedToken: Object{"prediction": Object{"memoryBytes": 1073741824, "cpuCores": 1.25, "durationSeconds": 10.5, "samples": 12, "confidence": "high", "source": "variant"}, "observed": nil, "decision": nil}}, Object{})
 			obj(value["host"])["cpuBusyCores"] = 0
+			delete(value, "brake")
+			delete(value, "floorOverHeadroom")
 			return value
 		}(), snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{"2": statusCommand(statusQueuedToken, Object{"Stashed": Object{}}, 0)}}},
 		{name: "receiptPhases", consumer: true, receipts: map[int]Object{1: {"token": statusRunningToken}, 3: {"token": statusQueuedToken}}, snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{
