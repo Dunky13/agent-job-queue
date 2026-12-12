@@ -105,7 +105,7 @@ struct AgentIntegrationSettings: View {
                                     .font(.headline).disabled(store.isBusy || runner.error != nil)
                                 Label(runner.configured ? "Instructions installed" : "Not configured by this app",
                                       systemImage: runner.configured ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption).foregroundStyle(runner.configured ? Theme.green : Color.secondary)
+                                    .font(.caption).foregroundStyle(runner.configured ? Theme.green : Theme.secondary)
                                 Text(runner.path ?? "Instruction path unavailable").font(.system(.caption, design: .monospaced))
                                     .foregroundStyle(Theme.secondary).textSelection(.enabled)
                                 if let error = runner.error {

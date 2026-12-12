@@ -118,7 +118,7 @@ final class QueueStartupMenuBarController: NSObject, NSMenuDelegate {
             detailText = text
             let label = NSTextField(wrappingLabelWithString: text)
             label.font = .menuFont(ofSize: NSFont.smallSystemFontSize)
-            label.textColor = .secondaryLabelColor
+            label.textColor = Theme.secondaryLabel
             label.frame.size.width = 340
             let height = max(24, label.sizeThatFits(NSSize(width: 340, height: CGFloat.greatestFiniteMagnitude)).height)
             label.frame = NSRect(x: 12, y: 8, width: 340, height: height)
