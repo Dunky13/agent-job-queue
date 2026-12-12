@@ -23,7 +23,10 @@ enum QueueStatusActivation: Equatable {
 
 struct QueueStatusPresentation {
     let title: String
+    /// The queue's own state, which the status pill words.
     let mark: QueueBrand.Mark
+    /// The status item's image: the attention mark also while the Mac runs over the headroom or the swap brake holds.
+    let icon: QueueBrand.Mark
     let accessibilityLabel: String
     init(snapshot: QueueSnapshot?, error: String?) {
         let running = snapshot?.queue.running ?? 0
@@ -40,7 +43,10 @@ struct QueueStatusPresentation {
         case .attention where untrustedDrain: "drain needs attention, "
         default: ""
         }
-        accessibilityLabel = "Agent Queue, \(state)\(running) running, \(waiting) waiting" + (error == nil ? "" : ", queue unavailable")
+        let pressure = error == nil ? snapshot?.scheduler?.notes.map { $0.text.lowercased() } ?? [] : []
+        icon = pressure.isEmpty ? mark : .attention
+        accessibilityLabel = (["Agent Queue, \(state)\(running) running, \(waiting) waiting"] + pressure).joined(separator: ", ")
+            + (error == nil ? "" : ", queue unavailable")
     }
 }
 
@@ -206,9 +212,9 @@ final class QueueMenuBarController: NSObject, QueueSurface {
             guard let self else { return }
             let presentation = QueueStatusPresentation(snapshot: snapshot, error: error)
             self.statusItem.button?.title = presentation.title
-            if self.mark != presentation.mark {
-                self.mark = presentation.mark
-                self.statusItem.button?.image = QueueBrand.image(presentation.mark)
+            if self.mark != presentation.icon {
+                self.mark = presentation.icon
+                self.statusItem.button?.image = QueueBrand.image(presentation.icon)
             }
             self.statusItem.button?.setAccessibilityLabel(presentation.accessibilityLabel)
             self.statusItem.button?.toolTip = presentation.accessibilityLabel

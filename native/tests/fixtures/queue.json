@@ -20,8 +20,13 @@
       "resources": {
         "decision": null,
         "learning": {
+          "features": [
+            "flag:--headed",
+            "scope:subset"
+          ],
           "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "label": "Browser tests",
+          "operation": "browser-tests",
           "reason": "Operator shared these job families"
         },
         "observed": {
@@ -231,6 +236,7 @@
       "totalMemoryBytes": 17179869184
     },
     "mode": "adaptive",
+    "overHeadroom": "memory",
     "reason": "Fixture resource controller",
     "updatedAt": "2026-10-19T10:00:00Z"
   },

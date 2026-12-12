@@ -388,6 +388,13 @@ func (c *profileCollection) read(db profileSQL, requests []profileRequest, famil
 		// Each job owns its map because live process sampling raises its reservation.
 		c.predictions[i] = maps.Clone(estimates[key])
 		c.matches[i] = maps.Clone(matches[family])
+		// The job's own operation and parameters, so its row shows what learning tags it with.
+		if operation := text(request.description["learningOperation"]); operation != "" {
+			c.matches[i]["operation"] = operation
+		}
+		if len(candidate) > 0 {
+			c.matches[i]["features"] = candidate
+		}
 	}
 	return nil
 }

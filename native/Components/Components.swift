@@ -100,72 +100,133 @@ struct Meter: View {
     }
 }
 
-/// Memory and CPU use of the Mac, with the pressure as the memory colour.
-struct HostMeters: View {
-    let host: HostResources
-    /// The scheduler's own words on the measurements, read after them by VoiceOver.
-    var reason = ""
-
-    var body: some View {
-        HStack(spacing: Theme.space2) {
-            Text("Memory")
-            Meter(fraction: 1 - Double(host.availableMemoryBytes) / Double(max(host.totalMemoryBytes, 1)),
-                  tint: ["normal": Theme.green, "warning": Theme.orange, "critical": Theme.red][host.memoryPressure] ?? Theme.secondary)
-            Text("\(resourceBytes(host.availableMemoryBytes)) free")
-            Spacer(minLength: Theme.space2)
-            Text("CPU")
-            Meter(fraction: host.cpuBusyCores / Double(max(host.cpuCores, 1)), tint: .accentColor)
-            Text("\(host.cpuBusyCores.formatted(.number.precision(.fractionLength(1))))/\(host.cpuCores)")
-        }
-        .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel([host.summary, reason].filter { !$0.isEmpty }.joined(separator: ". "))
+/// The memory pressure as a word in its status colour.
+func pressureWords(_ pressure: String) -> (String, Color) {
+    switch pressure {
+    case "normal": ("Pressure normal", Theme.green)
+    case "warning": ("Pressure high", Theme.orange)
+    case "critical": ("Pressure critical", Theme.red)
+    default: ("Pressure \(pressure)", Theme.secondary)
     }
 }
 
-/// The queue's state in one capsule: running, paused, draining or unavailable, with the counts.
+/// Memory and CPU use of the Mac, with the pressure as the memory colour and, while it is not normal, a word,
+/// and the app using the most while the Mac is short.
+struct HostMeters: View {
+    let scheduler: QueueScheduler
+
+    var body: some View {
+        if let host = scheduler.host {
+            VStack(alignment: .leading, spacing: Theme.space1) {
+                // One row where it fits, as in the window; stacked in the panel, so nothing is cut off.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.space2) { memory(host); Spacer(minLength: Theme.space2); cpu(host) }
+                    Grid(alignment: .leading, horizontalSpacing: Theme.space2, verticalSpacing: Theme.space1) {
+                        GridRow { memory(host) }
+                        GridRow { cpu(host) }
+                    }
+                }
+                if let hog = scheduler.hogs?.first {
+                    Text("Using the most: \(hog.name) \(resourceBytes(hog.memoryBytes))")
+                }
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([host.summary, scheduler.hogs?.first.map { "Using the most: \($0.name) \(resourceBytes($0.memoryBytes))" }, scheduler.reason]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
+        }
+    }
+
+    @ViewBuilder private func memory(_ host: HostResources) -> some View {
+        let (word, color) = pressureWords(host.memoryPressure)
+        Text("Memory")
+        Meter(fraction: 1 - Double(host.availableMemoryBytes) / Double(max(host.totalMemoryBytes, 1)),
+              tint: color)
+        HStack(spacing: 0) {
+            Text("\(resourceBytes(host.availableMemoryBytes)) free")
+            if host.memoryPressure != "normal" { Text(" · \(word.lowercased())").foregroundStyle(color) }
+        }
+    }
+
+    @ViewBuilder private func cpu(_ host: HostResources) -> some View {
+        Text("CPU")
+        Meter(fraction: host.cpuBusyCores / Double(max(host.cpuCores, 1)), tint: .accentColor)
+        Text(cpuLoad(host.cpuBusyCores, of: host.cpuCores))
+    }
+}
+
+/// The queue's state in one capsule: paused, draining or unavailable as a word, the counts, and the pressure
+/// notes as one button that opens System, where they are explained.
 struct StatusPill: View {
     let snapshot: QueueSnapshot?
     let error: String?
+    /// Opens System; nil shows the notes as text.
+    var openSystem: (() -> Void)?
 
     var body: some View {
         let mark = QueueStatusPresentation(snapshot: snapshot, error: error).mark
-        let (word, color): (String, Color) = switch mark {
+        // Running needs no word: the green dot and "3 running" say it.
+        let (word, color): (String?, Color) = switch mark {
         case .attention: (error == nil ? StatusWord.drainAttention : StatusWord.unavailable, Theme.red)
         case .paused: (StatusWord.paused, Theme.orange)
         case .draining: (StatusWord.draining, Theme.orange)
-        case .running: (StatusWord.running, Theme.green)
+        case .running: (nil, Theme.green)
         case .idle: (StatusWord.idle, Theme.secondary)
         }
-        HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(word).fontWeight(.medium)
-            if let queue = snapshot?.queue, error == nil {
-                Text("\(queue.running) running · \(queue.waiting) waiting")
-                    .foregroundStyle(Theme.secondary).contentTransition(.numericText())
-                ForEach(snapshot?.scheduler?.notes ?? [], id: \.text) { note in
-                    Text(note.text).fontWeight(.medium).foregroundStyle(Theme.orange).help(note.detail)
-                }
-            }
+        let notes = error == nil ? snapshot?.scheduler?.notes ?? [] : []
+        // The notes sit beside the capsule where they fit, as in the window, and under it in the panel.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.space2) { capsule(word: word, color: color); pressure(notes) }
+            VStack(alignment: .leading, spacing: Theme.space1) { capsule(word: word, color: color); pressure(notes) }
         }
         .font(.caption.monospacedDigit())
+        .accessibilityElement(children: .contain)
+    }
+
+    private func capsule(word: String?, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            if let word { Text(word).fontWeight(.medium) }
+            if let snapshot, error == nil {
+                Text("\(activeText(snapshot.jobs)) · \(snapshot.jobs.filter(\.isWaiting).count) waiting")
+                    .foregroundStyle(Theme.secondary).contentTransition(.numericText())
+            }
+        }
+        .lineLimit(1)
         .padding(.horizontal, Theme.space2).padding(.vertical, 3)
         .background(Capsule().fill(.quaternary.opacity(0.6)))
         .queueMotion(snapshot?.queue)
         .accessibilityElement(children: .combine)
     }
+
+    @ViewBuilder private func pressure(_ notes: [SchedulerNote]) -> some View {
+        if !notes.isEmpty {
+            let text = notes.map(\.text).joined(separator: " · ")
+            let detail = notes.map(\.detail).joined(separator: " ")
+            if let openSystem {
+                Button(action: openSystem) {
+                    HStack(spacing: 2) { Text(text); Image(systemName: "chevron.right").imageScale(.small) }
+                        .fontWeight(.medium).foregroundStyle(Theme.orange).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("\(detail) Opens System.")
+                .accessibilityLabel(text).accessibilityHint("Opens System")
+            } else {
+                Text(text).fontWeight(.medium).foregroundStyle(Theme.orange).help(detail)
+            }
+        }
+    }
 }
 
-/// A list section's title with a one-line subtitle and a count.
+/// A list section's title with an optional one-line subtitle and a count.
 struct SectionHeader: View {
     let title: String
-    let subtitle: String
+    var subtitle = ""
     var count: Int?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
             Text(title).font(.headline).foregroundStyle(.primary)
-            Text(subtitle).font(.caption).foregroundStyle(Theme.secondary)
+            if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(Theme.secondary) }
             Spacer()
             if let count { Text(String(count)).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).contentTransition(.numericText()) }
         }
@@ -204,15 +265,24 @@ struct EmptyState: View {
     }
 }
 
-/// A trailing row action: an icon with help text and an accessible name.
+/// A trailing row action: an icon with help text and an accessible name, and the phone's short label beside it
+/// when it has one.
 struct RowAction: View {
     let title: String
     let symbol: String
+    /// The visible label, as the dashboard words it ("Run next"); nil leaves the icon alone, as for paging.
+    var label: String?
     var role: ButtonRole?
     let action: () -> Void
 
     var body: some View {
-        Button(role: role, action: action) { Image(systemName: symbol).frame(width: 22, height: 22).contentShape(Rectangle()) }
+        Button(role: role, action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                if let label { Text(label).font(.caption) }
+            }
+            .frame(minWidth: 22, minHeight: 22).contentShape(Rectangle())
+        }
             .buttonStyle(.borderless)
             .foregroundStyle(role == .destructive ? AnyShapeStyle(Theme.red) : AnyShapeStyle(Theme.secondary))
             .help(title).accessibilityLabel(title)
@@ -246,6 +316,12 @@ struct ClickableRow<Content: View, Actions: View>: View {
             .buttonStyle(RowPressStyle())
             .help(help)
             actions
+            // A faint chevron at the row's end says it opens something before the pointer finds it; it opens it too.
+            Button(action: action) {
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    .frame(width: 14, height: 22).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(help).accessibilityHidden(true)
         }
         .padding(.horizontal, Theme.space2).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(Theme.rowFill(hovering: hovering, selected: selected)))
@@ -276,7 +352,7 @@ struct PageHeader<Accessory: View>: View {
             VStack(alignment: .leading, spacing: Theme.space1) {
                 // The window title is hidden, so this is the page's only title.
                 Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.callout).foregroundStyle(Theme.secondary)
+                if !subtitle.isEmpty { Text(subtitle).font(.callout).foregroundStyle(Theme.secondary) }
             }
             Spacer(minLength: Theme.space3)
             accessory

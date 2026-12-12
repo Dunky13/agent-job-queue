@@ -162,8 +162,10 @@ struct LearningGroupRow: View {
         } content: {
             LearningGroupSummary(profile: profile)
         } actions: {
+            // Labelled as on the phone, so the button says what it adds to.
             RowAction(title: picked ? "Remove from merge selection" : "Add to merge selection",
-                      symbol: picked ? "checkmark.circle.fill" : "plus.circle") { store.toggleMergeItem(item) }
+                      symbol: picked ? "checkmark.circle.fill" : "plus.circle",
+                      label: picked ? "Remove from merge selection" : "Add to merge selection") { store.toggleMergeItem(item) }
                 .disabled(store.isLoading || store.isMutating)
         }
         .draggable(LearningDrag.group(profile.id))

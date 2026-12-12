@@ -103,11 +103,14 @@ type Decision struct {
 	Reason  string `json:"reason"`
 }
 
-// Learning names the learned workload behind a prediction.
+// Learning names the learned workload behind a prediction, with the job's
+// learned operation and parameter features when it has them.
 type Learning struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Reason string `json:"reason"`
+	Features  []string `json:"features,omitempty"`
+	ID        string   `json:"id"`
+	Label     string   `json:"label"`
+	Operation string   `json:"operation,omitempty"`
+	Reason    string   `json:"reason"`
 }
 
 // Observation is what the controller has measured of a running job.
@@ -135,18 +138,20 @@ type Prediction struct {
 
 // Scheduler is the resource controller's published status. Brake is null while
 // the controller is unavailable. FloorOverHeadroom is true while the jobs the
-// parallel limit guarantees leave less than the operator's headroom free.
+// parallel limit guarantees leave less than the operator's headroom free;
+// OverHeadroom then names the resource: memory, cpu or both.
 type Scheduler struct {
 	Available         bool   `json:"available"`
 	Brake             *Brake `json:"brake"`
 	FloorOverHeadroom bool   `json:"floorOverHeadroom"`
 	// Hogs is omitted unless the Mac is short of resources; an empty list then
 	// means no app is large enough to name.
-	Hogs      []Hog   `json:"hogs,omitzero"`
-	Host      *Host   `json:"host"`
-	Mode      string  `json:"mode"`
-	Reason    string  `json:"reason"`
-	UpdatedAt *string `json:"updatedAt"`
+	Hogs         []Hog   `json:"hogs,omitzero"`
+	Host         *Host   `json:"host"`
+	Mode         string  `json:"mode"`
+	OverHeadroom string  `json:"overHeadroom,omitempty"`
+	Reason       string  `json:"reason"`
+	UpdatedAt    *string `json:"updatedAt"`
 }
 
 // Brake is the swap brake. While Engaged, no job starts above the parallel

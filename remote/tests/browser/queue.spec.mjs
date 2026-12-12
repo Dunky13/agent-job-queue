@@ -180,13 +180,33 @@ test("the Go snapshot renders with the Mac app's status words, durations and tag
   await expect(page.locator("#error")).toBeHidden();
   // Held leases count as running, so the command and the lease make two.
   await expect(page.locator("#running-count")).toHaveText("2");
-  await expect(page.locator("#status-pill")).toHaveText(/Running2 running · 1 waitingOver headroomSwap brake/);
-  await expect(row(page, 1).locator(".row-detail")).toContainText(/Running · .+, over ~1m · 1 GiB of est\. 2 GiB/);
-  await expect(row(page, 1).locator(".chip")).toHaveText(["Browser tests", "Example", "main"]);
+  // The pill counts the Running list by kind, and its pressure notes are one link to System.
+  await expect(page.locator("#status-pill")).toHaveText("1 running · 1 lease · 1 waitingOver headroom · Swap brake ›");
+  await expect(page.locator("#status-pill a")).toHaveAttribute("href", "#system");
+  await expect(page.locator("#host-meters")).toContainText("2.5/8 cores");
+  await expect(page.locator("#host-meters")).toContainText("Using the most: Docker 4 GiB");
+  // A running job's word is for screen readers only; the section and its mark already say it.
+  await expect(row(page, 1).locator(".row-detail")).toContainText(/^Running, \d.+, over ~1m · 1 GiB of est\. 2 GiB$/);
+  await expect(row(page, 1).locator(".row-detail .visually-hidden")).toHaveText("Running, ");
+  await expect(row(page, 1).locator(".chip")).toHaveText(["Browser tests", "flag:--headed", "scope:subset", "Example", "main"]);
   await expect(row(page, 4).locator(".row-detail")).toContainText("Leased");
   await expect(row(page, 4).locator(".chip")).toHaveText(["qa", "Lease"]);
   await expect(row(page, 2).locator(".row-detail")).toHaveText("Waiting for memory headroom · est. 2 GiB");
   await expect(page.locator("#finished-jobs")).toContainText("Failed (exit 7) · ran 1m · finished");
+  // The advice is for limit 2; this queue runs at 1, so no stale hint shows.
+  await expect(page.locator("#advice-hint")).toBeHidden();
+});
+
+test("a long waiting list folds, so Finished stays in reach", async ({ page, queueFixture }) => {
+  const queued = golden.jobs.find((job) => job.state === "queued");
+  const jobs = [...golden.jobs, ...[1, 2, 3, 4, 5, 6].map((index) => ({ ...queued, id: 100 + index, queuePosition: index + 1 }))];
+  await queueFixture.update({ snapshot: { ...golden, jobs, queue: { ...golden.queue, waiting: 7 } } });
+  await page.goto("/");
+  await expect(page.locator("#waiting-count")).toHaveText("7");
+  await expect(page.locator("#waiting-jobs > .row")).toHaveCount(5);
+  await page.getByRole("button", { name: "Show 2 more waiting", exact: true }).click();
+  await expect(page.locator("#waiting-jobs > .row")).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "Show fewer", exact: true })).toBeFocused();
 });
 
 test("missing telemetry remains unavailable and hides mode changes", async ({ page, queueFixture }) => {

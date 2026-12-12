@@ -92,7 +92,7 @@ struct AppShell: View {
 
     @ViewBuilder private var content: some View {
         switch shell.destination {
-        case .queue: QueueSection(store: store, navigation: navigation, app: routes)
+        case .queue: QueueSection(store: store, navigation: navigation, settings: settingsStore, app: routes)
         case .learning: LearningSection(store: learningStore)
         case .system: SystemSection(store: store, settings: settingsStore, openScheduling: { shell.destination = .scheduling })
         case .general: GeneralSettings(store: settingsStore, desktop: routes.desktop)

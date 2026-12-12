@@ -47,7 +47,8 @@ struct SystemSection: View {
             } else {
                 Text("Host measurements unavailable.").font(.callout).foregroundStyle(Theme.secondary)
             }
-            if !scheduler.reason.isEmpty {
+            // Only while the controller is unavailable or still collecting: otherwise the brake and the notice say it.
+            if !scheduler.available, !scheduler.reason.isEmpty {
                 // Labelled, so the controller's word on this moment is not read as the 7-day advice.
                 HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
                     Text("Scheduler now").font(.callout.weight(.medium))
@@ -122,14 +123,6 @@ struct SystemSection: View {
         Button(title, action: openScheduling).linkStyle().font(.caption)
     }
 
-    private func pressureWords(_ pressure: String) -> (String, Color) {
-        switch pressure {
-        case "normal": ("Pressure normal", Theme.green)
-        case "warning": ("Pressure high", Theme.orange)
-        case "critical": ("Pressure critical", Theme.red)
-        default: ("Pressure \(pressure)", Theme.secondary)
-        }
-    }
     private func adviceWord(_ action: QueueAdvice.Action) -> String {
         switch action { case .raise: "Raise"; case .lower: "Lower"; case .keep: "Keep" }
     }

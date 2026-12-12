@@ -20,7 +20,11 @@ const identitySchema = z.string().regex(/^[0-9a-f]{64}$/);
 const labelSchema = z.string().min(1).max(120);
 const resourcesSchema = z.object({
   prediction: predictionSchema,
-  learning: z.object({ id: identitySchema, label: labelSchema, reason: z.string().max(4096) }).optional(),
+  learning: z.object({
+    id: identitySchema, label: labelSchema, reason: z.string().max(4096),
+    // The job's own learned operation and parameters; absent from controllers that predate them.
+    operation: z.string().max(32).optional(), features: z.array(z.string().max(64)).max(32).optional(),
+  }).optional(),
   observed: z.object({
     memoryBytes: integer.nonnegative(), peakMemoryBytes: integer.nonnegative(), cpuSeconds: nonnegative,
     cpuCores: nonnegative, durationSeconds: nonnegative, samples: integer.nonnegative(), complete: z.boolean(),
@@ -79,6 +83,7 @@ export const snapshotSchema = z.object({
     // Absent from controllers that predate the swap brake.
     brake: z.object({ engaged: z.boolean(), reason: z.string() }).nullable().optional(),
     floorOverHeadroom: z.boolean().optional(),
+    overHeadroom: z.literal(["memory", "cpu", "both"]).optional(),
   }).optional(),
   lanes: z.array(laneSchema).max(512).optional(),
   plugins: z.array(pluginSchema).max(64).optional(),

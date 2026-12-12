@@ -5,11 +5,12 @@ import SwiftUI
 struct QueueSection: View {
     @ObservedObject var store: QueueStore
     @ObservedObject var navigation: QueueNavigation
+    @ObservedObject var settings: QueueSettingsStore
     let app: QueueAppRoutes
 
     var body: some View {
         VStack(spacing: 0) {
-            QueueControls(store: store)
+            QueueControls(store: store, settings: settings, openSystem: { app.show(.system) })
             Divider()
             if store.snapshot == nil {
                 VStack(spacing: Theme.space3) {
@@ -54,20 +55,23 @@ struct ConfirmationOverlay: View {
     }
 }
 
-/// The three lists, each with a one-line subtitle.
+/// The three lists. Past a few waiting jobs the rest fold away, so Finished and its failures stay in reach.
 struct QueueJobList: View {
     @ObservedObject var store: QueueStore
     @ObservedObject var navigation: QueueNavigation
     let app: QueueAppRoutes
+    @State private var showsAllWaiting = false
+    static let waitingPreview = 5
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 Group {
                     QueueErrorBanner(store: store).padding(.top, Theme.space2)
                     QueueBanners(store: store)
                 }.padding(.horizontal, Theme.space2)
-                header("Running", "Jobs running now", store.running.count)
+                header("Running", "", store.running.count)
                 if store.running.isEmpty {
                     empty(symbol: store.isPaused ? "pause.circle" : "play.circle",
                         title: store.isPaused ? "Queue paused" : "Nothing running",
@@ -82,8 +86,13 @@ struct QueueJobList: View {
                 if store.waiting.isEmpty {
                     empty(symbol: "clock", title: "Nothing waiting", message: "Jobs wait here while the queue is full or paused.")
                 }
-                ForEach(store.waiting) { row($0).id("waiting-\($0.id)") }
-                header("Finished", "Newest first", store.finished.count)
+                let waiting = store.waiting
+                ForEach(showsAllWaiting ? waiting : Array(waiting.prefix(Self.waitingPreview))) { row($0).id("waiting-\($0.id)") }
+                if waiting.count > Self.waitingPreview {
+                    Button(showsAllWaiting ? "Show fewer" : "Show \(waiting.count - Self.waitingPreview) more waiting") { showsAllWaiting.toggle() }
+                        .linkStyle().font(.caption).padding(.horizontal, Theme.space2).padding(.vertical, Theme.space1)
+                }
+                header("Finished", "Newest first", store.finished.count).id(QueueNavigation.finished)
                 if store.finished.isEmpty {
                     empty(symbol: "checkmark.circle", title: "Nothing finished yet", message: "Jobs appear here with their outcome once they end.")
                 }
@@ -92,6 +101,17 @@ struct QueueJobList: View {
             .padding(.horizontal, Theme.space4).padding(.bottom, Theme.space3)
             .queueMotion(store.snapshot?.jobs.map(\.id))
         }
+        .onAppear { reveal(proxy) }
+        .onChange(of: navigation.reveal) { reveal(proxy) }
+        }
+    }
+
+    /// Scrolls once to the section the panel asked for.
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard let target = navigation.reveal else { return }
+        navigation.reveal = nil
+        // After this layout pass, so a list that has just appeared has its rows to scroll to.
+        DispatchQueue.main.async { withAnimation { proxy.scrollTo(target, anchor: .top) } }
     }
 
     private func header(_ title: String, _ subtitle: String, _ count: Int) -> some View {
@@ -113,14 +133,16 @@ struct QueueJobList: View {
 /// The queue's state and controls above the lists: parallel limit, scheduling, drain and refresh.
 struct QueueControls: View {
     @ObservedObject var store: QueueStore
+    @ObservedObject var settings: QueueSettingsStore
+    let openSystem: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
             // Stacked, so the controls fit beside an open inspector.
             status
             controls
-            if let scheduler = store.snapshot?.scheduler, let host = scheduler.host {
-                HostMeters(host: host, reason: scheduler.reason)
+            if let scheduler = store.snapshot?.scheduler, scheduler.host != nil {
+                HostMeters(scheduler: scheduler)
             } else if store.snapshot != nil, store.snapshot?.scheduler == nil {
                 Text("Resource monitoring unavailable. Update the queue controller to enable scheduling controls.")
                     .font(.caption).foregroundStyle(Theme.secondary)
@@ -129,7 +151,7 @@ struct QueueControls: View {
         .padding(.horizontal, Theme.space5).padding(.vertical, Theme.space3)
     }
 
-    private var status: some View { StatusPill(snapshot: store.snapshot, error: store.error).fixedSize() }
+    private var status: some View { StatusPill(snapshot: store.snapshot, error: store.error, openSystem: openSystem).fixedSize() }
 
     /// Menus apply on selection. They are disabled while an action runs, so no choice is silently refused.
     private var controls: some View {
@@ -146,6 +168,11 @@ struct QueueControls: View {
                 .fixedSize()
                 .help("Hold new jobs back for a while, for example before an update or a restart. Queued and running jobs continue, and intake reopens on its own when the time is up.")
                 .accessibilityLabel("Drain queue").accessibilityIdentifier("queue.drain")
+                // The 7-day advice, in sight where the limit is changed; System has its reasons.
+                if let hint = adviceHint(settings.advice, limit: store.snapshot?.queue.limit) {
+                    Text(hint).foregroundStyle(Theme.orange).help(settings.advice?.reason ?? "").fixedSize()
+                        .accessibilityLabel("\(hint). \(settings.advice?.reason ?? "")")
+                }
             }
             .pickerStyle(.menu).controlSize(.small).font(.caption)
             .disabled(store.snapshot == nil || store.actionsDisabled)

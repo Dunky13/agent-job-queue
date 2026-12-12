@@ -22,6 +22,8 @@ struct JobRowContent: View {
             }
         }
         .accessibilityElement(children: .combine)
+        // The detail line leaves the word out for a plain running job; VoiceOver still hears it.
+        .accessibilityValue(job.statusLabel == StatusWord.running ? StatusWord.running : "")
     }
 
     /// Running: elapsed time and memory against the prediction. Waiting: why it waits.
@@ -30,9 +32,11 @@ struct JobRowContent: View {
         let prediction = job.resources?.prediction
         if job.isRunning {
             HStack(spacing: Theme.space1) {
-                Text(job.statusLabel).foregroundStyle(job.color)
+                // Under Running, beside its green glyph, a running job need not say Running again; Paused or Leased differ.
+                let word = job.statusLabel == StatusWord.running ? nil : job.statusLabel
+                if let word { Text(word).foregroundStyle(job.color) }
                 if let start = job.startedAt.flatMap(parseDate) {
-                    Text("·")
+                    if word != nil { Text("·") }
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let elapsed = max(0, context.date.timeIntervalSince(start))
                         if let expected = prediction?.durationSeconds, elapsed > expected {
@@ -44,7 +48,7 @@ struct JobRowContent: View {
                     }
                 }
                 if let observed = job.resources?.observed {
-                    Text("·")
+                    if word != nil || job.startedAt.flatMap(parseDate) != nil { Text("·") }
                     Text("\(resourceBytes(observed.memoryBytes))\(prediction.map { " of est. \(resourceBytes($0.memoryBytes))" } ?? "")")
                 }
             }
@@ -90,16 +94,16 @@ struct QueueJobRow: View {
 
     @ViewBuilder private var actions: some View {
         if allowed(.next(job)) {
-            RowAction(title: "Run job \(job.id) next", symbol: "arrow.up.to.line") { navigation.perform(.next(job), in: store) }
+            RowAction(title: "Run job \(job.id) next", symbol: "arrow.up.to.line", label: "Run next") { navigation.perform(.next(job), in: store) }
         }
         if allowed(.start(job)) {
-            RowAction(title: "Start job \(job.id) now", symbol: "play") { navigation.perform(.start(job), in: store) }
+            RowAction(title: "Start job \(job.id) now", symbol: "play", label: "Start now") { navigation.perform(.start(job), in: store) }
         }
         if allowed(.cancel(job)) {
-            RowAction(title: "Cancel job \(job.id)", symbol: "xmark.circle", role: .destructive) { navigation.perform(.cancel(job), in: store) }
+            RowAction(title: "Cancel job \(job.id)", symbol: "xmark.circle", label: "Cancel", role: .destructive) { navigation.perform(.cancel(job), in: store) }
         }
         if !job.isRunning && !job.isWaiting && !job.logPath.isEmpty {
-            RowAction(title: "Open the log of job \(job.id)", symbol: "doc.text") { app.desktop(.open(URL(fileURLWithPath: job.logPath))) }
+            RowAction(title: "Open the log of job \(job.id)", symbol: "doc.text", label: "Open log") { app.desktop(.open(URL(fileURLWithPath: job.logPath))) }
         }
     }
 

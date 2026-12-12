@@ -447,6 +447,19 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
                   "The status pill says when the floor runs over the headroom and when the swap brake is engaged")
         let fixed = QueueScheduler(mode: .fixed, available: true, reason: "", updatedAt: nil, host: nil, brake: scheduler.brake, floorOverHeadroom: false)
         try check(fixed.notes.isEmpty && other != fixed, "The brake only shows in adaptive mode, and a calm floor shows nothing")
+        let pressed = QueueStatusPresentation(snapshot: snapshot, error: nil)
+        try check(scheduler.overHeadroom == "memory" && pressed.mark == .running && pressed.icon == .attention
+            && pressed.accessibilityLabel.hasSuffix(", over headroom, swap brake"),
+                  "The status item shows attention and says why while the floor is over the headroom or the brake holds")
+        var calm = snapshot
+        calm.scheduler = fixed
+        try check(QueueStatusPresentation(snapshot: calm, error: nil).icon == QueueStatusPresentation(snapshot: calm, error: nil).mark,
+                  "Without pressure the status item keeps the queue's own mark")
+    }
+    if let learned = snapshot.jobs.first(where: { $0.resources?.learning != nil }) {
+        try check(learned.tags.prefix(3) == ["Browser tests", "flag:--headed", "scope:subset"],
+                  "A row shows its learned group, then its parameters; an operation its label already names is left out: \(learned.tags)")
+        try check(activeText(snapshot.jobs) == "1 running · 1 lease", "The pill counts the Running list by kind: \(activeText(snapshot.jobs))")
     }
     var older = snapshot
     older.lanes = nil
@@ -462,6 +475,18 @@ private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil) -> Queue
 }
 
 func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
+    func finished(_ id: Int, exitCode: Int, minutesAgo: Double) -> QueueJob {
+        QueueJob(id: id, state: "done", title: "Job \(id)", project: "", branch: "", directory: "", executable: "test", priority: 0,
+            queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: Date().addingTimeInterval(-minutesAgo * 60).ISO8601Format(),
+            exitCode: exitCode, logPath: "", canReorder: false, canCancel: false, phase: "Done")
+    }
+    try check(MenuBarPanelView.recentFailures([finished(1, exitCode: 137, minutesAgo: 5), finished(2, exitCode: 0, minutesAgo: 5),
+                                               finished(3, exitCode: 7, minutesAgo: 90), finished(4, exitCode: 143, minutesAgo: 59)]) == 2,
+              "The panel counts failures of the last hour, not successes or older failures")
+    var tagged = stateJob(1, "running")
+    tagged.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0, confidence: "low", source: "family"),
+        observed: nil, decision: nil, learning: JobLearningReference(id: "a", label: "Go build", reason: "", operation: "tests", features: ["flag:--race"]))
+    try check(tagged.tags == ["Go build", "tests", "flag:--race", "Fixture", "main"], "A row shows its learned operation and parameters: \(tagged.tags)")
     try check(["running", "paused", "held"].allSatisfy { stateJob(1, $0).isRunning }, "The daemon's active states are active jobs")
     let symbols = ["running", "held", "paused", "done", "released", "cancelled", "expired", "dropped"].map { stateJob(1, $0).symbol }
     try check(symbols == ["play.fill", "play.fill", "pause.fill", "checkmark.circle", "checkmark.circle", "xmark.circle", "xmark.circle", "xmark.circle"]

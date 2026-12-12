@@ -544,7 +544,7 @@ func (c *Controller) Tick() (Object, error) {
 		if e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), admissions); e != nil {
 			return nil, e
 		}
-		value := c.status(configuration, host, Object{}, learningRevision, false, false, false, "Learning changed during collection; waiting for fresh predictions")
+		value := c.status(configuration, host, Object{}, learningRevision, false, false, "", "Learning changed during collection; waiting for fresh predictions")
 		if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), value); e != nil {
 			return nil, e
 		}
@@ -554,7 +554,7 @@ func (c *Controller) Tick() (Object, error) {
 	if !available {
 		reason = "Collecting a complete resource interval"
 	}
-	value := c.status(configuration, host, jobs, learningRevision, available, admissionReady, floorOverHeadroom(host, len(active) > 0, settings), reason)
+	value := c.status(configuration, host, jobs, learningRevision, available, admissionReady, overHeadroom(host, len(active) > 0, settings), reason)
 	value["leases"] = leaseDecisions
 	if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), value); e != nil {
 		return nil, e
@@ -1055,9 +1055,12 @@ func (c *Controller) admitLeasesWithoutHost() (Object, error) {
 func unknownReservation() Object {
 	return Object{"prediction": Object{"memoryBytes": GiB, "cpuCores": 2.0}, "observed": Object{}}
 }
-func (c *Controller) status(configuration, host, jobs Object, revision int, available, ready, over bool, reason string) Object {
+func (c *Controller) status(configuration, host, jobs Object, revision int, available, ready bool, over, reason string) Object {
 	brake := Object{"engaged": c.brake.engaged, "reason": c.brake.reason}
-	value := Object{"mode": configuration["mode"], "generation": configuration["generation"], "boot": c.boot, "sampledAt": resourceNow(), "updatedAt": time.Now().UTC().Format(time.RFC3339Nano), "learningRevision": revision, "available": available, "admissionReady": ready, "brake": brake, "floorOverHeadroom": over, "reason": reason, "host": host, "jobs": jobs}
+	value := Object{"mode": configuration["mode"], "generation": configuration["generation"], "boot": c.boot, "sampledAt": resourceNow(), "updatedAt": time.Now().UTC().Format(time.RFC3339Nano), "learningRevision": revision, "available": available, "admissionReady": ready, "brake": brake, "floorOverHeadroom": over != "", "reason": reason, "host": host, "jobs": jobs}
+	if over != "" {
+		value["overHeadroom"] = over
+	}
 	if c.hogs != nil {
 		value["hogs"] = c.hogs
 	}
@@ -1068,7 +1071,26 @@ func (c *Controller) status(configuration, host, jobs Object, revision int, avai
 // than the operator's headroom free. The floor runs anyway, so this says what
 // the operator would otherwise not see.
 func floorOverHeadroom(host Object, running bool, settings ResourceSettings) bool {
-	return running && (metric(host["availableMemoryBytes"]) < headroomReserve(host, settings) || metric(host["cpuBusyCores"]) > headroomCPUBudget(host, settings))
+	return overHeadroom(host, running, settings) != ""
+}
+
+// overHeadroom names the resource the floor runs over: memory, cpu, both, or
+// nothing. The status publishes it so no surface has to guess which one.
+func overHeadroom(host Object, running bool, settings ResourceSettings) string {
+	if !running {
+		return ""
+	}
+	memory := metric(host["availableMemoryBytes"]) < headroomReserve(host, settings)
+	cpu := metric(host["cpuBusyCores"]) > headroomCPUBudget(host, settings)
+	switch {
+	case memory && cpu:
+		return "both"
+	case memory:
+		return "memory"
+	case cpu:
+		return "cpu"
+	}
+	return ""
 }
 func (c *Controller) CensorRuns() error {
 	for token, run := range c.runs {
