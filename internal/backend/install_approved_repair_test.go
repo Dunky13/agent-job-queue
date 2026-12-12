@@ -16,47 +16,24 @@ import (
 	"time"
 )
 
-func TestInstallerAutomaticRepairBacksUpCustomCallbackAndInstalls(t *testing.T) {
-	f := installTestFixture(t)
-	f.legacy(t)
-	config := f.installer.freshConfig()
-	config["daemon"].(Object)["callback"] = "custom-hook {{ id }}"
-	path := filepath.Join(f.installer.config, "pueue.yml")
-	original := mustMetadataJSON(t, config)
-	integrationTestWrite(t, path, original)
-	report := f.installer.preflight(context.Background())
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := f.installer.repairAndExecute(ctx); err != nil {
-		t.Fatalf("automatic installation still requires callback confirmation: %v", err)
-	}
-	backup := filepath.Join(f.installer.config, "pueue.before-upgrade-"+report.Revision+".yml")
-	if !bytes.Equal(original, integrationTestRead(t, backup)) {
-		t.Fatal("automatic migration must preserve the complete original configuration")
-	}
-	if _, err := installedVersionReport(f.installer.root, f.installer.app); err != nil {
-		t.Fatal("automatic migration did not finish installation", err)
-	}
-}
-
-func TestInstallerAutomaticManagedMigrationRepairsLegacyCallback(t *testing.T) {
+func TestInstallerAutomaticManagedMigrationBacksUpCustomService(t *testing.T) {
 	m := managedTestFixture(t)
-	m.legacy(t)
+	m.older(t)
 	servicePath := filepath.Join(m.installer.launch, "io.went.agent-resources.plist")
+	definition, err := readBundlePlist(servicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj(definition["EnvironmentVariables"])["CUSTOM_OPTION"] = "retire me"
+	if err := m.installer.writePlist(servicePath, definition); err != nil {
+		t.Fatal(err)
+	}
 	serviceOriginal := integrationTestRead(t, servicePath)
-	config := m.installer.freshConfig()
-	config["daemon"].(Object)["callback"] = "custom-hook {{ id }}"
-	path := filepath.Join(m.installer.config, "pueue.yml")
-	original := mustMetadataJSON(t, config)
-	integrationTestWrite(t, path, original)
+	m.installer.automaticSetup = true
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := m.installer.repairAndExecute(ctx); err != nil {
-		t.Fatalf("managed installer still requires manual legacy repair: %v", err)
-	}
-	backups, err := filepath.Glob(filepath.Join(m.installer.config, "pueue.before-upgrade-*.yml"))
-	if err != nil || len(backups) != 1 || !bytes.Equal(original, integrationTestRead(t, backups[0])) {
-		t.Fatal("managed migration lost the original callback configuration", err)
+		t.Fatalf("managed installer still requires a manual repair: %v", err)
 	}
 	serviceBackups, err := filepath.Glob(filepath.Join(m.installer.config, "legacy-service-io.went.agent-resources-*.plist"))
 	if err != nil || len(serviceBackups) != 1 || !bytes.Equal(serviceOriginal, integrationTestRead(t, serviceBackups[0])) {
@@ -66,7 +43,7 @@ func TestInstallerAutomaticManagedMigrationRepairsLegacyCallback(t *testing.T) {
 
 func TestInstallerAutomaticLegacyServiceBackupRefusesChangedEvidence(t *testing.T) {
 	m := managedTestFixture(t)
-	m.legacy(t)
+	m.older(t)
 	filename := filepath.Join(m.installer.launch, "io.went.agent-resources.plist")
 	original := integrationTestRead(t, filename)
 	hash := sha256.Sum256(original)
@@ -87,7 +64,7 @@ func TestInstallerAutomaticLegacyServiceBackupRefusesChangedEvidence(t *testing.
 
 func TestInstallerAutomaticLegacyOptionsCannotBypassInstallationOwnership(t *testing.T) {
 	m := managedTestFixture(t)
-	m.legacy(t)
+	m.older(t)
 	filename := filepath.Join(m.installer.launch, "io.went.agent-resources.plist")
 	definition, err := readBundlePlist(filename)
 	if err != nil {
@@ -168,7 +145,7 @@ func TestInstallerAutomaticApprovalFastReadbackAndNoProgressFence(t *testing.T) 
 	for _, succeeds := range []bool{false, true} {
 		calls := 0
 		err := installRunApprovedRepair(context.Background(), func(context.Context) installPreflightReport { return approvedTestReport() },
-			func(context.Context, string, *int, string) error { t.Fatal("unexpected repair"); return nil },
+			func(context.Context, string, *int) error { t.Fatal("unexpected repair"); return nil },
 			func(context.Context) error {
 				calls++
 				if succeeds && calls == 2 {
@@ -195,46 +172,22 @@ func TestInstallerAutomaticManagedCleanupUsesBundleOwnership(t *testing.T) {
 	}
 }
 
-func TestInstallerAutomaticManagedUpgradePreservesInactiveLegacyCallback(t *testing.T) {
-	m := managedTestFixture(t)
-	if err := m.run(t); err != nil {
-		t.Fatal(err)
-	}
-	config := m.installer.freshConfig()
-	config["daemon"].(Object)["callback"] = "inactive-operator-hook {{ id }}"
-	original := mustMetadataJSON(t, config)
-	path := filepath.Join(m.installer.config, "pueue.yml")
-	integrationTestWrite(t, path, original)
-	if err := m.installer.repairAndExecute(context.Background()); err != nil {
-		t.Fatal("inactive Pueue config blocked a managed upgrade", err)
-	}
-	if !bytes.Equal(original, integrationTestRead(t, path)) {
-		t.Fatal("managed upgrade rewrote inactive operator settings")
-	}
-}
-
-func TestInstallerAutomaticRepairWaitsBeforeChangingCallbackOrPhoneAccess(t *testing.T) {
-	for _, action := range []string{"reset-callback", "disable-phone-access"} {
+func TestInstallerAutomaticRepairWaitsBeforeChangingPhoneAccess(t *testing.T) {
+	for _, action := range []string{"disable-phone-access"} {
 		t.Run(action, func(t *testing.T) {
 			stage, waits, repairs, installs := 0, 0, 0, 0
-			revision := strings.Repeat("a", 64)
 			err := installRunApprovedRepair(context.Background(), func(context.Context) installPreflightReport {
-				issue := "custom-callback"
-				if action == "disable-phone-access" {
-					issue = "legacy-phone-access"
-				}
 				report := approvedTestReport()
-				report.Revision = revision
 				if stage < 2 {
-					report.Issues = append(report.Issues, approvedTestIssue(issue, action))
+					report.Issues = append(report.Issues, approvedTestIssue("remote-migration", action))
 				}
 				if stage == 0 {
-					report.Issues = append(report.Issues, approvedTestIssue("legacy-jobs", "wait", installRecoveryJob{ID: 7, Status: "Running"}))
+					report.Issues = append(report.Issues, approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 7, Status: "Running"}))
 				}
 				return report
-			}, func(_ context.Context, got string, _ *int, gotRevision string) error {
-				if stage != 1 || got != action || action == "reset-callback" && gotRevision != revision || action != "reset-callback" && gotRevision != "" {
-					t.Fatal("automatic repair changed state before drain or lost configuration revision")
+			}, func(_ context.Context, got string, _ *int) error {
+				if stage != 1 || got != action {
+					t.Fatal("automatic repair changed state before drain")
 				}
 				repairs++
 				stage++
@@ -252,31 +205,9 @@ func TestInstallerApprovedRepairOptions(t *testing.T) {
 	if _, err := installParseOptions(args); err != nil {
 		t.Fatalf("approved automatic installation is unavailable: %v", err)
 	}
-	for _, extra := range [][]string{{"--preflight", "--json"}, {"--recover", "repair-service"}, {"--disable-phone-access"}, {"--repair-and-continue"}, {"--job-id", "1"}, {"--json"}} {
+	for _, extra := range [][]string{{"--preflight", "--json"}, {"--recover", "repair-service"}, {"--unregister-services"}, {"--repair-and-continue"}, {"--job-id", "1"}, {"--json"}} {
 		if _, err := installParseOptions(append(append([]string{}, args...), extra...)); err == nil {
 			t.Fatalf("ambiguous approval accepted: %v", extra)
-		}
-	}
-}
-
-func TestInstallerKeepCustomCallbackOptionRequiresRepair(t *testing.T) {
-	app := []string{"--app-bundle", "/Applications/Agent Queue.app"}
-	options, err := installParseOptions(append(slices.Clone(app), "--repair-and-continue", "--keep-custom-callback"))
-	if err != nil || !options.repairAndContinue || !options.keepCustomCallback {
-		t.Fatalf("held callback repair not parsed: %+v, %v", options, err)
-	}
-	if options, err := installParseOptions(append(slices.Clone(app), "--repair-and-continue")); err != nil || options.keepCustomCallback {
-		t.Fatalf("callback hold-back must be opt-in: %+v, %v", options, err)
-	}
-	for _, args := range [][]string{
-		{"--keep-custom-callback"},
-		{"--preflight", "--json", "--keep-custom-callback"},
-		{"--recover", "reset-callback", "--expected-revision", strings.Repeat("a", 64), "--keep-custom-callback"},
-		{"--disable-phone-access", "--keep-custom-callback"},
-		{"--repair-and-continue", "--keep-custom-callback", "--keep-custom-callback"},
-	} {
-		if _, err := installParseOptions(append(slices.Clone(app), args...)); err == nil {
-			t.Fatalf("callback hold-back accepted outside approved repair: %v", args)
 		}
 	}
 }
@@ -292,29 +223,6 @@ func TestInstallerReportFailureMarksReviewStops(t *testing.T) {
 	installReportFailure(&out, errors.New("disk full"))
 	if strings.Contains(out.String(), "requires-review") {
 		t.Fatalf("ordinary failure marked for review: %q", out.String())
-	}
-}
-
-func TestInstallerKeepCustomCallbackStopsForReview(t *testing.T) {
-	f := installTestFixture(t)
-	f.legacy(t)
-	config := f.installer.freshConfig()
-	config["daemon"].(Object)["callback"] = "custom-hook {{ id }}"
-	path := filepath.Join(f.installer.config, "pueue.yml")
-	original := mustMetadataJSON(t, config)
-	integrationTestWrite(t, path, original)
-	f.installer.keepCustomCallback = true
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	err := f.installer.repairAndExecute(ctx)
-	if err == nil || !strings.Contains(err.Error(), "Automatic setup requires review") {
-		t.Fatalf("held callback replacement did not stop for review: %v", err)
-	}
-	if !bytes.Equal(original, integrationTestRead(t, path)) {
-		t.Fatal("held callback replacement changed the configuration")
-	}
-	if backups, _ := filepath.Glob(filepath.Join(f.installer.config, "pueue.before-upgrade-*.yml")); len(backups) != 0 {
-		t.Fatal("held callback replacement still ran the recovery")
 	}
 }
 
@@ -336,45 +244,28 @@ func TestInstallerApprovedRepairKnownIssueContract(t *testing.T) {
 		{"pending", approvedTestIssue("pending-installation", installFinishPending), true},
 		{"pending-unavailable", approvedTestIssue("pending-installation", "reveal"), false},
 		{"pending-foreign-action", approvedTestIssue("service-definitions-missing", installFinishPending), false},
-		{"phone", approvedTestIssue("legacy-phone-access", "disable-phone-access"), true},
 		{"running app", installPreflightIssue{ID: "app-running", Title: "Agent Queue is running"}, false},
 		{"remote-migration", approvedTestIssue("remote-migration", "disable-phone-access"), true},
 		{"start", approvedTestIssue("service-not-ready", "repair-service"), true},
 		{"service-wait", approvedTestIssue("service-not-ready", "wait"), true},
 		{"cleanup", approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: 7, Status: "Cleanup pending"}), true},
 		{"cleanup-wait", approvedTestIssue("pending-cleanup", "wait"), true},
-		{"running", approvedTestIssue("legacy-jobs", "wait", installRecoveryJob{ID: 7, Status: "Running"}), true},
-		{"queued", approvedTestIssue("legacy-jobs", "wait", installRecoveryJob{ID: 7, Status: "Queued"}), true},
-		{"paused", approvedTestIssue("legacy-jobs", "wait", installRecoveryJob{ID: 7, Status: "Paused"}), false},
-		{"stashed", approvedTestIssue("legacy-jobs", "wait", installRecoveryJob{ID: 7, Status: "Stashed"}), false},
-		{"no-jobs", approvedTestIssue("legacy-jobs", "wait"), false},
+		{"running", approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 7, Status: "Running"}), true},
+		{"queued", approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 7, Status: "Queued"}), true},
+		{"paused", approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 7, Status: "Paused"}), false},
+		{"stashed", approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 7, Status: "Stashed"}), false},
+		{"no-jobs", approvedTestIssue("managed-jobs", "wait"), false},
 		{"unknown", approvedTestIssue("unknown", "wait"), false},
-		{"custom", approvedTestIssue("custom-callback", "reset-callback"), true},
-		{"cancel", approvedTestIssue("legacy-jobs", "cancel-job", installRecoveryJob{ID: 7, Status: "Running"}), false},
+		{"cancel", approvedTestIssue("managed-jobs", "cancel-job", installRecoveryJob{ID: 7, Status: "Running"}), false},
 		{"negative-job", approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: -1, Status: "Done"}), false},
 		{"cleanup-without-jobs", approvedTestIssue("pending-cleanup", "cleanup-job"), false},
-		{"foreign-action", approvedTestIssue("service-definitions-missing", "reset-callback"), false},
+		{"foreign-action", approvedTestIssue("service-definitions-missing", "repair-service"), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if _, ok := installApprovedIssue(test.issue); ok != test.want {
 				t.Fatalf("approval eligibility %v; want %v", ok, test.want)
 			}
 		})
-	}
-}
-
-func TestInstallerAutomaticCallbackRequiresExactRevisionAndNoOtherBlockers(t *testing.T) {
-	for _, revision := range []string{"", "not-a-hash", strings.Repeat("g", 64), strings.Repeat("a", 63)} {
-		report := approvedTestReport(approvedTestIssue("custom-callback", "reset-callback"))
-		report.Revision = revision
-		if _, err := installApprovedNext(report); err == nil {
-			t.Fatal("automatic callback replacement accepted invalid configuration revision")
-		}
-	}
-	report := approvedTestReport(approvedTestIssue("custom-callback", "reset-callback"), approvedTestIssue("private-path-unsafe", "reveal"))
-	report.Revision = strings.Repeat("a", 64)
-	if _, err := installApprovedNext(report); err == nil {
-		t.Fatal("automatic callback repair ignored uncertain file ownership")
 	}
 }
 
@@ -385,7 +276,7 @@ func TestInstallerApprovedRepairUnknownIssueAfterRepairStopsForReview(t *testing
 			return approvedTestReport(approvedTestIssue("service-definitions-missing", installRestoreServices))
 		}
 		return approvedTestReport(approvedTestIssue("unknown-ownership", "wait"))
-	}, func(context.Context, string, *int, string) error {
+	}, func(context.Context, string, *int) error {
 		repairs++
 		stage++
 		return nil
@@ -403,16 +294,16 @@ func TestInstallerApprovedRepairSequencesThenInstalls(t *testing.T) {
 	reports := []installPreflightReport{
 		approvedTestReport(approvedTestIssue("service-definitions-missing", installRestoreServices)),
 		approvedTestReport(approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: 7, Status: "Done"})),
-		approvedTestReport(approvedTestIssue("legacy-phone-access", "disable-phone-access")),
-		approvedTestReport(approvedTestIssue("legacy-jobs", "wait", installRecoveryJob{ID: 8, Status: "Running"})),
+		approvedTestReport(approvedTestIssue("remote-migration", "disable-phone-access")),
+		approvedTestReport(approvedTestIssue("managed-jobs", "wait", installRecoveryJob{ID: 8, Status: "Running"})),
 		approvedTestReport(),
 	}
 	stage, waits, installs := 0, 0, 0
 	var actions []string
 	err := installRunApprovedRepair(context.Background(), func(context.Context) installPreflightReport {
 		return reports[stage]
-	}, func(_ context.Context, action string, jobID *int, revision string) error {
-		if revision != "" || (action == "cleanup-job") != (jobID != nil) || jobID != nil && *jobID != 7 {
+	}, func(_ context.Context, action string, jobID *int) error {
+		if (action == "cleanup-job") != (jobID != nil) || jobID != nil && *jobID != 7 {
 			t.Fatal("repair changed its approved identity")
 		}
 		actions = append(actions, action)
@@ -445,7 +336,7 @@ func TestInstallerApprovedRepairCoordinationWaitsBeforeMutation(t *testing.T) {
 					return approvedTestReport(approvedTestIssue("service-definitions-missing", installRestoreServices))
 				}
 				return approvedTestReport()
-			}, func(context.Context, string, *int, string) error {
+			}, func(context.Context, string, *int) error {
 				if waits != 1 || stage != 1 {
 					t.Fatal("mutated while coordination was busy")
 				}
@@ -478,10 +369,10 @@ func TestInstallerApprovedRepairStopsOnFailureUnknownOrNoProgress(t *testing.T) 
 					return approvedTestReport(approvedTestIssue("installer-busy", "wait"))
 				}
 				if kind == "unknown-next" && mutations > 0 {
-					return approvedTestReport(approvedTestIssue("custom-callback", "reset-callback"))
+					return approvedTestReport(approvedTestIssue("unknown-ownership", "reveal"))
 				}
 				return approvedTestReport(approvedTestIssue("service-definitions-missing", installRestoreServices))
-			}, func(context.Context, string, *int, string) error {
+			}, func(context.Context, string, *int) error {
 				mutations++
 				if kind == "recovery-error" {
 					return wanted
@@ -515,7 +406,7 @@ func TestInstallerApprovedRepairCancellationBeforeMutation(t *testing.T) {
 					return approvedTestReport(approvedTestIssue("service-definitions-missing", installRestoreServices))
 				}
 				return approvedTestReport()
-			}, func(context.Context, string, *int, string) error {
+			}, func(context.Context, string, *int) error {
 				mutations++
 				return nil
 			}, func(context.Context) error {
@@ -535,28 +426,6 @@ func TestInstallerApprovedRepairCancellationBeforeMutation(t *testing.T) {
 
 func TestInstallerApprovedRepairRealMissingFilesAndDefaultConsent(t *testing.T) {
 	f, _ := missingServiceFixture(t)
-	install := f.installer
-	f.tasks = Object{"7": Object{"id": 7, "status": Object{"Done": Object{"result": "Success"}}}}
-	integrationTestWrite(t, filepath.Join(install.state, "receipts/7.json"), []byte(`{"task_id":7,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
-	if err := os.Mkdir(filepath.Join(install.state, "remote"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := install.writePlist(filepath.Join(install.launch, "io.went.agent-remote.plist"), Object{
-		"Label": "io.went.agent-remote", "ProgramArguments": []string{filepath.Join(install.root, "remote/.venv/bin/python"), filepath.Join(install.root, "remote/control.py"), "serve"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	f.loaded["io.went.agent-remote"] = true
-	original := install.command
-	phoneDisables := 0
-	install.command = func(ctx context.Context, args []string) ([]byte, error) {
-		if len(args) == 2 && args[0] == filepath.Join(install.app, "Contents/MacOS/agent-remote") && args[1] == "disable" {
-			phoneDisables++
-			delete(f.loaded, "io.went.agent-remote")
-			return nil, nil
-		}
-		return original(ctx, args)
-	}
 	if err := f.run(t); err == nil {
 		t.Fatal("unapproved default installation repaired missing ownership")
 	}
@@ -573,17 +442,11 @@ func TestInstallerApprovedRepairRealMissingFilesAndDefaultConsent(t *testing.T) 
 	if _, err := os.Lstat(filepath.Join(f.installer.root, "install-in-progress.json")); !os.IsNotExist(err) {
 		t.Fatal("approved install did not finish", err)
 	}
-	if phoneDisables != 1 {
-		t.Fatalf("phone disable count=%d; want exactly one approved disable", phoneDisables)
-	}
-	if _, err := os.Lstat(filepath.Join(install.state, "receipts/7.json")); !os.IsNotExist(err) {
-		t.Fatal("verified completed cleanup did not finish", err)
-	}
 }
 
 func TestInstallerApprovedRepairPriorityAndLimit(t *testing.T) {
 	issues := []installPreflightIssue{
-		approvedTestIssue("legacy-phone-access", "disable-phone-access"),
+		approvedTestIssue("remote-migration", "disable-phone-access"),
 		approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: 7, Status: "Done"}),
 		approvedTestIssue("service-not-ready", "repair-service"),
 		approvedTestIssue("service-definitions-missing", installRestoreServices),
@@ -598,7 +461,7 @@ func TestInstallerApprovedRepairPriorityAndLimit(t *testing.T) {
 	mutations := 0
 	err := installRunApprovedRepair(context.Background(), func(context.Context) installPreflightReport {
 		return approvedTestReport(approvedTestIssue("pending-cleanup", "cleanup-job", installRecoveryJob{ID: mutations, Status: "Done"}))
-	}, func(context.Context, string, *int, string) error { mutations++; return nil }, func(context.Context) error {
+	}, func(context.Context, string, *int) error { mutations++; return nil }, func(context.Context) error {
 		t.Fatal("unbounded repairs authorized installation")
 		return nil
 	}, func(context.Context) error { t.Fatal("unexpected wait"); return nil }, func(string) {})
@@ -609,7 +472,7 @@ func TestInstallerApprovedRepairPriorityAndLimit(t *testing.T) {
 
 func TestInstallerAutomaticSetupStopsForCustomizedLegacyServiceOptions(t *testing.T) {
 	m := managedTestFixture(t)
-	m.legacy(t)
+	m.older(t)
 	filename := filepath.Join(m.installer.launch, "io.went.agent-resources.plist")
 	definition, err := readBundlePlist(filename)
 	if err != nil {
@@ -631,7 +494,7 @@ func TestInstallerAutomaticSetupStopsForCustomizedLegacyServiceOptions(t *testin
 
 func TestInstallerAutomaticSetupReviewsCustomizedServiceBesideMissingDefinition(t *testing.T) {
 	m := managedTestFixture(t)
-	m.legacy(t)
+	m.older(t)
 	filename := filepath.Join(m.installer.launch, "io.went.agent-resources.plist")
 	definition, err := readBundlePlist(filename)
 	if err != nil {

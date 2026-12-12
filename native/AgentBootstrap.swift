@@ -437,10 +437,8 @@ struct QueueBootstrapInstall: Equatable, Sendable {
     var plain: QueueBootstrapRequest { .init(executable: executable, command: .install(target)) }
     var preflight: QueueBootstrapRequest { .init(executable: executable, command: .installPreflight(target)) }
     var repairAndContinue: QueueBootstrapRequest { .init(executable: executable, command: .installRepairAndContinue(target)) }
-    var repairKeepingCustomCallback: QueueBootstrapRequest { .init(executable: executable, command: .installRepairAndContinue(target, keepingCustomCallback: true)) }
-    var disablingPhoneAccess: QueueBootstrapRequest { .init(executable: executable, command: .installDisablingPhoneAccess(target)) }
-    func recovery(action: String, jobID: Int?, expectedRevision: String? = nil) -> QueueBootstrapRequest {
-        .init(executable: executable, command: .installRecovery(target, action: action, jobID: jobID, expectedRevision: expectedRevision))
+    func recovery(action: String, jobID: Int?) -> QueueBootstrapRequest {
+        .init(executable: executable, command: .installRecovery(target, action: action, jobID: jobID))
     }
 }
 
@@ -453,9 +451,9 @@ struct QueueBootstrapAction: Codable, Equatable, Sendable, Identifiable {
     let id: String
     let title: String
     let destructive: Bool
-    static let executable = Set(["cancel-job", "cleanup-job", "repair-service", "restore-service-definitions", "disable-phone-access", "reset-callback", "finish-pending-installation"])
+    static let executable = Set(["cleanup-job", "repair-service", "restore-service-definitions", "disable-phone-access", "finish-pending-installation"])
     static let navigation = Set(["wait", "review-jobs", "review-configuration", "reveal", "download-release", "move-app"])
-    var needsConfirmation: Bool { destructive || ["cancel-job", "reset-callback", "restore-service-definitions", "finish-pending-installation"].contains(id) }
+    var needsConfirmation: Bool { destructive || ["restore-service-definitions", "finish-pending-installation"].contains(id) }
 }
 
 struct QueueBootstrapJob: Codable, Equatable, Sendable, Identifiable {
@@ -476,7 +474,6 @@ struct QueueBootstrapIssue: Codable, Equatable, Sendable, Identifiable {
 struct QueueBootstrapReport: Codable, Equatable, Sendable {
     let schemaVersion: Int
     let issues: [QueueBootstrapIssue]
-    var revision: String? = nil
 
     static let clear = Self(schemaVersion: 1, issues: [])
 
@@ -484,8 +481,7 @@ struct QueueBootstrapReport: Codable, Equatable, Sendable {
         guard data.count <= 32_768 else { throw ClientError.message("Setup preflight exceeded its response limit.") }
         let report = try JSONDecoder().decode(Self.self, from: data)
         guard report.schemaVersion == 1, report.issues.count <= 24,
-              Set(report.issues.map(\.id)).count == report.issues.count,
-              report.revision == nil || report.revision?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
+              Set(report.issues.map(\.id)).count == report.issues.count else {
             throw ClientError.message("Setup preflight returned an unsupported or invalid report.")
         }
         for issue in report.issues {
@@ -533,8 +529,6 @@ final class QueueBootstrapModel: ObservableObject {
     @Published private(set) var output = ""
     @Published private(set) var issues: [QueueBootstrapIssue] = []
     @Published private(set) var reviewedIssueID: String?
-    @Published private(set) var canDisablePhoneAccess = false
-    private static let phoneAccessRecovery = "AGENT_QUEUE_SETUP_RECOVERY:disable-phone-access"
     var isRunning: Bool { [.checking, .waiting, .stopping, .recovering, .installing].contains(phase) }
     var canStopWaiting: Bool { phase == .waiting || phase == .checking }
     var allowsInstallation: Bool { environment.allowsInstallation }
@@ -549,8 +543,6 @@ final class QueueBootstrapModel: ObservableObject {
     private var operation: Task<Void, Never>?
     private var request: QueueBootstrapInstall?
     private var serviceSetupRequest: QueueBootstrapInstall?
-    private var revision: String?
-    private var legacyPhoneAccess = false
 
     // The backend owns which requirements it repairs or waits for and reports what needs review.
     var canRepairAndContinue: Bool { allowsInstallation && !isRunning && phase != .complete && !issues.isEmpty }
@@ -572,14 +564,8 @@ final class QueueBootstrapModel: ObservableObject {
         try await QueueClient.run(request.command, transport: .init(executable: request.executable), onOutput: output)
     }
 
-    @discardableResult func start(disablePhoneAccess: Bool = false) -> Task<Void, Never>? {
+    @discardableResult func start() -> Task<Void, Never>? {
         guard !isRunning, phase != .complete else { return nil }
-        guard !disablePhoneAccess || allowsInstallation else { return nil }
-        if disablePhoneAccess && !legacyPhoneAccess {
-            guard let issue = issues.first(where: { $0.actions.contains(where: { $0.id == "disable-phone-access" }) }) else { return nil }
-            return perform(actionID: "disable-phone-access", issueID: issue.id, confirmed: true)
-        }
-        guard !disablePhoneAccess || canDisablePhoneAccess else { return nil }
         let current = begin(.checking, message: "Checking installation requirements…")
         issues = []
         request = nil
@@ -597,10 +583,7 @@ final class QueueBootstrapModel: ObservableObject {
                     // Ordinary launches prepare behind the startup menu. Only
                     // explicit --setup can present the diagnostic window.
                     self.request = request
-                    if disablePhoneAccess {
-                        legacyPhoneAccess = false
-                        try await install(request.disablingPhoneAccess, reason: reason, current: current)
-                    } else if try await preflight(request, current: current, automatic: true) {
+                    if try await preflight(request, current: current, automatic: true) {
                         let setup = environment.arguments.contains("--setup") ? request.plain : request.repairAndContinue
                         try await install(setup, reason: reason, current: current)
                     }
@@ -619,7 +602,7 @@ final class QueueBootstrapModel: ObservableObject {
                     request = setup
                     serviceSetupRequest = setup
                     if try await preflight(setup, current: current, automatic: true) {
-                        try await install(environment.arguments.contains("--setup") ? setup.repairKeepingCustomCallback : setup.repairAndContinue,
+                        try await install(setup.repairAndContinue,
                             reason: "Retiring background services from an older version…", current: current)
                     }
                 } else {
@@ -635,19 +618,16 @@ final class QueueBootstrapModel: ObservableObject {
         guard allowsInstallation, !isRunning, phase != .complete, let issue = issues.first(where: { $0.id == issueID }),
               let action = issue.actions.first(where: { $0.id == actionID }), QueueBootstrapAction.executable.contains(actionID),
               !action.needsConfirmation || confirmed else { return nil }
-        let needsJob = actionID == "cancel-job" || actionID == "cleanup-job"
+        let needsJob = actionID == "cleanup-job"
         guard !needsJob || (jobID != nil && issue.jobs?.contains(where: { $0.id == jobID }) == true),
               needsJob || jobID == nil else { return nil }
-        let approvedRevision = revision
-        if actionID == "reset-callback" && (reviewedIssueID != issueID || approvedRevision == nil) { return nil }
         let current = begin(.recovering, message: action.title + "…")
         let task = Task { [self] in
             do {
                 let decision = try await inspectDecision(current)
                 guard case let .install(request, reason) = decision else { finish(current); return }
                 self.request = request
-                let data = try await execute(request.recovery(action: actionID, jobID: jobID,
-                    expectedRevision: actionID == "reset-callback" ? approvedRevision : nil)) { _ in }
+                let data = try await execute(request.recovery(action: actionID, jobID: jobID)) { _ in }
                 _ = try QueueBootstrapReport.decode(data)
                 guard attempt == current else { return }
                 if try await preflight(request, current: current) {
@@ -667,8 +647,7 @@ final class QueueBootstrapModel: ObservableObject {
                 let decision = try await inspectDecision(current)
                 guard case let .install(request, reason) = decision else { finish(current); return }
                 self.request = request
-                // Callbacks stay out: the backend stops for review instead of replacing one.
-                try await install(request.repairKeepingCustomCallback, reason: reason, current: current)
+                try await install(request.repairAndContinue, reason: reason, current: current)
             } catch { await fail(error, current: current) }
         }
         operation = task
@@ -743,8 +722,7 @@ final class QueueBootstrapModel: ObservableObject {
     }
 
     func canPerform(_ action: QueueBootstrapAction, issue: QueueBootstrapIssue) -> Bool {
-        !isRunning && (allowsInstallation || QueueBootstrapAction.navigation.contains(action.id)) &&
-            (action.id != "reset-callback" || (reviewedIssueID == issue.id && revision != nil))
+        !isRunning && (allowsInstallation || QueueBootstrapAction.navigation.contains(action.id))
     }
 
     func reveal(_ issue: QueueBootstrapIssue) {
@@ -770,7 +748,6 @@ final class QueueBootstrapModel: ObservableObject {
         self.message = message
         output = ""
         reviewedIssueID = nil
-        canDisablePhoneAccess = false
         return attempt
     }
 
@@ -790,8 +767,6 @@ final class QueueBootstrapModel: ObservableObject {
         try Task.checkCancellation()
         let report = try QueueBootstrapReport.decode(data)
         issues = report.issues
-        revision = report.revision
-        canDisablePhoneAccess = issues.contains(where: { $0.actions.contains(where: { $0.id == "disable-phone-access" }) })
         // Ordinary first launch delegates every requirement to the backend, which
         // rechecks the full report under its lifecycle locks and stops for review
         // before any change. Explicit diagnostic setup keeps the reviewed workflow.
@@ -809,7 +784,6 @@ final class QueueBootstrapModel: ObservableObject {
         guard attempt == current else { throw CancellationError() }
         phase = .installing
         message = reason
-        canDisablePhoneAccess = false
         let result = try await execute(request) { [weak self] data in
             Task { @MainActor [weak self] in
                 guard let self, self.attempt == current, [.installing, .waiting].contains(self.phase) else { return }
@@ -853,7 +827,6 @@ final class QueueBootstrapModel: ObservableObject {
         guard attempt == current, phase != .complete else { return }
         phase = .complete
         issues = []
-        canDisablePhoneAccess = false
         completed()
     }
 
@@ -862,36 +835,31 @@ final class QueueBootstrapModel: ObservableObject {
         let wasMutation = phase == .installing || phase == .recovering
         let progress = QueueSetupProgress.parse(error.localizedDescription)
         let lines = progress.output.components(separatedBy: .newlines)
-        legacyPhoneAccess = lines.contains(Self.phoneAccessRecovery)
-        if (wasMutation || progress.requiresReview) && !legacyPhoneAccess && !Task.isCancelled, let request {
+        if (wasMutation || progress.requiresReview) && !Task.isCancelled, let request {
             issues = []
-            revision = nil
             do {
                 let data = try await execute(request.preflight) { _ in }
                 guard attempt == current else { return }
                 try Task.checkCancellation()
                 let report = try QueueBootstrapReport.decode(data)
                 issues = report.issues
-                revision = report.revision
             } catch {
                 guard attempt == current else { return }
             }
         }
         guard attempt == current else { return }
-        if progress.requiresReview && !legacyPhoneAccess && !issues.isEmpty {
+        if progress.requiresReview && !issues.isEmpty {
             // The controller stopped before changing the requirement under review.
             phase = .reviewing
-            canDisablePhoneAccess = issues.contains(where: { $0.actions.contains(where: { $0.id == "disable-phone-access" }) })
             message = environment.arguments.contains("--setup") ? "A requirement needs review. The approved automatic repair has stopped." : "Review these requirements before continuing."
             output = String(lines.joined(separator: "\n").suffix(8_000))
             onSetupRequired?()
             return
         }
         phase = .failed
-        canDisablePhoneAccess = legacyPhoneAccess || issues.contains(where: { $0.actions.contains(where: { $0.id == "disable-phone-access" }) })
-        message = legacyPhoneAccess ? "Phone access must be disabled to continue setup." : "Agent Queue setup could not finish."
-        output = String(lines.filter { $0 != Self.phoneAccessRecovery }.joined(separator: "\n").suffix(8_000))
-        if !legacyPhoneAccess && request == nil {
+        message = "Agent Queue setup could not finish."
+        output = String(lines.joined(separator: "\n").suffix(8_000))
+        if request == nil {
             if output.contains("Move Agent Queue to Applications") {
                 issues = [.init(id: "app-location", title: "Move Agent Queue to Applications", detail: "Quit this copy, copy Agent Queue.app into Applications using Finder, then open that copy. Existing apps will not be replaced automatically.",
                     path: environment.app.path, actions: [.init(id: "move-app", title: "Open Applications", destructive: false)])]
@@ -939,10 +907,6 @@ struct QueueBootstrapView: View {
                 if model.isRunning { ProgressView().controlSize(.small) }
                 Text(model.message).font(.headline)
             }
-            if model.canDisablePhoneAccess && model.issues.isEmpty {
-                Text("Your credentials and configuration will be preserved. You can enable phone access again in settings after setup.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(model.issues) { issue in
@@ -958,7 +922,7 @@ struct QueueBootstrapView: View {
                                             Text(job.status).font(.caption).foregroundStyle(.secondary)
                                         }
                                         Spacer()
-                                        ForEach(issue.actions.filter { ["cancel-job", "cleanup-job"].contains($0.id) }) { action in
+                                        ForEach(issue.actions.filter { $0.id == "cleanup-job" }) { action in
                                             actionButton(action, issue: issue, jobID: job.id)
                                         }
                                     }
@@ -966,19 +930,15 @@ struct QueueBootstrapView: View {
                             }
                             ViewThatFits(in: .horizontal) {
                                 HStack {
-                                    ForEach(issue.actions.filter { !["cancel-job", "cleanup-job"].contains($0.id) }) { action in
+                                    ForEach(issue.actions.filter { $0.id != "cleanup-job" }) { action in
                                         actionButton(action, issue: issue)
                                     }
                                 }.fixedSize(horizontal: true, vertical: false)
                                 VStack(alignment: .leading, spacing: 8) {
-                                    ForEach(issue.actions.filter { !["cancel-job", "cleanup-job"].contains($0.id) }) { action in
+                                    ForEach(issue.actions.filter { $0.id != "cleanup-job" }) { action in
                                         actionButton(action, issue: issue)
                                     }
                                 }
-                            }
-                            if model.reviewedIssueID == issue.id && issue.actions.contains(where: { $0.id == "reset-callback" }) {
-                                Text("Review the current file before applying a change. Replacing the callback removes its custom behavior; setup saves the original before writing the standard cleanup callback.")
-                                    .font(.callout).foregroundStyle(.secondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -1001,9 +961,6 @@ struct QueueBootstrapView: View {
                     } else if model.canRepairAndContinue {
                         Button("Check again") { model.start() }
                         Button("Repair and continue") { pending = .repairInstallation }
-                            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    } else if model.canDisablePhoneAccess && model.issues.isEmpty {
-                        Button("Disable phone access and continue") { model.start(disablePhoneAccess: true) }
                             .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     } else {
                         Button(model.issues.isEmpty ? "Retry" : "Check again") { model.start() }
@@ -1048,10 +1005,8 @@ struct QueueBootstrapView: View {
         if case .repairInstallation = selected {
             return "Approve the verified repairs required for this installation? Setup can finish the exact retained pending installation before upgrading, restore missing standard service files, run verified cleanup for completed jobs, start a verified stopped service and disable phone access when migration requires it. Lost custom startup settings cannot be recovered. Credentials and trusted certificates will be preserved; phone access can be enabled again in settings. Active jobs will finish normally, and setup will wait and then continue automatically."
         }
-        guard case let .individual(issue, action, jobID) = selected else { return "" }
+        guard case let .individual(issue, action, _) = selected else { return "" }
         switch action.id {
-        case "cancel-job": return "Cancel job \(jobID.map(String.init) ?? "")? Running work will be stopped and cannot be restored by setup."
-        case "reset-callback": return "Back up and replace the current callback with Agent Queue's standard cleanup callback? Its custom behavior will no longer run. The configuration revision will be checked again before changing it."
         case "restore-service-definitions": return "Restore missing service files using verified loaded commands and standard startup settings? Any lost custom startup settings cannot be recovered. Running services and jobs will stay active. Setup will check all requirements again before continuing."
         case "disable-phone-access": return "Disable phone access and continue setup? Credentials, configuration, and trusted certificates will be preserved. You can enable access again after setup."
         default: return issue.detail

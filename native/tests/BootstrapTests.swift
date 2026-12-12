@@ -90,7 +90,7 @@ struct BootstrapTests {
             try check(model.phase == .setupRequired && completions == 0 && calls == 0 && !model.allowsInstallation &&
                 model.message.contains("Setup must finish"),
                 "Runtime \(scenario) remains read-only when setup is disabled")
-            try check(model.start(disablePhoneAccess: true) == nil && model.waitAndContinue() == nil &&
+            try check(model.waitAndContinue() == nil &&
                 model.repairAndContinue(confirmed: true) == nil,
                 "Runtime \(scenario) cannot acquire mutation authority through recovery actions")
             if scenario == "legacy-incomplete" {
@@ -512,8 +512,6 @@ struct BootstrapTests {
         await first?.value
         try check(model.phase == .failed && !model.isRunning && completions == 0 && model.output.contains("Fixture service") && shown == 1,
             "Failure presents a readable error, permits quit and leaves normal startup gated")
-        try check(!model.canDisablePhoneAccess && model.start(disablePhoneAccess: true) == nil,
-            "Unrelated setup failures cannot authorize disabling phone access")
         let retry = model.start()
         try await waitUntil { await executor.isHeld }
         await executor.release()
@@ -525,54 +523,6 @@ struct BootstrapTests {
             "Retry uses the same verified bundled executable and completion is idempotent")
 
         let noMutation = try fixture()
-        let phoneFailure = QueueBootstrapModel(environment: noMutation.environment, execute: { _, _ in
-            throw ClientError.message("Agent Queue installer: Disable phone access before migrating.\nAGENT_QUEUE_SETUP_RECOVERY:disable-phone-access\n")
-        }) { completions += 1 }
-        await phoneFailure.start()?.value
-        try check(phoneFailure.phase == .failed && phoneFailure.message.contains("Phone access") &&
-            phoneFailure.canDisablePhoneAccess && !phoneFailure.output.contains("AGENT_QUEUE_SETUP_RECOVERY"),
-            "Legacy phone access failure offers an actionable recovery without exposing protocol diagnostics")
-        let recoveryFixture = try fixture()
-        let recoveryExecutor = BootstrapExecutorFixture(recoveryFixture, phoneAccessBlocker: true)
-        var recoveryCompletions = 0
-        let recovery = QueueBootstrapModel(environment: recoveryFixture.environment, execute: { request, output in
-            try await recoveryExecutor.execute(request, output: output)
-        }) { recoveryCompletions += 1 }
-        try check(recovery.start(disablePhoneAccess: true) == nil,
-            "Disabling phone access requires a prior recoverable failure")
-        let blocked = recovery.start()
-        try await waitUntil { await recoveryExecutor.isHeld }
-        await recoveryExecutor.release()
-        await blocked?.value
-        try check(recovery.canDisablePhoneAccess && recoveryCompletions == 0,
-            "Phone access blocker keeps normal startup gated until the user chooses recovery")
-        let continued = recovery.start(disablePhoneAccess: true)
-        try await waitUntil { await recoveryExecutor.isHeld }
-        try check(!recovery.canDisablePhoneAccess && recovery.isRunning && recovery.start(disablePhoneAccess: true) == nil,
-            "Recovery consumes consent and prevents duplicate installers")
-        await recoveryExecutor.release()
-        await continued?.value
-        let recoveryRequests = await recoveryExecutor.requests
-        try check(recovery.phase == .complete && recoveryCompletions == 1 && recoveryRequests.count == 2 &&
-            recoveryRequests[0].arguments == ["install", "--app-bundle", recoveryFixture.environment.app.path] &&
-            recoveryRequests[1].arguments == recoveryRequests[0].arguments + ["--disable-phone-access"] &&
-            recoveryRequests[0].executable == recoveryRequests[1].executable,
-            "Explicit recovery uses the verified bundled installer and completes only after installation readback")
-        let failedRecovery = QueueBootstrapModel(environment: noMutation.environment, execute: { request, _ in
-            if request.arguments.contains("--disable-phone-access") { throw ClientError.message("Phone access shutdown could not verify process ownership.") }
-            throw ClientError.message("AGENT_QUEUE_SETUP_RECOVERY:disable-phone-access")
-        }) { recoveryCompletions += 1 }
-        await failedRecovery.start()?.value
-        await failedRecovery.start(disablePhoneAccess: true)?.value
-        try check(failedRecovery.phase == .failed && !failedRecovery.canDisablePhoneAccess && recoveryCompletions == 1 &&
-            failedRecovery.output.contains("ownership"),
-            "Failed phone access shutdown remains gated, retains its diagnostic and clears recovery consent")
-        let unmarkedFailure = QueueBootstrapModel(environment: noMutation.environment, execute: { _, _ in
-            throw ClientError.message("Disable phone access. Invalid embedded AGENT_QUEUE_SETUP_RECOVERY:disable-phone-access text.")
-        }) { recoveryCompletions += 1 }
-        await unmarkedFailure.start()?.value
-        try check(!unmarkedFailure.canDisablePhoneAccess,
-            "Similar prose and embedded marker text cannot enable the recovery action")
         let incomplete = QueueBootstrapModel(environment: noMutation.environment, execute: { request, _ in
             request.arguments.contains("--preflight") ? try JSONEncoder().encode(QueueBootstrapReport.clear) : Data()
         }) {
@@ -588,12 +538,12 @@ struct BootstrapTests {
         try check(longFailure.output.count <= 8_000 && longFailure.output.hasSuffix("actionable tail"),
             "Failure output stays bounded and retains the actionable tail")
 
-        let jobIssue = QueueBootstrapIssue(id: "legacy-jobs", title: "Existing jobs need attention", detail: "Finish or explicitly cancel these jobs before migrating.",
+        let jobIssue = QueueBootstrapIssue(id: "pending-cleanup", title: "Existing jobs need attention", detail: "Finish these jobs before setup continues.",
             actions: [.init(id: "review-jobs", title: "Review jobs", destructive: false),
-                      .init(id: "cancel-job", title: "Cancel job", destructive: false),
+                      .init(id: "cleanup-job", title: "Run verified cleanup", destructive: false),
                       .init(id: "wait", title: "Wait and continue", destructive: false)],
             jobs: [.init(id: 7, label: "Private fixture job", status: "Paused")])
-        let phoneIssue = QueueBootstrapIssue(id: "legacy-phone-access", title: "Disable phone access", detail: "Credentials and certificates will be preserved.",
+        let phoneIssue = QueueBootstrapIssue(id: "remote-migration", title: "Disable phone access", detail: "Credentials and certificates will be preserved.",
             actions: [.init(id: "disable-phone-access", title: "Disable phone access and continue", destructive: false)])
         let multiple = QueueBootstrapReport(schemaVersion: 1, issues: [jobIssue, phoneIssue])
         let summaryFixture = try fixture()
@@ -606,16 +556,16 @@ struct BootstrapTests {
         await summary.start()?.value
         try check(summary.phase == .reviewing && summary.issues.count == 2 && summaryCompletions == 0 && !summary.isRunning,
             "Preflight lists independent blockers together before any installation")
-        try check(summary.perform(actionID: "cancel-job", issueID: jobIssue.id, jobID: 7) == nil &&
-            summary.perform(actionID: "cancel-job", issueID: jobIssue.id, jobID: 8, confirmed: true) == nil &&
+        try check(summary.perform(actionID: "cleanup-job", issueID: jobIssue.id, jobID: 8) == nil &&
+            summary.perform(actionID: "cleanup-job", issueID: jobIssue.id) == nil &&
             summary.perform(actionID: "unknown", issueID: jobIssue.id, confirmed: true) == nil,
-            "Local action allowlist, listed job identity and mandatory cancellation consent cannot be bypassed by report flags")
-        await summary.perform(actionID: "cancel-job", issueID: jobIssue.id, jobID: 7, confirmed: true)?.value
+            "Local action allowlist and listed job identity cannot be bypassed by report flags")
+        await summary.perform(actionID: "cleanup-job", issueID: jobIssue.id, jobID: 7)?.value
         let summaryRequests = await summaryExecutor.requests
         let summaryInstalls = await summaryExecutor.installations
         try check(summary.phase == .reviewing && summary.issues == [phoneIssue] && summaryInstalls == 0 &&
-            summaryRequests.contains(where: { $0.arguments.suffix(4) == ["--recover", "cancel-job", "--job-id", "7"] }),
-            "Explicit job cancellation is followed by an independent preflight and leaves remaining blockers visible")
+            summaryRequests.contains(where: { $0.arguments.suffix(4) == ["--recover", "cleanup-job", "--job-id", "7"] }),
+            "Explicit job cleanup is followed by an independent preflight and leaves remaining blockers visible")
         await summary.perform(actionID: "disable-phone-access", issueID: phoneIssue.id)?.value
         // This fixture deliberately retains its phone blocker, proving actions do
         // not infer permission to install from process success alone.
@@ -634,35 +584,8 @@ struct BootstrapTests {
         try check(stale.phase == .reviewing && stale.issues == [phoneIssue] && staleInstalls == 0,
             "An empty recovery response cannot bypass a fresh preflight that still reports a blocker")
 
-        let configIssue = QueueBootstrapIssue(id: "custom-callback", title: "Review custom callback", detail: "Back up the original and replace its custom behavior with the standard cleanup callback.",
-            actions: [.init(id: "review-configuration", title: "Review configuration", destructive: false),
-                      .init(id: "reset-callback", title: "Back up and replace callback", destructive: false)])
-        let configFixture = try fixture()
-        let revision = String(repeating: "a", count: 64)
-        let configExecutor = BootstrapPreflightExecutorFixture(configFixture, report: .init(schemaVersion: 1, issues: [configIssue], revision: revision))
-        let configModel = QueueBootstrapModel(environment: configFixture.environment, execute: { request, output in
-            try await configExecutor.execute(request, output: output)
-        }) { summaryCompletions += 1 }
-        await configModel.start()?.value
-        try check(configModel.perform(actionID: "reset-callback", issueID: configIssue.id, confirmed: true) == nil,
-            "Replacing a callback requires reviewing its current proposal first")
-        configModel.review(configIssue.id)
-        try check(configModel.perform(actionID: "reset-callback", issueID: configIssue.id) == nil,
-            "Callback replacement always requires explicit confirmation despite a false destructive field")
-        await configModel.perform(actionID: "reset-callback", issueID: configIssue.id, confirmed: true)?.value
-        let configRequests = await configExecutor.requests
-        try check(configModel.phase == .complete && configRequests.contains(where: {
-            $0.arguments.suffix(4) == ["--recover", "reset-callback", "--expected-revision", revision]
-        }), "Reviewed configuration recovery carries its exact approved revision and verifies installation")
-        let noRevisionFixture = try fixture()
-        let noRevisionExecutor = BootstrapPreflightExecutorFixture(noRevisionFixture, report: .init(schemaVersion: 1, issues: [configIssue]))
-        let noRevision = QueueBootstrapModel(environment: noRevisionFixture.environment, execute: { request, output in
-            try await noRevisionExecutor.execute(request, output: output)
-        }) { summaryCompletions += 1 }
-        await noRevision.start()?.value
-        noRevision.review(configIssue.id)
-        try check(noRevision.perform(actionID: "reset-callback", issueID: configIssue.id, confirmed: true) == nil,
-            "A callback proposal without a verified current revision can never be applied")
+        let configIssue = QueueBootstrapIssue(id: "service-configuration", title: "Review background service configuration", detail: "Review the file before setup continues.",
+            actions: [.init(id: "review-configuration", title: "Review configuration", destructive: false)])
 
         let pendingIssue = QueueBootstrapIssue(id: "pending-installation", title: "Finish the previous installation",
             detail: "Finish the retained exact build before upgrading.",
@@ -678,7 +601,7 @@ struct BootstrapTests {
             "Finishing a retained pending installation requires consent regardless of the report flag")
         await pendingModel.repairAndContinue(confirmed: true)?.value
         let pendingRequests = await pendingExecutor.requests
-        try check(pendingModel.phase == .complete && pendingRequests.contains(where: { $0.arguments.suffix(2) == ["--repair-and-continue", "--keep-custom-callback"] }),
+        try check(pendingModel.phase == .complete && pendingRequests.contains(where: { $0.arguments.suffix(1) == ["--repair-and-continue"] }),
             "Approved native setup delegates the retained build to the controller's repair-and-continue and installs")
 
         let missingDefinitions = QueueBootstrapIssue(id: "service-definitions-missing", title: "Restore missing background service files", detail: "Restore standard service files after verifying the loaded services. Running jobs stay active.",
@@ -720,7 +643,7 @@ struct BootstrapTests {
         // The backend owns repair ordering, waiting and the unsupported-requirement stop (Go tests). The
         // window only confirms once, runs one controller request and shows its progress.
         func isWindowRepair(_ request: QueueBootstrapRequest, _ fixture: BootstrapFixture) -> Bool {
-            request.arguments == ["install", "--app-bundle", fixture.environment.app.path, "--repair-and-continue", "--keep-custom-callback"]
+            request.arguments == ["install", "--app-bundle", fixture.environment.app.path, "--repair-and-continue"]
         }
         let approvedFixture = try fixture()
         let approvedExecutor = BootstrapPreflightExecutorFixture(approvedFixture,
@@ -778,10 +701,10 @@ struct BootstrapTests {
         let callbackMutations = await callbackExecutor.mutations
         let callbackInstalls = await callbackExecutor.installations
         try check(callbackRequests.filter({ isWindowRepair($0, callbackFixture) }).count == 1 &&
-            !callbackRequests.contains(where: { $0.arguments.contains("reset-callback") }) &&
+            !callbackRequests.contains(where: { $0.arguments.contains("--recover") }) &&
             callback.phase == .reviewing && callback.message.contains("needs review") && callback.issues == [configIssue] &&
             callbackMutations == 0 && callbackInstalls == 0,
-            "The window's repair holds back callback replacement, so the backend stops for review without changes")
+            "A review stop from the window's repair shows the requirement without changes")
 
         for aftermath in [BootstrapPreflightExecutorFixture.ReviewAftermath.clear, .failRefresh] {
             let staleFixture = try fixture()
@@ -915,8 +838,8 @@ struct BootstrapTests {
             .appendingPathComponent("fixtures/bootstrap-preflight.json")
         let wireReport = try QueueBootstrapReport.decode(Data(contentsOf: wireFixture))
         try check(wireReport.issues.count == 2 && wireReport.issues.first?.jobs?.first?.id == 8 &&
-            wireReport.issues.last?.actions.last?.id == "reset-callback" && wireReport.revision == String(repeating: "a", count: 64),
-            "The shared backend wire fixture decodes into native job actions and configuration revision")
+            wireReport.issues.last?.actions.last?.id == "disable-phone-access",
+            "The shared backend wire fixture decodes into native job and requirement actions")
         let unicodeReport = QueueBootstrapReport(schemaVersion: 1, issues: [.init(id: "unicode-jobs", title: "Jobs",
             detail: "Review the selected job.", actions: [], jobs: [.init(id: 8, label: String(repeating: "😀", count: 120), status: "Paused")])])
         try check(try QueueBootstrapReport.decode(JSONEncoder().encode(unicodeReport)) == unicodeReport,

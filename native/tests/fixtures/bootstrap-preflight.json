@@ -1,11 +1,10 @@
 {
   "schemaVersion": 1,
-  "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "issues": [
     {
-      "id": "legacy-jobs",
-      "title": "Review unfinished legacy jobs",
-      "detail": "A paused legacy job needs attention before migration.",
+      "id": "managed-jobs",
+      "title": "Waiting for queue jobs",
+      "detail": "A paused job needs attention before setup can continue.",
       "actions": [
         {
           "id": "review-jobs",
@@ -13,9 +12,9 @@
           "destructive": false
         },
         {
-          "id": "cancel-job",
-          "title": "Cancel selected job",
-          "destructive": true
+          "id": "wait",
+          "title": "Wait and continue",
+          "destructive": false
         }
       ],
       "jobs": [
@@ -27,19 +26,19 @@
       ]
     },
     {
-      "id": "custom-callback",
-      "title": "Review the custom cleanup callback",
-      "detail": "Back up the current file before replacing its custom behavior with the standard cleanup callback.",
+      "id": "remote-migration",
+      "title": "Phone access needs attention",
+      "detail": "Review phone service diagnostics, or disable phone access and finish upgrading.",
       "actions": [
         {
-          "id": "review-configuration",
-          "title": "Review configuration",
+          "id": "reveal",
+          "title": "Show affected file",
           "destructive": false
         },
         {
-          "id": "reset-callback",
-          "title": "Back up and replace callback",
-          "destructive": true
+          "id": "disable-phone-access",
+          "title": "Disable phone access and continue",
+          "destructive": false
         }
       ]
     }

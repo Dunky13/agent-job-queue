@@ -145,7 +145,7 @@ struct TransportTests {
         // The app cannot combine preflight with other options. Its real mutating
         // forms, and any setup argv without a named policy, keep their response.
         let retainedForms: [(QueueClient.InstallTarget) -> QueueClient.Command] = [
-            { .installRecovery($0, action: "repair-service") }, { .installDisablingPhoneAccess($0) },
+            { .installRecovery($0, action: "repair-service") },
             { .setup(["install", "--app-bundle", $0.path, "--preflight", "--json", "--unexpected"]) },
         ]
         for (index, form) in retainedForms.enumerated() {
@@ -318,12 +318,9 @@ struct TransportTests {
             ("install preflight", .installPreflight(app), setup(appArguments + ["--preflight", "--json"], cancellation: .discard)),
             ("install repair and continue", .installRepairAndContinue(app),
              setup(appArguments + ["--repair-and-continue"], timeout: .infinity, cancellation: .stopWhileWaiting)),
-            ("install disabling phone access", .installDisablingPhoneAccess(app), setup(appArguments + ["--disable-phone-access"])),
             ("install recovery", .installRecovery(app, action: "repair-service"), setup(appArguments + ["--recover", "repair-service"])),
             ("install recovery job", .installRecovery(app, action: "cleanup-job", jobID: 4),
              setup(appArguments + ["--recover", "cleanup-job", "--job-id", "4"])),
-            ("install recovery revision", .installRecovery(app, action: "reset-callback", expectedRevision: "abc"),
-             setup(appArguments + ["--recover", "reset-callback", "--expected-revision", "abc"])),
             // A path that is not exactly absolute earns neither a discardable nor an unbounded policy.
             ("relative preflight", .installPreflight(.init(option: .appBundle, path: "relative")),
              setup(["install", "--app-bundle", "relative", "--preflight", "--json"])),

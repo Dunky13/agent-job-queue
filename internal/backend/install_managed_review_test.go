@@ -317,51 +317,31 @@ func TestManagedDirectInstallRechecksWrappersUnderLocks(t *testing.T) {
 	}
 }
 
-func TestManagedHistoricalCaskRemovedMenuDefinition(t *testing.T) {
-	for _, kind := range []string{"canonical", "foreign-program", "foreign-app", "extra-argument"} {
-		t.Run(kind, func(t *testing.T) {
-			m := managedTestFixture(t)
-			i := m.installer
-			for _, directory := range []string{i.launch, i.state} {
-				if err := os.MkdirAll(directory, 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			installOlderServiceDefinitions(t, i)
-			// This is the predecessor cask's actual deletion before successor
-			// preflight. Its loaded command remains in the user's launchd domain.
-			if err := os.Remove(filepath.Join(i.launch, "io.went.agent-queue.plist")); err != nil {
-				t.Fatal(err)
-			}
-			m.loaded["io.went.agent-queue"] = true
-			program, app, extra := "/usr/bin/open", i.app, ""
-			switch kind {
-			case "foreign-program":
-				program = "/foreign/open"
-			case "foreign-app":
-				app = filepath.Join(i.home, "Other.app")
-			case "extra-argument":
-				extra = "--args\n"
-			}
-			original := m.services.print
-			m.services.print = func(label string) ([]byte, error) {
-				if label == "io.went.agent-queue" && m.loaded[label] {
-					return []byte("program = " + program + "\narguments = {\n/usr/bin/open\n-a\n" + app + "\n" + extra + "}\n"), nil
-				}
-				return original(label)
-			}
-			before := installTreeWitness(t, i.home)
-			err := m.run(t)
-			if kind == "canonical" {
-				if err != nil || m.loaded["io.went.agent-queue"] {
-					t.Fatal("historical loaded menu was not safely retired", err)
-				}
-			} else {
-				if err == nil || !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
-					t.Fatal("foreign orphaned menu was changed", err)
-				}
-				managedRequireNoServiceMutation(t, m.calls)
-			}
-		})
+// An old cask removal deleted this definition without unloading its job. A
+// label alone establishes no custody, so setup refuses and says what clears it.
+func TestManagedMenuJobWithoutDefinitionIsRefused(t *testing.T) {
+	m := managedTestFixture(t)
+	i := m.installer
+	for _, directory := range []string{i.launch, i.state} {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
+	installOlderServiceDefinitions(t, i)
+	if err := os.Remove(filepath.Join(i.launch, "io.went.agent-queue.plist")); err != nil {
+		t.Fatal(err)
+	}
+	m.loaded["io.went.agent-queue"] = true
+	original := m.services.print
+	m.services.print = func(label string) ([]byte, error) {
+		if label == "io.went.agent-queue" {
+			return []byte("program = /usr/bin/open\narguments = {\n/usr/bin/open\n-a\n" + i.app + "\n}\n"), nil
+		}
+		return original(label)
+	}
+	before := installTreeWitness(t, i.home)
+	if err := m.run(t); err == nil || !strings.Contains(err.Error(), "restart your Mac") || !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
+		t.Fatal("orphaned menu job was not refused unchanged", err)
+	}
+	managedRequireNoServiceMutation(t, m.calls)
 }

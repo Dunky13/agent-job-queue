@@ -2,12 +2,10 @@ package backend
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,13 +64,6 @@ func installBaseFixture(t *testing.T) *installFixture {
 	if err := os.Mkdir(tools, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"brew", "pueue", "pueued"} {
-		filename := filepath.Join(tools, tool)
-		integrationTestWrite(t, filename, []byte("#!/bin/sh\nexit 0\n"))
-		if err := os.Chmod(filename, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	install := &installer{home: home, root: filepath.Join(home, ".local/share/agent-heavy"), state: filepath.Join(home, ".local/state/agent-heavy"), config: filepath.Join(home, ".config/agent-heavy"), launch: filepath.Join(home, "Library/LaunchAgents"), app: filepath.Join(home, "Applications/Agent Queue.app"), path: tools, testing: true}
 	info := metadataTestInfo(t, "123")
 	updateTestBundle(t, install.app, "io.went.agent-queue", info, plist.BinaryFormat)
@@ -107,11 +98,6 @@ func installBaseFixture(t *testing.T) *installFixture {
 		}
 		return []byte("program = " + program + "\narguments = {\n" + strings.Join(arguments, "\n") + "\n}\n")
 	}
-	f.services.bootout = func(label string) {
-		if label == "io.went.agent-heavy" {
-			integrationTestWrite(t, filepath.Join(install.state, "pueue/state.json"), mustMetadataJSON(t, f.snapshot()))
-		}
-	}
 	install.services = f.services
 	f.host = newMemoryHost(record)
 	install.host = f.host
@@ -129,12 +115,6 @@ func installBaseFixture(t *testing.T) *installFixture {
 		}
 		if err := record(append([]string{}, args...)); err != nil {
 			return nil, err
-		}
-		if args[0] == "pueue" && strings.Contains(strings.Join(args, " "), "status --json") {
-			if !f.loaded["io.went.agent-heavy"] {
-				return nil, errors.New("fixture daemon is not running")
-			}
-			return mustMetadataJSON(t, f.snapshot()), nil
 		}
 		return nil, nil
 	}
@@ -267,38 +247,10 @@ func (f *installFixture) run(t *testing.T) error {
 	return f.installer.execute(ctx)
 }
 
-func (install *installer) freshConfig() Object {
-	return Object{"shared": Object{"pueue_directory": filepath.Join(install.state, "pueue"), "runtime_directory": filepath.Join(install.state, "run"), "use_unix_socket": true, "unix_socket_permissions": 0600},
-		"daemon": Object{"pause_group_on_failure": false, "pause_all_on_failure": false, "compress_state_file": false, "callback": installQuote(filepath.Join(install.root, "bin/agent-heavy")) + " cleanup {{ id }}", "shell_command": []string{"/bin/sh", "-c", "{{ pueue_command_string }}"}},
-		"client": Object{"show_confirmation_questions": false, "read_local_logs": true, "edit_mode": "files"}}
-}
-
-func (f *installFixture) legacy(t *testing.T) {
+// older leaves a Go install from before the app bundle, with its services loaded.
+func (f *installFixture) older(t *testing.T) {
 	t.Helper()
-	install := f.installer
-	for _, directory := range []string{install.root, install.state, install.config, install.launch, filepath.Join(install.root, ".venv/bin")} {
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	integrationTestWrite(t, filepath.Join(install.root, "agent_heavy.py"), []byte("raise RuntimeError('must not execute')\nclass Gate:\n    def __init__(self):\n        self.slot = lease_slot(self.state)\n"))
-	integrationTestWrite(t, filepath.Join(install.root, ".venv/bin/python"), []byte("old runtime"))
-	configuration := install.freshConfig()
-	configuration["daemon"].(Object)["callback"] = installQuote(filepath.Join(install.root, ".venv/bin/python")) + " " + installQuote(filepath.Join(install.root, "agent_heavy.py")) + " cleanup {{ id }}"
-	configuration["client"].(Object)["custom-option"] = "preserve me"
-	integrationTestWrite(t, filepath.Join(install.config, "pueue.yml"), mustMetadataJSON(t, configuration))
-	controller := Object{"Label": "io.went.agent-resources", "ProgramArguments": []string{filepath.Join(install.root, ".venv/bin/python"), filepath.Join(install.root, "agent_heavy.py"), "scheduler"}, "EnvironmentVariables": Object{}, "KeepAlive": true}
-	data, err := plist.Marshal(controller, plist.XMLFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	integrationTestWrite(t, filepath.Join(install.launch, "io.went.agent-resources.plist"), data)
-	queue := Object{"Label": "io.went.agent-heavy", "ProgramArguments": []string{filepath.Join(install.path, "pueued"), "--config", filepath.Join(install.config, "pueue.yml")}}
-	data, err = plist.Marshal(queue, plist.XMLFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	integrationTestWrite(t, filepath.Join(install.launch, "io.went.agent-heavy.plist"), data)
+	installOlderEmbedded(t, f.installer)
 	f.loaded["io.went.agent-heavy"] = true
 	f.loaded["io.went.agent-resources"] = true
 }
@@ -342,11 +294,6 @@ func TestInstallerFreshPythonFreeAndPrivate(t *testing.T) {
 func TestInstallerNeedsNoExternalRuntimeTools(t *testing.T) {
 	f := installTestFixture(t)
 	install := f.installer
-	for _, name := range []string{"brew", "pueue", "pueued"} {
-		if err := os.Remove(filepath.Join(install.path, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := f.run(t); err != nil {
 		t.Fatal(err)
 	}
@@ -548,9 +495,7 @@ func TestInstallerUpgradePreservesPrivateDataAndExistingDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	install := f.installer
-	// An embedded upgrade also retains an existing inert legacy configuration.
-	integrationTestWrite(t, filepath.Join(install.config, "pueue.yml"), mustMetadataJSON(t, install.freshConfig()))
-	privateFiles := map[string][]byte{filepath.Join(install.state, "learning.sqlite"): []byte("private database"), filepath.Join(install.state, "jobs/private-job.json"): []byte("private job"), filepath.Join(install.config, "remote.json"): []byte(`{"enabled":true,"secret_key":"fixture-secret"}`)}
+	privateFiles := map[string][]byte{filepath.Join(install.state, "learning.sqlite"): []byte("private database"), filepath.Join(install.config, "pueue.yml"): []byte("retained: [not even parsed"), filepath.Join(install.state, "jobs/private-job.json"): []byte("private job"), filepath.Join(install.config, "remote.json"): []byte(`{"enabled":true,"secret_key":"fixture-secret"}`)}
 	for name, data := range privateFiles {
 		integrationTestWrite(t, name, data)
 	}
@@ -558,10 +503,6 @@ func TestInstallerUpgradePreservesPrivateDataAndExistingDaemon(t *testing.T) {
 	f.calls = nil
 	if err := f.run(t); err != nil {
 		t.Fatal(err)
-	}
-	node, err := installConfig(filepath.Join(install.config, "pueue.yml"))
-	if err != nil || installYAMLValue(installYAMLValue(node, "client"), "edit_mode").Value != "files" {
-		t.Fatal("existing config lost its settings", err)
 	}
 	for name, data := range privateFiles {
 		if !bytes.Equal(integrationTestRead(t, name), data) {
@@ -575,266 +516,9 @@ func TestInstallerUpgradePreservesPrivateDataAndExistingDaemon(t *testing.T) {
 	}
 }
 
-func TestInstallerLegacyHomebrewPythonCallbackMigratesAndRetries(t *testing.T) {
+func TestInstallerOlderExplicitProgramRetiresServices(t *testing.T) {
 	f := installTestFixture(t)
-	f.legacy(t)
-	install := f.installer
-	configuration := install.freshConfig()
-	configuration["daemon"].(Object)["callback"] = "/opt/homebrew/bin/python3 " + installQuote(filepath.Join(install.root, "agent_heavy.py")) + " cleanup {{ id }}"
-	configuration["client"].(Object)["custom-option"] = "preserve me"
-	integrationTestWrite(t, filepath.Join(install.config, "pueue.yml"), mustMetadataJSON(t, configuration))
-	f.tasks = Object{"17": Object{"status": Object{"Done": Object{"result": "Success"}}, "command": "completed fixture job"}}
-	private := filepath.Join(install.state, "jobs/private-job.json")
-	integrationTestWrite(t, private, []byte("preserved private state"))
-	if err := f.run(t); err != nil {
-		t.Fatalf("standard Homebrew Python cleanup callback rejected: %v", err)
-	}
-	config, err := installConfig(filepath.Join(install.config, "pueue.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	callback, err := installConfigCallback(config)
-	if err != nil || callback != installQuote(filepath.Join(install.home, ".local/bin/agent-heavy"))+" cleanup {{ id }}" {
-		t.Fatalf("cleanup callback was not migrated: %q %v", callback, err)
-	}
-	if installYAMLValue(installYAMLValue(config, "client"), "custom-option").Value != "preserve me" {
-		t.Fatal("custom configuration lost")
-	}
-	snapshot, err := ReadPrivate(filepath.Join(install.state, "legacy-queue-import.json"))
-	if err != nil || text(obj(obj(snapshot["tasks"])["17"])["command"]) != "completed fixture job" {
-		t.Fatalf("completed queue history lost: %v %v", snapshot, err)
-	}
-	if err := f.run(t); err != nil {
-		t.Fatalf("retry failed after callback migration: %v", err)
-	}
-	if string(integrationTestRead(t, private)) != "preserved private state" {
-		t.Fatal("private state changed")
-	}
-}
-
-func TestInstallerStandardCleanupCallbackSpellings(t *testing.T) {
-	for _, interpreter := range []string{
-		".venv/bin/python", ".venv/bin/python3", ".venv/bin/python3.12",
-		"python3", "python3.12", "/usr/bin/python3",
-		"/opt/homebrew/bin/python3", "/opt/homebrew/bin/python3.12",
-		"/usr/local/bin/python3", "/usr/local/bin/python3.12",
-		"/opt/homebrew/opt/python@3.12/bin/python3.12",
-		"/usr/local/opt/python@3.12/bin/python3.12",
-		"bin/agent-heavy",
-	} {
-		for _, quoting := range []string{"canonical", "single", "double", "mixed"} {
-			t.Run(interpreter+"/"+quoting, func(t *testing.T) {
-				f := installTestFixture(t)
-				if interpreter == "bin/agent-heavy" {
-					// Exercise the queue-only preflight independently of Python retirement.
-					f.externalGoQueue(t)
-				} else {
-					f.legacy(t)
-				}
-				install := f.installer
-				executable := interpreter
-				if strings.HasPrefix(interpreter, ".venv/") || interpreter == "bin/agent-heavy" {
-					executable = filepath.Join(install.root, interpreter)
-				}
-				script := filepath.Join(install.root, "agent_heavy.py")
-				switch quoting {
-				case "canonical":
-					executable, script = installQuote(executable), installQuote(script)
-				case "single":
-					executable, script = "'"+executable+"'", "'"+script+"'"
-				case "double":
-					executable, script = "\""+executable+"\"", "\""+script+"\""
-				case "mixed":
-					executable, script = "'"+executable+"'", "\""+script+"\""
-				}
-				callback := executable + " " + script + " cleanup {{ id }}"
-				if interpreter == "bin/agent-heavy" {
-					callback = executable + " cleanup {{ id }}"
-				}
-				config := install.freshConfig()
-				config["daemon"].(Object)["callback"] = callback
-				integrationTestWrite(t, filepath.Join(install.config, "pueue.yml"), mustMetadataJSON(t, config))
-				if err := f.run(t); err != nil {
-					t.Fatalf("standard callback %q rejected: %v", callback, err)
-				}
-				if _, err := installedVersionReport(install.root, install.app); err != nil {
-					t.Fatalf("standard callback migration incomplete: %v", err)
-				}
-			})
-		}
-	}
-}
-
-func TestInstallerCustomCleanupCallbacksRejectBeforeTransaction(t *testing.T) {
-	for _, phase := range []string{"python", "queue"} {
-		for _, change := range []string{
-			"semicolon", "and", "or", "pipe", "background", "newline", "redirect", "input", "comment",
-			"substitution", "backticks", "wrapper", "assignment", "flag", "extra-argument", "changed-command",
-			"changed-template", "quoted-template", "quoted-command", "escaped-command", "other-script", "other-interpreter", "unknown-version", "cellar-interpreter", "unterminated-quote",
-		} {
-			t.Run(phase+"/"+change, func(t *testing.T) {
-				f := installTestFixture(t)
-				if phase == "python" {
-					f.legacy(t)
-				} else {
-					f.externalGoQueue(t)
-				}
-				install := f.installer
-				invocation := installQuote(filepath.Join(install.root, "bin/agent-heavy"))
-				if phase == "python" {
-					invocation = "/opt/homebrew/bin/python3 " + installQuote(filepath.Join(install.root, "agent_heavy.py"))
-				}
-				callback := invocation + " cleanup {{ id }}"
-				switch change {
-				case "semicolon":
-					callback += "; operator-hook"
-				case "and":
-					callback += " && operator-hook"
-				case "or":
-					callback += " || operator-hook"
-				case "pipe":
-					callback += " | operator-hook"
-				case "background":
-					callback += " &"
-				case "newline":
-					callback += "\noperator-hook"
-				case "redirect":
-					callback += " >/tmp/operator-log"
-				case "input":
-					callback += " </tmp/operator-input"
-				case "comment":
-					callback += " # operator annotation"
-				case "substitution":
-					callback = "$(operator-hook)" + callback
-				case "backticks":
-					callback = "`operator-hook`" + callback
-				case "wrapper":
-					callback = "env " + callback
-				case "assignment":
-					callback = "PYTHONPATH=/operator " + callback
-				case "flag":
-					if phase == "python" {
-						callback = strings.Replace(callback, "python3 ", "python3 -B ", 1)
-					} else {
-						callback = strings.Replace(callback, " cleanup", " --verbose cleanup", 1)
-					}
-				case "extra-argument":
-					callback += " extra"
-				case "changed-command":
-					callback = strings.Replace(callback, " cleanup", " scheduler", 1)
-				case "changed-template":
-					callback = strings.Replace(callback, "{{ id }}", "{{ task_id }}", 1)
-				case "quoted-template":
-					callback = strings.Replace(callback, "{{ id }}", "'{{ id }}'", 1)
-				case "quoted-command":
-					callback = strings.Replace(callback, " cleanup", " 'cleanup'", 1)
-				case "escaped-command":
-					callback = strings.Replace(callback, " cleanup", ` clean\up`, 1)
-				case "other-script":
-					callback = "/opt/homebrew/bin/python3 " + installQuote(filepath.Join(install.root, "custom.py")) + " cleanup {{ id }}"
-				case "other-interpreter":
-					callback = "/operator/bin/python3 " + installQuote(filepath.Join(install.root, "agent_heavy.py")) + " cleanup {{ id }}"
-				case "unknown-version":
-					callback = "python3.99 " + installQuote(filepath.Join(install.root, "agent_heavy.py")) + " cleanup {{ id }}"
-				case "cellar-interpreter":
-					callback = "/opt/homebrew/Cellar/python@3.12/3.12.1/bin/python3.12 " + installQuote(filepath.Join(install.root, "agent_heavy.py")) + " cleanup {{ id }}"
-				case "unterminated-quote":
-					callback = "'" + callback
-				}
-				configuration := install.freshConfig()
-				configuration["daemon"].(Object)["callback"] = callback
-				configPath := filepath.Join(install.config, "pueue.yml")
-				raw := mustMetadataJSON(t, configuration)
-				integrationTestWrite(t, configPath, raw)
-				private := filepath.Join(install.state, "jobs/operator-state.json")
-				integrationTestWrite(t, private, []byte("operator state"))
-				err := f.run(t)
-				if !errors.Is(err, errInstallCustomCallback) {
-					t.Fatalf("custom callback not rejected: %q %v", callback, err)
-				}
-				if !bytes.Equal(raw, integrationTestRead(t, configPath)) || string(integrationTestRead(t, private)) != "operator state" {
-					t.Fatal("rejected callback changed config bytes or private state")
-				}
-				for _, filename := range []string{filepath.Join(install.root, "install-in-progress.json"), filepath.Join(install.state, "legacy-queue-import.json")} {
-					if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) {
-						t.Fatalf("rejected callback published transaction: %s %v", filename, err)
-					}
-				}
-				managedRequireNoServiceMutation(t, f.calls)
-			})
-		}
-	}
-}
-
-func TestInstallerCleanupCallbackLiteralInstalledPaths(t *testing.T) {
-	for _, name := range []string{"plain", "literal-shell-characters", "unsafe-double-quotes"} {
-		t.Run(name, func(t *testing.T) {
-			f := installTestFixture(t)
-			install := f.installer
-			install.root = filepath.Join(filepath.Dir(install.home), "plain-root")
-			if name != "plain" {
-				install.root += " ' $literal `literal` \\"
-			}
-			script := installQuote(filepath.Join(install.root, "agent_heavy.py"))
-			if name == "unsafe-double-quotes" {
-				// Tokenization alone would hide expansions inside this quoted path.
-				script = "\"" + filepath.Join(install.root, "agent_heavy.py") + "\""
-			}
-			if got := install.standardCleanupCallback("python3 " + script + " cleanup {{ id }}"); got != (name != "unsafe-double-quotes") {
-				t.Fatalf("callback for %s classified as standard=%v", name, got)
-			}
-		})
-	}
-}
-
-func TestInstallerLegacyDrainedMigrationRemovesRuntimeAndUpdatesOwnedHooks(t *testing.T) {
-	f := installTestFixture(t)
-	f.legacy(t)
-	install := f.installer
-	f.tasks = Object{"1": Object{"status": Object{"Done": Object{"result": "Success"}}, "command": "old Python command"}}
-	secret := []byte(`{"enabled":false,"password_hash":"preserved fixture","secret_key":"preserved fixture"}`)
-	integrationTestWrite(t, filepath.Join(install.config, "remote.json"), secret)
-	if err := f.run(t); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"agent_heavy.py", ".venv"} {
-		if _, err := os.Stat(filepath.Join(install.root, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("old runtime remains %s", name)
-		}
-	}
-	config, err := installConfig(filepath.Join(install.config, "pueue.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	callback, _ := installConfigCallback(config)
-	if strings.Contains(callback, "python") || strings.Contains(callback, ".py") {
-		t.Fatalf("old callback %s", callback)
-	}
-	if installYAMLValue(installYAMLValue(config, "client"), "custom-option").Value != "preserve me" {
-		t.Fatal("custom configuration lost")
-	}
-	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
-		if _, err := os.Lstat(filepath.Join(install.launch, label+".plist")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("legacy definition %s not retired: %v", label, err)
-		}
-	}
-	if !bytes.Equal(secret, integrationTestRead(t, filepath.Join(install.config, "remote.json"))) {
-		t.Fatal("remote credentials changed")
-	}
-	var stopped []string
-	for _, args := range f.calls {
-		if len(args) > 1 && args[0] == "service" && args[1] == "bootout" {
-			stopped = append(stopped, filepath.Base(args[2]))
-		}
-	}
-	if strings.Join(stopped, ",") != "io.went.agent-resources,io.went.agent-heavy" {
-		t.Fatalf("legacy services not retired %v", stopped)
-	}
-}
-
-func TestInstallerLegacyExplicitProgramMigratesQueueAndController(t *testing.T) {
-	f := installTestFixture(t)
-	f.legacy(t)
+	f.older(t)
 	install := f.installer
 	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
 		filename := filepath.Join(install.launch, label+".plist")
@@ -864,13 +548,13 @@ func TestInstallerLegacyExplicitProgramMigratesQueueAndController(t *testing.T) 
 	}
 }
 
-func TestInstallerLegacyMismatchedProgramRejectsBeforeShutdown(t *testing.T) {
+func TestInstallerOlderMismatchedProgramRejectsBeforeShutdown(t *testing.T) {
 	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
 		t.Run(label, func(t *testing.T) {
 			f := installTestFixture(t)
-			f.legacy(t)
+			f.older(t)
 			install := f.installer
-			source := filepath.Join(install.root, "agent_heavy.py")
+			source := filepath.Join(install.root, "bin/agent-heavy")
 			original := integrationTestRead(t, source)
 			filename := filepath.Join(install.launch, label+".plist")
 			definition, err := readBundlePlist(filename)
@@ -893,7 +577,7 @@ func TestInstallerLegacyMismatchedProgramRejectsBeforeShutdown(t *testing.T) {
 					t.Fatal("Program preflight modified a running service")
 				}
 			}
-			for _, path := range []string{filepath.Join(install.root, "install-in-progress.json"), filepath.Join(install.state, "legacy-queue-import.json")} {
+			for _, path := range []string{filepath.Join(install.root, "install-in-progress.json")} {
 				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("Program preflight published migration state")
 				}
@@ -903,118 +587,98 @@ func TestInstallerLegacyMismatchedProgramRejectsBeforeShutdown(t *testing.T) {
 }
 
 func TestInstallerReservedServiceEnvironmentMismatchRejectsBeforeMutation(t *testing.T) {
-	for _, phase := range []string{"legacy", "embedded"} {
-		for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
-			for _, key := range []string{"HOME", "AGENT_HEAVY_STATE", "AGENT_HEAVY_CONFIG"} {
-				t.Run(phase+"/"+label+"/"+key, func(t *testing.T) {
-					f := installTestFixture(t)
-					install := f.installer
-					if phase == "legacy" {
-						f.legacy(t)
-					} else {
-						installOlderEmbedded(t, install)
-					}
-					filename := filepath.Join(install.launch, label+".plist")
-					definition, err := readBundlePlist(filename)
-					if err != nil {
-						t.Fatal(err)
-					}
-					environment := obj(definition["EnvironmentVariables"])
-					if environment == nil {
-						environment = Object{}
-					}
-					environment[key] = filepath.Join(install.home, "different-target")
-					definition["EnvironmentVariables"] = environment
-					if err := install.writePlist(filename, definition); err != nil {
-						t.Fatal(err)
-					}
-					source := filepath.Join(install.root, "bin/agent-heavy")
-					if phase == "legacy" {
-						source = filepath.Join(install.root, "agent_heavy.py")
-					}
-					original := integrationTestRead(t, source)
-					before := integrationTestRead(t, filename)
-					importPath := filepath.Join(install.state, "legacy-queue-import.json")
-					importMarker := []byte(`{"tasks":{},"preserve":"incomplete import"}`)
-					integrationTestWrite(t, importPath, importMarker)
-					f.calls = nil
-					if err := f.run(t); err == nil || !strings.Contains(err.Error(), key+" differs") {
-						t.Fatalf("reserved environment mismatch accepted: %v", err)
-					}
-					if !bytes.Equal(original, integrationTestRead(t, source)) || !bytes.Equal(before, integrationTestRead(t, filename)) || !bytes.Equal(importMarker, integrationTestRead(t, importPath)) {
-						t.Fatal("environment preflight changed source, service, or import marker")
-					}
-					for _, args := range f.calls {
-						if len(args) > 1 && args[0] == "service" && (args[1] == "bootout" || args[1] == "bootstrap" || args[1] == "kickstart") {
-							t.Fatal("environment preflight changed a running service")
-						}
-					}
-					if _, err := os.Stat(filepath.Join(install.root, "install-in-progress.json")); !errors.Is(err, os.ErrNotExist) {
-						t.Fatal("environment preflight published an installation marker")
-					}
-				})
-			}
-		}
-	}
-}
-
-func TestInstallerConfiguredServiceSlotRemainsAuthoritative(t *testing.T) {
-	for _, phase := range []string{"legacy", "embedded"} {
-		t.Run(phase, func(t *testing.T) {
-			f := installTestFixture(t)
-			install := f.installer
-			if phase == "legacy" {
-				f.legacy(t)
-			} else {
+	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
+		for _, key := range []string{"HOME", "AGENT_HEAVY_STATE", "AGENT_HEAVY_CONFIG"} {
+			t.Run(label+"/"+key, func(t *testing.T) {
+				f := installTestFixture(t)
+				install := f.installer
 				installOlderEmbedded(t, install)
-			}
-			slot := filepath.Join(install.home, "Configured Queue Slot")
-			expected := Object{"HOME": install.home, "AGENT_HEAVY_STATE": install.state, "AGENT_HEAVY_CONFIG": filepath.Join(install.config, "pueue.yml"), "AGENT_HEAVY_LEGACY_SLOT": slot}
-			for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
 				filename := filepath.Join(install.launch, label+".plist")
 				definition, err := readBundlePlist(filename)
 				if err != nil {
 					t.Fatal(err)
 				}
-				definition["EnvironmentVariables"] = expected
+				environment := obj(definition["EnvironmentVariables"])
+				if environment == nil {
+					environment = Object{}
+				}
+				environment[key] = filepath.Join(install.home, "different-target")
+				definition["EnvironmentVariables"] = environment
 				if err := install.writePlist(filename, definition); err != nil {
 					t.Fatal(err)
 				}
-			}
-			t.Setenv("AGENT_HEAVY_LEGACY_SLOT", filepath.Join(t.TempDir(), "unrelated-ambient-slot"))
-			if err := f.run(t); err != nil {
-				t.Fatal(err)
-			}
-			if install.serviceSlot != slot {
-				t.Fatal("validated service slot was not retained")
-			}
-			setting, err := ReadPrivate(filepath.Join(install.state, "legacy-slot.json"))
-			if err != nil || setting["slot"] != slot {
-				t.Fatal("configured service slot was not recorded for the helpers", setting, err)
-			}
-			foundSlot := false
-			for _, entry := range install.commandEnvironment([]string{filepath.Join(install.root, "bin/agent-heavy"), "status", "--json"}) {
-				if strings.HasPrefix(entry, "AGENT_HEAVY_LEGACY_SLOT=") {
-					foundSlot = true
-					if entry != "AGENT_HEAVY_LEGACY_SLOT="+slot {
-						t.Fatal("health probe did not honor the configured service slot")
+				source := filepath.Join(install.root, "bin/agent-heavy")
+				original := integrationTestRead(t, source)
+				before := integrationTestRead(t, filename)
+				f.calls = nil
+				if err := f.run(t); err == nil || !strings.Contains(err.Error(), key+" differs") {
+					t.Fatalf("reserved environment mismatch accepted: %v", err)
+				}
+				if !bytes.Equal(original, integrationTestRead(t, source)) || !bytes.Equal(before, integrationTestRead(t, filename)) {
+					t.Fatal("environment preflight changed source or service")
+				}
+				for _, args := range f.calls {
+					if len(args) > 1 && args[0] == "service" && (args[1] == "bootout" || args[1] == "bootstrap" || args[1] == "kickstart") {
+						t.Fatal("environment preflight changed a running service")
 					}
 				}
+				if _, err := os.Stat(filepath.Join(install.root, "install-in-progress.json")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("environment preflight published an installation marker")
+				}
+			})
+		}
+	}
+}
+
+func TestInstallerConfiguredServiceSlotRemainsAuthoritative(t *testing.T) {
+	f := installTestFixture(t)
+	install := f.installer
+	installOlderEmbedded(t, install)
+	slot := filepath.Join(install.home, "Configured Queue Slot")
+	expected := Object{"HOME": install.home, "AGENT_HEAVY_STATE": install.state, "AGENT_HEAVY_CONFIG": filepath.Join(install.config, "pueue.yml"), "AGENT_HEAVY_LEGACY_SLOT": slot}
+	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
+		filename := filepath.Join(install.launch, label+".plist")
+		definition, err := readBundlePlist(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition["EnvironmentVariables"] = expected
+		if err := install.writePlist(filename, definition); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AGENT_HEAVY_LEGACY_SLOT", filepath.Join(t.TempDir(), "unrelated-ambient-slot"))
+	if err := f.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if install.serviceSlot != slot {
+		t.Fatal("validated service slot was not retained")
+	}
+	setting, err := ReadPrivate(filepath.Join(install.state, "legacy-slot.json"))
+	if err != nil || setting["slot"] != slot {
+		t.Fatal("configured service slot was not recorded for the helpers", setting, err)
+	}
+	foundSlot := false
+	for _, entry := range install.commandEnvironment([]string{filepath.Join(install.root, "bin/agent-heavy"), "status", "--json"}) {
+		if strings.HasPrefix(entry, "AGENT_HEAVY_LEGACY_SLOT=") {
+			foundSlot = true
+			if entry != "AGENT_HEAVY_LEGACY_SLOT="+slot {
+				t.Fatal("health probe did not honor the configured service slot")
 			}
-			if !foundSlot {
-				t.Fatal("health probe omitted the configured service slot")
-			}
-			integrationTestWrite(t, filepath.Join(slot, "agent-heavy.json"), []byte(`{"task_id":7,"pgid":123456}`))
-			if err := install.requireLegacyCleanup(); !errors.Is(err, errInstallPendingCleanup) {
-				t.Fatalf("cleanup inspection ignored configured service slot: %v", err)
-			}
-		})
+		}
+	}
+	if !foundSlot {
+		t.Fatal("health probe omitted the configured service slot")
+	}
+	integrationTestWrite(t, filepath.Join(slot, "agent-heavy.json"), []byte(`{"task_id":7,"pgid":123456}`))
+	if err := install.requireLegacyCleanup(); !errors.Is(err, errInstallPendingCleanup) {
+		t.Fatalf("cleanup inspection ignored configured service slot: %v", err)
 	}
 }
 
 func TestInstallerConflictingServiceSlotsRejectBeforeShutdown(t *testing.T) {
 	f := installTestFixture(t)
-	f.legacy(t)
+	f.older(t)
 	filename := filepath.Join(f.installer.launch, "io.went.agent-resources.plist")
 	definition, err := readBundlePlist(filename)
 	if err != nil {
@@ -1029,195 +693,14 @@ func TestInstallerConflictingServiceSlotsRejectBeforeShutdown(t *testing.T) {
 	}
 	for _, args := range f.calls {
 		if len(args) > 1 && args[0] == "service" && args[1] == "bootout" {
-			t.Fatal("conflicting service slots stopped a legacy service")
+			t.Fatal("conflicting service slots stopped an older service")
 		}
 	}
 }
 
-func (f *installFixture) externalGoQueue(t *testing.T) {
-	t.Helper()
-	f.legacy(t)
-	install := f.installer
-	for _, name := range []string{"agent_heavy.py", ".venv"} {
-		if err := os.RemoveAll(filepath.Join(install.root, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	integrationTestWrite(t, filepath.Join(install.config, "pueue.yml"), mustMetadataJSON(t, install.freshConfig()))
-	if err := install.writePlist(filepath.Join(install.launch, "io.went.agent-resources.plist"), Object{"Label": "io.went.agent-resources", "ProgramArguments": []string{filepath.Join(install.root, "bin/agent-heavy"), "scheduler"}}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestInstallerExternalGoQueueRequiresCompleteDrain(t *testing.T) {
-	for _, status := range []string{"Running", "Paused", "Queued", "Stashed", "Locked"} {
-		t.Run(status, func(t *testing.T) {
-			f := installTestFixture(t)
-			f.externalGoQueue(t)
-			f.tasks = Object{"41": Object{"status": Object{status: Object{}}}}
-			if err := f.run(t); err == nil || !strings.Contains(err.Error(), "drained") {
-				t.Fatalf("undrained external Go queue accepted: %v", err)
-			}
-			if !f.loaded["io.went.agent-heavy"] || !f.loaded["io.went.agent-resources"] {
-				t.Fatal("preflight stopped existing work")
-			}
-			if _, err := os.Stat(filepath.Join(f.installer.root, "install-in-progress.json")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("undrained migration published installation")
-			}
-		})
-	}
-}
-
-func TestInstallerExternalGoDrainedSnapshotAndSettingsPreserved(t *testing.T) {
+func TestInstallerOlderLoadedOwnershipMismatchRefusesShutdown(t *testing.T) {
 	f := installTestFixture(t)
-	f.externalGoQueue(t)
-	install := f.installer
-	f.tasks = Object{"401": Object{"id": 401, "status": Object{"Done": Object{"result": "Success"}}, "command": "retained historical command"}}
-	f.groups = Object{"default": Object{"parallel_tasks": 3, "status": "Paused"}}
-	private := map[string][]byte{
-		filepath.Join(install.state, "metadata/401.json"):                           []byte(`{"id":401,"token":"retained"}`),
-		filepath.Join(install.state, "pueue/task_logs/401.log"):                     []byte("retained private output"),
-		filepath.Join(install.state, "learning.sqlite"):                             []byte("retained resource history"),
-		filepath.Join(install.config, "remote.json"):                                []byte(`{"enabled":true,"password_hash":"retained hash","secret_key":"retained secret"}`),
-		filepath.Join(install.state, "remote/caddy/pki/authorities/local/root.crt"): []byte("retained private CA"),
-	}
-	for name, data := range private {
-		integrationTestWrite(t, name, data)
-	}
-	if err := f.run(t); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := ReadPrivate(filepath.Join(install.state, "legacy-queue-import.json"))
-	if err != nil || text(obj(obj(snapshot["tasks"])["401"])["command"]) != "retained historical command" {
-		t.Fatalf("completed job history was not retained: %v %v", snapshot, err)
-	}
-	if limit, status, err := legacyQueueSettings(snapshot); err != nil || limit != 3 || status != "Paused" {
-		t.Fatalf("live queue settings were not retained after shutdown: %v %s %v", limit, status, err)
-	}
-	node, err := installConfig(filepath.Join(install.config, "pueue.yml"))
-	if err != nil || installYAMLValue(installYAMLValue(node, "client"), "edit_mode").Value != "files" {
-		t.Fatal("existing queue settings changed", err)
-	}
-	for name, expected := range private {
-		if !bytes.Equal(expected, integrationTestRead(t, name)) {
-			t.Fatalf("private state changed: %s", name)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(install.launch, "io.went.agent-heavy.plist")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("legacy queue service not retired: %v", err)
-	}
-}
-
-func TestInstallerOfflineCompressedLegacyStateNeedsNoPueue(t *testing.T) {
-	f := installTestFixture(t)
-	f.externalGoQueue(t)
-	f.loaded = map[string]bool{}
-	install := f.installer
-	for _, name := range []string{"brew", "pueue", "pueued"} {
-		if err := os.Remove(filepath.Join(install.path, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var compressed bytes.Buffer
-	writer := gzip.NewWriter(&compressed)
-	snapshot := Object{"tasks": Object{"52": Object{"id": 52, "status": Object{"Done": Object{"result": "Success"}}}}, "groups": Object{"default": Object{"parallel_tasks": 3, "status": "Paused"}}}
-	if _, err := writer.Write(mustMetadataJSON(t, snapshot)); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	integrationTestWrite(t, filepath.Join(install.state, "pueue/state.json.gz"), compressed.Bytes())
-	if err := f.run(t); err != nil {
-		t.Fatal(err)
-	}
-	imported, err := ReadPrivate(filepath.Join(install.state, "legacy-queue-import.json"))
-	if err != nil || text(obj(obj(imported["groups"])["default"])["status"]) != "Paused" || obj(imported["tasks"])["52"] == nil {
-		t.Fatalf("compressed queue settings/history lost: %v %v", imported, err)
-	}
-}
-
-func TestInstallerMalformedLegacyGroupSettingsRejectBeforeShutdown(t *testing.T) {
-	for _, transport := range []string{"live", "offline"} {
-		for _, malformed := range []string{"missing-groups", "missing-default", "missing-limit", "missing-status", "invalid-limit", "invalid-status"} {
-			t.Run(transport+"/"+malformed, func(t *testing.T) {
-				f := installTestFixture(t)
-				f.legacy(t)
-				install := f.installer
-				snapshot := Object{"tasks": Object{}}
-				group := Object{"parallel_tasks": 2, "status": "Paused"}
-				switch malformed {
-				case "missing-groups":
-				case "missing-default":
-					snapshot["groups"] = Object{}
-				case "missing-limit":
-					delete(group, "parallel_tasks")
-					snapshot["groups"] = Object{"default": group}
-				case "missing-status":
-					delete(group, "status")
-					snapshot["groups"] = Object{"default": group}
-				case "invalid-limit":
-					group["parallel_tasks"] = 0
-					snapshot["groups"] = Object{"default": group}
-				case "invalid-status":
-					group["status"] = "Unknown"
-					snapshot["groups"] = Object{"default": group}
-				}
-				encoded := mustMetadataJSON(t, snapshot)
-				if transport == "offline" {
-					f.loaded = map[string]bool{}
-					integrationTestWrite(t, filepath.Join(install.state, "pueue/state.json"), encoded)
-				} else {
-					command := install.command
-					install.command = func(ctx context.Context, args []string) ([]byte, error) {
-						if args[0] == "pueue" && strings.Contains(strings.Join(args, " "), "status --json") {
-							return encoded, nil
-						}
-						return command(ctx, args)
-					}
-				}
-				source := integrationTestRead(t, filepath.Join(install.root, "agent_heavy.py"))
-				configuration := integrationTestRead(t, filepath.Join(install.config, "pueue.yml"))
-				if err := f.run(t); err == nil || !strings.Contains(err.Error(), "legacy queue settings") {
-					t.Fatalf("malformed settings accepted: %v", err)
-				}
-				if !bytes.Equal(source, integrationTestRead(t, filepath.Join(install.root, "agent_heavy.py"))) || !bytes.Equal(configuration, integrationTestRead(t, filepath.Join(install.config, "pueue.yml"))) {
-					t.Fatal("malformed settings changed legacy source/configuration")
-				}
-				for _, args := range f.calls {
-					if len(args) > 1 && args[0] == "service" && args[1] == "bootout" {
-						t.Fatal("malformed settings stopped an existing service")
-					}
-				}
-				for _, filename := range []string{filepath.Join(install.root, "install-in-progress.json"), filepath.Join(install.state, "legacy-queue-import.json")} {
-					if _, err := os.Stat(filename); !errors.Is(err, os.ErrNotExist) {
-						t.Fatal("malformed settings published migration state")
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestInstallerAbsentLegacyStatePublishesExplicitFreshDefaults(t *testing.T) {
-	f := installTestFixture(t)
-	f.externalGoQueue(t)
-	f.loaded = map[string]bool{}
-	if err := f.run(t); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := ReadPrivate(filepath.Join(f.installer.state, "legacy-queue-import.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if limit, status, err := legacyQueueSettings(snapshot); err != nil || limit != 1 || status != "Running" || len(obj(snapshot["tasks"])) != 0 {
-		t.Fatalf("absent legacy state lacks explicit fresh defaults: %v %s %v", limit, status, err)
-	}
-}
-
-func TestInstallerLegacyLoadedOwnershipMismatchRefusesShutdown(t *testing.T) {
-	f := installTestFixture(t)
-	f.externalGoQueue(t)
+	f.older(t)
 	answer := f.services.print
 	f.services.print = func(label string) ([]byte, error) {
 		if label == "io.went.agent-heavy" {
@@ -1273,35 +756,14 @@ func TestInstallerOwnershipParsesRealPrivateLaunchctlService(t *testing.T) {
 	}
 }
 
-func TestInstallerLegacyStateRecheckedAfterDaemonStops(t *testing.T) {
-	f := installTestFixture(t)
-	f.externalGoQueue(t)
-	bootout := f.services.bootout
-	f.services.bootout = func(label string) {
-		if label == "io.went.agent-heavy" {
-			f.tasks = Object{"42": Object{"status": Object{"Queued": Object{}}}}
-		}
-		bootout(label)
-	}
-	if err := f.run(t); err == nil || !strings.Contains(err.Error(), "drained") {
-		t.Fatalf("newly persisted waiting task accepted: %v", err)
-	}
-	if f.installer.embeddedDefinition() {
-		t.Fatal("unsafe post-stop queue replaced its service definition")
-	}
-	if _, err := os.Stat(filepath.Join(f.installer.state, "legacy-queue-import.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("unsafe post-stop queue published an import")
-	}
-}
-
-func TestInstallerLegacyDoneJobsRequireCompletedCleanup(t *testing.T) {
+func TestInstallerOlderDoneJobsRequireCompletedCleanup(t *testing.T) {
 	for _, kind := range []string{"unstarted-receipt", "pgid-receipt-and-marker", "orphan-marker", "shared-marker"} {
 		t.Run(kind, func(t *testing.T) {
 			f := installTestFixture(t)
-			f.legacy(t)
+			f.older(t)
 			install := f.installer
 			f.tasks = Object{"41": Object{"id": 41, "status": Object{"Done": Object{"result": "Success"}}}}
-			source := integrationTestRead(t, filepath.Join(install.root, "agent_heavy.py"))
+			source := integrationTestRead(t, filepath.Join(install.root, "bin/agent-heavy"))
 			marker := Object{"task_id": 41, "token": "retained-token", "pgid": 123456}
 			var filename string
 			switch kind {
@@ -1323,33 +785,33 @@ func TestInstallerLegacyDoneJobsRequireCompletedCleanup(t *testing.T) {
 			if err := f.run(t); !errors.Is(err, errInstallPendingCleanup) {
 				t.Fatalf("unfinished cleanup accepted: %v", err)
 			}
-			if !bytes.Equal(source, integrationTestRead(t, filepath.Join(install.root, "agent_heavy.py"))) || !bytes.Equal(retained, integrationTestRead(t, filename)) {
+			if !bytes.Equal(source, integrationTestRead(t, filepath.Join(install.root, "bin/agent-heavy"))) || !bytes.Equal(retained, integrationTestRead(t, filename)) {
 				t.Fatal("cleanup preflight changed existing source or ownership records")
 			}
 			for _, args := range f.calls {
 				if len(args) > 1 && args[0] == "service" && args[1] == "bootout" {
-					t.Fatal("unfinished cleanup preflight stopped a legacy service")
+					t.Fatal("unfinished cleanup preflight stopped an older service")
 				}
-			}
-			if _, err := os.Stat(filepath.Join(install.state, "legacy-queue-import.json")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("unfinished cleanup published an import")
 			}
 		})
 	}
 }
 
-func TestInstallerLegacyLateReceiptPreventsPublication(t *testing.T) {
+func TestInstallerOlderLateReceiptPreventsPublication(t *testing.T) {
 	f := installTestFixture(t)
-	f.externalGoQueue(t)
+	f.older(t)
 	install := f.installer
 	old := []byte("retained old Go executable")
 	integrationTestWrite(t, filepath.Join(install.root, "bin/agent-heavy"), old)
-	bootout := f.services.bootout
+	store, err := openQueueStore(f.installer.state, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.close()
 	f.services.bootout = func(label string) {
 		if label == "io.went.agent-heavy" {
 			integrationTestWrite(t, filepath.Join(install.state, "receipts/42.json"), []byte(`{"task_id":42,"token":"late"}`))
 		}
-		bootout(label)
 	}
 	if err := f.run(t); !errors.Is(err, errInstallPendingCleanup) {
 		t.Fatalf("late receipt was accepted: %v", err)
@@ -1357,167 +819,18 @@ func TestInstallerLegacyLateReceiptPreventsPublication(t *testing.T) {
 	if !bytes.Equal(old, integrationTestRead(t, filepath.Join(install.root, "bin/agent-heavy"))) {
 		t.Fatal("late receipt replaced old executable")
 	}
-	if _, err := os.Stat(filepath.Join(install.state, "legacy-queue-import.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("late receipt published an import")
-	}
 }
 
-func TestInstallerLegacyUnrelatedExternalSlotMayRemainOccupied(t *testing.T) {
+func TestInstallerOlderUnrelatedSlotOwnerMayRemain(t *testing.T) {
 	f := installTestFixture(t)
-	f.externalGoQueue(t)
+	f.older(t)
 	owner := filepath.Join(f.installer.state, "execution.slot/owner")
 	integrationTestWrite(t, owner, []byte("unrelated external validator"))
 	if err := f.run(t); err != nil {
-		t.Fatalf("unrelated external legacy occupancy blocked migration: %v", err)
+		t.Fatalf("unrelated slot occupancy blocked migration: %v", err)
 	}
 	if string(integrationTestRead(t, owner)) != "unrelated external validator" {
 		t.Fatal("migration changed unrelated external ownership")
-	}
-}
-
-func TestInstallerLegacyRetryAfterEmbeddedPublication(t *testing.T) {
-	f := installTestFixture(t)
-	f.legacy(t)
-	config := f.installer.freshConfig()
-	config["daemon"].(Object)["callback"] = `"/opt/homebrew/opt/python@3.12/bin/python3.12" "` + filepath.Join(f.installer.root, "agent_heavy.py") + `" cleanup {{ id }}`
-	integrationTestWrite(t, filepath.Join(f.installer.config, "pueue.yml"), mustMetadataJSON(t, config))
-	// An older installer stopped after publishing its daemon and before retiring Python.
-	if err := f.installer.writePlist(filepath.Join(f.installer.launch, "io.went.agent-heavy.plist"), Object{"Label": "io.went.agent-heavy", "ProgramArguments": []string{filepath.Join(f.installer.root, "bin/agent-heavy"), "daemon"}}); err != nil {
-		t.Fatal(err)
-	}
-	if !f.installer.embeddedDefinition() {
-		t.Fatal("fixture did not publish the embedded service")
-	}
-	if err := f.run(t); err != nil {
-		t.Fatalf("retry failed after embedded publication: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(f.installer.root, "agent_heavy.py")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("retry did not retire old Python source")
-	}
-}
-
-func TestInstallerLegacyActiveQueuesAndRemoteFailBeforeReplacement(t *testing.T) {
-	for _, kind := range []string{"Running", "Paused", "Queued", "Stashed", "remote-enabled", "remote-loaded", "unknown-source", "unknown-callback", "unowned-process"} {
-		t.Run(kind, func(t *testing.T) {
-			f := installTestFixture(t)
-			f.legacy(t)
-			install := f.installer
-			source := filepath.Join(install.root, "agent_heavy.py")
-			original := integrationTestRead(t, source)
-			configuration := integrationTestRead(t, filepath.Join(install.config, "pueue.yml"))
-			switch kind {
-			case "remote-enabled":
-				integrationTestWrite(t, filepath.Join(install.config, "remote.json"), []byte(`{"enabled":true}`))
-			case "remote-loaded":
-				f.loaded["io.went.agent-remote"] = true
-			case "unknown-source":
-				original = []byte("class Gate: pass\n")
-				integrationTestWrite(t, source, original)
-			case "unknown-callback":
-				config := install.freshConfig()
-				config["daemon"].(Object)["callback"] = "python custom-hook.py {{ id }}"
-				configuration = mustMetadataJSON(t, config)
-				integrationTestWrite(t, filepath.Join(install.config, "pueue.yml"), configuration)
-			case "unowned-process":
-				f.host.processes = []installProcess{{PID: 123, Command: filepath.Join(install.root, ".venv/bin/python") + " unexplained.py"}}
-			default:
-				f.tasks = Object{"4": Object{"status": Object{kind: Object{}}}}
-			}
-			if err := f.run(t); err == nil {
-				t.Fatal("unsafe Python migration accepted")
-			}
-			if !bytes.Equal(original, integrationTestRead(t, source)) || !bytes.Equal(configuration, integrationTestRead(t, filepath.Join(install.config, "pueue.yml"))) {
-				t.Fatal("failed preflight changed installed support/config")
-			}
-			if _, err := os.Stat(filepath.Join(install.root, "install-in-progress.json")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("failed preflight published transaction")
-			}
-		})
-	}
-}
-
-func TestInstallerLegacyPhoneAccessRecovery(t *testing.T) {
-	for _, kind := range []string{"enabled", "loaded", "disable-failed", "still-enabled", "undrained", "unsafe-source"} {
-		t.Run(kind, func(t *testing.T) {
-			f := installTestFixture(t)
-			f.legacy(t)
-			install := f.installer
-			config := filepath.Join(install.config, "remote.json")
-			credentials := Object{"enabled": kind != "loaded", "password_hash": "retained hash", "secret_key": "retained secret", "port": 8743}
-			integrationTestWrite(t, config, mustMetadataJSON(t, credentials))
-			certificate := filepath.Join(install.state, "remote/caddy/pki/authorities/local/root.crt")
-			integrationTestWrite(t, certificate, []byte("retained CA"))
-			f.loaded["io.went.agent-remote"] = kind == "loaded"
-			if kind == "loaded" {
-				definition := Object{"Label": "io.went.agent-remote", "ProgramArguments": []string{filepath.Join(install.root, ".venv/bin/python"), filepath.Join(install.root, "remote/control.py"), "serve"}}
-				raw, err := plist.Marshal(definition, plist.XMLFormat)
-				if err != nil {
-					t.Fatal(err)
-				}
-				integrationTestWrite(t, filepath.Join(install.launch, "io.went.agent-remote.plist"), raw)
-			}
-			if err := f.run(t); !errors.Is(err, errInstallLegacyPhoneAccess) {
-				t.Fatalf("legacy blocker is not recoverable: %v", err)
-			}
-			install.disablePhoneAccess = true
-			if kind == "undrained" {
-				f.tasks = Object{"1": Object{"status": Object{"Running": Object{}}}}
-			}
-			if kind == "unsafe-source" {
-				if err := os.Chmod(filepath.Join(install.root, "agent_heavy.py"), 0666); err != nil {
-					t.Fatal(err)
-				}
-			}
-			command := install.command
-			disables := 0
-			install.command = func(ctx context.Context, args []string) ([]byte, error) {
-				if args[0] == filepath.Join(install.app, "Contents/MacOS/agent-remote") {
-					if !slices.Equal(args[1:], []string{"disable"}) {
-						t.Fatalf("unexpected recovery command: %v", args)
-					}
-					disables++
-					if err := installDirectory(filepath.Join(install.state, "remote")); err != nil {
-						t.Fatal(err)
-					}
-					lock, err := installLock(filepath.Join(install.state, "remote"), "control.lock")
-					if err != nil {
-						t.Fatalf("recovery would deadlock the remote controller: %v", err)
-					}
-					lock.Close()
-					if kind == "disable-failed" {
-						return nil, errors.New("fixture remote ownership failure")
-					}
-					if kind != "still-enabled" {
-						credentials["enabled"] = false
-						integrationTestWrite(t, config, mustMetadataJSON(t, credentials))
-						delete(f.loaded, "io.went.agent-remote")
-					}
-					return nil, nil
-				}
-				return command(ctx, args)
-			}
-			err := f.run(t)
-			if kind == "enabled" || kind == "loaded" {
-				if err != nil || disables != 1 {
-					t.Fatalf("explicit recovery did not finish: disables=%d, error=%v", disables, err)
-				}
-			} else {
-				if err == nil {
-					t.Fatal("unsafe or incomplete recovery was accepted")
-				}
-				if _, err := os.Stat(filepath.Join(install.root, "install-in-progress.json")); !errors.Is(err, os.ErrNotExist) {
-					t.Fatal("failed recovery published an installation")
-				}
-				if kind == "unsafe-source" && disables != 0 {
-					t.Fatal("unsafe legacy support permitted recovery execution")
-				}
-			}
-			settings, err := ReadPrivate(config)
-			port, validPort := integer(settings["port"])
-			if err != nil || settings["password_hash"] != "retained hash" || settings["secret_key"] != "retained secret" || !validPort || port != 8743 || string(integrationTestRead(t, certificate)) != "retained CA" {
-				t.Fatalf("recovery changed credentials, configuration or CA: %v", err)
-			}
-		})
 	}
 }
 
@@ -1525,15 +838,14 @@ func TestInstallerPhoneAccessRecoveryRejectsUnownedServices(t *testing.T) {
 	for _, kind := range []string{"missing", "unsafe", "symlink", "arguments", "label", "program", "loaded-mismatch", "query-failed", "home", "test-mode"} {
 		t.Run(kind, func(t *testing.T) {
 			f := installTestFixture(t)
-			f.legacy(t)
+			f.older(t)
 			install := f.installer
-			install.disablePhoneAccess = true
 			f.loaded["io.went.agent-remote"] = true
 			config := filepath.Join(install.config, "remote.json")
 			original := []byte(`{"enabled":true,"password_hash":"retained hash","secret_key":"retained secret"}`)
 			integrationTestWrite(t, config, original)
 			filename := filepath.Join(install.launch, "io.went.agent-remote.plist")
-			definition := Object{"Label": "io.went.agent-remote", "ProgramArguments": []string{filepath.Join(install.root, ".venv/bin/python"), filepath.Join(install.root, "remote/control.py"), "serve"}}
+			definition := Object{"Label": "io.went.agent-remote", "ProgramArguments": []string{filepath.Join(install.root, "bin/agent-remote"), "serve"}}
 			switch kind {
 			case "arguments":
 				definition["ProgramArguments"] = []string{"/usr/bin/unrelated", "serve"}
@@ -1594,98 +906,6 @@ func TestInstallerPhoneAccessRecoveryRejectsUnownedServices(t *testing.T) {
 	}
 }
 
-// The app reads this marker from InstallMain's stderr. Nothing here is mocked but
-// Service Management and launchctl: the bundle carries real ad hoc signatures.
-func TestInstallMainLegacyPhoneAccessRecoveryDiagnostic(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("signature verification requires macOS")
-	}
-	f := installTestFixture(t)
-	i := f.installer
-	root, err := os.MkdirTemp("/tmp", "agent-queue-install-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	if root, err = filepath.EvalSymlinks(root); err != nil {
-		t.Fatal(err)
-	}
-	bundle := i.app
-	i.home, i.path = filepath.Join(root, "User With Spaces"), filepath.Join(root, "tools")
-	for _, directory := range []string{i.home, i.path} {
-		if err := os.Mkdir(directory, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("HOME", i.home)
-	i.root = filepath.Join(i.home, ".local/share/agent-heavy")
-	i.state = filepath.Join(i.home, ".local/state/agent-heavy")
-	i.config = filepath.Join(i.home, ".config/agent-heavy")
-	i.launch = filepath.Join(i.home, "Library/LaunchAgents")
-	i.app = filepath.Join(i.home, "Applications/Agent Queue.app")
-	if err := installCopyTree(bundle, i.app); err != nil {
-		t.Fatal(err)
-	}
-	info, err := readBundlePlist(filepath.Join(i.app, "Contents/Info.plist"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	info["CFBundleExecutable"], info["CFBundlePackageType"] = "AgentQueue", "APPL"
-	if err := i.writePlist(filepath.Join(i.app, "Contents/Info.plist"), info); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"AgentQueue", "agent-heavy", "agent-remote"} {
-		filename := filepath.Join(i.app, "Contents/MacOS", name)
-		integrationTestWrite(t, filename, []byte("#!/bin/sh\nexit 99\n"))
-		if err := os.Chmod(filename, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, target := range []string{filepath.Join(i.app, "Contents/MacOS/agent-heavy"), filepath.Join(i.app, "Contents/MacOS/agent-remote"), i.app} {
-		if output, err := exec.Command("/usr/bin/codesign", "--force", "--sign", "-", target).CombinedOutput(); err != nil {
-			t.Fatalf("ad hoc signing: %v: %s", err, output)
-		}
-	}
-	for name, script := range map[string]string{
-		"launchctl":          fmt.Sprintf("#!/bin/sh\nprintf 'Bad request.\\nCould not find service \"%%s\" in domain for user gui: %d\\n' \"${2##*/}\" >&2\nexit 113\n", os.Getuid()),
-		"service-management": "#!/bin/sh\nprintf '{\"schemaVersion\":1,\"service\":\"%s\",\"status\":\"notRegistered\"}\\n' \"$2\"\n",
-		"pueued":             "#!/bin/sh\nexit 0\n",
-	} {
-		integrationTestWrite(t, filepath.Join(i.path, name), []byte(script))
-		if err := os.Chmod(filepath.Join(i.path, name), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	socket := filepath.Join(root, "native.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	if err := os.Chmod(socket, 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AGENT_QUEUE_INSTALL_TEST_MODE", "1")
-	t.Setenv("AGENT_QUEUE_INSTALL_TEST_TOOLS", i.path)
-	t.Setenv("AGENT_QUEUE_INSTALL_TEST_MANAGED", "private-native-lifecycle")
-	f.legacy(t)
-	integrationTestWrite(t, filepath.Join(i.config, "remote.json"), []byte(`{"enabled":true}`))
-	for _, recovery := range []bool{false, true} {
-		args := []string{"--app-bundle", i.app}
-		if recovery {
-			args = append(args, "--disable-phone-access")
-		}
-		code, message := installMainOutput(t, args)
-		marker := strings.Contains(message, "\n"+installDisablePhoneAccessRecovery+"\n")
-		if code != 1 || marker == recovery {
-			t.Fatalf("recovery=%v: exit=%d marker=%v diagnostic=%s", recovery, code, marker, message)
-		}
-		if recovery && !strings.Contains(message, "agent-remote") {
-			t.Fatalf("recovery failed without actionable diagnostic: %s", message)
-		}
-	}
-}
-
 func TestInstallerRemoteServiceAbsenceRequiresExactEvidence(t *testing.T) {
 	missing := fmt.Sprintf("Bad request.\nCould not find service \"io.went.agent-remote\" in domain for user gui: %d\n", os.Getuid())
 	for _, test := range []struct {
@@ -1723,22 +943,9 @@ func installMainOutput(t *testing.T, args []string) (int, string) {
 	return code, string(integrationTestRead(t, output.Name()))
 }
 
-func TestInstallMainPhoneAccessRecoverySyntax(t *testing.T) {
-	for _, args := range [][]string{
-		{"--app-bundle", "/Applications/Agent Queue.app", "--disable-phone-acces"},
-		{"--disable-phone-access", "--app-bundle", "/Applications/Agent Queue.app"},
-		{"--app-bundle", "/Applications/Agent Queue.app", "--disable-phone-access", "--disable-phone-access"},
-		{"--app-bundle", "relative.app", "--disable-phone-access"},
-	} {
-		if code := InstallMain(args); code != 2 {
-			t.Fatalf("invalid recovery invocation %v returned %d", args, code)
-		}
-	}
-}
-
 func TestInstallerPhoneAccessRecoveryEnvironment(t *testing.T) {
 	f := installTestFixture(t)
-	for _, key := range []string{"AGENT_REMOTE_TEST_MODE", "AGENT_REMOTE_STATE", "AGENT_REMOTE_CONFIG", "AGENT_HEAVY_STATE", "PUEUE_CONFIG_PATH"} {
+	for _, key := range []string{"AGENT_REMOTE_TEST_MODE", "AGENT_REMOTE_STATE", "AGENT_REMOTE_CONFIG", "AGENT_HEAVY_STATE"} {
 		t.Setenv(key, "unrelated-fixture")
 	}
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "unrelated-home"))
@@ -1747,18 +954,17 @@ func TestInstallerPhoneAccessRecoveryEnvironment(t *testing.T) {
 		t.Fatal("recovery escaped the installed user home")
 	}
 	for _, entry := range environment {
-		if strings.HasPrefix(entry, "AGENT_REMOTE_") || strings.HasPrefix(entry, "AGENT_HEAVY_") || strings.HasPrefix(entry, "PUEUE_") {
+		if strings.HasPrefix(entry, "AGENT_REMOTE_") || strings.HasPrefix(entry, "AGENT_HEAVY_") {
 			t.Fatalf("recovery inherited an unrelated override: %s", strings.SplitN(entry, "=", 2)[0])
 		}
 	}
 }
 
-func TestInstallerPhoneAccessRecoveryDoesNotDisableGoService(t *testing.T) {
+func TestInstallerUpgradeDoesNotDisablePhoneAccess(t *testing.T) {
 	f := installTestFixture(t)
 	if err := f.run(t); err != nil {
 		t.Fatal(err)
 	}
-	f.installer.disablePhoneAccess = true
 	settings := []byte(`{"enabled":true,"password_hash":"retained hash","secret_key":"retained secret"}`)
 	config := filepath.Join(f.installer.config, "remote.json")
 	integrationTestWrite(t, config, settings)
@@ -1768,76 +974,11 @@ func TestInstallerPhoneAccessRecoveryDoesNotDisableGoService(t *testing.T) {
 	}
 	for _, args := range f.calls {
 		if len(args) > 1 && args[1] == "disable" {
-			t.Fatalf("legacy recovery disabled a Go service: %v", args)
+			t.Fatalf("upgrade disabled phone access: %v", args)
 		}
 	}
 	if !bytes.Equal(integrationTestRead(t, config), settings) {
-		t.Fatal("legacy recovery changed modern Go access")
-	}
-}
-
-func TestInstallerLegacyLeaseParsingNeverExecutesSource(t *testing.T) {
-	for _, expression := range []string{`lease_slot(self.state)`, `Path(os.environ.get(OVERRIDES[2], self.state / "execution.slot"))`, `Path(os.environ.get("AGENT_HEAVY_LEGACY_SLOT", '/private/fixture/older queue.slot'))`} {
-		t.Run(expression, func(t *testing.T) {
-			f := installTestFixture(t)
-			f.legacy(t)
-			source := "raise RuntimeError('must not execute')\nclass Gate:\n    def __init__(self):\n        self.slot = " + expression + "\n"
-			integrationTestWrite(t, filepath.Join(f.installer.root, "agent_heavy.py"), []byte(source))
-			slot, err := f.installer.legacySlot()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(expression, "older queue.slot") && slot != "/private/fixture/older queue.slot" {
-				t.Fatalf("lost slot %s", slot)
-			}
-		})
-	}
-	for _, expression := range []string{`Path(run_arbitrary_code())`, `Path(os.environ.get(OVERRIDES[2], '/tmp/one'))\n        self.slot = Path('/tmp/two')`, `Path(os.environ.get(OVERRIDES[2], 'relative'))`, `Path(os.environ.get(OVERRIDES[2], '/tmp/\x00bad'))`} {
-		f := installTestFixture(t)
-		f.legacy(t)
-		integrationTestWrite(t, filepath.Join(f.installer.root, "agent_heavy.py"), []byte("class Gate:\n    def __init__(self):\n        self.slot = "+expression+"\n"))
-		if _, err := f.installer.legacySlot(); err == nil {
-			t.Fatalf("unknown lease accepted: %s", expression)
-		}
-	}
-}
-
-func TestInstallerLeaseParserIgnoresStringsAndRequiresOwningConstructor(t *testing.T) {
-	valid := `"""A module comment with a fake assignment:
-self.slot = arbitrary()
-"""
-class Gate:
-    def __init__(self):
-        """self.slot = arbitrary()"""
-        self.state = "unused"
-        self.slot = lease_slot(self.state) # retained format
-    def unrelated(self):
-        self.slot = arbitrary()
-`
-	if expression, err := installSlotExpression(valid); err != nil || expression != "lease_slot(self.state)" {
-		t.Fatalf("constructor lease: %s %v", expression, err)
-	}
-	for _, source := range []string{
-		`class Other:
-    def __init__(self):
-        self.slot = lease_slot(self.state)
-`,
-		`class Gate:
-    def unrelated(self):
-        self.slot = lease_slot(self.state)
-`,
-		`class Gate:
-    def __init__(self):
-        """self.slot = lease_slot(self.state)"""
-`,
-		valid + `class Gate:
-    def __init__(self):
-        self.slot = lease_slot(self.state)
-`,
-	} {
-		if expression, err := installSlotExpression(source); err == nil {
-			t.Fatalf("accepted ambiguous lease: %s", expression)
-		}
+		t.Fatal("upgrade changed phone access")
 	}
 }
 
@@ -1872,7 +1013,6 @@ func TestInstallerReadinessEnvironmentTargetsInstalledQueue(t *testing.T) {
 		"AGENT_HEAVY_CONFIG":       filepath.Join(t.TempDir(), "unrelated-config.yml"),
 		"AGENT_HEAVY_LEGACY_SLOT":  filepath.Join(t.TempDir(), "unrelated-slot"),
 		"AGENT_HEAVY_ACTIVE":       "unrelated-active-job",
-		"PUEUE_CONFIG_PATH":        filepath.Join(t.TempDir(), "unrelated-pueue.yml"),
 		"INSTALLER_OPERATOR_VALUE": "preserved-operator-value",
 	}
 	for key, value := range ambiguous {
@@ -1895,7 +1035,7 @@ func TestInstallerReadinessEnvironmentTargetsInstalledQueue(t *testing.T) {
 			t.Fatalf("readiness %s escaped the installed target", key)
 		}
 	}
-	for _, key := range []string{"AGENT_HEAVY_LEGACY_SLOT", "AGENT_HEAVY_ACTIVE", "PUEUE_CONFIG_PATH"} {
+	for _, key := range []string{"AGENT_HEAVY_LEGACY_SLOT", "AGENT_HEAVY_ACTIVE"} {
 		if _, present := readiness[key]; present {
 			t.Fatalf("unrelated readiness override survived: %s", key)
 		}
@@ -2025,45 +1165,6 @@ func TestInstallerLocksAndUnsafeDestinations(t *testing.T) {
 			}
 			if err := f.run(t); err == nil {
 				t.Fatal("unsafe installation accepted")
-			}
-		})
-	}
-}
-
-func TestInstallerRetirementRefusesSymlinkParentsAndWritableSource(t *testing.T) {
-	for _, kind := range []string{"remote-parent", "venv", "writable-source"} {
-		t.Run(kind, func(t *testing.T) {
-			f := installTestFixture(t)
-			f.legacy(t)
-			install := f.installer
-			outside := filepath.Join(install.home, "outside")
-			integrationTestWrite(t, filepath.Join(outside, "control.py"), []byte("unrelated private content"))
-			switch kind {
-			case "remote-parent":
-				if err := os.Symlink(outside, filepath.Join(install.root, "remote")); err != nil {
-					t.Fatal(err)
-				}
-			case "venv":
-				if err := os.RemoveAll(filepath.Join(install.root, ".venv")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(outside, filepath.Join(install.root, ".venv")); err != nil {
-					t.Fatal(err)
-				}
-			case "writable-source":
-				integrationTestWrite(t, filepath.Join(install.root, "resource_monitor.py"), []byte("unsafe old source"))
-				if err := os.Chmod(filepath.Join(install.root, "resource_monitor.py"), 0666); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := f.run(t); err == nil {
-				t.Fatal("unsafe retirement accepted")
-			}
-			if string(integrationTestRead(t, filepath.Join(outside, "control.py"))) != "unrelated private content" {
-				t.Fatal("unsafe retirement touched external files")
-			}
-			if _, err := os.Stat(filepath.Join(install.root, "install-in-progress.json")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("unsafe retirement passed preflight")
 			}
 		})
 	}

@@ -27,7 +27,7 @@ type Object = map[string]any
 const ToolPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 const MaxParallel = 8
 
-var overrides = []string{"AGENT_HEAVY_CONFIG", "AGENT_HEAVY_STATE", "AGENT_HEAVY_LEGACY_SLOT", "AGENT_HEAVY_PUEUE"}
+var overrides = []string{"AGENT_HEAVY_CONFIG", "AGENT_HEAVY_STATE", "AGENT_HEAVY_LEGACY_SLOT"}
 
 func obj(value any) Object { result, _ := value.(map[string]any); return result }
 func list(value any) []any {

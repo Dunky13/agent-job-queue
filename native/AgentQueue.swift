@@ -596,18 +596,12 @@ extension QueueClient.Command {
     }
     /// Waiting for existing work to drain has no aggregate deadline. It can stop
     /// only while its controller reports a wait; pending identity and custody survive.
-    /// The setup window passes keepingCustomCallback so the backend never replaces a callback for it.
-    static func installRepairAndContinue(_ target: QueueClient.InstallTarget, keepingCustomCallback: Bool = false) -> Self {
-        let arguments = target.arguments + ["--repair-and-continue"] + (keepingCustomCallback ? ["--keep-custom-callback"] : [])
+    static func installRepairAndContinue(_ target: QueueClient.InstallTarget) -> Self {
+        let arguments = target.arguments + ["--repair-and-continue"]
         return target.isExactPath ? setup(arguments, timeout: .infinity, cancellation: .stopWhileWaiting) : setup(arguments)
     }
-    static func installDisablingPhoneAccess(_ target: QueueClient.InstallTarget) -> Self {
-        setup(target.arguments + ["--disable-phone-access"])
-    }
-    static func installRecovery(_ target: QueueClient.InstallTarget, action: String, jobID: Int? = nil,
-                                expectedRevision: String? = nil) -> Self {
-        setup(target.arguments + ["--recover", action] + (jobID.map { ["--job-id", String($0)] } ?? [])
-            + (expectedRevision.map { ["--expected-revision", $0] } ?? []))
+    static func installRecovery(_ target: QueueClient.InstallTarget, action: String, jobID: Int? = nil) -> Self {
+        setup(target.arguments + ["--recover", action] + (jobID.map { ["--job-id", String($0)] } ?? []))
     }
     static func serviceStatus(_ service: QueueServiceManagement.Service) -> Self {
         setup(["--service-management", "status", service.rawValue], timeout: 5, cancellation: .discard)

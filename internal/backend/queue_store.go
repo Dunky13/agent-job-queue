@@ -324,107 +324,6 @@ func queueResult(code int) any {
 	return Object{"Failed": code}
 }
 
-// importLegacy is atomic and idempotent. The installer publishes this only after
-// stopping and draining the old daemon; its original files remain untouched.
-func (s *queueStore) importLegacy() error {
-	settings, e := s.settings()
-	if e != nil {
-		return e
-	}
-	if settings["imported"] == 1 {
-		return nil
-	}
-	snapshot, e := ReadPrivate(filepath.Join(s.state, "legacy-queue-import.json"))
-	if errors.Is(e, os.ErrNotExist) {
-		return s.seedIDs()
-	}
-	if e != nil {
-		return e
-	}
-	tasks := obj(snapshot["tasks"])
-	if tasks == nil {
-		return errors.New("Invalid legacy queue import")
-	}
-	tx, e := s.db.BeginTx(context.Background(), nil)
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	var existing int
-	if e = tx.QueryRow("SELECT count(*) FROM queue_jobs").Scan(&existing); e != nil {
-		return e
-	}
-	if existing != 0 {
-		return errors.New("Legacy import conflicts with an existing queue")
-	}
-	next := 0
-	for key, raw := range tasks {
-		id, e := strconv.Atoi(key)
-		if e != nil || id < 0 || id == math.MaxInt {
-			return errors.New("Invalid legacy job ID")
-		}
-		task := obj(raw)
-		name, details, e := TaskStatus(task)
-		if e != nil || name != "Done" {
-			return errors.New("Legacy queue must be fully drained before import")
-		}
-		if _, e = ResultCode(details["result"]); e != nil {
-			return e
-		}
-		priority := 0
-		if raw, present := task["priority"]; present {
-			var valid bool
-			priority, valid = integer(raw)
-			if !valid || ValidatePriority(priority) != nil {
-				return errors.New("Invalid legacy priority")
-			}
-		}
-		task["priority"] = priority
-		if text(task["logPath"]) == "" {
-			task["logPath"] = filepath.Join(s.state, "pueue", "task_logs", key+".log")
-		}
-		tokenValue := CommandToken(task)
-		if tokenValue == "" {
-			tokenValue = token()
-		}
-		data, e := queueJSON(task)
-		if e != nil {
-			return e
-		}
-		if _, e = tx.Exec("INSERT INTO queue_jobs(id,token,task,phase) VALUES(?,?,?,'done')", id, tokenValue, data); e != nil {
-			return e
-		}
-		next = max(next, id+1)
-	}
-	next, e = queueHistoricalNext(s.state, next)
-	if e != nil {
-		return e
-	}
-	limit, status, e := legacyQueueSettings(snapshot)
-	if e != nil {
-		return e
-	}
-	if _, e = tx.Exec("UPDATE queue_settings SET next_id=?,parallel_limit=?,status=?,imported=1 WHERE id=1", next, limit, status); e != nil {
-		return e
-	}
-	return tx.Commit()
-}
-
-func legacyQueueSettings(snapshot Object) (int, string, error) {
-	group := defaultGroup(snapshot)
-	if group == nil {
-		return 0, "", errors.New("Legacy import is missing default queue settings")
-	}
-	limit, valid := integer(group["parallel_tasks"])
-	if !valid || ValidateLimit(limit) != nil {
-		return 0, "", errors.New("Invalid legacy queue limit")
-	}
-	status := text(group["status"])
-	if status != "Running" && status != "Paused" {
-		return 0, "", errors.New("Invalid legacy queue status")
-	}
-	return limit, status, nil
-}
 func queueHistoricalNext(state string, next int) (int, error) {
 	for _, directory := range []string{"receipts", "cancelled", "resource-runs", "metadata"} {
 		entries, e := os.ReadDir(filepath.Join(state, directory))
@@ -461,7 +360,8 @@ func queueHistoricalNext(state string, next int) (int, error) {
 }
 func (s *queueStore) seedIDs() error {
 	v, e := s.settings()
-	if e != nil {
+	// Older builds set imported after counting past the Pueue history they copied.
+	if e != nil || v["imported"] == 1 {
 		return e
 	}
 	next, _ := integer(v["next_id"])

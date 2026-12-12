@@ -679,13 +679,7 @@ func TestQueueStoreStatusMethodsRefuseOutsideTheirPhases(t *testing.T) {
 // Legacy history has no outcome column. It is terminal, and nothing touches it.
 func TestLegacyHistoryStaysUntouched(t *testing.T) {
 	d, s, _, output := corruptedDaemon(t)
-	mustWrite(t, filepath.Join(d.g.State, "legacy-queue-import.json"), Object{
-		"tasks":  Object{"4": Object{"priority": 0, "status": Object{"Done": Object{"result": Object{"Failed": 7}}}}},
-		"groups": Object{"default": Object{"parallel_tasks": 1, "status": "Running"}},
-	})
-	if err := s.importLegacy(); err != nil {
-		t.Fatal(err)
-	}
+	importedHistory(t, s)
 	before := transitionRow(t, s, 4)
 	corruptedTick(t, d)
 	if _, err := d.control("cancel", Object{"id": 4}); err != nil {

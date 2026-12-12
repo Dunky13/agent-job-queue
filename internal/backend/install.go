@@ -1,8 +1,6 @@
 package backend
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -23,7 +20,6 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
 	"golang.org/x/sys/unix"
-	"gopkg.in/yaml.v3"
 	"howett.net/plist"
 )
 
@@ -40,16 +36,16 @@ type installer struct {
 	testing                                      bool
 	queueSnapshot                                func(context.Context) (Object, error)
 	queueControl                                 func(context.Context, string, Object) (Object, error)
-	disablePhoneAccess                           bool
-	unregisterServices                           bool
-	automaticSetup                               bool
-	keepCustomCallback                           bool
-	command                                      func(context.Context, []string) ([]byte, error)
-	services                                     installServices
-	host                                         installHost
-	controller                                   installController
-	privateLifecycle                             bool
-	notice                                       func(string)
+
+	unregisterServices bool
+	automaticSetup     bool
+
+	command          func(context.Context, []string) ([]byte, error)
+	services         installServices
+	host             installHost
+	controller       installController
+	privateLifecycle bool
+	notice           func(string)
 }
 
 // announce reports an informational line that never changes setup's outcome.
@@ -61,11 +57,8 @@ func (install *installer) announce(message string) {
 	fmt.Fprintln(os.Stdout, message)
 }
 
-var errInstallLegacyPhoneAccess = errors.New("Phone access from the previous installation must be disabled before setup can continue. Credentials and configuration will be preserved")
 var errInstallServiceNotLoaded = errors.New("Launch service is not loaded")
 var errInstallPendingCleanup = errors.New("Queue migration must wait for queue work and cleanup to finish. Retained receipts or owned lease markers may still belong to running jobs. Existing files were preserved.")
-var errInstallCustomCallback = errors.New("Custom cleanup callback cannot be retained by managed migration; it will be backed up before replacement")
-
 var errInstallStoppedQueueUnfinished = errors.New("Managed setup requires a drained queue; stopped queue has unfinished jobs or attempts")
 var errInstallPhoneCleanupIncomplete = errors.New("Phone access process cleanup is incomplete; application must be preserved")
 var errInstallLoginUnverified = errors.New("The login service is notFound, so its registration cannot be verified; application must be preserved")
@@ -93,46 +86,6 @@ type installCleanupPendingError struct{ path string }
 
 func (err *installCleanupPendingError) Error() string { return errInstallPendingCleanup.Error() }
 func (err *installCleanupPendingError) Unwrap() error { return errInstallPendingCleanup }
-
-const installDisablePhoneAccessRecovery = "AGENT_QUEUE_SETUP_RECOVERY:disable-phone-access"
-const installLegacySnapshotLimit = 32 * 1024 * 1024
-
-var installLegacyFiles = []string{"agent_heavy.py", "agent_integration.py", "resource_monitor.py", "job_profiles.py", "resource_scheduler.py", "learning_control.py", "app_updates.py", "release_metadata.py", "install-remote.sh", "scripts/migrate-installation.py", "remote/control.py", "remote/server.py", "remote/requirements.txt", "remote/requirements.lock"}
-var installLegacyDirectories = []string{".venv", "__pycache__", "remote/__pycache__", "remote/static"}
-
-func (install *installer) validateRetirement() error {
-	for _, name := range append(append([]string{}, installLegacyFiles...), installLegacyDirectories...) {
-		filename := filepath.Join(install.root, name)
-		parent, err := integrationParent(filename, false)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		var info unix.Stat_t
-		err = unix.Fstatat(int(parent.Fd()), filepath.Base(filename), &info, unix.AT_SYMLINK_NOFOLLOW)
-		parent.Close()
-		if errors.Is(err, unix.ENOENT) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		directory := false
-		for _, candidate := range installLegacyDirectories {
-			if candidate == name {
-				directory = true
-				break
-			}
-		}
-		kind := uint32(info.Mode) & unix.S_IFMT
-		if info.Uid != uint32(os.Getuid()) || uint32(info.Mode)&0022 != 0 || (directory && kind != unix.S_IFDIR) || (!directory && (kind != unix.S_IFREG || info.Nlink != 1)) {
-			return errors.New("Unsafe obsolete Python support ownership, permissions, or file type; resolve it before retrying installation")
-		}
-	}
-	return nil
-}
 
 func installQuote(value string) string {
 	if integrationShellSafe.MatchString(value) {
@@ -216,13 +169,13 @@ func installCommandContext(ctx context.Context, args []string) (context.Context,
 func (install *installer) commandEnvironment(args []string) []string {
 	environment := envMap()
 	environment["PATH"] = install.path
-	environment["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+
 	managedRemote := len(args) == 2 && (args[1] == "disable" || args[1] == "migrate") && args[0] == filepath.Join(install.app, "Contents/MacOS/agent-remote")
-	if managedRemote || len(args) > 0 && args[0] == "pueue" {
+	if managedRemote {
 		// Recovery targets this installation, including when launched from a
 		// developer shell with private remote-controller fixture overrides.
 		for key := range environment {
-			if strings.HasPrefix(key, "AGENT_REMOTE_") || strings.HasPrefix(key, "AGENT_HEAVY_") || strings.HasPrefix(key, "PUEUE_") {
+			if strings.HasPrefix(key, "AGENT_REMOTE_") || strings.HasPrefix(key, "AGENT_HEAVY_") {
 				delete(environment, key)
 			}
 		}
@@ -237,7 +190,7 @@ func (install *installer) commandEnvironment(args []string) []string {
 		// Installation always targets this user's installed state. An ambient
 		// developer queue override must never establish readiness for that target.
 		for key := range environment {
-			if strings.HasPrefix(key, "AGENT_HEAVY_") || strings.HasPrefix(key, "PUEUE_") {
+			if strings.HasPrefix(key, "AGENT_HEAVY_") {
 				delete(environment, key)
 			}
 		}
@@ -249,14 +202,6 @@ func (install *installer) commandEnvironment(args []string) []string {
 		}
 	}
 	return envList(environment)
-}
-
-func (install *installer) commandOutputLimit(args []string) int {
-	if slices.Equal(args, []string{"pueue", "--config", filepath.Join(install.config, "pueue.yml"), "--color", "never", "status", "--json"}) {
-		// Loaded and saved legacy state have the same bounded history budget.
-		return installLegacySnapshotLimit
-	}
-	return 4 * 1024 * 1024
 }
 
 func (install *installer) run(ctx context.Context, args ...string) ([]byte, error) {
@@ -280,7 +225,7 @@ func (install *installer) runAs(ctx context.Context, standsFor, args []string) (
 	defer cancel()
 	command := exec.CommandContext(bounded, commandPath, args[1:]...)
 	command.Env = install.commandEnvironment(standsFor)
-	output := &boundedOutput{limit: install.commandOutputLimit(standsFor)}
+	output := &boundedOutput{limit: 4 * 1024 * 1024}
 	command.Stdout = output
 	command.Stderr = output
 	command.WaitDelay = time.Second
@@ -355,9 +300,9 @@ func (install *installer) validateServices() (string, error) {
 		}
 		valid := false
 		if label == "io.went.agent-heavy" {
-			valid = (len(args) == 2 && args[0] == filepath.Join(install.root, "bin/agent-heavy") && args[1] == "daemon") || (len(args) == 3 && filepath.IsAbs(args[0]) && filepath.Base(args[0]) == "pueued" && (args[1] == "--config" || args[1] == "-c") && args[2] == filepath.Join(install.config, "pueue.yml"))
+			valid = len(args) == 2 && args[0] == filepath.Join(install.root, "bin/agent-heavy") && args[1] == "daemon"
 		} else {
-			valid = (len(args) == 2 && args[0] == filepath.Join(install.root, "bin/agent-heavy") && args[1] == "scheduler") || (len(args) == 3 && args[0] == filepath.Join(install.root, ".venv/bin/python") && args[1] == filepath.Join(install.root, "agent_heavy.py") && args[2] == "scheduler")
+			valid = len(args) == 2 && args[0] == filepath.Join(install.root, "bin/agent-heavy") && args[1] == "scheduler"
 		}
 		if !valid {
 			return "", errors.New("Existing launch agent is customized; preserve its behavior before opening Agent Queue again")
@@ -396,10 +341,9 @@ func (install *installer) validateServices() (string, error) {
 	return serviceSlot, nil
 }
 
+// configuredSlot is the queue lease an installation retained. legacy-slot.json
+// is the current on-disk name; the runtime reads it through LeaseSlot.
 func (install *installer) configuredSlot() (string, error) {
-	if slot, err := install.legacySlot(); err != nil || slot != "" {
-		return slot, err
-	}
 	settings, err := ReadPrivate(filepath.Join(install.state, "legacy-slot.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return filepath.Join(install.state, "execution.slot"), nil
@@ -407,7 +351,11 @@ func (install *installer) configuredSlot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return text(settings["slot"]), nil
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return "", err
+	}
+	return installValidateSlot(raw)
 }
 
 func installReadInfo(filename string) (BuildInfo, error) {
@@ -770,130 +718,12 @@ func installLock(state, name string) (*os.File, error) {
 	return file, nil
 }
 
-func installYAMLValue(node *yaml.Node, key string) *yaml.Node {
-	if node.Kind == yaml.DocumentNode {
-		if len(node.Content) != 1 {
-			return nil
-		}
-		node = node.Content[0]
-	}
-	if node.Kind != yaml.MappingNode {
-		return nil
-	}
-	for index := 0; index+1 < len(node.Content); index += 2 {
-		if node.Content[index].Value == key {
-			return node.Content[index+1]
-		}
-	}
-	return nil
-}
-
-func installConfig(filename string) (*yaml.Node, error) {
-	raw, err := readOwnedFile(filename, 4*1024*1024)
-	if err != nil {
-		return nil, err
-	}
-	return installDecodeConfig(raw)
-}
-
-func installDecodeConfig(raw []byte) (*yaml.Node, error) {
-	var node yaml.Node
-	decoder := yaml.NewDecoder(bytes.NewReader(raw))
-	if err := decoder.Decode(&node); err != nil {
-		return nil, err
-	}
-	var extra yaml.Node
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return nil, errors.New("Queue configuration must contain one YAML document")
-	}
-	var parsed map[string]any
-	if err := node.Decode(&parsed); err != nil || parsed == nil {
-		return nil, errors.New("Invalid queue configuration")
-	}
-	return &node, nil
-}
-
-func installConfigCallback(node *yaml.Node) (string, error) {
-	daemon := installYAMLValue(node, "daemon")
-	if daemon == nil {
-		return "", errors.New("Queue configuration lacks daemon settings")
-	}
-	callback := installYAMLValue(daemon, "callback")
-	if callback == nil || callback.Kind != yaml.ScalarNode || callback.Tag != "!!str" {
-		return "", errors.New("Queue configuration lacks an explicit callback")
-	}
-	return callback.Value, nil
-}
-
-// Match literal spellings only, without interpreting shell syntax. In particular,
-// double quotes are equivalent only when the path contains no shell expansions
-// or escapes. installQuote also handles literal apostrophes in installed paths.
-func installCallbackPathSpellings(path string) []string {
-	spellings := []string{installQuote(path), "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"}
-	if !strings.ContainsAny(path, "\\\"$`\r\n") {
-		spellings = append(spellings, "\""+path+"\"")
-	}
-	return spellings
-}
-
-func (install *installer) standardCleanupCallback(callback string) bool {
-	const suffix = " cleanup {{ id }}"
-	if !strings.HasSuffix(callback, suffix) {
-		return false
-	}
-	invocation := strings.TrimSuffix(callback, suffix)
-	if slices.Contains(installCallbackPathSpellings(filepath.Join(install.root, "bin/agent-heavy")), invocation) {
-		return true
-	}
-	if slices.Contains(installCallbackPathSpellings(filepath.Join(install.home, ".local/bin/agent-heavy")), invocation) {
-		return true
-	}
-	// The legacy installer used a venv and Homebrew Python 3.12. Retain only
-	// these and standard Python 3 locations on Apple Silicon and Intel Macs;
-	// arbitrary basenames, wrappers, Cellar paths and flags are not equivalent.
-	interpreters := []string{
-		filepath.Join(install.root, ".venv/bin/python"),
-		filepath.Join(install.root, ".venv/bin/python3"),
-		filepath.Join(install.root, ".venv/bin/python3.12"),
-		"python3", "python3.12", "/usr/bin/python3",
-		"/opt/homebrew/bin/python3", "/opt/homebrew/bin/python3.12",
-		"/usr/local/bin/python3", "/usr/local/bin/python3.12",
-		"/opt/homebrew/opt/python@3.12/bin/python3.12",
-		"/usr/local/opt/python@3.12/bin/python3.12",
-	}
-	for _, interpreter := range interpreters {
-		for _, executable := range installCallbackPathSpellings(interpreter) {
-			for _, script := range installCallbackPathSpellings(filepath.Join(install.root, "agent_heavy.py")) {
-				if invocation == executable+" "+script {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-func installDecodeLegacySnapshot(raw []byte) (Object, error) {
-	value, err := decodeObject(raw)
-	if err != nil {
-		return nil, err
-	}
-	tasks := obj(value["tasks"])
-	if tasks == nil {
-		return nil, errors.New("Cannot safely inspect existing Pueue tasks")
-	}
-	if _, _, err := legacyQueueSettings(value); err != nil {
-		return nil, fmt.Errorf("Cannot safely inspect existing legacy queue settings: %w", err)
-	}
-	return value, nil
-}
-
 func installRequireDrained(tasks Object) error {
 	unfinished := false
 	for _, raw := range tasks {
 		task := obj(raw)
 		if task == nil {
-			return errors.New("Cannot safely inspect an existing Pueue task")
+			return errors.New("Cannot safely inspect an existing queue task")
 		}
 		status, _, err := TaskStatus(task)
 		if err != nil {
@@ -907,129 +737,6 @@ func installRequireDrained(tasks Object) error {
 		return &installDrainPendingError{tasks: tasks}
 	}
 	return nil
-}
-
-func (install *installer) legacySnapshot(ctx context.Context, node *yaml.Node, loaded bool) (Object, error) {
-	config := filepath.Join(install.config, "pueue.yml")
-	if loaded {
-		raw, err := install.run(ctx, "pueue", "--config", config, "--color", "never", "status", "--json")
-		if err != nil {
-			return nil, err
-		}
-		return installDecodeLegacySnapshot(raw)
-	}
-	directory := filepath.Join(install.state, "pueue")
-	if shared := installYAMLValue(node, "shared"); shared != nil {
-		if configured := installYAMLValue(shared, "pueue_directory"); configured != nil {
-			if configured.Kind != yaml.ScalarNode || !integrationValidPath(configured.Value) {
-				return nil, errors.New("Cannot safely inspect the existing Pueue directory")
-			}
-			directory = configured.Value
-		}
-	}
-	filename := filepath.Join(directory, "state.json")
-	exists, err := pathExists(filename)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		if compressed, err := pathExists(filepath.Join(directory, "state.json.gz")); err != nil {
-			return nil, err
-		} else if compressed {
-			filename = filepath.Join(directory, "state.json.gz")
-		} else {
-			return Object{"tasks": Object{}, "groups": Object{"default": Object{"parallel_tasks": 1, "status": "Running"}}}, nil
-		}
-	}
-	raw, err := readOwnedFile(filename, installLegacySnapshotLimit)
-	if err != nil {
-		return nil, err
-	}
-	if strings.HasSuffix(filename, ".gz") {
-		reader, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, err
-		}
-		defer reader.Close()
-		raw, err = io.ReadAll(io.LimitReader(reader, installLegacySnapshotLimit+1))
-		if err != nil || len(raw) > installLegacySnapshotLimit {
-			return nil, errors.New("Cannot safely inspect compressed legacy queue state")
-		}
-	}
-	snapshot, err := installDecodeLegacySnapshot(raw)
-	if err != nil {
-		return nil, err
-	}
-	// Retain access to legacy output without moving or rewriting private logs.
-	for id, raw := range obj(snapshot["tasks"]) {
-		task := obj(raw)
-		if task != nil {
-			task["logPath"] = filepath.Join(directory, "task_logs", id+".log")
-		}
-	}
-	return snapshot, nil
-}
-
-func (install *installer) tasks(ctx context.Context, node *yaml.Node, loaded bool) (Object, error) {
-	snapshot, err := install.legacySnapshot(ctx, node, loaded)
-	if err != nil {
-		return nil, err
-	}
-	return obj(snapshot["tasks"]), nil
-}
-
-func (install *installer) queueMigration(ctx context.Context, node *yaml.Node) (bool, error) {
-	filename := filepath.Join(install.launch, "io.went.agent-heavy.plist")
-	exists, err := pathExists(filename)
-	if err != nil {
-		return false, err
-	}
-	if exists {
-		definition, err := readBundlePlist(filename)
-		if err != nil {
-			return false, err
-		}
-		args, err := stringsFrom(definition["ProgramArguments"])
-		if err != nil {
-			return false, err
-		}
-		if len(args) == 2 && args[0] == filepath.Join(install.root, "bin/agent-heavy") && args[1] == "daemon" {
-			return false, nil
-		}
-	} else if install.loaded(ctx, "io.went.agent-heavy") {
-		return false, errors.New("Cannot establish ownership of the running queue without its launch agent definition")
-	} else if node == nil {
-		for _, name := range []string{"state.json", "state.json.gz"} {
-			if exists, err := pathExists(filepath.Join(install.state, "pueue", name)); err != nil {
-				return false, err
-			} else if exists {
-				return false, errors.New("Legacy queue state exists without its dedicated configuration; restore the configuration before retrying installation")
-			}
-		}
-		return false, nil
-	} else if database, err := pathExists(filepath.Join(install.state, "queue.sqlite3")); err != nil {
-		return false, err
-	} else if database {
-		return false, nil
-	}
-	if node == nil {
-		return false, errors.New("Cannot inspect the legacy queue without its dedicated configuration")
-	}
-	callback, err := installConfigCallback(node)
-	if err != nil {
-		return false, err
-	}
-	if !install.standardCleanupCallback(callback) {
-		return false, errors.New("Existing queue callback is customized; preserve its behavior before migrating the queue")
-	}
-	tasks, err := install.tasks(ctx, node, install.loaded(ctx, "io.went.agent-heavy"))
-	if err != nil {
-		return false, err
-	}
-	if err := installRequireDrained(tasks); err != nil {
-		return false, err
-	}
-	return true, install.requireLegacyCleanup()
 }
 
 func (install *installer) requireLegacyCleanup() error {
@@ -1089,139 +796,6 @@ func (install *installer) embeddedDefinition() bool {
 	return err == nil && slices.Equal(args, []string{filepath.Join(install.root, "bin/agent-heavy"), "daemon"})
 }
 
-var installSlotAssignment = regexp.MustCompile(`(?m)^\s*self\.slot\s*=\s*(.+?)\s*$`)
-var installSlotLookup = regexp.MustCompile(`^Path\(\s*os\.environ\.get\(\s*(?:OVERRIDES\[2\]|["']AGENT_HEAVY_LEGACY_SLOT["'])\s*,\s*(.*?)\s*\)\s*\)$`)
-
-// Recognize the shipped, single-line lease assignments without evaluating any
-// Python. Mask strings/comments first so a docstring cannot impersonate code.
-// Unknown formatting and expressions fail closed rather than guessing a lease.
-func installSlotExpression(source string) (string, error) {
-	var quote byte
-	triple := false
-	classes, methods := 0, 0
-	inClass, inMethod := false, false
-	assignments := []string{}
-	for _, line := range strings.Split(source, "\n") {
-		leading := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-		if strings.ContainsRune(leading, '\t') {
-			return "", errors.New("Cannot safely identify the installed queue lease configuration")
-		}
-		mask := []byte(line)
-		comment := len(line)
-		for index := 0; index < len(line); {
-			if quote != 0 {
-				mask[index] = ' '
-				if line[index] == '\\' {
-					if index+1 < len(line) {
-						mask[index+1] = ' '
-						index += 2
-						continue
-					}
-					index++
-					continue
-				}
-				if line[index] == quote {
-					if triple {
-						if index+2 < len(line) && line[index+1] == quote && line[index+2] == quote {
-							mask[index+1] = ' '
-							mask[index+2] = ' '
-							index += 3
-							quote = 0
-							triple = false
-							continue
-						}
-					} else {
-						quote = 0
-					}
-				}
-				index++
-				continue
-			}
-			if line[index] == '#' {
-				comment = index
-				for rest := index; rest < len(line); rest++ {
-					mask[rest] = ' '
-				}
-				break
-			}
-			if line[index] == '\'' || line[index] == '"' {
-				quote = line[index]
-				mask[index] = ' '
-				if index+2 < len(line) && line[index+1] == quote && line[index+2] == quote {
-					triple = true
-					mask[index+1] = ' '
-					mask[index+2] = ' '
-					index += 3
-				} else {
-					index++
-				}
-				continue
-			}
-			index++
-		}
-		code := strings.TrimSpace(string(mask))
-		if code == "" {
-			continue
-		}
-		indent := len(mask) - len(bytes.TrimLeft(mask, " "))
-		if indent == 0 {
-			inClass = code == "class Gate:"
-			inMethod = false
-			if inClass {
-				classes++
-			}
-			continue
-		}
-		if !inClass {
-			continue
-		}
-		if indent <= 4 {
-			inMethod = indent == 4 && code == "def __init__(self):"
-			if inMethod {
-				methods++
-			}
-			continue
-		}
-		if !inMethod {
-			continue
-		}
-		if installSlotAssignment.MatchString(string(mask)) {
-			original := strings.TrimSpace(line[:comment])
-			_, expression, ok := strings.Cut(original, "=")
-			if !ok {
-				return "", errors.New("Cannot safely identify the installed queue lease configuration")
-			}
-			assignments = append(assignments, strings.TrimSpace(expression))
-		}
-	}
-	if quote != 0 || classes != 1 || methods != 1 || len(assignments) != 1 {
-		return "", errors.New("Cannot safely identify the installed queue lease configuration")
-	}
-	return assignments[0], nil
-}
-
-func installPythonString(value string) (string, error) {
-	if len(value) < 2 || (value[0] != '\'' && value[0] != '"') || value[len(value)-1] != value[0] {
-		return "", errors.New("Cannot safely identify the installed queue lease configuration")
-	}
-	quote := value[0]
-	body := value[1 : len(value)-1]
-	var result strings.Builder
-	for len(body) > 0 {
-		character, multi, remaining, err := strconv.UnquoteChar(body, quote)
-		if err != nil {
-			return "", errors.New("Cannot safely identify the installed queue lease configuration")
-		}
-		if multi {
-			result.WriteRune(character)
-		} else {
-			result.WriteByte(byte(character))
-		}
-		body = remaining
-	}
-	return result.String(), nil
-}
-
 func installValidateSlot(raw []byte) (string, error) {
 	value, err := decodeObject(raw)
 	if err != nil || len(value) != 1 {
@@ -1232,133 +806,6 @@ func installValidateSlot(raw []byte) (string, error) {
 		return "", errors.New("Invalid persisted queue lease setting")
 	}
 	return slot, nil
-}
-
-func (install *installer) legacySlot() (string, error) {
-	setting := filepath.Join(install.state, "legacy-slot.json")
-	exists, err := pathExists(setting)
-	if err != nil {
-		return "", err
-	}
-	if exists {
-		value, err := ReadPrivate(setting)
-		if err != nil {
-			return "", err
-		}
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return "", err
-		}
-		_, err = installValidateSlot(raw)
-		return "", err
-	}
-	previous := filepath.Join(install.root, "agent_heavy.py")
-	exists, err = pathExists(previous)
-	if err != nil || !exists {
-		return "", err
-	}
-	raw, err := readOwnedFile(previous, 4*1024*1024)
-	if err != nil {
-		return "", err
-	}
-	expression, err := installSlotExpression(string(raw))
-	if err != nil {
-		return "", err
-	}
-	if expression == "lease_slot(self.state)" {
-		return "", nil
-	}
-	lookup := installSlotLookup.FindStringSubmatch(expression)
-	if len(lookup) != 2 {
-		return "", errors.New("Cannot safely identify the installed queue lease configuration")
-	}
-	if regexp.MustCompile(`^self\.state\s*/\s*["']execution\.slot["']$`).MatchString(lookup[1]) {
-		return "", nil
-	}
-	slot, err := installPythonString(lookup[1])
-	if err != nil {
-		return "", err
-	}
-	raw, _ = json.Marshal(Object{"slot": slot})
-	return installValidateSlot(raw)
-}
-
-func (install *installer) pythonMigration(ctx context.Context, node *yaml.Node) (bool, error) {
-	oldSource, err := pathExists(filepath.Join(install.root, "agent_heavy.py"))
-	if err != nil {
-		return false, err
-	}
-	callback := ""
-	if node != nil {
-		callback, err = installConfigCallback(node)
-		if err != nil {
-			return false, err
-		}
-	}
-	old := oldSource || strings.Contains(callback, "agent_heavy.py") || strings.Contains(callback, ".venv/")
-	controllerPath := filepath.Join(install.launch, "io.went.agent-resources.plist")
-	if exists, err := pathExists(controllerPath); err != nil {
-		return false, err
-	} else if exists {
-		info, err := readBundlePlist(controllerPath)
-		if err != nil {
-			return false, err
-		}
-		raw, _ := json.Marshal(info["ProgramArguments"])
-		if strings.Contains(string(raw), "agent_heavy.py") || strings.Contains(string(raw), ".venv/") {
-			old = true
-		}
-	}
-	if !old {
-		return false, nil
-	}
-	if node != nil && !install.standardCleanupCallback(callback) {
-		return false, errors.New("Existing queue callback is customized. Preserve its behavior and replace its Python invocation before opening Agent Queue again")
-	}
-	// A retry may find the new daemon already published and Python files still
-	// awaiting retirement. Its active jobs are no longer part of legacy drain.
-	if install.embeddedDefinition() {
-		return true, nil
-	}
-	remote := filepath.Join(install.config, "remote.json")
-	if exists, err := pathExists(remote); err != nil {
-		return false, err
-	} else if exists {
-		settings, err := ReadPrivate(remote)
-		if err != nil {
-			return false, err
-		}
-		enabled, ok := settings["enabled"].(bool)
-		if !ok {
-			return false, errors.New("Cannot safely inspect remote access configuration")
-		}
-		if enabled {
-			return false, errInstallLegacyPhoneAccess
-		}
-	}
-	if install.loaded(ctx, "io.went.agent-remote") {
-		return false, errInstallLegacyPhoneAccess
-	}
-	loaded := install.loaded(ctx, "io.went.agent-heavy")
-	if loaded {
-		if exists, err := pathExists(filepath.Join(install.launch, "io.went.agent-heavy.plist")); err != nil {
-			return false, err
-		} else if !exists {
-			return false, errors.New("Cannot establish ownership of the running legacy queue without its launch agent definition")
-		}
-	}
-	if node != nil {
-		tasks, err := install.tasks(ctx, node, loaded)
-		if err != nil {
-			return false, err
-		}
-		if err := installRequireDrained(tasks); err != nil {
-			return false, err
-		}
-	} else if loaded {
-		return false, errors.New("Cannot inspect a running legacy queue without its dedicated configuration")
-	}
-	return true, install.requireLegacyCleanup()
 }
 
 func (install *installer) remoteEnabled() (bool, error) {
@@ -1442,10 +889,7 @@ func (install *installer) validatePhoneAccessRecovery(ctx context.Context) error
 		return err
 	}
 	arguments, err := stringsFrom(definition["ProgramArguments"])
-	legacy := []string{filepath.Join(install.root, ".venv/bin/python"), filepath.Join(install.root, "remote/control.py"), "serve"}
-	legacyRemote := []string{filepath.Join(install.root, "remote/.venv/bin/python"), filepath.Join(install.root, "remote/control.py"), "serve"}
-	embedded := []string{filepath.Join(install.root, "bin/agent-remote"), "serve"}
-	if err != nil || text(definition["Label"]) != label || (!slices.Equal(arguments, legacy) && !slices.Equal(arguments, legacyRemote) && !slices.Equal(arguments, embedded)) {
+	if err != nil || text(definition["Label"]) != label || !slices.Equal(arguments, []string{filepath.Join(install.root, "bin/agent-remote"), "serve"}) {
 		return errors.New("Phone access launch agent is customized; resolve its ownership before continuing setup")
 	}
 	if program, present := definition["Program"]; present && text(program) != arguments[0] {
@@ -1509,106 +953,6 @@ func installLoadedServiceProgramMatches(output []byte, program string, expected 
 	return programs == 1 && blocks == 1 && !inArguments && programMatches && slices.Equal(arguments, expected)
 }
 
-func (install *installer) stopLegacy(ctx context.Context, node *yaml.Node) error {
-	stoppedQueue := false
-	for _, label := range []string{"io.went.agent-resources", "io.went.agent-heavy"} {
-		if install.loaded(ctx, label) {
-			definition, err := readBundlePlist(filepath.Join(install.launch, label+".plist"))
-			if err != nil {
-				return err
-			}
-			expected, err := stringsFrom(definition["ProgramArguments"])
-			if err != nil || len(expected) == 0 {
-				return errors.New("Cannot establish legacy service process ownership")
-			}
-			loaded, err := install.loginServices().Print(ctx, label)
-			if err != nil {
-				return err
-			}
-			if !installLoadedServiceMatches(loaded, expected) {
-				return errors.New("Loaded legacy service differs from its owned launch agent; no process was stopped")
-			}
-			if label == "io.went.agent-heavy" {
-				tasks, err := install.tasks(ctx, node, true)
-				if err != nil {
-					return err
-				}
-				if err := installRequireDrained(tasks); err != nil {
-					return err
-				}
-			}
-			if err := install.loginServices().Bootout(ctx, label); err != nil {
-				return err
-			}
-			if label == "io.went.agent-heavy" {
-				stoppedQueue = true
-			}
-		}
-	}
-	if stoppedQueue {
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			if _, err := install.run(ctx, "pueue", "--config", filepath.Join(install.config, "pueue.yml"), "--color", "never", "status", "--json"); err != nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				return errors.New("The old queue daemon did not stop; no Python support was replaced")
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-	}
-	if node != nil {
-		tasks, err := install.tasks(ctx, node, false)
-		if err != nil {
-			return err
-		}
-		if err := installRequireDrained(tasks); err != nil {
-			return err
-		}
-		if err := install.requireLegacyCleanup(); err != nil {
-			return err
-		}
-	}
-	// Confirm no scheduler instance still holds its kernel lifetime lock.
-	deadline := time.Now().Add(12 * time.Second)
-	for {
-		controller, err := installLock(install.state, "resource-controller.lock")
-		if err == nil {
-			controller.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			return errors.New("The old resource controller is still stopping; retry after it exits")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	// An independently started Python process is outside launchd ownership.
-	// Never kill it or remove its interpreter while it may own work.
-	processes, err := install.hostQueries().Processes(ctx)
-	if err != nil {
-		return err
-	}
-	for _, process := range processes {
-		if strings.Contains(process.Command, "pueued") && strings.Contains(process.Command, filepath.Join(install.config, "pueue.yml")) {
-			return errors.New("An external queue daemon is still running outside its owned launch agent; stop that daemon before retrying installation")
-		}
-		for _, legacy := range []string{filepath.Join(install.root, ".venv/bin/python"), filepath.Join(install.root, "agent_heavy.py"), filepath.Join(install.root, "remote/control.py")} {
-			if strings.Contains(process.Command, legacy) {
-				return errors.New("An existing Python queue process is still running. Stop that owned process before migrating; the installer did not remove its runtime")
-			}
-		}
-	}
-	return nil
-}
-
 func (install *installer) serviceEnvironment(previous Object) Object {
 	environment := Object{}
 	for key, value := range previous {
@@ -1621,63 +965,12 @@ func (install *installer) serviceEnvironment(previous Object) Object {
 	return environment
 }
 
-func (install *installer) removeLegacy() error {
-	if err := install.validateRetirement(); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(install.root)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	for _, name := range installLegacyFiles {
-		filename := filepath.Join(install.root, name)
-		exists, err := pathExists(filename)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			continue
-		}
-		info, err := os.Lstat(filename)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return errors.New("Unsafe obsolete Python support file; resolve it before retrying installation")
-		}
-		parent, err := integrationParent(filename, false)
-		if err != nil {
-			return err
-		}
-		err = unix.Unlinkat(int(parent.Fd()), filepath.Base(filename), 0)
-		parent.Close()
-		if err != nil {
-			return err
-		}
-	}
-	for _, name := range installLegacyDirectories {
-		filename := filepath.Join(install.root, name)
-		exists, err := pathExists(filename)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			continue
-		}
-		if err := installDirectory(filename); err != nil {
-			return err
-		}
-		if err := root.RemoveAll(name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (install *installer) execute(ctx context.Context) error {
 	if !install.testing && runtime.GOOS != "darwin" {
 		return errors.New("Agent Job Queue requires macOS")
+	}
+	if err := install.refusePreGo(); err != nil {
+		return err
 	}
 	identity, err := install.validateBundle()
 	if err != nil {
@@ -1702,9 +995,7 @@ func installReportFailure(output io.Writer, err error) {
 		fmt.Fprintln(output, "AGENT_QUEUE_SETUP_STATE:requires-review")
 	}
 	fmt.Fprintf(output, "Agent Queue setup: %v\n", err)
-	if errors.Is(err, errInstallLegacyPhoneAccess) {
-		fmt.Fprintln(output, installDisablePhoneAccessRecovery)
-	}
+
 }
 
 const installTestLayoutRequired = "Installer test mode requires a private test home: HOME must be \"User With Spaces\" in a canonical agent-queue-install-test-* folder, AGENT_QUEUE_INSTALL_TEST_TOOLS must be its tools sibling, and all three folders must be yours with mode 0700"
@@ -1734,7 +1025,7 @@ func InstallMain(args []string) int {
 		}
 		path = tools + string(os.PathListSeparator) + path
 	}
-	install := &installer{home: home, root: filepath.Join(home, ".local/share/agent-heavy"), state: filepath.Join(home, ".local/state/agent-heavy"), config: filepath.Join(home, ".config/agent-heavy"), launch: filepath.Join(home, "Library/LaunchAgents"), app: options.app, path: path, testing: testing, disablePhoneAccess: options.disablePhoneAccess, unregisterServices: options.unregisterServices, keepCustomCallback: options.keepCustomCallback}
+	install := &installer{home: home, root: filepath.Join(home, ".local/share/agent-heavy"), state: filepath.Join(home, ".local/state/agent-heavy"), config: filepath.Join(home, ".config/agent-heavy"), launch: filepath.Join(home, "Library/LaunchAgents"), app: options.app, path: path, testing: testing, unregisterServices: options.unregisterServices}
 	if testing {
 		install.selectTestLifecycle()
 	}
@@ -1762,7 +1053,7 @@ func InstallMain(args []string) int {
 	}
 	if options.preflight || options.recovery != "" {
 		if options.recovery != "" {
-			if err := install.recover(ctx, options.recovery, options.jobID, options.revision); err != nil {
+			if err := install.recover(ctx, options.recovery, options.jobID); err != nil {
 				fmt.Fprintf(os.Stderr, "Agent Queue recovery: %v\n", err)
 				return 1
 			}

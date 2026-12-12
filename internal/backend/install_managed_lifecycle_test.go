@@ -457,42 +457,6 @@ func TestManagedLifecycleIncompleteUnregistrationPreservesAppAndMetadata(t *test
 	}
 }
 
-func TestManagedRemovalPreservesPueueImportAndSlotForReinstall(t *testing.T) {
-	m := managedTestFixture(t)
-	m.legacy(t)
-	i := m.installer
-	filename := filepath.Join(i.launch, "io.went.agent-resources.plist")
-	definition, err := readBundlePlist(filename)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(definition, "EnvironmentVariables")
-	if err := i.writePlist(filename, definition); err != nil {
-		t.Fatal(err)
-	}
-	m.tasks["41"] = Object{"id": 41, "status": Object{"Done": Object{"result": "Success"}}}
-	managedRemovalTarget(i)
-	if err := m.run(t); err != nil {
-		t.Fatal(err)
-	}
-	for _, filename := range []string{filepath.Join(i.state, "legacy-queue-import.json"), filepath.Join(i.state, "legacy-slot.json"), filepath.Join(i.root, "agent_heavy.py"), filepath.Join(i.root, ".venv/bin/python")} {
-		if _, err := os.Stat(filename); err != nil {
-			t.Fatal("removal lost legacy retry state", filename, err)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(i.home, ".local/bin/agent-heavy")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("removal published a wrapper", err)
-	}
-	i.unregisterServices = false
-	if err := m.run(t); err != nil {
-		t.Fatal("reinstall after Pueue removal", err)
-	}
-	legacy, err := ReadPrivate(filepath.Join(i.state, "legacy-queue-import.json"))
-	if err != nil || obj(obj(legacy["tasks"])["41"]) == nil {
-		t.Fatal("reinstall lost completed legacy history", legacy, err)
-	}
-}
-
 func TestManagedPendingCandidatePinsIdentityAndRemovalRetainsOrdering(t *testing.T) {
 	m := managedTestFixture(t)
 	if err := m.run(t); err != nil {

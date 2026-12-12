@@ -62,7 +62,7 @@ func (install *installer) liveTargetDigest() (string, error) {
 
 func liveAllowed(install *installer, plan *managedPlan) bool {
 	return !install.unregisterServices && plan.previous != nil &&
-		!plan.python && !plan.pueue && len(plan.legacy) == 0
+		len(plan.legacy) == 0
 }
 
 func liveAttempts(value Object) ([]runtimeGenerationAttempt, error) {

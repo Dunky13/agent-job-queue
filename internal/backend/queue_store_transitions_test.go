@@ -461,17 +461,11 @@ func TestQueueTransitionOutOfRangeOutcomeIsRefused(t *testing.T) {
 	requireRowUnchanged(t, s, before)
 }
 
-// importLegacy retains completed history with no outcome column. Reads never
-// validate, and no edge leaves done.
+// History that older builds imported from Pueue has no outcome column. Reads
+// never validate it and no transition moves it.
 func TestQueueTransitionLegacyHistoryStillAgrees(t *testing.T) {
-	g, s := edgeQueueStore(t)
-	mustWrite(t, g.State+"/legacy-queue-import.json", Object{
-		"tasks":  Object{"4": Object{"priority": 0, "status": Object{"Done": Object{"result": Object{"Failed": 7}}}}},
-		"groups": Object{"default": Object{"parallel_tasks": 1, "status": "Running"}},
-	})
-	if err := s.importLegacy(); err != nil {
-		t.Fatal(err)
-	}
+	_, s := edgeQueueStore(t)
+	importedHistory(t, s)
 	j := transitionRow(t, s, 4)
 	if j.outcome.Valid {
 		t.Fatalf("fixture no longer exercises a missing outcome: %+v", j)
@@ -579,5 +573,17 @@ func TestQueueTransitionErrorsKeepTheirText(t *testing.T) {
 		if err.Error() != want {
 			t.Fatalf("error text changed: %v", err)
 		}
+	}
+}
+
+// importedHistory leaves job 4 the way an older build's Pueue import did.
+func importedHistory(t *testing.T, s *queueStore) {
+	t.Helper()
+	data, err := queueJSON(Object{"priority": 0, "status": Object{"Done": Object{"result": Object{"Failed": 7}}}})
+	if err == nil {
+		_, err = s.db.Exec("INSERT INTO queue_jobs(id,token,task,phase) VALUES(4,?,?,'done')", token(), data)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }
