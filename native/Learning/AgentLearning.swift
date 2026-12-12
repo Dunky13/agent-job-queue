@@ -82,6 +82,24 @@ struct LearningHierarchy: Codable, Equatable, Sendable {
     var controllerStatus: String? = nil
 }
 
+/// The preview or result of regrouping workloads. The CLI prints it; no window shows it yet.
+struct LearningRegroup: Codable, Equatable, Sendable {
+    struct Group: Codable, Equatable, Sendable {
+        let id: String
+        let label: String
+        let memberCount: Int
+        let successCount: Int
+        let incompleteCount: Int
+    }
+    let revision: Int
+    let profilesBefore: Int
+    let profilesAfter: Int
+    let familiesGrouped: Int
+    let groups: [Group]
+    let applied: Bool
+}
+
+
 /// The Learning list's filters. Each maps to a `profiles list` option; nil or false means any.
 struct LearningFilter: Equatable, Sendable {
     var project: String?

@@ -252,6 +252,7 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
     try verify("hierarchy", as: LearningHierarchy.self)
     try verify("detail", as: LearningDetail.self)
     try verify("members", as: LearningDetail.self)
+    try verify("regroup", as: LearningRegroup.self)
     try verify("family", as: LearningDetail.self)
     try verify("confident", as: LearningDetail.self)
     try verify("pending", as: LearningDetail.self)
