@@ -32,7 +32,7 @@ const usage = `Usage: agent-heavy <command>
   scheduler [--once]
   advice [--json]
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
-  agents status|install|remove [--runner codex|claude] [--json]
+  agents status|install|remove [--runner ID] [--json]
   version [--json]
 Commands receive stdin EOF. Supply input as argv or an explicit file.
 `

@@ -393,3 +393,224 @@ func TestIntegrationLockAndConcurrentMutationProtection(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegrationUserRegistryRunnerRoundTrip(t *testing.T) {
+	f := integrationTestFixture(t)
+	t.Setenv("EXAMPLE_HARNESS_HOME", "")
+	os.Unsetenv("EXAMPLE_HARNESS_HOME")
+	integrationTestWrite(t, filepath.Join(f.home, ".config/agent-heavy/runners.json"),
+		[]byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME"}]`))
+	row := integrationTestRow(t, "gemini")
+	want := filepath.Join(f.home, ".gemini/GEMINI.md")
+	if row["path"] != want || row["configured"] != false || row["error"] != nil {
+		t.Fatalf("user runner row: %v", row)
+	}
+	if err := IntegrationChange("gemini", "install"); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(integrationTestRead(t, want), []byte("<!-- agent-job-queue:begin v1")) || integrationTestRow(t, "gemini")["configured"] != true {
+		t.Fatal("install did not add the marked block")
+	}
+	custom := filepath.Join(f.home, "gemini-home")
+	t.Setenv("EXAMPLE_HARNESS_HOME", custom)
+	if integrationTestRow(t, "gemini")["path"] != filepath.Join(custom, "GEMINI.md") {
+		t.Fatal("home variable ignored")
+	}
+	t.Setenv("EXAMPLE_HARNESS_HOME", filepath.Dir(want))
+	if err := IntegrationChange("gemini", "remove"); err != nil || integrationTestRow(t, "gemini")["configured"] != false {
+		t.Fatalf("remove failed: %v", err)
+	}
+	if err := IntegrationChange("unknown", "install"); err == nil {
+		t.Fatal("unknown runner accepted")
+	}
+}
+
+func TestIntegrationRejectsInvalidRegistry(t *testing.T) {
+	f := integrationTestFixture(t)
+	path := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	good := `{"id":"ok","name":"Ok","instructionFile":"a.md"}`
+	entry := func(field, value string) string {
+		fields := map[string]string{"id": `"x"`, "name": `"X"`, "instructionFile": `"a.md"`}
+		fields[field] = value
+		out := `[{"id":` + fields["id"] + `,"name":` + fields["name"] + `,"instructionFile":` + fields["instructionFile"]
+		if field == "homeVariable" {
+			out += `,"homeVariable":` + value
+		}
+		return out + `}]`
+	}
+	for name, content := range map[string]string{
+		"object":          `{"id":"x"}`,
+		"null":            `null`,
+		"trailing":        `[] []`,
+		"trailing junk":   `[]x`,
+		"unknown field":   `[{"id":"x","name":"X","instructionFile":"a.md","extra":1}]`,
+		"process pattern": `[{"id":"x","name":"X","instructionFile":"a.md","processPatterns":["x"]}]`,
+		"assist command":  `[{"id":"x","name":"X","instructionFile":"a.md","assistCommand":["x"]}]`,
+		"built-in id":     `[{"id":"codex","name":"X","instructionFile":"a.md"}]`,
+		"duplicate":       `[` + good + `,` + good + `]`,
+		"bad id":          entry("id", `"Bad Id"`),
+		"digit id":        entry("id", `"1x"`),
+		"long id":         entry("id", `"`+strings.Repeat("a", 33)+`"`),
+		"empty name":      entry("name", `""`),
+		"control name":    entry("name", `"a\u0007b"`),
+		"long name":       entry("name", `"`+strings.Repeat("n", 65)+`"`),
+		"lowercase var":   entry("homeVariable", `"home_x"`),
+		"HOME":            entry("homeVariable", `"HOME"`),
+		"codex var":       entry("homeVariable", `"CODEX_HOME"`),
+		"claude var":      entry("homeVariable", `"CLAUDE_CONFIG_DIR"`),
+		"dotdot":          entry("instructionFile", `"../a.md"`),
+		"embedded dotdot": entry("instructionFile", `"a/../b.md"`),
+		"tilde":           entry("instructionFile", `"~/a.md"`),
+		"uncleaned":       entry("instructionFile", `"a//b.md"`),
+		"not markdown":    entry("instructionFile", `"a.txt"`),
+		"empty file":      entry("instructionFile", `""`),
+		"codex file":      entry("instructionFile", `".codex/AGENTS.md"`),
+		"codex override":  entry("instructionFile", `".codex/AGENTS.override.md"`),
+		"claude file":     entry("instructionFile", `".claude/CLAUDE.md"`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A valid first entry must not be exposed when a later one is invalid.
+			if name != "object" && name != "null" && name != "trailing" && name != "trailing junk" && name != "duplicate" {
+				content = `[` + good + `,` + content[1:]
+			}
+			integrationTestWrite(t, path, []byte(content))
+			if err := IntegrationChange("claude", "remove"); err != nil {
+				t.Fatalf("built-ins must still work: %v", err)
+			}
+			rows := IntegrationSnapshot()["runners"].([]Object)
+			if len(rows) != 3 || rows[2]["id"] != integrationRegistryErrorID || rows[2]["error"] == nil || integrationRunnerID.MatchString(integrationRegistryErrorID) {
+				t.Fatalf("accepted %s: %v", content, rows)
+			}
+			if err := IntegrationChange("ok", "install"); err == nil {
+				t.Fatal("partially loaded entry is usable")
+			}
+		})
+	}
+}
+
+func TestIntegrationRegistryReadIsPrivate(t *testing.T) {
+	f := integrationTestFixture(t)
+	path := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	body := []byte(`[{"id":"ok","name":"Ok","instructionFile":"a.md"}]`)
+	assertRejected := func(label string) {
+		t.Helper()
+		rows := IntegrationSnapshot()["runners"].([]Object)
+		if len(rows) != 3 || rows[2]["id"] != integrationRegistryErrorID {
+			t.Fatalf("%s accepted: %v", label, rows)
+		}
+	}
+	integrationTestWrite(t, path, body)
+	if err := os.Chmod(path, 0666); err != nil {
+		t.Fatal(err)
+	}
+	assertRejected("world-writable file")
+	for _, mode := range []os.FileMode{0620, 0660} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		assertRejected("group-writable file")
+		if err := IntegrationSnapshot()["runners"].([]Object)[2]["error"].(string); !strings.Contains(err, "runners.json must not be group/world-writable") || strings.Contains(err, "Instructions") {
+			t.Fatalf("unclear message: %s", err)
+		}
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(IntegrationSnapshot()["runners"].([]Object)) != 3 || integrationTestRow(t, "ok")["error"] != nil {
+		t.Fatal("private file rejected")
+	}
+	target := filepath.Join(f.home, "real.json")
+	integrationTestWrite(t, target, body)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	assertRejected("symlink")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	integrationTestWrite(t, path, append([]byte("["), bytes.Repeat([]byte(" "), integrationMaxBytes)...))
+	assertRejected("oversized file")
+}
+
+func TestIntegrationRegistryClearErrors(t *testing.T) {
+	f := integrationTestFixture(t)
+	// "claude by base" needs the variable to point at the built-in's directory.
+	t.Setenv("X_HOME", filepath.Join(f.home, ".claude"))
+	registry := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	integrationTestWrite(t, registry, []byte(`[{"id":"x","name":"X","instructionFile":"elsewhere/CLAUDE.md","homeVariable":"X_HOME"}]`))
+	if row := IntegrationSnapshot()["runners"].([]Object); len(row) != 3 || !strings.Contains(row[2]["error"].(string), "already manages") {
+		t.Fatalf("shared target accepted: %v", row)
+	}
+
+	// A broken registry only fails the exit code of its own row or a full status.
+	if err := os.Chmod(registry, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if code := IntegrationMain([]string{"remove", "--runner", "codex"}); code != 0 {
+		t.Fatalf("targeted remove exit %d", code)
+	}
+	if code := IntegrationMain([]string{"status"}); code != 1 {
+		t.Fatalf("status exit %d", code)
+	}
+	if err := os.Remove(registry); err != nil {
+		t.Fatal(err)
+	}
+
+	// A symlinked registry directory names the link, even when runners.json does not exist.
+	real := filepath.Join(f.home, "real-agent-heavy")
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.home, ".config/agent-heavy")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	rows := IntegrationSnapshot()["runners"].([]Object)
+	message, _ := rows[len(rows)-1]["error"].(string)
+	if !strings.Contains(message, link+" is a symlink") || strings.Contains(message, "runners.json runners.json") {
+		t.Fatalf("symlink message: %q", message)
+	}
+}
+
+func TestIntegrationRegistryCaseFoldedCollisionsAndMessages(t *testing.T) {
+	f := integrationTestFixture(t)
+	registry := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	rejected := func(content, want string) {
+		t.Helper()
+		integrationTestWrite(t, registry, []byte(content))
+		rows := IntegrationSnapshot()["runners"].([]Object)
+		message, _ := rows[len(rows)-1]["error"].(string)
+		if len(rows) != 3 || !strings.Contains(message, want) || strings.Contains(message, "Instructions") {
+			t.Fatalf("%s: %v", content, rows)
+		}
+	}
+	rejected(`[{"id":"x","name":"X","instructionFile":".claude/claude.md"}]`, "already manages")
+	rejected(`[{"id":"x","name":"X","instructionFile":".Codex/AGENTS.md"}]`, "already manages")
+	rejected(`[{"id":"x","name":"X","instructionFile":"a/B.md"},{"id":"y","name":"Y","instructionFile":"A/b.md"}]`, "already manages")
+
+	// A targeted runner that itself errors keeps exit 1 even for status --runner.
+	if err := os.WriteFile(registry, []byte(`[]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", "relative")
+	if code := IntegrationMain([]string{"status", "--runner", "codex"}); code != 1 {
+		t.Fatalf("targeted runner error exit %d", code)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(f.home, ".codex"))
+
+	// The shared reader's directory message is reworded for the registry.
+	if err := os.Chmod(filepath.Dir(registry), 0777); err != nil {
+		t.Fatal(err)
+	}
+	rows := IntegrationSnapshot()["runners"].([]Object)
+	message, _ := rows[len(rows)-1]["error"].(string)
+	if !strings.Contains(message, "runners.json directory path has a group/world-writable parent") || strings.Contains(message, "Instructions") {
+		t.Fatalf("directory message: %q", message)
+	}
+}

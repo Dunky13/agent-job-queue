@@ -1,6 +1,6 @@
 # Connect your coding agents
 
-Open **Agent integration** from the queue's gear menu to add queue instructions for **Codex** and **Claude Code**. Select the runners you use, review the instructions, then choose **Save instructions**. Start new agent sessions afterward. This is optional and never blocks installation or opening the queue.
+Open **Agent integration** from the queue's gear menu to add queue instructions for **Codex**, **Claude Code** and any other harness listed in the runner registry below. Select the runners you use, review the instructions, then choose **Save instructions**. Start new agent sessions afterward. This is optional and never blocks installation or opening the queue.
 
 <details>
 <summary>Preview agent integration setup</summary>
@@ -19,6 +19,21 @@ agent-heavy agents install --runner codex
 agent-heavy agents install --runner claude
 agent-heavy agents remove --runner codex
 ```
+
+Any harness can be listed in `~/.config/agent-heavy/runners.json`, a JSON array with these fields only:
+
+- `id`: starts with a lowercase letter, then lowercase letters, digits and hyphens, at most 32 characters.
+- `name`: 1 to 64 printable characters.
+- `instructionFile`: a cleaned path, absolute or relative to your home directory, with no `..` and no leading `~`, whose file name ends in `.md`.
+- `homeVariable` (optional): an environment variable name such as `MY_HARNESS_HOME`, not `HOME`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. When it is set, its directory holds the instruction file's base name.
+
+The `.config/agent-heavy` directory and every directory above it must be real directories: a symlink there (a common dotfiles setup) makes the registry unreadable and the error row names the link, so keep the registry in a real directory. The file must be a regular file you own, not a symlink, not group or world writable and under 1 MiB. Unknown fields, trailing data and `null` are rejected. An entry whose file is already managed by a built-in runner or another entry is an error. Any error shows one `runners.json` error row, loads none of your entries and leaves Codex and Claude Code unaffected; `agents install|remove --runner codex` still succeeds and exits 0, while `agents status` exits 1.
+
+```json
+[{"id": "gemini", "name": "Gemini CLI", "instructionFile": ".gemini/GEMINI.md"}]
+```
+
+Then `agent-heavy agents install --runner gemini` works like the built-in entries, and the app lists it in Agent integration. Gemini CLI's `GEMINI_CLI_HOME` replaces the whole home directory, with `GEMINI.md` under its `.gemini/` folder, so it does not fit `homeVariable`; leave it out.
 
 Codex uses its global `AGENTS.md`, or its existing nonempty `AGENTS.override.md` when that takes precedence. Claude Code uses its user `CLAUDE.md`. The CLI honors `CODEX_HOME` and `CLAUDE_CONFIG_DIR`; run it from the runner's shell when using a custom profile. The app shows the paths visible in its own environment. See the official [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) and [Claude Code memory](https://code.claude.com/docs/en/memory) documentation.
 
