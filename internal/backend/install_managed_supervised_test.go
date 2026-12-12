@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -614,4 +616,59 @@ func TestManagedAppBundleLiveAnsweringDaemonWithRunningJobsStillWaits(t *testing
 		t.Fatal("waiting changed the installation")
 	}
 	managedRequireNoServiceMutation(t, m.calls)
+}
+
+// The app quit that installs an update leaves a live worker with no daemon. Setup
+// must neither wait for it nor touch it: the restarted daemon re-adopts it.
+func TestManagedAppBundleUpgradeWithLiveOrphanWorkerCompletes(t *testing.T) {
+	m := managedAppBundleFixture(t)
+	managedSetupNotices(m)
+	i := m.installer
+	if err := m.run(t); err != nil {
+		t.Fatal(err)
+	}
+	managedSeedUnfinishedQueue(t, i, "running")
+	worker := exec.Command("/bin/sleep", "60")
+	worker.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := worker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-worker.Process.Pid, syscall.SIGKILL); _ = worker.Wait() })
+	table, err := identityCensus(processIdentityWording)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot, err := BootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := worker.Process.Pid
+	record, err := queueJSON(Object{"pgid": pid, "pid": pid, "boot_uuid": boot, "members": []Object{{"pid": pid, "birth": table[pid].Birth}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openQueueStore(i.state, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.db.Exec("UPDATE queue_jobs SET worker=? WHERE id=41", record)
+	store.close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	managedSeedJobMarkers(t, i)
+	i.queueSnapshot = func(context.Context) (Object, error) { return nil, errors.New("queue daemon unavailable") }
+	before := managedQueueRows(t, i)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := i.repairAndExecute(ctx); err != nil {
+		t.Fatal("a live orphan worker blocked the upgrade", err)
+	}
+	managedRequireSetupComplete(t, i)
+	if after := managedQueueRows(t, i); after != before {
+		t.Fatalf("setup changed the queue rows:\nbefore %q\nafter  %q", before, after)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("setup touched the live worker: %v", err)
+	}
 }

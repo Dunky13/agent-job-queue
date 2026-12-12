@@ -530,8 +530,9 @@ extension QueueClient.Command {
 
     // Queue. A snapshot is a discardable read; accepted changes keep the 25-second default.
     static let status = Self(arguments: ["status", "--json"], timeout: 8, cancellation: .discard)
-    // One check of the idle condition `drain --wait` waits for; the update gate polls it.
-    static let idle = Self(arguments: ["idle", "--json"], timeout: 8, cancellation: .discard)
+    // The update gate. Prepare waits up to 30 seconds for starting jobs; cancel resumes dispatch.
+    static let prepareUpdateRestart = Self(arguments: ["update-restart", "prepare", "--json"], timeout: 45)
+    static let cancelUpdateRestart = Self(arguments: ["update-restart", "cancel"])
     static func jobAction(_ action: String, id: Int) -> Self { .init(arguments: [action, String(id)]) }
     static let resume = Self(arguments: ["resume"])
     static func drain(minutes: Int) -> Self { .init(arguments: ["drain", "--for", "\(minutes)m"]) }
@@ -1113,7 +1114,6 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     private var updateObservation: AnyCancellable?
     let installUpdate = NSMenuItem(title: "", action: #selector(installAvailableUpdate), keyEquivalent: "")
     let updateWaiting = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    let installNow = NSMenuItem(title: "Install Now", action: #selector(installUpdateNow), keyEquivalent: "")
 
     init(store: QueueStore, statusItem: NSStatusItem? = nil, updates: QueueUpdateStore? = nil, app: QueueAppRoutes) {
         self.statusItem = statusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -1182,12 +1182,10 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
             // A tag no QueueAppAction uses, so lookups by action tag never find it.
             installUpdate.tag = -1
             installUpdate.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
-            installNow.target = self
-            installNow.tag = -1
             updateWaiting.isEnabled = false
             updateWaiting.tag = -1
             let separator = NSMenuItem.separator()
-            let items = [installUpdate, updateWaiting, installNow, separator]
+            let items = [installUpdate, updateWaiting, separator]
             items.forEach { $0.isHidden = true; menu.addItem($0) }
             updateObservation = Publishers.CombineLatest(updates.$availableUpdate, updates.$waitingToInstall)
                 .receive(on: DispatchQueue.main).sink { [weak self] version, waiting in
@@ -1196,9 +1194,6 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
                     installUpdate.isHidden = version == nil
                     updateWaiting.title = waiting?.menuTitle ?? ""
                     updateWaiting.isHidden = waiting == nil
-                    installNow.title = waiting == .deferred ? "Install Update…" : "Install Now"
-                    // After Later, the versioned Install Update item already asks again; one item is enough.
-                    installNow.isHidden = waiting == nil || (waiting == .deferred && version != nil)
                     separator.isHidden = version == nil && waiting == nil
                 }
         }
@@ -1308,8 +1303,6 @@ final class QueueMenuBarController: NSObject, NSPopoverDelegate, QueueSurface {
     }
 
     @objc private func installAvailableUpdate() { app.installUpdate() }
-
-    @objc private func installUpdateNow() { updates?.installNow() }
 
     @objc private func selectMenuAction(_ sender: NSMenuItem) {
         guard let action = QueueAppAction(rawValue: sender.tag) else { return }
