@@ -300,7 +300,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             detail: "Wait for the other installation to finish. Its lock and files will be preserved.",
             actions: [.init(id: "wait", title: "Wait and continue", destructive: false)])
         let stoppedIssue = QueueBootstrapIssue(id: "service-not-ready", title: "Queue service is stopped",
-            detail: "Your credentials, configuration, and trusted certificates will be preserved. You can enable phone access again in settings after setup.",
+            detail: "Start the verified installed service before continuing. Existing jobs will not be restarted automatically.",
             actions: [.init(id: "repair-service", title: "Start verified service", destructive: false)])
         let missingIssue = QueueBootstrapIssue(id: "service-definitions-missing", title: "Restore missing background service files",
             detail: "The services are still running, but their startup files are missing. Setup can restore standard files after checking the loaded commands and installation paths. Lost custom startup settings cannot be recovered. Running services and jobs will stay active.",
@@ -406,11 +406,11 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         let missing = QueueBootstrapIssue(id: "service-definitions-missing", title: "Restore missing background service files",
             detail: "The existing services and jobs will stay active while their verified startup files are restored.",
             actions: [.init(id: "restore-service-definitions", title: "Restore verified service files", destructive: true)])
-        let phone = QueueBootstrapIssue(id: "service-not-ready", title: "Queue service is stopped",
-            detail: "Credentials and trusted certificates are preserved. Phone access can be enabled again after setup.",
+        let stopped = QueueBootstrapIssue(id: "service-not-ready", title: "Queue service is stopped",
+            detail: "Start the verified installed service before continuing. Existing jobs will not be restarted automatically.",
             actions: [.init(id: "repair-service", title: "Start verified service", destructive: false)])
         let executor = BootstrapPreflightExecutorFixture(fixture,
-            report: .init(schemaVersion: 1, issues: [busy, missing, phone]))
+            report: .init(schemaVersion: 1, issues: [busy, missing, stopped]))
         await executor.holdRepairWaiting(true)
         let delegate = AppDelegate(environment: fixture.environment) { request, output in
             try await executor.execute(request, output: output)

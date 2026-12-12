@@ -567,7 +567,7 @@ struct BootstrapTests {
             summaryRequests.contains(where: { $0.arguments.suffix(4) == ["--recover", "cleanup-job", "--job-id", "7"] }),
             "Explicit job cleanup is followed by an independent preflight and leaves remaining blockers visible")
         await summary.perform(actionID: "repair-service", issueID: stoppedIssue.id)?.value
-        // This fixture deliberately retains its phone blocker, proving actions do
+        // This fixture deliberately retains its service blocker, proving actions do
         // not infer permission to install from process success alone.
         try check(summary.phase == .reviewing && summaryCompletions == 0,
             "Successful recovery with a remaining blocker never starts the queue")
