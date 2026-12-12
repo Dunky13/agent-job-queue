@@ -116,10 +116,6 @@ func argumentInt(value string) (int, error) {
 	}
 	return id, nil
 }
-func runArguments(rest []string) ([]string, string, error) {
-	argv, label, _, _, err := runLaneArguments(rest, false)
-	return argv, label, err
-}
 
 // runLaneArguments also accepts --lane when lanes is true. Without it, a
 // leading --lane stays part of the command as it always has. The fourth result

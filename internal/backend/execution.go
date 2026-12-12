@@ -641,17 +641,9 @@ func RejectPipedInput() error {
 	}
 	return nil
 }
-func Run(g *Gate, argv []string, label string) (code int, err error) {
-	return RunInLane(g, argv, label, "")
-}
 
-// RunInLane is Run in a plugin lane. Without a lane it is exactly Run.
-func RunInLane(g *Gate, argv []string, label, lane string) (code int, err error) {
-	return RunInLaneOnDrain(g, argv, label, lane, drainWait)
-}
-
-// RunInLaneOnDrain is RunInLane with the caller's choice (wait, fail or direct)
-// for a submission that meets an active drain.
+// RunInLaneOnDrain runs argv through the queue, in the default lane when lane is
+// empty. onDrain (wait, fail or direct) applies to a submission that meets a drain.
 func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code int, err error) {
 	if lane == defaultLaneName {
 		lane = ""
