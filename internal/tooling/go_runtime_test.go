@@ -216,7 +216,7 @@ func TestGoRuntimeCoreHTTPSAndInstallerCoverOriginalScopeExactlyOnce(t *testing.
 		inventory bool
 	}{
 		{"core", [][]string{append(append([]string{}, base...), backend, "-skip", goRuntimeInstallerPattern, "-timeout", "12m")}, true},
-		// The gateway runs alone before the other runtime packages that share its caddy build.
+		// The gateway runs alone before the other runtime packages that share its build.
 		{"https", [][]string{
 			append(append([]string{}, flagged...), packages[2], "-timeout", "12m"),
 			append(append([]string{}, flagged...), packages[3], packages[4], packages[5], packages[6], packages[7], "-timeout", "12m"),

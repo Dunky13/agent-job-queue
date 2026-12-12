@@ -1,5 +1,5 @@
-// Package remote implements the opt-in private HTTPS dashboard. Caddy owns
-// authentication and TLS; the queue API listens exclusively on a private socket.
+// Package remote implements the opt-in private HTTPS dashboard. The gateway
+// owns TLS and Basic authentication and serves the queue API in process.
 package remote
 
 import (

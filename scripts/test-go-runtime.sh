@@ -67,7 +67,7 @@ while IFS= read -r package || [[ -n "$package" ]]; do
   elif [[ "$package" == "$backend" ]]; then
     if [[ "$scope" != https ]]; then runtime+=("$package"); fi
   elif [[ "$scope" == https ]]; then
-    # The other runtime packages share the HTTPS job's race-built caddy dependencies.
+    # The other runtime packages share the HTTPS job's race-built dependencies.
     runtime+=("$package")
   fi
 done <<< "$packages"
