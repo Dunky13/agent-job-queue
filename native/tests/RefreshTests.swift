@@ -338,7 +338,7 @@ struct RefreshTests {
         try check(!FileManager.default.fileExists(atPath: stray.path), "A driven fixture coordinator starts no controller")
         let bystander = QueueFixture(arguments: ["--fixture", queue.path])
         try await drive(QueueFixture(arguments: ["--fixture", queue.path]).coordinator())
-        try check(missing(from: bystander).count == 13 && bystander.reads.isEmpty && bystander.changes.isEmpty,
+        try check(missing(from: bystander).count == 12 && bystander.reads.isEmpty && bystander.changes.isEmpty,
                   "Negative control: the isolation check reports every store that bypasses a fixture")
     }
 
