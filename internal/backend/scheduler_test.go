@@ -25,88 +25,19 @@ func fixtureResourceHost() Object {
 	return v
 }
 func fixturePrediction() Object {
-	return Object{"memoryBytes": GiB, "cpuCores": 1.0, "durationSeconds": 10.0, "samples": 12, "confidence": "high", "source": "variant"}
+	return Object{"memoryBytes": GiB, "cpuCores": 1.0, "durationSeconds": 10.0, "samples": 12, "confidence": "high", "confident": true, "source": "variant"}
+}
+func fixtureContext() admissionContext {
+	return admissionContext{settings: defaultResourceSettings(), headConfident: true}
+}
+
+// decideExtra is the decision for a job above the limit: every active job holds
+// a slot, so the limit equals their number. The swap brake is released.
+func decideExtra(host, prediction Object, active []Object) (bool, string) {
+	return resourceDecision(host, prediction, active, len(active), len(active), leaseReservations{}, fixtureContext())
 }
 func resourceActive(prediction Object, memory int, cpu float64, complete bool) Object {
 	return Object{"prediction": prediction, "observed": Object{"memoryBytes": memory, "cpuCores": cpu, "complete": complete}}
-}
-func TestResourceDecisionCountsHostUseOnceAndReservesGrowth(t *testing.T) {
-	host := fixtureResourceHost()
-	host["availableMemoryBytes"] = 4 * GiB
-	host["cpuBusyCores"] = 4.0
-	prediction := fixturePrediction()
-	active := []Object{resourceActive(prediction, GiB, 1, true)}
-	if allowed, reason := ResourceDecision(host, prediction, active, 2); !allowed {
-		t.Fatal("Current footprints double charged:", reason)
-	}
-	active[0] = resourceActive(Object{"memoryBytes": 4 * GiB, "cpuCores": 1.0, "durationSeconds": 10.0, "samples": 12, "confidence": "high", "source": "variant"}, GiB, 1, true)
-	if allowed, reason := ResourceDecision(host, prediction, active, 2); allowed || !strings.Contains(reason, "memory headroom") {
-		t.Fatal("Future memory growth not reserved:", reason)
-	}
-	host["availableMemoryBytes"] = 12 * GiB
-	active[0] = resourceActive(Object{"memoryBytes": GiB, "cpuCores": 5.0, "durationSeconds": 10.0, "samples": 12, "confidence": "high", "source": "variant"}, GiB, 1, true)
-	if allowed, reason := ResourceDecision(host, prediction, active, 2); allowed || !strings.Contains(reason, "CPU headroom") {
-		t.Fatal("Future CPU growth not reserved:", reason)
-	}
-	active[0] = resourceActive(prediction, 3*GiB, 6, true)
-	host["cpuBusyCores"] = 6.0
-	if allowed, _ := ResourceDecision(host, prediction, active, 2); allowed {
-		t.Fatal("Measured overprediction invented free CPU")
-	}
-}
-func TestResourceDecisionSafetyGates(t *testing.T) {
-	for _, entry := range []struct {
-		name, key string
-		value     any
-		reason    string
-	}{{"warning", "memoryPressure", "warning", "memory pressure"}, {"critical", "memoryPressure", "critical", "memory pressure"}, {"swapping", "swapOutBytesPerSecond", float64(1024*1024 + 1), "active swapping"}, {"disk", "diskFreeBytes", GiB - 1, "free disk"}, {"background", "cpuBusyCores", 6.0, "background CPU"}, {"incomplete", "complete", false, "complete resource interval"}} {
-		t.Run(entry.name, func(t *testing.T) {
-			host := fixtureResourceHost()
-			host[entry.key] = entry.value
-			if allowed, reason := ResourceDecision(host, fixturePrediction(), nil, 2); allowed || !strings.Contains(reason, entry.reason) {
-				t.Fatalf("Safety gate missing: %v %s", allowed, reason)
-			}
-		})
-	}
-	host := fixtureResourceHost()
-	host["swapUsedBytes"] = 10 * GiB
-	if allowed, reason := ResourceDecision(host, fixturePrediction(), nil, 2); !allowed {
-		t.Fatal("Historical allocated swap blocked work:", reason)
-	}
-	prediction := fixturePrediction()
-	prediction["memoryBytes"] = 16 * GiB
-	if allowed, reason := ResourceDecision(host, prediction, nil, 2); allowed || !strings.Contains(reason, "exceeds") {
-		t.Fatal("Impossible memory not explained:", reason)
-	}
-	prediction = fixturePrediction()
-	prediction["cpuCores"] = 8.0
-	if allowed, reason := ResourceDecision(host, prediction, nil, 2); allowed || !strings.Contains(reason, "exceeds") {
-		t.Fatal("Impossible CPU not explained:", reason)
-	}
-}
-func TestResourceDecisionUnknownIncompleteAndLimit(t *testing.T) {
-	host, prediction := fixtureResourceHost(), fixturePrediction()
-	prediction["samples"] = 0
-	if allowed, reason := ResourceDecision(host, prediction, nil, 2); !allowed {
-		t.Fatal("Unknown solo workload prevented learning:", reason)
-	}
-	active := []Object{resourceActive(fixturePrediction(), GiB, 1, true)}
-	if allowed, reason := ResourceDecision(host, prediction, active, 2); allowed || !strings.Contains(reason, "unfamiliar") {
-		t.Fatal("Unknown workload overlapped:", reason)
-	}
-	prediction = fixturePrediction()
-	active[0]["observed"] = Object{"complete": false}
-	if allowed, reason := ResourceDecision(host, prediction, active, 2); allowed || !strings.Contains(reason, "complete measurements") {
-		t.Fatal("Incomplete active interval granted:", reason)
-	}
-	if allowed, reason := ResourceDecision(host, prediction, active, 1); allowed || !strings.Contains(reason, "parallel job limit") {
-		t.Fatal("Parallel limit bypassed:", reason)
-	}
-	for _, invalid := range []Object{{"memoryBytes": true}, Object{"memoryBytes": GiB, "cpuCores": 0, "samples": 0, "source": "prior", "confidence": "unknown"}, Object{"memoryBytes": GiB, "cpuCores": 1.0, "samples": true, "source": "prior", "confidence": "unknown"}} {
-		if allowed, _ := ResourceDecision(host, invalid, nil, 2); allowed {
-			t.Fatal("Malformed prediction authorized work")
-		}
-	}
 }
 func schedulerFixtureGate(t *testing.T) (*Gate, Object) {
 	t.Helper()
@@ -125,9 +56,6 @@ func schedulerFixtureGate(t *testing.T) (*Gate, Object) {
 			return decodeObject(data)
 		}
 		name := operation
-		if operation == "hold" {
-			name = "stash"
-		}
 		file, err := os.OpenFile(g.Config+".calls", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		if err != nil {
 			return nil, err
@@ -159,7 +87,7 @@ func publishSchedulerFixture(t *testing.T, g *Gate, host Object, revision any) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	value := Object{"generation": "fixture-generation", "boot": boot, "sampledAt": resourceNow(), "updatedAt": "fixture", "host": host, "jobs": Object{}, "available": true, "admissionReady": true}
+	value := Object{"generation": "fixture-generation", "boot": boot, "sampledAt": resourceNow(), "updatedAt": "fixture", "host": host, "jobs": Object{}, "available": true, "admissionReady": true, "brake": Object{"engaged": false, "reason": brakeReasonCalm}}
 	if revision != nil {
 		value["learningRevision"] = revision
 	}
@@ -186,31 +114,62 @@ func schedulerFixtureGrant(t *testing.T, g *Gate, manual bool, expires float64) 
 		t.Fatal(e)
 	}
 }
-func TestSchedulingPermitRechecksHeartbeatExpiryCeilingAndManualOverride(t *testing.T) {
+func TestSchedulingPermitRechecksHeartbeatExpiryLimitAndManualOverride(t *testing.T) {
 	g, snapshot := schedulerFixtureGate(t)
-	marker := Object{"token": strings.Repeat("1", 32), "task_id": 1, "resourceManaged": true}
+	marker := Object{"token": strings.Repeat("1", 32), "task_id": 1}
 	publishSchedulerFixture(t, g, fixtureResourceHost(), 0)
+	// Below the limit a worker passes by the fixed rule, with or without a grant.
+	if allowed, e := SchedulingPermit(g, marker, 1); e != nil || !allowed {
+		t.Fatalf("Floor held: %v %v", allowed, e)
+	}
+	// At the limit it needs an unexpired automatic grant that still fits.
+	if allowed, e := SchedulingPermit(g, marker, 2); e != nil || allowed {
+		t.Fatal("Extra started without a grant", e)
+	}
 	schedulerFixtureGrant(t, g, false, resourceNow()+5)
-	if allowed, e := SchedulingPermit(g, marker, 0); e != nil || !allowed {
+	if allowed, e := SchedulingPermit(g, marker, 2); e != nil || !allowed {
 		t.Fatalf("Valid grant held: %v %v", allowed, e)
 	}
+	// The brake and a stale heartbeat revoke the grant; the floor is untouched.
+	brake := publishedBrake(t, g, true)
 	if allowed, e := SchedulingPermit(g, marker, 2); e != nil || allowed {
-		t.Fatal("Limit ignored", e)
+		t.Fatal("An extra started under the swap brake", e)
 	}
+	if allowed, e := SchedulingPermit(g, marker, 1); e != nil || !allowed {
+		t.Fatal("The swap brake held the floor", e)
+	}
+	brake(false)
 	obj(obj(snapshot["groups"])["default"])["status"] = "Paused"
 	writeSchedulerSnapshot(t, g, snapshot)
-	if allowed, e := SchedulingPermit(g, marker, 0); e != nil || allowed {
-		t.Fatal("Paused queue allowed", e)
+	if allowed, e := SchedulingPermit(g, marker, 2); e != nil || allowed {
+		t.Fatal("Paused queue allowed an extra", e)
 	}
 	schedulerFixtureGrant(t, g, true, resourceNow()+5)
 	os.Remove(filepath.Join(g.State, "resource-status.json"))
 	if allowed, e := SchedulingPermit(g, marker, 99); e != nil || !allowed {
-		t.Fatal("Explicit manual override depended on heartbeat/ceiling", e)
+		t.Fatal("Explicit manual override depended on heartbeat/limit", e)
 	}
 	schedulerFixtureGrant(t, g, true, resourceNow()-1)
-	if allowed, e := SchedulingPermit(g, marker, 0); e != nil || allowed {
+	if allowed, e := SchedulingPermit(g, marker, 2); e != nil || allowed {
 		t.Fatal("Expired manual grant authorized work", e)
 	}
+}
+
+// publishedBrake returns a setter for the brake in the published status.
+func publishedBrake(t *testing.T, g *Gate, engaged bool) func(bool) {
+	t.Helper()
+	set := func(engaged bool) {
+		value, e := ReadPrivate(filepath.Join(g.State, "resource-status.json"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		value["brake"] = Object{"engaged": engaged, "reason": "fixture"}
+		if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), value); e != nil {
+			t.Fatal(e)
+		}
+	}
+	set(engaged)
+	return set
 }
 func TestSchedulingStaleGenerationBootAndCorruptState(t *testing.T) {
 	g, _ := schedulerFixtureGate(t)
@@ -329,12 +288,42 @@ func TestLearningLegacyAdaptiveCorrectionRejectedAndPrivateInputValidated(t *tes
 		t.Fatal("JSON CLI error contract changed")
 	}
 }
+
+// releaseBrake gives a controller the calm minute a restart otherwise waits for,
+// ending at the given time, so tests do not wait one.
+func releaseBrake(t *testing.T, c *Controller, end float64) {
+	t.Helper()
+	for at := end - 70; at <= end; at += 2 {
+		c.brake.observe(swapSample{at: at, used: float64(GiB), complete: at > end-70})
+	}
+	if c.brake.engaged {
+		t.Fatal("the brake did not release after a calm minute")
+	}
+}
+
+// seedConfidentJob records enough exact runs for a prediction to be confident.
+func seedConfidentJob(t *testing.T, c *Controller, identity Object, machine string) {
+	t.Helper()
+	for i := 0; i < 5; i++ {
+		if e := c.store.Record(fmt.Sprintf("seed-%s-%d", text(identity["family"])[:8], i), identity, machine, Object{"memoryBytes": 256 * 1024 * 1024, "cpuCores": 0.2, "cpuSeconds": 2.0, "durationSeconds": 10}, true, profileZero()); e != nil {
+			t.Fatal(e)
+		}
+	}
+}
+
+// With the floor full, a confident job that fits is granted and started once;
+// the pending grant holds its capacity until its worker has a slot.
 func TestControllerPublishesGrantAndReservesPendingStart(t *testing.T) {
 	g, snapshot := schedulerFixtureGate(t)
+	snapshot["groups"] = Object{"default": Object{"parallel_tasks": 1, "status": "Running"}}
+	snapshot["lanes"] = Object{"qa": fixtureLane("qa", 2, 0, 1, true, 0)}
 	value := strings.Repeat("1", 32)
 	identity := fixtureIdentity()
 	WritePrivate(filepath.Join(g.State, "workloads", value+".json"), identity)
-	obj(snapshot["tasks"])["1"] = Object{"command": "agent-heavy execute " + value, "status": Object{"Stashed": Object{}}, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "priority": 0}
+	tasks := obj(snapshot["tasks"])
+	tasks["1"] = Object{"command": "agent-heavy execute " + value, "status": Object{"Queued": Object{}}, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "priority": 0}
+	// A held lease that shares the limit fills the single floor slot.
+	tasks["2"] = Object{"kind": "lease", "lane": "qa", "label": "session", "priority": 0, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "status": Object{"Running": Object{"start": time.Now().UTC().Format(time.RFC3339Nano)}}, "lease": Object{"state": "held", "ttlSeconds": 0, "meta": Object{}}}
 	writeSchedulerSnapshot(t, g, snapshot)
 	s, b, now, _ := resourceFixture()
 	s.wallClock = resourceNow
@@ -347,6 +336,9 @@ func TestControllerPublishesGrantAndReservesPendingStart(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	defer controller.Close()
+	seedConfidentJob(t, controller, identity, "opaque-capacity")
+	releaseBrake(t, controller, resourceNow())
 	state, e := controller.Tick()
 	if e != nil {
 		t.Fatal(e)

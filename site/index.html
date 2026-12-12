@@ -159,13 +159,10 @@ agent-heavy -- go test -p 2 ./...</code></pre></li>
     <div class="modes">
       <article class="mode"><h3>Fixed <span class="tag">DEFAULT</span></h3>
         <svg data-demo data-strip="fixed" viewBox="0 0 240 84" aria-hidden="true"></svg>
-        <p>Only the parallel limit decides. History is still collected.</p></article>
-      <article class="mode"><h3>Learn only</h3>
-        <svg data-demo data-strip="learn" viewBox="0 0 240 84" aria-hidden="true"></svg>
-        <p>Shadow predictions. They do not control starts.</p></article>
+        <p>Only the parallel limit decides. Every run is still learned.</p></article>
       <article class="mode"><h3>Adaptive</h3>
         <svg data-demo data-strip="adaptive" viewBox="0 0 240 84" aria-hidden="true"></svg>
-        <p>Holds a waiting job until predicted CPU and memory fit current headroom, within the same limit.</p></article>
+        <p>Your limit is a floor that runs like Fixed. Beyond it, jobs the queue knows start only when they fit the memory and CPU you keep free.</p></article>
     </div>
     <p class="note">Changing mode never stops a running job.</p>
     <h3 class="learn">It learns your recurring jobs</h3>

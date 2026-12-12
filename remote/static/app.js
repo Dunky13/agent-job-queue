@@ -13,7 +13,7 @@ const readable = (value) => value.replaceAll("_", " ").replace(/^./, (letter) =>
 const jobStatus = (job) => job.exitCode !== null && job.exitCode !== 0 ? `Failed (${job.exitCode})` : readable(job.state);
 const when = (value) => value ? dateFormat.format(new Date(value)) : "—";
 const errorMessage = (error) => error instanceof Error ? error.message : "The request could not be completed.";
-const modeLabel = (mode) => ({ fixed: "Fixed", shadow: "Learn only", adaptive: "Adaptive" })[mode];
+const modeLabel = (mode) => ({ fixed: "Fixed", adaptive: "Adaptive" })[mode];
 const modeInput = () => document.querySelector('input[name="mode"]:checked');
 const bytes = (value) => `${(value / 1073741824).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB`;
 const cores = (value) => `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} CPU cores`;

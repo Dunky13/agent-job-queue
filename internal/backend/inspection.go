@@ -394,6 +394,11 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 			if err != nil {
 				return wire.Snapshot{}, err
 			}
+			// A decision describes a waiting job. The status file can lag the queue,
+			// so a job that has started must not keep its refusal.
+			if name != "Queued" && name != "Stashed" {
+				value.Decision = nil
+			}
 			job.Resources = &value
 		}
 		jobs = append(jobs, job)

@@ -347,8 +347,8 @@ func (api *queueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			api.mutate(w, r, []string{"limit", strconv.FormatInt(limit, 10)})
 		} else {
 			mode, valid := text(value["mode"])
-			if !valid || !keysAre(value, "mode") || mode != "fixed" && mode != "shadow" && mode != "adaptive" {
-				jsonError(w, 400, "Scheduling mode must be fixed, shadow, or adaptive")
+			if !valid || !keysAre(value, "mode") || mode != "fixed" && mode != "adaptive" {
+				jsonError(w, 400, "Scheduling mode must be fixed or adaptive")
 				return
 			}
 			api.mutate(w, r, []string{"scheduling", mode})

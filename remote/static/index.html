@@ -50,10 +50,9 @@
               <legend>Scheduling</legend>
               <div class="mode-options">
                 <label><input type="radio" name="mode" value="fixed"> Fixed</label>
-                <label><input type="radio" name="mode" value="shadow"> Learn only</label>
                 <label><input type="radio" name="mode" value="adaptive"> Adaptive</label>
               </div>
-              <p id="scheduling-hint">Adaptive fits jobs within your parallel limit. Learn only records predictions. Running jobs are never stopped automatically.</p>
+              <p id="scheduling-hint">Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.</p>
             </fieldset>
             <button id="apply-scheduling" type="submit" disabled>Set mode</button>
           </form>

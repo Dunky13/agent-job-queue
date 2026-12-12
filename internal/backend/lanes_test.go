@@ -385,7 +385,7 @@ func TestRealDaemonAdaptiveLeasesUseLaneReservations(t *testing.T) {
 	f.writePlugin("devices", `{"schemaVersion":1,"name":"devices","lanes":[
   {"name":"mutex","concurrency":1,"sharesLimit":false},
   {"name":"fits","concurrency":1,"sharesLimit":false,"reservation":{"memoryMiB":2048,"cpuPercent":100}},
-  {"name":"heavy","concurrency":1,"reservation":{"memoryMiB":65536}}]}`)
+  {"name":"heavy","concurrency":1,"sharesLimit":false,"reservation":{"memoryMiB":65536}}]}`)
 	f.reloadPlugins()
 	startAcceptanceController(t, f, "normal")
 	if err := SetSchedulingMode(f.gate, "adaptive"); err != nil {

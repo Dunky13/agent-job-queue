@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Adaptive admission keeps operator headroom, brakes on swap and never runs fewer jobs than the limit
@@ -11,8 +11,9 @@ The decision:
 - **Headroom.** The operator sets a percentage of memory and of CPU that admission keeps free. Both default to 10 percent, and memory never drops below 1 GiB. Swap is never counted as free memory.
 - **Swap brake (D1).** Swap is a separate brake. It engages on a swap-out rate above 1 MiB/s, a sustained swap-in rate above 4 MiB/s, or swap growth of 256 MiB within a minute. It releases after 30 calm seconds, and it starts engaged until the controller has observed a full minute.
 - **Floor.** The parallel limit is a floor. Below it the daemon dispatches exactly as in fixed mode, and adaptive no longer stashes queued jobs.
+- **Leases.** A lease whose lane shares the limit is part of the floor: the daemon grants it as in fixed mode, with no controller, no reservation check and no pressure check. Leases in lanes outside the limit keep the controller's reservation check, and held reservations reduce the headroom of later extras.
 - **Extras.** Above the floor, adaptive runs extra jobs only when it is confident the Mac can handle them. It is fixed mode plus whatever fits in the remaining headroom, with no count cap. An extra starts only when all of these hold:
-  - The job is confident: an exact estimate at medium or high confidence, or a family estimate borrowed from at least 5 recent parameter-matched sibling runs.
+  - The job is confident: an exact estimate at medium or high confidence, or a family estimate borrowed from at least 5 recent parameter-matched sibling runs. Until the parameter features of PR 3b exist, sibling runs are not filtered by parameters, and parameter matching arrives with them.
   - Its predicted peak, with today's 1.25 or 1.5 margin, fits the remaining RAM and CPU headroom after reserving the predicted peaks of all active jobs.
   - Every active job is measured, and any active job that is not confident has at least 3 samples.
   - The swap brake is released, memory pressure is normal and the host sample is fresh.

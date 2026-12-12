@@ -51,9 +51,9 @@ struct QueueSummary: Codable, Sendable, Equatable {
 }
 
 enum SchedulingMode: String, Codable, CaseIterable, Sendable {
-    case fixed, shadow, adaptive
+    case fixed, adaptive
     var label: String {
-        switch self { case .fixed: "Fixed"; case .shadow: "Learn only"; case .adaptive: "Adaptive" }
+        switch self { case .fixed: "Fixed"; case .adaptive: "Adaptive" }
     }
 }
 
@@ -1532,7 +1532,7 @@ struct QueuePanel: View {
                         ForEach(SchedulingMode.allCases, id: \.self) { mode in Text(mode.label).tag(mode) }
                     }
                     .fixedSize()
-                    .help("Adaptive fits jobs within your parallel limit. Learn only records predictions. Running jobs are never stopped automatically.")
+                    .help("Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.")
                 }
                 Menu("Drain") {
                     // Durations count from now, so a new choice replaces the current end time.

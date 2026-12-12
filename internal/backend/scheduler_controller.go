@@ -19,6 +19,7 @@ type Controller struct {
 	sampler        *ResourceSampler
 	store          *ProfileStore
 	boot           string
+	brake          *swapBrake
 	recoveryUntil  time.Time
 	runs           map[string]Object
 	finalized      map[string]bool
@@ -27,6 +28,9 @@ type Controller struct {
 	scopesChecked  time.Time
 	retryHistory   time.Time
 }
+
+// controllerInterval is how often the controller samples and decides.
+const controllerInterval = 2 * time.Second
 
 // A failed git probe looks like "not a repository", so an answer must not last.
 const learningScopeLifetime = 10 * time.Minute
@@ -70,7 +74,7 @@ func NewController(g *Gate, sampler *ResourceSampler, store *ProfileStore) (*Con
 			return nil, e
 		}
 	}
-	return &Controller{gate: g, sampler: sampler, store: store, boot: boot, runs: map[string]Object{}, finalized: map[string]bool{}, groups: map[string]int{}, learningScopes: map[string]profileIdentity{}}, nil
+	return &Controller{gate: g, sampler: sampler, store: store, boot: boot, brake: newSwapBrake(), runs: map[string]Object{}, finalized: map[string]bool{}, groups: map[string]int{}, learningScopes: map[string]profileIdentity{}}, nil
 }
 func (c *Controller) SampleRun(id int, value string, marker, host, prediction Object, finished bool) (Object, error) {
 	run := c.runs[value]
@@ -217,9 +221,10 @@ func (c *Controller) Tick() (Object, error) {
 		}
 		return Object{"leases": leases}, e
 	}
-	if host["memoryPressure"] != "normal" || metric(host["swapOutBytesPerSecond"]) > 1024*1024 {
+	if host["memoryPressure"] != "normal" {
 		c.recoveryUntil = time.Now().Add(time.Duration(resourceRecoverySeconds * float64(time.Second)))
 	}
+	c.brake.observe(swapSample{at: metric(host["sampledAt"]), swapIn: metric(host["swapInBytesPerSecond"]), swapOut: metric(host["swapOutBytesPerSecond"]), used: metric(host["swapUsedBytes"]), complete: boolean(host["complete"])})
 	jobs := Object{}
 	active := []Object{}
 	// activeLanes parallels active so the limit counts only lanes sharing it.
@@ -353,11 +358,25 @@ func (c *Controller) Tick() (Object, error) {
 					return nil, e
 				}
 			}
+			// The worker's exit usage covers the whole life of a job the sampler may
+			// have seen once or never.
+			usage, e := readResourceUsage(g, value)
+			if e != nil {
+				return nil, e
+			}
+			ended, endOK := resourceTimestamp(details["end"])
+			if started, startOK := resourceTimestamp(details["start"]); run == nil && usage != nil && startOK && endOK {
+				run = Object{"started": started, "sampledAt": ended, "boot": c.boot, "machine": host["machine"], "samples": 0, "complete": true, "peakMemoryBytes": 0, "cpuSeconds": 0.0, "peakCpuCores": 0.0, "durationSeconds": 0.0}
+				observedHere = true
+			}
 			if run != nil {
 				if !observedHere {
 					run["complete"] = false
 				}
-				ended, endOK := resourceTimestamp(details["end"])
+				if usage != nil {
+					run["peakMemoryBytes"] = int64(max(metric(run["peakMemoryBytes"]), metric(usage["peakMemoryBytes"])))
+					run["cpuSeconds"] = max(metric(run["cpuSeconds"]), metric(usage["cpuSeconds"]))
+				}
 				observedAt := metric(run["sampledAt"])
 				if run["sampledAt"] == nil {
 					observedAt = metric(run["started"]) + metric(run["durationSeconds"])
@@ -376,8 +395,14 @@ func (c *Controller) Tick() (Object, error) {
 					if codeError == nil {
 						codePtr = &code
 					}
-					complete := boolean(run["complete"]) && metric(run["samples"]) >= 2 && run["boot"] == c.boot
+					// Exit usage is one process's peak, not the group's, so it only raises a
+					// peak. It completes a run no flag has censored only when the job was
+					// too short for the sampler to see twice.
+					complete := run["boot"] == c.boot && boolean(run["complete"]) && (metric(run["samples"]) >= 2 || usage != nil && metric(run["durationSeconds"]) <= shortJobSeconds)
 					if e = c.store.Record(value, workload, text(run["machine"]), metrics, complete, codePtr); e != nil {
+						return nil, e
+					}
+					if e = os.Remove(resourceUsagePath(g, value)); e != nil && !os.IsNotExist(e) {
 						return nil, e
 					}
 				}
@@ -411,6 +436,10 @@ func (c *Controller) Tick() (Object, error) {
 		entry.resources["learning"] = collection.matches[i]
 	}
 	configuration, e := SchedulingSettings(g)
+	if e != nil {
+		return nil, e
+	}
+	settings, e := LoadResourceSettings(g)
 	if e != nil {
 		return nil, e
 	}
@@ -465,19 +494,20 @@ func (c *Controller) Tick() (Object, error) {
 	}
 	hostAge := resourceNow() - metric(host["sampledAt"])
 	hostFresh := hostAge >= 0 && hostAge <= resourceFreshSeconds
-	admissionReady := hostFresh && boolean(host["complete"]) && host["memoryPressure"] == "normal" && metric(host["swapOutBytesPerSecond"]) <= 1024*1024 && !time.Now().Before(c.recoveryUntil)
-	pass := &admissionPass{current: current, tasks: tasks, host: host, hostFresh: hostFresh, admissionReady: admissionReady, active: active, activeLanes: activeLanes, measured: sampledActive, candidates: candidates, grants: obj(admissions["grants"])}
+	admissionReady := hostFresh && boolean(host["complete"]) && host["memoryPressure"] == "normal" && !time.Now().Before(c.recoveryUntil)
+	pass := &admissionPass{current: current, tasks: tasks, host: host, hostFresh: hostFresh, admissionReady: admissionReady, settings: settings, brake: c.brake.engaged, active: active, activeLanes: activeLanes, measured: sampledActive, candidates: candidates, grants: obj(admissions["grants"])}
 	if e = c.admit(pass); e != nil {
 		return nil, e
 	}
 	candidates, selected, leaseDecisions := pass.candidates, pass.selected, pass.leases
 	grants, currentTasks := pass.grants, obj(current["tasks"])
-	if configuration["mode"] == "shadow" || configuration["mode"] == "adaptive" {
-		for _, entry := range candidates {
-			if !entry.lease {
-				decision := obj(entry.resources["decision"])
-				audits = append(audits, schedulerAudit{entry.token, text(configuration["mode"]), obj(entry.resources["prediction"]), boolean(decision["allowed"]), text(decision["reason"])})
-			}
+	// Every mode learns. Fixed mode records the decision adaptive would make.
+	// Rows an older build wrote as "shadow" stay in the history, unread.
+	auditMode := text(configuration["mode"])
+	for _, entry := range candidates {
+		if !entry.lease {
+			decision := obj(entry.resources["decision"])
+			audits = append(audits, schedulerAudit{entry.token, auditMode, obj(entry.resources["prediction"]), boolean(decision["allowed"]), text(decision["reason"])})
 		}
 	}
 	// Serialize snapshot validation with the durable grant write. This read lock
@@ -495,7 +525,7 @@ func (c *Controller) Tick() (Object, error) {
 		if e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), admissions); e != nil {
 			return nil, e
 		}
-		value := c.status(configuration, host, Object{}, learningRevision, false, false, "Learning changed during collection; waiting for fresh predictions")
+		value := c.status(configuration, host, Object{}, learningRevision, false, false, false, "Learning changed during collection; waiting for fresh predictions")
 		if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), value); e != nil {
 			return nil, e
 		}
@@ -505,7 +535,7 @@ func (c *Controller) Tick() (Object, error) {
 	if !available {
 		reason = "Collecting a complete resource interval"
 	}
-	value := c.status(configuration, host, jobs, learningRevision, available, admissionReady, reason)
+	value := c.status(configuration, host, jobs, learningRevision, available, admissionReady, floorOverHeadroom(host, len(active) > 0, settings), reason)
 	value["leases"] = leaseDecisions
 	if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), value); e != nil {
 		return nil, e
@@ -519,18 +549,7 @@ func (c *Controller) Tick() (Object, error) {
 	}
 	releaseProfiles()
 	if configuration["mode"] == "adaptive" {
-		for id, raw := range currentTasks {
-			task := obj(raw)
-			state, _, e := taskState(task)
-			if e != nil {
-				return nil, e
-			}
-			if CommandToken(task) != "" && state == "Queued" {
-				if _, e = g.QueueControl("hold", Object{"id": mustSchedulerID(id)}); e != nil {
-					return nil, e
-				}
-			}
-		}
+		// Only extras and leases are started here; the daemon dispatches the floor.
 		// Admitted leases already met their own sample requirements: a reserved
 		// lease needs a fresh sample and a zero-reservation lease needs none.
 		if selected >= 0 && (available || candidates[selected].lease) {
@@ -541,7 +560,7 @@ func (c *Controller) Tick() (Object, error) {
 			}
 			if state == "Queued" || state == "Stashed" {
 				// The daemon recounts the lane; a stale view is refused, not fatal.
-				if _, e = g.QueueControl("start", Object{"id": entry.id}); e != nil && !errors.Is(e, errQueueLaneFull) {
+				if _, e = g.QueueControl("start", Object{"id": entry.id, "recheck": entry.lease}); e != nil && !errors.Is(e, errQueueLaneFull) && !errors.Is(e, errQueueNoHeadroom) {
 					return nil, e
 				}
 			}
@@ -594,7 +613,7 @@ func (c *Controller) Tick() (Object, error) {
 			delete(c.finalized, value)
 		}
 	}
-	for _, directory := range []string{"resource-runs", "workloads"} {
+	for _, directory := range []string{"resource-runs", "resource-usage", "workloads"} {
 		paths, e := filepath.Glob(filepath.Join(g.State, directory, "*.json"))
 		if e != nil {
 			return nil, e
@@ -631,6 +650,8 @@ func (c *Controller) Tick() (Object, error) {
 type admissionPass struct {
 	current, tasks, host      Object
 	hostFresh, admissionReady bool
+	settings                  ResourceSettings
+	brake                     bool
 	active                    []Object
 	activeLanes               []string
 	measured                  map[string]bool
@@ -786,20 +807,34 @@ func (c *Controller) admit(pass *admissionPass) error {
 	}
 	leaseDecisions := Object{}
 	selected := -1
+	// Below the limit the daemon dispatches the next jobs itself, in this order,
+	// so those take the free slots first. Only when none are left is a job an
+	// extra: it needs a confident prediction and a fit.
+	floorUsed := 0
 	for index, entry := range candidates {
 		lane := taskLane(entry.task)
+		shares := snapshotSharesLimit(current, lane)
 		laneOccupied := -1
-		if snapshotSharesLimit(current, lane) {
-			laneOccupied = occupied
+		if shares {
+			laneOccupied = occupied + floorUsed
 		}
+		slot := shares && !laneFull(entry.task) && laneOccupied < limit
+		floor := false
 		var allowed bool
 		var why string
-		if entry.lease {
-			memory, cpu := laneReservation(current, lane)
-			allowed, why = leaseDecision(host, memory, cpu, active, held)
-			if laneOccupied >= limit {
-				allowed, why = false, "Waiting for the parallel job limit"
+		if entry.lease && shares {
+			// Inside the floor the daemon grants a lease as in fixed mode, with no
+			// resource check. Above it the lease waits for a slot.
+			floor = slot
+			allowed, why = slot, "Within the parallel job limit"
+			if !slot {
+				why = "Waiting for the parallel job limit"
+			} else {
+				floorUsed++
 			}
+		} else if entry.lease {
+			memory, cpu := laneReservation(current, lane)
+			allowed, why = leaseDecision(host, memory, cpu, active, held, pass.settings)
 			if memory+cpu > 0 && !hostFresh {
 				allowed, why = false, "Waiting for a fresh host resource sample"
 			}
@@ -807,25 +842,36 @@ func (c *Controller) admit(pass *admissionPass) error {
 				allowed, why = false, "Waiting for a stable recovery interval"
 			}
 		} else {
-			allowed, why = resourceDecision(host, obj(entry.resources["prediction"]), active, laneOccupied, limit, held)
-			if !hostFresh {
-				allowed, why = false, "Waiting for a fresh host resource sample"
+			first := head(index)
+			headConfident := first == index && boolean(obj(entry.resources["prediction"])["confident"]) || first != index && !candidates[first].lease && boolean(obj(candidates[first].resources["prediction"])["confident"])
+			allowed, why = resourceDecision(host, obj(entry.resources["prediction"]), active, laneOccupied, limit, held, admissionContext{settings: pass.settings, brake: pass.brake, headConfident: headConfident})
+			floor = !shares || slot
+			if shares && !slot && floorUsed > 0 {
+				allowed, why, floor = false, "Waiting for the parallel job limit", false
 			}
-			if time.Now().Before(c.recoveryUntil) {
-				allowed, why = false, "Waiting for a stable recovery interval"
+			if floor && shares {
+				floorUsed++
+			}
+			if !floor && allowed {
+				// Extras need fresh telemetry; a floor job needs none.
+				if !hostFresh {
+					allowed, why = false, "Waiting for a fresh host resource sample"
+				} else if time.Now().Before(c.recoveryUntil) {
+					allowed, why = false, "Waiting for a stable recovery interval"
+				}
 			}
 		}
 		if group["status"] != "Running" {
-			allowed, why = false, "Queue is paused"
+			allowed, why, floor = false, "Queue is paused", false
 		}
 		if slotExists && manifest == nil && !entry.lease {
-			allowed, why = false, "Waiting for the external shared validation owner"
+			allowed, why, floor = false, "Waiting for the external shared validation owner", false
 		}
 		first := head(index)
-		if index > first && (lanePriority(candidates[first].task) > lanePriority(entry.task) || lanePriority(candidates[first].task) == lanePriority(entry.task) && metric(candidates[first].task["priority"]) > metric(entry.task["priority"])) {
+		if !floor && !entry.lease && index > first && (lanePriority(candidates[first].task) > lanePriority(entry.task) || lanePriority(candidates[first].task) == lanePriority(entry.task) && metric(candidates[first].task["priority"]) > metric(entry.task["priority"])) {
 			allowed, why = false, "Waiting behind a higher-priority job"
 		}
-		if index > first {
+		if !floor && !entry.lease && index > first {
 			created, ok := resourceTimestamp(candidates[first].task["created_at"])
 			age := resourceStarvationSeconds
 			if ok {
@@ -836,25 +882,30 @@ func (c *Controller) admit(pass *admissionPass) error {
 			}
 		}
 		if laneFull(entry.task) {
-			allowed, why = false, "Waiting for lane capacity"
+			allowed, why, floor = false, "Waiting for lane capacity", false
 		}
 		if !entry.lease && grants[entry.token] != nil {
-			allowed, why = false, "Admission is starting"
+			allowed, why, floor = false, "Admission is starting", false
 		}
 		state, _, e := taskState(obj(currentTasks[fmt.Sprint(entry.id)]))
 		if e != nil {
 			return e
 		}
 		if !containsString([]string{"Queued", "Stashed", "Running"}, state) || entry.lease && state != "Queued" {
-			allowed, why = false, "Job changed while resources were sampled"
+			allowed, why, floor = false, "Job changed while resources were sampled", false
+		}
+		if allowed && !floor {
+			if selected < 0 {
+				selected = index
+			} else {
+				// One extra starts per interval; this one fits but waits for its turn.
+				allowed, why = false, "Fits the headroom; waiting for its turn, one extra starts per interval"
+			}
 		}
 		if entry.lease {
 			leaseDecisions[strconv.Itoa(entry.id)] = Object{"decision": Object{"allowed": allowed, "reason": why}}
 		} else {
 			entry.resources["decision"] = Object{"allowed": allowed, "reason": why}
-		}
-		if selected < 0 && allowed {
-			selected = index
 		}
 	}
 	pass.candidates, pass.selected, pass.leases = candidates, selected, leaseDecisions
@@ -893,7 +944,11 @@ func (c *Controller) admitLeasesWithoutHost() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	pass := &admissionPass{current: current, tasks: obj(current["tasks"]), measured: map[string]bool{}, grants: obj(admissions["grants"])}
+	settings, e := LoadResourceSettings(g)
+	if e != nil {
+		return nil, e
+	}
+	pass := &admissionPass{current: current, tasks: obj(current["tasks"]), settings: settings, brake: c.brake.engaged, measured: map[string]bool{}, grants: obj(admissions["grants"])}
 	for key, raw := range pass.tasks {
 		task := obj(raw)
 		state, _, e := taskState(task)
@@ -936,7 +991,7 @@ func (c *Controller) admitLeasesWithoutHost() (Object, error) {
 		if state, _, e := taskState(snapshotTaskByID(current, entry.id)); e != nil {
 			return nil, e
 		} else if state == "Queued" {
-			if _, e = g.QueueControl("start", Object{"id": entry.id}); e != nil && !errors.Is(e, errQueueLaneFull) {
+			if _, e = g.QueueControl("start", Object{"id": entry.id, "recheck": true}); e != nil && !errors.Is(e, errQueueLaneFull) && !errors.Is(e, errQueueNoHeadroom) {
 				return nil, e
 			}
 		}
@@ -946,8 +1001,16 @@ func (c *Controller) admitLeasesWithoutHost() (Object, error) {
 func unknownReservation() Object {
 	return Object{"prediction": Object{"memoryBytes": GiB, "cpuCores": 2.0}, "observed": Object{}}
 }
-func (c *Controller) status(configuration, host, jobs Object, revision int, available, ready bool, reason string) Object {
-	return Object{"mode": configuration["mode"], "generation": configuration["generation"], "boot": c.boot, "sampledAt": resourceNow(), "updatedAt": time.Now().UTC().Format(time.RFC3339Nano), "learningRevision": revision, "available": available, "admissionReady": ready, "reason": reason, "host": host, "jobs": jobs}
+func (c *Controller) status(configuration, host, jobs Object, revision int, available, ready, over bool, reason string) Object {
+	brake := Object{"engaged": c.brake.engaged, "reason": c.brake.reason}
+	return Object{"mode": configuration["mode"], "generation": configuration["generation"], "boot": c.boot, "sampledAt": resourceNow(), "updatedAt": time.Now().UTC().Format(time.RFC3339Nano), "learningRevision": revision, "available": available, "admissionReady": ready, "brake": brake, "floorOverHeadroom": over, "reason": reason, "host": host, "jobs": jobs}
+}
+
+// floorOverHeadroom reports that queue jobs are running while the Mac has less
+// than the operator's headroom free. The floor runs anyway, so this says what
+// the operator would otherwise not see.
+func floorOverHeadroom(host Object, running bool, settings ResourceSettings) bool {
+	return running && (metric(host["availableMemoryBytes"]) < headroomReserve(host, settings) || metric(host["cpuBusyCores"]) > headroomCPUBudget(host, settings))
 }
 func (c *Controller) CensorRuns() error {
 	for token, run := range c.runs {
@@ -1021,7 +1084,7 @@ func serveScheduler(g *Gate, sampler *ResourceSampler, once bool) error {
 		if once && !regrouped {
 			return nil
 		}
-		delay := 2*time.Second - time.Since(started)
+		delay := controllerInterval - time.Since(started)
 		if delay < 0 {
 			delay = 0
 		}

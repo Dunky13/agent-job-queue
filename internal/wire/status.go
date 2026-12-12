@@ -133,13 +133,24 @@ type Prediction struct {
 	Source          string       `json:"source"`
 }
 
-// Scheduler is the resource controller's published status.
+// Scheduler is the resource controller's published status. Brake is null while
+// the controller is unavailable. FloorOverHeadroom is true while the jobs the
+// parallel limit guarantees leave less than the operator's headroom free.
 type Scheduler struct {
-	Available bool    `json:"available"`
-	Host      *Host   `json:"host"`
-	Mode      string  `json:"mode"`
-	Reason    string  `json:"reason"`
-	UpdatedAt *string `json:"updatedAt"`
+	Available         bool    `json:"available"`
+	Brake             *Brake  `json:"brake"`
+	FloorOverHeadroom bool    `json:"floorOverHeadroom"`
+	Host              *Host   `json:"host"`
+	Mode              string  `json:"mode"`
+	Reason            string  `json:"reason"`
+	UpdatedAt         *string `json:"updatedAt"`
+}
+
+// Brake is the swap brake. While Engaged, no job starts above the parallel
+// limit; the floor is not affected. Reason is a short plain-words explanation.
+type Brake struct {
+	Engaged bool   `json:"engaged"`
+	Reason  string `json:"reason"`
 }
 
 // Host is one sample of the machine's resources.

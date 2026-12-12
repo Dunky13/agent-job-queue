@@ -65,19 +65,19 @@ func TestProfileSimilaritySharesConservativeLearningWithoutExactSuccesses(t *tes
 	host := fixtureResourceHost()
 	host["availableMemoryBytes"] = 12 * GiB
 	host["cpuBusyCores"] = 1.0
-	if allowed, _ := ResourceDecision(host, prediction, active, 2); allowed {
+	if allowed, _ := decideExtra(host, prediction, active); allowed {
 		t.Fatal("An unmeasured exact configuration borrowed familiarity")
 	}
 	recordProfile(t, store, "first exact borrower", b, GiB, 1, true, profileZero(), 0)
 	prediction = predictProfile(t, store, b)
-	if allowed, _ := ResourceDecision(host, prediction, active, 2); allowed {
+	if allowed, _ := decideExtra(host, prediction, active); allowed {
 		t.Fatal("Shared group runs replaced the exact-run overlap guard")
 	}
 	for i := 0; i < 2; i++ {
 		recordProfile(t, store, fmt.Sprintf("repeat borrower %d", i), b, GiB, 1, true, profileZero(), 0)
 	}
 	prediction = predictProfile(t, store, b)
-	if allowed, reason := ResourceDecision(host, prediction, active, 2); !allowed {
+	if allowed, reason := decideExtra(host, prediction, active); !allowed {
 		t.Fatal("Repeated exact measurements could not use their shared envelope", reason)
 	}
 }

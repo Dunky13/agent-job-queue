@@ -194,6 +194,11 @@
   },
   "scheduler": {
     "available": true,
+    "brake": {
+      "engaged": true,
+      "reason": "Paused extra jobs: the Mac is swapping"
+    },
+    "floorOverHeadroom": true,
     "host": {
       "availableMemoryBytes": 4294967296,
       "complete": false,

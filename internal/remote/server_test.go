@@ -132,7 +132,7 @@ func TestAPIStrictQueueMutations(t *testing.T) {
 	if len(f.calls) != 0 {
 		t.Fatal("invalid mutation invoked backend")
 	}
-	for _, mode := range []string{"fixed", "shadow", "adaptive"} {
+	for _, mode := range []string{"fixed", "adaptive"} {
 		if w := f.request("POST", "/api/scheduling", `{"mode":"`+mode+`"}`, nil); w.Code != 200 {
 			t.Fatal(w.Body.String())
 		}
@@ -153,7 +153,7 @@ func TestAPIStrictQueueMutations(t *testing.T) {
 	if w := f.request("POST", "/api/jobs/4/start", `{"command":"forbidden"}`, nil); w.Code != 400 {
 		t.Fatal("accepted action parameters")
 	}
-	if len(f.calls) != 8 {
+	if len(f.calls) != 7 {
 		t.Fatalf("unexpected actions: %#v", f.calls)
 	}
 	f.failure = errors.New("Resource sampler unavailable")

@@ -64,17 +64,26 @@ A **lease** holds a lane slot without a command, for multi-step work such as dri
 
 The app also starts and supervises a resource controller (`agent-heavy scheduler`), restarting it whenever it exits. It samples host CPU, memory pressure, available memory, swap activity and disk capacity, and measures the owned workers of running jobs. Job details show predicted memory and CPU demand, observed memory peaks, CPU-seconds, sample counts and confidence. Monitoring keeps working when the queue window or the submitting terminal closes, and runs for as long as the app does.
 
-The default **Fixed** mode preserves the existing parallel limit while collecting history. **Learn only** makes shadow admission decisions without controlling starts. **Adaptive** holds waiting jobs until predicted CPU and memory demand fit the current headroom, within the same operator-set parallel limit. Choose the mode in the menu app or dashboard, or use:
+Both modes learn from every run. The default **Fixed** mode runs up to your parallel limit, and records the decision Adaptive would have made. **Adaptive** treats the limit as a floor: it runs exactly like Fixed up to the limit, even under memory pressure, and starts further jobs beyond it only when it is confident the Mac can take them. Choose the mode in the menu app or dashboard, or use:
 
 ```sh
-agent-heavy scheduling shadow
 agent-heavy status
 agent-heavy limit 2
 agent-heavy scheduling adaptive
 agent-heavy scheduling fixed
 ```
 
-Changing the limit is an explicit operator choice. Adaptive mode cannot increase it. It reserves room for later job peaks, waits during memory pressure or active swapping, and requires a recovery interval before starting more work. Unfamiliar workloads run alone until comparable successful measurements accumulate. If resource telemetry is unavailable or stale, adaptive jobs remain waiting with an explanation. Fixed and learning modes remain available. Returning to Fixed returns waiting jobs to ordinary queue scheduling without stopping active jobs. **Start now** is an explicit override of resource admission and the parallel limit.
+Above the limit, Adaptive starts a job only when the queue knows it well (an exact estimate with at least five recent successful runs, or at least five recent successful runs of its sibling jobs), its peak with the usual safety margin fits the memory and CPU left after reserving every running job's predicted peak, and every running job is measured. At most one such job starts every couple of seconds, and there is no fixed ceiling. Unfamiliar jobs only run within the limit, and an unfamiliar job at the front of the queue holds back the known jobs behind it, so it takes the next free slot. If resource telemetry is unavailable or stale, Adaptive behaves like Fixed. Returning to Fixed never stops active jobs. **Start now** is an explicit override of resource admission and the parallel limit.
+
+Adaptive keeps part of the Mac free for other apps. Set how much, from 5 to 50 percent of memory and of CPU (10 percent each by default; memory never drops below 1 GiB):
+
+```sh
+agent-heavy settings get
+agent-heavy settings set headroom.memory 15
+agent-heavy settings set headroom.cpu 20
+```
+
+Swapping puts a separate brake on jobs above the limit. It engages when the Mac swaps out faster than 1 MiB/s, swaps in faster than 4 MiB/s for two samples, or grows its swap by 256 MiB in a minute, and releases after 30 calm seconds. It starts engaged after the resource controller restarts, until it has watched a full minute. The brake and the headroom never hold jobs within the limit: when those jobs alone leave less than the headroom free, the status says it is running over headroom, and a lower limit helps.
 
 Worktrees of the same repository share a logical workload family, using repository-relative task and target identity rather than checkout paths or branch names. Changed source revisions, scripts, dependencies, toolchains and worker settings create variants that cautiously borrow the family's history. New worktrees can have cold caches; their timing is not assumed to match a warm checkout. For opaque commands, an optional logical name can relate comparable jobs deliberately:
 

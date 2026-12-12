@@ -135,6 +135,8 @@ func (g *Gate) QueueControl(operation string, payload Object) (Object, error) {
 			return nil, queueCodedError(errQueuePaused, response.Error)
 		case "lane-full":
 			return nil, queueCodedError(errQueueLaneFull, response.Error)
+		case "no-headroom":
+			return nil, queueCodedError(errQueueNoHeadroom, response.Error)
 		case "lane-unknown":
 			return nil, queueCodedError(errQueueUnknownLane, response.Error)
 		case "lease-gone":
@@ -220,6 +222,8 @@ func queueErrorCode(err error) string {
 		return "queue-paused"
 	case errors.Is(err, errQueueLaneFull):
 		return "lane-full"
+	case errors.Is(err, errQueueNoHeadroom):
+		return "no-headroom"
 	case errors.Is(err, errQueueUnknownLane):
 		return "lane-unknown"
 	case errors.Is(err, errQueueLeaseGone):
@@ -629,7 +633,14 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 			return nil, errors.New("The queue is preparing an update restart; try again shortly")
 		}
 		if taskIsLease(j.task) {
-			e = d.grantLease(j)
+			// The controller asks for this check: the daemon may have granted a
+			// floor lease since the controller counted the held reservations.
+			if boolean(p["recheck"]) {
+				e = d.leaseStillFits(j)
+			}
+			if e == nil {
+				e = d.grantLease(j)
+			}
 		} else {
 			e = d.launch(j)
 		}
@@ -637,11 +648,6 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 			return nil, e
 		}
 		return d.snapshot(queueActiveJobs)
-	case "hold", "enqueue":
-		// Holding or enqueueing anything that is not waiting has always done nothing.
-		if e = d.store.setWaiting(j, op == "hold"); queueRowRefused(e) {
-			e = nil
-		}
 	case "priority", "next", "last":
 		if name != "Queued" && name != "Stashed" {
 			return nil, errors.New("Only queued jobs can be reordered")
@@ -865,20 +871,11 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	if e != nil || len(argv) == 0 {
 		return nil, errors.New("Invalid private command")
 	}
-	configuration, e := SchedulingSettings(d.g)
-	if e != nil {
-		return nil, e
-	}
-	managed := configuration["mode"] == "adaptive"
-	state := "Queued"
-	if managed {
-		state = "Stashed"
-	}
 	next, validNext := integer(settings["next_id"])
 	if !validNext || next < 0 || next == math.MaxInt {
 		return nil, errors.New("Queue job ID space exhausted")
 	}
-	task := Object{"token": value, "path": payload["cwd"], "label": payload["label"], "priority": 0, "group": "default", "created_at": queueNow(), "status": Object{state: Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(next)+".log")}
+	task := Object{"token": value, "path": payload["cwd"], "label": payload["label"], "priority": 0, "group": "default", "created_at": queueNow(), "status": Object{"Queued": Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(next)+".log")}
 	if lane != defaultLaneName {
 		task["lane"] = lane
 	}
@@ -888,7 +885,6 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	}
 	e = d.store.enqueue(next, value, task, func() error {
 		payload["task_id"] = next
-		payload["resource_managed"] = managed
 		if e := WriteJobPayload(path, payload); e != nil {
 			return e
 		}
@@ -1145,6 +1141,13 @@ func (d *queueDaemon) tick() error {
 				}
 				continue
 			}
+			// A job an older build stashed for adaptive admission is simply waiting.
+			if name == "Stashed" {
+				if e = d.store.setWaiting(j, false); e != nil && !queueRowRefused(e) {
+					return e
+				}
+				name = "Queued"
+			}
 			if name == "Queued" {
 				waiting = append(waiting, j)
 			}
@@ -1187,9 +1190,6 @@ func (d *queueDaemon) tick() error {
 	if e != nil {
 		return e
 	}
-	if configuration["mode"] == "adaptive" {
-		return nil
-	}
 	sort.Slice(waiting, func(i, j int) bool {
 		laneA, _ := d.lane(taskLane(waiting[i].task), limit)
 		laneB, _ := d.lane(taskLane(waiting[j].task), limit)
@@ -1203,9 +1203,15 @@ func (d *queueDaemon) tick() error {
 		}
 		return waiting[i].id < waiting[j].id
 	})
+	// A lease whose lane shares the limit is in the floor and is granted as in
+	// fixed mode. In adaptive mode the controller grants the rest, which reserve
+	// resources.
 	for _, j := range waiting {
 		lane, _ := d.lane(taskLane(j.task), limit)
 		if !laneAdmissible(lane, count(lane.Name), sharing, limit) {
+			continue
+		}
+		if configuration["mode"] == "adaptive" && taskIsLease(j.task) && !lane.SharesLimit {
 			continue
 		}
 		if taskIsLease(j.task) {

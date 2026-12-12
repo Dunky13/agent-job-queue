@@ -56,6 +56,9 @@ func validHost(v Object) bool {
 	_, completeOK := v["complete"].(bool)
 	return metric(v["totalMemoryBytes"]) > 0 && metric(v["availableMemoryBytes"]) <= metric(v["totalMemoryBytes"]) && metric(v["cpuCores"]) > 0 && metric(v["cpuBusyCores"]) <= metric(v["cpuCores"]) && completeOK && containsString([]string{"normal", "warning", "critical"}, text(v["memoryPressure"])) && text(v["machine"]) != ""
 }
+
+// SchedulingSettings reads scheduling.json. "shadow" is the retired Learn only
+// mode: existing files that say so read as fixed, which learns the same way.
 func SchedulingSettings(g *Gate) (Object, error) {
 	v, e := ReadPrivate(filepath.Join(g.State, "scheduling.json"))
 	if os.IsNotExist(e) {
@@ -66,6 +69,9 @@ func SchedulingSettings(g *Gate) (Object, error) {
 	}
 	if len(v) != 2 || !containsString([]string{"fixed", "shadow", "adaptive"}, text(v["mode"])) || text(v["generation"]) == "" {
 		return nil, fmt.Errorf("Invalid scheduling settings; new admissions are held")
+	}
+	if v["mode"] == "shadow" {
+		v["mode"] = "fixed"
 	}
 	return v, nil
 }
@@ -135,7 +141,7 @@ func SchedulingView(g *Gate) (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	unavailable := Object{"mode": configuration["mode"], "available": false, "reason": "Resource controller is unavailable; adaptive jobs remain waiting", "updatedAt": nil, "host": nil, "jobs": Object{}}
+	unavailable := Object{"mode": configuration["mode"], "available": false, "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed", "updatedAt": nil, "host": nil, "brake": nil, "floorOverHeadroom": false, "jobs": Object{}}
 	value, e := ReadPrivate(filepath.Join(g.State, "resource-status.json"))
 	if os.IsNotExist(e) {
 		return unavailable, nil
@@ -185,7 +191,7 @@ func SchedulingView(g *Gate) (Object, error) {
 		value["available"] = false
 		value["admissionReady"] = false
 		value["jobs"] = Object{}
-		value["reason"] = "Saved learning is waiting for a fresh controller pass; automatic admissions are held"
+		value["reason"] = "Saved learning is waiting for a fresh controller pass; jobs above the limit are held"
 		return value, nil
 	}
 	value["mode"] = configuration["mode"]
@@ -221,9 +227,6 @@ func SchedulingLedger(g *Gate, configuration Object) (Object, error) {
 	}
 	return value, nil
 }
-func ResourceDecision(host, prediction Object, active []Object, limit int) (bool, string) {
-	return resourceDecision(host, prediction, active, len(active), limit, leaseReservations{})
-}
 
 // leaseReservations totals the declared reservations of held leases. Leases
 // have no measured workers, so these stand in for their resource use.
@@ -238,13 +241,22 @@ type hostHeadroom struct {
 	heldMemoryBytes, heldCPUCores float64
 }
 
-// hostSettled reports why the host cannot take new work right now, or "".
-func hostSettled(host Object) string {
+// hostComplete reports why the host cannot take new work right now, or "". Swap
+// is not part of it: it brakes extras and is judged over time (swapBrake).
+func hostComplete(host Object) string {
 	if !boolean(host["complete"]) {
 		return "Collecting a complete resource interval"
 	}
 	if host["memoryPressure"] != "normal" {
 		return "Waiting for memory pressure to recover"
+	}
+	return ""
+}
+
+// leaseSettled adds the instant swap check leases have always used.
+func leaseSettled(host Object) string {
+	if reason := hostComplete(host); reason != "" {
+		return reason
 	}
 	if metric(host["swapOutBytesPerSecond"]) > 1024*1024 {
 		return "Waiting for active swapping to settle"
@@ -252,8 +264,18 @@ func hostSettled(host Object) string {
 	return ""
 }
 
-func newHostHeadroom(host Object, held leaseReservations) hostHeadroom {
-	return hostHeadroom{host: host, reserve: max(float64(GiB), math.Trunc(metric(host["totalMemoryBytes"])*.15)), cpuBudget: max(1.0, metric(host["cpuCores"])*.8), heldMemoryBytes: held.memoryBytes, heldCPUCores: held.cpuCores}
+// headroomReserve is the memory kept free: the operator's share, at least 1 GiB.
+func headroomReserve(host Object, settings ResourceSettings) float64 {
+	return max(float64(GiB), math.Trunc(metric(host["totalMemoryBytes"])*float64(settings.MemoryHeadroom)/100))
+}
+
+// headroomCPUBudget is the CPU the queue may fill, leaving the operator's share idle.
+func headroomCPUBudget(host Object, settings ResourceSettings) float64 {
+	return max(1.0, metric(host["cpuCores"])*float64(100-settings.CPUHeadroom)/100)
+}
+
+func newHostHeadroom(host Object, held leaseReservations, settings ResourceSettings) hostHeadroom {
+	return hostHeadroom{host: host, reserve: headroomReserve(host, settings), cpuBudget: headroomCPUBudget(host, settings), heldMemoryBytes: held.memoryBytes, heldCPUCores: held.cpuCores}
 }
 
 // reserveGrowth charges each active job's predicted growth beyond its current
@@ -282,40 +304,59 @@ func (h hostHeadroom) cpuFits(cpuCores float64) bool {
 	return metric(h.host["cpuBusyCores"])+h.cpuGrowth+h.heldCPUCores+cpuCores <= h.cpuBudget
 }
 
-// resourceDecision is ResourceDecision with lane accounting: occupied counts
+// admissionContext carries what a decision needs besides the host, the
+// candidate and the active jobs.
+type admissionContext struct {
+	settings ResourceSettings
+	// brake is the swap brake. headConfident says the first waiting job that
+	// shares the limit is confident; an unfamiliar head blocks extras behind it.
+	brake, headConfident bool
+}
+
+// resourceDecision decides whether a waiting job may start. occupied counts
 // only work that shares the global limit (negative when the candidate's lane
 // does not share it), and held lease reservations reduce headroom.
-func resourceDecision(host, prediction Object, active []Object, occupied, limit int, held leaseReservations) (bool, string) {
+//
+// Below the limit a job starts exactly as in fixed mode, with no resource
+// check: the limit is a floor. Above it, only a confident job whose margined
+// peak fits the remaining headroom starts, and only while the swap brake is
+// released and every active job is measured.
+func resourceDecision(host, prediction Object, active []Object, occupied, limit int, held leaseReservations, ctx admissionContext) (bool, string) {
+	if occupied < 0 {
+		return true, "Lane concurrency applies"
+	}
+	if occupied < limit {
+		return true, "Within the parallel job limit"
+	}
+	if !ctx.headConfident {
+		return false, "An unfamiliar job is next; it starts in the next free slot"
+	}
 	if !validHost(host) || !validPrediction(prediction) {
 		return false, "Waiting for valid resource observations and predictions"
 	}
-	if occupied >= 0 && occupied >= limit {
-		return false, "Waiting for the parallel job limit"
+	if !boolean(prediction["confident"]) {
+		return false, "Not confident enough to run above the parallel job limit"
 	}
-	if reason := hostSettled(host); reason != "" {
+	if reason := hostComplete(host); reason != "" {
 		return false, reason
 	}
-	headroom := newHostHeadroom(host, held)
-	if headroom.exceedsMemoryBudget(metric(prediction["memoryBytes"])) {
-		return false, "Predicted memory exceeds this machine's budget; reduce workers or inspect Start now"
-	}
-	if metric(host["diskFreeBytes"]) < max(float64(GiB), headroom.reserve) {
-		return false, "Waiting for free disk space"
-	}
-	if len(active) > 0 {
-		if metric(prediction["samples"]) < 3 {
-			return false, "Learning this unfamiliar workload before overlapping it"
-		}
-		for _, job := range active {
-			if metric(obj(job["prediction"])["samples"]) < 3 {
-				return false, "Learning this unfamiliar workload before overlapping it"
-			}
-		}
+	if ctx.brake {
+		return false, "Waiting for swapping to settle"
 	}
 	for _, job := range active {
 		if !boolean(obj(job["observed"])["complete"]) {
 			return false, "Waiting for complete measurements of active jobs"
 		}
+		if pred := obj(job["prediction"]); !boolean(pred["confident"]) && metric(pred["samples"]) < 3 {
+			return false, "Learning an unfamiliar workload before running more above the limit"
+		}
+	}
+	headroom := newHostHeadroom(host, held, ctx.settings)
+	if headroom.exceedsMemoryBudget(metric(prediction["memoryBytes"])) {
+		return false, "Predicted memory exceeds this machine's budget; reduce workers or inspect Start now"
+	}
+	if metric(host["diskFreeBytes"]) < max(float64(GiB), headroom.reserve) {
+		return false, "Waiting for free disk space"
 	}
 	if !headroom.reserveGrowth(active) {
 		return false, "Waiting for valid active resource reservations"
@@ -323,31 +364,28 @@ func resourceDecision(host, prediction Object, active []Object, occupied, limit 
 	if !headroom.memoryFits(metric(prediction["memoryBytes"])) {
 		return false, "Waiting for predicted peak memory headroom"
 	}
-	if len(active) == 0 && metric(host["cpuBusyCores"]) > metric(host["cpuCores"])*.6 {
-		return false, "Waiting for background CPU activity to settle"
-	}
 	if metric(prediction["cpuCores"]) > headroom.cpuBudget {
 		return false, "Predicted CPU demand exceeds this machine's budget; reduce workers or inspect Start now"
 	}
 	if !headroom.cpuFits(metric(prediction["cpuCores"])) {
 		return false, "Waiting for predicted CPU headroom"
 	}
-	return true, "Predicted resource demand fits the current headroom"
+	return true, "Predicted resource demand fits the headroom"
 }
 
 // leaseDecision admits a lease when its lane reservation fits the headroom.
 // A lease is never an unfamiliar workload, and a zero reservation always fits.
-func leaseDecision(host Object, memoryBytes, cpuCores float64, active []Object, held leaseReservations) (bool, string) {
+func leaseDecision(host Object, memoryBytes, cpuCores float64, active []Object, held leaseReservations, settings ResourceSettings) (bool, string) {
 	if memoryBytes == 0 && cpuCores == 0 {
 		return true, "Lane has capacity"
 	}
 	if !validHost(host) {
 		return false, "Waiting for valid resource observations"
 	}
-	if reason := hostSettled(host); reason != "" {
+	if reason := leaseSettled(host); reason != "" {
 		return false, reason
 	}
-	headroom := newHostHeadroom(host, held)
+	headroom := newHostHeadroom(host, held, settings)
 	if headroom.exceedsMemoryBudget(memoryBytes) || cpuCores > headroom.cpuBudget {
 		return false, "Lane reservation exceeds this machine's budget"
 	}
@@ -429,6 +467,9 @@ func SchedulingPermit(g *Gate, marker Object, memberCount int) (bool, error) {
 
 // schedulingPermit lets the worker recheck its admission. sharingMembers counts
 // slot members whose lanes share the global limit in the given snapshot.
+//
+// In adaptive mode a worker passes by the fixed rule, fewer sharing members than
+// the limit, or by an unexpired automatic grant whose extra-job rule still holds.
 func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (bool, error) {
 	configuration, e := SchedulingSettings(g)
 	if e != nil {
@@ -444,87 +485,87 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 	grant := obj(obj(admissions["grants"])[text(marker["token"])])
 	grantID, grantOK := integer(grant["task_id"])
 	markerID, markerOK := integer(marker["task_id"])
-	if grant != nil && grantOK && markerOK && grantID == markerID && resourceNow() <= metric(grant["expires"]) {
-		if boolean(grant["manual"]) {
-			return true, nil
+	granted := grant != nil && grantOK && markerOK && grantID == markerID && resourceNow() <= metric(grant["expires"])
+	if granted && boolean(grant["manual"]) {
+		return true, nil
+	}
+	queue, e := g.ActiveSnapshot()
+	if e != nil {
+		return false, e
+	}
+	group, limit, e := schedulingGroup(queue)
+	if e != nil {
+		return false, e
+	}
+	// The daemon already enforced this lane's concurrency when it dispatched the
+	// attempt; only limit-sharing lanes recheck the limit.
+	sharing := snapshotSharesLimit(queue, taskLane(snapshotTaskByID(queue, markerID)))
+	if !sharing {
+		return true, nil
+	}
+	if sharingMembers(queue) < limit {
+		return true, nil
+	}
+	if !granted || configuration["mode"] != "adaptive" {
+		return false, nil
+	}
+	state, e := SchedulingView(g)
+	if e != nil {
+		return false, e
+	}
+	heldSharing, held, e := heldLeases(queue)
+	if e != nil {
+		return false, e
+	}
+	if !boolean(state["available"]) || !boolean(state["admissionReady"]) || group["status"] != "Running" {
+		return false, nil
+	}
+	for _, raw := range obj(queue["tasks"]) {
+		task := obj(raw)
+		status, _, e := TaskStatus(task)
+		if e != nil {
+			return false, e
 		}
-		if configuration["mode"] == "adaptive" {
-			state, e := SchedulingView(g)
+		if (status == "Running" || status == "Paused") && CommandToken(task) == "" && !taskIsLease(task) && (task["group"] == nil || task["group"] == "default") {
+			return false, nil
+		}
+	}
+	active := []Object{}
+	if _, e := os.Stat(g.Slot); e == nil {
+		members, e := os.ReadDir(filepath.Join(g.Slot, "agent-heavy-jobs"))
+		if e != nil {
+			return false, e
+		}
+		for _, path := range members {
+			member, e := ReadPrivate(filepath.Join(g.Slot, "agent-heavy-jobs", path.Name()))
 			if e != nil {
 				return false, e
 			}
-			queue, e := g.ActiveSnapshot()
-			if e != nil {
-				return false, e
-			}
-			group, limit, e := schedulingGroup(queue)
-			if e != nil {
-				return false, e
-			}
-			sharing := snapshotSharesLimit(queue, taskLane(snapshotTaskByID(queue, markerID)))
-			heldSharing, held, e := heldLeases(queue)
-			if e != nil {
-				return false, e
-			}
-			occupied := -1
-			if sharing {
-				occupied = sharingMembers(queue) + heldSharing
-			}
-			if !boolean(state["available"]) || !boolean(state["admissionReady"]) || sharing && occupied >= limit || group["status"] != "Running" {
+			measured := obj(obj(state["jobs"])[text(member["token"])])
+			if measured == nil || obj(measured["observed"]) == nil {
 				return false, nil
 			}
-			for _, raw := range obj(queue["tasks"]) {
-				task := obj(raw)
-				status, _, e := TaskStatus(task)
-				if e != nil {
-					return false, e
-				}
-				if (status == "Running" || status == "Paused") && CommandToken(task) == "" && !taskIsLease(task) && (task["group"] == nil || task["group"] == "default") {
-					return false, nil
-				}
-			}
-			active := []Object{}
-			if _, e := os.Stat(g.Slot); e == nil {
-				members, e := os.ReadDir(filepath.Join(g.Slot, "agent-heavy-jobs"))
-				if e != nil {
-					return false, e
-				}
-				for _, path := range members {
-					member, e := ReadPrivate(filepath.Join(g.Slot, "agent-heavy-jobs", path.Name()))
-					if e != nil {
-						return false, e
-					}
-					measured := obj(obj(state["jobs"])[text(member["token"])])
-					if measured == nil || obj(measured["observed"]) == nil {
-						return false, nil
-					}
-					active = append(active, measured)
-				}
-			} else if !os.IsNotExist(e) {
-				return false, e
-			}
-			allowed, _ := resourceDecision(obj(state["host"]), obj(grant["prediction"]), active, occupied, limit, held)
-			now := resourceNow()
-			return allowed && now <= metric(grant["expires"]) && now-metric(state["sampledAt"]) >= 0 && now-metric(state["sampledAt"]) <= resourceFreshSeconds && now-metric(obj(state["host"])["sampledAt"]) >= 0 && now-metric(obj(state["host"])["sampledAt"]) <= resourceFreshSeconds, nil
+			active = append(active, measured)
 		}
+	} else if !os.IsNotExist(e) {
+		return false, e
 	}
-	if configuration["mode"] != "adaptive" {
-		snapshot, e := g.ActiveSnapshot()
-		if e != nil {
-			return false, e
-		}
-		_, limit, e := schedulingGroup(snapshot)
-		if e != nil {
-			return false, e
-		}
-		// The daemon already enforced this lane's concurrency when it
-		// dispatched the attempt; only limit-sharing lanes recheck the limit.
-		if !snapshotSharesLimit(snapshot, taskLane(snapshotTaskByID(snapshot, markerID))) {
-			return true, nil
-		}
-		return sharingMembers(snapshot) < limit, nil
+	settings, e := LoadResourceSettings(g)
+	if e != nil {
+		return false, e
 	}
-	return false, nil
+	// The controller already ranked this job at the head of the queue.
+	allowed, _ := resourceDecision(obj(state["host"]), obj(grant["prediction"]), active, sharingMembers(queue)+heldSharing, limit, held, admissionContext{settings: settings, brake: brakeEngaged(state), headConfident: true})
+	now := resourceNow()
+	return allowed && now <= metric(grant["expires"]) && now-metric(state["sampledAt"]) >= 0 && now-metric(state["sampledAt"]) <= resourceFreshSeconds && now-metric(obj(state["host"])["sampledAt"]) >= 0 && now-metric(obj(state["host"])["sampledAt"]) <= resourceFreshSeconds, nil
+}
+
+// brakeEngaged reads the swap brake from a resource status. A status without a
+// brake, from an older controller, is treated as engaged: missing history never
+// reads as calm.
+func brakeEngaged(state Object) bool {
+	brake := obj(state["brake"])
+	return brake == nil || boolean(brake["engaged"])
 }
 func retainActiveGrants(g *Gate, admissions Object) error {
 	grants := obj(admissions["grants"])
@@ -545,8 +586,11 @@ func retainActiveGrants(g *Gate, admissions Object) error {
 	return nil
 }
 func SetSchedulingMode(g *Gate, mode string) error {
-	if !containsString([]string{"fixed", "shadow", "adaptive"}, mode) {
-		return fmt.Errorf("Scheduling mode must be fixed, shadow, or adaptive")
+	if mode == "shadow" {
+		return fmt.Errorf("Learn only was retired; use fixed, which learns the same way")
+	}
+	if !containsString([]string{"fixed", "adaptive"}, mode) {
+		return fmt.Errorf("Scheduling mode must be fixed or adaptive")
 	}
 	if e := g.Prepare(); e != nil {
 		return e
@@ -576,53 +620,20 @@ func SetSchedulingMode(g *Gate, mode string) error {
 	if e != nil {
 		return e
 	}
+	defer lease()
 	admissions, e := SchedulingLedger(g, previous)
-	if e == nil {
-		configuration := Object{"mode": mode, "generation": token()}
-		admissions["generation"] = configuration["generation"]
-		e = retainActiveGrants(g, admissions)
-		if e == nil {
-			e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), admissions)
-		}
-		if e == nil {
-			e = WritePrivate(filepath.Join(g.State, "scheduling.json"), configuration)
-		}
-	}
-	lease()
 	if e != nil {
 		return e
 	}
-	snapshot, e := g.ActiveSnapshot()
-	if e != nil {
+	configuration := Object{"mode": mode, "generation": token()}
+	admissions["generation"] = configuration["generation"]
+	if e = retainActiveGrants(g, admissions); e != nil {
 		return e
 	}
-	changed := false
-	for id, raw := range obj(snapshot["tasks"]) {
-		task := obj(raw)
-		if CommandToken(task) == "" {
-			continue
-		}
-		status, _, e := TaskStatus(task)
-		if e != nil {
-			return e
-		}
-		if mode == "adaptive" && status == "Queued" {
-			_, e = g.QueueControl("hold", Object{"id": mustSchedulerID(id)})
-			if e != nil {
-				return e
-			}
-			changed = true
-		} else if mode != "adaptive" && status == "Stashed" {
-			if _, e = g.QueueControl("enqueue", Object{"id": mustSchedulerID(id)}); e != nil {
-				return e
-			}
-			changed = true
-		}
+	if e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), admissions); e != nil {
+		return e
 	}
-	if changed {
-		return nil
-	}
-	return nil
+	return WritePrivate(filepath.Join(g.State, "scheduling.json"), configuration)
 }
 func ManualGrant(g *Gate, id int, value string) error {
 	if id < 0 || !validToken(value) {

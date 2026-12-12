@@ -27,7 +27,8 @@ const usage = `Usage: agent-heavy <command>
   cancel|logs|start|next|last JOB_ID
   priority JOB_ID PRIORITY
   limit COUNT
-  scheduling fixed|shadow|adaptive
+  scheduling fixed|adaptive
+  settings get | set headroom.memory|headroom.cpu PERCENT
   scheduler [--once]
   profiles list|show|edit|merge|combine|split|reset|regroup
   agents status|install|remove [--runner codex|claude] [--json]
@@ -100,7 +101,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "scheduler", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -281,13 +282,15 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return 0, ServeScheduler(g, len(rest) == 1)
 	case "scheduling":
 		if len(rest) != 1 {
-			return 125, errors.New("Usage: agent-heavy scheduling fixed|shadow|adaptive")
+			return 125, errors.New("Usage: agent-heavy scheduling fixed|adaptive")
 		}
 		if err := SetSchedulingMode(g, rest[0]); err != nil {
 			return 125, err
 		}
 		fmt.Printf("agent-heavy: scheduling mode %s saved\n", rest[0])
 		return 0, nil
+	case "settings":
+		return 0, SettingsMain(g, rest, os.Stdout)
 	case "priority":
 		if len(rest) != 2 {
 			return 125, errors.New("Expected two arguments")

@@ -7,6 +7,7 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+	"maps"
 	"sort"
 	"strings"
 )
@@ -526,6 +527,9 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 // profileGroupPrediction reads the estimate's JSON back strictly, so a field the
 // wire type lacks fails here instead of silently leaving the API.
 func profileGroupPrediction(estimate Object) (*wire.GroupPrediction, error) {
+	// "confident" gates extra jobs in the scheduler; the learning API does not publish it.
+	estimate = maps.Clone(estimate)
+	delete(estimate, "confident")
 	data, e := json.Marshal(estimate)
 	if e != nil {
 		return nil, e

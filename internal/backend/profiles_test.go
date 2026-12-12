@@ -310,11 +310,11 @@ func TestProfileCorrectionsMergeSplitResetAndRevisionCAS(t *testing.T) {
 func TestProfileDecisionCoalescingAndAdditiveSchema(t *testing.T) {
 	store := fixtureProfileStore(t)
 	prediction := predictProfile(t, store, fixtureIdentity())
-	if e := store.RecordDecision("private-decision", "shadow", prediction, false, "Queue is paused", 100); e != nil {
+	if e := store.RecordDecision("private-decision", "fixed", prediction, false, "Queue is paused", 100); e != nil {
 		t.Fatal(e)
 	}
 	before, _ := os.ReadFile(store.path)
-	if e := store.RecordDecision("private-decision", "shadow", prediction, false, "Queue is paused", 200); e != nil {
+	if e := store.RecordDecision("private-decision", "fixed", prediction, false, "Queue is paused", 200); e != nil {
 		t.Fatal(e)
 	}
 	after, _ := os.ReadFile(store.path)
@@ -337,7 +337,7 @@ func TestProfileDecisionCoalescingAndAdditiveSchema(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, reason := range []string{" padded ", "control\x00", strings.Repeat("x", 257)} {
-		if e := store.RecordDecision("job", "shadow", prediction, false, reason, 100); e == nil {
+		if e := store.RecordDecision("job", "fixed", prediction, false, reason, 100); e == nil {
 			t.Fatal("Uncontrolled audit reason persisted")
 		}
 	}
@@ -395,7 +395,7 @@ func TestProfileUnicodeSearchAndLargePredictionsRemainSafe(t *testing.T) {
 	if metric(estimate["memoryBytes"]) <= 0 {
 		t.Fatal("Large prediction wrapped negative")
 	}
-	if allowed, _ := ResourceDecision(fixtureResourceHost(), estimate, nil, 2); allowed {
+	if allowed, _ := decideExtra(fixtureResourceHost(), estimate, nil); allowed {
 		t.Fatal("Machine-exceeding prediction authorized work")
 	}
 	if profileRoundedCPU(1.2345) != 1.234 {

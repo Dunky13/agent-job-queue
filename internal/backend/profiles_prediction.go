@@ -49,7 +49,7 @@ func (s *ProfileStore) Prediction(identity Object, machine string) (Object, erro
 		return nil, fmt.Errorf("A prediction needs a machine identity")
 	}
 	if s.empty {
-		return Object{"memoryBytes": GiB, "cpuCores": 2.0, "durationSeconds": nil, "samples": 0, "familySamples": 0, "confidence": "unknown", "source": "prior"}, nil
+		return Object{"memoryBytes": GiB, "cpuCores": 2.0, "durationSeconds": nil, "samples": 0, "familySamples": 0, "confidence": "unknown", "confident": false, "source": "prior"}, nil
 	}
 	var result Object
 	e := s.connection(false, func(c profileSQL) error {
@@ -152,7 +152,7 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 		cpuFloor = max(cpuFloor, metric(row["cpu"]))
 	}
 	if len(selected) == 0 {
-		return Object{"memoryBytes": profileCeilInteger(memoryFloor), "cpuCores": cpuFloor, "durationSeconds": nil, "samples": 0, "familySamples": 0, "confidence": "unknown", "source": source}
+		return Object{"memoryBytes": profileCeilInteger(memoryFloor), "cpuCores": cpuFloor, "durationSeconds": nil, "samples": 0, "familySamples": 0, "confidence": "unknown", "confident": false, "source": source}
 	}
 	// The own family counts in full. Each other family counts once and one in
 	// ten of them, the highest, is set aside, so a single unusual workload cannot
@@ -215,7 +215,12 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 	if maxDuration > 0 {
 		duration = maxDuration * margin
 	}
-	return Object{"memoryBytes": profileCeilInteger(memory), "cpuCores": max(profileRoundedCPU(cpu), minimumCPU), "durationSeconds": duration, "samples": samples, "familySamples": familySamples, "confidence": confidence, "source": source}
+	// Confident estimates may run above the parallel limit. An exact estimate
+	// needs medium or high confidence. A family estimate needs five recent
+	// successful sibling runs and a candidate whose latest run did not fail.
+	// shortcut: sibling runs are not yet filtered by significant parameters; that arrives with parameter significance.
+	confident := confidence == "medium" || confidence == "high" || source == "family" && familySamples >= 5 && (latest == nil || metric(latest["success"]) != 0)
+	return Object{"memoryBytes": profileCeilInteger(memory), "cpuCores": max(profileRoundedCPU(cpu), minimumCPU), "durationSeconds": duration, "samples": samples, "familySamples": familySamples, "confidence": confidence, "confident": confident, "source": source}
 }
 func (s *ProfileStore) Record(runToken string, identity Object, machine string, metrics Object, complete bool, exitCode *int) error {
 	if metrics == nil {

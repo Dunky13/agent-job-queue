@@ -3,7 +3,7 @@ import { z } from "./vendor/zod.mjs";
 const integer = z.number().int();
 const timestamp = z.iso.datetime({ offset: true });
 const nonnegative = z.number().nonnegative();
-export const schedulingModeSchema = z.literal(["fixed", "shadow", "adaptive"]);
+export const schedulingModeSchema = z.literal(["fixed", "adaptive"]);
 const hostSchema = z.object({
   sampledAt: nonnegative, totalMemoryBytes: integer.positive(), availableMemoryBytes: integer.nonnegative(),
   cpuCores: integer.positive(), cpuBusyCores: nonnegative,
@@ -69,6 +69,9 @@ export const snapshotSchema = z.object({
   scheduler: z.object({
     mode: schedulingModeSchema, available: z.boolean(), reason: z.string(),
     updatedAt: timestamp.nullable(), host: hostSchema.nullable(),
+    // Absent from controllers that predate the swap brake.
+    brake: z.object({ engaged: z.boolean(), reason: z.string() }).nullable().optional(),
+    floorOverHeadroom: z.boolean().optional(),
   }).optional(),
   lanes: z.array(laneSchema).max(512).optional(),
   plugins: z.array(pluginSchema).max(64).optional(),
