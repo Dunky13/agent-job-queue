@@ -10,7 +10,7 @@ Once setup has finished, the menu bar app starts `agent-heavy daemon` and `agent
 
 Quitting the app (and logout) sends these processes SIGTERM and then SIGKILL to any that do not exit within a grace period; the app exits once they have stopped. Running job processes are independent and keep running. If jobs were active, the queue comes back paused on the next launch under the existing unclean-restart rule, and nothing is replayed.
 
-Setup inspects ownership and readiness, performs supported repairs, waits for a running daemon's jobs to finish, and verifies installation before opening the queue. It restores verified missing service definitions, cleans completed jobs through the normal ownership checks, starts a verified stopped service registered by an older Go build, and offers to disable phone access when its migration reports a failure. Credentials, trusted certificates, history and queue settings remain retained.
+Setup inspects ownership and readiness, performs supported repairs, waits for a running daemon's jobs to finish, and verifies installation before opening the queue. It restores verified missing service definitions, cleans completed jobs through the normal ownership checks, and starts a verified stopped service registered by an older Go build. Credentials, trusted certificates, history and queue settings remain retained.
 
 Incompatible options in verified service definitions from older Go builds are backed up before those definitions are retired. Backups use content-derived names in the private configuration directory. An existing changed backup blocks the operation before services are stopped. Setup does not replace another installation's commands or environment paths. Files that older builds kept after moving a queue off Pueue, including `pueue.yml`, are never read or changed; imported job logs stay viewable.
 
@@ -84,10 +84,9 @@ Individual recovery commands remain available for diagnosis:
 agent-heavy install --app-bundle ABSOLUTE_APP_PATH --recover cleanup-job --job-id JOB_ID
 agent-heavy install --app-bundle ABSOLUTE_APP_PATH --recover repair-service
 agent-heavy install --app-bundle ABSOLUTE_APP_PATH --recover restore-service-definitions
-agent-heavy install --app-bundle ABSOLUTE_APP_PATH --recover disable-phone-access
 ```
 
-Each recovery rechecks current eligibility and ownership, then returns a fresh preflight report. Disabling phone access refuses until the queue is drained, with no unfinished jobs or pending cleanup; automatic repair waits for that instead. Unknown action IDs, invalid paths and malformed job IDs are rejected. Installation never relaxes filesystem ownership, signature checks, Gatekeeper, or shared directory permissions.
+Each recovery rechecks current eligibility and ownership, then returns a fresh preflight report. Unknown action IDs, invalid paths and malformed job IDs are rejected. Installation never relaxes filesystem ownership, signature checks, Gatekeeper, or shared directory permissions.
 
 ## Verification
 

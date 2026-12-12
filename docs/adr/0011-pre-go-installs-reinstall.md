@@ -11,7 +11,7 @@ Setup, recovery and removal now refuse a pre-Go install before they change anyth
 ## Consequences
 
 - `pueue.yml` is no longer read or written. A fresh install never created it, and the rewrite only changed a callback that `pueued` runs.
-- The callback and legacy phone access recoveries are gone, with `cancel-job`, `reset-callback`, `--disable-phone-access`, `--keep-custom-callback` and `--expected-revision`, and the native controls for them.
+- The callback and phone access recoveries are gone, with `cancel-job`, `reset-callback`, `--recover disable-phone-access`, which could no longer succeed, `--disable-phone-access`, `--keep-custom-callback` and `--expected-revision`, and the native controls for them.
 - A Homebrew cask removal once deleted the menu launch agent without unloading it. Setup no longer adopts that job; it refuses until a logout or restart clears it.
 - Upgrades from older Go builds stay: launchd definitions, live handover, relocation and pending installations. "Legacy" in the code that remains means those.
 - These names stay because current installs hold them: `legacy-slot.json`, `AGENT_HEAVY_LEGACY_SLOT`, `AGENT_HEAVY_CONFIG` with its `pueue.yml` default (service definitions from older Go builds carry it, and plugins live beside it), and `pueue/task_logs` for imported history.

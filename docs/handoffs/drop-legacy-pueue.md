@@ -17,8 +17,9 @@ Setup stops with **Remove the old install, then reinstall**, says what it found,
 ## Cut
 
 - Pueue drain, snapshot reading, job cancellation, import (`importLegacy`) and callback rewrite and review.
-- Python detection, runtime retirement, lease parsing from Python source, Python service definitions and CLI wrappers, legacy phone access recovery.
+- Python detection, runtime retirement, lease parsing from Python source, Python service definitions and CLI wrappers, the phone access recovery.
 - Adoption of a menu job orphaned by a Homebrew cask removal, and the installer's Homebrew environment.
+- `--recover disable-phone-access` with its `remote-migration` issue: after the cut neither path to it could succeed.
 - The process-list host query and `installLoadedPID`, which only those paths used.
 - The matching native controls: `cancel-job`, `reset-callback`, configuration revisions, `--keep-custom-callback` and the pre-report phone access button.
 - `gopkg.in/yaml.v3` is out of the shipped executables. It stays in `go.mod` because `internal/tooling` tests parse workflows with it.
@@ -36,35 +37,28 @@ Measured against `84553e4`.
 
 | Area | Lines before -> after |
 |---|---|
-| Go | 33465 -> 32053 |
-| Go tests | 50395 -> 48691 |
-| Swift | 7126 -> 7075 |
+| Go | 33465 -> 32019 |
+| Go tests | 50395 -> 48606 |
+| Swift | 7126 -> 7074 |
 | Swift tests | 7886 -> 7792 |
-| Total | 98872 -> 95611 |
-
-## Follow-up for the owner
-
-`--recover disable-phone-access` and the `remote-migration` issue now only show up beside a pending cleanup or an untrusted bundle, and the recovery succeeds only if that cleanup finishes between the review and the disable. It was mainly a legacy step. It is kept because removing it changes what an older Go upgrade shows; say whether to delete it.
+| Total | 98872 -> 95491 |
 
 ## Validation
 
-Run through `agent-heavy` with `GOTOOLCHAIN=go1.26.11`.
+Run through `agent-heavy` with `GOTOOLCHAIN=go1.26.11`, after the independent review's fixes.
 
 | Step | Result | Seconds |
 |---|---|---|
-| lint (includes `check-source`, vet, ShellCheck, actionlint) | PASS | 17 |
-| go core-1 / core-2 | PASS / PASS | 204 / 209 |
-| go https / installer | PASS / PASS | 78 / 82 |
+| lint (includes `check-source`, vet, ShellCheck, actionlint) | PASS | 12 |
+| go core-1 / core-2 | PASS / PASS | 210 / 211 |
+| go https / installer | PASS / PASS | 62 / 83 |
 | go tooling 1 / 2 | PASS / PASS | 212 / 200 |
-| build-go | PASS | 28 |
-| Linux queue-preview / queue-tool | PASS / PASS | 38 / 6 |
-| test:web | PASS | 1 |
-| test-native | PASS | 114 |
-| bootstrap UI | PASS | 24 |
-| build-app | PASS | 76 |
-| test-installer | PASS | 119 |
+| test-native | PASS | 119 |
+| bootstrap UI | PASS | 27 |
+| build-app | PASS | 90 |
+| test-installer | PASS | 122 |
 
-The first `test-native` and bootstrap UI runs failed on two assertions in the edited Swift tests. Only those tests and a comment changed afterwards.
+`build-go` (28 s), the Linux queue-preview and queue-tool builds and `test:web` passed before those fixes, which touch neither.
 
 NOT-COVERED: hosted CI, Intel hardware, `govulncheck`, `test:browser` and the resume and menu bar UI suites (no dashboard or queue window changes), `test-dmg`, a real pre-Go install (the refusal is tested with private fixtures), and a Sparkle update from the previous build.
 

@@ -47,11 +47,11 @@ The Python and Pueue versions of Agent Queue cannot be upgraded. When this versi
    done
    ```
 
-3. Move the old data aside and remove the old command wrappers. Nothing is deleted from the data folders, which hold job history, phone access settings and certificates:
+3. Move the old data aside and remove the old command wrappers. Nothing is deleted from the data folders, which hold job history, phone access settings and certificates. A folder that already has a `.pre-go` copy stays where it is:
 
    ```sh
    for folder in "$HOME/.local/share/agent-heavy" "$HOME/.local/state/agent-heavy" "$HOME/.config/agent-heavy"; do
-     if [ -e "$folder" ]; then mv "$folder" "$folder.pre-go"; fi
+     if [ -e "$folder" ] && [ ! -e "$folder.pre-go" ]; then mv "$folder" "$folder.pre-go"; fi
    done
    rm -f "$HOME/.local/bin/agent-heavy" "$HOME/.local/bin/agent-remote"
    ```
