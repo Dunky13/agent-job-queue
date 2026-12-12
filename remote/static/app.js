@@ -1,13 +1,12 @@
 import { setupProfiles } from "./profiles.js";
 import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, waiting, running, eligible } from "./schema.mjs";
-import { byId, el, button, bytes, cores, plural, capitalized, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { byId, el, button, bytes, cores, plural, capitalized, dateTime, statusWord, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
 
 const POLL_MS = 5000;
 const STALE_MS = 20000;
 const state = { snapshot: null, lastSuccess: 0, error: "", busy: false, readController: null, generation: 0, timer: null, staleTimer: null,
   section: "queue", job: null, confirmation: null, logController: null, logJob: null, listKey: "", jobKey: "", renderKey: "",
-  settings: null, advice: null, extrasError: "", extrasLoading: false, extrasGeneration: 0, headroomDirty: false };
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  hash: "", settings: null, advice: null, extrasError: "", extrasLoading: false, extrasGeneration: 0, headroomDirty: false };
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 const stale = () => !state.snapshot || Boolean(state.error) || Date.now() - state.lastSuccess > STALE_MS;
 const actionsDisabled = () => state.busy || profiles.isBusy() || stale();
@@ -18,16 +17,6 @@ const distinctPhase = (job) => job.phase && job.phase.replaceAll("_", " ").toLow
 const predictionText = (prediction) => `Estimate ${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)} · ${prediction.confidence} confidence (${prediction.samples} runs, ${prediction.source})`;
 const observedText = (observed) => `Memory ${bytes(observed.memoryBytes)} · peak ${bytes(observed.peakMemoryBytes)} · ${cores(observed.cpuCores)}${observed.complete ? "" : observed.samples ? " · partial sample coverage" : " · collecting"}`;
 
-// The same word on a row, its detail and the Mac app: the state while running, Waiting while it
-// waits, the outcome once finished.
-function statusWord(job) {
-  if (running(job)) return job.kind === "lease" ? "Leased" : capitalized(job.state);
-  if (waiting(job)) return "Waiting";
-  if ((job.exitCode ?? 0) !== 0) return `Failed (exit ${job.exitCode})`;
-  if (job.state === "done" || job.state === "succeeded") return "Succeeded";
-  if (job.state === "released") return (job.reason ?? "released") === "released" ? "Released" : "Cancelled";
-  return job.state === "canceled" ? "Cancelled" : capitalized(job.state);
-}
 const statusTone = (job) => failed(job) ? "red" : job.state === "paused" || waiting(job) ? "orange" : running(job) ? "green" : "";
 
 async function request(path, schema, options = {}) {
@@ -63,7 +52,7 @@ async function post(path, body, schema = resultSchema) {
 
 function announce(message) { byId("announcement").textContent = message; }
 
-const profiles = setupProfiles({ request, post, announce, queueBusy: () => state.busy, show: () => show("learning") });
+const profiles = setupProfiles({ request, post, announce, queueBusy: () => state.busy, show: () => show("learning"), navigate: go, moved, focusView });
 
 function show(section) {
   if (section !== "job") { state.logController?.abort(); state.logController = null; byId("refresh-log").disabled = false; state.job = null; state.jobKey = ""; }
@@ -79,13 +68,37 @@ function show(section) {
   render();
 }
 
-function open(section) {
-  if (state.section === "learning" && !profiles.leave()) return;
-  if (section === "learning") { if (!state.busy) void profiles.open(); return; }
-  show(section);
-  byId(`${section}-title`).focus({ preventScroll: true });
-  window.scrollTo(0, 0);
-  if (section === "system" || section === "settings") void loadExtras();
+// Focus follows the operator to a new view; a page that has only just loaded leaves it alone.
+let interacted = false;
+for (const type of ["pointerdown", "keydown", "hashchange"]) window.addEventListener(type, () => { interacted = true; }, { capture: true, once: true });
+function focusView(node) { if (interacted) node.focus({ preventScroll: true }); }
+
+// The address holds the view, so Back and a reload stay in place.
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+// Records where a view already on screen now is, without loading it again.
+function moved(hash) { history.pushState(null, "", hash); state.hash = hash; }
+
+function route({ initial = false } = {}) {
+  const [, section = "queue", id] = /^#(queue|learning|system|settings|job)(?:\/([0-9a-f]+))?$/.exec(location.hash) ?? [];
+  // A question asked on one view is never answered from another.
+  byId("sheet").close();
+  // A learning change in flight keeps the operator on its view until it is answered.
+  if (state.section === "learning" && !profiles.leave()) { history.replaceState(null, "", state.hash); return; }
+  state.hash = location.hash;
+  if (section === "learning") { void profiles.open(id?.length === 64 ? id : null); return; }
+  if (section === "job" && id) { openJob(Number(id)); return; }
+  const view = section === "job" ? "queue" : section;
+  const left = state.job;
+  show(view);
+  if (view === "system" || view === "settings") void loadExtras();
+  if (initial) return;
+  // Coming back from a job, its row takes the focus again.
+  const row = view === "queue" && left !== null && document.querySelector(`[data-focus-key="${left}-details"]`);
+  if (row) row.focus();
+  else {
+    focusView(byId(`${view}-title`));
+    window.scrollTo(0, 0);
+  }
 }
 
 // The controls show what the queue reports, never a choice it has not taken.
@@ -230,7 +243,7 @@ function detailLine(job) {
     if (job.startedAt && job.finishedAt) parts.push(`ran ${durationText(Math.max(0, (Date.parse(job.finishedAt) - Date.parse(job.startedAt)) / 1000))}`);
     if (job.finishedAt) {
       const finished = new Date(job.finishedAt);
-      parts.push(`finished ${(finished.toDateString() === new Date().toDateString() ? timeFormat : dateFormat).format(finished)}`);
+      parts.push(`finished ${finished.toDateString() === new Date().toDateString() ? timeFormat.format(finished) : dateTime(finished)}`);
     }
   }
   return el("p", { class: "row-detail" }, ...parts.flatMap((part, index) => index ? [" · ", part] : [part]));
@@ -241,7 +254,7 @@ function renderJob(job) {
   const lead = el("span", { class: `lead ${statusTone(job)}` }, ...positioned
     ? [el("span", { class: "visually-hidden", text: "Position " }), String(job.queuePosition)]
     : [el("span", { "aria-hidden": "true", text: job.state === "paused" ? "❚❚" : running(job) ? "▶" : waiting(job) ? "◷" : failed(job) ? "!" : statusWord(job) === "Succeeded" || statusWord(job) === "Released" ? "✓" : "✕" })]);
-  const openButton = button(jobName(job), () => openJob(job.id), { class: "row-open" });
+  const openButton = button(jobName(job), () => go(`#job/${job.id}`), { class: "row-open" });
   openButton.dataset.focusKey = `${job.id}-details`;
   const learned = job.resources?.learning?.label;
   const tags = [learned && chip(learned, true), ...[job.project, job.branch, job.lane !== "default" && job.lane, job.kind === "lease" && "Lease"].filter(Boolean).map((tag) => chip(tag))].filter(Boolean);
@@ -276,7 +289,11 @@ function renderLists(jobs, paused) {
 function drainText(queue) {
   if (queue.drainError) return queue.drainError;
   const until = new Date(queue.drainUntil);
-  const when = Number.isNaN(until.getTime()) ? queue.drainUntil : (until.toDateString() === new Date().toDateString() ? timeFormat : dateFormat).format(until);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const when = Number.isNaN(until.getTime()) ? queue.drainUntil
+    : until.toDateString() === new Date().toDateString() ? timeFormat.format(until)
+      : until.toDateString() === tomorrow.toDateString() ? `tomorrow ${timeFormat.format(until)}` : dateTime(until);
   return `Draining until ${when}. New jobs are not accepted; queued and running jobs are unaffected.`;
 }
 
@@ -464,7 +481,7 @@ function render() {
   for (const select of document.querySelectorAll("select.mode")) select.disabled = disabled || !scheduler;
   for (const control of document.querySelectorAll(".mode-control")) control.hidden = Boolean(state.snapshot) && !scheduler;
   byId("connection").className = `connection ${stale() ? "stale" : "live"}`;
-  byId("connection-text").textContent = state.busy ? "Updating queue…" : !state.snapshot ? state.error ? "Disconnected" : "Connecting to your Mac…" : stale() ? `Offline · Last updated ${dateFormat.format(new Date(state.lastSuccess))}` : "Connected · Updates every 5 seconds";
+  byId("connection-text").textContent = state.busy ? "Updating queue…" : !state.snapshot ? state.error ? "Disconnected" : "Connecting to your Mac…" : stale() ? `Offline · Last updated ${dateTime(state.lastSuccess)}` : "Connected · Updates every 5 seconds";
   if (state.confirmation) byId("sheet-confirm").disabled = disabled;
   if (!state.snapshot) return;
   const { queue, jobs } = state.snapshot;
@@ -484,12 +501,16 @@ function render() {
 }
 
 function openJob(id) {
+  // A log still loading for another job must not block this one's.
+  state.logController?.abort();
+  state.logController = null;
+  byId("refresh-log").disabled = false;
   show("job");
   state.job = id;
   state.jobKey = "";
   state.renderKey = "";
   render();
-  byId("job-title").focus({ preventScroll: true });
+  focusView(byId("job-title"));
   window.scrollTo(0, 0);
   void refreshLog();
 }
@@ -502,7 +523,7 @@ function renderJobDetail(disabled) {
   state.jobKey = jobKey;
   const learning = job?.resources?.learning;
   byId("job-learning").replaceChildren(...(learning ? [
-    button(`Open learned workload: ${learning.label}`, () => { if (!state.busy) void profiles.open(learning.id); }),
+    button(`Open learned workload: ${learning.label}`, () => go(`#learning/${learning.id}`)),
     el("p", { class: "secondary", text: learning.reason })] : []));
   if (!job) {
     byId("job-title").textContent = `Job #${state.job}`;
@@ -518,11 +539,14 @@ function renderJobDetail(disabled) {
     .filter(([, action]) => eligible(job, action) && !(action === "next" && job.queuePosition === 1))
     .map(([text, action]) => actionButton(text, job, action));
   byId("job-actions").replaceChildren(...actions);
-  const when = (value) => value ? dateFormat.format(new Date(value)) : null;
+  const when = (value) => value ? dateTime(value) : null;
   const resources = job.resources;
   const observed = resources?.observed;
+  // A waiting job's phase is usually its admission reason, which is listed as such below.
+  const phase = distinctPhase(job);
+  const repeated = phase.toLowerCase() === resources?.decision?.reason.toLowerCase();
   const rows = [["Project", job.project || "Not provided"], ["Branch", job.branch || "Not provided"], ["Directory", job.directory || "Not provided"], ["Executable", job.executable || "Not provided"],
-    ["Phase", distinctPhase(job)], ["Submitted", when(job.submittedAt)], ["Started", when(job.startedAt)], ["Finished", when(job.finishedAt)],
+    ["Phase", repeated ? "" : phase], ["Submitted", when(job.submittedAt)], ["Started", when(job.startedAt)], ["Finished", when(job.finishedAt)],
     ...(resources ? [["Prediction", predictionText(resources.prediction)],
       ["Expected duration", resources.prediction.durationSeconds === null ? null : durationText(resources.prediction.durationSeconds)],
       ["Measured usage", observed ? observedText(observed) : "No measurements available."],
@@ -560,7 +584,9 @@ async function refreshLog() {
   }
 }
 
-for (const item of document.querySelectorAll("[data-section]")) item.addEventListener("click", () => open(item.dataset.section));
+// The skip link moves focus without changing the address, which names the view.
+document.querySelector(".skip-link").addEventListener("click", (event) => { event.preventDefault(); byId("content").focus(); });
+window.addEventListener("hashchange", () => route());
 byId("refresh").addEventListener("click", () => {
   void refresh({ manual: true });
   if (state.section === "learning") profiles.refresh();
@@ -589,11 +615,7 @@ byId("drain").addEventListener("change", (event) => {
 });
 byId("headroom-form").addEventListener("input", () => { state.headroomDirty = true; byId("headroom-error").hidden = true; });
 byId("headroom-form").addEventListener("submit", (event) => { event.preventDefault(); if (state.settings) void saveHeadroom(); });
-byId("back").addEventListener("click", () => {
-  const id = state.job;
-  show("queue");
-  Array.from(document.querySelectorAll("[data-focus-key]")).find((node) => node.dataset.focusKey === `${id}-details`)?.focus();
-});
+byId("back").addEventListener("click", () => go("#queue"));
 byId("refresh-log").addEventListener("click", () => void refreshLog());
 setInterval(() => { if (!document.hidden) for (const node of document.querySelectorAll("[data-start]")) elapsedText(node); }, 1000);
 document.addEventListener("visibilitychange", () => {
@@ -605,4 +627,5 @@ document.addEventListener("visibilitychange", () => {
     byId("refresh").textContent = "Refresh";
   } else { render(); void refresh(); }
 });
+route({ initial: true });
 void refresh();

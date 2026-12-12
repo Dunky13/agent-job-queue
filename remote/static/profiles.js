@@ -1,10 +1,19 @@
 import { profileCatalogSchema, profileDetailSchema, profileHierarchySchema } from "./schema.mjs";
-import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, durationText, chip, featureChip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, durationText, chip, featureChip, card, emptyState, facts, confirmSheet } from "./ui.js";
 
 const gib = 1073741824;
 const PAGE = 100;
 const toolNames = { javascript: "JavaScript", gmake: "GNU make" };
-const when = (value) => value === null ? "No runs yet" : new Date(value * 1000).toLocaleString();
+const when = (value) => value === null ? "No runs yet" : dateTime(value * 1000);
+const jobFamilies = (count) => count === 1 ? "1 job family" : `${count} job families`;
+const hasRuns = (stats) => stats.successCount + stats.incompleteCount > 0;
+
+// The Mac app's line about whether the resource controller has these corrections.
+function controllerMessage({ controllerAppliedRevision: applied, controllerStatus: status, revision }) {
+  if (applied !== null && applied >= revision) return "Controller has applied these corrections.";
+  if (status && status !== "applied") return `Controller: ${status}. Corrections take effect on its next fresh pass. Active jobs continue.`;
+  return "Waiting for the controller to apply these corrections. Active jobs continue.";
+}
 const message = (error) => error instanceof Error ? error.message : "The learning request could not be completed.";
 
 function confidenceWord(value = "unknown") {
@@ -31,7 +40,7 @@ function findingSentence(finding) {
   return finding.oneWorkload ? `${sentence} Only one workload has it.` : sentence;
 }
 
-export function setupProfiles({ request, post, announce, show, queueBusy }) {
+export function setupProfiles({ request, post, announce, show, queueBusy, navigate, moved, focusView }) {
   const state = { catalog: null, detail: null, selected: null, query: "", offset: 0, busy: false, loading: false, dirty: false,
     generation: 0, memberQuery: "", memberOffset: 0, ungroupedFrom: null };
   // The merge selection holds groups and workloads across pages and filters, all seen at one revision.
@@ -43,13 +52,6 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
   const filterSelects = () => ["project", "tool", "confidence"].map((name) => [name, byId(`filter-${name}`)]);
   const filtered = () => Boolean(state.query || byId("filter-significant").checked || filterSelects().some(([, select]) => select.value));
 
-  function applied(data) {
-    const current = data.controllerAppliedRevision;
-    const progress = current === null ? "Controller has not acknowledged these corrections." : current >= data.revision ? `Applied by controller at revision ${current}.` : `Pending controller refresh (saved revision ${data.revision}, applied ${current}).`;
-    const status = data.controllerStatus.replace(/(?<=[^.!?])$/, ".");
-    byId("profiles-controller").textContent = `${progress} ${status} Active jobs continue.`;
-  }
-
   function controls() {
     const detail = byId("profile-detail");
     for (const control of byId("learning").querySelectorAll("button, input, select")) control.disabled = state.busy || control.dataset.unavailable === "true" || state.loading && detail.contains(control);
@@ -59,18 +61,22 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
 
   function renderSelection() {
     const items = Array.from(picked.values());
-    const groups = items.filter((item) => item.kind === "group").length;
-    const workloads = items.length - groups;
     byId("selection").hidden = !items.length;
-    byId("selection-summary").textContent = items.length ? `Selected: ${[groups && plural(groups, "group"), workloads && plural(workloads, "workload")].filter(Boolean).join(" and ")} · ${items.map((item) => item.label).join(", ")}` : "";
+    byId("selection-summary").textContent = items.length ? `${items.length} selected across groups and pages` : "";
+    byId("selection-list").replaceChildren(...items.map((item) => el("li", {},
+      el("span", { text: `${item.kind === "group" ? "Group" : "Workload"}: ${item.label}` }),
+      button("Remove", () => {
+        toggle(item, pickedRevision);
+        // The button goes with its row, so focus moves to the next one.
+        (byId("selection-list").querySelector("button") ?? byId("learning-title")).focus();
+      }, { "aria-label": `Remove ${item.label} from the merge selection` }))));
     for (const control of document.querySelectorAll("[data-merge-key]")) markPicked(control);
   }
 
   function markPicked(control) {
-    const chosen = picked.has(control.dataset.mergeKey);
-    const text = chosen ? "Remove" : "Add to merge";
+    const text = picked.has(control.dataset.mergeKey) ? "Remove from merge selection" : "Add to merge selection";
     control.textContent = text;
-    control.setAttribute("aria-label", `${text}${chosen ? " from merge selection" : " selection"}: ${control.dataset.label}`);
+    control.setAttribute("aria-label", `${text}: ${control.dataset.label}`);
   }
 
   function toggle(item, revision) {
@@ -79,7 +85,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
     if (picked.has(key)) picked.delete(key);
     else {
       if (picked.size >= 32) { fail("Select at most 32 groups or workloads per merge."); return; }
-      if (pickedRevision !== null && pickedRevision !== revision) { fail("Learning changed. Clear the selection, refresh learning and review the items again."); return; }
+      if (pickedRevision !== null && pickedRevision !== revision) { fail("Learning changed. Clear the selection, reload and review the items again."); return; }
       picked.set(key, item);
       pickedRevision = revision;
     }
@@ -96,10 +102,10 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
   }
 
   function groupRow(profile) {
-    const open = button(profile.label, () => void openDetail(profile.id), { class: "row-open" });
+    const open = button(profile.label, () => navigate(`#learning/${profile.id}`), { class: "row-open" });
     return el("li", { class: "row" },
       el("div", { class: "row-main" }, el("h3", {}, open), el("p", { class: "row-detail" }, confidenceWord(profile.confidence)), tags(profile),
-        el("p", { class: "row-detail", text: `${plural(profile.successCount, "run")} · ${profile.incompleteCount} incomplete · peak ${bytes(profile.peakMemoryBytes)} · ${cores(profile.peakCpuCores)}` })),
+        el("p", { class: "row-detail", text: hasRuns(profile) ? `${plural(profile.successCount, "run")} · ${profile.incompleteCount} incomplete · peak ${bytes(profile.peakMemoryBytes)} · ${cores(profile.peakCpuCores)}` : "No runs yet" })),
       el("div", { class: "row-actions" }, mergeToggle({ kind: "group", id: profile.id, label: profile.label, group: profile.id }, state.catalog.revision)));
   }
 
@@ -127,16 +133,15 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
         if (generation !== state.generation) return;
       }
       state.catalog = data;
-      applied(data);
       byId("profiles-count").textContent = data.profiles.length ? `${data.offset + 1}–${data.offset + data.profiles.length} of ${plural(data.total, "group")}` : "";
       byId("profiles-list").replaceChildren(...(data.profiles.length ? data.profiles.map(groupRow) : [el("li", {}, filtered()
-        ? emptyState("No matching groups", "Clear a filter or the search to see more groups.")
-        : emptyState("Nothing learned yet", "Learning fills as jobs run through the queue with resource monitoring on."))]));
+        ? emptyState("No matching workloads", "Try another search or refresh the list.")
+        : emptyState("No learned workloads", "Run jobs with resource monitoring enabled to build a local history."))]));
     } catch (failure) {
       if (generation === state.generation) {
         // Nothing from the failed view stays behind: no placeholder, stale count or Next into another filter.
         byId("profiles-list").replaceChildren();
-        fail(`${message(failure)} Use Refresh to retry.`);
+        fail(`Could not load learned workloads. ${message(failure)}`);
       }
     } finally { if (generation === state.generation) { state.loading = false; controls(); } }
   }
@@ -162,24 +167,24 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
     const significant = new Set(data.profile.significantFeatures);
     const rows = data.members.map((member) => {
       const stats = member.measurements;
-      const split = data.profile.memberCount > 1 && button("Split out", () => void splitOut(member), { "aria-label": `Split out: ${member.label}` });
+      const split = data.profile.memberCount > 1 && button("Ungroup workload…", () => void splitOut(member), { "aria-label": `Ungroup workload…: ${member.label}` });
       return el("li", { class: "row" },
         el("div", { class: "row-main" }, el("p", { class: "row-name", text: member.label }), el("p", { class: "row-detail", text: [member.project, member.executable].filter(Boolean).join(" · ") }),
           el("p", { class: "tags" }, ...(member.features ?? []).map((feature) => featureChip(feature, significant.has(feature)))),
-          stats && el("p", { class: "row-detail", text: `${plural(stats.successCount, "run")} · peak ${bytes(stats.peakMemoryBytes)} · ${cores(stats.peakCpuCores)}` })),
+          stats && el("p", { class: "row-detail", text: hasRuns(stats) ? `${stats.successCount} successful · ${stats.incompleteCount} incomplete or failed · ${bytes(stats.peakMemoryBytes)} peak · ${cores(stats.peakCpuCores)}` : "No runs yet" })),
         el("div", { class: "row-actions" }, mergeToggle({ kind: "workload", id: member.family, label: member.label, group: data.profile.id }, data.revision), split));
     });
-    const result = card("Workloads", plural(page?.total ?? data.members.length, "workload"),
+    const result = card("Group members", plural(page?.total ?? data.members.length, "member"),
       search && el("form", { id: "member-search", onsubmit: (event) => { event.preventDefault(); void loadMembers(byId("member-query").value.trim().normalize("NFC"), 0); } },
-        el("label", { htmlFor: "member-query", text: "Find a workload in this group" }),
-        el("div", { class: "search-row" }, el("input", { id: "member-query", type: "search", maxLength: 120, value: page.query, autocomplete: "off" }), el("button", { type: "submit", text: "Search" }))),
+        el("label", { htmlFor: "member-query", text: "Find a member in this group" }),
+        el("div", { class: "search-row" }, el("input", { id: "member-query", type: "search", maxLength: 120, value: page.query, autocomplete: "off" }), el("button", { type: "submit", text: "Search members" }))),
       el("ul", { class: "rows", role: "list" }, ...rows),
-      !data.members.length && el("p", { class: "secondary", text: "No workload matches this search." }),
+      !data.members.length && el("p", { class: "secondary", text: "No members match this search. Try another name or clear the search." }),
       search && el("div", { class: "pager" },
-        button("Previous workloads", () => void loadMembers(page.query, Math.max(0, page.offset - page.limit)), { "data-unavailable": String(page.offset === 0) }),
-        el("p", { class: "secondary", text: data.members.length ? `${page.offset + 1}–${page.offset + data.members.length} of ${page.total}` : "No workloads on this page" }),
-        button("Next workloads", () => void loadMembers(page.query, page.offset + page.limit), { "data-unavailable": String(page.offset + data.members.length >= page.total) })),
-      !page && data.truncated.members && el("p", { class: "secondary", text: "Update the app to search and page through every workload." }));
+        button("Previous members", () => void loadMembers(page.query, Math.max(0, page.offset - page.limit)), { "data-unavailable": String(page.offset === 0) }),
+        el("p", { class: "secondary", text: data.members.length ? `${page.offset + 1}–${page.offset + data.members.length} of ${page.total} members` : "No members on this page" }),
+        button("Next members", () => void loadMembers(page.query, page.offset + page.limit), { "data-unavailable": String(page.offset + data.members.length >= page.total) })),
+      !page && data.truncated.members && el("p", { class: "secondary", text: "Update the app to search and page through every group member." }));
     result.id = "profile-members";
     return result;
   }
@@ -192,8 +197,8 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
     try {
       const data = await request(`/api/profiles/${id}?${new URLSearchParams({ membersQuery: query, membersOffset: String(offset) })}`, profileDetailSchema);
       if (generation !== state.generation || state.selected !== id) return;
-      if (data.profile.id !== id || data.revision !== revision) throw new Error("This group changed. Reload it to review its latest workloads; your draft is kept.");
-      if (!data.memberPage || data.memberPage.offset !== offset || data.memberPage.query !== query) throw new Error("The server did not return the requested workloads. Update the app and reload the group.");
+      if (data.profile.id !== id || data.revision !== revision) throw new Error("This group changed. Reload it to review the latest members; your draft is preserved.");
+      if (!data.memberPage || data.memberPage.offset !== offset || data.memberPage.query !== query) throw new Error("The backend did not return the requested member page. Update the app and reload the group.");
       state.detail = data;
       state.memberQuery = query; state.memberOffset = offset;
       // Only the workload list changes, so unsaved corrections stay as typed.
@@ -213,7 +218,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
     };
     const [name, nameField] = field("Name", "profile-label", profile.label, { required: true, maxLength: 120, autocomplete: "off" });
     const [memory, memoryField] = field("Minimum RAM (GiB)", "profile-memory", memoryText, { type: "number", min: "0", max: String(2 ** 50 / gib), step: "any", inputMode: "decimal", placeholder: "Automatic" });
-    const [cpu, cpuField] = field("Minimum CPU cores", "profile-cpu", cpuText, { type: "number", min: "0", max: "1024", step: "any", inputMode: "decimal", placeholder: "Automatic" });
+    const [cpu, cpuField] = field("Minimum CPU (cores)", "profile-cpu", cpuText, { type: "number", min: "0", max: "1024", step: "any", inputMode: "decimal", placeholder: "Automatic" });
     name.addEventListener("input", () => name.setCustomValidity(""));
     const submit = (event) => {
       event.preventDefault();
@@ -225,11 +230,11 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
       if (memoryFloorBytes !== null && (!Number.isSafeInteger(memoryFloorBytes) || memoryFloorBytes <= 0 || memoryFloorBytes > 2 ** 50) || cpuFloorCores !== null && (!Number.isFinite(cpuFloorCores) || cpuFloorCores <= 0 || cpuFloorCores > 1024)) {
         fail("Enter positive minimums within the shown limits, or leave them blank for automatic."); return;
       }
-      void mutate("edit", { label, memoryFloorBytes, cpuFloorCores }, "Corrections saved. Active jobs continue.");
+      void mutate("edit", { label, memoryFloorBytes, cpuFloorCores }, "Workload corrections saved.");
     };
-    return card("Corrections", "", el("form", { id: "profile-edit-form", onsubmit: submit, oninput: () => { state.dirty = true; fail(); } },
+    return card("Corrections for future jobs", "", el("form", { id: "profile-edit-form", onsubmit: submit, oninput: () => { state.dirty = true; fail(); } },
       nameField, memoryField, cpuField,
-      el("p", { class: "secondary", text: "Minimums only raise the learned reservation. Leave a field blank for automatic." }),
+      el("p", { class: "secondary", text: "Minimums only raise the learned reservation. Leave a field blank to return it to automatic. Measurements stay unchanged." }),
       el("button", { type: "submit", class: "primary", text: "Save corrections" })));
   }
 
@@ -243,17 +248,24 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
     const group = state.ungroupedFrom;
     const significance = data.significance ?? [];
     byId("profile-detail").replaceChildren(
-      el("div", { class: "button-row" }, button("‹ Learning", () => void open(), { class: "link" }),
-        group && group.id !== profile.id && button(`Back to ${group.label}`, () => void openDetail(group.id), { class: "link" })),
+      el("div", { class: "button-row" }, button("‹ Learning", () => navigate("#learning"), { class: "link" }),
+        group && group.id !== profile.id && button(`Back to group: ${group.label}`, () => navigate(`#learning/${group.id}`), { class: "link" })),
       heading,
-      el("p", {}, confidenceWord(profile.confidence), ` · ${plural(profile.memberCount, "workload")} · ${plural(profile.variantCount, "variant")}`),
+      el("p", {}, confidenceWord(profile.confidence), ` · ${jobFamilies(profile.memberCount)} · ${plural(profile.variantCount, "variant")}`),
       tags(profile),
-      card("Estimate on this Mac", "",
-        prediction ? el("p", { text: `${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)}${prediction.durationSeconds === null ? "" : ` · about ${durationText(prediction.durationSeconds)}`}` }) : el("p", { class: "secondary", text: "No estimate until this Mac is identified. Nothing is invented meanwhile." }),
-        prediction && el("p", { class: "secondary", text: `${capitalized(prediction.confidence)} confidence from ${plural(prediction.samples, "matching run")}. A new workload in this group borrows this estimate.` }),
-        el("p", { class: "secondary", text: `Your minimums: RAM ${memoryMinimum(profile.memoryFloorBytes)} · CPU ${cpuMinimum(profile.cpuFloorCores)}` })),
-      card("Runs", "", facts([["Successful", String(profile.successCount)], ["Incomplete or failed", String(profile.incompleteCount)],
-        ["Peak memory", bytes(profile.peakMemoryBytes)], ["Peak CPU", cores(profile.peakCpuCores)], ["Last run", when(profile.lastRunAt)]])),
+      el("p", { class: "secondary", text: "Jobs match a worktree-independent family. Families in this profile share conservative estimates; exact variants keep their own success counts." }),
+      el("p", { id: "profiles-controller", class: "secondary", role: "status", text: controllerMessage(data) }),
+      card("Group estimate on this Mac", "",
+        prediction ? el("p", { text: `${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)}` }) : el("p", { class: "secondary", text: "Unavailable until a current machine identity is known. No estimate has been invented." }),
+        prediction && el("p", { class: "secondary", text: `${capitalized(prediction.confidence)} confidence · ${prediction.samples} successful exact-variant runs · ${prediction.source}` }),
+        prediction && prediction.durationSeconds !== null && el("p", { class: "secondary", text: `Expected duration ${durationText(prediction.durationSeconds)}` }),
+        prediction && el("p", { class: "secondary", text: "What a workload new to this group would borrow. With ten or more other workloads, the highest tenth of their peaks is set aside. Each workload keeps its own measured peaks, and a job can use its exact variant's better-established history." }),
+        el("p", { class: "secondary", text: `Operator minimums: RAM ${memoryMinimum(profile.memoryFloorBytes)} · CPU ${cpuMinimum(profile.cpuFloorCores)}` })),
+      card("Measured history", "", ...(hasRuns(profile)
+        ? [facts([["Successful runs", String(profile.successCount)], ["Incomplete or failed", String(profile.incompleteCount)],
+          ["Peak RAM", bytes(profile.peakMemoryBytes)], ["Peak CPU", cores(profile.peakCpuCores)], ["Latest observation", when(profile.lastRunAt)]]),
+        el("p", { class: "secondary", text: "Measured peaks span retained machine histories. Incomplete runs can raise reservations, but never count as successful evidence." })]
+        : [el("p", { class: "secondary", text: "No runs yet" })])),
       card("Parameters", "", significance.length
         ? el("ul", { class: "plain", role: "list" }, ...significance.map((finding) => el("li", {},
           el("p", {}, featureChip(finding.feature, finding.significant), " ", el("strong", { class: finding.significant && !finding.pinned ? "orange" : "secondary", text: findingWord(finding) })),
@@ -264,12 +276,11 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
       el("details", { class: "card" }, el("summary", { text: `Variants (${data.variants.length})` }),
         ...data.variants.map((variant) => el("p", { class: "secondary", text: `${memberName(data, variant.family)} · ${variant.successCount} successful · ${variant.incompleteCount} incomplete · ${bytes(variant.peakMemoryBytes)} · ${cores(variant.peakCpuCores)}` })),
         data.truncated.variants && el("p", { class: "secondary", text: "Showing a bounded selection of retained variants." })),
-      el("details", { class: "card" }, el("summary", { text: `Recent runs (${data.runs.length})` }),
-        ...data.runs.map((run) => el("p", { class: "secondary", text: `${memberName(data, run.family)} · ${when(run.sampledAt)} · ${run.success ? "Succeeded" : "Incomplete or failed"} · ${bytes(run.memoryBytes)} · ${cores(run.cpuCores)} · ${durationText(run.durationSeconds)}` })),
-        !data.runs.length && el("p", { class: "secondary", text: "No retained runs." }),
+      el("details", { class: "card" }, el("summary", { text: `Recent measured runs (${data.runs.length})` }),
+        ...data.runs.map((run) => el("p", { class: "secondary", text: `${memberName(data, run.family)} · ${when(run.sampledAt)} · ${run.success ? "Successful" : "Incomplete or failed"} · ${bytes(run.memoryBytes)} · ${cores(run.cpuCores)} · ${durationText(run.durationSeconds)}` })),
+        !data.runs.length && el("p", { class: "secondary", text: "No retained measurements." }),
         data.truncated.runs && el("p", { class: "secondary", text: "Showing a bounded selection of retained runs." })),
-      el("div", { class: "button-row" }, button("Reset measurements…", () => void reset(), { class: "destructive" }), button("Reload group", () => void reload())));
-    applied(data);
+      el("div", { class: "button-row" }, button("Reset measurements…", () => void reset(), { class: "destructive" }), button("Reload selected", () => void reload())));
     controls();
   }
 
@@ -283,17 +294,17 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
       const data = await request(`/api/profiles/${id}${query.size ? `?${query}` : ""}`, profileDetailSchema);
       if (generation !== state.generation) return;
       renderDetail(data);
-      byId("profile-name").focus();
+      focusView(byId("profile-name"));
     } catch (failure) {
       if (generation !== state.generation) return;
-      fail(`${message(failure)} Use Refresh to retry.`);
-      if (state.detail?.profile.id !== id) byId("profile-detail").replaceChildren(button("‹ Learning", () => void open(), { class: "link" }), emptyState("Group unavailable", "Refresh to try again."));
+      fail(`Could not load this workload. ${message(failure)}`);
+      if (state.detail?.profile.id !== id) byId("profile-detail").replaceChildren(button("‹ Learning", () => navigate("#learning"), { class: "link" }), emptyState("Workload unavailable", "Reload the selected workload to try again."));
     } finally { if (generation === state.generation) { state.loading = false; controls(); } }
   }
 
   // Changes are refused while a draft is unsaved, so none of them silently discards it.
-  function draftBlocks() {
-    if (state.dirty) fail("Save your name and minimum corrections before merging, splitting or resetting.");
+  function draftBlocks(text = "Save your correction draft first.") {
+    if (state.dirty) fail(text);
     return state.dirty;
   }
 
@@ -310,53 +321,53 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
       byId("profiles-catalog").hidden = true;
       byId("profile-detail").hidden = false;
       renderDetail(data);
+      moved(`#learning/${data.profile.id}`);
       announce(done);
       byId("profile-name").focus();
     } catch (failure) {
-      const kept = action === "edit" ? " Your draft is kept." : action === "combine" ? " Your selection is kept." : "";
-      fail(`${message(failure)}${kept} Refresh and review the latest state before retrying.`);
+      fail(`Could not confirm the correction. ${message(failure)} Reload to check whether it was applied before retrying. Your edits are preserved.`);
     } finally { state.busy = false; controls(); }
   }
 
   async function splitOut(member) {
     if (blocked() || draftBlocks()) return;
     const { profile: { id }, revision } = state.detail;
-    if (await confirmSheet({ title: "Split this workload out?", action: "Split",
-      copy: `Move ‘${member.label}’ to its own group with all of its variants and runs. It stays out of automatic grouping, and active jobs continue.` })) {
-      void mutate("split", { family: member.family }, "Workload split into its own group.", id, revision);
+    if (await confirmSheet({ title: "Ungroup this workload?", action: "Ungroup workload",
+      copy: `Move ‘${member.label}’ to its own group with all of its variants and measurements. It will stay excluded from automatic grouping. Active jobs continue.` })) {
+      void mutate("split", { family: member.family }, "Workload ungrouped. Its measurements are preserved and it stays out of automatic grouping.", id, revision);
     }
   }
 
   async function reset() {
     if (blocked() || draftBlocks()) return;
     const { profile: { id }, revision } = state.detail;
-    if (await confirmSheet({ title: "Reset measured runs?", action: "Reset", destructive: true,
-      copy: "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue." })) {
-      void mutate("reset", { confirm: true }, "Measurements reset. Active jobs continue.", id, revision);
+    if (await confirmSheet({ title: "Reset measured history?", action: "Reset measurements", destructive: true,
+      copy: "Remove this workload's measured history and return it to conservative cold-start learning. Names, grouping and minimum reservations stay in place. Active jobs continue and can add new measurements." })) {
+      void mutate("reset", { confirm: true }, "Measurements reset. Naming, grouping and minimum reservations are preserved.", id, revision);
     }
   }
 
   async function merge() {
-    if (blocked() || draftBlocks()) return;
+    if (blocked() || draftBlocks("Save your correction draft before merging the selection.")) return;
     const items = Array.from(picked.values());
     const revision = pickedRevision;
     const targets = items.filter((item) => item.kind === "group");
     const keep = el("select", { id: "merge-keep" }, ...targets.map((item) => el("option", { value: item.id, text: item.label })));
     const effect = el("p", { class: "secondary" });
-    const describe = () => { effect.textContent = `Everything else selected moves into ‘${keep.selectedOptions[0]?.textContent}’ with its history, keeping that name and the highest minimums. Future runs share one estimate. Active jobs continue.`; };
+    const names = `${items.slice(0, 3).map((item) => item.label).join(", ")}${items.length > 3 ? ` and ${items.length - 3} more` : ""}`;
+    const describe = () => { effect.textContent = `Merge ${items.length} selected groups and workloads into ‘${keep.selectedOptions[0]?.textContent}’. Keep its name and preserve the highest minimum reservations. All matching history moves together and future runs share learning. Unselected workloads stay in their source group. Active jobs continue. Selected: ${names}. Review the full list before confirming.`; };
     keep.addEventListener("change", describe);
     describe();
-    const accepted = await confirmSheet({ title: `Merge ${plural(items.length, "item")}?`, action: "Merge", ready: targets.length > 0,
+    const accepted = await confirmSheet({ title: "Merge selected items?", action: "Merge selected items", ready: targets.length > 0,
       copy: targets.length ? "Choose the group to keep." : "Add the group to keep to the selection first.",
-      body: targets.length ? [el("label", { htmlFor: "merge-keep", text: "Keep" }), keep, effect,
-        el("ul", { class: "plain" }, ...items.map((item) => el("li", { text: `${item.kind === "group" ? "Group" : "Workload"}: ${item.label}` })))] : [] });
+      body: targets.length ? [el("label", { htmlFor: "merge-keep", text: "Keep" }), keep, effect] : [] });
     if (!accepted) return;
     const id = keep.value;
     const profileIds = items.filter((item) => item.kind === "group" && item.id !== id).map((item) => item.id);
     const families = items.filter((item) => item.kind === "workload").map((item) => item.id);
-    if (items.some((item) => item.kind === "workload" && item.group === id)) { fail("A selected workload already belongs to the kept group. Remove it from the selection first."); return; }
-    if (!profileIds.length && !families.length) { fail("Select another group or workload to merge into this one."); return; }
-    void mutate("combine", { profileIds, families }, "Selected groups and workloads merged. Their measurements are kept.", id, revision);
+    if (items.some((item) => item.kind === "workload" && item.group === id)) { fail("A selected workload already belongs to this destination. Remove it from the selection first."); return; }
+    if (!profileIds.length && !families.length) { fail("Select another group or workload for this destination."); return; }
+    void mutate("combine", { profileIds, families }, "Selected groups and workloads merged. History and minimum reservations are preserved.", id, revision);
   }
 
   // Reads again, asking first if that would discard an unsaved correction.
@@ -372,7 +383,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
   async function openDetail(id) {
     if (state.busy) return;
     if (state.ungroupedFrom?.id === id) state.ungroupedFrom = null;
-    state.selected = id; state.dirty = false; state.memberQuery = ""; state.memberOffset = 0;
+    state.selected = id; state.detail = null; state.dirty = false; state.memberQuery = ""; state.memberOffset = 0;
     byId("profiles-catalog").hidden = true;
     byId("profile-detail").hidden = false;
     byId("profile-detail").replaceChildren(el("p", { class: "secondary", text: "Loading group…" }));
@@ -388,7 +399,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy }) {
     state.selected = null; state.detail = null; state.dirty = false; state.ungroupedFrom = null;
     byId("profiles-catalog").hidden = false;
     byId("profile-detail").hidden = true;
-    byId("learning-title").focus({ preventScroll: true });
+    focusView(byId("learning-title"));
     void loadProjects();
     await loadCatalog();
   }

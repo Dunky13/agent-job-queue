@@ -180,7 +180,8 @@ func resourceBytes(_ value: Int64) -> String {
     "\((Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)))) GiB"
 }
 func resourceCores(_ value: Double) -> String {
-    "\(value.formatted(.number.precision(.fractionLength(0...1)))) CPU cores"
+    let count = value.formatted(.number.precision(.fractionLength(0...1)))
+    return "\(count) CPU \(count == "1" ? "core" : "cores")"
 }
 
 struct QueueJob: Codable, Identifiable, Sendable, Equatable {

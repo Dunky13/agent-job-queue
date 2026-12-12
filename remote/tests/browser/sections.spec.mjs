@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { test, expect } from "./fixtures.mjs";
 
 const golden = JSON.parse(readFileSync(new URL("../../../native/tests/fixtures/queue.json", import.meta.url), "utf8"));
-const section = (page, name) => page.getByRole("navigation", { name: "Sections" }).getByRole("button", { name, exact: true });
+const section = (page, name) => page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name, exact: true });
 
 async function openSection(page, name) {
   await page.goto("/");
@@ -14,7 +14,7 @@ async function openSection(page, name) {
 test("the four sections work from the keyboard and match the Mac app's names and copy", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("#connection-text")).toContainText("Connected");
-  await expect(page.getByRole("navigation", { name: "Sections" }).getByRole("button")).toHaveText(["Queue", "Learning", "System", "Settings"]);
+  await expect(page.getByRole("navigation", { name: "Sections" }).getByRole("link")).toHaveText(["Queue", "Learning", "System", "Settings"]);
   for (const [name, subtitle] of [
     ["Learning", "Measured costs, and how future jobs share them."],
     ["System", "This Mac's memory and CPU as the scheduler sees them."],
@@ -37,6 +37,7 @@ test("System reports headroom, the swap brake, hogs and advice without changing 
   await expect(content).toContainText("Memory Pressure high");
   await expect(content).toContainText("Headroom 10%");
   await expect(content).toContainText("Queue jobs 1 GiB · other apps 11 GiB · 4 GiB free of 16 GiB");
+  await expect(content).toContainText("other apps 1 CPU core · 8 cores");
   await expect(content).toContainText("Holding extra jobs Paused extra jobs: the Mac is swapping");
   await expect(content).toContainText("Over headroom:");
   await expect(content).toContainText("Docker Containers");
@@ -123,6 +124,63 @@ test("Settings holds the limit and mode, and no assist or agent controls", async
   await expect(settings).not.toContainText("Agents");
   await expect(settings).not.toContainText("Phone access");
   expect(await queueFixture.events()).toEqual([["limit", "3"]]);
+});
+
+test("the address keeps the view through Back and a reload", async ({ page, queueFixture }) => {
+  await page.goto("/");
+  await expect(page.locator("#connection-text")).toContainText("Connected");
+  await section(page, "Learning").click();
+  await page.getByRole("button", { name: "project · go tests", exact: true }).click();
+  await expect(page).toHaveURL(/#learning\/[0-9a-f]{64}$/);
+  await page.reload();
+  await expect(page.locator("#profile-name")).toHaveText("project · go tests");
+  // A page that has only just loaded does not move focus.
+  await expect(page.locator("#profile-name")).not.toBeFocused();
+  await page.goBack();
+  await expect(page.locator("#profiles-list .row")).toHaveCount(8);
+  await page.goBack();
+  await expect(page.getByRole("heading", { level: 2, name: "Queue", exact: true })).toBeVisible();
+  for (const name of ["System", "Settings"]) {
+    await section(page, name).click();
+    await page.reload();
+    await expect(section(page, name)).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
+  }
+  await section(page, "Queue").click();
+  await page.locator('[data-focus-key="102-details"]').click();
+  await page.reload();
+  await expect(page.locator("#job-title")).toHaveText("Run browser tests");
+  await expect(page.locator("#log-output")).toContainText("Passed fixture step");
+  await page.goBack();
+  await expect(page.locator('[data-focus-key="102-details"]')).toBeFocused();
+  // A question asked on a view that Back leaves is withdrawn, not left to be answered elsewhere.
+  await section(page, "System").click();
+  await section(page, "Queue").click();
+  await page.locator('#queue [data-focus-key="102-start"]').click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.getByRole("heading", { level: 2, name: "System", exact: true })).toBeVisible();
+  await page.locator(".skip-link").focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#system$/);
+  await expect(page.locator("#content")).toBeFocused();
+  await page.goto("/#nonsense");
+  await expect(page.getByRole("heading", { level: 2, name: "Queue", exact: true })).toBeVisible();
+  expect(await queueFixture.events()).toEqual([]);
+});
+
+test("the section bar stays on screen while a page scrolls", async ({ page, queueFixture }) => {
+  await queueFixture.update({ snapshot: golden });
+  await page.goto("/#system");
+  await expect(page.locator("#system-content")).toContainText("Lower the limit");
+  await page.mouse.wheel(0, 4000);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(300);
+  const bar = await page.getByRole("navigation", { name: "Sections" }).boundingBox();
+  expect(bar.y).toBeGreaterThanOrEqual(0);
+  expect(bar.y).toBeLessThan(20);
+  await section(page, "Queue").click();
+  await expect(page.getByRole("heading", { level: 2, name: "Queue", exact: true })).toBeVisible();
 });
 
 // The WCAG AA ratio of every rendered text against the surface behind it.

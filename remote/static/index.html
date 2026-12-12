@@ -20,10 +20,10 @@
       <button type="button" id="refresh">Refresh</button>
     </header>
     <nav class="sections" aria-label="Sections">
-      <button type="button" data-section="queue" aria-current="page">Queue</button>
-      <button type="button" data-section="learning">Learning</button>
-      <button type="button" data-section="system">System</button>
-      <button type="button" data-section="settings">Settings</button>
+      <a href="#queue" data-section="queue" aria-current="page">Queue</a>
+      <a href="#learning" data-section="learning">Learning</a>
+      <a href="#system" data-section="system">System</a>
+      <a href="#settings" data-section="settings">Settings</a>
     </nav>
     <main id="content" tabindex="-1">
       <p id="connection" class="connection"><span class="connection-dot" aria-hidden="true"></span><span id="connection-text">Connecting to your Mac…</span></p>
@@ -36,7 +36,7 @@
         <div class="controls">
           <label>Parallel <select class="limit" aria-label="Parallel job limit" disabled></select></label>
           <label class="mode-control">Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label>
-          <label>Drain <select id="drain" aria-label="Drain queue" disabled><option value="">Choose…</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option></select></label>
+          <label><select id="drain" aria-label="Drain queue" disabled><option value="">Drain</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option></select></label>
         </div>
         <p id="host-meters" class="host-meters"></p>
         <div id="banners"></div>
@@ -61,19 +61,18 @@
       <section id="learning" aria-labelledby="learning-title" hidden>
         <div class="page-header"><h2 id="learning-title" tabindex="-1">Learning</h2><p>Measured costs, and how future jobs share them.</p></div>
         <p id="profiles-error" class="notice error" role="alert" hidden></p>
-        <p id="profiles-controller" class="secondary" role="status"></p>
-        <div id="selection" class="selection" hidden><p id="selection-summary" role="status"></p><div class="button-row"><button id="selection-clear" type="button">Clear</button><button id="selection-merge" type="button" class="primary">Merge…</button></div></div>
+        <div id="selection" class="selection" hidden><p id="selection-summary" role="status"></p><div class="button-row"><button id="selection-clear" type="button">Clear selection</button><button id="selection-merge" type="button" class="primary">Merge selected…</button></div><details><summary>Review selected items</summary><ul id="selection-list" class="plain"></ul></details></div>
         <div id="profiles-catalog">
           <search class="filters">
             <form id="profiles-search">
-              <label for="profiles-query">Search groups, workloads and projects</label>
+              <label for="profiles-query">Search workloads</label>
               <div class="search-row"><input id="profiles-query" type="search" maxlength="120" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="submit">Search</button></div>
             </form>
             <div class="controls">
               <select id="filter-project" aria-label="Project filter"><option value="">Any project</option></select>
               <select id="filter-tool" aria-label="Tool filter"><option value="">Any tool</option><option value="go">Go</option><option value="javascript">JavaScript</option><option value="python">Python</option><option value="swift">Swift</option><option value="cargo">Cargo</option><option value="make">Make</option><option value="gmake">GNU make</option><option value="shell">Shell</option><option value="other">Other</option></select>
               <select id="filter-confidence" aria-label="Confidence filter"><option value="">Any confidence</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="unknown">Unknown</option></select>
-              <label class="check"><input id="filter-significant" type="checkbox"> Significant parameters only</label>
+              <label class="check"><input id="filter-significant" type="checkbox"> Significant</label>
             </div>
           </search>
           <ul id="profiles-list" class="rows" role="list" aria-label="Workload groups"></ul>

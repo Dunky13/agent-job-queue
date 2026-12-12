@@ -109,6 +109,7 @@ test("a tap anywhere on a row opens its details and log, and back returns to it"
   await expect(page.locator("#job-title")).toHaveText("Run browser tests");
   await expect(page.locator("#job-title")).toBeFocused();
   await expect(page.locator("#job-status")).toHaveText("Job #102 · Waiting");
+  await expect(page).toHaveURL(/#job\/102$/);
   await expect(page.locator("#job-facts")).toContainText("example-project");
   await expect(page.locator("#log-output")).toContainText("Passed fixture step");
   await page.getByRole("button", { name: "Refresh output", exact: true }).click();
@@ -162,6 +163,7 @@ test("drain, stop draining and resume send only their own command", async ({ pag
   await expect(page.locator("#banners")).toContainText("Draining until");
   await expect(page.locator("#status-pill")).toContainText("Draining");
   await expect(page.locator("#drain")).toHaveValue("");
+  await expect(page.locator("#drain option").first()).toHaveText("Drain");
   await page.getByRole("button", { name: "Stop draining", exact: true }).click();
   await expect(page.locator("#banners")).toBeEmpty();
   await queueFixture.update({ snapshot: { ...golden, queue: { ...golden.queue, status: "paused" } } });
@@ -216,6 +218,8 @@ test("resource telemetry, admission reasons and mode changes stay quiet between 
   await page.locator('[data-focus-key="102-details"]').click();
   await expect(page.locator("#job-facts")).toContainText("20.0 CPU-seconds over 15s");
   await expect(page.locator("#job-facts")).toContainText("low confidence (3 runs, family)");
+  // The admission reason is not repeated as the phase.
+  await expect(page.locator("#job-facts").getByText("Waiting for memory headroom")).toHaveCount(1);
 });
 
 test("an unavailable sampler permits fixed while rejecting adaptive honestly", async ({ page, queueFixture }) => {

@@ -1,0 +1,33 @@
+{
+  "jobs": [
+    { "job": { "state": "running" }, "word": "Running" },
+    { "job": { "state": "starting" }, "word": "Starting" },
+    { "job": { "state": "cancelling" }, "word": "Cancelling" },
+    { "job": { "state": "paused" }, "word": "Paused" },
+    { "job": { "state": "held", "kind": "lease" }, "word": "Leased" },
+    { "job": { "state": "queued" }, "word": "Waiting" },
+    { "job": { "state": "stashed" }, "word": "Waiting" },
+    { "job": { "state": "done", "exitCode": 0 }, "word": "Succeeded" },
+    { "job": { "state": "succeeded" }, "word": "Succeeded" },
+    { "job": { "state": "done", "exitCode": 7 }, "word": "Failed (exit 7)" },
+    { "job": { "state": "released", "kind": "lease" }, "word": "Released" },
+    { "job": { "state": "released", "kind": "lease", "reason": "expired" }, "word": "Cancelled" },
+    { "job": { "state": "cancelled" }, "word": "Cancelled" },
+    { "job": { "state": "canceled" }, "word": "Cancelled" },
+    { "job": { "state": "expired" }, "word": "Expired" }
+  ],
+  "durations": [[0, "0s"], [0.4, "0s"], [59.6, "1m"], [275, "4m 35s"], [360, "6m"], [3875, "1h 5m"], [3599.6, "1h"], [90000, "1d 1h"]],
+  "cores": [[0, "0 CPU cores"], [1, "1 CPU core"], [1.5, "1.5 CPU cores"], [8, "8 CPU cores"]],
+  "learning": [
+    "Search workloads", "No learned workloads", "No matching workloads",
+    "Merge selected…", "Merge selected items?", "Merge selected items", "Clear selection", "Review selected items",
+    "Ungroup workload…", "Ungroup this workload?", "Ungroup workload",
+    "Reset measurements…", "Reset measured history?", "Reset measurements",
+    "Save corrections", "Reload selected",
+    "Controller has applied these corrections.",
+    "Measured history", "Group estimate on this Mac", "Corrections for future jobs", "Group members",
+    "Find a member in this group", "Search members", "Previous members", "Next members",
+    "Recent measured runs", "No retained measurements."
+  ],
+  "learningNotYetNative": ["Significant"]
+}
