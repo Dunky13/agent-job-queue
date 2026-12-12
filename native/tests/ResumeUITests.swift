@@ -112,12 +112,15 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: .darkAqua)
-            let view = NSHostingView(rootView: QueuePanel(store: store, app: coordinator.routes, fullWindow: fullWindow,
-                                                         refreshesOnAppear: false, navigation: QueueNavigation()))
+            let view = NSHostingView(rootView: resumeSurface(store: store, app: coordinator.routes, fullWindow: fullWindow))
             window.contentView = view
             window.setContentSize(size)
             window.orderFront(nil)
             windows.append(window)
+            let loadDeadline = ContinuousClock.now + .seconds(5)
+            while store.snapshot?.queue.status != "paused" && ContinuousClock.now < loadDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             try await Task.sleep(for: .milliseconds(400))
             try check(store.snapshot?.queue.status == "paused", "\(name): paused fixture loaded")
             try capture(view, to: output.appendingPathComponent("paused-\(name).png"))
@@ -156,6 +159,14 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
         try report.write(to: output.appendingPathComponent("verification.json"))
     }
 }
+
+// BEGIN current surfaces: the runner swaps these for the historical panel when it builds the before fixture.
+/// The main window's Queue section, or the menu bar panel.
+@MainActor private func resumeSurface(store: QueueStore, app: QueueAppRoutes, fullWindow: Bool) -> AnyView {
+    fullWindow ? AnyView(QueueSection(store: store, navigation: QueueNavigation(), app: app))
+        : AnyView(MenuBarPanelView(store: store, app: app, openJob: { _ in }))
+}
+// END current surfaces
 
 @main
 private struct ResumeUITests {

@@ -589,60 +589,42 @@ struct QueueUpdateButton: View {
 struct QueueUpdatesSettings: View {
     @ObservedObject var store: QueueUpdateStore
     let desktop: QueueDesktop
-    var onDone: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                Image(nsImage: QueueBrand.image(height: 40)).renderingMode(.template).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Agent Queue").font(.title2.weight(.semibold))
-                    Text("About and updates").font(.callout).foregroundStyle(.secondary)
+        PageScroll {
+            Card(title: "About") {
+                // One version when the app and its controller agree, both when an update left them apart.
+                // The two display strings are formatted differently, so compare the values.
+                ForEach(Self.versionRows(running: store.running, installed: store.installed), id: \.0) { versionRow($0.0, value: $0.1) }
+                if let installed = store.installed, !installed.tracked {
+                    Text("This installation has no published build number.")
+                        .font(.caption).foregroundStyle(Theme.secondary)
                 }
-                Spacer()
-            }.padding(22)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    versionRow("Running app", value: store.running.displayVersion)
-                    VStack(alignment: .leading, spacing: 5) {
-                        versionRow("Installed controller", value: store.installed?.displayVersion ?? "Not yet read")
-                        if let installed = store.installed, !installed.tracked {
-                            Text("This installation has no published build number.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let reason = store.unavailableReason {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label(reason, systemImage: "info.circle").font(.callout)
-                            Link("Open the releases page", destination: QueueUpdatePolicy.releasesPage)
-                                .environment(\.openURL, OpenURLAction { desktop(.open($0)); return .handled })
-                        }
-                    } else {
-                        Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let error = store.error {
-                        Label(error, systemImage: "exclamationmark.triangle").font(.callout)
-                            .foregroundStyle(.orange).textSelection(.enabled)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
             }
-            Divider()
-            HStack {
-                Button("Done", action: onDone)
-                Spacer()
+            Card(title: "Updates") {
+                if let reason = store.unavailableReason {
+                    Label(reason, systemImage: "info.circle").font(.callout)
+                    Link("Open the releases page", destination: QueueUpdatePolicy.releasesPage).foregroundStyle(Theme.link)
+                        .environment(\.openURL, OpenURLAction { desktop(.open($0)); return .handled })
+                } else {
+                    Text("Agent Queue checks for updates automatically once you allow it. An update is verified, installed in place and the app relaunches. Running jobs keep running through the restart: the queue closes to new jobs for a few seconds and the restarted queue picks them up again.")
+                        .font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Check for Updates…") { store.checkForUpdates() }
-                    .buttonStyle(.borderedProminent).disabled(!store.canCheckForUpdates)
-            }.padding(18)
-        }.background(Color(nsColor: .windowBackgroundColor))
-            .task { await store.refreshInstalled() }
+                    .primaryAction(enabled: store.canCheckForUpdates)
+            }
+            if let error = store.error { NoticeLine(text: error) }
+        }
+    }
+
+    nonisolated static func versionRows(running: RunningQueueVersion, installed: InstalledQueueVersion?) -> [(String, String)] {
+        guard let installed, installed.version != running.version || installed.build != running.build else {
+            return [("Version", running.displayVersion)]
+        }
+        return [("Running app", running.displayVersion), ("Installed controller", installed.displayVersion)]
     }
 
     private func versionRow(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.headline).textSelection(.enabled)
-        }
+        LabeledContent(title) { Text(value).textSelection(.enabled) }
     }
 }

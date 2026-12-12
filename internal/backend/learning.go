@@ -116,15 +116,6 @@ type ProfileCatalogOptions struct {
 	Hierarchy     bool
 }
 
-// LearningInspect returns the detail of one workload group.
-func LearningInspect(g *Gate, identity string, detailOptions ...ProfileDetailOptions) (wire.Detail, error) {
-	detail := ProfileDetailOptions{MemberLimit: 256}
-	if len(detailOptions) > 0 {
-		detail = detailOptions[0]
-	}
-	return learningDetail(g, identity, detail)
-}
-
 // learningControllerFields is the controller state a response carries: the
 // revision the controller applied, and why saved learning may still be waiting.
 func learningControllerFields(revision int, applied any, status string) (*int, string) {
@@ -141,7 +132,7 @@ func learningControllerFields(revision int, applied any, status string) (*int, s
 // learningInspect returns a wire.Detail, wire.Hierarchy or wire.Catalog.
 func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, options ProfileDetailOptions) (any, error) {
 	if identity != "" {
-		return learningDetail(g, identity, options)
+		return LearningInspect(g, identity, options)
 	}
 	machine, applied, status := learningController(g)
 	store, e := NewProfileStore(g.State, true)
@@ -163,8 +154,8 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 	return result, e
 }
 
-// learningDetail inspects one workload group with the controller state.
-func learningDetail(g *Gate, identity string, options ProfileDetailOptions) (wire.Detail, error) {
+// LearningInspect inspects one workload group with the controller state.
+func LearningInspect(g *Gate, identity string, options ProfileDetailOptions) (wire.Detail, error) {
 	machine, applied, status := learningController(g)
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {

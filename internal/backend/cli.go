@@ -31,6 +31,8 @@ const usage = `Usage: agent-heavy <command>
   settings get | set headroom.memory|headroom.cpu PERCENT
   scheduler [--once]
   advice [--json]
+  system --json
+  assist report [--json] [--names] | prepare [--runner ID] [--names] --json | parse FILE --json
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner ID] [--json]
   version [--json]
@@ -102,7 +104,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -219,6 +221,13 @@ func dispatch(g *Gate, args []string) (int, error) {
 		}
 		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", data.Queue.Status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)
 		fmt.Printf("Scheduling %s: %s\n", data.Scheduler.Mode, data.Scheduler.Reason)
+		if len(data.Scheduler.Hogs) > 0 {
+			fmt.Println("Low on resources. Using the most:")
+			for _, hog := range data.Scheduler.Hogs {
+				line := fmt.Sprintf("  %s: %.1f GiB, %.1f cores, processes %d. %s", hog.Name, float64(hog.MemoryBytes)/float64(GiB), hog.CPUCores, hog.Processes, hog.Suggestion)
+				fmt.Println(strings.TrimRight(line, " "))
+			}
+		}
 		for _, job := range data.Jobs {
 			context := job.Project
 			if job.Branch != "" {
@@ -292,6 +301,10 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return 0, nil
 	case "advice":
 		return 0, AdviceMain(g, rest, os.Stdout)
+	case "system":
+		return 0, SystemMain(g, rest, os.Stdout)
+	case "assist":
+		return 0, AssistMain(g, rest, os.Stdout)
 	case "settings":
 		return 0, SettingsMain(g, rest, os.Stdout)
 	case "priority":
