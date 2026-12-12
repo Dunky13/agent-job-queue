@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -66,6 +67,8 @@ func newAPIFixture(t *testing.T) *apiFixture {
 func (f *apiFixture) request(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	f.t.Helper()
 	r := httptest.NewRequest(method, "https://queue.local:8743"+path, strings.NewReader(body))
+	// Match the gateway's in-process form: origin-form URL, TLS state set.
+	r.URL = &url.URL{Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
 	if method == http.MethodPost {
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", "https://queue.local:8743")
