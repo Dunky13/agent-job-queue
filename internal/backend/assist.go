@@ -267,17 +267,17 @@ func assistExecutable(path string) bool {
 func assistPrepare(g *Gate, runnerID string, names bool) (wire.AssistPrepared, error) {
 	runners, registryErr := integrationRunners()
 	prepared := wire.AssistPrepared{Runners: []wire.AssistRunner{}}
-	var chosen *integrationRunner
-	for i, runner := range runners {
-		if _, _, e := assistCommandOf(runner); e != nil {
+	for _, runner := range runners {
+		command, preset, e := assistCommandOf(runner)
+		if e != nil {
 			continue
 		}
 		prepared.Runners = append(prepared.Runners, wire.AssistRunner{ID: runner.ID, Name: runner.Name})
-		if chosen == nil && (runnerID == "" || runner.ID == runnerID) {
-			chosen = &runners[i]
+		if prepared.Runner == "" && (runnerID == "" || runner.ID == runnerID) {
+			prepared.Command, prepared.Preset, prepared.Runner = command, preset, runner.ID
 		}
 	}
-	if chosen == nil {
+	if prepared.Runner == "" {
 		if runnerID != "" {
 			runner, e := integrationLookup(runnerID)
 			if e != nil {
@@ -291,10 +291,6 @@ func assistPrepare(g *Gate, runnerID string, names bool) (wire.AssistPrepared, e
 		}
 		return wire.AssistPrepared{}, errors.New("No harness can answer Ask agent: install Claude Code or Codex, or add an assistCommand to a runners.json entry")
 	}
-	command, preset, e := assistCommandOf(*chosen)
-	if e != nil {
-		return wire.AssistPrepared{}, e
-	}
 	report, groups, workloads, e := assistReport(g, names)
 	if e != nil {
 		return wire.AssistPrepared{}, e
@@ -303,7 +299,6 @@ func assistPrepare(g *Gate, runnerID string, names bool) (wire.AssistPrepared, e
 	if e != nil {
 		return wire.AssistPrepared{}, e
 	}
-	prepared.Command, prepared.Preset, prepared.Runner = command, preset, chosen.ID
 	prepared.Prompt, prepared.Revision, prepared.Groups, prepared.Workloads, prepared.Machine = prompt, report.Revision, groups, workloads, report.Machine
 	return prepared, nil
 }
