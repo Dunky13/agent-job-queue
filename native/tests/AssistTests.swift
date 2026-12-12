@@ -86,6 +86,16 @@ struct AssistTests {
         check(headroom == [.init(arguments: ["settings", "set", "headroom.memory", "25"]), .init(arguments: ["settings", "set", "headroom.cpu", "15"])],
               "headroom maps to settings set for each given percent")
         check((try? AssistApply.commands(result.suggestions[5], prepared: prepared, revision: revision)) == nil, "a note applies nothing")
+        // The card says what changes in the report's real names, never the harness's title.
+        let effects = result.suggestions.map { try? AssistApply.effect($0, prepared: prepared) }
+        let w1 = prepared.workloads["w1"]!.label
+        check(effects[0] == "Merge ‘\(g1.label)’ (\(g1.project)) into ‘\(g2.label)’ (\(g2.project))", "merge effect: \(effects[0] ?? "nil")")
+        check(effects[1] == "Split ‘\(w1)’ out of ‘\(g1.label)’ (\(g1.project))", "split effect: \(effects[1] ?? "nil")")
+        check(effects[2] == "Rename ‘\(g3.label)’ (\(g3.project)) to ‘Go tests’", "label effect: \(effects[2] ?? "nil")")
+        check(effects[3] == "Limit 3 → 2" && effects[4] == "Headroom memory 20% → 25%, CPU 10% → 15%" && effects[5] == nil, "settings effects: \(effects)")
+        check(AssistApply.confirmation(result.suggestions[0], prepared: prepared)?.action == "Share learning"
+              && AssistApply.confirmation(result.suggestions[1], prepared: prepared)?.message.contains(w1) == true
+              && AssistApply.confirmation(result.suggestions[2], prepared: prepared) == nil, "merge and split confirm as in Learning")
         var unknown = result.suggestions[0]
         unknown.groups = ["g1", "g99"]
         check((try? AssistApply.commands(unknown, prepared: prepared, revision: revision)) == nil, "an id outside the report applies nothing")
@@ -111,7 +121,7 @@ struct AssistTests {
         let slow = try script(directory, "slow-harness", "sleep 30 & sleep 30")
         let started = Date()
         let timeout = await failure { try await AssistHarness.run(AssistRun(command: [slow], prompt: Data()), timeout: 1, environment: environment) }
-        check(timeout?.contains("did not answer") == true && Date().timeIntervalSince(started) < 10, "a timeout stops the harness and its children: \(timeout ?? "none")")
+        check(timeout?.contains("did not answer") == true && Date().timeIntervalSince(started) < 3, "a timeout stops the harness and its children: \(timeout ?? "none")")
         let big = try script(directory, "big-harness", "head -c 2000000 /dev/zero; sleep 30")
         let overflow = await failure { try await AssistHarness.run(AssistRun(command: [big], prompt: Data()), timeout: 20, environment: environment) }
         check(overflow?.contains("1 MiB") == true, "oversized output stops the harness: \(overflow ?? "none")")
@@ -125,7 +135,13 @@ struct AssistTests {
         try await Task.sleep(for: .milliseconds(300))
         task.cancel()
         let stopStarted = Date()
-        check(await failure { try await task.value } != nil && Date().timeIntervalSince(stopStarted) < 10, "a stopped run ends")
+        check(await failure { try await task.value } != nil && Date().timeIntervalSince(stopStarted) < 3, "a stopped run ends")
+        // A harness that closes its output and keeps running still meets the deadline.
+        let quiet = try script(directory, "quiet-harness", "exec >&- 2>&-; sleep 30")
+        let quietStarted = Date()
+        let silent = await failure { try await AssistHarness.run(AssistRun(command: [quiet], prompt: Data()), timeout: 1, environment: environment) }
+        check(silent?.contains("did not answer") == true && Date().timeIntervalSince(quietStarted) < 3, "a closed-output harness is stopped at the deadline: \(silent ?? "none")")
+        check(AssistHarness.display(["/bin/h", "-p", "", "a b", "it's", "$(x)", "--x=y"]) == #"/bin/h -p '' 'a b' 'it'\''s' '$(x)' --x=y"#, "command display quotes unambiguously")
     }
 
     @MainActor

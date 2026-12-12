@@ -293,7 +293,7 @@ func TestAssistContractGolden(t *testing.T) {
 		t.Fatal(e)
 	}
 	claude, _ := integrationLookup("claude")
-	prepared := wire.AssistPrepared{Command: append([]string{"/usr/local/bin/claude"}, claude.assistPreset...), Groups: groups, Preset: true, Prompt: prompt, Revision: report.Revision,
+	prepared := wire.AssistPrepared{Command: append([]string{"/usr/local/bin/claude"}, claude.assistPreset...), Groups: groups, Machine: report.Machine, Preset: true, Prompt: prompt, Revision: report.Revision,
 		Runner: "claude", Runners: []wire.AssistRunner{{ID: "codex", Name: "Codex"}, {ID: "claude", Name: "Claude Code"}}, Workloads: workloads}
 	result, e := ParseAssistOutput([]byte(`{"version":1,"summary":"Two groups look alike.","suggestions":[
 		{"kind":"merge","title":"Share learning","rationale":"Same peak memory.","groups":["g1","g2"]},

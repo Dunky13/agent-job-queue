@@ -13,6 +13,8 @@ struct AssistRunner: Codable, Equatable, Sendable {
 
 struct AssistTarget: Codable, Equatable, Sendable {
     let id: String
+    let label: String
+    let project: String
     let memoryFloorBytes: Int64?
     let cpuFloorCores: Double?
 }
@@ -20,12 +22,21 @@ struct AssistTarget: Codable, Equatable, Sendable {
 struct AssistWorkItem: Codable, Equatable, Sendable {
     let family: String
     let group: String
+    let label: String
+}
+
+/// The settings Apply would change, as the report saw them.
+struct AssistMachine: Codable, Equatable, Sendable {
+    let limit: Int?
+    let headroomMemoryPercent: Int
+    let headroomCpuPercent: Int
 }
 
 /// What one Ask agent sends and how its short ids map back. The mapping never leaves the Mac.
 struct AssistPrepared: Codable, Equatable, Sendable {
     let command: [String]
     let groups: [String: AssistTarget]
+    let machine: AssistMachine
     let preset: Bool
     let prompt: String
     let revision: Int
@@ -74,22 +85,72 @@ extension QueueClient.Command {
 enum AssistApply {
     /// The existing operations one suggestion maps to. A note, or a short id the report
     /// did not hold, maps to none and throws.
-    static func commands(_ suggestion: AssistSuggestion, prepared: AssistPrepared, revision: Int) throws -> [QueueClient.Command] {
-        func group(_ index: Int) throws -> AssistTarget {
-            guard let ids = suggestion.groups, ids.indices.contains(index), let target = prepared.groups[ids[index]] else {
-                throw ClientError.message("This suggestion names a group the report did not include.")
-            }
-            return target
+    private static func group(_ suggestion: AssistSuggestion, _ index: Int, _ prepared: AssistPrepared) throws -> AssistTarget {
+        guard let ids = suggestion.groups, ids.indices.contains(index), let target = prepared.groups[ids[index]] else {
+            throw ClientError.message("This suggestion names a group the report did not include.")
         }
+        return target
+    }
+
+    private static func workload(_ suggestion: AssistSuggestion, _ prepared: AssistPrepared) throws -> AssistWorkItem {
+        guard let short = suggestion.workload, let item = prepared.workloads[short], item.group == suggestion.groups?.first else {
+            throw ClientError.message("This suggestion names a workload that is not in that group.")
+        }
+        return item
+    }
+
+    private static func name(_ target: AssistTarget) -> String {
+        target.project.isEmpty ? "‘\(target.label)’" : "‘\(target.label)’ (\(target.project))"
+    }
+
+    /// What Apply changes, in real names and values from the report, never the harness's own words.
+    static func effect(_ suggestion: AssistSuggestion, prepared: AssistPrepared) throws -> String {
+        switch suggestion.kind {
+        case "merge":
+            return "Merge \(name(try group(suggestion, 0, prepared))) into \(name(try group(suggestion, 1, prepared)))"
+        case "split":
+            let target = try group(suggestion, 0, prepared)
+            return "Split ‘\(try workload(suggestion, prepared).label)’ out of \(name(target))"
+        case "label":
+            let target = try group(suggestion, 0, prepared)
+            guard let label = suggestion.label else { throw ClientError.message("This suggestion has no name.") }
+            return "Rename \(name(target)) to ‘\(label)’"
+        case "limit":
+            guard let limit = suggestion.limit else { throw ClientError.message("This suggestion has no limit.") }
+            return "Limit \(prepared.machine.limit.map(String.init) ?? "none") → \(limit)"
+        case "headroom":
+            let parts = [suggestion.memoryPercent.map { "memory \(prepared.machine.headroomMemoryPercent)% → \($0)%" },
+                         suggestion.cpuPercent.map { "CPU \(prepared.machine.headroomCpuPercent)% → \($0)%" }].compactMap { $0 }
+            guard !parts.isEmpty else { throw ClientError.message("This suggestion has no headroom.") }
+            return "Headroom " + parts.joined(separator: ", ")
+        default:
+            throw ClientError.message("A note is for reading; there is nothing to apply.")
+        }
+    }
+
+    /// The confirmation Learning asks for the same change; nil for kinds Learning applies directly.
+    static func confirmation(_ suggestion: AssistSuggestion, prepared: AssistPrepared) -> (title: String, message: String, action: String)? {
+        switch suggestion.kind {
+        case "merge":
+            guard let from = try? group(suggestion, 0, prepared), let into = try? group(suggestion, 1, prepared) else { return nil }
+            return ("Share learning?", "Move ‘\(from.label)’'s job families into ‘\(into.label)’. Their future predictions will share conservative learning. Commands and exact-variant success counts stay independent.", "Share learning")
+        case "split":
+            guard let item = try? workload(suggestion, prepared) else { return nil }
+            return ("Ungroup this workload?", "Move ‘\(item.label)’ to its own group with all of its variants and measurements. It will stay excluded from automatic grouping. Active jobs continue.", "Ungroup workload")
+        default:
+            return nil
+        }
+    }
+
+    static func commands(_ suggestion: AssistSuggestion, prepared: AssistPrepared, revision: Int) throws -> [QueueClient.Command] {
+        func group(_ index: Int) throws -> AssistTarget { try Self.group(suggestion, index, prepared) }
         switch suggestion.kind {
         case "merge":
             let (from, into) = (try group(0), try group(1))
             return [.profilesChange("merge", from.id, payload: try JSONEncoder().encode(AssistMerge(revision: revision, targetId: into.id)))]
         case "split":
             let target = try group(0)
-            guard let short = suggestion.workload, let item = prepared.workloads[short], item.group == suggestion.groups?.first else {
-                throw ClientError.message("This suggestion names a workload that is not in that group.")
-            }
+            let item = try workload(suggestion, prepared)
             return [.profilesChange("split", target.id, payload: try JSONEncoder().encode(AssistSplit(revision: revision, family: item.family)))]
         case "label":
             let target = try group(0)
@@ -126,6 +187,14 @@ enum AssistHarness {
         var pid: pid_t = 0
         var cancelled = false
         func kill() { lock.withLock { if pid > 0 { _ = Darwin.kill(-pid, SIGKILL) } } }
+    }
+
+    /// The command as one line a shell would read back to the same argv.
+    static func display(_ command: [String]) -> String {
+        command.map { argument in
+            let plain = !argument.isEmpty && argument.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_./:=@%+,".unicodeScalars.contains($0)) }
+            return plain ? argument : "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }.joined(separator: " ")
     }
 
     /// A new directory only this user can open, under the user's private temporary directory.
@@ -200,11 +269,20 @@ enum AssistHarness {
                 state.lock.withLock { state.errors = Data((state.errors + chunk).suffix(errorLimit)) }
             }
         }
-        let timedOut = group.wait(timeout: .now() + timeout) == .timedOut
+        func exited(by deadline: DispatchTime) -> Bool {
+            while process.isRunning {
+                if DispatchTime.now() >= deadline { return false }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            return true
+        }
+        // One deadline for the pipes and the process: a harness can close its output and keep running.
+        let deadline = DispatchTime.now() + timeout
+        let timedOut = group.wait(timeout: deadline) == .timedOut || !exited(by: deadline)
         if timedOut { state.kill() }
         // shortcut: a grandchild that left the process group can hold a pipe open; stop waiting after 5 s.
         _ = group.wait(timeout: .now() + 5)
-        process.waitUntilExit()
+        guard exited(by: .now() + 5) else { throw ClientError.message("The harness could not be stopped.") }
         return try state.lock.withLock {
             if state.cancelled { throw CancellationError() }
             if timedOut { throw ClientError.message("The harness did not answer within \(Int(timeout / 60)) minutes and was stopped.") }
@@ -363,6 +441,17 @@ struct AssistButton: View {
 
 struct AssistSheet: View {
     @ObservedObject var store: AssistStore
+    @State private var confirming: Int?
+
+    private func confirmOrApply(_ index: Int, _ suggestion: AssistSuggestion) {
+        guard let prepared = store.prepared, AssistApply.confirmation(suggestion, prepared: prepared) != nil else { return store.apply(index) }
+        confirming = index
+    }
+
+    private var confirmation: (title: String, message: String, action: String)? {
+        guard let confirming, let prepared = store.prepared, let suggestion = store.result?.suggestions[safe: confirming] else { return nil }
+        return AssistApply.confirmation(suggestion, prepared: prepared)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space3) {
@@ -387,12 +476,21 @@ struct AssistSheet: View {
                 Spacer()
                 if store.phase == .running { Button("Stop") { store.stop() } }
                 Button("Close") { store.close() }.keyboardShortcut(.cancelAction)
-                Button("Send") { store.send() }.keyboardShortcut(.defaultAction)
+                // Once answers show, Return must not ask again.
+                Button("Send") { store.send() }.keyboardShortcut(store.result == nil ? .defaultAction : nil)
                     .disabled(store.phase != .idle || store.prepared == nil)
             }
         }
         .padding(Theme.space5)
         .frame(width: 680, height: 640)
+        .alert(confirmation?.title ?? "Confirm change", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
+            if let confirmation, let index = confirming {
+                Button(confirmation.action) { store.apply(index) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: confirmation?.message ?? "")
+        }
     }
 
     @ViewBuilder private func consent(_ prepared: AssistPrepared) -> some View {
@@ -403,7 +501,7 @@ struct AssistSheet: View {
             .disabled(store.phase != .idle)
         }
         Text("Command").font(.headline)
-        Text(verbatim: prepared.command.map { $0.isEmpty || $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " "))
+        Text(verbatim: AssistHarness.display(prepared.command))
             .font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             .padding(Theme.space2).background(RoundedRectangle(cornerRadius: Theme.radiusS).fill(.quaternary.opacity(0.6)))
         if !prepared.preset {
@@ -424,16 +522,26 @@ struct AssistSheet: View {
         if !result.summary.isEmpty { Text(verbatim: result.summary).font(.callout).textSelection(.enabled) }
         if result.suggestions.isEmpty { Text("No suggestions.").font(.callout).foregroundStyle(Theme.secondary) }
         ForEach(Array(result.suggestions.enumerated()), id: \.offset) { index, suggestion in
+            let effect = suggestion.kind == "note" || store.prepared == nil ? nil
+                : Result { try AssistApply.effect(suggestion, prepared: store.prepared!) }
             VStack(alignment: .leading, spacing: Theme.space1) {
                 HStack(alignment: .firstTextBaseline) {
                     TagChip(text: suggestion.kind)
-                    Text(verbatim: suggestion.title).font(.callout.weight(.medium))
+                    // The change itself, from the report's names; the harness's title only says why.
+                    switch effect {
+                    case .success(let text): Text(verbatim: text).font(.callout.weight(.medium))
+                    case .failure(let error): Text(verbatim: error.localizedDescription).font(.callout.weight(.medium)).foregroundStyle(Theme.red)
+                    case nil: Text(verbatim: suggestion.title).font(.callout.weight(.medium))
+                    }
                     Spacer()
-                    if suggestion.kind != "note" {
-                        Button("Apply") { store.apply(index) }
+                    if case .success(let text) = effect {
+                        Button { confirmOrApply(index, suggestion) } label: { Label("Apply", systemImage: "checkmark.circle") }
                             .disabled(store.phase != .idle || store.applied(index))
+                            .help(text)
+                            .accessibilityLabel("Apply suggestion \(index + 1): \(text)")
                     }
                 }
+                if effect != nil { Text(verbatim: suggestion.title).font(.caption.weight(.medium)) }
                 Text(verbatim: suggestion.rationale).font(.caption).foregroundStyle(Theme.secondary).textSelection(.enabled)
                 Text(verbatim: "Source: \(store.runnerName)").font(.caption2).foregroundStyle(Theme.secondary)
                 if let outcome = store.outcomes[index] {
