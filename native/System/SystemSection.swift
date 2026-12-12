@@ -7,6 +7,7 @@ struct SystemSection: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.space4) {
+                AssistButton().frame(maxWidth: .infinity, alignment: .trailing)
                 if let scheduler = store.snapshot?.scheduler {
                     card("Resources", subtitle: scheduler.summary) {
                         if let host = scheduler.host {

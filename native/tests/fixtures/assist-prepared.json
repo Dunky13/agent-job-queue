@@ -1,0 +1,60 @@
+{
+  "command": [
+    "/usr/local/bin/claude",
+    "-p",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--permission-mode",
+    "dontAsk",
+    "--no-session-persistence",
+    "--output-format",
+    "text"
+  ],
+  "groups": {
+    "g1": {
+      "cpuFloorCores": null,
+      "id": "f97afbfdef8d14d43df56a14d62381764e707a3b377378e99aaf883acd05dd59",
+      "memoryFloorBytes": null
+    },
+    "g2": {
+      "cpuFloorCores": null,
+      "id": "f679acdc66029181c64351f0282ee3ea676b870902cd7054738354a5065bbcc3",
+      "memoryFloorBytes": null
+    },
+    "g3": {
+      "cpuFloorCores": null,
+      "id": "d1232c13292b2017d23085d7b4e7c701e62d7cbbcac7b5a3078fe688fb4256a8",
+      "memoryFloorBytes": null
+    }
+  },
+  "preset": true,
+  "prompt": "You are helping tune Agent Queue, a macOS queue that runs heavy developer jobs, such as builds and tests, for many parallel AI agents. It learns each workload's memory and CPU use and groups similar workloads so they share estimates. A parallel limit and a headroom (the share of memory and CPU kept free for other apps) bound how many jobs run at once.\n\nRead the report below and suggest at most 20 changes that would cut waiting, memory pressure or wrong estimates. Use only the short ids in the report. Do not use tools or read files; answer from the report alone. The operator reviews each suggestion and applies it by hand.\n\nAnswer with exactly one JSON object and nothing else:\n{\"version\": 1, \"summary\": \"...\", \"suggestions\": [{\"kind\": \"...\", \"title\": \"...\", \"rationale\": \"...\"}]}\n\nEach kind adds exactly these fields:\n- merge: \"groups\": [from, into]. Two groups whose workloads behave alike share learning.\n- split: \"groups\": [group], \"workload\": a workload id of that group. Separates a workload that behaves differently.\n- label: \"groups\": [group], \"label\": a clearer name of 1 to 120 characters.\n- limit: \"limit\": the parallel limit, 1 to 8.\n- headroom: \"memoryPercent\", \"cpuPercent\" or both, each 5 to 50.\n- note: no extra field. An observation for the operator.\nA title has at most 120 characters, a rationale 1000 and the summary 2000.\n\nReport:\n{\n  \"advice\": {\n    \"action\": \"keep\",\n    \"limit\": null,\n    \"otherAppsPressure\": false,\n    \"reason\": \"The limit fits.\",\n    \"signals\": {\n      \"finishedJobs\": 0,\n      \"fullShare\": 0,\n      \"kills\": 0,\n      \"minutesAtLimit\": 0,\n      \"otherPressureShare\": 0,\n      \"queueKills\": 0,\n      \"queuePressureShare\": 0,\n      \"waitSeconds\": 0\n    }\n  },\n  \"groups\": [\n    {\n      \"confidence\": \"low\",\n      \"cpuFloorCores\": null,\n      \"id\": \"g1\",\n      \"incompleteCount\": 0,\n      \"label\": \"group-1\",\n      \"memoryFloorBytes\": null,\n      \"operation\": \"build\",\n      \"peakCpuCores\": 1,\n      \"peakMemoryBytes\": 3221225472,\n      \"project\": \"project-1\",\n      \"significantFeatures\": [],\n      \"successCount\": 4,\n      \"tool\": \"other\",\n      \"workloadCount\": 1,\n      \"workloads\": [\n        {\n          \"features\": [],\n          \"id\": \"w1\",\n          \"incompleteCount\": 0,\n          \"label\": \"workload-1\",\n          \"peakCpuCores\": 1,\n          \"peakMemoryBytes\": 3221225472,\n          \"successCount\": 4\n        }\n      ]\n    },\n    {\n      \"confidence\": \"low\",\n      \"cpuFloorCores\": null,\n      \"id\": \"g2\",\n      \"incompleteCount\": 0,\n      \"label\": \"group-2\",\n      \"memoryFloorBytes\": null,\n      \"operation\": \"tests\",\n      \"peakCpuCores\": 1,\n      \"peakMemoryBytes\": 2147483648,\n      \"project\": \"project-2\",\n      \"significantFeatures\": [],\n      \"successCount\": 3,\n      \"tool\": \"go\",\n      \"workloadCount\": 1,\n      \"workloads\": [\n        {\n          \"features\": [],\n          \"id\": \"w2\",\n          \"incompleteCount\": 0,\n          \"label\": \"workload-2\",\n          \"peakCpuCores\": 1,\n          \"peakMemoryBytes\": 2147483648,\n          \"successCount\": 3\n        }\n      ]\n    },\n    {\n      \"confidence\": \"low\",\n      \"cpuFloorCores\": null,\n      \"id\": \"g3\",\n      \"incompleteCount\": 0,\n      \"label\": \"group-3\",\n      \"memoryFloorBytes\": null,\n      \"operation\": \"other\",\n      \"peakCpuCores\": 1,\n      \"peakMemoryBytes\": 1073741824,\n      \"project\": \"project-2\",\n      \"significantFeatures\": [],\n      \"successCount\": 2,\n      \"tool\": \"other\",\n      \"workloadCount\": 1,\n      \"workloads\": [\n        {\n          \"features\": [],\n          \"id\": \"w3\",\n          \"incompleteCount\": 0,\n          \"label\": \"workload-3\",\n          \"peakCpuCores\": 1,\n          \"peakMemoryBytes\": 1073741824,\n          \"successCount\": 2\n        }\n      ]\n    }\n  ],\n  \"hogs\": [\n    {\n      \"category\": \"ides\",\n      \"cpuCores\": 1,\n      \"memoryBytes\": 4294967296,\n      \"processes\": 5\n    }\n  ],\n  \"machine\": {\n    \"cpuCores\": 10,\n    \"headroomCpuPercent\": 10,\n    \"headroomMemoryPercent\": 20,\n    \"limit\": 3,\n    \"memoryBytes\": 34359738368,\n    \"mode\": \"adaptive\"\n  },\n  \"names\": false,\n  \"revision\": 1,\n  \"version\": 1\n}\n",
+  "revision": 1,
+  "runner": "claude",
+  "runners": [
+    {
+      "id": "codex",
+      "name": "Codex"
+    },
+    {
+      "id": "claude",
+      "name": "Claude Code"
+    }
+  ],
+  "workloads": {
+    "w1": {
+      "family": "f97afbfdef8d14d43df56a14d62381764e707a3b377378e99aaf883acd05dd59",
+      "group": "g1"
+    },
+    "w2": {
+      "family": "f679acdc66029181c64351f0282ee3ea676b870902cd7054738354a5065bbcc3",
+      "group": "g2"
+    },
+    "w3": {
+      "family": "d1232c13292b2017d23085d7b4e7c701e62d7cbbcac7b5a3078fe688fb4256a8",
+      "group": "g3"
+    }
+  }
+}
