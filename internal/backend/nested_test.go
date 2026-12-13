@@ -30,7 +30,7 @@ func TestRealDaemonNestedRunInsideAQueuedJobRunsInline(t *testing.T) {
 	if !strings.Contains(out, "inner "+token) || !strings.Contains(out, "running this command inline in its slot") {
 		t.Fatalf("nested output: %q", out)
 	}
-	if readText(t, filepath.Join(f.root, "lane.code")) != "2\n" {
+	if readText(t, filepath.Join(f.root, "lane.code")) != "125\n" {
 		t.Fatal("a nested lane run must be refused")
 	}
 	if len(f.taskIDs()) != 1 {

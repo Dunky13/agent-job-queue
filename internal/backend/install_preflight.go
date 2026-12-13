@@ -60,7 +60,7 @@ type installOptions struct {
 
 func installParseOptions(args []string) (installOptions, error) {
 	options := installOptions{}
-	usage := errors.New("Usage: agent-heavy install --app-bundle ABSOLUTE_APP_PATH [--preflight --json | --recover ACTION [--job-id ID] | --repair-and-continue | --unregister-services]")
+	usage := usageError("Usage: agent-heavy install --app-bundle ABSOLUTE_APP_PATH [--preflight --json | --recover ACTION [--job-id ID] | --repair-and-continue | --unregister-services]")
 	if len(args) < 2 || args[0] != "--app-bundle" || !integrationValidPath(args[1]) || filepath.Clean(args[1]) != args[1] {
 		return options, usage
 	}

@@ -154,8 +154,7 @@ func runNested(g *Gate, argv []string, lane, active string) (int, error) {
 		return 125, errors.New("Nested agent-heavy outside a running queued job's process group would deadlock or bypass the queue; wrap the outer command once")
 	}
 	if lane != "" {
-		fmt.Fprintf(os.Stderr, "agent-heavy: a command inside a queued job cannot take lane %q, because lanes protect exclusive resources; no command was run\n", lane)
-		return laneExitUsage, nil
+		return 125, fmt.Errorf("A command inside a queued job cannot take lane %q, because lanes protect exclusive resources; no command was run", lane)
 	}
 	cwd, err := os.Getwd()
 	if err != nil {

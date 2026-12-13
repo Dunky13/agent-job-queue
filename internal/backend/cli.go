@@ -79,8 +79,10 @@ func Main(args []string) int {
 	code, err := dispatch(g, args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
+		// run and wait return the wrapped command's status, and many tools exit
+		// 2, so their own usage errors keep 125.
 		var usage usageError
-		if errors.As(err, &usage) {
+		if errors.As(err, &usage) && args[0] != "run" && args[0] != "wait" {
 			return exitUsage
 		}
 		return 125
@@ -88,8 +90,9 @@ func Main(args []string) int {
 	return code
 }
 
-// exitUsage is the status for a command line the CLI cannot parse, as for lane
-// and plugins commands, so callers can tell it from 125, a queue failure.
+// exitUsage is the status for a command line an admin command cannot parse, as
+// for lane, plugins, agents and install, so callers can tell it from 125, a
+// queue failure. run and wait keep 125 (see Main).
 const exitUsage = 2
 
 // usageError is a command line the CLI cannot parse.

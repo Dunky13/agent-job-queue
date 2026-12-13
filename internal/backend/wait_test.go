@@ -49,10 +49,15 @@ func TestRealDaemonWaitReattachesToARunningAndAFinishedJob(t *testing.T) {
 	if out := f.cli("wait", id).wait(t, 7); out != "early\nlate\n" {
 		t.Fatalf("output of the finished job: %q", out)
 	}
-	// A command line the CLI cannot parse exits 2, unlike a queue failure.
-	for _, args := range [][]string{{"wait"}, {"wait", "x"}, {"wait", "1", "2"}, {"status", "--yaml"}, {"limit"}} {
-		if usage := f.cli(args...); usage.wait(t, exitUsage) != "" || !strings.Contains(usage.errors.String(), "agent-heavy: ") {
-			t.Fatalf("%v: %q", args, usage.errors.String())
+	// An admin command line the CLI cannot parse exits 2, unlike a queue
+	// failure. run and wait return the wrapped command's status, and many tools
+	// exit 2, so their own usage errors keep 125.
+	for _, test := range []struct {
+		args []string
+		code int
+	}{{[]string{"status", "--yaml"}, exitUsage}, {[]string{"limit"}, exitUsage}, {[]string{"cancel", "x"}, exitUsage}, {[]string{"wait"}, 125}, {[]string{"wait", "x"}, 125}, {[]string{"wait", "1", "2"}, 125}, {[]string{"run", "--label"}, 125}, {[]string{"run", "--"}, 125}} {
+		if usage := f.cli(test.args...); usage.wait(t, test.code) != "" || !strings.Contains(usage.errors.String(), "agent-heavy: ") {
+			t.Fatalf("%v: %q", test.args, usage.errors.String())
 		}
 	}
 	if missing := f.cli("wait", "999"); missing.wait(t, 125) != "" || !strings.Contains(missing.errors.String(), "does not exist") {
