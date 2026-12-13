@@ -151,14 +151,7 @@ jobs:
           retention-days: 90
       - name: Collect notarytool crash reports
         if: failure()
-        run: |
-          mkdir -p "$RUNNER_TEMP/notarytool-crash-reports"
-          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f -name '*notarytool*' \
-            -exec cp {} "$RUNNER_TEMP/notarytool-crash-reports/" \; 2>/dev/null || true
-          # Crash reports record threads and loaded images, never key bytes; drop any file that somehow carries key material.
-          for report in "$RUNNER_TEMP"/notarytool-crash-reports/*; do
-            if grep -qE 'PRIVATE KEY|PKCS12|BEGIN ' "$report"; then rm -f "$report"; fi
-          done
+        run: scripts/notarytool-crash-reports.sh "$HOME/Library/Logs/DiagnosticReports" "$RUNNER_TEMP/notarytool-crash-reports"
       - name: Retain notarytool crash reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

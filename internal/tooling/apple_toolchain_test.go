@@ -81,3 +81,37 @@ notarytool\ --version) [ "$TOOLCHAIN_TEST_VARIANT" != 'notary error' ] || exit 4
 		})
 	}
 }
+
+func TestNotarytoolCrashReportsKeepOnlyCheckedReports(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can read the unreadable fixture")
+	}
+	source, destination := t.TempDir(), filepath.Join(t.TempDir(), "reports")
+	for name, body := range map[string]string{
+		"notarytool-2026-12-13.ips": "crash thread 0", "notarytool-key.ips": "-----BEGIN " + "PRIVATE KEY-----",
+		"notarytool-unreadable.ips": "crash thread 0", "xcodebuild-2026-12-13.ips": "crash thread 0",
+	} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(source, "notarytool-unreadable.ips"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(source, "notarytool-2026-12-13.ips"), filepath.Join(source, "notarytool-link.ips")); err != nil {
+		t.Fatal(err)
+	}
+	script, _ := filepath.Abs("../../scripts/notarytool-crash-reports.sh")
+	if output, err := exec.Command("/bin/bash", script, source, destination).CombinedOutput(); err != nil {
+		t.Fatalf("collection failed: %v: %s", err, output)
+	}
+	entries, err := os.ReadDir(destination)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "notarytool-2026-12-13.ips" {
+		t.Fatalf("only the readable report without key material may be kept: %v %v", entries, err)
+	}
+	// A runner without crash reports yields an empty artifact directory, not a failure.
+	if output, err := exec.Command("/bin/bash", script, filepath.Join(source, "missing"), filepath.Join(t.TempDir(), "none")).CombinedOutput(); err != nil {
+		t.Fatalf("missing source failed: %v: %s", err, output)
+	}
+}

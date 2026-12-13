@@ -77,7 +77,9 @@ the following secrets there, with no repository-scoped Apple secret copies:
 - `APPLE_NOTARY_KEY_P8`: the App Store Connect team API private key.
 
 Its non-secret variables are `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`,
-`APPLE_NOTARY_KEY_ID`, and `APPLE_NOTARY_ISSUER_ID`. Optional
+`APPLE_NOTARY_KEY_ID` (exactly ten characters, as App Store Connect issues
+them; packaging rejects any other length before signing), and
+`APPLE_NOTARY_ISSUER_ID`. Optional
 `APPLE_NOTARY_TIMEOUT` defaults to `20m` per submission. The signing job has a
 60-minute outer budget for two submissions and packaging. This is a bounded
 wait, not a claim about Apple's turnaround time.
@@ -323,6 +325,18 @@ after publication. An existing identical public release is verified read-only;
 a conflicting draft, tag or asset fails closed. Unfinished provider uploads are
 retained for explicit reconciliation. Pages delivery remains a separate
 exact-build gate that deploys through GitHub Pages and commits nothing to `main`.
+
+A build that is no longer the head of `main` when it reaches publication is
+skipped, not published. GitHub refuses `GITHUB_TOKEN` tag creation on a commit
+whose `.github/workflows` matches no branch head (HTTP 403 "Resource not
+accessible by integration"), and the token cannot be granted the `workflows`
+permission that would allow it. Before any write, when the build's tag does not
+exist yet, `distribution-publish.sh` checks that the commit is still the head of
+`main`. If it is not, the script prints a notice, writes `published=false` to
+the job output and exits successfully. The `delivery` job runs only when
+`needs.publish.outputs.published == 'true'`, so no feed is built for an
+unpublished build. The newer main build publishes once its CI passes. A failed
+head lookup fails the job before any write.
 
 ## Local use
 

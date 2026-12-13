@@ -281,7 +281,7 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 	signing := workflow.Jobs["notarize"]
 	// Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID; notarytool alone runs from Xcode 26.x.
 	if !regexp.MustCompile(`^/Applications/Xcode_26(\.[0-9]+)*\.app/Contents/Developer$`).MatchString(signing.Env["NOTARY_DEVELOPER_DIR"]) ||
-		signing.Env["NOTARY_DEVELOPER_DIR"] == signing.Env["DEVELOPER_DIR"] || !strings.HasPrefix(signing.Env["EXPECTED_NOTARYTOOL_VERSION"], "1.1") {
+		signing.Env["NOTARY_DEVELOPER_DIR"] == signing.Env["DEVELOPER_DIR"] || signing.Env["EXPECTED_NOTARYTOOL_VERSION"] != "1.1.0" {
 		t.Fatalf("notarytool must run from a pinned Xcode 26.x, separate from the build Xcode: %v", signing.Env)
 	}
 	if signing.If != "" || signing.Environment != "apple-signing" || signing.Permissions["actions"] != "read" {
