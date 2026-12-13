@@ -19,6 +19,10 @@ swift=$(xcrun swift --version)
 go_version=$(go version)
 notarytool=$(xcrun notarytool --version)
 # Older notarytool builds trap before returning a submission ID (ADR 0010 amendment).
+if [[ -n ${MINIMUM_NOTARYTOOL_VERSION:-} && ! ${notarytool%% *} =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+  printf 'Apple toolchain selection failed: notarytool printed no version: %s\n' "$notarytool" >&2
+  exit 1
+fi
 if [[ -n ${MINIMUM_NOTARYTOOL_VERSION:-} && $(printf '%s\n%s\n' "$MINIMUM_NOTARYTOOL_VERSION" "${notarytool%% *}" | sort -V | head -n1) != "$MINIMUM_NOTARYTOOL_VERSION" ]]; then
   printf 'Apple toolchain selection failed: notarytool=%s, expected at least %s.\n' "$notarytool" "$MINIMUM_NOTARYTOOL_VERSION" >&2
   exit 1

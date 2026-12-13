@@ -24,6 +24,57 @@ func readWorkflow(t *testing.T, name string, target any) {
 	}
 }
 
+func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
+	type job struct {
+		Env      map[string]string
+		Needs    []string
+		Timeout  int `yaml:"timeout-minutes"`
+		Strategy struct {
+			Matrix struct{ OS []string }
+		}
+		Steps []struct{ Run, Uses string }
+	}
+	var ci, release struct{ Jobs map[string]job }
+	readWorkflow(t, "ci.yml", &ci)
+	readWorkflow(t, "distribution.yml", &release)
+	// The app targets macOS 15, so the shipped app is verified there, not only on the build OS.
+	macos15 := []string{"macos-15", "macos-15-intel"}
+	if !slices.Equal(release.Jobs["notarized-tests"].Strategy.Matrix.OS, macos15) {
+		t.Errorf("notarized-tests must run on the macOS 15 labels: %v", release.Jobs["notarized-tests"].Strategy.Matrix.OS)
+	}
+	compat := ci.Jobs["app-macos-15"]
+	installer := false
+	for _, step := range compat.Steps {
+		installer = installer || strings.Contains(step.Run, "scripts/test-installer.sh")
+	}
+	if !slices.Equal(compat.Strategy.Matrix.OS, macos15) || !slices.Equal(compat.Needs, []string{"app"}) || compat.Timeout != 20 || !installer {
+		t.Errorf("app-macos-15 must run the app artifact's installer test on macOS 15 within 20 minutes: %+v", compat)
+	}
+	// Every job that builds with Xcode shares one pin, and the app job also proves notarytool.
+	app := ci.Jobs["app"].Env
+	if app["MINIMUM_NOTARYTOOL_VERSION"] != "1.1.0" || app["DEVELOPER_DIR"] == "" {
+		t.Errorf("app must pin Xcode and require notarytool 1.1.0 or newer: %v", app)
+	}
+	for _, name := range []string{"native-tests"} {
+		env := ci.Jobs[name].Env
+		toolchain := false
+		for _, step := range ci.Jobs[name].Steps {
+			toolchain = toolchain || strings.Contains(step.Run, "scripts/apple-toolchain.sh")
+		}
+		for _, key := range []string{"DEVELOPER_DIR", "EXPECTED_XCODE_VERSION", "EXPECTED_XCODE_BUILD"} {
+			if env[key] != app[key] {
+				t.Errorf("%s must share app's %s: %q vs %q", name, key, env[key], app[key])
+			}
+		}
+		if !toolchain {
+			t.Errorf("%s must verify the selected Xcode with scripts/apple-toolchain.sh", name)
+		}
+	}
+	if release.Jobs["notarize"].Env["DEVELOPER_DIR"] != app["DEVELOPER_DIR"] {
+		t.Error("notarize must build with the same Xcode as the app job")
+	}
+}
+
 func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {
