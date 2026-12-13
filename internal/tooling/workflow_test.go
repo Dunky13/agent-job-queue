@@ -26,13 +26,18 @@ func readWorkflow(t *testing.T, name string, target any) {
 
 func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
 	type job struct {
+		RunsOn   string `yaml:"runs-on"`
 		Env      map[string]string
 		Needs    []string
 		Timeout  int `yaml:"timeout-minutes"`
 		Strategy struct {
-			Matrix struct{ OS []string }
+			FailFast *bool `yaml:"fail-fast"`
+			Matrix   struct{ OS []string }
 		}
-		Steps []struct{ Run, Uses string }
+		Steps []struct {
+			Run, Uses string
+			With      map[string]string
+		}
 	}
 	var ci, release struct{ Jobs map[string]job }
 	readWorkflow(t, "ci.yml", &ci)
@@ -42,36 +47,45 @@ func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
 	if !slices.Equal(release.Jobs["notarized-tests"].Strategy.Matrix.OS, macos15) {
 		t.Errorf("notarized-tests must run on the macOS 15 labels: %v", release.Jobs["notarized-tests"].Strategy.Matrix.OS)
 	}
+	// test-installer.sh exits 0 without an archive argument, so the step must pass the app's zip.
 	compat := ci.Jobs["app-macos-15"]
-	installer := false
+	installer, downloads := false, false
 	for _, step := range compat.Steps {
-		installer = installer || strings.Contains(step.Run, "scripts/test-installer.sh")
+		installer = installer || strings.Contains(step.Run, `scripts/test-installer.sh "dist/Agent-Queue-$(cat VERSION)-universal.zip"`)
+		downloads = downloads || (strings.HasPrefix(step.Uses, "actions/download-artifact@") &&
+			step.With["name"] == "${{ needs.app.outputs.artifact_name }}" && step.With["path"] == "dist")
 	}
-	if !slices.Equal(compat.Strategy.Matrix.OS, macos15) || !slices.Equal(compat.Needs, []string{"app"}) || compat.Timeout != 20 || !installer {
-		t.Errorf("app-macos-15 must run the app artifact's installer test on macOS 15 within 20 minutes: %+v", compat)
+	if !slices.Equal(compat.Strategy.Matrix.OS, macos15) || compat.RunsOn != "${{ matrix.os }}" || !slices.Equal(compat.Needs, []string{"app"}) ||
+		compat.Timeout != 20 || compat.Strategy.FailFast == nil || *compat.Strategy.FailFast || !installer || !downloads {
+		t.Errorf("app-macos-15 must install-test the app artifact's zip on every macOS 15 label within 20 minutes: %+v", compat)
 	}
 	// Every job that builds with Xcode shares one pin, and the app job also proves notarytool.
 	app := ci.Jobs["app"].Env
-	if app["MINIMUM_NOTARYTOOL_VERSION"] != "1.1.0" || app["DEVELOPER_DIR"] == "" {
+	if app["MINIMUM_NOTARYTOOL_VERSION"] != "1.1.0" || app["DEVELOPER_DIR"] == "" || app["EXPECTED_XCODE_VERSION"] == "" || app["EXPECTED_XCODE_BUILD"] == "" {
 		t.Errorf("app must pin Xcode and require notarytool 1.1.0 or newer: %v", app)
 	}
 	for _, name := range []string{"native-tests"} {
 		env := ci.Jobs[name].Env
-		toolchain := false
-		for _, step := range ci.Jobs[name].Steps {
-			toolchain = toolchain || strings.Contains(step.Run, "scripts/apple-toolchain.sh")
-		}
 		for _, key := range []string{"DEVELOPER_DIR", "EXPECTED_XCODE_VERSION", "EXPECTED_XCODE_BUILD"} {
 			if env[key] != app[key] {
 				t.Errorf("%s must share app's %s: %q vs %q", name, key, env[key], app[key])
 			}
 		}
-		if !toolchain {
-			t.Errorf("%s must verify the selected Xcode with scripts/apple-toolchain.sh", name)
-		}
 	}
 	if release.Jobs["notarize"].Env["DEVELOPER_DIR"] != app["DEVELOPER_DIR"] {
 		t.Error("notarize must build with the same Xcode as the app job")
+	}
+	// apple-toolchain.sh records the Go version, so every job that runs it needs Go installed first.
+	for workflow, jobs := range map[string]map[string]job{"ci.yml": ci.Jobs, "distribution.yml": release.Jobs} {
+		for name, definition := range jobs {
+			goReady := false
+			for _, step := range definition.Steps {
+				goReady = goReady || strings.HasPrefix(step.Uses, "actions/setup-go@")
+				if strings.Contains(step.Run, "scripts/apple-toolchain.sh") && !goReady {
+					t.Errorf("%s job %s runs apple-toolchain.sh before a setup-go step", workflow, name)
+				}
+			}
+		}
 	}
 }
 

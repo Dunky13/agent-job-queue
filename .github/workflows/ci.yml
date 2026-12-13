@@ -227,6 +227,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # apple-toolchain.sh records the Go version, so Go must be on PATH.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-native-tests-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-native-tests-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-native-tests-
       - name: Verify the selected Xcode
         run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
       - name: Native regression tests
@@ -255,6 +270,14 @@ jobs:
             ${{ runner.temp }}/bootstrap-ui/**/verification.json
           if-no-files-found: error
           retention-days: 14
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   web-tests:
     name: Web tests

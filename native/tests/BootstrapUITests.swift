@@ -21,6 +21,14 @@ final class BootstrapFixtureApplication: NSApplication {
     }
 }
 
+// Names the last completed check for the off-main deadline, which cannot read main-actor state.
+final class BootstrapFixtureProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = "launch"
+    func record(_ name: String) { lock.withLock { last = name } }
+    var latest: String { lock.withLock { last } }
+}
+
 // A distinct process with a disposable HOME drives the real delegate and window.
 // Setup is an injected closure; normal startup uses --fixture throughout.
 @MainActor
@@ -30,12 +38,20 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
     private var pictures: [(String, Data)] = []
     private let output: URL
     private let temporary: URL
+    private let progress = BootstrapFixtureProgress()
 
     init(output: URL, temporary: URL) { self.output = output; self.temporary = temporary }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let watchdog = Timer(timeInterval: 45, target: self, selector: #selector(timedOut(_:)), userInfo: nil, repeats: false)
         RunLoop.main.add(watchdog, forMode: .common)
+        // The timer above cannot fire while the main thread is blocked (a stuck render or
+        // AppKit wait), so a second deadline off the main thread fails loudly instead.
+        let progress = progress
+        DispatchQueue.global().asyncAfter(deadline: .now() + 50) {
+            FileHandle.standardError.write(Data("Bootstrap UI fixture blocked the main thread past its deadline. Last passed check: \(progress.latest)\n".utf8))
+            _exit(EXIT_FAILURE)
+        }
         Task {
             do {
                 try await verify(notification)
@@ -65,6 +81,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
 
     private func check(_ condition: Bool, _ name: String) throws {
         checks[name] = condition
+        progress.record(name)
         print("\(condition ? "PASS" : "FAIL") \(name)")
         if !condition { throw ClientError.message(name) }
     }
