@@ -42,7 +42,7 @@ cat > "$fixture_app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.went.agentqueue.fixture.$(uuidgen)" "$fixture_app/Contents/Info.plist"
-bash "$root/native/tests/build-test.sh" "$fixture_binary" "$root/native/tests/MenuBarUITests.swift"
+bash "$root/native/tests/build-test.sh" "$fixture_binary" "$root/native/tests/MenuBarUITests.swift" "$root/native/tests/IconServicesWarmup.swift"
 rm -f -- "$report"
 # Direct launch keeps process ownership and existing terminal event permissions
 # with this runner. The fixture never asks for additional input permissions.

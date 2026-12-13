@@ -24,6 +24,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         RunLoop.main.add(watchdog, forMode: .common)
         Task { @MainActor in
             do {
+                _ = try await warmIconServices(seconds: 30)
                 try await verify()
                 try writeReport()
                 NSApp.terminate(nil)

@@ -89,6 +89,29 @@ func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
 	}
 }
 
+// A cold IconServices agent blocks every NSAlert, so graphical steps wait for a measured warm-up.
+func TestIconServicesWarmUpPrecedesGraphicalSteps(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct{ Steps []struct{ Run string } }
+	}
+	readWorkflow(t, "ci.yml", &workflow)
+	warm, graphical := -1, 0
+	for index, step := range workflow.Jobs["native-tests"].Steps {
+		if strings.Contains(step.Run, "native/tests/wait-for-icon-services.sh") {
+			warm = index
+		}
+		if strings.Contains(step.Run, "scripts/test-native.sh") || strings.Contains(step.Run, "-ui-tests.sh") {
+			graphical++
+			if warm < 0 {
+				t.Errorf("native-tests step %d runs graphical tests before the IconServices warm-up", index)
+			}
+		}
+	}
+	if warm < 0 || graphical < 3 {
+		t.Errorf("native-tests needs the IconServices warm-up before its %d graphical steps", graphical)
+	}
+}
+
 func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {

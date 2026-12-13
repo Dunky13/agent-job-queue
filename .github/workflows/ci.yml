@@ -244,6 +244,9 @@ jobs:
             go-${{ runner.os }}-${{ runner.arch }}-native-tests-
       - name: Verify the selected Xcode
         run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
+      # A cold IconServices agent blocks every NSAlert's main thread; fail early and clearly instead.
+      - name: Wait for the IconServices agent
+        run: bash native/tests/wait-for-icon-services.sh 300
       - name: Native regression tests
         run: bash scripts/test-native.sh
       - name: Resume control graphical regressions

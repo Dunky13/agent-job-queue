@@ -29,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 bash "$root/native/tests/build-test.sh" "$app/Contents/MacOS/BootstrapUITests" \
-  "$root/native/tests/BootstrapFixtures.swift" "$root/native/tests/BootstrapUITests.swift"
+  "$root/native/tests/BootstrapFixtures.swift" "$root/native/tests/BootstrapUITests.swift" "$root/native/tests/IconServicesWarmup.swift"
 if [[ "${1:-}" == "--build-only" ]]; then exit 0; fi
 if [[ $# -ne 0 ]]; then echo "Unknown bootstrap UI fixture argument" >&2; exit 2; fi
 HOME="$temporary/home" CFFIXED_USER_HOME="$temporary/home" \

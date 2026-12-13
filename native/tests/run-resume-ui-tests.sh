@@ -8,7 +8,7 @@ output=$(cd -- "$1" && pwd)
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
 
-bash "$root/native/tests/build-test.sh" "$temporary/after-tests" "$root/native/tests/ResumeUITests.swift"
+bash "$root/native/tests/build-test.sh" "$temporary/after-tests" "$root/native/tests/ResumeUITests.swift" "$root/native/tests/IconServicesWarmup.swift"
 "$temporary/after-tests" --fixture "$root/native/tests/fixtures/queue.json" \
   --input "$root/native/tests/fixtures/queue.json" --output "$output/after"
 [[ "$(plutil -extract passed raw -o - "$output/after/verification.json")" == true ]]

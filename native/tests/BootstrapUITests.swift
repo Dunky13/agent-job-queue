@@ -66,6 +66,10 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         }
         Task {
             do {
+                progress.record("warming IconServices")
+                let warmed = try await warmIconServices(seconds: 30)
+                FileHandle.standardError.write(Data(String(format: "IconServices ready in %.1f s\n", warmed).utf8))
+                progress.record("IconServices ready")
                 try await verify(notification)
                 try writeReport()
                 NSApp.terminate(nil)
