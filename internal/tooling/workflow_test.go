@@ -266,6 +266,7 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 			If          string            `yaml:"if"`
 			Environment environmentName   `yaml:"environment"`
 			Permissions map[string]string `yaml:"permissions"`
+			Env         map[string]string `yaml:"env"`
 			Steps       []struct {
 				Run             string            `yaml:"run"`
 				Uses            string            `yaml:"uses"`
@@ -278,6 +279,11 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 	}
 	readWorkflow(t, "distribution.yml", &workflow)
 	signing := workflow.Jobs["notarize"]
+	// Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID; notarytool alone runs from Xcode 26.x.
+	if !regexp.MustCompile(`^/Applications/Xcode_26(\.[0-9]+)*\.app/Contents/Developer$`).MatchString(signing.Env["NOTARY_DEVELOPER_DIR"]) ||
+		signing.Env["NOTARY_DEVELOPER_DIR"] == signing.Env["DEVELOPER_DIR"] || !strings.HasPrefix(signing.Env["EXPECTED_NOTARYTOOL_VERSION"], "1.1") {
+		t.Fatalf("notarytool must run from a pinned Xcode 26.x, separate from the build Xcode: %v", signing.Env)
+	}
 	if signing.If != "" || signing.Environment != "apple-signing" || signing.Permissions["actions"] != "read" {
 		t.Fatal("signing must keep the protected validated-source dependency and read-only artifact access")
 	}
@@ -306,7 +312,12 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 			packaged++
 		}
 		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
-			if !strings.Contains(step.With["name"], "github.run_attempt") || step.With["overwrite"] == "true" || step.With["retention-days"] != "90" {
+			// Crash reports are short-lived diagnostics, not release evidence.
+			retention := "90"
+			if strings.HasPrefix(step.With["name"], "notarytool-crash-reports-") {
+				retention = "7"
+			}
+			if !strings.Contains(step.With["name"], "github.run_attempt") || step.With["overwrite"] == "true" || step.With["retention-days"] != retention {
 				t.Fatalf("reruns must preserve earlier uploads under attempt-scoped names: %+v", step.With)
 			}
 			if strings.HasPrefix(step.With["name"], "Apple-notarization-logs-") && step.If != "always()" {

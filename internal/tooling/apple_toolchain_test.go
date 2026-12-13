@@ -11,7 +11,7 @@ import (
 
 func TestAppleToolchainFailsBeforeCredentialsForUnqualifiedTools(t *testing.T) {
 	t.Parallel()
-	for _, variant := range []string{"qualified", "wrong version", "wrong build", "missing stapler", "SDK error", "empty SDK", "Swift error", "Go error", "notary error", "OS error", "architecture error"} {
+	for _, variant := range []string{"qualified", "wrong version", "wrong build", "missing stapler", "SDK error", "empty SDK", "Swift error", "Go error", "notary error", "notary Xcode missing", "old notarytool", "OS error", "architecture error"} {
 		t.Run(variant, func(t *testing.T) {
 			root := t.TempDir()
 			testTool(t, root, "xcodebuild", `printf 'Xcode %s\nBuild version %s\n' "$TOOLCHAIN_TEST_VERSION" "$TOOLCHAIN_TEST_BUILD"`)
@@ -20,7 +20,8 @@ func TestAppleToolchainFailsBeforeCredentialsForUnqualifiedTools(t *testing.T) {
 --find\ *) printf '/Applications/Xcode.app/tool\n';;
 --sdk\ macosx\ --show-sdk-version) [ "$TOOLCHAIN_TEST_VARIANT" != 'SDK error' ] || exit 42; [ "$TOOLCHAIN_TEST_VARIANT" != 'empty SDK' ] || exit 0; printf '15.5\n';;
 swift\ --version) [ "$TOOLCHAIN_TEST_VARIANT" != 'Swift error' ] || exit 42; printf 'Apple Swift fixture\n';;
-notarytool\ --version) [ "$TOOLCHAIN_TEST_VARIANT" != 'notary error' ] || exit 42; printf '1.1.0 fixture\n';;
+notarytool\ --version) [ "$TOOLCHAIN_TEST_VARIANT" != 'notary error' ] || exit 42
+  if [ "$DEVELOPER_DIR" = "$TOOLCHAIN_TEST_NOTARY_DIR" ]; then printf '1.1.0 (39)\n'; else printf '1.0.0 (38)\n'; fi;;
 *) exit 99;; esac`)
 			testTool(t, root, "go", `[ "$TOOLCHAIN_TEST_VARIANT" != 'Go error' ] || exit 42; printf 'go version fixture\n'`)
 			testTool(t, root, "sw_vers", `[ "$TOOLCHAIN_TEST_VARIANT" != 'OS error' ] || exit 42; printf '15.7.9\n'`)
@@ -32,12 +33,22 @@ notarytool\ --version) [ "$TOOLCHAIN_TEST_VARIANT" != 'notary error' ] || exit 4
 			if variant == "wrong build" {
 				build = "other"
 			}
+			// Notarization uses its own Xcode; the build Xcode's notarytool is the older one.
+			notaryDir := t.TempDir()
+			selectedNotaryDir := notaryDir
+			switch variant {
+			case "notary Xcode missing":
+				selectedNotaryDir = filepath.Join(notaryDir, "missing")
+			case "old notarytool":
+				selectedNotaryDir = t.TempDir()
+			}
 			script, _ := filepath.Abs("../../scripts/apple-toolchain.sh")
 			output := filepath.Join(root, "toolchain.json")
 			cmd := exec.Command("/bin/bash", script, output)
 			cmd.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"EXPECTED_XCODE_VERSION=16.4", "EXPECTED_XCODE_BUILD=16F6", "TOOLCHAIN_TEST_VERSION="+version,
-				"TOOLCHAIN_TEST_BUILD="+build, "TOOLCHAIN_TEST_VARIANT="+variant)
+				"TOOLCHAIN_TEST_BUILD="+build, "TOOLCHAIN_TEST_VARIANT="+variant, "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer",
+				"NOTARY_DEVELOPER_DIR="+selectedNotaryDir, "TOOLCHAIN_TEST_NOTARY_DIR="+notaryDir, "EXPECTED_NOTARYTOOL_VERSION=1.1.0")
 			result, err := cmd.CombinedOutput()
 			if variant != "qualified" {
 				if err == nil {
@@ -56,14 +67,15 @@ notarytool\ --version) [ "$TOOLCHAIN_TEST_VARIANT" != 'notary error' ] || exit 4
 				t.Fatal(err)
 			}
 			var record struct {
-				Xcode string
-				Build string `json:"xcode_build"`
-				SDK   string `json:"macos_sdk"`
+				Xcode  string
+				Build  string `json:"xcode_build"`
+				SDK    string `json:"macos_sdk"`
+				Notary string `json:"notarytool"`
 			}
 			if err := json.Unmarshal(body, &record); err != nil {
 				t.Fatal(err)
 			}
-			if record.Xcode != "16.4" || record.Build != "16F6" || record.SDK != "15.5" || strings.Contains(string(body), root) {
+			if record.Xcode != "16.4" || record.Build != "16F6" || record.SDK != "15.5" || record.Notary != "1.1.0 (39)" || strings.Contains(string(body), root) {
 				t.Fatalf("incorrect toolchain receipt: %s", body)
 			}
 		})

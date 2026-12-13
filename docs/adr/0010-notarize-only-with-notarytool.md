@@ -29,3 +29,8 @@ The trade-off: we give up automatic, byte-exact continuation of a pending submis
 - **Keep the REST client.** It removes the native submission process, but it is hand-written Apple and S3 request code we maintain for one unexplained crash.
 - **Keep checkpoints but call notarytool.** It keeps most of the 8700 lines to continue from exact submitted bytes; the manual app resume covers the common slow-processing case.
 - **Lower the recovery cron to hourly.** Smaller, but it keeps all of the resume machinery the cron depends on.
+
+## Amendment (2026-12-13): notarytool from Xcode 26.3
+
+The crash this ADR treated as unexplained came back on every Distribution run after this change: Xcode 16.4's `notarytool 1.0.0 (38)` exits 133 with `Trace/BPT trap: 5` before returning an ID. The sibling `notary-watch` repository, with the same key, issuer and runner, reproduced it under Xcode 16.4 ([run 40354745932](https://github.com/Dunky13/notary-watch/actions/runs/40354745932)). It got `Accepted` with `notarytool 1.1.0 (39)` from Xcode 26.3 ([run 40407328943](https://github.com/Dunky13/notary-watch/actions/runs/40407328943)). The defect is in that notarytool build, so the decision stands: notarize only with `notarytool`. The `notarize` job now runs notarytool, and only notarytool, from `NOTARY_DEVELOPER_DIR` (Xcode 26.3). It qualifies that tool's version before credentials, checks authentication with a read-only `notarytool history`, and keeps notarytool crash reports from failed runs for 7 days. Building, signing and stapling stay on Xcode 16.4. A workflow test pins notarytool to an Xcode 26.x directory. The REST client stays deleted.
+

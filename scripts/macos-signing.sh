@@ -87,9 +87,9 @@ macos_signing_configure() {
     [[ -f $NOTARY_KEY_FILE && -r $NOTARY_KEY_FILE ]] || {
       macos_signing_error 'NOTARY_KEY_FILE must be a readable external API key file.'; return 1;
     }
-    local key_pattern='^[A-Za-z0-9]+$' issuer_pattern='^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$'
+    local key_pattern='^[A-Za-z0-9]{10}$' issuer_pattern='^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$'
     [[ $NOTARY_KEY_ID =~ $key_pattern ]] || {
-      macos_signing_error 'NOTARY_KEY_ID must be an alphanumeric Apple API key identifier.'; return 1;
+      macos_signing_error 'NOTARY_KEY_ID must be a ten-character Apple API key identifier.'; return 1;
     }
     MACOS_NOTARY_AUTH=(--key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID")
     if [[ -n ${NOTARY_ISSUER_ID:-} ]]; then
@@ -102,6 +102,9 @@ macos_signing_configure() {
   local submission_pattern='^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$'
   if [[ -n ${NOTARY_APP_SUBMISSION_ID:-} && ! $NOTARY_APP_SUBMISSION_ID =~ $submission_pattern ]]; then
     macos_signing_error 'NOTARY_APP_SUBMISSION_ID must be an Apple submission UUID.'; return 1
+  fi
+  if [[ -n ${NOTARY_DEVELOPER_DIR:-} && ! -d $NOTARY_DEVELOPER_DIR ]]; then
+    macos_signing_error 'NOTARY_DEVELOPER_DIR must be an installed Xcode Developer directory.'; return 1
   fi
   NOTARY_TIMEOUT=${NOTARY_TIMEOUT:-30m}
   local timeout_pattern='^[1-9][0-9]*[smh]?$'
@@ -232,6 +235,22 @@ macos_sign_code() {
   macos_signing_operation "verify-$operation" macos_verify_code "$path"
 }
 
+# Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID on hosted
+# runners, so CI runs only notarytool from NOTARY_DEVELOPER_DIR (Xcode 26.3).
+# Building, signing and stapling keep the selected DEVELOPER_DIR.
+macos_notarytool() {
+  if [[ -n ${NOTARY_DEVELOPER_DIR:-} ]]; then
+    DEVELOPER_DIR=$NOTARY_DEVELOPER_DIR xcrun notarytool "$@"
+  else
+    xcrun notarytool "$@"
+  fi
+}
+
+# Read-only authentication check before signing: history creates no submission.
+macos_notary_preflight() {
+  macos_notarytool history "${MACOS_NOTARY_AUTH[@]}" --output-format json > /dev/null
+}
+
 macos_notarize() {
   local stage=$1 archive=$2 prefix="$MACOS_NOTARY_LOG_DIR/$1" submission='' status hash attempt
   local submit_result wait_result log_result=0 resumed=0
@@ -245,7 +264,7 @@ macos_notarize() {
     # Resubmit only when no identifier came back at all.
     for attempt in 1 2; do
       submit_result=0
-      (umask 077; xcrun notarytool submit "$archive" "${MACOS_NOTARY_AUTH[@]}" --output-format json --no-progress \
+      (umask 077; macos_notarytool submit "$archive" "${MACOS_NOTARY_AUTH[@]}" --output-format json --no-progress \
         > "$prefix.submission.json" 2> "$prefix.submit.stderr") || submit_result=$?
       submission=$(plutil -extract id raw -expect string -o - "$prefix.submission.json" 2>/dev/null) && break
       cat "$prefix.submit.stderr" >&2
@@ -272,7 +291,7 @@ macos_notarize() {
       ((attempt == 1)) || break
     fi
     wait_result=0
-    (umask 077; xcrun notarytool wait "$submission" "${MACOS_NOTARY_AUTH[@]}" --timeout "${remaining}s" \
+    (umask 077; macos_notarytool wait "$submission" "${MACOS_NOTARY_AUTH[@]}" --timeout "${remaining}s" \
       --output-format json > "$prefix.status.json" 2> "$prefix.wait.stderr") || wait_result=$?
     status=$(plutil -extract status raw -expect string -o - "$prefix.status.json" 2>/dev/null) || status=
     # A timeout or final status reports one; only a wait that died without a status, in time, is retried.
@@ -281,7 +300,7 @@ macos_notarize() {
     printf 'Waiting on Apple submission %s failed without a status (exit %s, attempt %s of 3).\n' "$submission" "$wait_result" "$attempt" >&2
   done
   # Rejections explain themselves only in the log, and accepted submissions can carry warnings.
-  (umask 077; xcrun notarytool log "$submission" "${MACOS_NOTARY_AUTH[@]}" "$prefix.log.json" \
+  (umask 077; macos_notarytool log "$submission" "${MACOS_NOTARY_AUTH[@]}" "$prefix.log.json" \
     > "$prefix.log.stdout" 2> "$prefix.log.stderr") || log_result=$?
   if [[ $log_result == 0 ]]; then
     printf 'Apple notarization log for %s (%s):\n' "$stage" "$submission" >&2
@@ -596,6 +615,7 @@ macos_package_app() (
   base="Agent-Queue-$version-universal"
   if [[ $SIGNING_MODE == developer-id ]]; then
     macos_signing_prepare_logs "$destination" || return
+    macos_signing_operation notary-authentication macos_notary_preflight || return
   fi
   macos_sign_app_helpers "$app" || return
   macos_sign_code "$app" '' app || return
