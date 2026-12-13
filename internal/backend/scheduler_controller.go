@@ -218,6 +218,23 @@ func (c *Controller) queueView() (Object, error) {
 	}
 	return snapshot, nil
 }
+
+// receiptTokens reads each receipt's token. A fast job can remove its receipt
+// between the glob and the read; that receipt is skipped, not a failed tick.
+func receiptTokens(paths []string) ([]string, error) {
+	tokens := []string{}
+	for _, path := range paths {
+		receipt, ok, e := readPresent(path)
+		if e != nil {
+			return nil, e
+		}
+		if ok {
+			tokens = append(tokens, text(receipt["token"]))
+		}
+	}
+	return tokens, nil
+}
+
 func (c *Controller) Tick() (Object, error) {
 	g := c.gate
 	host, e := c.sampler.Host()
@@ -637,12 +654,12 @@ func (c *Controller) Tick() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	for _, path := range receipts {
-		receipt, e := ReadPrivate(path)
-		if e != nil {
-			return nil, e
-		}
-		retained[text(receipt["token"])] = true
+	tokens, e := receiptTokens(receipts)
+	if e != nil {
+		return nil, e
+	}
+	for _, value := range tokens {
+		retained[value] = true
 	}
 	for value := range c.runs {
 		if !retained[value] && !terminalTokens[value] {
@@ -740,9 +757,12 @@ func (c *Controller) admit(pass *admissionPass) error {
 				return e
 			}
 			for _, path := range members {
-				member, e := ReadPrivate(filepath.Join(g.Slot, "agent-heavy-jobs", path.Name()))
+				member, ok, e := readPresent(filepath.Join(g.Slot, "agent-heavy-jobs", path.Name()))
 				if e != nil {
 					return e
+				}
+				if !ok {
+					continue
 				}
 				if !pass.measured[text(member["token"])] {
 					id, _ := integer(member["task_id"])
