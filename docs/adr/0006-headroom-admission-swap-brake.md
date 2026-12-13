@@ -18,7 +18,7 @@ The decision:
   - Every active job is measured, and any active job that is not confident has at least 3 samples.
   - The swap brake is released, memory pressure is normal and the host sample is fresh.
   - The head waiting job is confident. An unconfident head job blocks extras, so it takes the next floor slot.
-- **Pacing.** At most one extra starts per controller interval (about 2 s), so each start shows in the samples before the next decision. This is pacing, not a cap.
+- **Pacing.** Superseded: every confident extra that fits starts in the same controller interval, each reserving its whole margined predicted peak before the next is judged, so the batch stops at the headroom. The owner asked that twenty small jobs that fit all run. Originally at most one extra started per interval.
 - **Unknown jobs.** Unknown and low-confidence jobs run only within the floor, exactly as in fixed mode.
 - **Learning in every mode.** Fixed mode records the decisions adaptive would have made, and the separate "Learn only" mode is retired.
 

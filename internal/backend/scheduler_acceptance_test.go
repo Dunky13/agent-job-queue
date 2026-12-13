@@ -307,40 +307,9 @@ func TestRealDaemonConfidentExtraStartsOnlyWhenItsPeakFitsTheOperatorsHeadroom(t
 	second.wait(t, 0)
 }
 
-// Twenty small known jobs that fit all run, one start per controller interval.
-func TestRealDaemonManySmallConfidentJobsAllStartAboveTheLimitPacedByInterval(t *testing.T) {
-	f := daemonAcceptance(t)
-	prefix, release := filepath.Join(f.root, "many.started"), filepath.Join(f.root, "many.release")
-	command := acceptanceSharedCommand(prefix, release)
-	seedAcceptanceDemand(t, f, command)
-	controller := startAcceptanceController(t, f, "normal")
-	acceptanceSetLimit(t, f, 2)
-	acceptanceAdaptive(t, f)
-	const jobs = 12
-	clients := []*queueClient{}
-	for i := 0; i < jobs; i++ {
-		clients = append(clients, f.launch(command...))
-	}
-	acceptanceWaitStartedCount(t, prefix, jobs)
-	history := controller.runningHistory()
-	// Past the floor, the running count grows by at most one per controller interval.
-	for i := 1; i < len(history); i++ {
-		if history[i-1] >= 2 && history[i]-history[i-1] > 1 {
-			t.Fatalf("more than one extra started in one interval: %v", history)
-		}
-	}
-	if len(history) == 0 || history[len(history)-1] != jobs {
-		t.Fatalf("not every job runs above the limit: %v", history)
-	}
-	acceptanceRelease(t, release)
-	for _, client := range clients {
-		client.wait(t, 0)
-	}
-}
-
-// Twelve small confident jobs above limit 2 start one per controller interval:
-// a confident start holds its whole predicted peak until it is measured, so the
-// next one does not wait for two samples of it. Counting intervals rather than
+// Twelve small confident jobs above limit 2 all start within a few controller
+// intervals: every extra that fits starts in the same interval, each holding its
+// whole predicted peak until it is measured. Counting intervals rather than
 // seconds keeps the bound independent of how fast this host ticks.
 func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testing.T) {
 	f := daemonAcceptance(t)
@@ -373,10 +342,10 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 		}
 	}
 	t.Logf("peak concurrency %d of %d after %d intervals above the floor, all started in %s", peak, jobs, intervals, elapsed.Round(10*time.Millisecond))
-	// Ten extras take ten intervals; the old rule of two samples per start took
-	// at least twenty. The slack covers a job that changed while it was sampled.
-	if peak != jobs || intervals > 14 {
-		t.Fatalf("twelve small confident jobs did not fan out one per interval: %v", history)
+	// One start per interval took ten intervals, and two samples per start at
+	// least twenty. The slack covers jobs submitted after the first interval.
+	if peak != jobs || intervals > 4 {
+		t.Fatalf("twelve small confident jobs did not fan out together: %v", history)
 	}
 }
 

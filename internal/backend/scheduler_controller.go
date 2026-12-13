@@ -576,9 +576,10 @@ func (c *Controller) Tick() (Object, error) {
 	if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), value); e != nil {
 		return nil, e
 	}
-	if configuration["mode"] == "adaptive" && selected >= 0 && available && !candidates[selected].lease {
-		entry := candidates[selected]
-		grants[entry.token] = Object{"task_id": entry.id, "manual": false, "expires": resourceNow() + resourceGrantSeconds, "prediction": entry.resources["prediction"]}
+	for _, index := range selected {
+		if entry := candidates[index]; configuration["mode"] == "adaptive" && available && !entry.lease {
+			grants[entry.token] = Object{"task_id": entry.id, "manual": false, "expires": resourceNow() + resourceGrantSeconds, "prediction": entry.resources["prediction"]}
+		}
 	}
 	if e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), admissions); e != nil {
 		return nil, e
@@ -588,8 +589,11 @@ func (c *Controller) Tick() (Object, error) {
 		// Only extras and leases are started here; the daemon dispatches the floor.
 		// Admitted leases already met their own sample requirements: a reserved
 		// lease needs a fresh sample and a zero-reservation lease needs none.
-		if selected >= 0 && (available || candidates[selected].lease) {
-			entry := candidates[selected]
+		for _, index := range selected {
+			entry := candidates[index]
+			if !available && !entry.lease {
+				continue
+			}
 			state, _, e := taskState(obj(currentTasks[fmt.Sprint(entry.id)]))
 			if e != nil {
 				return nil, e
@@ -721,7 +725,7 @@ type admissionPass struct {
 	measured                  map[string]bool
 	candidates                []schedulerCandidate
 	grants                    Object
-	selected                  int
+	selected                  []int
 	leases                    Object
 	// What this pass counted against the limit, for host history.
 	occupied, waiting, limit int
@@ -879,10 +883,11 @@ func (c *Controller) admit(pass *admissionPass) error {
 		holding, _ := integer(lane["held"])
 		return running+holding+pendingByLane[name] >= concurrency
 	}
+	admitted := map[int]bool{} // candidates this pass starts
 	head := func(index int) int {
 		sharing := snapshotSharesLimit(current, taskLane(candidates[index].task))
 		for i := range candidates[:index] {
-			if laneFull(candidates[i].task) {
+			if laneFull(candidates[i].task) || admitted[i] {
 				continue
 			}
 			if sharing && snapshotSharesLimit(current, taskLane(candidates[i].task)) || !sharing && taskLane(candidates[i].task) == taskLane(candidates[index].task) {
@@ -892,7 +897,12 @@ func (c *Controller) admit(pass *admissionPass) error {
 		return index
 	}
 	leaseDecisions := Object{}
-	selected := -1
+	// Every confident extra that fits starts this pass. Each one admitted holds
+	// its whole margined peak in active before the next is judged, so together
+	// they stop at the headroom. A lease outside the limit still starts one per
+	// pass, and its reservation counts against the extras after it.
+	selected := []int{}
+	leaseSelected := false
 	// Below the limit the daemon dispatches the next jobs itself, in this order,
 	// so those take the free slots first. Only when none are left is a job an
 	// extra: it needs a confident prediction and a fit.
@@ -986,11 +996,19 @@ func (c *Controller) admit(pass *admissionPass) error {
 			allowed, why, floor = false, "Job changed while resources were sampled", false
 		}
 		if allowed && !floor {
-			if selected < 0 {
-				selected = index
-			} else {
-				// One extra starts per interval; this one fits but waits for its turn.
-				allowed, why = false, "Fits the headroom; waiting for its turn, one extra starts per interval"
+			switch {
+			case !entry.lease:
+				selected, admitted[index] = append(selected, index), true
+				active = append(active, Object{"prediction": entry.resources["prediction"], "observed": Object{}})
+				activeLanes = append(activeLanes, lane)
+				pendingByLane[lane]++
+			case !leaseSelected:
+				selected, admitted[index], leaseSelected = append(selected, index), true, true
+				memory, cpu := laneReservation(current, lane)
+				held.memoryBytes += memory
+				held.cpuCores += cpu
+			default:
+				allowed, why = false, "Fits the headroom; waiting for its turn, one lease starts per interval"
 			}
 		}
 		if entry.lease {
@@ -1077,8 +1095,11 @@ func (c *Controller) admitLeasesWithoutHost() (Object, error) {
 	if e = c.admit(pass); e != nil {
 		return nil, e
 	}
-	if pass.selected >= 0 && pass.candidates[pass.selected].lease {
-		entry := pass.candidates[pass.selected]
+	for _, index := range pass.selected {
+		entry := pass.candidates[index]
+		if !entry.lease {
+			continue
+		}
 		if state, _, e := taskState(snapshotTaskByID(current, entry.id)); e != nil {
 			return nil, e
 		} else if state == "Queued" {

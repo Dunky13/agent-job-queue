@@ -172,6 +172,41 @@ func TestSchedulingPermitCountsHeldLeasesAgainstTheLimit(t *testing.T) {
 	}
 }
 
+// A slot member the controller has not measured yet holds its grant's whole
+// predicted peak in the worker's recheck instead of refusing it, so grants
+// issued in one tick do not wait for each other. Without a grant it refuses.
+func TestSchedulingPermitReservesAnUnmeasuredGrantedMember(t *testing.T) {
+	g, _ := schedulerFixtureGate(t)
+	marker := Object{"token": strings.Repeat("1", 32), "task_id": 1}
+	publishSchedulerFixture(t, g, fixtureResourceHost(), 0)
+	schedulerFixtureGrant(t, g, false, resourceNow()+5)
+	other := strings.Repeat("2", 32)
+	if e := os.MkdirAll(filepath.Join(g.Slot, "agent-heavy-jobs"), 0o700); e != nil {
+		t.Fatal(e)
+	}
+	if e := WritePrivate(filepath.Join(g.Slot, "agent-heavy-jobs", "2-"+other+".json"), Object{"task_id": 2, "token": other}); e != nil {
+		t.Fatal(e)
+	}
+	if allowed, e := SchedulingPermit(g, marker, 2); e != nil || allowed {
+		t.Fatal("An unmeasured member without a grant did not hold the extra back", e)
+	}
+	configuration, e := SchedulingSettings(g)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ledger, e := SchedulingLedger(g, configuration)
+	if e != nil {
+		t.Fatal(e)
+	}
+	obj(ledger["grants"])[other] = Object{"task_id": 2, "manual": false, "expires": resourceNow() + 5, "prediction": fixturePrediction()}
+	if e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), ledger); e != nil {
+		t.Fatal(e)
+	}
+	if allowed, e := SchedulingPermit(g, marker, 2); e != nil || !allowed {
+		t.Fatalf("A granted member did not reserve its prediction: %v %v", allowed, e)
+	}
+}
+
 // publishedBrake returns a setter for the brake in the published status.
 func publishedBrake(t *testing.T, g *Gate, engaged bool) func(bool) {
 	t.Helper()

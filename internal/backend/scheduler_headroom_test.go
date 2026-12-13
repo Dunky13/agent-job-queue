@@ -75,36 +75,43 @@ func decisionOf(state Object, token string) Object {
 	return obj(obj(obj(state["jobs"])[token])["decision"])
 }
 
-// One extra starts per controller interval, however many fit. A confident
-// start reserves its whole predicted peak until it is measured, so the next one
-// starts in the next interval rather than after two samples of it.
-func TestControllerStartsOneExtraPerIntervalWithoutWaitingForItsMeasurement(t *testing.T) {
+// Every confident extra that fits starts in the same interval. Each one holds
+// its whole predicted peak as it is admitted, so the next is judged against
+// what is left.
+func TestControllerStartsEveryFittingExtraInOneInterval(t *testing.T) {
 	f := newHeadroomFixture(t)
 	for i := 0; i < 3; i++ {
 		f.job(t, true)
 	}
 	releaseBrake(t, f.controller, resourceNow())
 	state := f.tick(t)
-	if got := f.starts(t); len(got) != 1 || got[0] != "1" {
-		t.Fatalf("the first interval must start exactly the head job: %v", got)
+	if got := f.starts(t); len(got) != 3 || got[0] != "1" || got[1] != "2" || got[2] != "3" {
+		t.Fatalf("one interval must start every fitting job in queue order: %v", got)
 	}
-	if !boolean(decisionOf(state, f.tokens[0])["allowed"]) {
-		t.Fatalf("the head job was not admitted: %v", decisionOf(state, f.tokens[0]))
-	}
-	// The others fit too, but only one extra starts per interval, and their
-	// status and audit record must not say they were admitted.
-	for _, token := range f.tokens[1:] {
-		if decision := decisionOf(state, token); boolean(decision["allowed"]) || !strings.Contains(text(decision["reason"]), "waiting for its turn") {
-			t.Fatalf("a fitting job that was not started reads as admitted: %v", decision)
+	for _, token := range f.tokens {
+		if decision := decisionOf(state, token); !boolean(decision["allowed"]) {
+			t.Fatalf("a started job reads as not admitted: %v", decision)
 		}
 	}
-	f.tick(t)
-	if got := f.starts(t); len(got) != 2 || got[1] != "2" {
-		t.Fatalf("the next interval must start the next job while the first is unmeasured: %v", got)
+}
+
+// The extras admitted in one interval add up: with memory for two predicted
+// peaks above the operator's headroom, the third waits for headroom.
+func TestControllerCumulativeReservationStopsAtTheHeadroom(t *testing.T) {
+	f := newHeadroomFixture(t)
+	for i := 0; i < 3; i++ {
+		f.job(t, true)
 	}
-	f.tick(t)
-	if got := f.starts(t); len(got) != 3 {
-		t.Fatalf("every fitting job must start, one per interval: %v", got)
+	peak := int64(256 * 1024 * 1024 * 5 / 4) // the exact estimate's 1.25 margin
+	host := f.controller.sampler.backend.(*fakeResourceBackend).raw
+	host["availableMemoryBytes"] = int64(headroomReserve(Object{"totalMemoryBytes": host["totalMemoryBytes"]}, defaultResourceSettings())) + 2*peak + 1024
+	releaseBrake(t, f.controller, resourceNow())
+	state := f.tick(t)
+	if got := f.starts(t); len(got) != 2 {
+		t.Fatalf("two peaks fit, so exactly two extras start: %v", got)
+	}
+	if reason := text(decisionOf(state, f.tokens[2])["reason"]); !strings.Contains(reason, "peak memory headroom") {
+		t.Fatalf("the third job must wait for headroom: %q", reason)
 	}
 }
 

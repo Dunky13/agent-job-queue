@@ -558,7 +558,19 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 			return false, nil
 		}
 	}
+	// A grant the controller issued reserves its job's whole predicted peak until
+	// the job is measured, so grants issued in one tick do not wait for each other.
+	grants := obj(admissions["grants"])
+	reservation := func(value string) Object {
+		other := obj(grants[value])
+		prediction := obj(other["prediction"])
+		if other == nil || boolean(other["manual"]) || resourceNow() > metric(other["expires"]) || !validPrediction(prediction) || !boolean(prediction["confident"]) {
+			return nil
+		}
+		return Object{"prediction": prediction, "observed": Object{}}
+	}
 	active := []Object{}
+	joined := map[string]bool{text(marker["token"]): true}
 	if _, e := os.Stat(g.Slot); e == nil {
 		members, e := os.ReadDir(filepath.Join(g.Slot, "agent-heavy-jobs"))
 		if e != nil {
@@ -572,14 +584,23 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 			if !ok {
 				continue
 			}
-			measured := obj(obj(state["jobs"])[text(member["token"])])
+			value := text(member["token"])
+			joined[value] = true
+			measured := obj(obj(state["jobs"])[value])
 			if measured == nil || obj(measured["observed"]) == nil {
-				return false, nil
+				if measured = reservation(value); measured == nil {
+					return false, nil
+				}
 			}
 			active = append(active, measured)
 		}
 	} else if !os.IsNotExist(e) {
 		return false, e
+	}
+	for value := range grants {
+		if pending := reservation(value); pending != nil && !joined[value] {
+			active = append(active, pending)
+		}
 	}
 	settings, e := LoadResourceSettings(g)
 	if e != nil {
