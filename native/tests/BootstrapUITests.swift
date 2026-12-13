@@ -25,8 +25,11 @@ final class BootstrapFixtureApplication: NSApplication {
 final class BootstrapFixtureProgress: @unchecked Sendable {
     private let lock = NSLock()
     private var last = "launch"
+    private var mainTurn = "no main-thread turn recorded"
     func record(_ name: String) { lock.withLock { last = name } }
+    func recordMainTurn(_ state: String) { lock.withLock { mainTurn = state } }
     var latest: String { lock.withLock { last } }
+    var latestMainTurn: String { lock.withLock { mainTurn } }
 }
 
 // A distinct process with a disposable HOME drives the real delegate and window.
@@ -48,10 +51,17 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         // The timer above cannot fire while the main thread is blocked (a stuck render or
         // AppKit wait), so a second deadline off the main thread fails loudly instead.
         let progress = progress
-        let samplePath = output.appendingPathComponent("stall-sample.txt").path
+        let evidence = output.path
+        // Records what the main thread looked like at its last turn, for when sampling fails.
+        let turns = Timer(timeInterval: 0.25, repeats: true) { [progress] _ in
+            MainActor.assumeIsolated {
+                progress.recordMainTurn("modalWindow=\(NSApp.modalWindow != nil) keyWindow.attachedSheet=\(NSApp.keyWindow?.attachedSheet != nil) runLoopMode=\(RunLoop.main.currentMode?.rawValue ?? "none") uptime=\(Int(ProcessInfo.processInfo.systemUptime))")
+            }
+        }
+        RunLoop.main.add(turns, forMode: .common)
         DispatchQueue.global().asyncAfter(deadline: .now() + 50) {
-            FileHandle.standardError.write(Data("Bootstrap UI fixture blocked the main thread past its deadline. Last step reached: \(progress.latest)\n".utf8))
-            Self.printStallSample(of: getpid(), to: samplePath)
+            FileHandle.standardError.write(Data("Bootstrap UI fixture blocked the main thread past its deadline. Last step reached: \(progress.latest). Last main-thread turn: \(progress.latestMainTurn); now uptime=\(Int(ProcessInfo.processInfo.systemUptime))\n".utf8))
+            Self.printStallSample(of: getpid(), evidence: evidence)
             _exit(EXIT_FAILURE)
         }
         Task {
@@ -69,29 +79,47 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // Samples this process for one second so the blocked main thread's frames reach the log, and
-    // keeps the full sample in the evidence directory. Bounded: it never delays the exit past 10 s.
-    nonisolated private static func printStallSample(of pid: Int32, to path: String) {
-        let sampler = Process()
-        sampler.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
-        sampler.arguments = [String(pid), "1", "-mayDie", "-file", path]
+    // Samples this process so the blocked main thread's frames reach the log, and keeps the full
+    // capture in the evidence directory. Symbolication on a cold runner takes tens of seconds, so
+    // each tool gets its own wait. Nothing outside this process can end it: the fixture's 45-second
+    // timer lives on the blocked main thread and the step only has the 20-minute job limit.
+    // Tries sudo first (it also works when task_for_pid is restricted; -n fails fast without it).
+    nonisolated private static func printStallSample(of pid: Int32, evidence: String) {
+        let samplePath = evidence + "/stall-sample.txt", spindumpPath = evidence + "/stall-spindump.txt"
+        let sample = [String(pid), "1", "-mayDie", "-file", samplePath]
+        let attempts: [(String, [String], Int, String)] = [
+            ("/usr/bin/sudo", ["-n", "/usr/bin/sample"] + sample, 60, samplePath),
+            ("/usr/bin/sample", sample, 60, samplePath),
+            ("/usr/bin/sudo", ["-n", "/usr/sbin/spindump", String(pid), "1", "-file", spindumpPath], 60, spindumpPath),
+        ]
+        for (tool, arguments, seconds, path) in attempts {
+            try? FileManager.default.removeItem(atPath: path)
+            let said = run(tool, arguments, seconds: seconds)
+            FileHandle.standardError.write(Data("\(tool) \(arguments.prefix(3).joined(separator: " ")): \(said)\n".utf8))
+            if let text = try? String(contentsOfFile: path, encoding: .utf8), !text.isEmpty {
+                FileHandle.standardError.write(Data((text.split(separator: "\n", omittingEmptySubsequences: false).prefix(400).joined(separator: "\n") + "\n").utf8))
+                return
+            }
+        }
+        FileHandle.standardError.write(Data("No stack capture was written.\n".utf8))
+    }
+
+    nonisolated private static func run(_ tool: String, _ arguments: [String], seconds: Int) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
         let log = Pipe()
-        sampler.standardOutput = log
-        sampler.standardError = log
-        guard (try? sampler.run()) != nil else {
-            FileHandle.standardError.write(Data("Could not start /usr/bin/sample for the stalled fixture.\n".utf8))
-            return
+        process.standardOutput = log
+        process.standardError = log
+        guard (try? process.run()) != nil else { return "could not start" }
+        let deadline = Date().addingTimeInterval(TimeInterval(seconds))
+        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if process.isRunning {
+            process.terminate()
+            return "still running after \(seconds) seconds and was stopped"
         }
-        let deadline = Date().addingTimeInterval(10)
-        while sampler.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        if sampler.isRunning { sampler.terminate() }
-        let said = String(decoding: log.fileHandleForReading.availableData, as: UTF8.self)
-        FileHandle.standardError.write(Data("sample exited \(sampler.isRunning ? "never" : String(sampler.terminationStatus)): \(said)\n".utf8))
-        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
-            FileHandle.standardError.write(Data("The stall sample was not written.\n".utf8))
-            return
-        }
-        FileHandle.standardError.write(Data((text.split(separator: "\n", omittingEmptySubsequences: false).prefix(400).joined(separator: "\n") + "\n").utf8))
+        let output = String(decoding: log.fileHandleForReading.availableData, as: UTF8.self)
+        return "exited \(process.terminationStatus): \(output.split(separator: "\n").prefix(3).joined(separator: " | "))"
     }
 
     @objc private func timedOut(_ timer: Timer) {
@@ -666,6 +694,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         // delivery blocks until it is dismissed, and this fixture must still reach its button lookup.
         progress.record("sending Return to \(window.title)")
         Task { @MainActor in
+            progress.record("delivering Return to \(window.title): modalWindow=\(NSApp.modalWindow != nil) attachedSheet=\(window.attachedSheet != nil) runLoopMode=\(RunLoop.main.currentMode?.rawValue ?? "none")")
             if !window.performKeyEquivalent(with: enter) { window.sendEvent(enter) }
             progress.record("delivered Return to \(window.title)")
         }
