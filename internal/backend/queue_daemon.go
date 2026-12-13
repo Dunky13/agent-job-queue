@@ -127,8 +127,6 @@ func (g *Gate) QueueControl(operation string, payload Object) (Object, error) {
 	}
 	if response.Error != "" {
 		switch response.ErrorCode {
-		case "handover-busy":
-			return nil, errQueueHandoverBusy
 		case "queue-draining":
 			return nil, queueCodedError(errQueueDraining, response.Error)
 		case "queue-paused":
@@ -174,24 +172,22 @@ func (c *capReader) Read(p []byte) (int, error) {
 }
 
 type queueDaemon struct {
-	g            *Gate
-	store        *queueStore
-	mu           sync.Mutex
-	children     map[int]*exec.Cmd
-	errors       map[int]string
-	cleaning     map[int]bool
-	cleanup      sync.WaitGroup
-	handover     *queueHandoverReceipt
-	handoverStop chan struct{}
-	plugins      pluginRegistry
-	retired      map[string]queueLane
-	hooks        *hookRunner
-	ownerAlive   map[int]bool
-	finished     map[int]bool
-	boot         string
-	now          func() time.Time
-	reported     map[int]bool
-	logOutput    io.Writer
+	g          *Gate
+	store      *queueStore
+	mu         sync.Mutex
+	children   map[int]*exec.Cmd
+	errors     map[int]string
+	cleaning   map[int]bool
+	cleanup    sync.WaitGroup
+	plugins    pluginRegistry
+	retired    map[string]queueLane
+	hooks      *hookRunner
+	ownerAlive map[int]bool
+	finished   map[int]bool
+	boot       string
+	now        func() time.Time
+	reported   map[int]bool
+	logOutput  io.Writer
 	// restartUntil is set from prepare-restart until cancel or timeout; dispatch is paused meanwhile.
 	restartUntil time.Time
 	adopted      map[int]bool
@@ -214,8 +210,6 @@ func queueCodedError(sentinel error, message string) error {
 
 func queueErrorCode(err error) string {
 	switch {
-	case errors.Is(err, errQueueHandoverBusy):
-		return "handover-busy"
 	case errors.Is(err, errQueueDraining):
 		return "queue-draining"
 	case errors.Is(err, errQueuePaused):
@@ -235,7 +229,7 @@ func queueErrorCode(err error) string {
 }
 
 func newQueueDaemon(g *Gate, store *queueStore) *queueDaemon {
-	d := &queueDaemon{g: g, store: store, children: map[int]*exec.Cmd{}, errors: map[int]string{}, cleaning: map[int]bool{}, handoverStop: make(chan struct{}, 1), retired: map[string]queueLane{}, hooks: newHookRunner(g), ownerAlive: map[int]bool{}, finished: map[int]bool{}}
+	d := &queueDaemon{g: g, store: store, children: map[int]*exec.Cmd{}, errors: map[int]string{}, cleaning: map[int]bool{}, retired: map[string]queueLane{}, hooks: newHookRunner(g), ownerAlive: map[int]bool{}, finished: map[int]bool{}}
 	d.plugins = loadPluginRegistry(g)
 	return d
 }
@@ -261,10 +255,6 @@ func ServeQueue(g *Gate) error {
 	if e != nil {
 		return e
 	}
-	adoption, e := queueAdoptHandover(g, store)
-	if e != nil {
-		return e
-	}
 	dirty, _ := integer(settings["dirty"])
 	resuming := false
 	switch err := updateRestartAdoptable(g, time.Now(), installedBuild()); {
@@ -276,7 +266,7 @@ func ServeQueue(g *Gate) error {
 			fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot remove the update restart marker:", removeErr)
 		}
 	}
-	if dirty != 0 && adoption == nil && !resuming {
+	if dirty != 0 && !resuming {
 		if _, e = store.db.Exec("UPDATE queue_settings SET status='Paused' WHERE id=1"); e != nil {
 			return e
 		}
@@ -310,11 +300,6 @@ func ServeQueue(g *Gate) error {
 	defer d.hooks.wait()
 	if e = d.recover(); e != nil {
 		return e
-	}
-	if adoption != nil {
-		if e = consumeQueueHandover(g, adoption); e != nil {
-			return e
-		}
 	}
 	if resuming {
 		if e = d.noteAdopted(); e != nil {
@@ -385,15 +370,6 @@ func ServeQueue(g *Gate) error {
 	defer ticker.Stop()
 	for {
 		select {
-		case <-d.handoverStop:
-			cancel()
-			listener.Close()
-			servers.Wait()
-			d.cleanup.Wait()
-			d.mu.Lock()
-			e = d.releaseHandover()
-			d.mu.Unlock()
-			return e
 		case <-stop:
 			cancel()
 			listener.Close()
@@ -518,37 +494,16 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 	if e := queuePrivateFiles(d.store.path); e != nil {
 		return nil, e
 	}
-	if op == "prepare-handover" || op == "commit-handover" || op == "cancel-handover" {
-		return d.handoverControl(op, p)
+	switch op {
+	case "handover-status", "prepare-handover", "commit-handover", "cancel-handover":
+		// Retired (ADR 0012): an older installer reads this refusal as "use the drained path".
+		return nil, errors.New("Unknown queue operation")
 	}
 	if op == "prepare-restart" {
 		return d.prepareRestart()
 	}
 	if op == "cancel-restart" {
 		return Object{}, d.cancelRestart()
-	}
-	if op == "handover-status" {
-		// Retired: an older installer reads this refusal as "use the drained path".
-		return nil, errors.New("Unknown queue operation")
-	}
-	if d.handover != nil && op != "snapshot" && op != "lease-status" {
-		if op == "submit" || op == "submit-lane" || op == "lease-acquire" {
-			value := text(p["token"])
-			if !validToken(value) {
-				return nil, errors.New("Invalid submission token")
-			}
-			id, err := d.store.jobIDByToken(value)
-			if err == nil {
-				if op == "lease-acquire" {
-					return d.leaseView(id)
-				}
-				return Object{"id": id}, nil
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
-			}
-		}
-		return nil, errQueueHandoverBusy
 	}
 	switch op {
 	case "snapshot":
@@ -849,24 +804,6 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	if payload["token"] != value {
 		return nil, errors.New("Invalid private submission identity")
 	}
-	protocol, supported := integer(payload["client_handover_protocol"])
-	var caller *queueHandoverDaemon
-	if supported && protocol == queueHandoverProtocol {
-		caller, e = decodeQueueHandoverIdentity(payload["client_handover_caller"])
-		if e != nil {
-			return nil, e
-		}
-		alive, identityErr := queueHandoverDaemonAlive(*caller)
-		if identityErr != nil {
-			return nil, identityErr
-		}
-		if !alive {
-			return nil, errors.New("Original queue caller exited before submission")
-		}
-	}
-	if d.handover != nil && (!supported || protocol != queueHandoverProtocol) {
-		return nil, errors.New("A legacy caller cannot submit while a live queue handover is prepared")
-	}
 	argv, e := stringsFrom(payload["argv"])
 	if e != nil || len(argv) == 0 {
 		return nil, errors.New("Invalid private command")
@@ -878,10 +815,6 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	task := Object{"token": value, "path": payload["cwd"], "label": payload["label"], "priority": 0, "group": "default", "created_at": queueNow(), "status": Object{"Queued": Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(next)+".log")}
 	if lane != defaultLaneName {
 		task["lane"] = lane
-	}
-	if supported && protocol == queueHandoverProtocol {
-		task["handoverProtocol"] = queueHandoverProtocol
-		task["handoverCaller"] = caller
 	}
 	e = d.store.enqueue(next, value, task, func() error {
 		payload["task_id"] = next
@@ -900,9 +833,6 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	return Object{"id": next}, nil
 }
 func (d *queueDaemon) launch(j queueJob) error {
-	if d.handover != nil {
-		return errors.New("Queue dispatch is frozen for live handover")
-	}
 	if e := d.laneRoom(taskLane(j.task)); e != nil {
 		return e
 	}
@@ -995,9 +925,6 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	return e
 }
 func (d *queueDaemon) tick() error {
-	if e := d.expireHandover(); e != nil {
-		return e
-	}
 	if !d.restartUntil.IsZero() && !d.clock().Before(d.restartUntil) {
 		if e := d.cancelRestart(); e != nil {
 			return e
@@ -1157,7 +1084,7 @@ func (d *queueDaemon) tick() error {
 	if e != nil {
 		return e
 	}
-	if d.handover != nil || !d.restartUntil.IsZero() {
+	if !d.restartUntil.IsZero() {
 		return nil
 	}
 	limit, _ := integer(settings["parallel_tasks"])

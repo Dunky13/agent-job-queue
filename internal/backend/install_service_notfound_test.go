@@ -266,32 +266,6 @@ func TestManagedNotFoundRemoteCannotHideOwnedWork(t *testing.T) {
 	}
 }
 
-// The resume route verifies registrations itself, so a lookup miss must not hide
-// phone work there either. The supervised branch has its own test above.
-func TestManagedResumedActivationNotFoundRemoteCannotHideOwnedWork(t *testing.T) {
-	for _, kind := range []string{"clean", "loaded-job", "generation"} {
-		t.Run(kind, func(t *testing.T) {
-			m := managedOlderRegistration(t)
-			i := m.installer
-			m.statuses["remote"] = "notFound"
-			switch kind {
-			case "loaded-job":
-				m.loaded["io.went.agent-remote"] = true
-			case "generation":
-				integrationTestWrite(t, filepath.Join(i.state, "remote/processes.json"), []byte(`{"active":true}`))
-			}
-			err := i.managedVerifyRegistrations(context.Background(), false, false, false)
-			if kind == "clean" {
-				if err != nil {
-					t.Fatal("a phone service nothing registered refused verification", err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), "owned work remains") {
-				t.Fatal("unresolved remote lookup hid existing work", err)
-			}
-		})
-	}
-}
-
 // The login item has no launchd label, so a miss cannot show it is gone.
 func TestManagedRemovalRefusesLoginItemItCannotVerify(t *testing.T) {
 	t.Run("before unregistering", func(t *testing.T) {

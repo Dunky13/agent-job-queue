@@ -499,12 +499,9 @@ func TestPluginReloadRejectsLaneReuseUntilDrained(t *testing.T) {
 	}
 }
 
-func TestLeaseBlocksLiveHandoverAndKeepsDrainPending(t *testing.T) {
+func TestLeaseKeepsDrainPending(t *testing.T) {
 	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
 	acquireTestLease(t, d, "qa", nil)
-	if _, err := queueHandoverAttempts(d.store); err == nil || !strings.Contains(err.Error(), "lease") {
-		t.Fatalf("live handover accepted a held lease: %v", err)
-	}
 	snapshot, err := d.store.snapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -657,5 +654,15 @@ func TestHeldLeaseFailsTheRemovalDrainCheck(t *testing.T) {
 	var drain *installDrainPendingError
 	if err := installRequireDrained(obj(snapshot["tasks"])); !errors.As(err, &drain) {
 		t.Fatal("a held lease looked drained", err)
+	}
+}
+
+// An older installer reads any refusal of these as "use the drained path" (ADR 0012).
+func TestRetiredHandoverOperationsAreUnknown(t *testing.T) {
+	d, _ := laneDaemon(t, 8, nil)
+	for _, op := range []string{"handover-status", "prepare-handover", "commit-handover", "cancel-handover"} {
+		if _, err := d.control(op, Object{}); err == nil || err.Error() != "Unknown queue operation" {
+			t.Fatalf("%s: %v", op, err)
+		}
 	}
 }

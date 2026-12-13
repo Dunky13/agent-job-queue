@@ -59,8 +59,8 @@ func TestMacOSGoAndNativeValidationHaveIndependentBudgets(t *testing.T) {
 		if name == "tooling-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Shard, []int{1, 2, 3}) {
 			t.Fatal("all tooling shards must run on every required architecture")
 		}
-		if name == "macos-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https", "installer"}) {
-			t.Fatal("complete core, HTTPS and installer partitions must run independently on every required architecture")
+		if name == "macos-tests" && !reflect.DeepEqual(job.Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) {
+			t.Fatal("complete core and HTTPS partitions must run independently on every required architecture")
 		}
 		found := false
 		resumeControls := false
@@ -173,7 +173,7 @@ func TestGoCachesAreRestoredPerJobAndSavedOnlyFromMain(t *testing.T) {
 
 // No setup-go cache holds the race-built installer fixtures, so notarized
 // tests reuse CI's installer cache from main, read-only, before running them.
-func TestNotarizedTestsRestoreTheInstallerCacheReadOnly(t *testing.T) {
+func TestNotarizedTestsRestoreTheBackendCacheReadOnly(t *testing.T) {
 	read := func(name string) []byte {
 		body, err := os.ReadFile("../../.github/workflows/" + name)
 		if err != nil {
@@ -204,21 +204,21 @@ func TestNotarizedTestsRestoreTheInstallerCacheReadOnly(t *testing.T) {
 			saved, action = step.With, step.Uses
 		}
 	}
-	installer := func(key string) string {
-		return strings.ReplaceAll(strings.ReplaceAll(key, "${{ matrix.scope }}", "installer"), "${{ github.sha }}", "${{ needs.source.outputs.automation_sha }}")
+	backend := func(key string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(key, "${{ matrix.scope }}", "core-1"), "${{ github.sha }}", "${{ needs.source.outputs.automation_sha }}")
 	}
 	restores, tested := 0, false
 	for _, step := range release.Jobs["notarized-tests"].Steps {
 		switch {
 		case strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["cache"] != "false":
-			t.Fatal("notarized tests must not use setup-go's cache, which holds no installer fixtures")
+			t.Fatal("notarized tests must not use setup-go's cache, which nothing saves")
 		case strings.HasPrefix(step.Uses, "actions/cache@"), strings.HasPrefix(step.Uses, "actions/cache/save@"):
 			t.Fatal("notarized tests must not write a Go cache")
 		case strings.HasPrefix(step.Uses, "actions/cache/restore@"):
 			// The cache version hashes the paths and the action's compression, so both must match CI's.
 			if tested || saved == nil || step.Uses != action || step.With["path"] != saved["path"] ||
-				step.With["key"] != installer(saved["key"]) || step.With["restore-keys"] != installer(saved["restore-keys"]) {
-				t.Fatalf("notarized tests must restore CI's installer cache before testing, with CI's action, paths and keys: %v", step.With)
+				step.With["key"] != backend(saved["key"]) || step.With["restore-keys"] != backend(saved["restore-keys"]) {
+				t.Fatalf("notarized tests must restore CI's backend cache before testing, with CI's action, paths and keys: %v", step.With)
 			}
 			restores++
 		case strings.Contains(step.Run, "scripts/test-"):

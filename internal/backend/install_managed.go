@@ -28,7 +28,6 @@ type managedPlan struct {
 	loaded        map[string]bool
 	remote        bool
 	remoteCleanup bool
-	live          *managedLiveUpgrade
 	relocation    *managedRelocation
 }
 
@@ -252,12 +251,6 @@ func (install *installer) managedDrain(ctx context.Context, p *managedPlan) erro
 	if appRunning {
 		return install.managedRunningAppDrained(ctx)
 	}
-	if live, err := install.resumeManagedLive(ctx, p); err != nil {
-		return err
-	} else if live != nil {
-		p.live = live
-		return nil
-	}
 	exists, err := pathExists(filepath.Join(install.state, "queue.sqlite3"))
 	if err != nil {
 		return err
@@ -442,7 +435,7 @@ func (install *installer) managedOfflineDrainHolding(ctx context.Context, p *man
 	// Only recovery at the same app location can preserve unfinished work for
 	// the supervised daemon to reconcile. Removal and relocation retire custody
 	// that its original callers and workers may still need.
-	if p != nil && install.managedSupervised(p) && !install.unregisterServices && p.relocation == nil {
+	if p != nil && !install.unregisterServices && p.relocation == nil {
 		// A previous app stopped its daemon on quit, leaving that work's receipts
 		// and lease markers for the restarted daemon to clear: waiting on them
 		// could never end. Without an installation record, a stopped legacy
@@ -1285,38 +1278,11 @@ func (install *installer) managedStopped(ctx context.Context) error {
 	return nil
 }
 
-// status --json is the public dashboard shape. The daemon's private snapshot
-// uses tasks/groups and must not stand in for the real CLI readiness response.
-func managedReadiness(raw []byte) error {
-	value, err := decodeObject(raw)
-	if err != nil {
-		return errors.New("Managed daemon returned invalid readiness JSON")
-	}
-	queue := obj(value["queue"])
-	jobs, jobsOK := value["jobs"].([]any)
-	limit, limitOK := integer(queue["limit"])
-	running, runningOK := integer(queue["running"])
-	waiting, waitingOK := integer(queue["waiting"])
-	_, timestampErr := time.Parse(time.RFC3339Nano, text(value["updatedAt"]))
-	if queue == nil || !jobsOK || jobs == nil || obj(value["scheduler"]) == nil || !limitOK || limit < 1 || limit > MaxParallel || !runningOK || running < 0 || !waitingOK || waiting < 0 || timestampErr != nil || !slices.Contains([]string{"running", "paused"}, text(queue["status"])) {
-		return errors.New("Managed daemon returned invalid readiness JSON")
-	}
-	return nil
-}
-
 // quiesceManaged runs with install.lock, scheduling.lock and remote control.lock
 // held. It never publishes a bundle, rewrites wrappers or registers services.
 func (install *installer) quiesceManaged(ctx context.Context, p *managedPlan) error {
 	if err := install.requireManagedRelocation(ctx, p.relocation); err != nil {
 		return err
-	}
-	if p.live != nil {
-		if p.live.adopted {
-			return nil
-		}
-		if err := install.confirmManagedLive(ctx, p.live); err != nil {
-			return err
-		}
 	}
 	for _, service := range []string{"resources", "remote", "queue", "login"} {
 		if p.statuses[service] == "enabled" || p.statuses[service] == "requiresApproval" && install.managedMayUnregisterPending(service) {
@@ -1334,11 +1300,6 @@ func (install *installer) quiesceManaged(ctx context.Context, p *managedPlan) er
 					}
 				}
 			}
-			if service == "queue" && p.live != nil {
-				if err := install.commitManagedLive(ctx, p.live); err != nil {
-					return err
-				}
-			}
 			if err := install.managedAction(ctx, p.serviceApp(install.app), "unregister", service); err != nil {
 				return err
 			}
@@ -1350,11 +1311,7 @@ func (install *installer) quiesceManaged(ctx context.Context, p *managedPlan) er
 	if exists, err := pathExists(QueueDatabasePath(install.state)); err != nil {
 		return err
 	} else if exists {
-		if p.live != nil {
-			if err := install.validateManagedLive(ctx, p.live); err != nil {
-				return err
-			}
-		} else if err := install.managedOfflineDrainHolding(ctx, p, "queue-daemon.lock", "resource-controller.lock"); err != nil {
+		if err := install.managedOfflineDrainHolding(ctx, p, "queue-daemon.lock", "resource-controller.lock"); err != nil {
 			return err
 		}
 	}
@@ -1419,22 +1376,13 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	if err := install.managedRetireSupersededReceipt(); err != nil {
 		return err
 	}
-	if p.live == nil {
-		// Where resume was skipped, preflight never saw this journal, so it does not
-		// block this run. A journal kept here still refuses the next upgrade.
-		if err := install.retireSpentLive(); err != nil {
-			if liveAllowed(install, p) {
-				return err
-			}
-			fmt.Fprintf(os.Stderr, "Agent Queue kept a live-upgrade journal it could not assess: %v\n", err)
-		}
-	}
 	if install.automaticSetup {
 		if err := install.managedBackupLegacyDefinitions(p); err != nil {
 			return err
 		}
 	}
-	if err := install.cleanupRelocationRuntimes(ctx, p.relocation); err != nil {
+	// Verify relocation under the lifecycle locks before publishing a pending identity.
+	if err := install.requireManagedRelocation(ctx, p.relocation); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(install.identity, "", "  ")
@@ -1444,12 +1392,6 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	raw = append(raw, '\n')
 	if err := installAtomic(filepath.Join(install.root, "install-in-progress.json"), raw, 0600); err != nil {
 		return err
-	}
-	if err := install.cleanupManagedRuntimes(ctx); err != nil {
-		return err
-	}
-	if p.live != nil {
-		defer install.cancelManagedLive(p.live)
 	}
 	if err := install.quiesceManaged(ctx, p); err != nil {
 		return err
@@ -1478,8 +1420,7 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	if err := installAtomic(filepath.Join(install.root, "installation.json"), append(metadata, '\n'), 0600); err != nil {
 		return err
 	}
-	supervised := install.managedSupervised(p)
-	loginPending, err := install.managedActivate(ctx, published, supervised)
+	loginPending, err := install.managedActivate(ctx, published)
 	if err != nil {
 		return err
 	}
@@ -1505,7 +1446,7 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := install.managedVerifyRegistrations(ctx, remoteEnabled, loginPending, supervised); err != nil {
+	if err := install.managedVerifyRegistrations(ctx, remoteEnabled, loginPending); err != nil {
 		return err
 	}
 	if err := install.managedVerify(ctx, install.app); err != nil {
@@ -1539,11 +1480,6 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	if err := installAtomic(filepath.Join(install.root, "build-info.json"), raw, 0600); err != nil {
 		return err
 	}
-	if p.live != nil {
-		if err := install.retainManagedRuntime(ctx, p.live.Attempts); err != nil {
-			return err
-		}
-	}
 	if err := install.managedCleanupBackup(); err != nil {
 		return err
 	}
@@ -1559,21 +1495,7 @@ func (install *installer) executeManaged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if p.live != nil {
-		if err := install.finishManagedLive(p.live); err != nil {
-			return err
-		}
-	}
 	return nil
-}
-
-// managedSupervised reports whether the menu bar app supervises the helpers. An
-// app bundle resuming a live handover an older release left behind registers them
-// with Service Management instead: its replacement daemon runs under launchd and
-// must be waited for. Setup no longer begins a live handover, so that bundle is
-// the retained build finished by a newer app (see finishPendingInstallation).
-func (install *installer) managedSupervised(p *managedPlan) bool {
-	return p.live == nil
 }
 
 // managedActivate registers what the installed build needs. A supervised app
@@ -1581,48 +1503,24 @@ func (install *installer) managedSupervised(p *managedPlan) bool {
 // itself once setup finishes. Approval for that item never blocks setup, since
 // it only decides whether the app opens at login. The result reports whether
 // the login item is still awaiting approval.
-func (install *installer) managedActivate(ctx context.Context, published managedBundleIdentity, supervised bool) (bool, error) {
+func (install *installer) managedActivate(ctx context.Context, published managedBundleIdentity) (bool, error) {
 	declined, err := install.loginDeclined()
 	if err != nil {
 		return false, err
 	}
-	if supervised {
-		if err := managedRequireBundle(install.app, published); err != nil {
-			return false, err
-		}
-		if declined {
-			return false, nil
-		}
-		err := install.managedAction(ctx, install.app, "register", "login")
-		var approval *installApprovalError
-		if errors.As(err, &approval) {
-			install.announce("Agent Queue is set up. Opening it at login is waiting for approval in System Settings > General > Login Items & Extensions; allow it there if you want that.")
-			return true, nil
-		}
+	if err := managedRequireBundle(install.app, published); err != nil {
 		return false, err
 	}
-	for _, service := range withLoginItem(declined, "queue", "resources") {
-		if err := managedRequireBundle(install.app, published); err != nil {
-			return false, err
-		}
-		if err := install.managedAction(ctx, install.app, "register", service); err != nil {
-			return false, err
-		}
+	if declined {
+		return false, nil
 	}
-	// Service Management can take well over 30 seconds to apply a fresh
-	// registration.
-	for attempt := 0; attempt < 120; attempt++ {
-		output, err := install.run(ctx, filepath.Join(install.app, "Contents/MacOS/agent-heavy"), "status", "--json")
-		if err == nil {
-			return false, managedReadiness(output)
-		}
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(time.Second):
-		}
+	err = install.managedAction(ctx, install.app, "register", "login")
+	var approval *installApprovalError
+	if errors.As(err, &approval) {
+		install.announce("Agent Queue is set up. Opening it at login is waiting for approval in System Settings > General > Login Items & Extensions; allow it there if you want that.")
+		return true, nil
 	}
-	return false, errors.New("The managed queue daemon did not become ready; setup remains incomplete")
+	return false, err
 }
 
 // loginDeclinedMarker is written by Settings > General when the operator turns
@@ -1634,103 +1532,46 @@ func (install *installer) loginDeclined() (bool, error) {
 	return pathExists(filepath.Join(install.state, loginDeclinedMarker))
 }
 
-// withLoginItem is services plus the login item unless the operator declined it.
-func withLoginItem(declined bool, services ...string) []string {
-	if declined {
-		return services
-	}
-	return append(services, "login")
-}
-
 // managedVerifyRegistrations reads back the final registrations. A supervised
 // app leaves nothing registered but its login item and nothing loaded in launchd.
-func (install *installer) managedVerifyRegistrations(ctx context.Context, remoteEnabled, loginPending, supervised bool) error {
-	if supervised {
-		for _, service := range []string{"queue", "resources", "remote"} {
-			status, err := install.managedStatus(ctx, install.app, service)
+func (install *installer) managedVerifyRegistrations(ctx context.Context, remoteEnabled, loginPending bool) error {
+	for _, service := range []string{"queue", "resources", "remote"} {
+		status, err := install.managedStatus(ctx, install.app, service)
+		if err != nil {
+			return err
+		}
+		if status != "notRegistered" && status != "notFound" {
+			return fmt.Errorf("Managed service %s is still %s; the menu bar app supervises it, so setup remains incomplete", service, status)
+		}
+		if service == "remote" && status == "notFound" && !remoteEnabled {
+			// A lookup miss alone cannot prove that disabled phone access
+			// stopped: independently verify no owned work remains.
+			cleanup, err := install.disabledRemoteCleanup(ctx)
 			if err != nil {
 				return err
 			}
-			if status != "notRegistered" && status != "notFound" {
-				return fmt.Errorf("Managed service %s is still %s; the menu bar app supervises it, so setup remains incomplete", service, status)
-			}
-			if service == "remote" && status == "notFound" && !remoteEnabled {
-				// A lookup miss alone cannot prove that disabled phone access
-				// stopped: independently verify no owned work remains.
-				cleanup, err := install.disabledRemoteCleanup(ctx)
-				if err != nil {
-					return err
-				}
-				if cleanup {
-					return errors.New("Phone access lookup is unresolved and owned work remains; setup remains incomplete")
-				}
+			if cleanup {
+				return errors.New("Phone access lookup is unresolved and owned work remains; setup remains incomplete")
 			}
 		}
-		for _, label := range installBackgroundLabels {
-			if _, loaded, err := install.inspectService(ctx, label); err != nil {
-				return err
-			} else if loaded {
-				return fmt.Errorf("Service %s is still loaded in launchd; setup remains incomplete", label)
-			}
-		}
-		status, err := install.managedStatus(ctx, install.app, "login")
-		if err != nil {
+	}
+	for _, label := range installBackgroundLabels {
+		if _, loaded, err := install.inspectService(ctx, label); err != nil {
 			return err
+		} else if loaded {
+			return fmt.Errorf("Service %s is still loaded in launchd; setup remains incomplete", label)
 		}
-		declined, err := install.loginDeclined()
-		if err != nil {
-			return err
-		}
-		if status != "enabled" && !(loginPending && status == "requiresApproval") && !(declined && status == "notRegistered") {
-			return fmt.Errorf("Managed service login is %s; setup remains incomplete", status)
-		}
-		return nil
+	}
+	status, err := install.managedStatus(ctx, install.app, "login")
+	if err != nil {
+		return err
 	}
 	declined, err := install.loginDeclined()
 	if err != nil {
 		return err
 	}
-	for _, service := range withLoginItem(declined, "queue", "resources") {
-		status, err := install.managedStatus(ctx, install.app, service)
-		if err != nil {
-			return err
-		}
-		if status != "enabled" {
-			return fmt.Errorf("Managed service %s is %s; setup remains incomplete", service, status)
-		}
-	}
-	for _, label := range []string{"io.went.agent-heavy", "io.went.agent-resources"} {
-		output, loaded, err := install.inspectService(ctx, label)
-		if err != nil {
-			return err
-		}
-		if !loaded {
-			return fmt.Errorf("Managed service %s is not loaded; setup remains incomplete", label)
-		}
-		if err := install.managedLoaded(output, label, install.app); err != nil {
-			return err
-		}
-	}
-	remoteStatus, err := install.managedStatus(ctx, install.app, "remote")
-	if err != nil {
-		return err
-	}
-	if !remoteEnabled && remoteStatus == "notFound" {
-		// No registration is needed for disabled access. A lookup miss alone
-		// cannot prove shutdown: independently verify no loaded job or cleanup.
-		_, loaded, err := install.inspectService(ctx, "io.went.agent-remote")
-		if err != nil {
-			return err
-		}
-		cleanup, err := install.disabledRemoteCleanup(ctx)
-		if err != nil {
-			return err
-		}
-		if loaded || cleanup {
-			return errors.New("Phone access lookup is unresolved and owned work remains; setup remains incomplete")
-		}
-	} else if remoteEnabled && remoteStatus != "enabled" || !remoteEnabled && remoteStatus != "notRegistered" {
-		return errors.New("Phone access service does not match its retained enabled setting; setup remains incomplete")
+	if status != "enabled" && !(loginPending && status == "requiresApproval") && !(declined && status == "notRegistered") {
+		return fmt.Errorf("Managed service login is %s; setup remains incomplete", status)
 	}
 	return nil
 }
@@ -1760,13 +1601,10 @@ func (install *installer) preflightManaged(ctx context.Context, report installPr
 	}
 	if _, err := install.planManaged(ctx); err != nil {
 		var drain *installDrainPendingError
-		var pending *installPendingError
 		switch {
 		case errors.Is(err, errInstallAppRunning):
 			// Only the user can clear this, so automatic setup stops and says so.
 			report.add("app-running", "Agent Queue is running", err.Error(), "")
-		case errors.As(err, &pending):
-			report.addPendingInstallation(err.Error(), install.liveJournalPath(), "download-release", "reveal")
 		case errors.Is(err, errInstallPendingCleanup):
 			if previous, loadErr := appservices.Load(install.home); loadErr == nil && previous != nil {
 				snapshot, readErr := install.managedSnapshot(ctx)

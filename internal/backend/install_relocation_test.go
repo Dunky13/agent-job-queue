@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -308,91 +307,6 @@ func TestManagedDistinctAppDoesNotSupersedeRecordedPendingWithoutReceipt(t *test
 	}
 	if err := i.repairAndExecute(context.Background()); err != nil {
 		t.Fatal("repeatable retained setup without publication custody could not finish", err)
-	}
-}
-
-func TestManagedRelocationKeepsRetainedCallerUntilItExits(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("runtime process birth checks require macOS")
-	}
-	m, oldApp := managedRelocationFixture(t, false)
-	i := m.installer
-	old := *i
-	old.app = oldApp
-	attempt := runtimeGenerationAttemptFixture(t)
-	caller, identity := runtimeGenerationCallerFixture(t)
-	attempt.Caller, attempt.Worker = identity, nil
-	source, err := managedCaptureBundle(oldApp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	retainedApp := filepath.Join(old.runtimeGenerationDirectory(), "fixture.app")
-	if err := installCopyTree(oldApp, retainedApp); err != nil {
-		t.Fatal(err)
-	}
-	retained, err := managedCaptureBundle(retainedApp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := old.runtimeGenerationPath(retained)
-	if err := os.Rename(retainedApp, path); err != nil {
-		t.Fatal(err)
-	}
-	record := managedRuntimeGeneration{SchemaVersion: 1, App: oldApp, Path: path, Phase: "retained", Runtime: retained, Candidate: source, Attempts: []runtimeGenerationAttempt{attempt}}
-	integrationTestWrite(t, old.runtimeGenerationRecordPath(retained), mustMetadataJSON(t, record))
-	store := runtimeGenerationJob(t, i, attempt, "done")
-	store.close()
-	if err := m.run(t); !errors.Is(err, errInstallRelocationWaiting) {
-		t.Fatal("relocation did not wait for the original terminal job's caller", err)
-	}
-	managedRequireNoServiceMutation(t, m.calls)
-	if _, err := os.Lstat(filepath.Join(i.root, "install-in-progress.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("waiting relocation published a new pending identity", err)
-	}
-	if err := managedRequireBundle(path, retained); err != nil {
-		t.Fatal("caller lost its executable custody", err)
-	}
-	if err := caller.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = caller.Wait()
-	if err := i.repairAndExecute(context.Background()); err != nil {
-		t.Fatal("relocation could not reclaim the exact finished generation and continue", err)
-	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("finished installer-owned generation was not reclaimed", err)
-	}
-	if err := managedRequireBundle(oldApp, source); err != nil {
-		t.Fatal("relocation removed the user's old bundle", err)
-	}
-}
-
-func TestManagedAutomaticRelocationWaitsThroughFinalCallerReadback(t *testing.T) {
-	executions, waits := 0, 0
-	state := ""
-	err := installRunApprovedRepair(context.Background(), func(context.Context) installPreflightReport {
-		return approvedTestReport()
-	}, func(context.Context, string, *int) error {
-		t.Fatal("unexpected repair action")
-		return nil
-	}, func(context.Context) error {
-		if state != "AGENT_QUEUE_SETUP_STATE:installing" {
-			t.Fatal("mutation did not revoke cancellable waiting", state)
-		}
-		executions++
-		if executions < 3 {
-			return errInstallRelocationWaiting
-		}
-		return nil
-	}, func(context.Context) error {
-		if state != "AGENT_QUEUE_SETUP_STATE:waiting" {
-			t.Fatal("retained-caller waiting was not exposed to the native client", state)
-		}
-		waits++
-		return nil
-	}, func(message string) { state = strings.SplitN(message, "\n", 2)[0] })
-	if err != nil || executions != 3 || waits != 2 {
-		t.Fatal("automatic relocation did not resume after retained caller drain", executions, waits, err)
 	}
 }
 

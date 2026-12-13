@@ -508,9 +508,6 @@ func (d *queueDaemon) leaseStillFits(j queueJob) error {
 }
 
 func (d *queueDaemon) grantLease(j queueJob) error {
-	if d.handover != nil {
-		return errors.New("Queue dispatch is frozen for live handover")
-	}
 	if err := d.laneRoom(taskLane(j.task)); err != nil {
 		return err
 	}

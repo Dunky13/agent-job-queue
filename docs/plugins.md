@@ -92,7 +92,7 @@ The default lane with no plugins loaded must behave byte-for-byte as before: sam
 
 ## Leases (Contract)
 
-Leases are a job kind (`kind: "lease"` in the task JSON; ordinary jobs are `kind: "command"`, the default when absent). A lease has no process group. Every consumer that assumes a process (execution, worker sampling, cancellation, offline drain, handover, history and learning) must handle the kind explicitly: no worker sampling and no learning records for leases; cancelling a queued lease removes it; "cancelling" a held lease releases it; a held lease is unfinished work for drain purposes, so a drained upgrade waits for held leases (correct: never yank an active QA session).
+Leases are a job kind (`kind: "lease"` in the task JSON; ordinary jobs are `kind: "command"`, the default when absent). A lease has no process group. Every consumer that assumes a process (execution, worker sampling, cancellation, offline drain, history and learning) must handle the kind explicitly: no worker sampling and no learning records for leases; cancelling a queued lease removes it; "cancelling" a held lease releases it; a held lease is unfinished work for drain purposes, so a drained upgrade waits for held leases (correct: never yank an active QA session).
 
 ### Ownership and liveness
 
@@ -162,7 +162,7 @@ Additive only. `agent-heavy status --json` gains:
 
 The Go types in `internal/wire` are the contract. `agent-heavy status --json` and the simulated dashboard both produce them, and the daemon's private state is a separate shape. `native/tests/fixtures/queue.json` and `status-variants.json` are generated from the real producer, and a Go test fails when they are stale. The Swift decoder tests, the dashboard schema tests and the browser tests read those files. The Swift and Zod consumer types stay in their own languages.
 
-After changing the contract, regenerate the fixtures and update every consumer together: the Swift decoders in `native/Client/QueueModels.swift`, the dashboard schema in `remote/static/schema.mjs`, and the live handover payload.
+After changing the contract, regenerate the fixtures and update every consumer together: the Swift decoders in `native/Client/QueueModels.swift`, and the dashboard schema in `remote/static/schema.mjs`.
 
 ```sh
 go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update
@@ -177,7 +177,7 @@ go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update
 - `scheduler.brake` is `{engaged, reason}`, the swap brake that holds jobs above the parallel limit, or `null` while the resource controller is unavailable. `scheduler.floorOverHeadroom` is `true` while running jobs leave less than the operator's headroom free; the jobs within the limit run regardless. `scheduler.overHeadroom` then names the resource: `memory` (including the 1 GiB minimum the controller always keeps free), `cpu` or `both`; it is absent otherwise. A job's `resources.learning` adds `operation` and `features`, its learned operation and parameter features, when it has them. `scheduler.mode` is `fixed` or `adaptive`. Older controllers omit these; consumers treat missing values as unknown.
 - `lanes` entries add `removed: true` for a removed lane that still has work. `plugins` entries add `warning`, which reports skipped hooks and dropped hook events.
 - Status from a daemon without lane support has no `lanes` or `plugins`; `agent-heavy status --json` then reports the default lane alone.
-- The live handover payload is unchanged (protocol 1). Setup no longer starts a live handover, so it waits for unfinished lane work and queued or held leases to finish or be released, as for any other job.
+- Setup waits for unfinished lane work and queued or held leases to finish or be released, as for any other job.
 
 ## Hooks (Contract)
 
@@ -204,5 +204,5 @@ Hooks are code execution from a configuration directory, so they follow the repo
 
 ## Compatibility
 
-- No queue database schema change is required: lane, kind and lease fields live in the existing task JSON. The live handover protocol is frozen: it only finishes journals older releases left behind (see `docs/upgrade-recovery.md`).
+- No queue database schema change is required: lane, kind and lease fields live in the existing task JSON.
 - A daemon without plugin support ignores nothing: callers passing `--lane` to an older daemon must get a clear "this queue does not support lanes; update Agent Queue" error, never a silent run in the default lane.

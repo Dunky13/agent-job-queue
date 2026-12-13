@@ -414,7 +414,7 @@ func laneWaitSignals(g *Gate, id int, timeout *time.Duration, out laneOutput, in
 			default:
 				return out.failure(laneExitRefused, fmt.Errorf("Lease %d is %s (%s)", id, text(lease["state"]), text(lease["reason"])), lease)
 			}
-		case errors.Is(err, errQueueTransportUnavailable) || errors.Is(err, errQueueHandoverBusy):
+		case errors.Is(err, errQueueTransportUnavailable):
 			if !outage.lose(err) {
 				return out.failure(laneExitRefused, fmt.Errorf("Lost contact with the queue daemon for %s; lease %d may still be queued: %w", outage.elapsed(), id, err), Object{"id": id})
 			}

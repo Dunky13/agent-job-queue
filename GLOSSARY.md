@@ -104,10 +104,6 @@ _Avoid_: Pause, freeze
 A queue with no unfinished jobs and no pending cleanup.
 _Avoid_: Empty queue, idle queue
 
-**Handover**:
-Moving custody of running and queued work, and their callers, from the daemon of one build to another.
-_Avoid_: Migration, takeover
-
 **Preflight**:
 The read-only check setup runs before installing, reporting each issue that blocks it and the recoveries it offers.
 _Avoid_: Diagnostics, health check

@@ -158,24 +158,6 @@ func TestManagedInstallerComposesRemoteAndNativeDeadlines(t *testing.T) {
 	}
 }
 
-func TestManagedReadinessUsesPublicStatusSchema(t *testing.T) {
-	value := Object{"updatedAt": time.Now().UTC().Format(time.RFC3339Nano), "queue": Object{"status": "running", "limit": 1, "running": 0, "waiting": 0}, "jobs": []any{}, "scheduler": Object{}}
-	if err := managedReadiness(mustMetadataJSON(t, value)); err != nil {
-		t.Fatal("public CLI status was refused", err)
-	}
-	for _, invalid := range []Object{
-		{"tasks": Object{}, "groups": Object{}},
-		{"updatedAt": value["updatedAt"], "queue": value["queue"], "jobs": nil, "scheduler": Object{}},
-		{"updatedAt": "invalid", "queue": value["queue"], "jobs": []any{}, "scheduler": Object{}},
-		{"updatedAt": value["updatedAt"], "queue": Object{"status": "running", "limit": 0, "running": 0, "waiting": 0}, "jobs": []any{}, "scheduler": Object{}},
-		{"updatedAt": value["updatedAt"], "queue": value["queue"], "jobs": []any{}},
-	} {
-		if err := managedReadiness(mustMetadataJSON(t, invalid)); err == nil {
-			t.Fatal("invalid/private status certified readiness", invalid)
-		}
-	}
-}
-
 func TestManagedPublicationKeepsPendingIdentityAuthoritative(t *testing.T) {
 	m := managedTestFixture(t)
 	if err := m.run(t); err != nil {

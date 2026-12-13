@@ -1,15 +1,13 @@
 package backend
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"time"
 )
 
 // A submitted job lives in the daemon, not in the client. When the daemon is
-// slow or briefly gone (a supervisor restart waits 10 seconds, a handover
-// custody window lasts minutes), the job is still queued or running and only
+// slow or briefly gone (a supervisor restart waits 10 seconds), the job is still queued or running and only
 // this client lost sight of it. Waiting commands therefore ride out transport
 // failures for a bounded time instead of ending with a status that looks like a
 // job failure; a daemon gone longer ends visibly.
@@ -67,11 +65,7 @@ func (o *queueOutage) lose(cause error) bool {
 
 // say prints the loss notice; extra qualifies what is lost, such as a drain.
 func (o *queueOutage) say(cause error, extra string) {
-	what := "queue daemon not responding"
-	if errors.Is(cause, errQueueHandoverBusy) {
-		what = "queue handover in progress"
-	}
-	fmt.Fprintf(o.out, "agent-heavy: %s%s; still waiting for %s %d\n", what, extra, o.noun, o.id)
+	fmt.Fprintf(o.out, "agent-heavy: queue daemon not responding%s; still waiting for %s %d\n", extra, o.noun, o.id)
 }
 
 // hold records a loss that a drain explains. It speaks like lose, repeating the
@@ -93,8 +87,7 @@ func (o *queueOutage) delay() time.Duration { return queueOutageBackoff(o.failur
 // elapsed is how long the daemon has been unreachable.
 func (o *queueOutage) elapsed() time.Duration { return time.Since(o.since).Round(time.Second) }
 
-// recover ends the outage and reports whether one was in progress, including a
-// loss that reset explained but the daemon has not yet answered.
+// recover ends the outage and reports whether one was in progress.
 func (o *queueOutage) recover() bool {
 	was := !o.since.IsZero() || o.announced
 	o.reset()
@@ -105,15 +98,14 @@ func (o *queueOutage) recover() bool {
 	return was
 }
 
-// reset restarts the bound without a notice, for a loss that an authenticated
-// handover explains. The loss notice stays pending until the daemon answers.
+// reset restarts the bound without a notice.
 func (o *queueOutage) reset() {
 	o.since = time.Time{}
 	o.failures = 0
 }
 
 // queueStoredOutcome reads the job's terminal outcome straight from the queue
-// store, read-only, the way handover inspection does: no migration, no write
+// store, read-only: no migration, no write
 // and no lock the daemon holds. It reports false unless the stored job carries
 // exactly the submitted token and is terminal, so any doubt keeps the caller's
 // "may still be running" report. withdrawn says the caller withdrew the job
@@ -122,7 +114,7 @@ func queueStoredOutcome(g *Gate, id int, token string) (code int, withdrawn, ok 
 	if !validToken(token) {
 		return 0, false, false
 	}
-	store, err := queueReadHandoverStore(g)
+	store, err := queueReadOnlyStore(g)
 	if err != nil {
 		return 0, false, false
 	}

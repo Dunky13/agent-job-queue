@@ -1,5 +1,7 @@
 # Complete installation and live upgrades
 
+> Historical: the live handover code this describes was removed by [ADR 0012](../adr/0012-retire-live-handover-resume.md).
+
 ## Outcome and scope
 
 The DMG, ZIP and Homebrew complete installation before opening Agent Queue. Setup starts automatically in the installer, with no application-level Install confirmation or second runtime setup wizard. Ordinary runtime launch has no installation or repair authority. Optional agent integration opens only from its menu action.

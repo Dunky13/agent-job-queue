@@ -34,6 +34,6 @@ if [[ $refusal_status != 1 ]] || ! grep -qF 'Test options need the test build' "
   exit 1
 fi
 AGENT_QUEUE_TEST_APP_BUNDLE="$app" \
-  go test -p 2 -parallel 2 ./internal/backend -run '^TestInstallerPackaged(AppBundle|LiveResume)$' -count=1 -v -timeout 3m
+  go test -p 2 -parallel 2 ./internal/backend -run '^TestInstallerPackagedAppBundle$' -count=1 -v -timeout 3m
 AGENT_QUEUE_TEST_APP_BUNDLE="$app" \
   go test -p 2 -parallel 2 ./internal/remote -run '^TestRemotePackagedGateway$' -count=1 -v -timeout 3m

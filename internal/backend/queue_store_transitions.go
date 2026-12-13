@@ -41,8 +41,7 @@ var (
 )
 
 // queueJobAgreement reports whether a row's phase and status describe one state.
-// It covers only that pair: attempt and worker evidence are handover's stricter
-// concern, and a held lease legitimately has neither.
+// It covers only that pair: a held lease legitimately has no attempt or worker.
 func queueJobAgreement(j queueJob) error {
 	name, details, e := TaskStatus(j.task)
 	if e != nil {

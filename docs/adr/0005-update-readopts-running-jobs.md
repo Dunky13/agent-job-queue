@@ -16,7 +16,7 @@ The worker is already the durable unit. It runs in its own process group, writes
   - Queue store migrations stay additive at the same schema version, because `ensureQueueSchema` rejects unknown versions.
   - Daemon socket operations stay backward compatible.
   - A change that cannot keep either rule raises the daemon's `minimumAdoptableBuild`, so that one update takes the paused restart.
-  - A running worker must not execute files from the replaced bundle. Otherwise the previous bundle is retained through runtime generations.
+  - A running worker must not execute files from the replaced bundle. The runtime-generation fallback was retired by [ADR 0012](0012-retire-live-handover-resume.md).
 - Install-on-quit takes the paused restart: the app declines Sparkle's immediate-install offer, so there is no prepare and no marker. The app may stay closed longer than a marker's expiry, so a marker written then could not be trusted.
 - The idle-choice alert and its polling in `AgentUpdates.swift` are removed. `agent-heavy idle` stays because `drain --wait` shares it.
 - Runs that span the restart are recorded as incomplete learning, as for any sampling gap.

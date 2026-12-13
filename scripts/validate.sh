@@ -11,7 +11,6 @@ bash scripts/test-go-runtime.sh core-1
 bash scripts/test-go-runtime.sh core-2
 bash scripts/test-go-runtime.sh core-3
 bash scripts/test-go-runtime.sh https
-bash scripts/test-go-runtime.sh installer
 bash scripts/test-go-tooling.sh 1
 bash scripts/test-go-tooling.sh 2
 bash scripts/test-go-tooling.sh 3
