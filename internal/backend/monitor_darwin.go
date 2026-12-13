@@ -29,7 +29,8 @@ static int queue_host_memory(uint64_t *values) {
  mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
  vm_size_t page;
  if (host_page_size(mach_host_self(),&page)!=KERN_SUCCESS || host_statistics64(mach_host_self(),HOST_VM_INFO64,(host_info64_t)&vm,&count)!=KERN_SUCCESS) return -1;
- if (count < HOST_VM_INFO64_COUNT) return -1;
+ // A newer SDK grows HOST_VM_INFO64_COUNT, but an older kernel returns a shorter revision. The fields read below exist since revision 0.
+ if (count < HOST_VM_INFO64_REV0_COUNT) return -1;
  values[0]=page;values[1]=vm.free_count;values[2]=vm.inactive_count;values[3]=vm.swapins;values[4]=vm.swapouts;
  return 0;
 }

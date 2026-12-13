@@ -633,7 +633,13 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) else {
             throw ClientError.message("Could not create the approval fixture event")
         }
-        if !window.performKeyEquivalent(with: enter) { window.sendEvent(enter) }
+        // Deliver on a later main-queue turn. If the alert runs modally instead of as a sheet,
+        // delivery blocks until it is dismissed, and this fixture must still reach its button lookup.
+        progress.record("sending Return to \(window.title)")
+        Task { @MainActor in
+            if !window.performKeyEquivalent(with: enter) { window.sendEvent(enter) }
+            progress.record("delivered Return to \(window.title)")
+        }
     }
 
     private func alertButton(_ title: String, for window: NSWindow) -> NSButton? {
@@ -647,6 +653,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func snapshot(_ window: NSWindow, name: String) throws {
+        progress.record("rendering snapshot \(name)")
         guard let view = window.contentView else { throw ClientError.message("Fixture window has no content view") }
         view.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
