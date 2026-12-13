@@ -223,6 +223,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     env:
       BUILD_RUN_ID: ${{ needs.source.outputs.run_id }}
       BUILD_RUN_NUMBER: ${{ needs.source.outputs.run_number }}
@@ -243,6 +245,7 @@ jobs:
           name: ${{ needs.notarize.outputs.artifact_name }}
           path: dist
       - name: Publish immutable main build
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/distribution-publish.sh dist
@@ -250,6 +253,8 @@ jobs:
   delivery:
     name: Publish Sparkle feed and homepage
     needs: [source, publish, notarize]
+    # A build superseded on main before publication is skipped; the newer build delivers.
+    if: needs.publish.outputs.published == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     # One deployment at a time, so prepare re-checks the live site after any earlier deploy finished.

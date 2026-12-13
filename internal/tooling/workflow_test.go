@@ -337,6 +337,7 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 	}
 	type job struct {
 		Needs       []string
+		If          string
 		Environment environmentName
 		Permissions map[string]string
 		Steps       []step
@@ -368,6 +369,10 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 		if !reflect.DeepEqual(dist.Jobs[name].Needs, want) {
 			t.Errorf("%s gate topology: %v", name, dist.Jobs[name].Needs)
 		}
+	}
+	// A superseded build publishes nothing, so it must not deliver a feed for it.
+	if dist.Jobs["delivery"].If != "needs.publish.outputs.published == 'true'" {
+		t.Errorf("delivery must run only after a real publication: %q", dist.Jobs["delivery"].If)
 	}
 	for name, j := range dist.Jobs {
 		if name == "notarize" {

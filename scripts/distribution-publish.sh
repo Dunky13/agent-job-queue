@@ -157,6 +157,20 @@ verify_remote_bytes() {
 }
 
 original_tag=$(tag_identity)
+# GitHub refuses to let GITHUB_TOKEN create a tag (or a release that creates one)
+# on a commit whose .github/workflows differs from every branch head: HTTP 403
+# "Resource not accessible by integration". That needs the workflows permission,
+# which GITHUB_TOKEN cannot have. The head of main always matches, so a build
+# superseded on main leaves publication to the newer build instead of failing.
+if [[ -z $original_tag ]]; then
+  api "$repository/commits/$BUILD_SHA/branches-where-head" > "$temporary/heads"
+  jq -e 'type == "array"' "$temporary/heads" >/dev/null || fail 'Malformed branch head response.'
+  if ! jq -e 'any(.[]; .name == "main")' "$temporary/heads" >/dev/null; then
+    printf '::notice::Not publishing %s: %s is no longer the head of main, so GitHub would refuse its new tag. The newer main build publishes once its CI passes.\n' "$BUILD_TAG" "$BUILD_SHA"
+    [[ -z ${GITHUB_OUTPUT:-} ]] || printf 'published=false\n' >> "$GITHUB_OUTPUT"
+    exit 0
+  fi
+fi
 inventory "$repository/releases" "$temporary/releases"
 jq -e --arg tag "$BUILD_TAG" '[.[] | select(.tag_name == $tag)] | length <= 1' "$temporary/releases" >/dev/null || fail 'Duplicate release tag inventory.'
 jq --arg tag "$BUILD_TAG" '.[] | select(.tag_name == $tag)' "$temporary/releases" > "$temporary/release"
@@ -215,3 +229,4 @@ jq -S 'sort_by(.id) | map({id,name,size,state})' "$temporary/remote" > "$tempora
 cmp -s "$temporary/current-inventory" "$temporary/previous-inventory" || fail 'Published release inventory changed.'
 verify_remote_bytes
 printf 'Verified immutable prerelease %s at %s.\n' "$BUILD_TAG" "$BUILD_SHA"
+[[ -z ${GITHUB_OUTPUT:-} ]] || printf 'published=true\n' >> "$GITHUB_OUTPUT"
