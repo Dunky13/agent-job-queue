@@ -49,7 +49,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         // AppKit wait), so a second deadline off the main thread fails loudly instead.
         let progress = progress
         DispatchQueue.global().asyncAfter(deadline: .now() + 50) {
-            FileHandle.standardError.write(Data("Bootstrap UI fixture blocked the main thread past its deadline. Last passed check: \(progress.latest)\n".utf8))
+            FileHandle.standardError.write(Data("Bootstrap UI fixture blocked the main thread past its deadline. Last step reached: \(progress.latest)\n".utf8))
             _exit(EXIT_FAILURE)
         }
         Task {
@@ -68,7 +68,9 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func timedOut(_ timer: Timer) {
-        try? writeReport(error: "Bootstrap UI fixture exceeded its 45-second deadline.")
+        let reached = progress.latest
+        FileHandle.standardError.write(Data("Bootstrap UI fixture exceeded its 45-second deadline. Last step reached: \(reached)\n".utf8))
+        try? writeReport(error: "Bootstrap UI fixture exceeded its 45-second deadline. Last step reached: \(reached)")
         production?.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         exit(EXIT_FAILURE)
     }

@@ -27,6 +27,7 @@ static int queue_host_cpu(uint32_t *ticks) {
 }
 // swapouts is the last field read, and compressor_page_count follows it.
 #define QUEUE_VM_COUNT_NEEDED ((mach_msg_type_number_t)(offsetof(vm_statistics64_data_t, compressor_page_count) / sizeof(integer_t)))
+_Static_assert(QUEUE_VM_COUNT_NEEDED <= HOST_VM_INFO64_REV1_COUNT, "any kernel that returns revision 1 or newer must be accepted");
 _Static_assert(offsetof(vm_statistics64_data_t, swapouts) + sizeof(uint64_t) <= QUEUE_VM_COUNT_NEEDED * sizeof(integer_t), "the accepted reply must cover every field read");
 _Static_assert(offsetof(vm_statistics64_data_t, swapins) + sizeof(uint64_t) <= QUEUE_VM_COUNT_NEEDED * sizeof(integer_t), "the accepted reply must cover every field read");
 _Static_assert(offsetof(vm_statistics64_data_t, inactive_count) + sizeof(natural_t) <= QUEUE_VM_COUNT_NEEDED * sizeof(integer_t), "the accepted reply must cover every field read");
