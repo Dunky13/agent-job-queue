@@ -18,6 +18,16 @@ sdk=$(xcrun --sdk macosx --show-sdk-version)
 swift=$(xcrun swift --version)
 go_version=$(go version)
 notarytool=$(xcrun notarytool --version)
+# Notarization runs notarytool from a separate Xcode (ADR 0010 amendment); prove it exists and is the pinned build.
+if [[ -n ${NOTARY_DEVELOPER_DIR:-} ]]; then
+  [[ -d $NOTARY_DEVELOPER_DIR ]] || { printf 'Notarization Xcode is missing: %s\n' "$NOTARY_DEVELOPER_DIR" >&2; exit 1; }
+  notarytool=$(DEVELOPER_DIR=$NOTARY_DEVELOPER_DIR xcrun notarytool --version)
+  printf 'Notarization client: notarytool %s from %s\n' "$notarytool" "$NOTARY_DEVELOPER_DIR" >&2
+  if [[ -n ${EXPECTED_NOTARYTOOL_VERSION:-} && ${notarytool%% *} != "$EXPECTED_NOTARYTOOL_VERSION" ]]; then
+    printf 'Apple toolchain selection failed: notarytool=%s, expected %s.\n' "$notarytool" "$EXPECTED_NOTARYTOOL_VERSION" >&2
+    exit 1
+  fi
+fi
 os=$(sw_vers -productVersion)
 architecture=$(uname -m)
 [[ -n $sdk && -n $swift && -n $go_version && -n $notarytool && -n $os && -n $architecture ]] || {

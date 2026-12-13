@@ -106,10 +106,12 @@ func TestMacOSSigningRejectsIncompleteConfigurationBeforeBuild(t *testing.T) {
 		{"missing team", []string{"SIGNING_MODE=developer-id", identity, "NOTARY_KEYCHAIN_PROFILE=fixture"}},
 		{"invalid team", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=bad-team", "NOTARY_KEYCHAIN_PROFILE=fixture"}},
 		{"missing notary auth", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam}},
-		{"partial API key", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEY_ID=EXAMPLE1234"}},
+		{"short API key ID", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEY_FILE=" + script, "NOTARY_KEY_ID=SHORT"}},
+		{"partial API key", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEY_ID=EXAMPLE123"}},
 		{"mixed credentials", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_ISSUER_ID=00000000-0000-0000-0000-000000000001"}},
 		{"orphan Keychain", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN=missing.keychain-db"}},
 		{"unreadable Keychain", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_KEYCHAIN=missing.keychain-db"}},
+		{"missing notarization Xcode", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_DEVELOPER_DIR=/missing/Xcode.app/Contents/Developer"}},
 		{"invalid timeout", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_TIMEOUT=0m"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -184,10 +186,15 @@ func newSigningFixture(t *testing.T) signingFixture {
 		t.Fatal(err)
 	}
 	events := filepath.Join(root, "events")
+	notaryXcode := filepath.Join(root, "Xcode_26.3.app/Contents/Developer")
+	if err := os.MkdirAll(notaryXcode, 0700); err != nil {
+		t.Fatal(err)
+	}
 	return signingFixture{
 		script: script, root: root, app: app, destination: filepath.Join(root, "public assets"), events: events,
 		environment: signingTestEnvironment("PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+tmp,
-			"SIGNING_TEST_EVENTS="+events, "SIGNING_TEST_FAILURE=", "SIGNING_TEST_TEAM="+signingTestTeam),
+			"SIGNING_TEST_EVENTS="+events, "SIGNING_TEST_FAILURE=", "SIGNING_TEST_TEAM="+signingTestTeam,
+			"DEVELOPER_DIR="+filepath.Join(root, "Xcode_16.4.app/Contents/Developer"), "NOTARY_DEVELOPER_DIR="+notaryXcode),
 	}
 }
 
@@ -360,6 +367,7 @@ func TestMacOSSigningPackagesInsideOutAndHashesStapledBytes(t *testing.T) {
 	record := f.recorded(t)
 	assertNotarySubmissionNames(t, record, "1.2.3")
 	ordered := []string{
+		"xcrun|notarytool|history|",
 		"codesign|--force|--sign|Developer ID Application: Fixture (" + signingTestTeam + ")|--timestamp|--options|runtime|--keychain|" + keychain + "|" + f.app + "\n",
 		"xcrun|notarytool|submit|", "xcrun|notarytool|wait|00000000-0000-0000-0000-000000000001|", "|--timeout|420s|",
 		"xcrun|notarytool|log|00000000-0000-0000-0000-000000000001", "xcrun|stapler|staple|" + f.app + "\n",
@@ -553,7 +561,7 @@ func TestMacOSSigningRejectsPrivatePathsInsideAppOrArtifacts(t *testing.T) {
 			}
 			environment := append(signingProductionEnvironment(), test.variable+"="+configuredPath)
 			if test.variable == "NOTARY_KEY_FILE" {
-				environment = append(environment, "NOTARY_KEYCHAIN_PROFILE=", "NOTARY_KEY_ID=EXAMPLE1234")
+				environment = append(environment, "NOTARY_KEYCHAIN_PROFILE=", "NOTARY_KEY_ID=EXAMPLE123")
 			}
 			output, err := f.run(t, environment, "package", f.app, f.destination, "1.2.3")
 			if err == nil || !strings.Contains(output, "must be outside") {
@@ -572,7 +580,7 @@ func TestMacOSSigningRejectsPrivatePathsInsideAppOrArtifacts(t *testing.T) {
 }
 
 func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *testing.T) {
-	for _, failure := range []string{"app-rejected", "dmg-rejected", "app-timeout", "app-malformed-status", "app-malformed-id", "app-upload", "app-wait-crash", "app-log", "app-log-hash", "dmg-log-hash", "app-staple", "app-validate", "helper-signature", "intel-team", "missing-runtime", "missing-timestamp", "syspolicy", "gatekeeper", "dmg-signature"} {
+	for _, failure := range []string{"notary-auth", "app-rejected", "dmg-rejected", "app-timeout", "app-malformed-status", "app-malformed-id", "app-upload", "app-wait-crash", "app-log", "app-log-hash", "dmg-log-hash", "app-staple", "app-validate", "helper-signature", "intel-team", "missing-runtime", "missing-timestamp", "syspolicy", "gatekeeper", "dmg-signature"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newSigningFixture(t)
 			environment := append(signingProductionEnvironment(), "SIGNING_TEST_FAILURE="+failure)
@@ -590,6 +598,9 @@ func TestMacOSSigningFailurePublishesNothingAndRetainsSubmissionEvidence(t *test
 			}
 			if strings.HasPrefix(failure, "app-") && strings.Contains(record, "hdiutil|create|") {
 				t.Fatalf("app failure proceeded to disk image creation:\n%s", record)
+			}
+			if failure == "notary-auth" && (strings.Contains(record, "codesign|--force") || strings.Contains(record, "notarytool|submit")) {
+				t.Fatalf("an authentication failure must stop before signing or submitting:\n%s", record)
 			}
 			if failure == "app-upload" && strings.Count(record, "xcrun|notarytool|submit|") != 2 {
 				t.Fatalf("a submission without an identifier must be retried exactly once:\n%s", record)
@@ -702,7 +713,7 @@ func TestMacOSSigningAPIKeyAndCredentialFreeVerification(t *testing.T) {
 			if err := os.WriteFile(key, []byte(privateMarker), 0600); err != nil {
 				t.Fatal(err)
 			}
-			environment := []string{"SIGNING_MODE=developer-id", "APPLE_SIGNING_IDENTITY=Developer ID Application: Fixture (" + signingTestTeam + ")", "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEY_FILE=" + key, "NOTARY_KEY_ID=EXAMPLE1234", "BUILD_DMG=0"}
+			environment := []string{"SIGNING_MODE=developer-id", "APPLE_SIGNING_IDENTITY=Developer ID Application: Fixture (" + signingTestTeam + ")", "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEY_FILE=" + key, "NOTARY_KEY_ID=EXAMPLE123", "BUILD_DMG=0"}
 			if issuer != "" {
 				environment = append(environment, "NOTARY_ISSUER_ID="+issuer)
 			}
@@ -711,7 +722,7 @@ func TestMacOSSigningAPIKeyAndCredentialFreeVerification(t *testing.T) {
 				t.Fatalf("API key packaging failed: %v: %s", err, output)
 			}
 			record := f.recorded(t)
-			if !strings.Contains(record, "|--key|"+key+"|--key-id|EXAMPLE1234|") || strings.Contains(record, "--keychain-profile") || (issuer == "") != !strings.Contains(record, "|--issuer|") {
+			if !strings.Contains(record, "|--key|"+key+"|--key-id|EXAMPLE123|") || strings.Contains(record, "--keychain-profile") || (issuer == "") != !strings.Contains(record, "|--issuer|") {
 				t.Fatalf("unexpected notarization authentication arguments:\n%s", record)
 			}
 			if strings.Contains(record, "hdiutil|create|") || strings.Contains(output, privateMarker) {
@@ -789,7 +800,13 @@ case "$tool" in
     fi
     ;;
   xcrun)
+    # Only notarytool runs from the notarization Xcode; stapling keeps the build Xcode.
+    case "$1" in
+      notarytool) [[ ${DEVELOPER_DIR:-} == "${NOTARY_DEVELOPER_DIR:-}" ]] || exit 98;;
+      stapler) [[ -z ${NOTARY_DEVELOPER_DIR:-} || ${DEVELOPER_DIR:-} != "$NOTARY_DEVELOPER_DIR" ]] || exit 98;;
+    esac
     case "$1:$2" in
+      notarytool:history) [[ $failure != notary-auth ]] || exit 24;;
       notarytool:submit)
         case "$3" in */Agent-Queue-*-universal.zip) number=1; stage=app;; *.dmg) number=2; stage=dmg;; *) exit 92;; esac
         [[ " $* " != *' --wait '* ]] || exit 93

@@ -35,7 +35,7 @@ additional container that receives its own ticket. Notarization has two stages,
 `app` then `dmg`:
 
 1. Sign Sparkle's code and the two Go helpers in the app's `Contents/MacOS`, then sign the app. The agent definitions remain in the app's `Contents/Library/LaunchAgents` and use `BundleProgram` so upgrades can unregister registrations from earlier versions; the app itself no longer registers them. Submit the app as a ZIP (`ditto -c -k --sequesterRsrc --keepParent`).
-2. Submit it with `xcrun notarytool submit`, then `notarytool wait` on the returned ID, require `Accepted`, print the log, then staple and validate the app.
+2. Submit it with `xcrun notarytool submit` (from Xcode 26.3 on CI; see [Builds, reruns and provenance](#builds-reruns-and-provenance)), then `notarytool wait` on the returned ID, require `Accepted`, print the log, then staple and validate the app.
 3. Recreate the distribution ZIP from the stapled app. It contains only `Agent Queue.app` at its top level.
 4. Package the stapled app, an `Applications` symlink and the committed Finder layout (`packaging/dmg/DS_Store`, from `packaging/dmg/generate-layout.py`) in the DMG, sign the DMG, notarize it the same way, and staple it. The layout opens a plain window with the app on the left and the link on the right. `scripts/test-dmg.sh --finder-layout` requires that exact layout for freshly built images; release verification omits the flag, so images built before the layout existed or changed stay verifiable.
 5. Generate final checksums, `apple-notarization.json` and the release manifest after all byte changes.
@@ -77,7 +77,9 @@ the following secrets there, with no repository-scoped Apple secret copies:
 - `APPLE_NOTARY_KEY_P8`: the App Store Connect team API private key.
 
 Its non-secret variables are `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`,
-`APPLE_NOTARY_KEY_ID`, and `APPLE_NOTARY_ISSUER_ID`. Optional
+`APPLE_NOTARY_KEY_ID` (exactly ten characters, as App Store Connect issues
+them; packaging rejects any other length before signing), and
+`APPLE_NOTARY_ISSUER_ID`. Optional
 `APPLE_NOTARY_TIMEOUT` defaults to `20m` per submission. The signing job has a
 60-minute outer budget for two submissions and packaging. This is a bounded
 wait, not a claim about Apple's turnaround time.
@@ -282,6 +284,31 @@ selection with `scripts/apple-toolchain.sh` before credentials. Hosted
 qualification is required for this pin; a local run on another Xcode is not its
 proof.
 
+Only `notarytool` runs from a second Xcode: `NOTARY_DEVELOPER_DIR` points at
+Xcode 26.3, and `macos-signing.sh` sets `DEVELOPER_DIR` to it just for the
+`notarytool history`, `submit`, `wait` and `log` calls. Xcode 16.4's
+`notarytool 1.0.0 (38)` exits 133 with `Trace/BPT trap: 5`, with empty stderr,
+before it returns a submission ID on the hosted `macos-15` image. It did this in
+every Distribution run after 8cc1c83 (for example job 150954857044) and in
+build 54. The sibling repository `notary-watch`, with the same API key, issuer
+and runner, reproduced the trap under Xcode 16.4
+([run 40354745932](https://github.com/Dunky13/notary-watch/actions/runs/40354745932)).
+Its submissions were `Accepted` once `notarytool 1.1.0 (39)` from Xcode 26.3
+(17C529) ran them
+([run 40407328943](https://github.com/Dunky13/notary-watch/actions/runs/40407328943)).
+Locally, notarytool 1.1.4 never trapped across a matrix of keys and
+environments. The crash is therefore a bug in that notarytool build, not in our
+key or environment. Building, signing, `stapler`, `syspolicy_check` and
+`spctl` stay on Xcode 16.4, which never crashed and is the toolchain the app is
+qualified with. `apple-toolchain.sh` fails before credentials if the
+notarization Xcode is missing or its notarytool is not
+`EXPECTED_NOTARYTOOL_VERSION` (1.1.0), and prints the version it found. A
+`notarytool history` call then proves authentication before anything is signed,
+without creating a submission. When the job fails, any
+`~/Library/Logs/DiagnosticReports/*notarytool*` crash report is uploaded for 7
+days as `notarytool-crash-reports-...`. Files that contain key material are
+dropped first.
+
 The channel remains numbered main-build prereleases, with `VERSION` as the
 product version and `build-N-SHA` as the immutable release identity. No stable
 version or updater trust authority changes. `ci-required` remains the aggregate
@@ -298,6 +325,18 @@ after publication. An existing identical public release is verified read-only;
 a conflicting draft, tag or asset fails closed. Unfinished provider uploads are
 retained for explicit reconciliation. Pages delivery remains a separate
 exact-build gate that deploys through GitHub Pages and commits nothing to `main`.
+
+A build that is no longer the head of `main` when it reaches publication is
+skipped, not published. GitHub refuses `GITHUB_TOKEN` tag creation on a commit
+whose `.github/workflows` matches no branch head (HTTP 403 "Resource not
+accessible by integration"), and the token cannot be granted the `workflows`
+permission that would allow it. Before any write, when the build's tag does not
+exist yet, `distribution-publish.sh` checks that the commit is still the head of
+`main`. If it is not, the script prints a notice, writes `published=false` to
+the job output and exits successfully. The `delivery` job runs only when
+`needs.publish.outputs.published == 'true'`, so no feed is built for an
+unpublished build. The newer main build publishes once its CI passes. A failed
+head lookup fails the job before any write.
 
 ## Local use
 

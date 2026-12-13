@@ -44,6 +44,9 @@ case "$method $endpoint" in
       jq 'map(.object.sha="2222222222222222222222222222222222222222")' refs.json
     else cat refs.json; fi;;
   'GET repos/owner/project/git/tags/'*) cat annotated.json;;
+  'GET repos/owner/project/commits/1111111111111111111111111111111111111111/branches-where-head')
+    [ "${PUBLISH_FAIL:-}" != heads ] || exit 91
+    if [ "${PUBLISH_FAIL:-}" = superseded ]; then printf '[]\n'; else printf '[{"name":"main"}]\n'; fi;;
   'POST repos/owner/project/releases')
     [ ! -f release.json ] || exit 99
     jq -e '.draft == true and .prerelease == true' "$input" >/dev/null || exit 99
@@ -500,4 +503,32 @@ func (f distributionFixture) replaceDiskImage(t *testing.T, body string) {
 	t.Helper()
 	f.publishWrite(t, "dist/"+diskImage, []byte(body))
 	f.publishWrite(t, "dist/"+diskImage+".sha256", []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(body)), diskImage)))
+}
+
+func TestDistributionPublishLeavesASupersededBuildToTheNewerBuild(t *testing.T) {
+	t.Parallel()
+	f := newPublishFixture(t)
+	outputs := filepath.Join(f.root, "outputs")
+	output, err := f.run(t, []string{"PUBLISH_FAIL=superseded", "GITHUB_OUTPUT=" + outputs}, "dist")
+	if err != nil || !strings.Contains(output, "no longer the head of main") {
+		t.Fatalf("a superseded build must be skipped successfully: %v: %s", err, output)
+	}
+	calls := f.publishCalls(t)
+	if strings.Contains(calls, "POST") || strings.Contains(calls, "PATCH") {
+		t.Fatalf("a superseded build reached a write:\n%s", calls)
+	}
+	if data, _ := os.ReadFile(outputs); string(data) != "published=false\n" {
+		t.Fatalf("delivery must be told nothing was published: %q", data)
+	}
+	// A failed head lookup proves nothing, so it fails closed before any write.
+	f = newPublishFixture(t)
+	f.publish(t, "heads", false)
+	if calls := f.publishCalls(t); strings.Contains(calls, "POST") || strings.Contains(calls, "PATCH") {
+		t.Fatalf("an unknown head reached a write:\n%s", calls)
+	}
+	f = newPublishFixture(t)
+	f.publish(t, "", true, "GITHUB_OUTPUT="+outputs)
+	if data, _ := os.ReadFile(outputs); string(data) != "published=false\npublished=true\n" {
+		t.Fatalf("a published build must enable delivery: %q", data)
+	}
 }
