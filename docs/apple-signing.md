@@ -285,14 +285,15 @@ Build and signing jobs explicitly select Xcode 26.6 (17F113) on `macos-26`
 before credentials. Hosted qualification is required for this pin; a local run on
 another Xcode is not its proof.
 
-On `macos-26-intel`, the IconServices agent is slow to answer the first icon lookup of each
-fresh process (30 to 60 s or more), which every `NSAlert` makes while loading. The native
-graphical fixtures therefore wait for IconServices to be ready (up to 90 s, or
-`AGENT_QUEUE_ICON_SERVICES_SECONDS`) before arming their scenario deadlines and print the
-latency they saw. A CI step does the same once beforehand. The sample-based watchdog in the
-bootstrap fixture still reports real main-thread stalls with their stack. The 11 bootstrap
-fixture processes run in their own CI job, `native-bootstrap-ui`, so each job keeps its own
-20-minute budget.
+The AppKit UI fixtures need a working IconServices agent, which every `NSAlert` queries while
+loading. On `macos-26-intel` that agent never answered the first icon lookup of a process
+(no answer within 300 s, run 49112681742; the image is stale), so the graphical fixtures
+run in one job, `native-ui`, on `macos-26` (Xcode 26.6) and `macos-15-intel` (Xcode 26.3,
+17C529, the newest Xcode on that image). `native-tests` keeps only the non-graphical
+regression tests on `macos-26` and `macos-26-intel`. `native-ui` verifies its Xcode, waits
+for IconServices (the fixtures also wait up to 90 s, or `AGENT_QUEUE_ICON_SERVICES_SECONDS`,
+and print the latency) and runs the Resume and bootstrap fixtures. The sample-based
+watchdog in the bootstrap fixture still reports real main-thread stalls with their stack.
 
 `notarytool` comes from that same Xcode. Xcode 16.4's `notarytool 1.0.0 (38)`
 exited 133 with `Trace/BPT trap: 5`, with empty stderr, before it returned a

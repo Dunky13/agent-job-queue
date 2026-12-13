@@ -244,22 +244,8 @@ jobs:
             go-${{ runner.os }}-${{ runner.arch }}-native-tests-
       - name: Verify the selected Xcode
         run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
-      # A cold IconServices agent blocks every NSAlert's main thread; fail early and clearly instead.
-      - name: Wait for the IconServices agent
-        run: bash native/tests/wait-for-icon-services.sh 300
       - name: Native regression tests
         run: bash scripts/test-native.sh
-      - name: Resume control graphical regressions
-        id: resume-ui
-        run: bash native/tests/run-resume-ui-tests.sh "$RUNNER_TEMP/resume-ui"
-      - name: Retain Resume control screenshot evidence
-        if: ${{ !cancelled() && steps.resume-ui.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Native-resume-${{ matrix.os }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/resume-ui
-          if-no-files-found: error
-          retention-days: 14
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -270,18 +256,27 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   # Eleven fixture processes each wait for IconServices on a fresh start, so this has its own 20-minute budget.
-  native-bootstrap-ui:
-    name: Menu-bar startup UI (${{ matrix.os }})
+  native-ui:
+    name: Native UI (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel]
+        include:
+          - os: macos-26
+            developer_dir: /Applications/Xcode_26.6.app/Contents/Developer
+            xcode_version: '26.6'
+            xcode_build: 17F113
+          # macos-26-intel's IconServices agent never answers, so Intel UI tests use macOS 15 Intel with Xcode 26.3.
+          - os: macos-15-intel
+            developer_dir: /Applications/Xcode_26.3.app/Contents/Developer
+            xcode_version: '26.3'
+            xcode_build: 17C529
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-      EXPECTED_XCODE_VERSION: '26.6'
-      EXPECTED_XCODE_BUILD: 17F113
+      DEVELOPER_DIR: ${{ matrix.developer_dir }}
+      EXPECTED_XCODE_VERSION: ${{ matrix.xcode_version }}
+      EXPECTED_XCODE_BUILD: ${{ matrix.xcode_build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -297,15 +292,26 @@ jobs:
           path: |
             ~/Library/Caches/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ runner.arch }}-native-bootstrap-ui-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-native-ui-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-${{ runner.os }}-${{ runner.arch }}-native-bootstrap-ui-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-${{ runner.arch }}-native-bootstrap-ui-
+            go-${{ runner.os }}-${{ runner.arch }}-native-ui-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-native-ui-
       - name: Verify the selected Xcode
         run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
       # A cold IconServices agent blocks every NSAlert's main thread; fail early and clearly instead.
       - name: Wait for the IconServices agent
         run: bash native/tests/wait-for-icon-services.sh 300
+      - name: Resume control graphical regressions
+        id: resume-ui
+        run: bash native/tests/run-resume-ui-tests.sh "$RUNNER_TEMP/resume-ui"
+      - name: Retain Resume control screenshot evidence
+        if: ${{ !cancelled() && steps.resume-ui.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Native-resume-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/resume-ui
+          if-no-files-found: error
+          retention-days: 14
       - name: Menu-bar startup graphical regressions
         id: bootstrap-ui
         run: bash native/tests/run-bootstrap-ui-tests.sh "$RUNNER_TEMP/bootstrap-ui"
@@ -486,7 +492,7 @@ jobs:
 
   ci-required:
     name: ci-required
-    needs: [commit-policy, lint, vulnerability-check, macos-tests, tooling-tests, native-tests, native-bootstrap-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, lint, vulnerability-check, macos-tests, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
