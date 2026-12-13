@@ -54,7 +54,8 @@ struct AppShell: View {
                     default: EmptyView()
                     }
                 }
-                .inspectorColumnWidth(min: 320, ideal: 380, max: 560)
+                // Narrower, the job detail truncates its Output buttons.
+                .inspectorColumnWidth(min: 380, ideal: 380, max: 560)
             }
             .queueMotion(navigation.selected?.id)
             .queueMotion(learningStore.selectedID)
@@ -63,7 +64,9 @@ struct AppShell: View {
         .disabled(navigation.confirmation != nil)
         .accessibilityHidden(navigation.confirmation != nil)
         .overlay { ConfirmationOverlay(store: store, navigation: navigation) }
-        .frame(minWidth: 760, minHeight: 520)
+        // The sidebar's 180, the Queue list's own minimum (about 480, set by its controls) and the inspector's 380
+        // must fit together, or the inspector is cut off at the window's edge.
+        .frame(minWidth: 1040, minHeight: 520)
     }
 
     private func inspecting(_ destination: AppDestination) -> Bool {
