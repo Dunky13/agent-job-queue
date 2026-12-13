@@ -112,7 +112,7 @@ A feature is significant when any metric separates, unless the operator ignored 
 
 The detail lists each feature that separates or is pinned with, per metric, both medians, both run counts and the ratio; `oneWorkload` marks one that was seen in a single workload.
 
-**Effect on estimates.** When a group has significant features, only runs that share the candidate's value for every one of them are its parameter-matched siblings. The family confidence rule (section 5.2) counts only those. A candidate without an exact estimate, with at least 3 matched runs, is estimated from those runs (plus its own exact envelope) instead of the whole group's envelopes. With fewer, it borrows from the whole group as before, which is conservative, and is not confident. A job whose features are unknown matches nothing. The group estimate in a detail describes all members.
+**Effect on estimates.** When a group has significant features, only runs that share the candidate's value for every one of them are its parameter-matched siblings. The family confidence rule (section 5.2) counts only the candidate workload's own runs among those. A candidate without an exact estimate, with at least 3 matched runs, is estimated from those runs (plus its own exact envelope) instead of the whole group's envelopes. With fewer, it borrows from the whole group as before, which is conservative, and is not confident. A job whose features are unknown matches nothing. The group estimate in a detail describes all members.
 
 ### 3.5 Storage and migration
 
@@ -160,7 +160,9 @@ A new Go-owned file `state/resource-settings.json` holds these settings. It is p
 `profileEstimate` stays the source of the predicted peak, with today's margins unchanged: 1.25 for exact estimates and 1.5 otherwise (`profiles_prediction.go:188`). The margined peak is the value every fit check uses. The prediction gains a `confident` flag, which is true in either of two cases:
 
 - **Exact.** The source is `variant` and the confidence is medium or high. Today's rules for that are at least 5 successful exact runs in the last 30 days, with the latest run successful.
-- **Family.** The source is `family`, the group has at least 5 successful parameter-matched sibling runs (section 3.4) from the last 30 days, and the candidate workload's latest run did not fail.
+- **Family.** The source is `family`, the candidate workload itself has at least 5 successful runs from the last 30 days across its variants, counting only parameter-matched runs (section 3.4) when the group has significant features, and the candidate variant's latest run did not fail. Runs of other workloads in the group size the estimate but never count toward confidence: a workload that has never run is not confident however many light siblings its group holds.
+
+The displayed `confidence` grades the same count (medium from 5, high from 12), so `confident` is true exactly when the confidence is medium or high.
 
 Every other estimate, including the prior, is not confident. An active job's reservation is its margined predicted peak, raised while it runs to at least 1.2 times its observed peak, as today.
 

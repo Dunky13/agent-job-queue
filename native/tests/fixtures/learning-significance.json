@@ -30,7 +30,7 @@
   ],
   "prediction": {
     "confidence": "low",
-    "cpuCores": 1.5,
+    "cpuCores": 2,
     "durationSeconds": 15,
     "familySamples": 16,
     "memoryBytes": 12884901888,

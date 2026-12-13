@@ -269,13 +269,12 @@ func TestOneWorkloadFeatureDoesNotNarrowBorrowing(t *testing.T) {
 	for name, entry := range map[string]struct {
 		workloads []featureWorkload
 		gib       float64
-		confident bool
 	}{
-		"one heavy workload with the flag": {[]featureWorkload{light, heavy}, 12, true},
-		"one light workload without it":    {[]featureWorkload{light, heavy, {"go test -v ./d", 8, 8 * GiB, heavy.features}}, 12, true},
-		"two workloads on each side":       {[]featureWorkload{light, heavy, {"go test ./e", 8, GiB, light.features}, {"go test -v ./d", 8, 8 * GiB, heavy.features}}, 1.5, true},
-		"only one workload matches both":   {crossed, 12, false},
-		"a cache state needs only one":     {[]featureWorkload{{"warm", 8, GiB, []any{"cache:warm", "scope:subset"}}, {"cold", 8, 8 * GiB, []any{"cache:cold", "scope:subset"}}}, 1.5, true},
+		"one heavy workload with the flag": {[]featureWorkload{light, heavy}, 12},
+		"one light workload without it":    {[]featureWorkload{light, heavy, {"go test -v ./d", 8, 8 * GiB, heavy.features}}, 12},
+		"two workloads on each side":       {[]featureWorkload{light, heavy, {"go test ./e", 8, GiB, light.features}, {"go test -v ./d", 8, 8 * GiB, heavy.features}}, 1.5},
+		"only one workload matches both":   {crossed, 12},
+		"a cache state needs only one":     {[]featureWorkload{{"warm", 8, GiB, []any{"cache:warm", "scope:subset"}}, {"cold", 8, 8 * GiB, []any{"cache:cold", "scope:subset"}}}, 1.5},
 	} {
 		store := fixtureProfileStore(t)
 		ids := recordWorkloads(t, store, entry.workloads...)
@@ -284,7 +283,8 @@ func TestOneWorkloadFeatureDoesNotNarrowBorrowing(t *testing.T) {
 			candidate = []string{"cache:warm", "scope:subset"}
 		}
 		got := predictWithFeatures(t, store, candidate)
-		if metric(got["memoryBytes"]) != entry.gib*GiB || boolean(got["confident"]) != entry.confident {
+		// Sibling workloads size a new workload's estimate but never make it confident.
+		if metric(got["memoryBytes"]) != entry.gib*GiB || boolean(got["confident"]) {
 			t.Errorf("%s: %v", name, got)
 		}
 		if name != "one heavy workload with the flag" {
@@ -440,17 +440,16 @@ func TestSignificantParameterStopsEstimateBorrowing(t *testing.T) {
 	store, full, _ := featureStore(t, g)
 	group := matchID(t, store, full)
 	for name, entry := range map[string]struct {
-		features  []string
-		gib       float64
-		samples   int
-		confident bool
+		features []string
+		gib      float64
+		samples  int
 	}{
-		"package run":        {[]string{"scope:subset"}, 1.5, 8, true},
-		"full suite":         {[]string{"scope:all"}, 12, 8, true},
-		"unknown parameters": {nil, 12, 0, false},
+		"package run":        {[]string{"scope:subset"}, 1.5, 8},
+		"full suite":         {[]string{"scope:all"}, 12, 8},
+		"unknown parameters": {nil, 12, 0},
 	} {
 		got := predictWithFeatures(t, store, entry.features)
-		if metric(got["memoryBytes"]) != entry.gib*GiB || metric(got["familySamples"]) != float64(entry.samples) || boolean(got["confident"]) != entry.confident {
+		if metric(got["memoryBytes"]) != entry.gib*GiB || metric(got["familySamples"]) != float64(entry.samples) || boolean(got["confident"]) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
