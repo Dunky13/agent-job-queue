@@ -192,7 +192,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       # No setup-go cache is saved since CI moved to per-job caches, so reuse CI's backend
-      # cache from main read-only for its modules and build cache.
+      # cache from main read-only for its downloaded modules.
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
