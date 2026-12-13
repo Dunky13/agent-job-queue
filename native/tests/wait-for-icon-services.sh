@@ -17,3 +17,4 @@ if ! bash "$root/native/tests/run-with-deadline.sh" 'IconServices readiness' "$(
   diagnostics
   exit 1
 fi
+echo 'Note: each later graphical process may still pay this latency on its first icon lookup (its fixture waits for readiness).'

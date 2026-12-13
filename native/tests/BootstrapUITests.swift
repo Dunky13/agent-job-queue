@@ -45,7 +45,8 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
 
     init(output: URL, temporary: URL) { self.output = output; self.temporary = temporary }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    // Armed once IconServices is ready, so the scenario deadlines never include that OS latency.
+    private func armWatchdogs() {
         let watchdog = Timer(timeInterval: 45, target: self, selector: #selector(timedOut(_:)), userInfo: nil, repeats: false)
         RunLoop.main.add(watchdog, forMode: .common)
         // The timer above cannot fire while the main thread is blocked (a stuck render or
@@ -64,12 +65,15 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             Self.printStallSample(of: getpid(), evidence: evidence)
             _exit(EXIT_FAILURE)
         }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
         Task {
             do {
                 progress.record("warming IconServices")
-                let warmed = try await warmIconServices(seconds: 30)
-                FileHandle.standardError.write(Data(String(format: "IconServices ready in %.1f s\n", warmed).utf8))
+                _ = try await warmIconServices(fixture: "Bootstrap UI fixture")
                 progress.record("IconServices ready")
+                armWatchdogs()
                 try await verify(notification)
                 try writeReport()
                 NSApp.terminate(nil)

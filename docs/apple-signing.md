@@ -285,6 +285,13 @@ Build and signing jobs explicitly select Xcode 26.6 (17F113) on `macos-26`
 before credentials. Hosted qualification is required for this pin; a local run on
 another Xcode is not its proof.
 
+On `macos-26-intel`, the IconServices agent is slow to answer the first icon lookup of each
+fresh process (30 to 60 s or more), which every `NSAlert` makes while loading. The native
+graphical fixtures therefore wait for IconServices to be ready (up to 180 s, or
+`AGENT_QUEUE_ICON_SERVICES_SECONDS`) before arming their scenario deadlines and print the
+latency they saw. A CI step does the same once beforehand. The sample-based watchdog in the
+bootstrap fixture still reports real main-thread stalls with their stack.
+
 `notarytool` comes from that same Xcode. Xcode 16.4's `notarytool 1.0.0 (38)`
 exited 133 with `Trace/BPT trap: 5`, with empty stderr, before it returned a
 submission ID on the hosted `macos-15` image (for example job 150954857044 and

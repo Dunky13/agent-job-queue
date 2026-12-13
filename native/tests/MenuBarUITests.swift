@@ -20,11 +20,12 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
     private lazy var coordinator = fixture.coordinator()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let watchdog = Timer(timeInterval: 60, target: self, selector: #selector(timedOut(_:)), userInfo: nil, repeats: false)
-        RunLoop.main.add(watchdog, forMode: .common)
         Task { @MainActor in
             do {
-                _ = try await warmIconServices(seconds: 30)
+                _ = try await warmIconServices(fixture: "Menu-bar UI fixture")
+                // Armed after IconServices is ready, so the 60 seconds never include that OS latency.
+                let watchdog = Timer(timeInterval: 60, target: self, selector: #selector(timedOut(_:)), userInfo: nil, repeats: false)
+                RunLoop.main.add(watchdog, forMode: .common)
                 try await verify()
                 try writeReport()
                 NSApp.terminate(nil)
