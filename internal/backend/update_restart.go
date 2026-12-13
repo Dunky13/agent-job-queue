@@ -83,11 +83,17 @@ func updateRestartAdoptable(g *Gate, now time.Time, own int) error {
 
 // prepareRestart stops dispatching and, once no row is starting, writes the marker.
 // It never blocks: the caller polls, so the daemon's lock is never held for long.
-func (d *queueDaemon) prepareRestart() (Object, error) {
+// session names the polling prepare call; an older caller sends none.
+func (d *queueDaemon) prepareRestart(session string) (Object, error) {
 	// finishAdoption would cancel a restart prepared before it ran, so refuse until it has.
 	if d.adopted != nil {
 		return Object{"ready": false, "adopting": true}, nil
 	}
+	// A poll that reaches the daemon after its session was cancelled would hold dispatch for ten minutes.
+	if session != "" && session == d.cancelledSession {
+		return Object{"ready": false, "cancelled": true}, nil
+	}
+	d.restartSession = session
 	now := d.clock()
 	if d.restartUntil.IsZero() {
 		d.restartUntil = now.Add(updatePrepareTimeout)
@@ -131,6 +137,7 @@ func (d *queueDaemon) cancelRestart() error {
 		return nil
 	}
 	d.restartUntil = time.Time{}
+	d.cancelledSession, d.restartSession = d.restartSession, ""
 	if e := os.Remove(updateRestartPath(d.g)); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
@@ -189,7 +196,9 @@ const updateRestartUsage = "Usage: agent-heavy update-restart prepare --json | c
 
 // UpdateRestartMain is the app's gate: prepare before Sparkle quits the app, cancel when the install does not happen.
 func UpdateRestartMain(g *Gate, args []string) (int, error) {
-	control := func(op string) (Object, error) { return g.QueueControl(op, nil) }
+	// One session per prepare call, so its own late polls cannot outlive a cancel.
+	session := token()
+	control := func(op string) (Object, error) { return g.QueueControl(op, Object{"session": session}) }
 	switch {
 	case len(args) == 2 && args[0] == "prepare" && args[1] == "--json":
 		return prepareUntilReady(control, updatePrepareWait, os.Stdout)
@@ -214,6 +223,10 @@ func prepareUntilReady(control func(op string) (Object, error), wait time.Durati
 		}
 		if ready, _ := result["ready"].(bool); ready {
 			return 0, json.NewEncoder(out).Encode(result)
+		}
+		// Cancelled meanwhile: nothing is armed, and dispatch already resumed.
+		if cancelled, _ := result["cancelled"].(bool); cancelled {
+			return 1, errors.New("The update restart was cancelled; dispatch resumed")
 		}
 		adopting, _ = result["adopting"].(bool)
 		if time.Now().After(deadline) {
