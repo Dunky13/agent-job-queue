@@ -48,7 +48,7 @@ func observeIn(t *testing.T, store *ProfileStore, name, directory, title, execut
 	t.Helper()
 	identity := similarityIdentity(name)
 	description := profileSimilarityDescription(Object{"title": title, "project": filepath.Base(directory), "executable": executable, "directory": directory}, map[string]profileIdentity{})
-	if e := store.Observe(identity, description); e != nil {
+	if e := observeProfile(store, identity, description); e != nil {
 		t.Fatal(e)
 	}
 	return identity
@@ -56,7 +56,7 @@ func observeIn(t *testing.T, store *ProfileStore, name, directory, title, execut
 
 func matchID(t *testing.T, store *ProfileStore, identity Object) string {
 	t.Helper()
-	match, e := store.Match(identity)
+	_, match, e := readProfile(store, identity, "fixture-machine")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -89,7 +89,7 @@ func observeClassified(t *testing.T, store *ProfileStore, name, project, title, 
 	if repository != "" {
 		description["learningRepository"] = profileDigest(repository)
 	}
-	if e := store.Observe(identity, description); e != nil {
+	if e := observeProfile(store, identity, description); e != nil {
 		t.Fatal(e)
 	}
 	return identity
@@ -173,8 +173,8 @@ func TestProfileInlineProgramIsBounded(t *testing.T) {
 }
 
 func TestProfileVocabularyMatchesLegacyKinds(t *testing.T) {
-	for _, tool := range profileTools {
-		for _, operation := range profileOperations {
+	for _, tool := range wire.ProfileTools() {
+		for _, operation := range wire.ProfileOperations() {
 			legal := tool != "other" && operation != "other" && !containsString(profileClassificationOnlyTools, tool)
 			if validProfileSimilarityKind(tool+":"+operation) != legal {
 				t.Errorf("%s:%s: legacy validity disagrees with the classification vocabulary", tool, operation)
@@ -200,7 +200,7 @@ func TestProfileClassificationNeverStoresRawArguments(t *testing.T) {
 		t.Fatal(e)
 	}
 	identity := similarityIdentity("secret")
-	if e = store.Observe(identity, profileSimilarityDescription(description, map[string]profileIdentity{})); e != nil {
+	if e = observeProfile(store, identity, profileSimilarityDescription(description, map[string]profileIdentity{})); e != nil {
 		t.Fatal(e)
 	}
 	database, _ := os.ReadFile(store.path)
@@ -312,7 +312,7 @@ func TestProfileRepositoryFillsLaterButNeverChanges(t *testing.T) {
 		t.Fatal("Unverified family has a repository", class)
 	}
 	description := profileSimilarityDescription(Object{"title": "Go build", "project": "p", "executable": "go", "directory": repository}, map[string]profileIdentity{})
-	if e := store.Observe(identity, description); e != nil {
+	if e := observeProfile(store, identity, description); e != nil {
 		t.Fatal(e)
 	}
 	class, _ := storedClass(t, store, identity)
@@ -321,7 +321,7 @@ func TestProfileRepositoryFillsLaterButNeverChanges(t *testing.T) {
 	}
 	filled := class.repository
 	description = profileSimilarityDescription(Object{"title": "Go tests", "project": "p", "executable": "go", "directory": other}, map[string]profileIdentity{})
-	if e := store.Observe(identity, description); e != nil {
+	if e := observeProfile(store, identity, description); e != nil {
 		t.Fatal(e)
 	}
 	if class, _ = storedClass(t, store, identity); class.repository != filled {
@@ -445,7 +445,7 @@ func TestProfileRegroupBackfillAliasesDeletedWorktreesAndKeepsAmbiguousUnknown(t
 	// scope, and one in a directory that never verified.
 	live, retired, stranger := similarityIdentity("live"), similarityIdentity("retired"), similarityIdentity("stranger")
 	for i, identity := range []Object{live, retired, stranger} {
-		if e = store.Observe(identity, Object{"title": "Go regression tests", "project": "fixture", "executable": "go"}); e != nil {
+		if e = observeProfile(store, identity, Object{"title": "Go regression tests", "project": "fixture", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		recordProfile(t, store, fmt.Sprintf("%032x", i+1), identity, GiB, 1, true, profileZero(), 0)
@@ -473,7 +473,7 @@ func TestProfileRegroupBackfillAliasesDeletedWorktreesAndKeepsAmbiguousUnknown(t
 	if e != nil {
 		t.Fatal(e)
 	}
-	catalog, _ := store.Catalog(0, 100, "")
+	catalog, _ := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if catalog.Total != preview.ProfilesAfter || saved.Revision != preview.Revision+1 {
 		t.Fatal("Preview and apply disagree", preview, catalog)
 	}
@@ -514,7 +514,7 @@ func TestProfileRegroupLearnsRepositoryFromStoredScopeAndSubdirectories(t *testi
 	description := Object{"title": "Go tests", "project": "fixture", "executable": "go"}
 	stale := profileDigest("a scope no checkout yields today")
 	for i, identity := range []Object{seed, retired, roaming} {
-		if e = store.Observe(identity, description); e != nil {
+		if e = observeProfile(store, identity, description); e != nil {
 			t.Fatal(e)
 		}
 		recordProfile(t, store, fmt.Sprintf("%032x", i+1), identity, GiB, 1, true, profileZero(), 0)
@@ -600,7 +600,7 @@ func TestProfileMetadataNamingTwoRepositoriesLeavesFamilyUnshared(t *testing.T) 
 	first, second := gitRepository(t), gitRepository(t)
 	peer := observeIn(t, store, "peer", first, "Go tests", "go")
 	identity := similarityIdentity("moved")
-	if e = store.Observe(identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
+	if e = observeProfile(store, identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
 		t.Fatal(e)
 	}
 	// The third file agrees with the first; one other repository still decides.
@@ -640,7 +640,7 @@ func TestProfileBackfillGateAndExplicitRegroup(t *testing.T) {
 	repository := gitRepository(t)
 	for i := 0; i < 2; i++ {
 		identity := similarityIdentity(fmt.Sprint(i))
-		if e = store.Observe(identity, Object{"title": "Go regression tests", "project": "fixture", "executable": "go"}); e != nil {
+		if e = observeProfile(store, identity, Object{"title": "Go regression tests", "project": "fixture", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		token := fmt.Sprintf("%032x", i+1)
@@ -661,7 +661,7 @@ func TestProfileBackfillGateAndExplicitRegroup(t *testing.T) {
 	}
 	// A rerun would classify every registered member. Register one it could reach.
 	late := similarityIdentity("late")
-	if e = store.Observe(late, Object{}); e != nil {
+	if e = observeProfile(store, late, Object{}); e != nil {
 		t.Fatal(e)
 	}
 	if e = store.backfillSimilarity(g); e != nil || version() != 2 {
@@ -680,7 +680,7 @@ func TestProfileRegroupRejectsStaleRevisionWithoutWriting(t *testing.T) {
 	}
 	repository := gitRepository(t)
 	identity := similarityIdentity("x")
-	if e = store.Observe(identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
+	if e = observeProfile(store, identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
 		t.Fatal(e)
 	}
 	recordProfile(t, store, strings.Repeat("1", 32), identity, GiB, 1, true, profileZero(), 0)
@@ -749,7 +749,7 @@ func TestProfileReadonlyOldDatabaseWithoutClassificationNeverMigrates(t *testing
 	if e != nil || catalog.Total != 0 {
 		t.Fatal("Unclassified families matched an operation filter", catalog, e)
 	}
-	if all, e := readonly.Catalog(0, 10, ""); e != nil || len(all.Projects) != 1 {
+	if all, e := readonly.CatalogFiltered(0, 10, "", ProfileFilter{}); e != nil || len(all.Projects) != 1 {
 		t.Fatal("The project list needs the classification table", all, e)
 	}
 	if _, e = readonly.Detail(text(identity["family"]), ""); e != nil {
@@ -844,7 +844,7 @@ func TestProfileCatalogBoundsTheProjectList(t *testing.T) {
 	}); e != nil {
 		t.Fatal(e)
 	}
-	catalog, e := store.Catalog(0, 1, "")
+	catalog, e := store.CatalogFiltered(0, 1, "", ProfileFilter{})
 	if e != nil || catalog.Total != maxProfileProjects+1 || len(catalog.Projects) != maxProfileProjects || catalog.Projects[0] != "project 0001" {
 		t.Fatal("Unbounded project list", catalog.Total, len(catalog.Projects), e)
 	}
@@ -874,7 +874,7 @@ func TestProfileCLICatalogFilters(t *testing.T) {
 	repository := gitRepository(t)
 	identity := similarityIdentity("cli")
 	description := profileSimilarityDescription(Object{"title": "Go tests", "project": "cli", "executable": "go", "directory": repository}, map[string]profileIdentity{})
-	if e = store.Observe(identity, description); e != nil {
+	if e = observeProfile(store, identity, description); e != nil {
 		t.Fatal(e)
 	}
 	run := func(args ...string) (int, Object) {
@@ -934,7 +934,7 @@ func TestProfilePreviewMatchesAppliedCatalog(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		identity := similarityIdentity(fmt.Sprint(i))
 		title := []string{"Go tests", "Go tests", "Go build", "Go tests", "Mystery"}[i]
-		if e = store.Observe(identity, Object{"title": title, "project": "fixture", "executable": "go"}); e != nil {
+		if e = observeProfile(store, identity, Object{"title": title, "project": "fixture", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		token := fmt.Sprintf("%032x", i+1)
@@ -953,7 +953,7 @@ func TestProfilePreviewMatchesAppliedCatalog(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	catalog, _ := store.Catalog(0, 100, "")
+	catalog, _ := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if catalog.Total != preview.ProfilesAfter || preview.ProfilesBefore-preview.ProfilesAfter != 1 {
 		t.Fatal("Preview counts differ from the applied catalog", preview, catalog)
 	}
@@ -1049,7 +1049,7 @@ func TestProfileFirstObservationHonorsStoredLegacyKind(t *testing.T) {
 	peer := observeIn(t, store, "peer", repository, "Go tests", "go")
 	// Registered by an older controller: a legacy kind, no classification yet.
 	old := similarityIdentity("old")
-	if e := store.Observe(old, Object{}); e != nil {
+	if e := observeProfile(store, old, Object{}); e != nil {
 		t.Fatal(e)
 	}
 	if e := store.connection(true, func(c profileSQL) error {
@@ -1058,7 +1058,7 @@ func TestProfileFirstObservationHonorsStoredLegacyKind(t *testing.T) {
 		t.Fatal(e)
 	}
 	description := profileSimilarityDescription(Object{"title": "Go tests", "project": "fixture", "executable": "go", "directory": repository}, map[string]profileIdentity{})
-	if e := store.Observe(old, description); e != nil {
+	if e := observeProfile(store, old, description); e != nil {
 		t.Fatal(e)
 	}
 	if class, ok := storedClass(t, store, old); !ok || class.tool != "go" || class.operation != "full-tests" || class.repository == "" {
@@ -1094,7 +1094,7 @@ func TestProfileCorruptOrphanMetadataDoesNotBlockBackfill(t *testing.T) {
 	}
 	// A corrupt file that belongs to a family is skipped like an orphan.
 	identity := similarityIdentity("owned")
-	if e = store.Observe(identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
+	if e = observeProfile(store, identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
 		t.Fatal(e)
 	}
 	recordProfile(t, store, strings.Repeat("1", 32), identity, GiB, 1, true, profileZero(), 0)
@@ -1151,7 +1151,7 @@ func TestProfileOnlyTwoRepositoriesStayIndependentAndNothingElseBlocksSharing(t 
 	token := 0
 	describe := func(name, title string, directories ...string) Object {
 		identity := similarityIdentity(name)
-		if e := store.Observe(identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
+		if e := observeProfile(store, identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		for _, directory := range directories {
@@ -1163,7 +1163,7 @@ func TestProfileOnlyTwoRepositoriesStayIndependentAndNothingElseBlocksSharing(t 
 		return identity
 	}
 	kinds := similarityIdentity("kinds")
-	if e = store.Observe(kinds, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
+	if e = observeProfile(store, kinds, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
 		t.Fatal(e)
 	}
 	for _, title := range []string{"Go tests", "Go build", "Go tests"} {
@@ -1174,7 +1174,7 @@ func TestProfileOnlyTwoRepositoriesStayIndependentAndNothingElseBlocksSharing(t 
 	}
 	// Metadata that claims one repository cannot hide two checkouts of different ones.
 	claimed := similarityIdentity("claimed")
-	if e = store.Observe(claimed, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
+	if e = observeProfile(store, claimed, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
 		t.Fatal(e)
 	}
 	for _, directory := range []string{repository, gitRepository(t)} {
@@ -1220,7 +1220,7 @@ func TestProfileObservationFillsRepositoryAndRejectsInvalidLegacyKind(t *testing
 		t.Fatal("Fixture: the repository should be unknown", class)
 	}
 	description := profileSimilarityDescription(Object{"title": "Go tests", "executable": "go", "directory": repository}, map[string]profileIdentity{})
-	if e := store.Observe(same, description); e != nil {
+	if e := observeProfile(store, same, description); e != nil {
 		t.Fatal(e)
 	}
 	if class, _ := storedClass(t, store, same); class.repository != want || matchID(t, store, same) != matchID(t, store, peer) {
@@ -1229,7 +1229,7 @@ func TestProfileObservationFillsRepositoryAndRejectsInvalidLegacyKind(t *testing
 	// A different tool stored first keeps its tool.
 	other := observeIn(t, store, "other", t.TempDir(), "Go tests", "go")
 	later := profileSimilarityDescription(Object{"title": "Tests", "executable": "pnpm", "directory": repository}, map[string]profileIdentity{})
-	if e := store.Observe(other, later); e != nil {
+	if e := observeProfile(store, other, later); e != nil {
 		t.Fatal(e)
 	}
 	if class, _ := storedClass(t, store, other); class.repository != want || class.tool != "go" || class.operation != "tests" || matchID(t, store, other) != matchID(t, store, peer) {
@@ -1237,7 +1237,7 @@ func TestProfileObservationFillsRepositoryAndRejectsInvalidLegacyKind(t *testing
 	}
 	// A legacy kind no client could have written is treated as absent.
 	broken := similarityIdentity("broken")
-	if e := store.Observe(broken, Object{}); e != nil {
+	if e := observeProfile(store, broken, Object{}); e != nil {
 		t.Fatal(e)
 	}
 	if e := store.connection(true, func(c profileSQL) error {
@@ -1245,7 +1245,7 @@ func TestProfileObservationFillsRepositoryAndRejectsInvalidLegacyKind(t *testing
 	}); e != nil {
 		t.Fatal(e)
 	}
-	if e := store.Observe(broken, profileSimilarityDescription(Object{"title": "Go tests", "executable": "go", "directory": repository}, map[string]profileIdentity{})); e != nil {
+	if e := observeProfile(store, broken, profileSimilarityDescription(Object{"title": "Go tests", "executable": "go", "directory": repository}, map[string]profileIdentity{})); e != nil {
 		t.Fatal("An invalid stored kind failed the observation", e)
 	}
 	if class, ok := storedClass(t, store, broken); !ok || class.tool != "go" || class.operation != "tests" {
@@ -1263,7 +1263,7 @@ func TestProfileBackfillFillsRepositoryAndPreviewMatchesApply(t *testing.T) {
 	_, want := profileDirectoryIdentity(repository)
 	// One family stored with an unknown repository, one already in the repository.
 	unverified, verified := similarityIdentity("unverified"), observeIn(t, store, "verified", repository, "Go tests", "go")
-	if e = store.Observe(unverified, profileSimilarityDescription(Object{"title": "Go tests", "project": "fixture", "executable": "go"}, map[string]profileIdentity{})); e != nil {
+	if e = observeProfile(store, unverified, profileSimilarityDescription(Object{"title": "Go tests", "project": "fixture", "executable": "go"}, map[string]profileIdentity{})); e != nil {
 		t.Fatal(e)
 	}
 	recordProfile(t, store, strings.Repeat("1", 32), unverified, GiB, 1, true, profileZero(), 0)
@@ -1282,7 +1282,7 @@ func TestProfileBackfillFillsRepositoryAndPreviewMatchesApply(t *testing.T) {
 	if class, _ := storedClass(t, store, unverified); class.repository != want || class.operation != "tests" {
 		t.Fatal("The backfill did not fill the repository", class)
 	}
-	catalog, _ := store.Catalog(0, 100, "")
+	catalog, _ := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if catalog.Total != preview.ProfilesAfter || !reflect.DeepEqual(saved.Groups, preview.Groups) || matchID(t, store, unverified) != matchID(t, store, verified) {
 		t.Fatal("Preview and apply disagree", preview, saved, catalog)
 	}
@@ -1299,7 +1299,7 @@ func TestProfileRegroupLearnsAliasFromScopeComputedNow(t *testing.T) {
 	// The live family's stored scope teaches nothing; only its checkout does.
 	live, retired := similarityIdentity("live"), similarityIdentity("retired")
 	for i, identity := range []Object{live, retired} {
-		if e = store.Observe(identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
+		if e = observeProfile(store, identity, Object{"title": "Go tests", "project": "fixture", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		recordProfile(t, store, fmt.Sprintf("%032x", i+1), identity, GiB, 1, true, profileZero(), 0)
@@ -1324,7 +1324,7 @@ func TestProfileRegroupLearnsAliasFromScopeComputedNow(t *testing.T) {
 func TestProfileEmptyObservationStoresNoClassificationAndEditClassifiesRunOnlyFamilies(t *testing.T) {
 	store := fixtureProfileStore(t)
 	empty := similarityIdentity("empty")
-	if e := store.Observe(empty, profileSimilarityDescription(Object{}, map[string]profileIdentity{})); e != nil {
+	if e := observeProfile(store, empty, profileSimilarityDescription(Object{}, map[string]profileIdentity{})); e != nil {
 		t.Fatal(e)
 	}
 	if _, ok := storedClass(t, store, empty); ok {
@@ -1374,7 +1374,7 @@ func TestProfileInvalidStoredClassificationFailsEveryReadPath(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		_, catalogError := readonly.Catalog(0, 100, "")
+		_, catalogError := readonly.CatalogFiltered(0, 100, "", ProfileFilter{})
 		_, detailError := readonly.Detail(text(identity["family"]), "")
 		_, previewError := LearningRegroup(g, false, nil)
 		for read, e := range map[string]error{"catalog": catalogError, "detail": detailError, "preview": previewError} {
@@ -1401,7 +1401,7 @@ func TestProfileSummaryProjectOperationAndMergeLabel(t *testing.T) {
 	observeClassified(t, store, "two", "y", "Go tests", "go", "repo")
 	observeClassified(t, store, "three", "y", "Go tests", "go", "repo")
 	observeClassified(t, store, "four", "", "Go build", "go", "elsewhere")
-	catalog, e := store.Catalog(0, 100, "")
+	catalog, e := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -1420,7 +1420,7 @@ func TestProfileSummaryProjectOperationAndMergeLabel(t *testing.T) {
 	if e = store.Merge(byProject["y"].ID, byProject["Unknown project"].ID, revision); e != nil {
 		t.Fatal(e)
 	}
-	catalog, _ = store.Catalog(0, 100, "")
+	catalog, _ = store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if len(catalog.Profiles) != 1 || catalog.Profiles[0].Operation != "other" {
 		t.Fatal("A mixed group reported an operation", catalog)
 	}
@@ -1550,7 +1550,7 @@ func TestProfileInvalidLegacyRowsAreAbsentEverywhere(t *testing.T) {
 	repository := gitRepository(t)
 	for i, row := range [][2]string{{profileDigest("scope"), "ruby:deploy"}, {"not a scope", "go:tests"}} {
 		identity := similarityIdentity(fmt.Sprint("broken ", i))
-		if e = store.Observe(identity, Object{}); e != nil {
+		if e = observeProfile(store, identity, Object{}); e != nil {
 			t.Fatal(e)
 		}
 		if e = store.connection(true, func(c profileSQL) error {
@@ -1558,13 +1558,13 @@ func TestProfileInvalidLegacyRowsAreAbsentEverywhere(t *testing.T) {
 		}); e != nil {
 			t.Fatal(e)
 		}
-		if e = store.Observe(identity, profileSimilarityDescription(Object{"title": "Lint", "executable": "pnpm", "directory": repository}, map[string]profileIdentity{})); e != nil {
+		if e = observeProfile(store, identity, profileSimilarityDescription(Object{"title": "Lint", "executable": "pnpm", "directory": repository}, map[string]profileIdentity{})); e != nil {
 			t.Fatal("An invalid legacy row failed an observation", e)
 		}
 		if class, ok := storedClass(t, store, identity); !ok || class.tool != "javascript" || class.operation != "lint" {
 			t.Fatal("An invalid legacy row decided the class", class)
 		}
-		if _, e = store.Match(identity); e != nil {
+		if _, _, e = readProfile(store, identity, "fixture-machine"); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -1602,8 +1602,8 @@ func TestProfileRunsOnlyFamilyInTwoDirectoriesIsRegisteredAndClassified(t *testi
 }
 
 func TestProfileEveryLegacyKindYieldsAValidClassAndInvalidClassesAreRefused(t *testing.T) {
-	for _, tool := range profileTools {
-		for _, operation := range profileOperations {
+	for _, tool := range wire.ProfileTools() {
+		for _, operation := range wire.ProfileOperations() {
 			if kind := tool + ":" + operation; validProfileSimilarityKind(kind) {
 				if class := profileBackfillClass(Object{"family": "x"}, kind, "", &profileHistory{}); !class.valid() || class.kind() != kind {
 					t.Errorf("%s produced %+v", kind, class)
@@ -1649,8 +1649,8 @@ func TestProfileOperationVocabularyMatchesDashboardSchema(t *testing.T) {
 	for _, word := range strings.Split(string(match[1]), ",") {
 		listed = append(listed, strings.Trim(strings.TrimSpace(word), `"`))
 	}
-	if !reflect.DeepEqual(listed, ProfileOperations()) {
-		t.Fatalf("schema.mjs operations %v differ from ProfileOperations %v", listed, ProfileOperations())
+	if !reflect.DeepEqual(listed, wire.ProfileOperations()) {
+		t.Fatalf("schema.mjs operations %v differ from ProfileOperations %v", listed, wire.ProfileOperations())
 	}
 }
 

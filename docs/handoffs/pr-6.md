@@ -12,12 +12,6 @@ Workload families identify logical commands and repository-relative targets usin
 
 Native and phone dashboards show CPU-seconds, observed and predicted memory, CPU core demand, duration estimates, confidence, sample count, completeness and admission explanations. Resource monitoring failures remain separate from queue connectivity. Fixed and Learn only remain available when resource telemetry is unavailable.
 
-![Native queue with resource scheduling controls and artificial jobs](../screenshots/adaptive-native.png)
-
-![Phone dashboard with resource scheduling controls and artificial jobs](../screenshots/adaptive-phone.png)
-
-![Job resource costs and admission details for an artificial job](../screenshots/adaptive-job-detail.png)
-
 ## Architecture and boundaries
 
 - resource_monitor.py reads native Darwin host and process counters, verifies PID birth identities and group membership, aggregates simultaneous worker footprints and cumulative observed CPU/I/O, and rejects interrupted or discontinuous sampling intervals.

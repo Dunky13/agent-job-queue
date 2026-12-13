@@ -26,7 +26,7 @@ func TestProfileSimilaritySharesConservativeLearningWithoutExactSuccesses(t *tes
 	store := fixtureProfileStore(t)
 	a, b := similarityIdentity("first target"), similarityIdentity("second target")
 	for i, identity := range []Object{a, b} {
-		if e := store.Observe(identity, similarityDescription(fmt.Sprintf("Issue %d regression tests", i), "same-package", "go:tests")); e != nil {
+		if e := observeProfile(store, identity, similarityDescription(fmt.Sprintf("Issue %d regression tests", i), "same-package", "go:tests")); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -44,7 +44,7 @@ func TestProfileSimilaritySharesConservativeLearningWithoutExactSuccesses(t *tes
 	if metric(prediction["memoryBytes"]) < 3*GiB || metric(prediction["cpuCores"]) < 3 {
 		t.Fatal("Grouping lost a censored peak or the transfer margin", prediction)
 	}
-	match, e := store.Match(b)
+	_, match, e := readProfile(store, b, "fixture-machine")
 	if e != nil || match["reason"] != "Automatic similar workloads" {
 		t.Fatal("Automatic grouping is not explained", match, e)
 	}
@@ -56,7 +56,7 @@ func TestProfileSimilaritySharesConservativeLearningWithoutExactSuccesses(t *tes
 	if !reflect.DeepEqual(prediction, collection.predictions[0]) {
 		t.Fatal("Batched scheduler missed shared learning", prediction, collection.predictions[0])
 	}
-	other, e := store.Prediction(b, "other-machine")
+	other, _, e := readProfile(store, b, "other-machine")
 	if e != nil || metric(other["familySamples"]) != 0 || other["source"] != "prior" {
 		t.Fatal("Shared learning crossed machine boundaries", other, e)
 	}
@@ -86,7 +86,7 @@ func TestProfileSimilarityUnusualSiblingDoesNotSetALargeGroupsEstimate(t *testin
 	store := fixtureProfileStore(t)
 	share := func(name string, memory int) Object {
 		identity := similarityIdentity(name)
-		if e := store.Observe(identity, similarityDescription(name+" tests", "busy-repository", "go:tests")); e != nil {
+		if e := observeProfile(store, identity, similarityDescription(name+" tests", "busy-repository", "go:tests")); e != nil {
 			t.Fatal(e)
 		}
 		if memory > 0 {
@@ -117,7 +117,7 @@ func TestProfileSimilarityUnusualSiblingDoesNotSetALargeGroupsEstimate(t *testin
 	// measure is trimmed on its own, so the one eight-core peak never counts and
 	// one measured core with its 1.5 margin sets the CPU estimate.
 	second := similarityIdentity("second runaway")
-	if e := store.Observe(second, similarityDescription("second runaway tests", "busy-repository", "go:tests")); e != nil {
+	if e := observeProfile(store, second, similarityDescription("second runaway tests", "busy-repository", "go:tests")); e != nil {
 		t.Fatal(e)
 	}
 	recordProfile(t, store, "second runaway", second, 40*GiB, 8, true, profileZero(), 0)
@@ -137,7 +137,7 @@ func TestProfileSimilarityUnusualSiblingDoesNotSetALargeGroupsEstimate(t *testin
 		t.Fatal("A workload forgot its own measured peak", prediction)
 	}
 	// The group estimate describes a workload the group has not seen.
-	match, e := store.Match(fresh)
+	_, match, e := readProfile(store, fresh, "fixture-machine")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -156,26 +156,26 @@ func TestProfileSimilaritySeparatesScopeOperationsAndOperatorCorrections(t *test
 	} {
 		identity := similarityIdentity(fmt.Sprint(i))
 		identities = append(identities, identity)
-		if e := store.Observe(identity, similarityDescription("Tests", entry.scope, entry.kind)); e != nil {
+		if e := observeProfile(store, identity, similarityDescription("Tests", entry.scope, entry.kind)); e != nil {
 			t.Fatal(e)
 		}
 	}
-	catalog, e := store.Catalog(0, 100, "")
+	catalog, e := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if e != nil || catalog.Total != 4 {
 		t.Fatal("Different packages or operations grouped", catalog, e)
 	}
-	match, _ := store.Match(identities[0])
+	_, match, _ := readProfile(store, identities[0], "fixture-machine")
 	revision, _ := store.Revision()
 	if _, e = store.Split(text(match["id"]), text(identities[0]["family"]), revision); e != nil {
 		t.Fatal(e)
 	}
 	for _, identity := range identities[:2] {
-		if e = store.Observe(identity, similarityDescription("Renamed regression tests", "package-one", "go:tests")); e != nil {
+		if e = observeProfile(store, identity, similarityDescription("Renamed regression tests", "package-one", "go:tests")); e != nil {
 			t.Fatal(e)
 		}
 	}
-	first, _ := store.Match(identities[0])
-	second, _ := store.Match(identities[1])
+	_, first, _ := readProfile(store, identities[0], "fixture-machine")
+	_, second, _ := readProfile(store, identities[1], "fixture-machine")
 	if first["id"] == second["id"] {
 		t.Fatal("Automatic learning undid an operator split")
 	}
@@ -184,10 +184,10 @@ func TestProfileSimilaritySeparatesScopeOperationsAndOperatorCorrections(t *test
 		t.Fatal(e)
 	}
 	third := similarityIdentity("new target")
-	if e = store.Observe(third, similarityDescription("New tests", "package-one", "go:tests")); e != nil {
+	if e = observeProfile(store, third, similarityDescription("New tests", "package-one", "go:tests")); e != nil {
 		t.Fatal(e)
 	}
-	newMatch, _ := store.Match(third)
+	_, newMatch, _ := readProfile(store, third, "fixture-machine")
 	if newMatch["id"] == first["id"] || metric(predictProfile(t, store, identities[0])["memoryBytes"]) < 8*GiB {
 		t.Fatal("Automatic grouping changed an operator correction")
 	}
@@ -230,7 +230,7 @@ func TestProfileSimilarityRetroactivePlanPreservesRunsAndIsIdempotent(t *testing
 		identity := similarityIdentity(fmt.Sprint(i))
 		token := fmt.Sprintf("%032x", i+1)
 		title := fmt.Sprintf("Issue %d Go regression tests", i)
-		if e = store.Observe(identity, Object{"title": title, "project": "fixture", "executable": "go"}); e != nil {
+		if e = observeProfile(store, identity, Object{"title": title, "project": "fixture", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		recordProfile(t, store, token, identity, (i+1)*GiB, 1, i != 2, profileZero(), 0)
@@ -288,7 +288,7 @@ func TestProfileSimilarityRetroactivePlanPreservesRunsAndIsIdempotent(t *testing
 	// updated controller starts. Its first backfill must still incorporate them.
 	newIdentity := similarityIdentity("arrived before runtime upgrade")
 	newToken := strings.Repeat("f", 32)
-	if e = store.Observe(newIdentity, Object{"title": "New regression tests", "project": "fixture", "executable": "go"}); e != nil {
+	if e = observeProfile(store, newIdentity, Object{"title": "New regression tests", "project": "fixture", "executable": "go"}); e != nil {
 		t.Fatal(e)
 	}
 	recordProfile(t, store, newToken, newIdentity, GiB, 1, true, profileZero(), 0)
@@ -296,7 +296,7 @@ func TestProfileSimilarityRetroactivePlanPreservesRunsAndIsIdempotent(t *testing
 	if e = store.backfillSimilarity(g); e != nil {
 		t.Fatal(e)
 	}
-	catalog, e := store.Catalog(0, 100, "")
+	catalog, e := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if e != nil || catalog.Total != 2 || catalog.Revision != 3 {
 		t.Fatal("Explicit regroup prematurely marked the controller backfill complete", catalog, e)
 	}
@@ -315,7 +315,7 @@ func TestProfileSimilarityFailedMigrationRollsBackEveryMembership(t *testing.T) 
 	descriptions, repositories := map[string]Object{}, map[string]string{}
 	for i := 0; i < 3; i++ {
 		identity := similarityIdentity(fmt.Sprint(i))
-		if e := store.Observe(identity, Object{"title": "Tests", "project": "fixture", "executable": "go"}); e != nil {
+		if e := observeProfile(store, identity, Object{"title": "Tests", "project": "fixture", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		repositories[text(identity["family"])] = profileDigest("repository")
@@ -329,7 +329,7 @@ func TestProfileSimilarityFailedMigrationRollsBackEveryMembership(t *testing.T) 
 	if _, e := store.regroup(&profileHistory{descriptions: descriptions, aliases: map[string]string{}, repositories: repositories}, 0, true); e == nil {
 		t.Fatal("Injected migration interruption did not fail")
 	}
-	catalog, e := store.Catalog(0, 100, "")
+	catalog, e := store.CatalogFiltered(0, 100, "", ProfileFilter{})
 	if e != nil || catalog.Total != 3 || catalog.Revision != 0 {
 		t.Fatal("Failed grouping committed partial membership or a revision", catalog, e)
 	}
@@ -400,7 +400,7 @@ func testSimilarityAutomaticJoinRetiresPendingGrant(t *testing.T, priorRevision 
 		t.Fatal(e)
 	}
 	a, b := similarityIdentity("large prior target"), similarityIdentity("new target")
-	if e = store.Observe(a, similarityDescription("Earlier regression tests", "package", "go:tests")); e != nil {
+	if e = observeProfile(store, a, similarityDescription("Earlier regression tests", "package", "go:tests")); e != nil {
 		t.Fatal(e)
 	}
 	if e = store.Record("prior-large", a, "opaque-capacity", Object{"memoryBytes": 32 * GiB, "cpuCores": 4, "durationSeconds": 10}, true, profileZero()); e != nil {
@@ -442,7 +442,7 @@ func TestProfileSimilarityGroupEvidenceRejectsStaleFailedAndMalformedCounts(t *t
 	store := fixtureProfileStore(t)
 	a, b := similarityIdentity("existing"), similarityIdentity("borrower")
 	for _, identity := range []Object{a, b} {
-		if e := store.Observe(identity, similarityDescription("Tests", "package", "go:tests")); e != nil {
+		if e := observeProfile(store, identity, similarityDescription("Tests", "package", "go:tests")); e != nil {
 			t.Fatal(e)
 		}
 	}

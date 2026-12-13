@@ -487,9 +487,6 @@ func schedulingGroup(snapshot Object) (Object, int, error) {
 	}
 	return group, limit, nil
 }
-func SchedulingPermit(g *Gate, marker Object, memberCount int) (bool, error) {
-	return schedulingPermit(g, marker, func(Object) int { return memberCount })
-}
 
 // schedulingPermit lets the worker recheck its admission. sharingMembers counts
 // slot members whose lanes share the global limit in the given snapshot.

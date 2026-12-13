@@ -18,6 +18,27 @@ func collectionRequests(identities ...Object) []profileRequest {
 	}
 	return result
 }
+
+// observeProfile records one description through the controller's batch path.
+func observeProfile(s *ProfileStore, identity, description Object) error {
+	c, e := s.collectProfiles([]profileRequest{{identity, description}}, "fixture-machine")
+	if e == nil {
+		c.Close()
+	}
+	return e
+}
+
+// readProfile reads one workload's prediction and match without recording it.
+func readProfile(s *ProfileStore, identity Object, machine string) (prediction, match Object, e error) {
+	readonly := *s
+	readonly.readonly = true
+	c, e := readonly.collectProfiles([]profileRequest{{identity, Object{}}}, machine)
+	if e != nil {
+		return nil, nil, e
+	}
+	defer c.Close()
+	return c.predictions[0], c.matches[0], nil
+}
 func mustProfileCollection(t *testing.T, s *ProfileStore, requests []profileRequest) *profileCollection {
 	t.Helper()
 	c, e := s.collectProfiles(requests, "fixture-machine")
@@ -71,11 +92,17 @@ func TestProfileCollectionMatchesIndependentHistoryReads(t *testing.T) {
 		}
 		c := mustProfileCollection(t, store, requests)
 		for i, request := range requests {
-			prediction, e := store.Prediction(request.identity, "fixture-machine")
-			if e != nil {
+			// The group-estimate path and a one-job collection must agree with the batch.
+			var prediction Object
+			if e := store.connection(false, func(c profileSQL) error {
+				family := text(request.identity["family"])
+				var e error
+				prediction, e = profilePrediction(c, family, family, text(request.identity["variant"]), profileDigest([]any{"machine-v1", "fixture-machine"}), nil)
+				return e
+			}); e != nil {
 				t.Fatal(e)
 			}
-			match, e := store.Match(request.identity)
+			_, match, e := readProfile(store, request.identity, "fixture-machine")
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -199,7 +226,7 @@ func TestProfileUnchangedObservationsDoNotAcquireWriterLock(t *testing.T) {
 	if _, e = writer.conn.ExecContext(profileContext, "BEGIN IMMEDIATE"); e != nil {
 		t.Fatal(e)
 	}
-	if e = store.Observe(identity, requests[0].description); e != nil {
+	if e = observeProfile(store, identity, requests[0].description); e != nil {
 		t.Fatal("Unchanged observation requested another write lock", e)
 	}
 	c = mustProfileCollection(t, store, requests)
@@ -264,7 +291,7 @@ func TestProfileCollectionReadonlyAndLegacyNeverWrite(t *testing.T) {
 			t.Fatal(e)
 		}
 		c := mustProfileCollection(t, readonly, collectionRequests(identity))
-		prediction, e := readonly.Prediction(identity, "fixture-machine")
+		prediction, _, e := readProfile(readonly, identity, "fixture-machine")
 		if e != nil || !reflect.DeepEqual(prediction, c.predictions[0]) {
 			t.Fatalf("Readonly history changed: %v %v", prediction, e)
 		}

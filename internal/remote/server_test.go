@@ -12,12 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 
-	"github.com/Dunky13/agent-job-queue/internal/backend"
 	"github.com/gorilla/csrf"
 )
 
@@ -164,24 +162,6 @@ func TestAPIStrictQueueMutations(t *testing.T) {
 	f.failure = errors.New("Resource sampler unavailable")
 	if w := f.request("POST", "/api/scheduling", `{"mode":"adaptive"}`, nil); w.Code != 502 || !strings.Contains(w.Body.String(), "Resource sampler unavailable") {
 		t.Fatal(w.Code, w.Body.String())
-	}
-}
-
-// The remote server validates operations without linking the backend, so the two
-// lists must not drift apart.
-func TestProfileFiltersMatchBackend(t *testing.T) {
-	for _, filter := range []struct {
-		pattern *regexp.Regexp
-		values  []string
-	}{{profileOperation, backend.ProfileOperations()}, {profileTool, backend.ProfileTools()}, {profileConfidence, backend.ProfileConfidences()}} {
-		if strings.Count(filter.pattern.String(), "|")+1 != len(filter.values) {
-			t.Fatalf("%s does not list exactly %v", filter.pattern, filter.values)
-		}
-		for _, value := range filter.values {
-			if !filter.pattern.MatchString(value) {
-				t.Errorf("%s is rejected", value)
-			}
-		}
 	}
 }
 

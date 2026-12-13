@@ -47,7 +47,7 @@ func learningScenario(t *testing.T) map[string][]byte {
 		identity := similarityIdentity(fmt.Sprint(i))
 		token := fmt.Sprintf("%032x", i+1)
 		title := fmt.Sprintf("Issue %d Go regression tests", i)
-		if e = store.Observe(identity, Object{"title": title, "project": "legacy", "executable": "go"}); e != nil {
+		if e = observeProfile(store, identity, Object{"title": title, "project": "legacy", "executable": "go"}); e != nil {
 			t.Fatal(e)
 		}
 		recordProfile(t, store, token, identity, (i+1)*GiB, 1, i != 2, profileZero(), sampled)

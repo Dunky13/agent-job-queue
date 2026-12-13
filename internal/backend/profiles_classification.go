@@ -2,6 +2,7 @@ package backend
 
 import (
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -17,26 +18,15 @@ CREATE INDEX IF NOT EXISTS learning_classification_key ON learning_classificatio
 // The similarity version that marks the repository-wide classification backfill.
 const profileClassificationVersion = 2
 
-var profileOperations = []string{"tests", "browser-tests", "native-tests", "race-tests", "full-tests", "build", "lint", "typecheck", "dependencies", "benchmark", "checks", "other"}
-
-// ProfileOperations is the fixed operation vocabulary, for adapters that
-// validate it without opening the database.
-func ProfileOperations() []string { return append([]string{}, profileOperations...) }
-
-var profileTools = []string{"python", "shell", "javascript", "go", "cargo", "swift", "make", "gmake", "just", "docker", "gradle", "maven", "xcode", "other"}
-
 // Old clients reject these, so they are never written as legacy kinds.
 var profileClassificationOnlyTools = []string{"just", "docker", "gradle", "maven", "xcode"}
-
-// ProfileTools is the fixed tool vocabulary, as ProfileOperations.
-func ProfileTools() []string { return append([]string{}, profileTools...) }
 
 // A class is shared only when it is verified (repository) and recognized (tool).
 // Everything else is stored for browsing only.
 type profileClass struct{ repository, tool, operation string }
 
 func (k profileClass) valid() bool {
-	return (k.repository == "" || profileHash.MatchString(k.repository)) && containsString(profileTools, k.tool) && containsString(profileOperations, k.operation)
+	return (k.repository == "" || profileHash.MatchString(k.repository)) && containsString(wire.ProfileTools(), k.tool) && containsString(wire.ProfileOperations(), k.operation)
 }
 
 func (k profileClass) shareable() bool {

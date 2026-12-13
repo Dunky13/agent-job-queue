@@ -649,7 +649,7 @@ func TestRealDaemonInstantJobsLeaveSuccessfulLearningRuns(t *testing.T) {
 			return false
 		}
 		defer store.Close()
-		prediction, e := store.Prediction(identity, "acceptance-machine")
+		prediction, _, e := readProfile(store, identity, "acceptance-machine")
 		return e == nil && prediction["source"] == "variant" && boolean(prediction["confident"]) && metric(prediction["samples"]) == 5
 	})
 }

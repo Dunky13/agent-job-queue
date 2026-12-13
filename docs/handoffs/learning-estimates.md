@@ -42,7 +42,7 @@ Within one family, peak memory varies by 1.9 times on average. Within one group 
 - `internal/backend/profiles_learning.go`: the group estimate describes a workload the group has not seen, instead of treating an arbitrary member as its own.
 - `internal/backend/profiles_identity.go`: `CLAUDECODE`, `AI_AGENT`, the `CLAUDE_`, `CODEX_` and `T3CODE_` namespaces and four macOS launch values are incidental environment. `XPC_SERVICE_NAME` carries per-launch process ids, so it reset every variant on each app relaunch.
 - `native/AgentLearning.swift`: the caption under the group estimate says what the figure describes. Text only; no screenshot was taken.
-- `docs/learning.md`, `docs/learning-grouping.md`: the estimate and variant rules. `docs/learning.html` gets the estimate sentences it already had.
+- `docs/learning.md`: the estimate and variant rules. `docs/learning.html` gets the estimate sentences it already had.
 
 Schemas, identity sidecars and the prediction contract are unchanged, and no stored row is rewritten. A job submitted from an agent session gets a new variant once. Rows already in `floors` on an existing store are still read and still raise estimates there; resetting a group makes it ignore them, and nothing turns them back on for that group any more.
 
