@@ -530,6 +530,31 @@ macos_disk_image_source() {
   MACOS_DISK_IMAGE_SOURCE=$image
 }
 
+# Something else on the Mac can briefly hold hdiutil's temporary volume, which
+# fails its internal detach. Only that error is retried, on a fresh volume.
+macos_create_disk_image() (
+  local source=$1 image=$2 output=$3 status attempt=1 delay=5 max_attempts=3
+  set -o pipefail
+  while :; do
+    if hdiutil create -verbose -nospotlight -fs HFS+ -volname 'Agent Queue' \
+      -srcfolder "$source" -ov -format UDZO "$image" 2>&1 | tee "$output"; then
+      return 0
+    else
+      status=$?
+    fi
+    grep -Fqx 'hdiutil: create failed - Resource busy' "$output" || return "$status"
+    if [[ $attempt -ge $max_attempts ]]; then
+      printf 'Disk image creation: Resource busy; exhausted %s attempts.\n' "$max_attempts" >&2
+      return "$status"
+    fi
+    rm -f "$image" || return
+    printf 'Disk image creation: Resource busy; retrying after %s seconds (attempt %s of %s).\n' "$delay" "$((attempt + 1))" "$max_attempts" >&2
+    sleep "$delay" || return
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+)
+
 macos_verify_app_distribution() {
   local app=$1
   macos_verify_app_code "$app" || return
@@ -587,8 +612,7 @@ macos_package_app() (
   if [[ $build_dmg == 1 ]]; then
     macos_disk_image_source "$app" "$staging/image" || return
     sync || return
-    hdiutil create -verbose -nospotlight -fs HFS+ -volname 'Agent Queue' \
-      -srcfolder "$MACOS_DISK_IMAGE_SOURCE" -ov -format UDZO "$staging/$base.dmg" || return
+    macos_create_disk_image "$MACOS_DISK_IMAGE_SOURCE" "$staging/$base.dmg" "$staging/hdiutil-create.log" || return
     if [[ $SIGNING_MODE == developer-id ]]; then
       local image_signing_arguments=(--force --sign "$APPLE_SIGNING_IDENTITY" --timestamp --identifier io.went.agent-queue.disk-image)
       [[ -z ${APPLE_SIGNING_KEYCHAIN:-} ]] || image_signing_arguments+=(--keychain "$APPLE_SIGNING_KEYCHAIN")

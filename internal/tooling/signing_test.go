@@ -475,6 +475,36 @@ func TestMacOSSigningAdhocDoesNotUseProductionTools(t *testing.T) {
 	}
 }
 
+func TestMacOSSigningRetriesOnlyABusyDiskImageCreation(t *testing.T) {
+	for failure, want := range map[string]struct {
+		attempts  int
+		published bool
+	}{
+		"dmg-busy-once":    {2, true},
+		"dmg-busy":         {3, false},
+		"dmg-create-error": {1, false},
+	} {
+		t.Run(failure, func(t *testing.T) {
+			f := newSigningFixture(t)
+			testTool(t, filepath.Join(f.root, "tools"), "sleep", signingTestTools)
+			output, err := f.run(t, []string{"SIGNING_TEST_FAILURE=" + failure}, "package", f.app, f.destination, "1.2.3")
+			if (err == nil) != want.published {
+				t.Fatalf("unexpected result %v: %s", err, output)
+			}
+			if count := strings.Count(f.recorded(t), "hdiutil|create|"); count != want.attempts {
+				t.Fatalf("expected %d attempts, got %d: %s", want.attempts, count, output)
+			}
+			if count := strings.Count(output, "Resource busy; retrying"); count != want.attempts-1 {
+				t.Fatalf("expected every retry to be logged: %s", output)
+			}
+			_, err = os.Stat(filepath.Join(f.destination, "Agent-Queue-1.2.3-universal.dmg"))
+			if (err == nil) != want.published {
+				t.Fatalf("unexpected published disk image state %v: %s", err, output)
+			}
+		})
+	}
+}
+
 func TestMacOSSigningRejectsPrivatePathsInsideAppOrArtifacts(t *testing.T) {
 	for _, test := range []struct {
 		name, variable, location string
@@ -841,13 +871,19 @@ case "$tool" in
       cmp -s "$image_source/.DS_Store" "$SIGNING_TEST_LAYOUT" || exit 91
       [[ $(find "$image_source" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ') == 3 ]] || exit 91
       printf 'disk-image-layout|Agent Queue.app|Applications->/Applications|.DS_Store\n' >> "$SIGNING_TEST_EVENTS"
+      [[ ! -e $last ]] || exit 94
       printf 'disk image' > "$last"
+      if [[ $failure == dmg-create-error ]]; then printf 'hdiutil: create failed - No space left on device\n' >&2; exit 1; fi
+      if [[ $failure == dmg-busy || ( $failure == dmg-busy-once && ! -e $SIGNING_TEST_EVENTS.busy ) ]]; then
+        touch "$SIGNING_TEST_EVENTS.busy"
+        printf 'hdiutil: create failed - Resource busy\n' >&2; exit 1
+      fi
     fi
     ;;
   syspolicy_check) [[ $failure != syspolicy ]] || exit 22;;
   spctl) [[ $failure != gatekeeper ]] || exit 23;;
   shasum) exec /usr/bin/shasum "$@";;
-  sync) ;;
+  sync|sleep) ;;
   *) exit 90;;
 esac
 `
