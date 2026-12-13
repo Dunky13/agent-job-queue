@@ -6,6 +6,7 @@ package backend
 #cgo LDFLAGS: -lproc
 #include <dlfcn.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
 #include <sys/sysctl.h>
@@ -24,13 +25,18 @@ static int queue_host_cpu(uint32_t *ticks) {
  for (int i=0;i<CPU_STATE_MAX;i++) ticks[i]=cpu.cpu_ticks[i];
  return 0;
 }
+// swapouts is the last field read, and compressor_page_count follows it.
+#define QUEUE_VM_COUNT_NEEDED ((mach_msg_type_number_t)(offsetof(vm_statistics64_data_t, compressor_page_count) / sizeof(integer_t)))
+_Static_assert(offsetof(vm_statistics64_data_t, swapouts) + sizeof(uint64_t) <= QUEUE_VM_COUNT_NEEDED * sizeof(integer_t), "the accepted reply must cover every field read");
+_Static_assert(offsetof(vm_statistics64_data_t, swapins) + sizeof(uint64_t) <= QUEUE_VM_COUNT_NEEDED * sizeof(integer_t), "the accepted reply must cover every field read");
+_Static_assert(offsetof(vm_statistics64_data_t, inactive_count) + sizeof(natural_t) <= QUEUE_VM_COUNT_NEEDED * sizeof(integer_t), "the accepted reply must cover every field read");
 static int queue_host_memory(uint64_t *values) {
- vm_statistics64_data_t vm;
+ vm_statistics64_data_t vm = {0};
  mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
  vm_size_t page;
  if (host_page_size(mach_host_self(),&page)!=KERN_SUCCESS || host_statistics64(mach_host_self(),HOST_VM_INFO64,(host_info64_t)&vm,&count)!=KERN_SUCCESS) return -1;
- // A newer SDK grows HOST_VM_INFO64_COUNT, but an older kernel returns a shorter revision. The fields read below exist since revision 0.
- if (count < HOST_VM_INFO64_REV0_COUNT) return -1;
+ // A newer SDK grows HOST_VM_INFO64_COUNT, but an older kernel returns a shorter revision, so accept any reply that covers the last field read (swapouts).
+ if (count < QUEUE_VM_COUNT_NEEDED) return -1;
  values[0]=page;values[1]=vm.free_count;values[2]=vm.inactive_count;values[3]=vm.swapins;values[4]=vm.swapouts;
  return 0;
 }
