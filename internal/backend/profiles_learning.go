@@ -194,10 +194,6 @@ func (f ProfileFilter) validate() error {
 	return nil
 }
 
-func (f ProfileFilter) any() bool {
-	return f.Project != "" || f.Operation != "" || f.Tool != "" || f.Confidence != "" || f.Significant
-}
-
 // profileProject is the group's display name: its most common member project.
 func profileProject(members []Object) string {
 	counts := map[string]int{}
