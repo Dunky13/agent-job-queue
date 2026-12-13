@@ -206,6 +206,8 @@ extension AppDelegate {
         for (option, destination) in destinations where arguments.contains(option) { coordinator.shell.destination = destination }
         // Holds the page's refresh button in its busy state for a screenshot.
         if arguments.contains("--snapshot-refreshing") { coordinator.store.isRefreshing = true }
+        // As the panel's "failed recently" row opens it: Queue scrolled to Finished.
+        if arguments.contains("--snapshot-finished") { coordinator.showFinished() }
         if arguments.contains("--snapshot-menu") {
             // The panel closes when another window of the app takes key, as the main window would here.
             coordinator.mainWindow?.orderOut(nil)

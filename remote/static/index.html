@@ -31,16 +31,17 @@
       <p id="announcement" class="visually-hidden" role="status" aria-live="polite"></p>
 
       <section id="queue" aria-labelledby="queue-title">
-        <div class="page-header"><h2 id="queue-title" tabindex="-1">Queue</h2><p>Heavy commands your agents run through the queue.</p></div>
+        <div class="page-header"><h2 id="queue-title" tabindex="-1">Queue</h2></div>
         <p id="status-pill" class="status-pill">Connecting…</p>
         <div class="controls">
           <label>Parallel <select class="limit" aria-label="Parallel job limit" disabled></select></label>
+          <span id="advice-hint" class="orange advice-hint" hidden></span>
           <label class="mode-control">Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label>
           <label><select id="drain" aria-label="Drain queue" disabled><option value="">Drain</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option></select></label>
         </div>
         <p id="host-meters" class="host-meters"></p>
         <div id="banners"></div>
-        <div class="section-header"><h3>Running</h3><p>Jobs running now</p><span id="running-count" class="count"></span></div>
+        <div class="section-header"><h3>Running</h3><span id="running-count" class="count"></span></div>
         <ul id="running-jobs" class="rows" role="list"><li class="empty-state">Loading your queue…</li></ul>
         <div class="section-header"><h3>Waiting</h3><p>In start order</p><span id="waiting-count" class="count"></span></div>
         <ul id="waiting-jobs" class="rows" role="list"><li class="empty-state">Loading your queue…</li></ul>

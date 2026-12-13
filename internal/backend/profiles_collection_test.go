@@ -94,6 +94,21 @@ func TestProfileCollectionMatchesIndependentHistoryReads(t *testing.T) {
 		c.Close()
 	}
 }
+
+// A job's match carries its own operation and parameters, so its row shows the learned tags.
+func TestProfileCollectionMatchCarriesTheJobsOperationAndFeatures(t *testing.T) {
+	store := fixtureProfileStore(t)
+	identity := fixtureIdentity()
+	description := Object{"title": "Fixture tests", "project": "fixture", "executable": "go", "learningTool": "go", "learningOperation": "tests", "learningFeatures": []any{"flag:--race"}}
+	c := mustProfileCollection(t, store, []profileRequest{{identity, description}, {identity, Object{"title": "Fixture tests", "project": "fixture", "executable": "go"}}})
+	if c.matches[0]["operation"] != "tests" || !reflect.DeepEqual(c.matches[0]["features"], []string{"flag:--race"}) {
+		t.Fatalf("match lost the job's tags: %v", c.matches[0])
+	}
+	if _, ok := c.matches[1]["features"]; ok || c.matches[1]["operation"] != nil {
+		t.Fatalf("a job without tags borrowed another's: %v", c.matches[1])
+	}
+}
+
 func TestProfileCollectionInvalidatesCorrectionsAndCompletions(t *testing.T) {
 	for _, kind := range []string{"correction", "completion"} {
 		t.Run(kind, func(t *testing.T) {

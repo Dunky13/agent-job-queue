@@ -175,7 +175,23 @@ private struct SharedCopy: Decodable {
         }
     }
     struct Estimate: Decodable { let confidence: String; let familySamples: Int?; let text: String }
+    struct Active: Decodable { let jobs: [Case.Job]; let text: String }
+    struct Advice: Decodable { let action: QueueAdvice.Action; let limit: Int; let current: Int; let text: String }
+    struct OverHeadroom: Decodable {
+        struct Host: Decodable { let totalMemoryBytes: Int64; let availableMemoryBytes: Int64; let cpuCores: Int; let cpuBusyCores: Double }
+        let over: String?; let running: Int; let settings: ResourceSettings?; let host: Host; let text: String
+    }
+    struct TopApp: Decodable { let name: String; let memoryBytes: Int64; let text: String }
+    struct MemoryHeadroom: Decodable { let percent: Int; let total: Int64; let share: Double; let text: String }
     let jobs: [Case]
+    let cpuLoads: [[Example]]
+    let moreWaiting: [[Example]]
+    let topApp: [TopApp]
+    let memoryHeadroom: [MemoryHeadroom]
+    let queue: [String]
+    let active: [Active]
+    let advice: [Advice]
+    let overHeadroom: [OverHeadroom]
     let estimates: [Estimate]
     let durations: [[Example]]
     let cores: [[Example]]
@@ -186,17 +202,60 @@ private struct SharedCopy: Decodable {
 private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     let copy = try JSONDecoder().decode(SharedCopy.self, from: Data(contentsOf: tests.appendingPathComponent("fixtures/ui-copy.json")))
+    func job(_ example: SharedCopy.Case.Job) -> QueueJob {
+        QueueJob(id: 1, state: example.state, title: "", project: "", branch: "", directory: "", executable: "", priority: 0,
+            queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: example.exitCode, logPath: "",
+            canReorder: false, canCancel: false, phase: "", kind: example.kind, reason: example.reason)
+    }
     for example in copy.jobs {
-        let job = QueueJob(id: 1, state: example.job.state, title: "", project: "", branch: "", directory: "", executable: "", priority: 0,
-            queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: example.job.exitCode, logPath: "",
-            canReorder: false, canCancel: false, phase: "", kind: example.job.kind, reason: example.job.reason)
-        try check(job.statusLabel == example.word, "Shared status word for \(example.job.state): \(job.statusLabel) is \(example.word)")
+        let label = job(example.job).statusLabel
+        try check(label == example.word, "Shared status word for \(example.job.state): \(label) is \(example.word)")
+    }
+    // The app follows the Mac's decimal separator; the examples are written with a point.
+    // Only between digits, so a sentence's own commas stay.
+    func pointed(_ text: String) -> String {
+        text.replacingOccurrences(of: "(\\d)\\\(Locale.current.decimalSeparator ?? ".")(\\d)", with: "$1.$2", options: .regularExpression)
+    }
+    for example in copy.cpuLoads {
+        guard example.count == 3, case .number(let busy) = example[0], case .number(let total) = example[1], case .text(let text) = example[2] else {
+            throw ClientError.message("Malformed shared CPU example")
+        }
+        try check(pointed(cpuLoad(busy, of: Int(total))) == text, "Shared CPU load of \(busy): \(cpuLoad(busy, of: Int(total))) is \(text)")
+    }
+    for example in copy.active {
+        try check(activeText(example.jobs.map(job)) == example.text, "Shared active count: \(activeText(example.jobs.map(job))) is \(example.text)")
+    }
+    for example in copy.moreWaiting {
+        guard example.count == 2, case .number(let hidden) = example[0], case .text(let text) = example[1] else { throw ClientError.message("Malformed fold example") }
+        try check(moreWaitingText(Int(hidden)) == text, "Shared fold label: \(moreWaitingText(Int(hidden))) is \(text)")
+    }
+    for example in copy.topApp {
+        let shown = pointed(topAppText(ResourceHog(category: "other", cpuCores: 0, memoryBytes: example.memoryBytes, name: example.name, processes: 1)))
+        try check(shown == example.text, "Shared top app caption: \(shown) is \(example.text)")
+    }
+    for example in copy.memoryHeadroom {
+        try check(memoryHeadroomShare(percent: example.percent, total: example.total) == example.share
+            && memoryHeadroomLabel(percent: example.percent, total: example.total) == example.text,
+                  "Shared memory headroom: \(memoryHeadroomLabel(percent: example.percent, total: example.total)) is \(example.text)")
+    }
+    for example in copy.advice {
+        let advice = QueueAdvice(action: example.action, limit: example.limit, otherAppsPressure: false, reason: "",
+            signals: .init(finishedJobs: 0, fullShare: 0, kills: 0, minutesAtLimit: 0, otherPressureShare: 0, queueKills: 0, queuePressureShare: 0, waitSeconds: 0))
+        try check((adviceHint(advice, limit: example.current) ?? "") == example.text, "Shared advice hint: \(adviceHint(advice, limit: example.current) ?? "none") is \(example.text)")
+    }
+    for example in copy.overHeadroom {
+        let host = HostResources(sampledAt: 0, totalMemoryBytes: example.host.totalMemoryBytes, availableMemoryBytes: example.host.availableMemoryBytes,
+            cpuCores: example.host.cpuCores, cpuBusyCores: example.host.cpuBusyCores, memoryPressure: "warning", swapUsedBytes: 0,
+            swapInBytesPerSecond: 0, swapOutBytesPerSecond: 0, diskFreeBytes: 0, machine: "arm64")
+        let scheduler = QueueScheduler(mode: .adaptive, available: true, reason: "", updatedAt: nil, host: host, floorOverHeadroom: true,
+                                       overHeadroom: example.over.flatMap(QueueScheduler.OverHeadroom.init))
+        let text = overHeadroomText(scheduler, settings: example.settings, running: example.running).map(pointed)
+        try check(text == example.text, "Shared over-headroom notice: \(text ?? "none") is \(example.text)")
     }
     for (examples, format) in [(copy.durations, durationText as (Double) -> String), (copy.cores, resourceCores)] {
         for example in examples {
             guard example.count == 2, case .number(let value) = example[0], case .text(let text) = example[1] else { throw ClientError.message("Malformed shared example") }
-            // The app follows the Mac's decimal separator; the examples are written with a point.
-            let shown = format(value).replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+            let shown = pointed(format(value))
             try check(shown == text, "Shared format of \(value): \(shown) is \(text)")
         }
     }
@@ -207,7 +266,8 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     }
     // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
     let native = tests.deletingLastPathComponent()
-    for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system)] {
+    for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system),
+                                        ("Queue", ["Queue", "MenuBar"], copy.queue)] {
         let sources = try directories.flatMap { try FileManager.default.contentsOfDirectory(at: native.appendingPathComponent($0), includingPropertiesForKeys: nil) }
             .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
         for label in labels {

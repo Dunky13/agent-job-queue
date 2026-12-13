@@ -70,6 +70,8 @@ struct MenuBarPanelView: View {
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: 400)
             .fixedSize(horizontal: false, vertical: true)
+            // Under the scrolling list, so a long Running list never pushes them out of sight.
+            if store.snapshot != nil { counts.padding(.horizontal, Theme.space3).padding(.bottom, Theme.space2) }
             Divider()
             footer.padding(.horizontal, Theme.space4).padding(.vertical, Theme.space2)
         }
@@ -86,8 +88,8 @@ struct MenuBarPanelView: View {
                     .buttonStyle(.borderless).help("Settings").accessibilityLabel("Settings")
                     .accessibilityIdentifier("agent-queue-settings")
             }
-            StatusPill(snapshot: store.snapshot, error: store.error)
-            if let scheduler = store.snapshot?.scheduler, let host = scheduler.host { HostMeters(host: host, reason: scheduler.reason) }
+            StatusPill(snapshot: store.snapshot, error: store.error, openSystem: { app.show(.system) })
+            if let scheduler = store.snapshot?.scheduler, scheduler.host != nil { HostMeters(scheduler: scheduler) }
         }
     }
 
@@ -100,7 +102,7 @@ struct MenuBarPanelView: View {
                 .padding(.horizontal, Theme.space2).padding(.top, Theme.space2)
         }
         if !running.isEmpty {
-            SectionHeader(title: "Running", subtitle: "Jobs running now", count: running.count)
+            SectionHeader(title: "Running", count: running.count)
                 .padding(.horizontal, Theme.space2).padding(.top, Theme.space3).padding(.bottom, Theme.space1)
             ForEach(running.prefix(Self.runningLimit)) { job in
                 ClickableRow(help: "Open job #\(job.id) in Agent Queue", action: { openJob(job) }) { JobRowContent(job: job) }
@@ -112,17 +114,35 @@ struct MenuBarPanelView: View {
                     .padding(.horizontal, Theme.space2)
             }
         }
+    }
+
+    /// What waits and what failed lately, each a row that opens the main window at it.
+    @ViewBuilder private var counts: some View {
         if !store.waiting.isEmpty {
             ClickableRow(help: "Show the waiting jobs in Agent Queue", action: { app.perform(.openWindow) }) {
-                HStack(spacing: Theme.space3) {
-                    Image(systemName: "clock").foregroundStyle(Theme.orange).frame(width: 18, height: 18)
-                    Text(store.waiting.count == 1 ? "1 job waiting" : "\(store.waiting.count) jobs waiting")
-                        .contentTransition(.numericText())
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                }
+                countRow(symbol: "clock", color: Theme.orange, text: store.waiting.count == 1 ? "1 job waiting" : "\(store.waiting.count) jobs waiting")
             }
-            .padding(.top, Theme.space2)
+        }
+        let failed = Self.recentFailures(store.finished)
+        if failed > 0 {
+            ClickableRow(help: "Show the finished jobs in Agent Queue", action: app.openFinished) {
+                countRow(symbol: "exclamationmark.circle", color: Theme.red, text: "\(failed) failed recently")
+            }
+        }
+    }
+
+    /// Failures that finished in the last hour; older ones stay in Finished without calling for a glance.
+    /// A Cancel ends a running job as killed (137) or stopped (143), so those are not the command failing.
+    nonisolated static func recentFailures(_ finished: [QueueJob], now: Date = Date()) -> Int {
+        finished.filter { job in
+            job.isFailed && ![137, 143].contains(job.exitCode) && job.finishedAt.flatMap(parseDate).map { now.timeIntervalSince($0) < 3600 } == true
+        }.count
+    }
+
+    private func countRow(symbol: String, color: Color, text: String) -> some View {
+        HStack(spacing: Theme.space3) {
+            Image(systemName: symbol).foregroundStyle(color).frame(width: 18, height: 18)
+            Text(text).contentTransition(.numericText())
         }
     }
 

@@ -66,6 +66,10 @@ struct QueueAppRoutes {
     let desktop: QueueDesktop
     /// Opens Sparkle's install dialog for an update a background check found.
     let installUpdate: @MainActor () -> Void
+    /// Opens the main window at a page, such as System from the pill's pressure notes.
+    var show: @MainActor (AppDestination) -> Void = { _ in }
+    /// Opens Queue scrolled to Finished, where recent failures are.
+    var openFinished: @MainActor () -> Void = {}
 }
 
 struct QueueWindowSpec {
@@ -116,7 +120,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
-        case .queue: "Heavy commands your agents run through the queue."
+        // The Queue page needs its height for the lists; its title says enough.
+        case .queue: ""
         case .learning: "Measured costs, and how future jobs share them."
         case .system: "This Mac's memory and CPU as the scheduler sees them."
         case .general: "How Agent Queue starts."
@@ -209,7 +214,9 @@ enum AppDestination: String, CaseIterable, Identifiable {
         QueueAppRoutes(perform: { [weak self] in self?.perform($0) },
                        openLearning: { [weak self] in self?.show(.learning, profileID: $0) },
                        logTail: backend.logTail, desktop: backend.desktop,
-                       installUpdate: { [weak self] in self?.installUpdate() })
+                       installUpdate: { [weak self] in self?.installUpdate() },
+                       show: { [weak self] in self?.show($0) },
+                       openFinished: { [weak self] in self?.showFinished() })
     }
 
     func showMenuBar(statusItem: NSStatusItem?) {
@@ -234,6 +241,14 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .settings: show(AppDestination.settings.contains(shell.destination) ? shell.destination : .general)
         case .quit: NSApp.terminate(nil)
         }
+    }
+
+    /// Opens Queue at its Finished list.
+    func showFinished() {
+        menuBarController?.closePanel()
+        navigation.decline()
+        navigation.reveal = QueueNavigation.finished
+        show(.queue)
     }
 
     /// Opens the main window at a job's detail.
@@ -274,7 +289,10 @@ enum AppDestination: String, CaseIterable, Identifiable {
     private func arrived(at destination: AppDestination) {
         guard mainWindow?.isVisible == true else { return }
         switch destination {
-        case .queue: store.appear()
+        case .queue:
+            store.appear()
+            // The Parallel menu shows the queue advice beside it.
+            Task { await settingsStore.refresh() }
         case .system, .scheduling:
             store.appear()
             Task { await settingsStore.refresh() }
@@ -289,7 +307,9 @@ enum AppDestination: String, CaseIterable, Identifiable {
     /// A page's refresh button.
     func refresh(_ destination: AppDestination) {
         switch destination {
-        case .queue: Task { await store.refresh(manual: true) }
+        case .queue:
+            Task { await store.refresh(manual: true) }
+            Task { await settingsStore.refresh() }
         case .system, .scheduling:
             Task { await store.refresh(manual: true) }
             Task { await settingsStore.refresh() }

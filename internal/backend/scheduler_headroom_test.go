@@ -235,18 +235,21 @@ func TestFloorOverHeadroomReportsRunningJobsThatBreachTheHeadroom(t *testing.T) 
 		name    string
 		mutate  func(Object)
 		running bool
-		want    bool
+		want    string
 	}{
-		{"plenty free", func(Object) {}, true, false},
-		{"memory below the reserve", func(h Object) { h["availableMemoryBytes"] = GiB }, true, true},
-		{"cpu above the budget", func(h Object) { h["cpuBusyCores"] = 7.5 }, true, true},
-		{"cpu within the budget", func(h Object) { h["cpuBusyCores"] = 7.0 }, true, false},
-		{"nothing of the queue running", func(h Object) { h["availableMemoryBytes"] = 0 }, false, false},
+		{"plenty free", func(Object) {}, true, ""},
+		{"memory below the reserve", func(h Object) { h["availableMemoryBytes"] = GiB }, true, "memory"},
+		// 10% of 8 GiB is under the 1 GiB minimum, so 1 GiB is kept free even at 12% free.
+		{"memory below the 1 GiB minimum", func(h Object) { h["totalMemoryBytes"], h["availableMemoryBytes"] = 8*GiB, GiB-1 }, true, "memory"},
+		{"cpu above the budget", func(h Object) { h["cpuBusyCores"] = 7.5 }, true, "cpu"},
+		{"cpu within the budget", func(h Object) { h["cpuBusyCores"] = 7.0 }, true, ""},
+		{"both", func(h Object) { h["availableMemoryBytes"], h["cpuBusyCores"] = GiB, 7.5 }, true, "both"},
+		{"nothing of the queue running", func(h Object) { h["availableMemoryBytes"] = 0 }, false, ""},
 	} {
 		host := fixtureResourceHost()
 		entry.mutate(host)
-		if got := floorOverHeadroom(host, entry.running, settings); got != entry.want {
-			t.Errorf("%s: %v", entry.name, got)
+		if got := overHeadroom(host, entry.running, settings); got != entry.want || floorOverHeadroom(host, entry.running, settings) != (entry.want != "") {
+			t.Errorf("%s: %q", entry.name, got)
 		}
 	}
 }

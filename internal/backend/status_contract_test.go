@@ -69,7 +69,7 @@ func statusPrediction() Object {
 }
 
 func statusResources(mode string, jobs, leases Object) Object {
-	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 4294967296, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
+	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "overHeadroom": "memory", "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 4294967296, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
 }
 
 func statusScenarios() []statusScenario {
@@ -80,9 +80,11 @@ func statusScenarios() []statusScenario {
 	lanes := Object{"qa": statusLaneRow("qa", "QA", "qa-plugin", 50, false, 0, 1, 0), defaultLaneName: statusLaneRow(defaultLaneName, "Default", nil, 0, true, 1, 0, 1)}
 	plugins := []any{Object{"name": "qa-plugin", "loaded": true, "error": nil, "warning": nil, "lanes": []any{"qa"}}, Object{"name": "broken", "loaded": false, "error": "Invalid plugin.json: unknown field \"concurency\"", "warning": nil, "lanes": []any{}}}
 	current := statusResources("adaptive", Object{
-		statusRunningToken: Object{"prediction": statusPrediction(), "observed": Object{"memoryBytes": 1073741824, "peakMemoryBytes": 1610612736, "cpuSeconds": 20, "cpuCores": 1.5, "durationSeconds": 15, "samples": 5, "complete": false}, "decision": nil, "learning": Object{"id": strings.Repeat("a", 64), "label": "Browser tests", "reason": "Operator shared these job families"}},
+		statusRunningToken: Object{"prediction": statusPrediction(), "observed": Object{"memoryBytes": 1073741824, "peakMemoryBytes": 1610612736, "cpuSeconds": 20, "cpuCores": 1.5, "durationSeconds": 15, "samples": 5, "complete": false}, "decision": nil, "learning": Object{"id": strings.Repeat("a", 64), "label": "Browser tests", "reason": "Operator shared these job families", "operation": "browser-tests", "features": []any{"flag:--headed", "scope:subset"}}},
 		statusQueuedToken:  Object{"prediction": statusPrediction(), "observed": nil, "decision": Object{"allowed": false, "reason": "Waiting for memory headroom"}},
 	}, Object{})
+	// Over the memory headroom: 1.2 GiB of 16 GiB free is under 10%.
+	obj(current["host"])["availableMemoryBytes"] = 1288490188
 	current["hogs"] = []any{
 		Object{"category": "containers", "cpuCores": 1.25, "memoryBytes": 4294967296, "name": "Docker", "processes": 5, "suggestion": hogCategories[0].suggestion},
 		Object{"category": "other", "cpuCores": 0, "memoryBytes": 2147483648, "name": "Music", "processes": 1},
@@ -105,6 +107,7 @@ func statusScenarios() []statusScenario {
 			value := statusResources("fixed", Object{statusQueuedToken: Object{"prediction": Object{"memoryBytes": 1073741824, "cpuCores": 2.0, "durationSeconds": nil, "samples": 12, "familySamples": 12, "confidence": "high", "source": "variant"}, "observed": nil, "decision": Object{"allowed": true, "reason": "Within the parallel job limit"}}}, Object{})
 			value["brake"] = Object{"engaged": false, "reason": "Swap is calm"}
 			value["floorOverHeadroom"] = false
+			delete(value, "overHeadroom")
 			return value
 		}(), snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{"2": statusCommand(statusQueuedToken, queued, 0)}}},
 		{name: "olderController", consumer: true, mode: "adaptive", resources: func() Object {
@@ -112,6 +115,7 @@ func statusScenarios() []statusScenario {
 			obj(value["host"])["cpuBusyCores"] = 0
 			delete(value, "brake")
 			delete(value, "floorOverHeadroom")
+			delete(value, "overHeadroom")
 			return value
 		}(), snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{"2": statusCommand(statusQueuedToken, Object{"Stashed": Object{}}, 0)}}},
 		{name: "receiptPhases", consumer: true, receipts: map[int]Object{1: {"token": statusRunningToken}, 3: {"token": statusQueuedToken}}, snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{

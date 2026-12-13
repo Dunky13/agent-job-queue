@@ -19,12 +19,13 @@ test("the four sections work from the keyboard and match the Mac app's names and
     ["Learning", "Measured costs, and how future jobs share them."],
     ["System", "This Mac's memory and CPU as the scheduler sees them."],
     ["Settings", "How many jobs run, and how much of the Mac stays free."],
-    ["Queue", "Heavy commands your agents run through the queue."],
+    // Queue spends no height on a subtitle; its title says enough.
+    ["Queue", null],
   ]) {
     await section(page, name).press("Enter");
     await expect(section(page, name)).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeFocused();
-    await expect(page.getByText(subtitle)).toBeVisible();
+    if (subtitle) await expect(page.getByText(subtitle)).toBeVisible();
     await expect(page).toHaveTitle(`${name} | Agent Queue`);
   }
 });
@@ -36,13 +37,15 @@ test("System reports headroom, the swap brake, hogs and advice without changing 
   await expect(content).toContainText("Adaptive · Resource monitoring active");
   await expect(content).toContainText("Memory Pressure high");
   await expect(content).toContainText("Headroom 10%");
-  await expect(content).toContainText("Queue jobs 1 GiB · other apps 11 GiB · 4 GiB free of 16 GiB");
+  await expect(content).toContainText("Queue jobs 1 GiB · other apps 13.8 GiB · 1.2 GiB free of 16 GiB");
   await expect(content).toContainText("other apps 1 CPU core · 8 cores");
   await expect(content).toContainText("Holding extra jobs Paused extra jobs: the Mac is swapping");
   await expect(content).toContainText("The jobs your limit guarantees keep running; no extra job starts until it clears.");
-  await expect(content).toContainText("Over headroom: 2 queue jobs are running and ");
+  // The controller says memory is over, so the notice speaks of memory.
+  await expect(content).toContainText("Over headroom: 2 queue jobs are running and 1.2 GiB of memory is free (7%), less than your 10% headroom.");
   await expect(content.getByRole("link", { name: "Lower the limit or the headroom in Settings" })).toHaveAttribute("href", "#settings");
-  await expect(content).toContainText("Scheduler now Fixture resource controller");
+  // The controller is available, so its reason would only repeat the brake and the notice.
+  await expect(content).not.toContainText("Scheduler now");
   await expect(content).toContainText("Docker Containers");
   await expect(content).toContainText("4 GiB · 1.3 CPU cores · 5 processes");
   await expect(content).toContainText("Stop idle containers");
@@ -75,8 +78,12 @@ test("System renders app names as text and says why nothing is listed", async ({
 
 test("a failed advice read is reported and leaves the meters", async ({ page, queueFixture }) => {
   await queueFixture.update({ snapshot: golden });
+  // Queue reads the advice too, for the hint beside Parallel; System's own read is the one that fails.
+  const queueAdvice = page.waitForResponse("**/api/advice");
+  await page.goto("/");
+  await queueAdvice;
   await page.route("**/api/advice", (route) => route.fulfill({ status: 502, json: { error: "Queue action failed" } }), { times: 1 });
-  await openSection(page, "System");
+  await section(page, "System").click();
   await expect(page.locator("#system-error")).toHaveText("Could not read the queue advice. Queue action failed");
   await expect(page.locator("#system-content")).toContainText("Queue jobs 1 GiB");
   await expect(page.locator("#system-content")).toContainText("No advice yet.");

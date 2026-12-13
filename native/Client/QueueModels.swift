@@ -68,6 +68,9 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     // Absent from controllers that predate the swap brake.
     var brake: QueueBrake? = nil
     var floorOverHeadroom: Bool? = nil
+    /// The resource the floor runs over while it does.
+    enum OverHeadroom: String, Codable, Sendable { case memory, cpu, both }
+    var overHeadroom: OverHeadroom? = nil
     /// What the Queue header and the panel add to the status pill: the floor running over the headroom,
     /// and, in adaptive mode, the swap brake holding back extra jobs.
     var notes: [SchedulerNote] {
@@ -84,7 +87,8 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
         // Acquisition timestamps do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
-            && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom && lhs.hogs == rhs.hogs
+            && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom && lhs.overHeadroom == rhs.overHeadroom
+            && lhs.hogs == rhs.hogs
     }
 }
 
@@ -138,7 +142,7 @@ struct HostResources: Codable, Sendable, Equatable {
         lhs.machine == rhs.machine && lhs.complete == rhs.complete
     }
     var summary: String {
-        "Memory pressure \(memoryPressure) · \(resourceBytes(availableMemoryBytes)) available · CPU \(cpuBusyCores.formatted(.number.precision(.fractionLength(1))))/\(cpuCores) cores\(complete == false ? " · Collecting rates" : "")"
+        "Memory pressure \(memoryPressure) · \(resourceBytes(availableMemoryBytes)) available · CPU \(cpuLoad(cpuBusyCores, of: cpuCores))\(complete == false ? " · Collecting rates" : "")"
     }
 }
 
@@ -176,12 +180,33 @@ struct JobResources: Codable, Sendable, Equatable {
     var learning: JobLearningReference? = nil
 }
 
+// Halves round away from zero, as the dashboard's toLocaleString does, so 1.25 reads 1.3 on both.
 func resourceBytes(_ value: Int64) -> String {
-    "\((Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)))) GiB"
+    "\((Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)).rounded(rule: .toNearestOrAwayFromZero))) GiB"
 }
 func resourceCores(_ value: Double) -> String {
-    let count = value.formatted(.number.precision(.fractionLength(0...1)))
+    let count = value.formatted(.number.precision(.fractionLength(0...1)).rounded(rule: .toNearestOrAwayFromZero))
     return "\(count) CPU \(count == "1" ? "core" : "cores")"
+}
+/// The busy cores of the Mac's total: "2.5/8 cores".
+func cpuLoad(_ busy: Double, of cores: Int) -> String {
+    "\(busy.formatted(.number.precision(.fractionLength(1)).rounded(rule: .toNearestOrAwayFromZero)))/\(cores) cores"
+}
+/// The active jobs by kind, so the pill and the Running count agree: "3 running · 1 lease · 1 paused".
+func activeText(_ jobs: [QueueJob]) -> String {
+    let active = jobs.filter(\.isRunning)
+    let leases = active.filter(\.isLease).count
+    let paused = active.filter { !$0.isLease && $0.state == "paused" }.count
+    return ["\(active.count - leases - paused) running", leases == 0 ? nil : learningPlural(leases, "lease"),
+            paused == 0 ? nil : "\(paused) paused"].compactMap { $0 }.joined(separator: " · ")
+}
+/// A finished job's non-zero exit in words: a kill and a stop are not the command's own failure.
+func exitWord(_ code: Int) -> String {
+    switch code {
+    case 137: "Killed (exit 137)"
+    case 143: "Stopped (exit 143)"
+    default: "Failed (exit \(code))"
+    }
 }
 
 struct QueueJob: Codable, Identifiable, Sendable, Equatable {
@@ -223,6 +248,7 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     var isWaiting: Bool { ["queued", "waiting", "stashed"].contains(state) }
     // The daemon counts paused commands and held leases as active.
     var isRunning: Bool { ["running", "starting", "cancelling", "paused", "held"].contains(state) }
+    var isFailed: Bool { state == "failed" || (exitCode ?? 0) != 0 }
     var distinctPhase: String? {
         let display = phase.replacingOccurrences(of: "_", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,7 +261,7 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     var context: String { [project, branch].filter { !$0.isEmpty }.joined(separator: " / ") }
     /// A finished job's outcome in one word, with the exit code when it failed.
     var outcome: String {
-        if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
+        if let code = exitCode, code != 0 { return exitWord(code) }
         switch state {
         case "done", "succeeded": return "Succeeded"
         case "released": return (reason ?? "released") == "released" ? "Released" : "Cancelled"
@@ -259,10 +285,16 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         let lead = "waiting "
         return reason.lowercased().hasPrefix(lead) ? String(reason.dropFirst(lead.count)) : "· \(reason)"
     }
-    /// The labels a row shows: the learned workload group first, then where the job comes from.
+    /// The labels a row shows: the learned workload group first, its operation and parameters, then where the job comes from.
     var tags: [String] {
         var tags: [String] = []
-        if let learning = resources?.learning { tags.append(learning.label) }
+        if let learning = resources?.learning {
+            tags.append(learning.label)
+            // "other" says nothing, and a label such as "Browser tests" already names its operation.
+            if let operation = learning.operation, operation != "other",
+               !learning.label.lowercased().contains(operation.replacingOccurrences(of: "-", with: " ")) { tags.append(operation) }
+            tags += learning.features ?? []
+        }
         if !project.isEmpty { tags.append(project) }
         if !branch.isEmpty { tags.append(branch) }
         if let lane, lane != "default" { tags.append(lane) }
@@ -277,20 +309,20 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         return isWaiting ? StatusWord.waiting : outcome
     }
     var stateLabel: String {
-        if let code = exitCode, code != 0 { return "Failed (exit \(code))" }
+        if let code = exitCode, code != 0 { return exitWord(code) }
         return state.capitalized
     }
     var symbol: String {
         if state == "paused" { return "pause.fill" }
         if isRunning { return "play.fill" }
-        if state == "failed" || (exitCode ?? 0) != 0 { return "exclamationmark.circle" }
+        if isFailed { return "exclamationmark.circle" }
         if isWaiting { return "clock" }
         // A lease that was cancelled or corrupted is also reported as released, with the reason.
         let succeeded = state == "done" || (state == "released" && (reason ?? "released") == "released")
         return succeeded ? "checkmark.circle" : "xmark.circle"
     }
     var color: Color {
-        if state == "failed" || (exitCode ?? 0) != 0 { return Theme.red }
+        if isFailed { return Theme.red }
         if state == "cancelled" || state == "canceled" { return Theme.secondary }
         if state == "paused" { return Theme.orange }
         if isRunning { return Theme.green }

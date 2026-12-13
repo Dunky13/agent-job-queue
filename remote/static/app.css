@@ -89,6 +89,14 @@ summary { cursor: pointer; min-height: 44px; padding-block: 11px; font-weight: 6
 .row-main { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .row-name { font-weight: 600; }
 /* The name is the row's button; its overlay makes the whole row open the detail. */
+/* A faint chevron says the row opens something; the alternative text keeps it silent. */
+.row-main > h4 { display: flex; align-items: baseline; gap: var(--space-1); }
+.row-main > h4::after { content: "›" / ""; color: var(--secondary); font-weight: 400; }
+.rows > .more { list-style: none; }
+.pill-notes { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; text-decoration: none; }
+/* Its own line under the controls, so the menus keep their width on a phone. */
+.advice-hint { flex-basis: 100%; order: 1; font-size: 13px; font-weight: 650; }
+.host-meters .hog { flex-basis: 100%; }
 .row-open { display: block; width: 100%; min-height: 24px; padding: 0; background: none; color: var(--text); text-align: start; font-weight: 650; }
 .row-open::after { content: ""; position: absolute; inset: 0; }
 .row-open:focus-visible { outline: 0; }

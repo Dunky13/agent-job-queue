@@ -241,6 +241,9 @@ struct JobLearningReference: Codable, Equatable, Sendable {
     let id: String
     let label: String
     let reason: String
+    /// The job's own learned operation and parameters; absent from controllers that predate them.
+    var operation: String? = nil
+    var features: [String]? = nil
 }
 
 struct LearningEdit: Encodable, Sendable {

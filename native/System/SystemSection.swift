@@ -32,13 +32,14 @@ struct SystemSection: View {
                 let queueMemory = Double(running.reduce(Int64(0)) { $0 + $1.memoryBytes })
                 let used = Double(host.totalMemoryBytes - host.availableMemoryBytes)
                 CapacityMeter(title: "Memory", queue: queueMemory / total, other: max(used - queueMemory, 0) / total,
-                    headroom: settings.settings?.memory,
+                    headroom: settings.settings.map { (memoryHeadroomLabel(percent: $0.memory, total: host.totalMemoryBytes),
+                                                       memoryHeadroomShare(percent: $0.memory, total: host.totalMemoryBytes)) },
                     legend: "Queue jobs \(resourceBytes(Int64(queueMemory))) · other apps \(resourceBytes(Int64(max(used - queueMemory, 0)))) · \(resourceBytes(host.availableMemoryBytes)) free of \(resourceBytes(host.totalMemoryBytes))",
                     state: pressureWords(host.memoryPressure))
                 let cores = Double(max(host.cpuCores, 1))
                 let queueCPU = running.reduce(0) { $0 + $1.cpuCores }
                 CapacityMeter(title: "CPU", queue: queueCPU / cores, other: max(host.cpuBusyCores - queueCPU, 0) / cores,
-                    headroom: settings.settings?.cpu,
+                    headroom: settings.settings.map { ("Headroom \($0.cpu)%", Double($0.cpu) / 100) },
                     legend: "Queue jobs \(resourceCores(queueCPU)) · other apps \(resourceCores(max(host.cpuBusyCores - queueCPU, 0))) · \(host.cpuCores) cores",
                     state: nil)
                 swap(scheduler)
@@ -47,7 +48,8 @@ struct SystemSection: View {
             } else {
                 Text("Host measurements unavailable.").font(.callout).foregroundStyle(Theme.secondary)
             }
-            if !scheduler.reason.isEmpty {
+            // Only while the controller is unavailable or still collecting: otherwise the brake and the notice say it.
+            if !scheduler.available, !scheduler.reason.isEmpty {
                 // Labelled, so the controller's word on this moment is not read as the 7-day advice.
                 HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
                     Text("Scheduler now").font(.callout.weight(.medium))
@@ -122,14 +124,6 @@ struct SystemSection: View {
         Button(title, action: openScheduling).linkStyle().font(.caption)
     }
 
-    private func pressureWords(_ pressure: String) -> (String, Color) {
-        switch pressure {
-        case "normal": ("Pressure normal", Theme.green)
-        case "warning": ("Pressure high", Theme.orange)
-        case "critical": ("Pressure critical", Theme.red)
-        default: ("Pressure \(pressure)", Theme.secondary)
-        }
-    }
     private func adviceWord(_ action: QueueAdvice.Action) -> String {
         switch action { case .raise: "Raise"; case .lower: "Lower"; case .keep: "Keep" }
     }
@@ -141,8 +135,8 @@ struct CapacityMeter: View {
     let title: String
     let queue: Double
     let other: Double
-    /// The headroom percent; nil hides the mark.
-    let headroom: Int?
+    /// The headroom's label and the share it keeps free, where the mark sits; nil hides both.
+    let headroom: (label: String, share: Double)?
     let legend: String
     let state: (String, Color)?
 
@@ -152,7 +146,7 @@ struct CapacityMeter: View {
                 Text(title).font(.callout.weight(.medium))
                 if let state { Text(state.0).font(.caption.weight(.medium)).foregroundStyle(state.1) }
                 Spacer()
-                if let headroom { Text("Headroom \(headroom)%").font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary) }
+                if let headroom { Text(headroom.label).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary) }
             }
             GeometryReader { geometry in
                 let width = geometry.size.width
@@ -165,7 +159,7 @@ struct CapacityMeter: View {
                     .clipShape(Capsule())
                     if let headroom {
                         Rectangle().fill(.primary).frame(width: 2, height: 14)
-                            .offset(x: width * (1 - Double(headroom) / 100) - 1)
+                            .offset(x: width * (1 - clamp(headroom.share)) - 1)
                     }
                 }
             }
@@ -174,7 +168,7 @@ struct CapacityMeter: View {
             Text(legend).font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([title, state?.0, legend, headroom.map { "Headroom \($0) percent" }].compactMap { $0 }.joined(separator: ". "))
+        .accessibilityLabel([title, state?.0, legend, headroom?.label].compactMap { $0 }.joined(separator: ". "))
     }
 
     private func clamp(_ value: Double) -> Double { min(max(value, 0), 1) }

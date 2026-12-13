@@ -159,7 +159,9 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
 
 /// The main window's Queue section, or the menu bar panel.
 @MainActor private func resumeSurface(store: QueueStore, app: QueueAppRoutes, fullWindow: Bool) -> AnyView {
-    fullWindow ? AnyView(QueueSection(store: store, navigation: QueueNavigation(), app: app))
+    // The settings store only feeds the advice hint, which this check does not read.
+    fullWindow ? AnyView(QueueSection(store: store, navigation: QueueNavigation(),
+                                      settings: QueueSettingsStore(command: { _ in Data() }, loginItem: LoginItemFixture().adapter), app: app))
         : AnyView(MenuBarPanelView(store: store, app: app, openJob: { _ in }))
 }
 

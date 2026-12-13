@@ -173,6 +173,9 @@ struct QueueConfirmation {
 final class QueueNavigation: ObservableObject {
     @Published var selected: QueueJob?
     @Published var confirmation: QueueConfirmation?
+    /// A list section the Queue page scrolls to once, then clears.
+    @Published var reveal: String?
+    static let finished = "finished"
     func show(_ job: QueueJob) { selected = job }
     func back() { selected = nil }
     func request(_ kind: QueueConfirmationKind, job: QueueJob) {
