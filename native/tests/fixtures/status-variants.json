@@ -85,6 +85,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 1,
       "status": "running",
       "waiting": 2
@@ -230,6 +231,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 1,
       "status": "running",
       "waiting": 1
@@ -288,6 +290,7 @@
       "drainUntil": "2099-01-01T00:00:00Z",
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 1,
       "status": "running",
       "waiting": 0
@@ -322,6 +325,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 0,
       "status": "running",
       "waiting": 0
@@ -395,6 +399,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 0,
       "status": "running",
       "waiting": 1
@@ -446,6 +451,7 @@
       "drainError": "Invalid drain file; run agent-heavy undrain to remove it",
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 0,
       "status": "running",
       "waiting": 0
@@ -716,6 +722,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 1,
       "status": "running",
       "waiting": 2
@@ -802,6 +809,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 0,
       "status": "running",
       "waiting": 1
@@ -830,6 +838,41 @@
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
   },
+  "pausedByRestart": {
+    "jobs": [],
+    "lanes": [
+      {
+        "concurrency": 1,
+        "held": 0,
+        "label": "Default",
+        "name": "default",
+        "plugin": null,
+        "priority": 0,
+        "running": 0,
+        "sharesLimit": true,
+        "waiting": 0
+      }
+    ],
+    "plugins": [],
+    "queue": {
+      "legacyOccupied": false,
+      "limit": 1,
+      "pausedByRestart": true,
+      "running": 0,
+      "status": "paused",
+      "waiting": 0
+    },
+    "scheduler": {
+      "available": false,
+      "brake": null,
+      "floorOverHeadroom": false,
+      "host": null,
+      "mode": "fixed",
+      "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "updatedAt": null
+    },
+    "updatedAt": "2026-10-18T19:44:39.127731+00:00"
+  },
   "pausedWithPublishedLanes": {
     "jobs": [],
     "lanes": [
@@ -849,6 +892,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 0,
       "status": "paused",
       "waiting": 0
@@ -928,6 +972,7 @@
     "queue": {
       "legacyOccupied": false,
       "limit": 1,
+      "pausedByRestart": false,
       "running": 1,
       "status": "running",
       "waiting": 0

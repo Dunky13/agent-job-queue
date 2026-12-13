@@ -195,6 +195,7 @@ private struct SharedCopy: Decodable {
     let estimates: [Estimate]
     let durations: [[Example]]
     let cores: [[Example]]
+    let paused: [String]
     let learning: [String]
     let system: [String]
 }
@@ -267,7 +268,7 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
     let native = tests.deletingLastPathComponent()
     for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system),
-                                        ("Queue", ["Queue", "MenuBar"], copy.queue)] {
+                                        ("Queue", ["Queue", "MenuBar"], copy.queue), ("Paused banner", ["Queue"], copy.paused)] {
         let sources = try directories.flatMap { try FileManager.default.contentsOfDirectory(at: native.appendingPathComponent($0), includingPropertiesForKeys: nil) }
             .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
         for label in labels {

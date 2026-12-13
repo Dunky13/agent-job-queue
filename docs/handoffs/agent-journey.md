@@ -22,5 +22,5 @@ Fixes from an audit of how agents use the queue on main.
 
 ## Remaining
 
-- The app's paused banner does not yet tell the restart pause from an operator pause; the CLI does. That needs a wire field and fixture regeneration.
+- The status wire carries `pausedByRestart`; the app banner and phone say "Paused after a restart; resume to run queued jobs." for that pause.
 - Owner checks: a real crash or install-at-quit on the installed app, confirming callers stay queued, and re-saving agent instructions to pick up the new text.

@@ -98,6 +98,7 @@ func statusScenarios() []statusScenario {
 		}}},
 		{name: "empty", consumer: true, snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{}}},
 		{name: "pausedWithPublishedLanes", consumer: true, snapshot: Object{"groups": statusGroup("Paused"), "lanes": Object{defaultLaneName: statusLaneRow(defaultLaneName, "Default", nil, 0, true, 0, 0, 0)}, "plugins": []any{}, "tasks": Object{}}},
+		{name: "pausedByRestart", consumer: true, snapshot: Object{"groups": Object{"default": Object{"status": "Paused", "parallel_tasks": 1, "pausedByRestart": true}}, "tasks": Object{}}},
 		{name: "daemonWithoutLanes", consumer: true, snapshot: Object{"groups": statusGroup("Running"), "tasks": Object{
 			"1": statusCommand(statusRunningToken, running, 0),
 			"2": statusCommand(statusQueuedToken, queued, 5),

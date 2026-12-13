@@ -233,7 +233,7 @@ func dispatch(g *Gate, args []string) (int, error) {
 			drainNote = ", intake closed by an invalid drain file"
 		}
 		status := data.Queue.Status
-		if _, err := os.Lstat(restartPausePath(g.State)); err == nil && status == "paused" {
+		if data.Queue.PausedByRestart {
 			status = "paused by an unclean restart (agent-heavy resume starts its jobs)"
 		}
 		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)

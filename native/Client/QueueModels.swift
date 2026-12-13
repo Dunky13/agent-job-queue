@@ -45,6 +45,8 @@ struct QueueSummary: Codable, Sendable, Equatable {
     let running: Int
     let waiting: Int
     let legacyOccupied: Bool
+    // Absent from older daemons: the daemon paused the queue itself after an unclean restart.
+    var pausedByRestart: Bool? = nil
     // Set by the daemon only while a drain closes intake, or when its drain file cannot be trusted.
     var drainUntil: String? = nil
     var drainError: String? = nil
