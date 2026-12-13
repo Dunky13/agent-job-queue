@@ -88,9 +88,10 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		}
 	}
 	// The app ships for Apple Silicon and Intel, and no partition may drop out.
-	for _, name := range []string{"macos-tests", "native-tests"} {
+	// macos-tests keeps macOS 15 (the deployment target); native-tests uses macOS 26, whose default Xcode is the pinned build.
+	for name, labels := range map[string][]string{"macos-tests": {"macos-15", "macos-15-intel"}, "native-tests": {"macos-26", "macos-26-intel"}} {
 		job := workflow.Jobs[name]
-		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, []string{"macos-15", "macos-15-intel"}) {
+		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, labels) {
 			t.Errorf("%s must run on both architectures: %s %v", name, job.RunsOn, job.Strategy.Matrix.OS)
 		}
 	}
@@ -279,10 +280,10 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 	}
 	readWorkflow(t, "distribution.yml", &workflow)
 	signing := workflow.Jobs["notarize"]
-	// Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID; notarytool alone runs from Xcode 26.x.
-	if !regexp.MustCompile(`^/Applications/Xcode_26(\.[0-9]+)*\.app/Contents/Developer$`).MatchString(signing.Env["NOTARY_DEVELOPER_DIR"]) ||
-		signing.Env["NOTARY_DEVELOPER_DIR"] == signing.Env["DEVELOPER_DIR"] || signing.Env["EXPECTED_NOTARYTOOL_VERSION"] != "1.1.0" {
-		t.Fatalf("notarytool must run from a pinned Xcode 26.x, separate from the build Xcode: %v", signing.Env)
+	// Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID; the build Xcode's own notarytool must be 1.1.0 or newer.
+	if !regexp.MustCompile(`^/Applications/Xcode_26(\.[0-9]+)*\.app/Contents/Developer$`).MatchString(signing.Env["DEVELOPER_DIR"]) ||
+		signing.Env["MINIMUM_NOTARYTOOL_VERSION"] != "1.1.0" || signing.Env["NOTARY_DEVELOPER_DIR"] != "" {
+		t.Fatalf("notarytool must come from the pinned Xcode 26.x build Xcode, with no separate pin: %v", signing.Env)
 	}
 	if signing.If != "" || signing.Environment != "apple-signing" || signing.Permissions["actions"] != "read" {
 		t.Fatal("signing must keep the protected validated-source dependency and read-only artifact access")

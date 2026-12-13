@@ -71,7 +71,7 @@ jobs:
   notarize:
     name: Sign and notarize main installer
     needs: [source]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: read
@@ -87,12 +87,11 @@ jobs:
       BUILD_VERSION: ${{ needs.source.outputs.version }}
       BUILD_TAG: ${{ needs.source.outputs.tag }}
       AUTOMATION_SHA: ${{ needs.source.outputs.automation_sha }}
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-      EXPECTED_XCODE_VERSION: '16.4'
-      EXPECTED_XCODE_BUILD: 16F6
-      # Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID; only notarytool runs from 26.3.
-      NOTARY_DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      EXPECTED_NOTARYTOOL_VERSION: 1.1.0
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      EXPECTED_XCODE_VERSION: '26.6'
+      EXPECTED_XCODE_BUILD: 17F113
+      # Xcode 16.4's notarytool 1.0.0 (38) trapped before returning an ID; 1.1.0 (Xcode 26.3) fixed it.
+      MINIMUM_NOTARYTOOL_VERSION: 1.1.0
       APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
@@ -183,7 +182,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [macos-26, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:

@@ -103,9 +103,6 @@ macos_signing_configure() {
   if [[ -n ${NOTARY_APP_SUBMISSION_ID:-} && ! $NOTARY_APP_SUBMISSION_ID =~ $submission_pattern ]]; then
     macos_signing_error 'NOTARY_APP_SUBMISSION_ID must be an Apple submission UUID.'; return 1
   fi
-  if [[ -n ${NOTARY_DEVELOPER_DIR:-} && ! -d $NOTARY_DEVELOPER_DIR ]]; then
-    macos_signing_error 'NOTARY_DEVELOPER_DIR must be an installed Xcode Developer directory.'; return 1
-  fi
   NOTARY_TIMEOUT=${NOTARY_TIMEOUT:-30m}
   local timeout_pattern='^[1-9][0-9]*[smh]?$'
   [[ $NOTARY_TIMEOUT =~ $timeout_pattern ]] || {
@@ -235,16 +232,7 @@ macos_sign_code() {
   macos_signing_operation "verify-$operation" macos_verify_code "$path"
 }
 
-# Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID on hosted
-# runners, so CI runs only notarytool from NOTARY_DEVELOPER_DIR (Xcode 26.3).
-# Building, signing and stapling keep the selected DEVELOPER_DIR.
-macos_notarytool() {
-  if [[ -n ${NOTARY_DEVELOPER_DIR:-} ]]; then
-    DEVELOPER_DIR=$NOTARY_DEVELOPER_DIR xcrun notarytool "$@"
-  else
-    xcrun notarytool "$@"
-  fi
-}
+macos_notarytool() { xcrun notarytool "$@"; }
 
 # Read-only authentication check before signing: history creates no submission.
 macos_notary_preflight() {

@@ -12,7 +12,7 @@ The decision (D3):
 - **Menu bar.** The status item opens a compact, non-activating `NSPanel` built from the same components. Its gear is a button that opens Settings, never a menu.
 - **Click rule.** Every list follows one rule: a row click opens detail, and actions are trailing buttons, context menu items and keys.
 - **Dashboard.** The web dashboard mirrors the same four sections, copy and click rule.
-- **Toolchain.** It stays plain `swiftc` with macOS 15 as the target, and visuals use what the pinned Xcode 16.4 SDK offers.
+- **Toolchain.** It stays plain `swiftc` with macOS 15 as the target, and visuals use what the pinned Xcode SDK offers (Xcode 26.6 since the toolchain bump; the SDK adopts Liquid Glass chrome automatically, and the owner reviews it).
 
 The details are in the [spec](../specs/learning-adaptive-redesign.md#9-ui-r7-r8-r15-to-r17-r20-to-r23-d3).
 

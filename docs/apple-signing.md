@@ -35,7 +35,7 @@ additional container that receives its own ticket. Notarization has two stages,
 `app` then `dmg`:
 
 1. Sign Sparkle's code and the two Go helpers in the app's `Contents/MacOS`, then sign the app. The agent definitions remain in the app's `Contents/Library/LaunchAgents` and use `BundleProgram` so upgrades can unregister registrations from earlier versions; the app itself no longer registers them. Submit the app as a ZIP (`ditto -c -k --sequesterRsrc --keepParent`).
-2. Submit it with `xcrun notarytool submit` (from Xcode 26.3 on CI; see [Builds, reruns and provenance](#builds-reruns-and-provenance)), then `notarytool wait` on the returned ID, require `Accepted`, print the log, then staple and validate the app.
+2. Submit it with `xcrun notarytool submit` (from the build Xcode on CI; see [Builds, reruns and provenance](#builds-reruns-and-provenance)), then `notarytool wait` on the returned ID, require `Accepted`, print the log, then staple and validate the app.
 3. Recreate the distribution ZIP from the stapled app. It contains only `Agent Queue.app` at its top level.
 4. Package the stapled app, an `Applications` symlink and the committed Finder layout (`packaging/dmg/DS_Store`, from `packaging/dmg/generate-layout.py`) in the DMG, sign the DMG, notarize it the same way, and staple it. The layout opens a plain window with the app on the left and the link on the right. `scripts/test-dmg.sh --finder-layout` requires that exact layout for freshly built images; release verification omits the flag, so images built before the layout existed or changed stay verifiable.
 5. Generate final checksums, `apple-notarization.json` and the release manifest after all byte changes.
@@ -279,35 +279,27 @@ See GitHub's [rerun rules](https://docs.github.com/en/actions/how-tos/manage-wor
 [workflow-run trigger](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
 and [artifact API](https://docs.github.com/en/rest/actions/artifacts).
 
-Build and signing jobs explicitly select Xcode 16.4 (16F6) and verify that
-selection with `scripts/apple-toolchain.sh` before credentials. Hosted
-qualification is required for this pin; a local run on another Xcode is not its
-proof.
+Build and signing jobs explicitly select Xcode 26.6 (17F113) on `macos-26` and
+`macos-26-intel`, and verify that selection with `scripts/apple-toolchain.sh`
+before credentials. Hosted qualification is required for this pin; a local run on
+another Xcode is not its proof.
 
-Only `notarytool` runs from a second Xcode: `NOTARY_DEVELOPER_DIR` points at
-Xcode 26.3, and `macos-signing.sh` sets `DEVELOPER_DIR` to it just for the
-`notarytool history`, `submit`, `wait` and `log` calls. Xcode 16.4's
-`notarytool 1.0.0 (38)` exits 133 with `Trace/BPT trap: 5`, with empty stderr,
-before it returns a submission ID on the hosted `macos-15` image. It did this in
-every Distribution run after 8cc1c83 (for example job 150954857044) and in
-build 54. The sibling repository `notary-watch`, with the same API key, issuer
+`notarytool` comes from that same Xcode. Xcode 16.4's `notarytool 1.0.0 (38)`
+exited 133 with `Trace/BPT trap: 5`, with empty stderr, before it returned a
+submission ID on the hosted `macos-15` image (for example job 150954857044 and
+build 54). The sibling repository `notary-watch`, with the same API key, issuer
 and runner, reproduced the trap under Xcode 16.4
-([run 40354745932](https://github.com/Dunky13/notary-watch/actions/runs/40354745932)).
-Its submissions were `Accepted` once `notarytool 1.1.0 (39)` from Xcode 26.3
-(17C529) ran them
+([run 40354745932](https://github.com/Dunky13/notary-watch/actions/runs/40354745932))
+and got `Accepted` from `notarytool 1.1.0 (39)` in Xcode 26.3
 ([run 40407328943](https://github.com/Dunky13/notary-watch/actions/runs/40407328943)).
-Locally, notarytool 1.1.4 never trapped across a matrix of keys and
-environments. The crash is therefore a bug in that notarytool build, not in our
-key or environment. Building, signing, `stapler`, `syspolicy_check` and
-`spctl` stay on Xcode 16.4, which never crashed and is the toolchain the app is
-qualified with. `apple-toolchain.sh` fails before credentials if the
-notarization Xcode is missing or its notarytool is not
-`EXPECTED_NOTARYTOOL_VERSION` (1.1.0), and prints the version it found. A
-`notarytool history` call then proves authentication before anything is signed,
-without creating a submission. When the job fails, any
-`~/Library/Logs/DiagnosticReports/*notarytool*` crash report is uploaded for 7
-days as `notarytool-crash-reports-...`. Files that contain key material are
-dropped first.
+Locally, notarytool 1.1.4 never trapped. The crash was a bug in that notarytool
+build, not in our key or environment. `apple-toolchain.sh` fails before
+credentials if `notarytool --version` is below `MINIMUM_NOTARYTOOL_VERSION`
+(1.1.0), and prints the version it found. A `notarytool history` call then proves
+authentication before anything is signed, without creating a submission. When the
+job fails, any `~/Library/Logs/DiagnosticReports/*notarytool*` crash report is
+uploaded for 7 days as `notarytool-crash-reports-...`. Files that contain key
+material are dropped first.
 
 The channel remains numbered main-build prereleases, with `VERSION` as the
 product version and `build-N-SHA` as the immutable release identity. No stable

@@ -18,15 +18,10 @@ sdk=$(xcrun --sdk macosx --show-sdk-version)
 swift=$(xcrun swift --version)
 go_version=$(go version)
 notarytool=$(xcrun notarytool --version)
-# Notarization runs notarytool from a separate Xcode (ADR 0010 amendment); prove it exists and is the pinned build.
-if [[ -n ${NOTARY_DEVELOPER_DIR:-} ]]; then
-  [[ -d $NOTARY_DEVELOPER_DIR ]] || { printf 'Notarization Xcode is missing: %s\n' "$NOTARY_DEVELOPER_DIR" >&2; exit 1; }
-  notarytool=$(DEVELOPER_DIR=$NOTARY_DEVELOPER_DIR xcrun notarytool --version)
-  printf 'Notarization client: notarytool %s from %s\n' "$notarytool" "$NOTARY_DEVELOPER_DIR" >&2
-  if [[ -n ${EXPECTED_NOTARYTOOL_VERSION:-} && ${notarytool%% *} != "$EXPECTED_NOTARYTOOL_VERSION" ]]; then
-    printf 'Apple toolchain selection failed: notarytool=%s, expected %s.\n' "$notarytool" "$EXPECTED_NOTARYTOOL_VERSION" >&2
-    exit 1
-  fi
+# Older notarytool builds trap before returning a submission ID (ADR 0010 amendment).
+if [[ -n ${MINIMUM_NOTARYTOOL_VERSION:-} && $(printf '%s\n%s\n' "$MINIMUM_NOTARYTOOL_VERSION" "${notarytool%% *}" | sort -V | head -n1) != "$MINIMUM_NOTARYTOOL_VERSION" ]]; then
+  printf 'Apple toolchain selection failed: notarytool=%s, expected at least %s.\n' "$notarytool" "$MINIMUM_NOTARYTOOL_VERSION" >&2
+  exit 1
 fi
 os=$(sw_vers -productVersion)
 architecture=$(uname -m)
