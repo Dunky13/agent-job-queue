@@ -74,7 +74,7 @@ func (e *queueCleanupUnconfirmed) Unwrap() error { return e.cause }
 // because nothing else could end it during a long drain.
 func waitCleanupWithToken(g *Gate, id int, expectedToken string, signals <-chan os.Signal) error {
 	deadline := time.Now().Add(queueCleanupWindow)
-	waitingForHandover := false
+	waitingThroughDrain := false
 	for {
 		receipt, err := g.Receipt(id)
 		if err != nil {
@@ -86,20 +86,16 @@ func waitCleanupWithToken(g *Gate, id int, expectedToken string, signals <-chan 
 		if time.Now().After(deadline) {
 			_, rpcError := g.Task(id)
 			if errors.Is(rpcError, errQueueTransportUnavailable) {
-				_, allowed, handoverError := queueHandoverFollowTask(g, id, expectedToken)
-				if handoverError != nil {
-					return handoverError
-				}
-				if allowed || signals != nil && drainHolds(g) {
-					waitingForHandover = true
+				if signals != nil && drainHolds(g) {
+					waitingThroughDrain = true
 					deadline = time.Now().Add(400 * time.Millisecond)
 					continue
 				}
 				// The job's result is already known to the caller, which decides
 				// what to report; this only says why cleanup is unconfirmed.
 				return &queueCleanupUnconfirmed{fmt.Sprintf("Job %d finished but its cleanup could not be confirmed, so its shared slot may stay retained until the queue daemon answers (inspect the job with: agent-heavy logs %d)", id, id), rpcError}
-			} else if rpcError == nil && waitingForHandover {
-				waitingForHandover = false
+			} else if rpcError == nil && waitingThroughDrain {
+				waitingThroughDrain = false
 				deadline = time.Now().Add(queueCleanupWindow)
 				continue
 			}
@@ -290,19 +286,10 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 		task, group, err := g.taskWithQueue(id)
 		rpcAvailable := err == nil
 		if err != nil && errors.Is(err, errQueueTransportUnavailable) {
-			retained, allowed, handoverError := queueHandoverFollowTask(g, id, expectedToken)
-			if handoverError != nil {
-				return 125, handoverError
+			if ended, code, err := wait(err); ended {
+				return code, err
 			}
-			if allowed {
-				task, err = retained, nil
-				outage.reset()
-			} else {
-				if ended, code, err := wait(err); ended {
-					return code, err
-				}
-				continue
-			}
+			continue
 		}
 		if err != nil {
 			return 125, err
@@ -359,9 +346,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 				return finished(*seen)
 			case err == nil:
 				return 128 + int(pendingSignal.(syscall.Signal)), nil
-			case errors.Is(err, errQueueTransportUnavailable), errors.Is(err, errQueueHandoverBusy):
-				// A busy handover is bounded like an outage: alternating it with lost
-				// replies must not restart the clock.
+			case errors.Is(err, errQueueTransportUnavailable):
 				if ended, code, err := wait(err); ended {
 					return code, err
 				}
@@ -708,11 +693,7 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 		return 125, err
 	}
 	forwarded := forwardedEnvironment()
-	caller, err := queueHandoverIdentity()
-	if err != nil {
-		return 125, err
-	}
-	content := Object{"argv": argv, "cwd": cwd, "env": forwarded, "token": jobToken, "label": description["title"], "explicit_label": label != "", "client_handover_protocol": queueHandoverProtocol, "client_handover_caller": caller}
+	content := Object{"argv": argv, "cwd": cwd, "env": forwarded, "token": jobToken, "label": description["title"], "explicit_label": label != ""}
 	if err = WriteJobPayload(path, content); err != nil {
 		return 125, err
 	}
@@ -877,7 +858,7 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 
 // queueCodedRefusal is a refusal the daemon codes so that callers can branch on it.
 func queueCodedRefusal(err error) bool {
-	return errors.Is(err, errQueueHandoverBusy) || errors.Is(err, errQueueUnknownLane) || errors.Is(err, errQueueDraining) || errors.Is(err, errQueuePaused)
+	return errors.Is(err, errQueueUnknownLane) || errors.Is(err, errQueueDraining) || errors.Is(err, errQueuePaused)
 }
 
 // queueDefiniteAnswer is any error the daemon itself returned, as opposed to a
@@ -1077,11 +1058,7 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 			if !errors.Is(err, errQueueTransportUnavailable) || !validToken(attempt) {
 				return 125, err
 			}
-			allowed, handoverErr := queueHandoverWorkerWait(g, id, value, attempt)
-			if handoverErr != nil {
-				return 125, handoverErr
-			}
-			if !allowed && !drainHolds(g) {
+			if !drainHolds(g) {
 				return 125, err
 			}
 		}

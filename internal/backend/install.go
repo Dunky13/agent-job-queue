@@ -35,7 +35,6 @@ type installer struct {
 	serviceSlot                                  string
 	testing                                      bool
 	queueSnapshot                                func(context.Context) (Object, error)
-	queueControl                                 func(context.Context, string, Object) (Object, error)
 
 	unregisterServices bool
 	automaticSetup     bool

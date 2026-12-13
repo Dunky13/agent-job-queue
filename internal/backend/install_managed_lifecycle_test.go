@@ -77,8 +77,14 @@ func managedOlderRegistered(ctx context.Context, m *managedFixture) error {
 	if err != nil {
 		return err
 	}
-	if _, err := i.managedActivate(ctx, published, false); err != nil {
-		return err
+	// Older releases registered their helpers with Service Management.
+	for _, service := range []string{"queue", "resources", "login"} {
+		if err := managedRequireBundle(i.app, published); err != nil {
+			return err
+		}
+		if err := i.managedAction(ctx, i.app, "register", service); err != nil {
+			return err
+		}
 	}
 	if err := installAtomic(filepath.Join(i.root, "build-info.json"), append(raw, '\n'), 0600); err != nil {
 		return err

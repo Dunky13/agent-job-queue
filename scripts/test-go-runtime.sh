@@ -3,13 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $# -gt 1 ]]; then
-  printf 'Usage: %s [all|core|core-1|core-2|core-3|https|installer]\n' "$0" >&2
+  printf 'Usage: %s [all|core|core-1|core-2|core-3|https]\n' "$0" >&2
   exit 1
 fi
 scope=${1-all}
 case "$scope" in
-  all|core|core-1|core-2|core-3|https|installer) ;;
-  *) printf 'Usage: %s [all|core|core-1|core-2|core-3|https|installer]\n' "$0" >&2; exit 1 ;;
+  all|core|core-1|core-2|core-3|https) ;;
+  *) printf 'Usage: %s [all|core|core-1|core-2|core-3|https]\n' "$0" >&2; exit 1 ;;
 esac
 
 # Race instrumentation makes cost-14 bcrypt about ten times slower, which pushes
@@ -25,8 +25,6 @@ module=github.com/Dunky13/agent-job-queue
 tooling="$module/internal/tooling"
 https="$module/internal/remote"
 backend="$module/internal/backend"
-installer_test=TestInstallerManagedLiveResumeRetainsRunningAttempts
-installer_pattern="^${installer_test}$"
 summary_detail='^([0-9]+([.][0-9]+)?s([[:space:]]+\(cached\))?|\(cached\))$'
 tab=$'\t'
 backend_weights=${AGENT_QUEUE_BACKEND_WEIGHTS:-scripts/backend-test-weights.tsv}
@@ -76,49 +74,16 @@ if [[ "$found_tooling" != true || "$found_https" != true || "$found_backend" != 
   exit 1
 fi
 
-if [[ "$scope" == core || "$scope" == installer ]]; then
-  # Validate the exact race-built top-level inventory before either partial
-  # backend selection. A renamed or missing test must never silently disappear.
-  inventory=$(go test -race -p 2 ./internal/backend -list "$installer_pattern")
-  found_test=false
-  summary=false
-  while IFS= read -r name || [[ -n "$name" ]]; do
-    if [[ "$name" == "$installer_test" ]]; then
-      if [[ "$found_test" == true || "$summary" == true ]]; then
-        printf 'Duplicate or misplaced installer test inventory: %s\n' "$name" >&2
-        exit 1
-      fi
-      found_test=true
-    else
-      read -r status listed detail <<< "$name"
-      if [[ "$found_test" != true || "$summary" != false || "$status" != ok || "$listed" != "$backend" || ! "$detail" =~ $summary_detail ]]; then
-        printf 'Unexpected installer test inventory record: %s\n' "$name" >&2
-        exit 1
-      fi
-      summary=true
-    fi
-  done <<< "$inventory"
-  if [[ "$found_test" != true || "$summary" != true ]]; then
-    printf 'Installer test enumeration requires exactly one test and a complete summary.\n' >&2
-    exit 1
-  fi
-fi
-
-if [[ "$scope" == installer ]]; then
-  go test -p 2 -parallel 2 -race "$backend" -run "$installer_pattern" -timeout 12m
-  exit
-fi
 if [[ "$scope" == core || "$scope" == core-1 || "$scope" == core-2 || "$scope" == core-3 ]]; then
   if [[ "$scope" == core ]]; then
-    go test -p 2 -parallel 2 -race "$backend" -skip "$installer_pattern" -timeout 12m
+    go test -p 2 -parallel 2 -race "$backend" -timeout 12m
   else
-    # Enumerate before selecting so every ordinary test, example and fuzz seed
-    # runs exactly once. The live-resume test retains its independent job.
+    # Enumerate before selecting so every test, example and fuzz seed runs
+    # exactly once.
     inventory=$(go test -race -p 2 ./internal/backend -list .)
     tests=()
     listed_tests=()
     summary=false
-    found_installer=false
     while IFS= read -r name || [[ -n "$name" ]]; do
       if [[ $name =~ ^(Test|Example|Fuzz|Benchmark)[a-zA-Z0-9_]*$ ]]; then
         [[ $summary == false ]] || { printf 'Test after backend inventory summary.\n' >&2; exit 1; }
@@ -127,7 +92,6 @@ if [[ "$scope" == core || "$scope" == core-1 || "$scope" == core-2 || "$scope" =
         done
         listed_tests+=("$name")
         case "$name" in
-          "$installer_test") found_installer=true ;;
           Benchmark*) ;;
           *) tests+=("$name") ;;
         esac
@@ -140,8 +104,8 @@ if [[ "$scope" == core || "$scope" == core-1 || "$scope" == core-2 || "$scope" =
         summary=true
       fi
     done <<< "$inventory"
-    [[ $summary == true && $found_installer == true && ${#tests[@]} -ge 3 ]] || {
-      printf 'Backend inventory requires a complete installer and nonempty three-shard suite.\n' >&2
+    [[ $summary == true && ${#tests[@]} -ge 3 ]] || {
+      printf 'Backend inventory requires a complete summary and a nonempty three-shard suite.\n' >&2
       exit 1
     }
     shard=${scope#core-}

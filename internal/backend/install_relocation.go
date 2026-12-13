@@ -3,7 +3,6 @@ package backend
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
@@ -16,8 +15,6 @@ type managedRelocation struct {
 	previous  appservices.Installation
 	old, next managedBundleIdentity
 }
-
-var errInstallRelocationWaiting = errors.New("Waiting for original job callers and retained runtimes before changing application locations; their outcomes and executable custody are preserved")
 
 func (install *installer) planManagedRelocation(ctx context.Context, previous *appservices.Installation) (*managedRelocation, error) {
 	if install.unregisterServices {
@@ -80,37 +77,4 @@ func (p *managedPlan) serviceApp(target string) string {
 		return p.relocation.previous.App
 	}
 	return target
-}
-
-// Reclaim only installer-owned generations, using their original app binding
-// and the normal durable-attempt/liveness checks. This runs under all lifecycle
-// locks before publishing a new pending identity or stopping any service.
-func (install *installer) cleanupRelocationRuntimes(ctx context.Context, relocation *managedRelocation) error {
-	if relocation == nil {
-		return nil
-	}
-	if err := install.requireManagedRelocation(ctx, relocation); err != nil {
-		return err
-	}
-	old := *install
-	old.app = relocation.previous.App
-	if err := old.cleanupManagedRuntimes(ctx); err != nil {
-		return err
-	}
-	parent, err := integrationParent(filepath.Join(old.runtimeGenerationRecords(), ".inspect"), false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	entries, err := parent.ReadDir(-1)
-	if err != nil {
-		return err
-	}
-	if len(entries) != 0 {
-		return errInstallRelocationWaiting
-	}
-	return nil
 }

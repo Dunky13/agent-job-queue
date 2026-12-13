@@ -33,9 +33,9 @@ func TestCensusWordingsKeepTheirEstablishedMessages(t *testing.T) {
 		{"resource census", resourceCensusWording, [4]string{
 			"Process resource identity listing is invalid", "Process resource identity listing is invalid",
 			"Process resource identity listing is inconsistent", "Process resource identity listing is incomplete"}},
-		{"handover", queueHandoverCensusWording, [4]string{
-			"Incomplete handover process snapshot", "Invalid handover process snapshot",
-			"Ambiguous handover process snapshot", "Incomplete handover process snapshot"}},
+		{"daemon", queueProcessCensusWording, [4]string{
+			"Incomplete daemon process snapshot", "Invalid daemon process snapshot",
+			"Ambiguous daemon process snapshot", "Incomplete daemon process snapshot"}},
 		{"lease owner", leaseOwnerCensusWording, [4]string{
 			"Incomplete lease owner process listing", "Invalid lease owner process listing",
 			"Ambiguous lease owner process listing", "Incomplete lease owner process listing"}},

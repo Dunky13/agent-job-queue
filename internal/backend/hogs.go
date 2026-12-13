@@ -159,12 +159,12 @@ func queueProcessGroups(g *Gate) (map[int]bool, error) {
 	}
 	groups := map[int]bool{}
 	for _, path := range paths {
-		receipt, err := ReadPrivate(path)
-		if os.IsNotExist(err) {
-			continue
-		}
+		receipt, ok, err := readPresent(path)
 		if err != nil {
 			return nil, err
+		}
+		if !ok {
+			continue
 		}
 		if pgid, ok := integer(receipt["pgid"]); ok {
 			groups[pgid] = true

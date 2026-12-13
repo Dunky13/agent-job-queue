@@ -167,62 +167,6 @@ func TestManagedFinderBundleAndPreflightAreReadOnly(t *testing.T) {
 	}
 }
 
-// A resumed handover activates its helpers under launchd, so it can still wait
-// for macOS approval. Retrying never registers a service again.
-func TestManagedResumedActivationWaitsForApprovalWithoutReregistering(t *testing.T) {
-	m := managedTestFixture(t)
-	i := m.installer
-	m.approval = "resources"
-	integrationTestWrite(t, filepath.Join(i.root, "install-in-progress.json"), integrationTestRead(t, filepath.Join(i.app, "Contents/Resources/build-info.json")))
-	published, err := managedCaptureBundle(i.app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	activate := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := i.managedActivate(ctx, published, false)
-		return err
-	}
-	var approval *installApprovalError
-	if err := activate(); !errors.As(err, &approval) {
-		t.Fatal("approval refusal completed activation", err)
-	}
-	m.calls = nil
-	if err := activate(); !errors.As(err, &approval) {
-		t.Fatal("approval-required retry completed", err)
-	}
-	for _, args := range m.calls {
-		if controllerChange(args) {
-			t.Fatal("re-registered approval-required service", args)
-		}
-	}
-	m.approval = ""
-	m.statuses["resources"] = "enabled"
-	m.loaded["io.went.agent-resources"] = true
-	if err := activate(); err != nil {
-		t.Fatal("approved retry failed", err)
-	}
-}
-
-func TestManagedResumedActivationRejectsWrongLoadedHelper(t *testing.T) {
-	m := managedOlderRegistration(t)
-	i := m.installer
-	if err := i.managedVerifyRegistrations(context.Background(), false, false, false); err != nil {
-		t.Fatal("registered helpers were refused", err)
-	}
-	original := m.services.print
-	m.services.print = func(label string) ([]byte, error) {
-		if label == "io.went.agent-heavy" {
-			return []byte("program = /unknown\narguments = {\n/unknown\n}\n"), nil
-		}
-		return original(label)
-	}
-	if err := i.managedVerifyRegistrations(context.Background(), false, false, false); err == nil {
-		t.Fatal("foreign readiness accepted")
-	}
-}
-
 func TestManagedDrainGatePrecedesEveryMutation(t *testing.T) {
 	for _, managed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy", true: "managed"}[managed], func(t *testing.T) {
@@ -536,5 +480,15 @@ func TestManagedFinderTargetMigratesOldCanonicalMenuLocation(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(i.launch, "io.went.agent-queue.plist")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("old menu was retained", err)
+	}
+}
+
+func TestManagedCleanupRepairAcceptsAnAlreadyCleanQueue(t *testing.T) {
+	m := managedTestFixture(t)
+	if err := m.run(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.installer.recoverManagedCleanup(context.Background(), 7); err != nil {
+		t.Fatal("a caller finishing its own cleanup first failed setup", err)
 	}
 }

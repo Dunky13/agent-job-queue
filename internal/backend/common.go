@@ -203,6 +203,16 @@ func ReadPrivate(path string) (Object, error) {
 	return decodeObject(data)
 }
 
+// readPresent reads a private file its owner may remove at any moment, such as
+// the receipt or slot member of a job that just finished. ok is false once it is gone.
+func readPresent(path string) (value Object, ok bool, err error) {
+	value, err = ReadPrivate(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	return value, err == nil, err
+}
+
 func WritePrivate(path string, value Object) error {
 	if info, err := os.Lstat(path); err == nil {
 		if !fileOwned(info, true) {

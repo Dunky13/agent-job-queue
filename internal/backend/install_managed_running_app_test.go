@@ -660,3 +660,32 @@ func TestManagedRemovalRefusedQuitLeavesARunningAppComplete(t *testing.T) {
 		t.Fatal("removal could not finish once the app could quit", err)
 	}
 }
+
+// managedShortHome moves the fixture and its bundle under a short private home,
+// because Darwin's Unix socket pathname budget is smaller than t.TempDir's path.
+func managedShortHome(t *testing.T, i *installer) {
+	t.Helper()
+	base, err := os.MkdirTemp("/tmp", "aq-short-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	bundle := i.app
+	i.home = filepath.Join(base, "User")
+	if err := os.Mkdir(i.home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", i.home)
+	i.root = filepath.Join(i.home, ".local/share/agent-heavy")
+	i.state = filepath.Join(i.home, ".local/state/agent-heavy")
+	i.config = filepath.Join(i.home, ".config/agent-heavy")
+	i.launch = filepath.Join(i.home, "Library/LaunchAgents")
+	i.app = filepath.Join(i.home, "Applications/Agent Queue.app")
+	if err := installCopyTree(bundle, i.app); err != nil {
+		t.Fatal(err)
+	}
+}

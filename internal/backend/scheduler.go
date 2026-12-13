@@ -550,9 +550,12 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 			return false, e
 		}
 		for _, path := range members {
-			member, e := ReadPrivate(filepath.Join(g.Slot, "agent-heavy-jobs", path.Name()))
+			member, ok, e := readPresent(filepath.Join(g.Slot, "agent-heavy-jobs", path.Name()))
 			if e != nil {
 				return false, e
+			}
+			if !ok {
+				continue
 			}
 			measured := obj(obj(state["jobs"])[text(member["token"])])
 			if measured == nil || obj(measured["observed"]) == nil {

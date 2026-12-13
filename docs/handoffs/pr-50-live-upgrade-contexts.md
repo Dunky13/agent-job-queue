@@ -1,5 +1,7 @@
 # PR 50: independent live-upgrade fixture contexts
 
+> Historical: the live handover code this describes was removed by [ADR 0012](../adr/0012-retire-live-handover-resume.md).
+
 [Pull request](https://github.com/Dunky13/agent-job-queue/pull/50)
 
 ## Two independent main failures

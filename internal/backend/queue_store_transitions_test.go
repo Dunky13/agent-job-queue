@@ -495,38 +495,6 @@ func TestQueueTransitionEnqueueIsAtomic(t *testing.T) {
 	}
 }
 
-// Phase, status and outcome stay together; handover adds its stricter attempt
-// and worker evidence and keeps its own error text.
-func TestQueueTransitionHandoverValidatorKeepsItsRules(t *testing.T) {
-	_, s := edgeQueueStore(t)
-	for id, phase := range []string{"queued", "running", "outcome", "done"} {
-		if err := validateQueueHandoverJobState(transitionCommand(t, s, id, phase)); err != nil {
-			t.Fatalf("%s: %v", phase, err)
-		}
-	}
-	running := transitionRow(t, s, 1)
-	queued := transitionRow(t, s, 0)
-	done := transitionRow(t, s, 3)
-	for _, test := range []struct {
-		name string
-		job  func() queueJob
-		want string
-	}{
-		{"queued with attempt", func() queueJob { j := queued; j.attempt = token(); return j }, "Queued handover state is inconsistent"},
-		{"queued as Running", func() queueJob { j := queued; j.task = Object{"status": Object{"Running": Object{}}}; return j }, "Queued handover state is inconsistent"},
-		{"running without worker", func() queueJob { j := running; j.worker = nil; return j }, "Running handover state is inconsistent"},
-		{"lease row without evidence", func() queueJob { j := running; j.attempt = ""; return j }, "Running handover state is inconsistent"},
-		{"done without outcome", func() queueJob { j := done; j.outcome.Valid = false; return j }, "Completed handover state is inconsistent"},
-		{"done with other outcome", func() queueJob { j := done; j.outcome.Int64 = 8; return j }, "Completed handover state is inconsistent"},
-		{"starting", func() queueJob { j := running; j.phase = "starting"; return j }, "Unsupported handover execution state"},
-		{"invalid status", func() queueJob { j := running; j.task = Object{}; return j }, "Queue returned invalid task status"},
-	} {
-		if err := validateQueueHandoverJobState(test.job()); err == nil || err.Error() != test.want {
-			t.Fatalf("%s: error=%v; want %s", test.name, err, test.want)
-		}
-	}
-}
-
 // Cleanup that finds its row already moved on has nothing to report; a stale
 // retire must not leave a permanent cleanup error behind.
 func TestQueueCleanupToleratesRowThatMovedOn(t *testing.T) {

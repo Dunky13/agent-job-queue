@@ -65,7 +65,7 @@ func updateRestartAdoptable(g *Gate, now time.Time, own int) error {
 	if !expires.After(now) {
 		return errors.New("The update restart marker has expired")
 	}
-	snapshot, err := queueHandoverProcessSnapshot()
+	snapshot, err := queueProcessSnapshot()
 	if err != nil {
 		return err
 	}
@@ -106,7 +106,7 @@ func (d *queueDaemon) prepareRestart() (Object, error) {
 		// Without a known build nothing could adopt: the restart takes today's paused path.
 		return Object{"ready": true, "adoptable": false}, nil
 	}
-	identity, e := queueHandoverIdentity()
+	identity, e := queueDaemonIdentity()
 	if e != nil {
 		return nil, e
 	}

@@ -1,5 +1,7 @@
 # Handover flake: TestRealDaemonLiveHandoverRetainsWorkerCallerAndQueuedJobs
 
+> Historical: the live handover code this describes was removed by [ADR 0012](../adr/0012-retire-live-handover-resume.md).
+
 ## Symptoms
 
 Both on the hosted job "macOS tests (macos-15-intel, core-2)":

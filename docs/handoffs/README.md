@@ -81,6 +81,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Queue status rows and menu focus](queue-status-menu-ux.md)
 - [Installer test mode could control real phone access services](remote-test-mode-guard.md)
 - [Retire starting a live handover](retire-handover-begin.md)
+- [Retire finishing a live handover](retire-live-handover.md)
 - [Distribution 40297953014: CloudKit ticket recovery](run-40297953014-cloudkit-recovery.md)
 - [Distribution acceptance failure in run 40312348883](run-40312348883-distribution-ci.md)
 - [Run client survives queue daemon transport failures](run-client-transport-retry.md)

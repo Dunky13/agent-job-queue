@@ -766,3 +766,24 @@ func (*failingResourceBackend) Members(int) ([]Object, error) { return nil, fmt.
 func (*failingResourceBackend) Process(int, int) (Object, error) {
 	return nil, fmt.Errorf("unavailable")
 }
+
+// A fast job removes its receipt between the controller's glob and its read.
+// That used to fail the tick, so its learning evidence was lost.
+func TestReceiptTokensSkipAReceiptThatVanishedAfterTheGlob(t *testing.T) {
+	directory := t.TempDir()
+	present := filepath.Join(directory, "1.json")
+	value := token()
+	if err := WritePrivate(present, Object{"task_id": 1, "token": value}); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := receiptTokens([]string{filepath.Join(directory, "0.json"), present})
+	if err != nil || len(tokens) != 1 || tokens[0] != value {
+		t.Fatalf("vanished receipt failed the read: %q %v", tokens, err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "2.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := receiptTokens([]string{filepath.Join(directory, "2.json")}); err == nil {
+		t.Fatal("a corrupt receipt was skipped like a vanished one")
+	}
+}

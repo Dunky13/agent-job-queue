@@ -708,8 +708,8 @@ Internal renames that remove a collision are allowed. `Drain(path, offset)` in `
 
 - the installer and setup (`install*.go`, preflight, approved repair);
 - Sparkle, the DMG and ZIP assets, and `agent-job-queue.json`;
-- the legacy handover finishing code (`queue_handover.go`, `install_live_upgrade.go`) and the launchd plists in `native/LaunchAgents/` that are kept for retirement;
-- runtime generations, ownership and census checks, the lifeline, lifetime locks and private-file checks;
+- the launchd plists in `native/LaunchAgents/` that are kept for retirement (the legacy handover finishing code and runtime generations were later retired by ADR 0012);
+- ownership and census checks, the lifeline, lifetime locks and private-file checks;
 - remote authentication, CSRF and TLS;
 - the legacy queue import, and anything a test pins for upgrade compatibility.
 

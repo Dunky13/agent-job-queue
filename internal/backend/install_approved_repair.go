@@ -140,13 +140,6 @@ func installRunApprovedRepair(ctx context.Context, inspect func(context.Context)
 				return err
 			}
 			err := execute(ctx)
-			if errors.Is(err, errInstallRelocationWaiting) {
-				reportProgress("AGENT_QUEUE_SETUP_STATE:waiting\n" + err.Error())
-				if err := pause(ctx); err != nil {
-					return err
-				}
-				continue
-			}
 			var approval *installApprovalError
 			if errors.As(err, &approval) {
 				// Registration can legitimately pause the exact pending candidate

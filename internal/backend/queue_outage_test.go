@@ -593,31 +593,6 @@ func TestFollowKillsAJobIgnoringInterruptAcrossALostRead(t *testing.T) {
 	}
 }
 
-// A held cancellation that meets alternating lost replies and a busy handover
-// is bounded by the outage budget, not restarted by every busy answer.
-func TestFollowBoundsAHeldCancellationAlternatingLostRepliesAndBusyHandovers(t *testing.T) {
-	fastOutage(t, 100*time.Millisecond)
-	g := testGate(t)
-	flip := false
-	scriptSnapshots(t, g, []step{{task: running()}}, func(string) (Object, error) {
-		flip = !flip
-		if flip {
-			return nil, transportTimeout(t)
-		}
-		return nil, errQueueHandoverBusy
-	})
-	read := captureStreams(t)
-	start := time.Now()
-	code, err := followWithToken(g, 7, signals(1), "", nil)
-	read()
-	if code != 125 || err == nil || time.Since(start) > 5*time.Second {
-		t.Fatal("the held cancellation was not bounded", code, err, time.Since(start))
-	}
-	if strings.Count(err.Error(), "may still be running") != 1 {
-		t.Fatalf("the message repeats itself: %v", err)
-	}
-}
-
 func TestCancelWritesNoLocalMarkerForAReplacedJob(t *testing.T) {
 	g := testGate(t)
 	scriptSnapshots(t, g, []step{{task: taskWithToken(jobToken(99), "Running", Object{})}}, nil)
@@ -789,7 +764,7 @@ func TestFollowSaysNothingAboutAQueueThatIsNotPaused(t *testing.T) {
 	}
 }
 
-func TestQueueOutageNoticesAreConciseAndSurviveAHandoverReset(t *testing.T) {
+func TestQueueOutageNoticesAreConciseAndSurviveAReset(t *testing.T) {
 	var out bytes.Buffer
 	o := newQueueOutage(3, &out)
 	o.lose(nil)
@@ -808,14 +783,6 @@ func TestQueueOutageNoticesAreConciseAndSurviveAHandoverReset(t *testing.T) {
 	o.lose(nil)
 	if strings.Count(out.String(), "not responding") != 2 {
 		t.Fatal("a later outage was not announced", out.String())
-	}
-}
-
-func TestQueueOutageDoesNotClaimAnUnresponsiveDaemonDuringAHandover(t *testing.T) {
-	var out bytes.Buffer
-	newQueueOutage(3, &out).lose(errQueueHandoverBusy)
-	if strings.Contains(out.String(), "not responding") || !strings.Contains(out.String(), "handover in progress") {
-		t.Fatal(out.String())
 	}
 }
 

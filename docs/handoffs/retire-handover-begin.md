@@ -1,5 +1,7 @@
 # Retire starting a live handover
 
+> Historical: the live handover code this describes was removed by [ADR 0012](../adr/0012-retire-live-handover-resume.md).
+
 ## Result
 
 Setup no longer begins a live handover. Before replacing a running daemon it waits for that daemon's active and queued jobs, as the owner decided. Resume stays, and it is reachable on newer builds through the route below. No `--payload`, unmarked-install or other installer mode was removed.

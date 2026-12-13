@@ -246,7 +246,7 @@ func TestUpdateRestartMarkerRules(t *testing.T) {
 	for syscall.Kill(dead, 0) == nil {
 		dead++
 	}
-	self, err := queueHandoverIdentity()
+	self, err := queueDaemonIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
