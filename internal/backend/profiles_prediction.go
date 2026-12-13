@@ -104,11 +104,15 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 			sibling = true
 		}
 	}
-	samples, recent, familySamples := 0, 0, 0
+	// workloadRecent counts this workload's own recent successes, any variant.
+	samples, recent, familySamples, workloadRecent := 0, 0, 0, 0
 	var latest Object
 	for _, row := range runs {
 		if metric(row["success"]) != 0 && metric(row["sampled"]) >= now-30*profileDay {
 			familySamples++
+			if text(row["family"]) == family {
+				workloadRecent++
+			}
 		}
 		if text(row["family"]) != family || text(row["variant"]) != variant {
 			continue
@@ -138,10 +142,13 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 		if profileGuarded(significant, narrowing) && profileFamilies(matched) < 2 {
 			matched = nil
 		}
-		familySamples = 0
+		familySamples, workloadRecent = 0, 0
 		for _, row := range matched {
 			if metric(row["sampled"]) >= now-30*profileDay {
 				familySamples++
+				if text(row["family"]) == family {
+					workloadRecent++
+				}
 			}
 		}
 		if !useExact && len(matched) >= minimumMatchedRuns {
@@ -200,17 +207,21 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 	}
 	factor := max(.75, 1-max(0.0, age-30*profileDay)/(240*profileDay))
 	memory, cpu := maxMemory*margin*factor, maxCPU*margin*factor
-	confidence := "low"
+	// Confidence needs evidence about this workload: the exact variant's recent
+	// successes, or when it borrows, the workload's own across its variants
+	// that share the significant features. Other workloads in the group may
+	// size the estimate but never make it confident: a new script beside light
+	// siblings is still unknown.
+	confidence := profileExactConfidence(workloadRecent)
 	if useExact {
 		confidence = profileExactConfidence(recent)
 	}
 	if age > 30*profileDay || (latest != nil && metric(latest["success"]) == 0) {
 		confidence = "low"
 	}
-	// Confident estimates may run above the parallel limit. An exact estimate
-	// needs medium or high confidence. A family estimate needs five recent
-	// successful sibling runs and a candidate whose latest run did not fail.
-	confident := confidence == "medium" || confidence == "high" || source == "family" && familySamples >= 5 && (latest == nil || metric(latest["success"]) != 0)
+	// Confident estimates may run above the parallel limit; the status shows
+	// the same confidence admission uses.
+	confident := confidence == "medium" || confidence == "high"
 	// The prior's 1 GiB and 2 cores stand in for missing evidence. A confident
 	// estimate rests on measured peaks with their margin, so it keeps only the
 	// small and operator floors.

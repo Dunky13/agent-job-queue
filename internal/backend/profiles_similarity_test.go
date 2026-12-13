@@ -73,7 +73,15 @@ func TestProfileSimilaritySharesConservativeLearningWithoutExactSuccesses(t *tes
 	if allowed, _ := decideExtra(host, prediction, active); allowed {
 		t.Fatal("Shared group runs replaced the exact-run overlap guard")
 	}
+	// Other workloads' runs never top up this workload's own evidence.
 	for i := 0; i < 2; i++ {
+		recordProfile(t, store, fmt.Sprintf("repeat borrower %d", i), b, GiB, 1, true, profileZero(), 0)
+	}
+	prediction = predictProfile(t, store, b)
+	if allowed, _ := decideExtra(host, prediction, active); allowed || prediction["confidence"] != "low" {
+		t.Fatal("Three exact runs borrowed confidence from another workload", prediction)
+	}
+	for i := 2; i < 4; i++ {
 		recordProfile(t, store, fmt.Sprintf("repeat borrower %d", i), b, GiB, 1, true, profileZero(), 0)
 	}
 	prediction = predictProfile(t, store, b)
@@ -115,19 +123,19 @@ func TestProfileSimilarityUnusualSiblingDoesNotSetALargeGroupsEstimate(t *testin
 	// One in ten is set aside, not one per group: with eleven others the second
 	// runaway sets the memory estimate, and with twenty both are set aside. Each
 	// measure is trimmed on its own, so the one eight-core peak never counts and
-	// one measured core with its 1.5 margin sets the CPU estimate.
+	// the CPU estimate stays at the 2-core prior a never-run workload keeps.
 	second := similarityIdentity("second runaway")
 	if e := observeProfile(store, second, similarityDescription("second runaway tests", "busy-repository", "go:tests")); e != nil {
 		t.Fatal(e)
 	}
 	recordProfile(t, store, "second runaway", second, 40*GiB, 8, true, profileZero(), 0)
-	if prediction := predictProfile(t, store, fresh); metric(prediction["memoryBytes"]) != 60*GiB || metric(prediction["cpuCores"]) != 1.5 {
+	if prediction := predictProfile(t, store, fresh); metric(prediction["memoryBytes"]) != 60*GiB || metric(prediction["cpuCores"]) != 2 {
 		t.Fatal("Eleven other workloads set aside more or less than one", prediction)
 	}
 	for i := 9; i < 18; i++ {
 		share(fmt.Sprintf("ordinary %d", i), 2*GiB)
 	}
-	if prediction := predictProfile(t, store, fresh); metric(prediction["memoryBytes"]) != 3*GiB || metric(prediction["cpuCores"]) != 1.5 {
+	if prediction := predictProfile(t, store, fresh); metric(prediction["memoryBytes"]) != 3*GiB || metric(prediction["cpuCores"]) != 2 {
 		t.Fatal("Twenty other workloads did not set aside two", prediction)
 	}
 	// A workload always keeps its own peak, in a new variant too.
