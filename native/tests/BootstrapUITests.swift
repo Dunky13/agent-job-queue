@@ -21,7 +21,7 @@ final class BootstrapFixtureApplication: NSApplication {
     }
 }
 
-// Names the last completed check for the off-main deadline, which cannot read main-actor state.
+// Names the last step reached (a check, a snapshot or a delivered key) for the off-main deadline, which cannot read main-actor state.
 final class BootstrapFixtureProgress: @unchecked Sendable {
     private let lock = NSLock()
     private var last = "launch"
@@ -48,8 +48,10 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         // The timer above cannot fire while the main thread is blocked (a stuck render or
         // AppKit wait), so a second deadline off the main thread fails loudly instead.
         let progress = progress
+        let samplePath = output.appendingPathComponent("stall-sample.txt").path
         DispatchQueue.global().asyncAfter(deadline: .now() + 50) {
             FileHandle.standardError.write(Data("Bootstrap UI fixture blocked the main thread past its deadline. Last step reached: \(progress.latest)\n".utf8))
+            Self.printStallSample(of: getpid(), to: samplePath)
             _exit(EXIT_FAILURE)
         }
         Task {
@@ -65,6 +67,31 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
                 exit(EXIT_FAILURE)
             }
         }
+    }
+
+    // Samples this process for one second so the blocked main thread's frames reach the log, and
+    // keeps the full sample in the evidence directory. Bounded: it never delays the exit past 10 s.
+    nonisolated private static func printStallSample(of pid: Int32, to path: String) {
+        let sampler = Process()
+        sampler.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+        sampler.arguments = [String(pid), "1", "-mayDie", "-file", path]
+        let log = Pipe()
+        sampler.standardOutput = log
+        sampler.standardError = log
+        guard (try? sampler.run()) != nil else {
+            FileHandle.standardError.write(Data("Could not start /usr/bin/sample for the stalled fixture.\n".utf8))
+            return
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while sampler.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if sampler.isRunning { sampler.terminate() }
+        let said = String(decoding: log.fileHandleForReading.availableData, as: UTF8.self)
+        FileHandle.standardError.write(Data("sample exited \(sampler.isRunning ? "never" : String(sampler.terminationStatus)): \(said)\n".utf8))
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            FileHandle.standardError.write(Data("The stall sample was not written.\n".utf8))
+            return
+        }
+        FileHandle.standardError.write(Data((text.split(separator: "\n", omittingEmptySubsequences: false).prefix(400).joined(separator: "\n") + "\n").utf8))
     }
 
     @objc private func timedOut(_ timer: Timer) {
