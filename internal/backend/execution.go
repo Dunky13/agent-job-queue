@@ -130,14 +130,28 @@ func runNested(g *Gate, argv []string, lane, active string) (int, error) {
 	if err != nil {
 		return 125, fmt.Errorf("Nested agent-heavy cannot confirm its outer queued job: %w", err)
 	}
+	// The token is readable and the variable survives a child that leaves the
+	// job's process group (setsid), so only the job's own group runs inline.
 	running := false
-	for _, raw := range obj(snapshot["tasks"]) {
+	for key, raw := range obj(snapshot["tasks"]) {
 		task := obj(raw)
 		name, _, err := TaskStatus(task)
-		running = running || err == nil && name == "Running" && !taskIsLease(task) && CommandToken(task) == active
+		if err != nil || name != "Running" || taskIsLease(task) || CommandToken(task) != active {
+			continue
+		}
+		id, err := strconv.Atoi(key)
+		if err != nil {
+			continue
+		}
+		receipt, err := g.Receipt(id)
+		if err != nil {
+			return 125, err
+		}
+		pgid, ok := integer(receipt["pgid"])
+		running = ok && pgid == syscall.Getpgrp()
 	}
 	if !running {
-		return 125, errors.New("Nested agent-heavy outside a running queued job would deadlock or bypass the queue; wrap the outer command once")
+		return 125, errors.New("Nested agent-heavy outside a running queued job's process group would deadlock or bypass the queue; wrap the outer command once")
 	}
 	if lane != "" {
 		fmt.Fprintf(os.Stderr, "agent-heavy: a command inside a queued job cannot take lane %q, because lanes protect exclusive resources; no command was run\n", lane)
@@ -940,8 +954,10 @@ func forwardedEnvironment() map[string]string {
 	return forwarded
 }
 
-// queueCommandEnvironment marks the command as queued (so nesting is refused)
-// and applies the Go resource defaults a queued command gets.
+// queueCommandEnvironment marks the command with its job token, so a nested
+// agent-heavy run inside the job's own process group runs inline (runNested)
+// and any other carrier of the mark is refused, and applies the Go resource
+// defaults a queued command gets.
 func queueCommandEnvironment(forwarded map[string]string, active string) map[string]string {
 	forwarded["AGENT_HEAVY_ACTIVE"] = active
 	for k, v := range map[string]string{"GOMAXPROCS": "2", "GOMEMLIMIT": "512MiB", "GOGC": "50"} {

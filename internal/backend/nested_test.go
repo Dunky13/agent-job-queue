@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // An agent-heavy call made inside a running queued job runs inline in the
@@ -35,4 +36,30 @@ func TestRealDaemonNestedRunInsideAQueuedJobRunsInline(t *testing.T) {
 	if len(f.taskIDs()) != 1 {
 		t.Fatalf("a nested run must not create a job: %v", f.taskIDs())
 	}
+}
+
+// The job token is readable and survives a child that leaves the job's process
+// group, so a caller outside that group that carries the mark of a running job
+// is refused: no command runs and no job is created.
+func TestRealDaemonNestedMarkOutsideTheJobsProcessGroupIsRefused(t *testing.T) {
+	f := daemonAcceptance(t)
+	acceptanceSetLimit(t, f, 1)
+	outer := f.launch("/bin/sh", "-c", `while [ ! -f release ]; do sleep .05; done`)
+	fixtureUntil(t, 8*time.Second, func() bool {
+		receipt, e := f.gate.Receipt(f.latestTask())
+		return e == nil && receipt != nil && receipt["pgid"] != nil
+	})
+	token := CommandToken(mustTask(t, f.gate, f.latestTask()))
+	saved := f.environment
+	f.environment = append(append([]string{}, saved...), "AGENT_HEAVY_ACTIVE="+token)
+	spoof := f.launch("/bin/sh", "-c", "printf ran > spoofed")
+	f.environment = saved
+	spoof.wait(t, 125)
+	if !strings.Contains(spoof.errors.String(), "process group") || f.fileExists("spoofed") || len(f.taskIDs()) != 1 {
+		t.Fatalf("a spoofed mark ran or queued its command: %q ran=%v jobs=%v", spoof.errors.String(), f.fileExists("spoofed"), f.taskIDs())
+	}
+	if err := os.WriteFile(filepath.Join(f.root, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outer.wait(t, 0)
 }
