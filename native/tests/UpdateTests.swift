@@ -55,6 +55,14 @@ actor DrainFixture {
 }
 
 
+/// A step the test ends by hand, regardless of cancellation: a retry sleep whose timer already fired, or a prepare
+/// call still in flight.
+actor SleepGate {
+    private var opened = false
+    func wait() async { while !opened { try? await Task.sleep(for: .milliseconds(1)) } }
+    func open() { opened = true }
+}
+
 @main
 struct UpdateTests {
     @MainActor static func main() async throws {
@@ -194,16 +202,20 @@ struct UpdateTests {
             let journal: Journal
             let waits: WaitLog
         }
-        func makeGate(_ script: [String]) async -> Run {
+        func makeGate(_ script: [String], hold: (@Sendable () async -> Void)? = nil, holdPrepare: (@Sendable () async -> Void)? = nil) async -> Run {
             await fresh()
             await drainFixture.setPrepare(script)
             let journal = Journal(), waits = WaitLog()
             let journaled: @Sendable (QueueClient.Command) async throws -> Data = { command in
                 journal.add(command.arguments.first == "status" ? "status" : command.arguments.joined(separator: " "))
+                if command.arguments.first == "update-restart", command.arguments.dropFirst().first == "prepare", let holdPrepare { await holdPrepare() }
                 return try await drainFixture.load(command.arguments)
             }
             let drain = QueueUpdateDrain(marker: environment.updateDrainMarker, command: journaled)
-            let gate = QueueUpdateGate(drain: drain, command: journaled, sleep: { _ in journal.add("sleep"); try await Task.sleep(for: .milliseconds(1)) })
+            let gate = QueueUpdateGate(drain: drain, command: journaled, sleep: { _ in
+                journal.add("sleep")
+                if let hold { await hold() } else { try await Task.sleep(for: .milliseconds(1)) }
+            })
             gate.changed = { waits.add($0) }
             return Run(gate: gate, drain: drain, journal: journal, waits: waits)
         }
@@ -247,6 +259,33 @@ struct UpdateTests {
         let endedDrain = await drainFixture.liveDrain
         try check(run.journal.count(cancelCall) == 1 && run.gate.wait == nil && run.gate.task == nil && endedDrain == nil && !run.drain.hasMarker && installs == 0,
             "A failed session cancels the restart marker, releases its drain and never installs")
+
+        // A retry sleep that already ended when the session fails must not take the drain again behind its release.
+        let sleepGate = SleepGate()
+        run = await makeGate(["fail"], hold: { await sleepGate.wait() })
+        installs = 0
+        postponeGate(run)
+        try await until("the retry sleep") { run.journal.count("sleep") >= 1 }
+        run.gate.sessionEnded(failed: true)
+        try await until("the drain release") { run.journal.all.contains { $0.hasPrefix("undrain") } }
+        await sleepGate.open()
+        try await Task.sleep(for: .milliseconds(50))
+        let lateDrain = await drainFixture.liveDrain
+        try check(run.journal.count(drainCall) == 1 && lateDrain == nil && !run.drain.hasMarker && installs == 0,
+            "A retry that wakes after a failed session's release leaves the drain released")
+
+        // A refused prepare that returns after the session ended shows no refusal: the session cleared it.
+        let prepareGate = SleepGate()
+        run = await makeGate(["fail"], holdPrepare: { await prepareGate.wait() })
+        installs = 0
+        postponeGate(run)
+        try await until("the prepare call") { run.journal.count(prepareCall) >= 1 }
+        run.gate.sessionEnded(failed: true)
+        await prepareGate.open()
+        try await until("the drain release") { run.journal.all.contains { $0.hasPrefix("undrain") } }
+        try await Task.sleep(for: .milliseconds(50))
+        try check(run.gate.wait == nil && run.journal.count("sleep") == 0 && installs == 0,
+            "A prepare refused after a failed session leaves no refusal and no retry")
 
         // A failed install after the block ran takes the same way back.
         run = await makeGate(["ok"])
