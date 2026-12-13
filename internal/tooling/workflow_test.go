@@ -1,6 +1,7 @@
 package tooling
 
 import (
+	"maps"
 	"os"
 	"reflect"
 	"regexp"
@@ -21,6 +22,118 @@ func readWorkflow(t *testing.T, name string, target any) {
 	}
 	if err := yaml.Unmarshal(data, target); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
+	type job struct {
+		RunsOn   string `yaml:"runs-on"`
+		Env      map[string]string
+		Needs    []string
+		Timeout  int `yaml:"timeout-minutes"`
+		Strategy struct {
+			FailFast *bool `yaml:"fail-fast"`
+			Matrix   struct {
+				OS      []string
+				Include []map[string]string
+			}
+		}
+		Steps []struct {
+			Run, Uses string
+			With      map[string]string
+		}
+	}
+	var ci, release struct{ Jobs map[string]job }
+	readWorkflow(t, "ci.yml", &ci)
+	readWorkflow(t, "distribution.yml", &release)
+	// The app targets macOS 15, so the shipped app is verified there, not only on the build OS.
+	macos15 := []string{"macos-15", "macos-15-intel"}
+	if !slices.Equal(release.Jobs["notarized-tests"].Strategy.Matrix.OS, macos15) {
+		t.Errorf("notarized-tests must run on the macOS 15 labels: %v", release.Jobs["notarized-tests"].Strategy.Matrix.OS)
+	}
+	// test-installer.sh exits 0 without an archive argument, so the step must pass the app's zip.
+	compat := ci.Jobs["app-macos-15"]
+	installer, downloads := false, false
+	for _, step := range compat.Steps {
+		installer = installer || strings.Contains(step.Run, `scripts/test-installer.sh "dist/Agent-Queue-$(cat VERSION)-universal.zip"`)
+		downloads = downloads || (strings.HasPrefix(step.Uses, "actions/download-artifact@") &&
+			step.With["name"] == "${{ needs.app.outputs.artifact_name }}" && step.With["path"] == "dist")
+	}
+	if !slices.Equal(compat.Strategy.Matrix.OS, macos15) || compat.RunsOn != "${{ matrix.os }}" || !slices.Equal(compat.Needs, []string{"app"}) ||
+		compat.Timeout != 20 || compat.Strategy.FailFast == nil || *compat.Strategy.FailFast || !installer || !downloads {
+		t.Errorf("app-macos-15 must install-test the app artifact's zip on every macOS 15 label within 20 minutes: %+v", compat)
+	}
+	// Every job that builds with Xcode shares one pin, and the app job also proves notarytool.
+	app := ci.Jobs["app"].Env
+	if app["MINIMUM_NOTARYTOOL_VERSION"] != "1.1.0" || app["DEVELOPER_DIR"] == "" || app["EXPECTED_XCODE_VERSION"] == "" || app["EXPECTED_XCODE_BUILD"] == "" {
+		t.Errorf("app must pin Xcode and require notarytool 1.1.0 or newer: %v", app)
+	}
+	// native-tests shares the pin. The graphical job's arm64 entry equals it; its Intel entry is the
+	// one explicit exception: no working Intel image ships Xcode 26.6 (macos-26-intel's IconServices
+	// agent never answers, run 49112681742), so the Intel UI tests use macos-15-intel with Xcode 26.3.
+	wantUI := []map[string]string{
+		{"os": "macos-26", "developer_dir": app["DEVELOPER_DIR"], "xcode_version": app["EXPECTED_XCODE_VERSION"], "xcode_build": app["EXPECTED_XCODE_BUILD"]},
+		{"os": "macos-15-intel", "developer_dir": "/Applications/Xcode_26.3.app/Contents/Developer", "xcode_version": "26.3", "xcode_build": "17C529"},
+	}
+	ui := ci.Jobs["native-ui"]
+	if !slices.EqualFunc(ui.Strategy.Matrix.Include, wantUI, maps.Equal[map[string]string]) || ui.RunsOn != "${{ matrix.os }}" ||
+		ui.Env["DEVELOPER_DIR"] != "${{ matrix.developer_dir }}" || ui.Env["EXPECTED_XCODE_VERSION"] != "${{ matrix.xcode_version }}" ||
+		ui.Env["EXPECTED_XCODE_BUILD"] != "${{ matrix.xcode_build }}" {
+		t.Errorf("native-ui must run on exactly macos-26 with app's Xcode pin and macos-15-intel with Xcode 26.3: %+v", ui.Strategy.Matrix.Include)
+	}
+	for _, name := range []string{"native-tests"} {
+		env := ci.Jobs[name].Env
+		for _, key := range []string{"DEVELOPER_DIR", "EXPECTED_XCODE_VERSION", "EXPECTED_XCODE_BUILD"} {
+			if env[key] != app[key] {
+				t.Errorf("%s must share app's %s: %q vs %q", name, key, env[key], app[key])
+			}
+		}
+	}
+	if release.Jobs["notarize"].Env["DEVELOPER_DIR"] != app["DEVELOPER_DIR"] {
+		t.Error("notarize must build with the same Xcode as the app job")
+	}
+	// apple-toolchain.sh records the Go version, so every job that runs it needs Go installed first.
+	for workflow, jobs := range map[string]map[string]job{"ci.yml": ci.Jobs, "distribution.yml": release.Jobs} {
+		for name, definition := range jobs {
+			goReady := false
+			for _, step := range definition.Steps {
+				goReady = goReady || strings.HasPrefix(step.Uses, "actions/setup-go@")
+				if strings.Contains(step.Run, "scripts/apple-toolchain.sh") && !goReady {
+					t.Errorf("%s job %s runs apple-toolchain.sh before a setup-go step", workflow, name)
+				}
+			}
+		}
+	}
+}
+
+// A cold or broken IconServices agent blocks every NSAlert, so graphical steps live only in native-ui,
+// after a measured warm-up. native-tests stays non-graphical.
+func TestIconServicesWarmUpPrecedesGraphicalSteps(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct{ Steps []struct{ Run string } }
+	}
+	readWorkflow(t, "ci.yml", &workflow)
+	for name, job := range workflow.Jobs {
+		warm, graphical := -1, 0
+		for index, step := range job.Steps {
+			if strings.Contains(step.Run, "native/tests/wait-for-icon-services.sh") {
+				warm = index
+			}
+			if strings.Contains(step.Run, "-ui-tests.sh") {
+				graphical++
+				if warm < 0 {
+					t.Errorf("%s step %d runs graphical tests before the IconServices warm-up", name, index)
+				}
+			}
+		}
+		if want := map[string]int{"native-ui": 2}[name]; graphical != want {
+			t.Errorf("%s has %d graphical steps, want %d", name, graphical, want)
+		}
+	}
+	for _, step := range workflow.Jobs["native-tests"].Steps {
+		if strings.Contains(step.Run, "wait-for-icon-services.sh") {
+			t.Error("native-tests has no graphical steps and needs no IconServices warm-up")
+		}
 	}
 }
 
@@ -69,7 +182,8 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		"commit-policy": {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
 		"macos-tests":   {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
 		"tooling-tests": {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
-		"native-tests":  {"bash scripts/test-native.sh", "bash native/tests/run-resume-ui-tests.sh "},
+		"native-tests":  {"bash scripts/test-native.sh"},
+		"native-ui":     {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
 	} {
 		for _, command := range commands {
 			found := false
@@ -81,16 +195,17 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"macos-tests", "tooling-tests", "native-tests"} {
+	for _, name := range []string{"macos-tests", "tooling-tests", "native-tests", "native-ui"} {
 		job := workflow.Jobs[name]
 		if job.Timeout != 20 || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 			t.Errorf("%s must keep its 20-minute budget and run every matrix entry", name)
 		}
 	}
 	// The app ships for Apple Silicon and Intel, and no partition may drop out.
-	for _, name := range []string{"macos-tests", "native-tests"} {
+	// macos-tests keeps macOS 15 (the deployment target); native-tests uses macOS 26, whose default Xcode is the pinned build.
+	for name, labels := range map[string][]string{"macos-tests": {"macos-15", "macos-15-intel"}, "native-tests": {"macos-26", "macos-26-intel"}} {
 		job := workflow.Jobs[name]
-		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, []string{"macos-15", "macos-15-intel"}) {
+		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, labels) {
 			t.Errorf("%s must run on both architectures: %s %v", name, job.RunsOn, job.Strategy.Matrix.OS)
 		}
 	}
@@ -279,10 +394,10 @@ func TestNotarizationIsOneNotarytoolPackagingStep(t *testing.T) {
 	}
 	readWorkflow(t, "distribution.yml", &workflow)
 	signing := workflow.Jobs["notarize"]
-	// Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID; notarytool alone runs from Xcode 26.x.
-	if !regexp.MustCompile(`^/Applications/Xcode_26(\.[0-9]+)*\.app/Contents/Developer$`).MatchString(signing.Env["NOTARY_DEVELOPER_DIR"]) ||
-		signing.Env["NOTARY_DEVELOPER_DIR"] == signing.Env["DEVELOPER_DIR"] || signing.Env["EXPECTED_NOTARYTOOL_VERSION"] != "1.1.0" {
-		t.Fatalf("notarytool must run from a pinned Xcode 26.x, separate from the build Xcode: %v", signing.Env)
+	// Xcode 16.4's notarytool 1.0.0 (38) traps before returning an ID; the build Xcode's own notarytool must be 1.1.0 or newer.
+	if !regexp.MustCompile(`^/Applications/Xcode_26(\.[0-9]+)*\.app/Contents/Developer$`).MatchString(signing.Env["DEVELOPER_DIR"]) ||
+		signing.Env["MINIMUM_NOTARYTOOL_VERSION"] != "1.1.0" || signing.Env["NOTARY_DEVELOPER_DIR"] != "" {
+		t.Fatalf("notarytool must come from the pinned Xcode 26.x build Xcode, with no separate pin: %v", signing.Env)
 	}
 	if signing.If != "" || signing.Environment != "apple-signing" || signing.Permissions["actions"] != "read" {
 		t.Fatal("signing must keep the protected validated-source dependency and read-only artifact access")

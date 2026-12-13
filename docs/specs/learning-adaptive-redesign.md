@@ -435,7 +435,7 @@ The learning identity's incidental environment prefixes (`profiles_identity.go:4
 
 ### 9.1 Shell and toolchain
 
-The app stays AppKit-hosted SwiftUI built with plain `xcrun swiftc` (`native/build-library.sh`, `native/build.sh`): Swift 6, deployment target macOS 15, no Xcode project and no asset catalogs. CI and distribution build with Xcode 16.4, which has the macOS 15 SDK. The shell therefore uses `NSVisualEffectView` and SwiftUI materials. Liquid Glass waits for a toolchain bump (section 14).
+The app stays AppKit-hosted SwiftUI built with plain `xcrun swiftc` (`native/build-library.sh`, `native/build.sh`): Swift 6, deployment target macOS 15, no Xcode project and no asset catalogs. CI and distribution built with Xcode 16.4, which has the macOS 15 SDK. The shell therefore uses `NSVisualEffectView` and SwiftUI materials. Liquid Glass waited for a toolchain bump (section 14). Update (2026-12-13): CI and distribution now build with Xcode 26.6 and still target macOS 15; the SDK adopts Liquid Glass chrome automatically, and explicit adoption is a separate decision.
 
 One main window replaces the queue, learning, updates, integration and remote windows.
 
@@ -871,7 +871,7 @@ Resolved by the manager after the advisor review:
 2. **No adaptive ceiling.** The owner overruled the ceiling. Extras have no fixed upper bound. They start only when every check in section 5.6 holds: the job is confident, its margined peak fits the remaining RAM and CPU headroom after the active jobs' predicted peaks, every active job that is not confident is measured, and the swap brake is released. Every extra that fits starts in the same interval, each reserving its whole margined peak before the next is judged.
 3. **The floor wins over headroom.** R5 ("keep 10% free at all times") and R11 ("at least the limit in parallel") conflict when the floor jobs alone breach the headroom, or the Mac is under critical pressure. The floor behaves as fixed mode and keeps running. Headroom and the swap brake govern only extras. The status pill, panel and System section show "Running over headroom" and the brake and pressure state, and the advisor recommends a lower limit when queue jobs cause it.
 4. **MCP is cut.** The read-only CLI surface (section 8.6) serves every harness that can run a shell.
-5. **Materials now, Liquid Glass later**, after a toolchain bump past Xcode 16.4.
+5. **Materials now, Liquid Glass later**, after a toolchain bump past Xcode 16.4. Update (2026-12-13): the bump to Xcode 26.6 has landed; explicit Liquid Glass styling is still undecided.
 6. **The assist report is pseudonymous by default**, covering project names, group labels and workload titles, with one per-run toggle.
 7. **Optional cuts are accepted**: no web drag and drop (buttons instead), no drag-to-split-by, no `{promptFile}` argument, no read and write byte columns, and no first-frame cache.
 8. **No auto-apply.** The advisor identifies and suggests; the limit changes only by an operator action.

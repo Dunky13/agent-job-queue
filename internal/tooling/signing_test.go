@@ -111,7 +111,6 @@ func TestMacOSSigningRejectsIncompleteConfigurationBeforeBuild(t *testing.T) {
 		{"mixed credentials", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_ISSUER_ID=00000000-0000-0000-0000-000000000001"}},
 		{"orphan Keychain", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN=missing.keychain-db"}},
 		{"unreadable Keychain", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_KEYCHAIN=missing.keychain-db"}},
-		{"missing notarization Xcode", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_DEVELOPER_DIR=/missing/Xcode.app/Contents/Developer"}},
 		{"invalid timeout", []string{"SIGNING_MODE=developer-id", identity, "APPLE_TEAM_ID=" + signingTestTeam, "NOTARY_KEYCHAIN_PROFILE=fixture", "NOTARY_TIMEOUT=0m"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -186,15 +185,11 @@ func newSigningFixture(t *testing.T) signingFixture {
 		t.Fatal(err)
 	}
 	events := filepath.Join(root, "events")
-	notaryXcode := filepath.Join(root, "Xcode_26.3.app/Contents/Developer")
-	if err := os.MkdirAll(notaryXcode, 0700); err != nil {
-		t.Fatal(err)
-	}
 	return signingFixture{
 		script: script, root: root, app: app, destination: filepath.Join(root, "public assets"), events: events,
 		environment: signingTestEnvironment("PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+tmp,
 			"SIGNING_TEST_EVENTS="+events, "SIGNING_TEST_FAILURE=", "SIGNING_TEST_TEAM="+signingTestTeam,
-			"DEVELOPER_DIR="+filepath.Join(root, "Xcode_16.4.app/Contents/Developer"), "NOTARY_DEVELOPER_DIR="+notaryXcode),
+			"DEVELOPER_DIR="+filepath.Join(root, "Xcode_26.6.app/Contents/Developer")),
 	}
 }
 
@@ -800,11 +795,6 @@ case "$tool" in
     fi
     ;;
   xcrun)
-    # Only notarytool runs from the notarization Xcode; stapling keeps the build Xcode.
-    case "$1" in
-      notarytool) [[ ${DEVELOPER_DIR:-} == "${NOTARY_DEVELOPER_DIR:-}" ]] || exit 98;;
-      stapler) [[ -z ${NOTARY_DEVELOPER_DIR:-} || ${DEVELOPER_DIR:-} != "$NOTARY_DEVELOPER_DIR" ]] || exit 98;;
-    esac
     case "$1:$2" in
       notarytool:history) [[ $failure != notary-auth ]] || exit 24;;
       notarytool:submit)

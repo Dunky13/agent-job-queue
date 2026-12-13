@@ -28,6 +28,7 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task { @MainActor in
             do {
+                _ = try await warmIconServices(fixture: "Resume UI fixture")
                 try await verify()
                 NSApp.terminate(nil)
             } catch {

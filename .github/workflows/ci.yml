@@ -216,15 +216,91 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [macos-26, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      EXPECTED_XCODE_VERSION: '26.6'
+      EXPECTED_XCODE_BUILD: 17F113
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # apple-toolchain.sh records the Go version, so Go must be on PATH.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-native-tests-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-native-tests-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-native-tests-
+      - name: Verify the selected Xcode
+        run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
       - name: Native regression tests
         run: bash scripts/test-native.sh
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # Eleven fixture processes each wait for IconServices on a fresh start, so this has its own 20-minute budget.
+  native-ui:
+    name: Native UI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            developer_dir: /Applications/Xcode_26.6.app/Contents/Developer
+            xcode_version: '26.6'
+            xcode_build: 17F113
+          # macos-26-intel's IconServices agent never answers, so Intel UI tests use macOS 15 Intel with Xcode 26.3.
+          - os: macos-15-intel
+            developer_dir: /Applications/Xcode_26.3.app/Contents/Developer
+            xcode_version: '26.3'
+            xcode_build: 17C529
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: ${{ matrix.developer_dir }}
+      EXPECTED_XCODE_VERSION: ${{ matrix.xcode_version }}
+      EXPECTED_XCODE_BUILD: ${{ matrix.xcode_build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # apple-toolchain.sh records the Go version, so Go must be on PATH.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-native-ui-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-native-ui-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-native-ui-
+      - name: Verify the selected Xcode
+        run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
+      # A cold IconServices agent blocks every NSAlert's main thread; fail early and clearly instead.
+      - name: Wait for the IconServices agent
+        run: bash native/tests/wait-for-icon-services.sh 300
       - name: Resume control graphical regressions
         id: resume-ui
         run: bash native/tests/run-resume-ui-tests.sh "$RUNNER_TEMP/resume-ui"
@@ -247,8 +323,17 @@ jobs:
           path: |
             ${{ runner.temp }}/bootstrap-ui/**/*.png
             ${{ runner.temp }}/bootstrap-ui/**/verification.json
+            ${{ runner.temp }}/bootstrap-ui/**/stall-sample.txt
           if-no-files-found: error
           retention-days: 14
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   web-tests:
     name: Web tests
@@ -293,12 +378,13 @@ jobs:
 
   app:
     name: Universal app
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-      EXPECTED_XCODE_VERSION: '16.4'
-      EXPECTED_XCODE_BUILD: 16F6
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      EXPECTED_XCODE_VERSION: '26.6'
+      EXPECTED_XCODE_BUILD: 17F113
+      MINIMUM_NOTARYTOOL_VERSION: '1.1.0'
     outputs:
       artifact_name: ${{ steps.artifact-name.outputs.name }}
     steps:
@@ -360,9 +446,53 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  # The app is built on macOS 26 but targets macOS 15, so launch the built archive there.
+  app-macos-15:
+    name: Packaged app on macOS 15 (${{ matrix.os }})
+    needs: [app]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Only main pushes save, and each job keeps exactly what it compiled.
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-app-macos-15-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-app-macos-15-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-app-macos-15-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.app.outputs.artifact_name }}
+          path: dist
+      - name: Verify the packaged app, queue and HTTPS runtime
+        run: scripts/test-installer.sh "dist/Agent-Queue-$(cat VERSION)-universal.zip"
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   ci-required:
     name: ci-required
-    needs: [commit-policy, lint, vulnerability-check, macos-tests, tooling-tests, native-tests, web-tests, app]
+    needs: [commit-policy, lint, vulnerability-check, macos-tests, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

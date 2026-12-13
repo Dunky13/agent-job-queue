@@ -12,7 +12,7 @@ The decision (D3):
 - **Menu bar.** The status item opens a compact, non-activating `NSPanel` built from the same components. Its gear is a button that opens Settings, never a menu.
 - **Click rule.** Every list follows one rule: a row click opens detail, and actions are trailing buttons, context menu items and keys.
 - **Dashboard.** The web dashboard mirrors the same four sections, copy and click rule.
-- **Toolchain.** It stays plain `swiftc` with macOS 15 as the target, and visuals use what the pinned Xcode 16.4 SDK offers.
+- **Toolchain.** It stays plain `swiftc` with macOS 15 as the target, and visuals use what the pinned Xcode SDK offers (Xcode 26.6 since the toolchain bump; the SDK adopts Liquid Glass chrome automatically, and the owner reviews it).
 
 The details are in the [spec](../specs/learning-adaptive-redesign.md#9-ui-r7-r8-r15-to-r17-r20-to-r23-d3).
 
@@ -22,7 +22,7 @@ The details are in the [spec](../specs/learning-adaptive-redesign.md#9-ui-r7-r8-
 - The app shows a Dock icon only while the main window is open. Switching to `.regular` is followed by an explicit activation and `makeKeyAndOrderFront`, because the policy switch alone does not bring the window forward. A reopen from Finder shows the window, and a login launch stays menu-bar-only.
 - Acceptance includes an owner walkthrough of the first shell build.
 - Shared tokens and components (`native/Components/`) and matching CSS custom properties keep the native app and dashboard consistent. The app-level code lives in `native/Shell/`, because `native/App/` would collide with the entry point directory `native/app/` on a case-insensitive volume.
-- Liquid Glass waits for a toolchain bump past Xcode 16.4.
+- Liquid Glass waited for a toolchain bump past Xcode 16.4. Update (2026-12-13): CI and distribution now build with Xcode 26.6, so the SDK adopts Liquid Glass chrome automatically; explicit Liquid Glass styling is a separate decision after an owner review.
 - The web dashboard uses buttons rather than drag and drop for merge and split.
 - The setup diagnostic window stays separate because it runs before the queue exists.
 - Assist configuration and Ask agent are absent from the dashboard by design ([ADR 0007](0007-agent-assist-through-harness-command.md)).

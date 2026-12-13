@@ -21,6 +21,17 @@ final class BootstrapFixtureApplication: NSApplication {
     }
 }
 
+// Names the last step reached (a check, a snapshot or a delivered key) for the off-main deadline, which cannot read main-actor state.
+final class BootstrapFixtureProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = "launch"
+    private var mainTurn = "no main-thread turn recorded"
+    func record(_ name: String) { lock.withLock { last = name } }
+    func recordMainTurn(_ state: String) { lock.withLock { mainTurn = state } }
+    var latest: String { lock.withLock { last } }
+    var latestMainTurn: String { lock.withLock { mainTurn } }
+}
+
 // A distinct process with a disposable HOME drives the real delegate and window.
 // Setup is an injected closure; normal startup uses --fixture throughout.
 @MainActor
@@ -30,14 +41,39 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
     private var pictures: [(String, Data)] = []
     private let output: URL
     private let temporary: URL
+    private let progress = BootstrapFixtureProgress()
 
     init(output: URL, temporary: URL) { self.output = output; self.temporary = temporary }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    // Armed once IconServices is ready, so the scenario deadlines never include that OS latency.
+    private func armWatchdogs() {
         let watchdog = Timer(timeInterval: 45, target: self, selector: #selector(timedOut(_:)), userInfo: nil, repeats: false)
         RunLoop.main.add(watchdog, forMode: .common)
+        // The timer above cannot fire while the main thread is blocked (a stuck render or
+        // AppKit wait), so a second deadline off the main thread fails loudly instead.
+        let progress = progress
+        let evidence = output.path
+        // Records what the main thread looked like at its last turn, for when sampling fails.
+        let turns = Timer(timeInterval: 0.25, repeats: true) { [progress] _ in
+            MainActor.assumeIsolated {
+                progress.recordMainTurn("modalWindow=\(NSApp.modalWindow != nil) keyWindow.attachedSheet=\(NSApp.keyWindow?.attachedSheet != nil) runLoopMode=\(RunLoop.main.currentMode?.rawValue ?? "none") uptime=\(Int(ProcessInfo.processInfo.systemUptime))")
+            }
+        }
+        RunLoop.main.add(turns, forMode: .common)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 50) {
+            FileHandle.standardError.write(Data("Bootstrap UI fixture blocked the main thread past its deadline. Last step reached: \(progress.latest). Last main-thread turn: \(progress.latestMainTurn); now uptime=\(Int(ProcessInfo.processInfo.systemUptime))\n".utf8))
+            Self.printStallSample(of: getpid(), evidence: evidence)
+            _exit(EXIT_FAILURE)
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
         Task {
             do {
+                progress.record("warming IconServices")
+                _ = try await warmIconServices(fixture: "Bootstrap UI fixture")
+                progress.record("IconServices ready")
+                armWatchdogs()
                 try await verify(notification)
                 try writeReport()
                 NSApp.terminate(nil)
@@ -51,8 +87,53 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // Samples this process so the blocked main thread's frames reach the log, and keeps the full
+    // capture in the evidence directory. Symbolication on a cold runner takes tens of seconds, so
+    // each tool gets its own wait. Nothing outside this process can end it: the fixture's 45-second
+    // timer lives on the blocked main thread and the step only has the 20-minute job limit.
+    // Tries sudo first (it also works when task_for_pid is restricted; -n fails fast without it).
+    nonisolated private static func printStallSample(of pid: Int32, evidence: String) {
+        let samplePath = evidence + "/stall-sample.txt", spindumpPath = evidence + "/stall-spindump.txt"
+        let sample = [String(pid), "1", "-mayDie", "-file", samplePath]
+        let attempts: [(String, [String], Int, String)] = [
+            ("/usr/bin/sudo", ["-n", "/usr/bin/sample"] + sample, 60, samplePath),
+            ("/usr/bin/sample", sample, 60, samplePath),
+            ("/usr/bin/sudo", ["-n", "/usr/sbin/spindump", String(pid), "1", "-file", spindumpPath], 60, spindumpPath),
+        ]
+        for (tool, arguments, seconds, path) in attempts {
+            try? FileManager.default.removeItem(atPath: path)
+            let said = run(tool, arguments, seconds: seconds)
+            FileHandle.standardError.write(Data("\(tool) \(arguments.prefix(3).joined(separator: " ")): \(said)\n".utf8))
+            if let text = try? String(contentsOfFile: path, encoding: .utf8), !text.isEmpty {
+                FileHandle.standardError.write(Data((text.split(separator: "\n", omittingEmptySubsequences: false).prefix(400).joined(separator: "\n") + "\n").utf8))
+                return
+            }
+        }
+        FileHandle.standardError.write(Data("No stack capture was written.\n".utf8))
+    }
+
+    nonisolated private static func run(_ tool: String, _ arguments: [String], seconds: Int) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        let log = Pipe()
+        process.standardOutput = log
+        process.standardError = log
+        guard (try? process.run()) != nil else { return "could not start" }
+        let deadline = Date().addingTimeInterval(TimeInterval(seconds))
+        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if process.isRunning {
+            process.terminate()
+            return "still running after \(seconds) seconds and was stopped"
+        }
+        let output = String(decoding: log.fileHandleForReading.availableData, as: UTF8.self)
+        return "exited \(process.terminationStatus): \(output.split(separator: "\n").prefix(3).joined(separator: " | "))"
+    }
+
     @objc private func timedOut(_ timer: Timer) {
-        try? writeReport(error: "Bootstrap UI fixture exceeded its 45-second deadline.")
+        let reached = progress.latest
+        FileHandle.standardError.write(Data("Bootstrap UI fixture exceeded its 45-second deadline. Last step reached: \(reached)\n".utf8))
+        try? writeReport(error: "Bootstrap UI fixture exceeded its 45-second deadline. Last step reached: \(reached)")
         production?.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         exit(EXIT_FAILURE)
     }
@@ -65,6 +146,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
 
     private func check(_ condition: Bool, _ name: String) throws {
         checks[name] = condition
+        progress.record(name)
         print("\(condition ? "PASS" : "FAIL") \(name)")
         if !condition { throw ClientError.message(name) }
     }
@@ -616,7 +698,14 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) else {
             throw ClientError.message("Could not create the approval fixture event")
         }
-        if !window.performKeyEquivalent(with: enter) { window.sendEvent(enter) }
+        // Deliver on a later main-queue turn. If the alert runs modally instead of as a sheet,
+        // delivery blocks until it is dismissed, and this fixture must still reach its button lookup.
+        progress.record("sending Return to \(window.title)")
+        Task { @MainActor in
+            progress.record("delivering Return to \(window.title): modalWindow=\(NSApp.modalWindow != nil) attachedSheet=\(window.attachedSheet != nil) runLoopMode=\(RunLoop.main.currentMode?.rawValue ?? "none")")
+            if !window.performKeyEquivalent(with: enter) { window.sendEvent(enter) }
+            progress.record("delivered Return to \(window.title)")
+        }
     }
 
     private func alertButton(_ title: String, for window: NSWindow) -> NSButton? {
@@ -630,6 +719,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func snapshot(_ window: NSWindow, name: String) throws {
+        progress.record("rendering snapshot \(name)")
         guard let view = window.contentView else { throw ClientError.message("Fixture window has no content view") }
         view.layoutSubtreeIfNeeded()
         window.displayIfNeeded()

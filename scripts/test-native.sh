@@ -7,21 +7,23 @@ trap 'rm -rf "$temporary"' EXIT
 export AGENT_QUEUE_TEST_LIBRARY="$temporary/library"
 # Every suite also links the pinned Sparkle framework.
 export SPARKLE_DIR=${SPARKLE_DIR:-$(bash "$root/packaging/sparkle/fetch.sh")}
-bash "$root/native/build-library.sh" "$AGENT_QUEUE_TEST_LIBRARY" "$(uname -m)" test
-zsh "$root/native/tests/run-refresh-tests.sh"
-bash "$root/native/tests/run-bootstrap-tests.sh"
-bash "$root/native/tests/run-service-management-tests.sh"
-bash "$root/native/tests/run-supervisor-tests.sh"
-bash "$root/native/tests/build-test.sh" "$temporary/BehaviorTests" "$root/native/tests/BehaviorTests.swift"
-"$temporary/BehaviorTests" --fixture "$root/native/tests/fixtures/queue.json" --verify-confirmation-navigation
-bash "$root/native/tests/build-test.sh" "$temporary/UpdateTests" "$root/native/tests/UpdateTests.swift"
-"$temporary/UpdateTests"
+# Every step runs under a deadline that names it and samples its stacks if it stalls (native/tests/run-with-deadline.sh).
+step() { bash "$root/native/tests/run-with-deadline.sh" "$1" 480 "${@:2}"; }
+step "build library" bash "$root/native/build-library.sh" "$AGENT_QUEUE_TEST_LIBRARY" "$(uname -m)" test
+step "refresh tests" zsh "$root/native/tests/run-refresh-tests.sh"
+step "bootstrap tests" bash "$root/native/tests/run-bootstrap-tests.sh"
+step "service-management tests" bash "$root/native/tests/run-service-management-tests.sh"
+step "supervisor tests" bash "$root/native/tests/run-supervisor-tests.sh"
+step "build BehaviorTests" bash "$root/native/tests/build-test.sh" "$temporary/BehaviorTests" "$root/native/tests/BehaviorTests.swift"
+step "BehaviorTests" "$temporary/BehaviorTests" --fixture "$root/native/tests/fixtures/queue.json" --verify-confirmation-navigation
+step "build UpdateTests" bash "$root/native/tests/build-test.sh" "$temporary/UpdateTests" "$root/native/tests/UpdateTests.swift"
+step "UpdateTests" "$temporary/UpdateTests"
 
-bash "$root/native/tests/build-test.sh" "$temporary/LearningTests" "$root/native/tests/LearningTests.swift"
-"$temporary/LearningTests"
+step "build LearningTests" bash "$root/native/tests/build-test.sh" "$temporary/LearningTests" "$root/native/tests/LearningTests.swift"
+step "LearningTests" "$temporary/LearningTests"
 
-bash "$root/native/tests/build-test.sh" "$temporary/TransportTests" "$root/native/tests/TransportTests.swift"
-"$temporary/TransportTests"
+step "build TransportTests" bash "$root/native/tests/build-test.sh" "$temporary/TransportTests" "$root/native/tests/TransportTests.swift"
+step "TransportTests" "$temporary/TransportTests"
 
-bash "$root/native/tests/build-test.sh" "$temporary/AssistTests" "$root/native/tests/AssistTests.swift"
-"$temporary/AssistTests"
+step "build AssistTests" bash "$root/native/tests/build-test.sh" "$temporary/AssistTests" "$root/native/tests/AssistTests.swift"
+step "AssistTests" "$temporary/AssistTests"
