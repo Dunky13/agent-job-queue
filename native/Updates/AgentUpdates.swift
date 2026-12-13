@@ -351,6 +351,8 @@ final class QueueUpdateGate {
     @discardableResult
     private func serialDrain(_ work: @escaping @Sendable (QueueUpdateDrain) async -> Bool) async -> Bool {
         while let running = drainTask { _ = await running.value }
+        // A run cancelled while it waited, such as by a session that ended, must not drain again behind its release.
+        if Task.isCancelled { return false }
         let drain = drain
         let running = Task {
             let result = await work(drain)
@@ -369,6 +371,8 @@ final class QueueUpdateGate {
                 _ = finish()
                 return
             }
+            // A prepare still in flight when the session ended must not show a refusal after stop() cleared it.
+            if Task.isCancelled { return }
             wait = .refused
             do { try await sleep(Self.retryInterval) } catch { return }
             // A lapsed drain closes again; one lifted on purpose stays open.

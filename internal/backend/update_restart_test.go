@@ -495,3 +495,33 @@ func TestUpdateRestartPrepareRefusalNamesAdoption(t *testing.T) {
 		t.Fatalf("an adoption in progress needs its own message: %v", err)
 	}
 }
+
+// A prepare poll that reaches the daemon after its session was cancelled must not arm the restart again, which
+// would hold dispatch for ten minutes. A new prepare call is a new session and still arms it.
+func TestUpdateRestartLatePrepareAfterCancelDoesNotRearm(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	restartBuildInfo(t, home, 390)
+	d, _, _, _ := corruptedDaemon(t)
+	if result, err := d.control("prepare-restart", Object{"session": "first"}); err != nil || result["ready"] != true || d.restartUntil.IsZero() {
+		t.Fatalf("prepare must arm the restart: %v %v", result, err)
+	}
+	if _, err := d.control("cancel-restart", Object{"session": "first"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := d.control("prepare-restart", Object{"session": "first"})
+	if err != nil || result["ready"] != false || result["cancelled"] != true || !d.restartUntil.IsZero() || fileExistsPath(updateRestartPath(d.g)) {
+		t.Fatalf("a late poll of a cancelled session must not arm the restart: %v %v", result, err)
+	}
+	if result, err = d.control("prepare-restart", Object{"session": "second"}); err != nil || result["ready"] != true || d.restartUntil.IsZero() {
+		t.Fatalf("a new prepare call must still arm the restart: %v %v", result, err)
+	}
+	var ops []string
+	cancelled := func(op string) (Object, error) {
+		ops = append(ops, op)
+		return Object{"ready": false, "cancelled": true}, nil
+	}
+	if code, err := prepareUntilReady(cancelled, time.Minute, io.Discard); code != 1 || err == nil || !strings.Contains(err.Error(), "cancelled") || !slices.Equal(ops, []string{"prepare-restart"}) {
+		t.Fatalf("a cancelled session must end the prepare call without another cancel: %d %v %v", code, err, ops)
+	}
+}

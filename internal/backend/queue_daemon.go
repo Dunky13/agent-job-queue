@@ -190,7 +190,10 @@ type queueDaemon struct {
 	logOutput  io.Writer
 	// restartUntil is set from prepare-restart until cancel or timeout; dispatch is paused meanwhile.
 	restartUntil time.Time
-	adopted      map[int]bool
+	// restartSession names the prepare call that armed the restart; cancelledSession the one a cancel ended,
+	// so a poll of that call that arrives after the cancel cannot arm it again.
+	restartSession, cancelledSession string
+	adopted                          map[int]bool
 }
 
 // queueAnsweredError is an error the daemon itself returned. It refused the
@@ -500,7 +503,7 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		return nil, errors.New("Unknown queue operation")
 	}
 	if op == "prepare-restart" {
-		return d.prepareRestart()
+		return d.prepareRestart(text(p["session"]))
 	}
 	if op == "cancel-restart" {
 		return Object{}, d.cancelRestart()
