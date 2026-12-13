@@ -64,7 +64,7 @@ func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
 	if app["MINIMUM_NOTARYTOOL_VERSION"] != "1.1.0" || app["DEVELOPER_DIR"] == "" || app["EXPECTED_XCODE_VERSION"] == "" || app["EXPECTED_XCODE_BUILD"] == "" {
 		t.Errorf("app must pin Xcode and require notarytool 1.1.0 or newer: %v", app)
 	}
-	for _, name := range []string{"native-tests"} {
+	for _, name := range []string{"native-tests", "native-bootstrap-ui"} {
 		env := ci.Jobs[name].Env
 		for _, key := range []string{"DEVELOPER_DIR", "EXPECTED_XCODE_VERSION", "EXPECTED_XCODE_BUILD"} {
 			if env[key] != app[key] {
@@ -89,26 +89,34 @@ func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
 	}
 }
 
-// A cold IconServices agent blocks every NSAlert, so graphical steps wait for a measured warm-up.
+// A cold IconServices agent blocks every NSAlert, so each job with graphical steps waits for a
+// measured warm-up first. Each job must run its own graphical steps, so the check cannot go vacuous.
 func TestIconServicesWarmUpPrecedesGraphicalSteps(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct{ Steps []struct{ Run string } }
 	}
 	readWorkflow(t, "ci.yml", &workflow)
-	warm, graphical := -1, 0
-	for index, step := range workflow.Jobs["native-tests"].Steps {
-		if strings.Contains(step.Run, "native/tests/wait-for-icon-services.sh") {
-			warm = index
-		}
-		if strings.Contains(step.Run, "scripts/test-native.sh") || strings.Contains(step.Run, "-ui-tests.sh") {
-			graphical++
-			if warm < 0 {
-				t.Errorf("native-tests step %d runs graphical tests before the IconServices warm-up", index)
+	for name, want := range map[string]int{"native-tests": 2, "native-bootstrap-ui": 1} {
+		warm, graphical := -1, 0
+		for index, step := range workflow.Jobs[name].Steps {
+			if strings.Contains(step.Run, "native/tests/wait-for-icon-services.sh") {
+				warm = index
+			}
+			if strings.Contains(step.Run, "scripts/test-native.sh") || strings.Contains(step.Run, "-ui-tests.sh") {
+				graphical++
+				if warm < 0 {
+					t.Errorf("%s step %d runs graphical tests before the IconServices warm-up", name, index)
+				}
 			}
 		}
+		if warm < 0 || graphical != want {
+			t.Errorf("%s needs the IconServices warm-up before its %d graphical steps, found %d", name, want, graphical)
+		}
 	}
-	if warm < 0 || graphical < 3 {
-		t.Errorf("native-tests needs the IconServices warm-up before its %d graphical steps", graphical)
+	for _, step := range workflow.Jobs["native-tests"].Steps {
+		if strings.Contains(step.Run, "run-bootstrap-ui-tests.sh") {
+			t.Error("the bootstrap UI fixtures belong in native-bootstrap-ui, which keeps its own 20-minute budget")
+		}
 	}
 }
 
@@ -169,7 +177,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"macos-tests", "tooling-tests", "native-tests"} {
+	for _, name := range []string{"macos-tests", "tooling-tests", "native-tests", "native-bootstrap-ui"} {
 		job := workflow.Jobs[name]
 		if job.Timeout != 20 || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 			t.Errorf("%s must keep its 20-minute budget and run every matrix entry", name)
@@ -177,7 +185,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	}
 	// The app ships for Apple Silicon and Intel, and no partition may drop out.
 	// macos-tests keeps macOS 15 (the deployment target); native-tests uses macOS 26, whose default Xcode is the pinned build.
-	for name, labels := range map[string][]string{"macos-tests": {"macos-15", "macos-15-intel"}, "native-tests": {"macos-26", "macos-26-intel"}} {
+	for name, labels := range map[string][]string{"macos-tests": {"macos-15", "macos-15-intel"}, "native-tests": {"macos-26", "macos-26-intel"}, "native-bootstrap-ui": {"macos-26", "macos-26-intel"}} {
 		job := workflow.Jobs[name]
 		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, labels) {
 			t.Errorf("%s must run on both architectures: %s %v", name, job.RunsOn, job.Strategy.Matrix.OS)

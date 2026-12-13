@@ -32,9 +32,9 @@ func warmIconServices(seconds: Int) async throws -> Double {
     return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
 }
 
-// macos-26-intel measured 30 to 60 s or more per fresh process for this synchronous
-// ISIconManager XPC call, so each fixture waits up to this long before its first scenario.
-let iconServicesFixtureSeconds = Int(ProcessInfo.processInfo.environment["AGENT_QUEUE_ICON_SERVICES_SECONDS"] ?? "") ?? 180
+// macos-26-intel measured 30 to 60 s or more per fresh process for this synchronous ISIconManager XPC call.
+// Budget at 90 s: bootstrap UI job about 2 min + 11 x 90 s = 18.5 min of 20; native-tests about 10 min + 1 x 90 s.
+let iconServicesFixtureSeconds = Int(ProcessInfo.processInfo.environment["AGENT_QUEUE_ICON_SERVICES_SECONDS"] ?? "") ?? 90
 
 /// The fixtures' readiness wait. It always prints the latency so CI logs show its distribution.
 func warmIconServices(fixture: String) async throws -> Double {
