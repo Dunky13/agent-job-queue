@@ -37,39 +37,10 @@ type Catalog struct {
 	Limit                     int       `json:"limit"`
 	Offset                    int       `json:"offset"`
 	Profiles                  []Profile `json:"profiles"`
-	Revision                  int       `json:"revision"`
-	Total                     int       `json:"total"`
-}
-
-// HierarchyOperation counts one operation inside a project row.
-type HierarchyOperation struct {
-	GroupCount    int    `json:"groupCount"`
-	Operation     string `json:"operation"`
-	RunCount      int    `json:"runCount"`
-	WorkloadCount int    `json:"workloadCount"`
-}
-
-// HierarchyProject is one project row. ProjectCount is set only on the
-// collapsed other-projects row, as the number of projects it folds.
-type HierarchyProject struct {
-	Collapsed     bool                 `json:"collapsed"`
-	GroupCount    int                  `json:"groupCount"`
-	Operations    []HierarchyOperation `json:"operations"`
-	Project       string               `json:"project"`
-	ProjectCount  int                  `json:"projectCount,omitempty"`
-	RunCount      int                  `json:"runCount"`
-	WorkloadCount int                  `json:"workloadCount"`
-}
-
-// Hierarchy lists projects with their operations, busiest first. Total counts
-// the projects before the limit truncates the rows.
-type Hierarchy struct {
-	ControllerAppliedRevision *int               `json:"controllerAppliedRevision"`
-	ControllerStatus          string             `json:"controllerStatus"`
-	Limit                     int                `json:"limit"`
-	Projects                  []HierarchyProject `json:"projects"`
-	Revision                  int                `json:"revision"`
-	Total                     int                `json:"total"`
+	// Projects names every project, whatever the page or filters.
+	Projects []string `json:"projects"`
+	Revision int      `json:"revision"`
+	Total    int      `json:"total"`
 }
 
 // Measurements are one workload's history, as in a member row.

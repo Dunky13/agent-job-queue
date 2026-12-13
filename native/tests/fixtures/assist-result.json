@@ -44,6 +44,16 @@
       "kind": "note",
       "rationale": "Close tabs.",
       "title": "\u003cb\u003eBrowser\u003c/b\u003e"
+    },
+    {
+      "feature": "script:script-1",
+      "groups": [
+        "g1"
+      ],
+      "kind": "pin",
+      "pin": "significant",
+      "rationale": "Uses more memory.",
+      "title": "Size apart"
     }
   ],
   "summary": "Two groups look alike.",

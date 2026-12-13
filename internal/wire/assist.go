@@ -79,11 +79,13 @@ type AssistWorkload struct {
 // AssistPrepared is what the app needs for one Ask agent: the exact prompt the
 // harness gets on stdin, the exact command, and the short ids mapped back to
 // real ones, with real names so the app can say what Apply changes. The mapping
-// and Machine never leave the Mac outside the prompt. Runners lists every runner with
+// and Machine never leave the Mac outside the prompt. Features maps the
+// pseudonyms of script and flag features back to real ones. Runners lists every runner with
 // an assist command; Runner is the chosen one. Preset is false for a command
 // the user configured.
 type AssistPrepared struct {
 	Command   []string                  `json:"command"`
+	Features  map[string]string         `json:"features"`
 	Groups    map[string]AssistTarget   `json:"groups"`
 	Machine   AssistMachine             `json:"machine"`
 	Preset    bool                      `json:"preset"`
@@ -125,6 +127,7 @@ type AssistWorkItem struct {
 //   - label: groups [group] and label;
 //   - limit: limit;
 //   - headroom: memoryPercent, cpuPercent or both;
+//   - pin: groups [group], feature and pin ("significant" or "ignored");
 //   - note: nothing else. A note is display-only.
 type AssistResult struct {
 	Suggestions []AssistSuggestion `json:"suggestions"`
@@ -135,11 +138,13 @@ type AssistResult struct {
 // AssistSuggestion is one suggested change, applied only by an operator click.
 type AssistSuggestion struct {
 	CPUPercent    int      `json:"cpuPercent,omitempty"`
+	Feature       string   `json:"feature,omitempty"`
 	Groups        []string `json:"groups,omitempty"`
 	Kind          string   `json:"kind"`
 	Label         string   `json:"label,omitempty"`
 	Limit         int      `json:"limit,omitempty"`
 	MemoryPercent int      `json:"memoryPercent,omitempty"`
+	Pin           string   `json:"pin,omitempty"`
 	Rationale     string   `json:"rationale"`
 	Title         string   `json:"title"`
 	Workload      string   `json:"workload,omitempty"`

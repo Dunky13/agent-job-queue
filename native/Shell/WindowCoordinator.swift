@@ -258,7 +258,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         if let profileID {
-            if learningStore.catalog != nil || learningStore.hierarchy != nil {
+            if learningStore.catalog != nil {
                 learningStore.select(profileID)
             } else {
                 Task {

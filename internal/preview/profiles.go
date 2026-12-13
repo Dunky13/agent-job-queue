@@ -90,7 +90,7 @@ func options(arguments []string) map[string]string {
 	for index := 0; index < len(arguments); index++ {
 		switch name := arguments[index]; name {
 		case "--json":
-		case "--significant", "--hierarchy", "--other-projects":
+		case "--significant":
 			result[name] = "true"
 		default:
 			if index+1 < len(arguments) {

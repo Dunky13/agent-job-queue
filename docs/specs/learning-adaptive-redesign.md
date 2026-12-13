@@ -87,11 +87,11 @@ Each `Profile` also summarizes what is measured on this Mac: `confidence`, the b
 **Features** are derived at submission by `profileFeatures` (`internal/backend/profiles_features.go`) from the command, its directory and its tool. `MakeDescription` writes them to the job's private metadata file, and the controller stores them with the finalized run. The workload identity file keeps its three keys, because a daemon from an earlier build rejects any other shape while it adopts jobs (section 10.3). `env` and `fnm` wrappers are unwrapped first.
 
 - `flag:<name>` for each flag, with its value dropped. A double-dash name matches `[A-Za-z0-9][A-Za-z0-9-]{0,39}`; a single dash takes one letter, so a value glued to a short flag (`-phunter`, `-uroot`) is never stored. Only `go` also keeps a single-dash lowercase word (`-race`). Worker-count flags are removed. At most 16. A program's own command line is not read: parsing stops after the package of `go run`, and after `-args` or `--` for `go`.
-- `scope:subset` when a positional argument names an existing path below the workload directory (a Go `/...` suffix and a pytest `::` selector are ignored), else `scope:all`. A leading subcommand or program word (`go test`, `npm run x`, `bash x.sh`) is not a path, and neither is the value of a known value flag such as `-o` or `--config`. `make` and `just` positionals are targets, never paths. A bare test runner (`vitest`, `jest`, `mocha`, `ava`, `playwright`) is classified as JavaScript, so `npm test` and `vitest path` share a group. An inline shell program yields no features of its own.
+- `scope:subset` when a positional argument of a Go, JavaScript or Python run names an existing path below the workload directory (a Go `/...` suffix and a pytest `::` selector are ignored), else `scope:all`. Other tools get no scope feature: their positionals are tasks, targets, images or test names. A leading subcommand or program word (`go test`, `npm run x`, `python -m x`) is not a path, and neither is the value of a known value flag such as `-o`, `-tags` or `--filter`. A bare test runner (`vitest`, `jest`, `mocha`, `ava`, `playwright`) is classified as JavaScript, so `npm test` and `vitest path` share a group. An inline shell program yields no features of its own.
 - `script:<name>` for `npm|pnpm|yarn|bun test|start|run <name>`, for each `make` target and for the `just` recipe, when it matches `[A-Za-z0-9:_.-]{1,40}`. Only the first positional after `just` is read, because recipe parameters can be secrets; a `make VAR=value` argument is skipped whole.
-- `cache:cold` or `cache:warm`. **Cold** when the command has `--no-cache`, `--force`, `--clean` or `-count=1`, or when its tool keeps a build cache in the workload directory and none exists. **Warm** when one exists. No cache feature otherwise. The directories are `node_modules`, `.next` and `.turbo` for JavaScript, `.venv` and `.pytest_cache` for Python, `target` for cargo and `.build` for Swift. Go's build cache is global. Cargo incremental compilation is not detected: a warm `target` says nothing about how much is rebuilt. Settings that change it, such as `CARGO_INCREMENTAL` or a manifest, make separate variants, so exact estimates stay separate.
+- `cache:cold` or `cache:warm`. **Cold** when the command has `--no-cache`, `--no-build-cache`, `--rerun-tasks`, `--skip-nx-cache`, `--force`, `--clean`, `make -B`, `go -a` or `-count=1`, or when its tool keeps a build cache and none exists between the workload directory and the repository root. **Warm** when one exists. No cache feature otherwise. The directories are `.next` and `.turbo` for JavaScript (absent means cold only with `turbo.json` or a Next config), `.pytest_cache` for Python, `target` for cargo and `.build` for Swift. Dependency folders are not build caches. Go's build cache is global, so Go has no warm state. Cargo incremental compilation is not detected: a warm `target` says nothing about how much is rebuilt. Settings that change it, such as `CARGO_INCREMENTAL` or a manifest, make separate variants, so exact estimates stay separate.
 
-**Manual edits** reuse the existing revision-checked mutations: rename and edit minimums, merge and combine, split a workload out, and reset. One is new: `profiles significance <group>`, which reads `{"revision":N,"feature":"flag:-race","pin":"significant"|"ignored"|null}` from stdin, pins a feature over detection, or clears the pin with `null`. A group that is merged away loses its pins.
+**Manual edits** reuse the existing revision-checked mutations: rename and edit minimums, merge and combine, split a workload out, and reset. One is new: `profiles significance <group>`, which reads `{"revision":N,"feature":"flag:-race","pin":"significant"|"ignored"|null}` from stdin, pins a feature over detection, or clears the pin with `null`. A new pin needs a run in the group that carries the feature. A group that is merged away loses its pins, and a split or combine drops the pins only the moved workloads carried.
 
 ### 3.4 Parameter significance (R10)
 
@@ -359,7 +359,7 @@ Nothing is sent without that click, every time. The app starts the harness itsel
 
 ### 8.4 Output contract
 
-The harness must print one JSON object, optionally inside a fenced `json` block; the last such block wins. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes it strictly into `wire.AssistResult`, with unknown fields and trailing data refused:
+The harness is asked for one JSON object. It may be bare or in a code fence, with text around it; with fences, the last block holding an object wins, and without them the answer must hold exactly one object. The app writes the answer to a private file and `agent-heavy assist parse FILE --json` decodes that object strictly into `wire.AssistResult`, with unknown fields refused and empty arrays treated as absent:
 
 ```json
 {
@@ -367,7 +367,7 @@ The harness must print one JSON object, optionally inside a fenced `json` block;
   "summary": "plain text, at most 2000 characters",
   "suggestions": [
     {
-      "kind": "merge | split | label | limit | headroom | note",
+      "kind": "merge | split | label | limit | headroom | pin | note",
       "title": "at most 120 characters, one line",
       "rationale": "1 to 1000 characters",
       "groups": ["g1", "g2"],
@@ -375,14 +375,16 @@ The harness must print one JSON object, optionally inside a fenced `json` block;
       "label": "Go tests",
       "limit": 2,
       "memoryPercent": 25,
-      "cpuPercent": 15
+      "cpuPercent": 15,
+      "feature": "flag:-race",
+      "pin": "significant"
     }
   ]
 }
 ```
 
 - At most 20 suggestions.
-- Each kind carries exactly its own fields: merge `groups` [from, into]; split `groups` [group] and `workload`; label `groups` [group] and `label`; limit `limit` (1 to 8); headroom `memoryPercent`, `cpuPercent` or both (5 to 50); note nothing else.
+- Each kind carries exactly its own fields: merge `groups` [from, into]; split `groups` [group] and `workload`; label `groups` [group] and `label`; limit `limit` (1 to 8); headroom `memoryPercent`, `cpuPercent` or both (5 to 50); pin `groups` [group], `feature` and `pin` (`significant` or `ignored`); note nothing else.
 - Ids must have the short-id form. They map back to real ids only inside the app, through the `assist prepare` result; an id the report did not hold cannot be applied.
 - A `note` is display-only.
 - Invalid output is shown as an error, with the first 2 KiB of the raw answer as plain text. Nothing is applied or stored.
@@ -395,7 +397,8 @@ Each valid suggestion shows its source (the harness name) and, unless it is a no
 - split: `profiles split GROUP` with `{revision, family}`;
 - label: `profiles edit GROUP` with `{revision, label}` and the group's current floors;
 - limit: `agent-heavy limit N`;
-- headroom: `agent-heavy settings set headroom.memory|headroom.cpu PERCENT`.
+- headroom: `agent-heavy settings set headroom.memory|headroom.cpu PERCENT`;
+- pin: `profiles significance GROUP` with `{revision, feature, pin}`. A pseudonymised script or flag feature maps back to the real one through the `features` map of `assist prepare`.
 
 Learning changes carry the report's revision, so a change made elsewhere since the report refuses as stale. The sheet advances its revision only when a response shows exactly its own change (revision plus one). Each suggestion is applied by its own click and once; there is no apply-all. The phone dashboard shows no suggestions and applies none.
 
@@ -494,7 +497,7 @@ The inspector shows the existing `JobDetail`: the command summary, timing, predi
 
 ### 9.4 Learning section (R7, R16)
 
-**Filter bar.** A search field (applied on Return) beside a **Significant** toggle, and menus for project, tool and confidence below it. Each maps to a catalog option from PR 3b (`agent-heavy profiles list --query --project --tool --confidence --significant`), they combine, and changing one lists the first page and keeps the open group. The project menu lists the overview's named projects (`profiles list --hierarchy`); smaller projects are found by search. The project, operation and group drill-down is gone: the filters replace it.
+**Filter bar.** A search field (applied on Return) beside a **Significant** toggle, and menus for project, tool and confidence below it. Each maps to a catalog option from PR 3b (`agent-heavy profiles list --query --project --tool --confidence --significant`), they combine, and changing one lists the first page and keeps the open group. The project menu lists every project, from the catalog's `projects`. The project, operation and group drill-down is gone: the filters replace it.
 
 **List.** One row per workload group (`LearningGroupRow`): its name and confidence word, its tags as chips (project, tool, operation, then each significant parameter as an accented chip with a neutral weight marker, never a warning sign), and its runs, incomplete runs, peak memory and CPU and the date of its last run. Rows follow the click rule: a row click opens the group in the inspector; the trailing button adds it to or removes it from the merge selection; the context menu has the same actions and **Merge Selection into This Group…**. Command-click is the keyboard-and-mouse shortcut for the trailing button. Paging is below the list.
 
@@ -645,9 +648,9 @@ ADR 0005 records these rules, and review enforces them.
 
 `internal/wire/status.go` and `TestStatusContractGolden` are the pattern. PR 1a extends it:
 
-- **Types.** `internal/wire/learning.go` defines the catalog, hierarchy, group detail, member page and regroup preview types.
+- **Types.** `internal/wire/learning.go` defines the catalog, group detail, member page and regroup preview types.
 - **Producers.** The `Object` construction in `profiles_learning.go:108`, `profiles_regroup.go:207` and `learning.go:198` moves to those types. `internal/preview/preview.go` emits them instead of its `map[string]any` fake.
-- **Golden test.** `TestLearningContractGolden` writes `native/tests/fixtures/learning-{catalog,hierarchy,detail,members,regroup}.json` and supports `-update`.
+- **Golden test.** `TestLearningContractGolden` writes `native/tests/fixtures/learning-{catalog,detail,members,regroup}.json` and supports `-update`.
 - **Characterization.** Before the refactor, the current CLI output is captured as characterization fixtures. The typed output must match them after canonicalisation: both sides are parsed, object keys sorted and numbers normalised, then compared as values. Field order and number formatting may differ; any difference in keys, types or values fails.
 - **Swift.** `native/tests/LearningTests.swift` decodes every fixture into the Swift types and asserts that the decoded-and-re-encoded key set equals the fixture's key set.
 - **JS.** `remote/static/schema.test.mjs` parses every fixture with `.strict()` Zod schemas.

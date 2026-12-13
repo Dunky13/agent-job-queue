@@ -24,6 +24,8 @@ private struct Payload: Decodable {
     let targetId: String?
     let family: String?
     let label: String?
+    let feature: String?
+    let pin: String?
 }
 
 @MainActor
@@ -49,7 +51,7 @@ struct AssistTests {
         try check(prepared.command.contains("--tools") && prepared.command[prepared.command.firstIndex(of: "--tools")! + 1].isEmpty, "the no-tools flag decodes")
         try check(prepared.groups.count == 3 && prepared.workloads["w1"]?.group == "g1", "short id maps decode")
         try check(prepared.prompt.contains("\"group-1\"") && !prepared.prompt.contains("LABELSECRET"), "the prompt is pseudonymised")
-        try check(result.version == 1 && result.suggestions.map(\.kind) == ["merge", "split", "label", "limit", "headroom", "note"], "suggestion kinds decode")
+        try check(result.version == 1 && result.suggestions.map(\.kind) == ["merge", "split", "label", "limit", "headroom", "note", "pin"], "suggestion kinds decode")
         try check(result.suggestions[4].memoryPercent == 25 && result.suggestions[4].cpuPercent == 15 && result.suggestions[1].workload == "w1", "suggestion fields decode")
         // An unknown kind decodes, but maps to no operation.
         let unknown = try JSONDecoder().decode(AssistSuggestion.self, from: Data(#"{"kind":"shell","title":"T","rationale":"R"}"#.utf8))
@@ -79,13 +81,24 @@ struct AssistTests {
         try check(headroom == [.init(arguments: ["settings", "set", "headroom.memory", "25"]), .init(arguments: ["settings", "set", "headroom.cpu", "15"])],
               "headroom maps to settings set for each given percent")
         try check((try? AssistApply.commands(result.suggestions[5], prepared: prepared, revision: revision)) == nil, "a note applies nothing")
+        // A pseudonymised feature maps back to the real one before it is pinned.
+        let real = prepared.features["script:script-1"]!
+        let pin = try AssistApply.commands(result.suggestions[6], prepared: prepared, revision: revision)
+        let pinPayload = try payload(pin[0])
+        try check(pin.count == 1 && pin[0].arguments == ["profiles", "significance", g1.id, "--json"] && pinPayload.revision == revision
+              && pinPayload.feature == real && pinPayload.pin == "significant", "pin maps to profiles significance")
+        try check(try AssistApply.effect(result.suggestions[6], prepared: prepared) == "Pin \(real) as significant for ‘\(g1.label)’ (\(g1.project))",
+              "pin effect names the real feature")
+        var verdict = result.suggestions[6]
+        verdict.pin = "sometimes"
+        try check((try? AssistApply.commands(verdict, prepared: prepared, revision: revision)) == nil, "an unknown pin applies nothing")
         // The card says what changes in the report's real names, never the harness's title.
         let effects = result.suggestions.map { try? AssistApply.effect($0, prepared: prepared) }
         let w1 = prepared.workloads["w1"]!.label
         try check(effects[0] == "Merge ‘\(g1.label)’ (\(g1.project)) into ‘\(g2.label)’ (\(g2.project))", "merge effect: \(effects[0] ?? "nil")")
         try check(effects[1] == "Split ‘\(w1)’ out of ‘\(g1.label)’ (\(g1.project))", "split effect: \(effects[1] ?? "nil")")
         try check(effects[2] == "Rename ‘\(g3.label)’ (\(g3.project)) to ‘Go tests’", "label effect: \(effects[2] ?? "nil")")
-        try check(effects[3] == "Limit 3 → 2" && effects[4] == "Headroom memory 20% → 25%, CPU 10% → 15%" && effects[5] == nil, "settings effects: \(effects)")
+        try check(effects[3] == "Limit 3 → 2" && effects[4] == "Headroom memory 20% → 25%, CPU 10% → 15%" && effects[5] == nil && effects[6] != nil, "settings effects: \(effects)")
         try check(AssistApply.confirmation(result.suggestions[0], prepared: prepared)?.action == "Share learning"
               && AssistApply.confirmation(result.suggestions[1], prepared: prepared)?.message.contains(w1) == true
               && AssistApply.confirmation(result.suggestions[2], prepared: prepared) == nil, "merge and split confirm as in Learning")

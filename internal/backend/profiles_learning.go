@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
@@ -127,13 +128,12 @@ func profileSummary(profile Object, group *profileGroup) (wire.Profile, error) {
 	return summary, nil
 }
 
-// ProfileFilter narrows the catalog before paging. OtherProjects selects the
-// projects the hierarchy collapses; it cannot be combined with Project.
+// ProfileFilter narrows the catalog before paging.
 // Significant keeps groups with a significant feature. Machine is not a filter:
 // it is the Mac that confidence and features are measured on.
 type ProfileFilter struct {
 	Project, Operation, Tool, Confidence, Machine string
-	OtherProjects, Significant                    bool
+	Significant                                   bool
 }
 
 var profileConfidences = []string{"unknown", "low", "medium", "high"}
@@ -196,14 +196,11 @@ func (f ProfileFilter) validate() error {
 	if f.Confidence != "" && !containsString(profileConfidences, f.Confidence) {
 		return fmt.Errorf("Invalid workload confidence filter")
 	}
-	if f.OtherProjects && f.Project != "" {
-		return fmt.Errorf("Choose a project or the other projects, not both")
-	}
 	return nil
 }
 
 func (f ProfileFilter) any() bool {
-	return f.Project != "" || f.Operation != "" || f.Tool != "" || f.Confidence != "" || f.Significant || f.OtherProjects
+	return f.Project != "" || f.Operation != "" || f.Tool != "" || f.Confidence != "" || f.Significant
 }
 
 // profileProject is the group's display name: its most common member project.
@@ -253,7 +250,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 	if e := filter.validate(); e != nil {
 		return wire.Catalog{}, e
 	}
-	result := wire.Catalog{Profiles: []wire.Profile{}, Offset: offset, Limit: limit}
+	result := wire.Catalog{Profiles: []wire.Profile{}, Projects: []string{}, Offset: offset, Limit: limit}
 	if s.empty {
 		return result, nil
 	}
@@ -267,7 +264,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			return e
 		}
 		all := []wire.Profile{}
-		memberProjects := map[string][]string{}
+		memberNames := map[string][]string{}
 		for id, profile := range profiles {
 			summary, e := profileSummary(profile, groups[id])
 			if e != nil {
@@ -278,26 +275,30 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			}
 			all = append(all, summary)
 			for _, member := range groups[id].members {
-				memberProjects[id] = append(memberProjects[id], profileFold(text(member["project"])))
+				memberNames[id] = append(memberNames[id], profileFold(text(member["project"])), profileFold(text(member["title"])))
 			}
 		}
-		collapsed := map[string]bool{}
-		if filter.OtherProjects {
-			collapsed = profileCollapsedProjects(profileProjectTotals(all))
+		projects := []string{}
+		for _, summary := range all {
+			projects = append(projects, summary.Project)
 		}
+		slices.SortFunc(projects, func(a, b string) int {
+			return cmp.Or(strings.Compare(profileFold(a), profileFold(b)), strings.Compare(a, b))
+		})
+		projects = slices.Compact(projects)
 		entries := []wire.Profile{}
 		needle := strings.TrimSpace(profileFold(query))
 		for _, summary := range all {
 			id := summary.ID
-			if filter.Project != "" && summary.Project != filter.Project || filter.Operation != "" && summary.Operation != filter.Operation || filter.OtherProjects && !collapsed[summary.Project] || filter.Tool != "" && summary.Tool != filter.Tool || filter.Confidence != "" && summary.Confidence != filter.Confidence || filter.Significant && len(summary.SignificantFeatures) == 0 {
+			if filter.Project != "" && summary.Project != filter.Project || filter.Operation != "" && summary.Operation != filter.Operation || filter.Tool != "" && summary.Tool != filter.Tool || filter.Confidence != "" && summary.Confidence != filter.Confidence || filter.Significant && len(summary.SignificantFeatures) == 0 {
 				continue
 			}
-			// Search also matches any member project, so groups behind a truncated project list stay reachable.
-			if needle == "" || strings.Contains(profileFold(summary.Label), needle) || strings.Contains(id, needle) || profileAnyContains(memberProjects[id], needle) {
+			// Search also matches member projects and titles, such as a --label.
+			if needle == "" || strings.Contains(profileFold(summary.Label), needle) || strings.Contains(id, needle) || profileAnyContains(memberNames[id], needle) {
 				entries = append(entries, summary)
 			}
 		}
-		// With a search, groups whose own label or id matches come before those matched only through a member project.
+		// With a search, groups whose own label or id matches come before those matched only through a member.
 		direct := func(entry wire.Profile) bool {
 			return needle == "" || strings.Contains(profileFold(entry.Label), needle) || strings.Contains(entry.ID, needle)
 		}
@@ -311,7 +312,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 			}
 			return a < b
 		})
-		result = wire.Catalog{Revision: revision, Profiles: entries[min(offset, len(entries)) : min(offset, len(entries))+min(limit, len(entries)-min(offset, len(entries)))], Total: len(entries), Offset: offset, Limit: limit}
+		result = wire.Catalog{Revision: revision, Profiles: entries[min(offset, len(entries)) : min(offset, len(entries))+min(limit, len(entries)-min(offset, len(entries)))], Total: len(entries), Offset: offset, Limit: limit, Projects: projects[:min(len(projects), maxProfileProjects)]}
 		return nil
 	})
 	return result, e
@@ -330,123 +331,9 @@ func profileAnyContains(values []string, needle string) bool {
 	return false
 }
 
-// A project with this many workloads or fewer folds into the other-projects row.
-const profileCollapseThreshold = 2
-const maxProfileHierarchyRows = 100
-
-type profileTotals struct{ workloads, groups, runs int }
-
-func (t *profileTotals) add(summary wire.Profile) {
-	t.workloads += summary.MemberCount
-	t.groups++
-	t.runs += summary.SuccessCount + summary.IncompleteCount
-}
-
-func profileProjectTotals(summaries []wire.Profile) map[string]*profileTotals {
-	totals := map[string]*profileTotals{}
-	for _, summary := range summaries {
-		project := summary.Project
-		if totals[project] == nil {
-			totals[project] = &profileTotals{}
-		}
-		totals[project].add(summary)
-	}
-	return totals
-}
-
-// profileCollapsedProjects is the one rule for which projects fold together,
-// shared by the hierarchy and by the filter that lists the folded set.
-func profileCollapsedProjects(totals map[string]*profileTotals) map[string]bool {
-	collapsed := map[string]bool{}
-	for project, total := range totals {
-		if total.workloads <= profileCollapseThreshold {
-			collapsed[project] = true
-		}
-	}
-	return collapsed
-}
-
-func profileHierarchyRow(project string, collapsed bool, summaries []wire.Profile) wire.HierarchyProject {
-	total := &profileTotals{}
-	byOperation := map[string]*profileTotals{}
-	for _, summary := range summaries {
-		operation := summary.Operation
-		if byOperation[operation] == nil {
-			byOperation[operation] = &profileTotals{}
-		}
-		byOperation[operation].add(summary)
-		total.add(summary)
-	}
-	operations := []wire.HierarchyOperation{}
-	for _, operation := range profileOperations {
-		if t := byOperation[operation]; t != nil {
-			operations = append(operations, wire.HierarchyOperation{Operation: operation, WorkloadCount: t.workloads, GroupCount: t.groups, RunCount: t.runs})
-		}
-	}
-	sort.SliceStable(operations, func(i, j int) bool { return operations[i].WorkloadCount > operations[j].WorkloadCount })
-	return wire.HierarchyProject{Project: project, Collapsed: collapsed, WorkloadCount: total.workloads, GroupCount: total.groups, RunCount: total.runs, Operations: operations}
-}
-
-// Hierarchy lists projects with their operations, busiest first, in at most
-// limit rows including the other-projects row. Projects over the limit are
-// counted in total but not listed. Counts describe the same
-// groups the project and operation filters return.
-func (s *ProfileStore) Hierarchy(limit int) (wire.Hierarchy, error) {
-	if limit < 1 || limit > maxProfileHierarchyRows {
-		return wire.Hierarchy{}, fmt.Errorf("Invalid workload project limit")
-	}
-	result := wire.Hierarchy{Projects: []wire.HierarchyProject{}, Limit: limit}
-	if s.empty {
-		return result, nil
-	}
-	e := s.connection(false, func(c profileSQL) error {
-		revision, e := profileRevision(c)
-		if e != nil {
-			return e
-		}
-		profiles, groups, e := profileDataset(c)
-		if e != nil {
-			return e
-		}
-		byProject := map[string][]wire.Profile{}
-		all := []wire.Profile{}
-		for id, profile := range profiles {
-			summary, e := profileSummary(profile, groups[id])
-			if e != nil {
-				return e
-			}
-			byProject[summary.Project] = append(byProject[summary.Project], summary)
-			all = append(all, summary)
-		}
-		totals := profileProjectTotals(all)
-		collapsed := profileCollapsedProjects(totals)
-		rows, folded := []wire.HierarchyProject{}, []wire.Profile{}
-		for project, summaries := range byProject {
-			if collapsed[project] {
-				folded = append(folded, summaries...)
-			} else {
-				rows = append(rows, profileHierarchyRow(project, false, summaries))
-			}
-		}
-		sort.Slice(rows, func(i, j int) bool {
-			if rows[i].WorkloadCount != rows[j].WorkloadCount {
-				return rows[i].WorkloadCount > rows[j].WorkloadCount
-			}
-			return rows[i].Project < rows[j].Project
-		})
-		total := len(rows)
-		if len(folded) > 0 {
-			other := profileHierarchyRow("Other projects", true, folded)
-			other.ProjectCount = len(collapsed)
-			rows = append(rows, other)
-		}
-		// The limit counts every row returned, and truncation drops the other-projects row first.
-		rows = rows[:min(limit, len(rows))]
-		result = wire.Hierarchy{Revision: revision, Projects: rows, Total: total, Limit: limit}
-		return nil
-	})
-	return result, e
-}
+// Every catalog page repeats the project names, so they are bounded.
+// shortcut: names past the cap, in order, leave the menu; search still finds their groups.
+const maxProfileProjects = 500
 
 type ProfileDetailOptions struct {
 	Family       string
@@ -825,6 +712,9 @@ func (s *ProfileStore) Split(id, family string, revision int) (string, error) {
 			return e
 		}
 		if e = profileExec(c, "UPDATE learning_members SET profile=? WHERE family=?", newID, family); e != nil {
+			return e
+		}
+		if e = profilePrunePins(c, id, group, []string{family}); e != nil {
 			return e
 		}
 		if e = profileExec(c, "UPDATE learning_profiles SET pinned=1,updated=? WHERE id=?", resourceNow(), id); e != nil {

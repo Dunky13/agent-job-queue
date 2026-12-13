@@ -293,7 +293,7 @@ struct RefreshTests {
     @MainActor private static func missing(from fixture: QueueFixture) -> [String] {
         let id = QueueFixture.previewDetail().profile.id
         let reads: [QueueClient.Command] = [.status, .remoteStatus, .agentsStatus, .version,
-            .profilesHierarchy(limit: 100), .profilesShow(id),
+            .profilesShow(id),
             .profilesList(offset: 0, limit: 50, query: "", filter: LearningFilter(project: "Sample project")),
             .profilesList(offset: 0, limit: 50, query: ""), .settingsGet, .advice]
         var result = reads.filter { !fixture.reads.contains($0) }.map { $0.arguments.joined(separator: " ") }
@@ -338,7 +338,7 @@ struct RefreshTests {
         try check(!FileManager.default.fileExists(atPath: stray.path), "A driven fixture coordinator starts no controller")
         let bystander = QueueFixture(arguments: ["--fixture", queue.path])
         try await drive(QueueFixture(arguments: ["--fixture", queue.path]).coordinator())
-        try check(missing(from: bystander).count == 13 && bystander.reads.isEmpty && bystander.changes.isEmpty,
+        try check(missing(from: bystander).count == 12 && bystander.reads.isEmpty && bystander.changes.isEmpty,
                   "Negative control: the isolation check reports every store that bypasses a fixture")
     }
 

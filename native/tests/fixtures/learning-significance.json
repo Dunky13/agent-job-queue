@@ -293,6 +293,7 @@
       "durationSeconds": 10,
       "family": "e4c14a3d2492a6f0e6e40173ce1ec9a1962879e8a6400003a533f925f50fa766",
       "features": [
+        "flag:-race",
         "scope:all"
       ],
       "id": "86e76ec253877ddd721fd7c1f89b42fb0297908cf8d08979853ac8b55c1799f7",
@@ -307,7 +308,7 @@
     {
       "differences": [],
       "feature": "flag:-race",
-      "oneWorkload": false,
+      "oneWorkload": true,
       "pinned": "significant",
       "significant": true
     },

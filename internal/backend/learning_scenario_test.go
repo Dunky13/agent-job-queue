@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -92,12 +93,11 @@ func learningScenario(t *testing.T) map[string][]byte {
 		}
 	}
 	outputs := map[string][]byte{
-		"catalog":   catalog,
-		"hierarchy": run("list", "--hierarchy"),
-		"detail":    run("show", shared),
-		"members":   run("show", shared, "--members-offset", "1", "--members-limit", "1"),
-		"regroup":   run("regroup"),
-		"family":    run("show", shared, "--family", text(big[0]["family"])),
+		"catalog": catalog,
+		"detail":  run("show", shared),
+		"members": run("show", shared, "--members-offset", "1", "--members-limit", "1"),
+		"regroup": run("regroup"),
+		"family":  run("show", shared, "--family", text(big[0]["family"])),
 	}
 	// Runs on the controller's own machine make the prediction confident, so
 	// its duration is not null.
@@ -112,7 +112,7 @@ func learningScenario(t *testing.T) map[string][]byte {
 	}
 	outputs["pending"] = run("show", shared)
 	empty, _ := schedulerFixtureGate(t)
-	for name, args := range map[string][]string{"empty-catalog": {"list"}, "empty-hierarchy": {"list", "--hierarchy"}} {
+	for name, args := range map[string][]string{"empty-catalog": {"list"}} {
 		var out, errs bytes.Buffer
 		if code := LearningCLI(empty, append(args, "--json"), nil, &out, &errs); code != 0 {
 			t.Fatalf("%v failed: %s%s", args, out.String(), errs.String())
@@ -183,6 +183,7 @@ func withoutAddedTags(t *testing.T, data []byte) []byte {
 	}
 	rows := func(key string) []any { list, _ := value[key].([]any); return list }
 	drop(value, "significance", `[]`)
+	drop(value, "projects", `["big","legacy","small"]`, `[]`)
 	profile(value["profile"])
 	for _, row := range rows("profiles") {
 		profile(row)
@@ -211,6 +212,13 @@ func significanceScenario(t *testing.T) []byte {
 	g, _ := schedulerFixtureGate(t)
 	store, full, _ := featureStore(t, g)
 	group := matchID(t, store, full)
+	// The pinned flag needs a run that carries it. Tagging the first run in place
+	// keeps the counts that the Swift and browser tests read.
+	if e := store.connection(true, func(c profileSQL) error {
+		return profileExec(c, `UPDATE run_details SET features='["flag:-race","scope:all"]' WHERE rowid=(SELECT MIN(rowid) FROM run_details)`)
+	}); e != nil {
+		t.Fatal(e)
+	}
 	revision, e := store.Revision()
 	if e != nil {
 		t.Fatal(e)
@@ -247,6 +255,35 @@ func TestLearningCharacterization(t *testing.T) {
 		}
 		if canonicalJSON(t, withoutAddedTags(t, got)) != canonicalJSON(t, want) {
 			t.Errorf("%s drifted from the characterization capture:\n got %s\nwant %s", name, got, want)
+		}
+	}
+}
+
+// A second correction arrives before the controller's next pass: the first one
+// rotated the generation, so its status is one generation behind.
+func TestAdaptiveCorrectionsDoNotWaitForAControllerPass(t *testing.T) {
+	g, _ := schedulerFixtureGate(t)
+	store, full, _ := featureStore(t, g)
+	group := matchID(t, store, full)
+	correct := func() error {
+		revision, e := store.Revision()
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, e = LearningCorrect(g, "significance", group, Object{"revision": revision, "feature": "scope:all", "pin": "ignored"})
+		return e
+	}
+	if e := correct(); e == nil || !strings.Contains(e.Error(), "Wait for the updated resource controller") {
+		t.Fatal("corrected without a controller", e)
+	}
+	publishSchedulerFixture(t, g, fixtureResourceHost(), nil)
+	if e := correct(); e == nil {
+		t.Fatal("corrected under a controller that predates learning revisions")
+	}
+	publishSchedulerFixture(t, g, fixtureResourceHost(), 0)
+	for range 2 {
+		if e := correct(); e != nil {
+			t.Fatal(e)
 		}
 	}
 }

@@ -281,6 +281,35 @@ func profileMatchedRuns(runs []Object, significant, candidate []string) []Object
 	return matched
 }
 
+func profileCarries(runs []Object, feature string) bool {
+	return slices.ContainsFunc(runs, func(row Object) bool { return slices.Contains(profileTags(row), feature) })
+}
+
+// profilePrunePins drops the pins of a group on features that only the moved
+// workloads carried.
+func profilePrunePins(c profileSQL, id string, group *profileGroup, moved []string) error {
+	pins, e := profilePins(c, id)
+	if e != nil {
+		return e
+	}
+	leaving, staying := []Object{}, []Object{}
+	for _, row := range group.runs {
+		if slices.Contains(moved, text(row["family"])) {
+			leaving = append(leaving, row)
+		} else {
+			staying = append(staying, row)
+		}
+	}
+	for feature := range pins {
+		if profileCarries(leaving, feature) && !profileCarries(staying, feature) {
+			if e = profileExec(c, "DELETE FROM learning_pins WHERE profile=? AND feature=?", id, feature); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
 // Pin records the operator's verdict on one feature of a group, or clears it.
 func (s *ProfileStore) Pin(id string, revision int, feature, pin string) error {
 	if !profileFeatureName.MatchString(feature) {
@@ -293,8 +322,16 @@ func (s *ProfileStore) Pin(id string, revision int, feature, pin string) error {
 		if e := profileExpectedRevision(c, revision); e != nil {
 			return e
 		}
-		if _, _, e := profileEditable(c, id); e != nil {
+		_, group, e := profileEditable(c, id)
+		if e != nil {
 			return e
+		}
+		existing, e := profilePins(c, id)
+		if e != nil {
+			return e
+		}
+		if pin != "" && existing[feature] == "" && !profileCarries(group.runs, feature) {
+			return fmt.Errorf("No workload in this group has that parameter")
 		}
 		if e := profileExec(c, "DELETE FROM learning_pins WHERE profile=? AND feature=?", id, feature); e != nil {
 			return e

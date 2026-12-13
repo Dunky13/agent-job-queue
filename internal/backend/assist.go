@@ -45,9 +45,9 @@ var assistFlags = []string{"-race", "-count", "-run", "-short", "-cover", "-cove
 var assistOperation = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
 
 // assistReportOf redacts learning and status into the report, plus the map from
-// its short ids to real ones. Only fields named here are copied, so arguments,
+// its short ids and feature pseudonyms to real ones. Only fields named here are copied, so arguments,
 // paths, environment, executables and hog names cannot reach it.
-func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot, settings wire.Settings, advice wire.Advice, names bool) (wire.AssistReport, map[string]wire.AssistTarget, map[string]wire.AssistWorkItem, error) {
+func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot, settings wire.Settings, advice wire.Advice, names bool) (wire.AssistReport, map[string]wire.AssistTarget, map[string]wire.AssistWorkItem, map[string]string, error) {
 	report := wire.AssistReport{Version: 1, Names: names, Advice: advice, Groups: []wire.AssistGroup{}, Hogs: []wire.AssistHog{}}
 	report.Machine = wire.AssistMachine{HeadroomCPU: settings.HeadroomCPU, HeadroomMemory: settings.HeadroomMemory, Limit: snapshot.Queue.Limit, Mode: "fixed",
 		Running: snapshot.Queue.Running, Waiting: snapshot.Queue.Waiting}
@@ -84,7 +84,7 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 		catalog.Profiles = append(catalog.Profiles, page.Profiles...)
 	}
 	if e != nil {
-		return wire.AssistReport{}, nil, nil, e
+		return wire.AssistReport{}, nil, nil, nil, e
 	}
 	sort.SliceStable(catalog.Profiles, func(i, j int) bool {
 		a, b := catalog.Profiles[i], catalog.Profiles[j]
@@ -124,10 +124,10 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 	for i, profile := range catalog.Profiles {
 		detail, e := store.Inspect(profile.ID, machine, ProfileDetailOptions{MemberLimit: assistReportWorkloads})
 		if e != nil {
-			return wire.AssistReport{}, nil, nil, e
+			return wire.AssistReport{}, nil, nil, nil, e
 		}
 		if detail.Revision != catalog.Revision {
-			return wire.AssistReport{}, nil, nil, errors.New("Learning changed while the report was built; try again")
+			return wire.AssistReport{}, nil, nil, nil, errors.New("Learning changed while the report was built; try again")
 		}
 		short := fmt.Sprintf("g%d", i+1)
 		group := wire.AssistGroup{ID: short, Label: profile.Label, Project: pseudonym(profile.Project), Tool: assistTool(profile.Tool), Operation: assistWord(profile.Operation),
@@ -150,11 +150,15 @@ func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot,
 		}
 		report.Groups = append(report.Groups, group)
 	}
-	return report, groups, workloads, nil
+	real := map[string]string{}
+	for feature, pseudonym := range pseudonyms {
+		real[pseudonym] = feature
+	}
+	return report, groups, workloads, real, nil
 }
 
 func assistTool(tool string) string {
-	if slices.Contains(profileSupportedTools, tool) {
+	if slices.Contains(profileTools, tool) {
 		return tool
 	}
 	return "other"
@@ -180,22 +184,22 @@ func assistFeatures(features []string) []string {
 
 // assistReport builds the report from the queue status, settings, stored advice
 // without hog names, and learning on the controller's machine.
-func assistReport(g *Gate, names bool) (wire.AssistReport, map[string]wire.AssistTarget, map[string]wire.AssistWorkItem, error) {
+func assistReport(g *Gate, names bool) (wire.AssistReport, map[string]wire.AssistTarget, map[string]wire.AssistWorkItem, map[string]string, error) {
 	snapshot, e := StatusData(g)
 	if e != nil {
-		return wire.AssistReport{}, nil, nil, e
+		return wire.AssistReport{}, nil, nil, nil, e
 	}
 	settings, e := LoadResourceSettings(g)
 	if e != nil {
-		return wire.AssistReport{}, nil, nil, e
+		return wire.AssistReport{}, nil, nil, nil, e
 	}
 	advice, _, e := storedAdvice(g)
 	if e != nil {
-		return wire.AssistReport{}, nil, nil, e
+		return wire.AssistReport{}, nil, nil, nil, e
 	}
 	store, e := NewProfileStore(g.State, true)
 	if e != nil {
-		return wire.AssistReport{}, nil, nil, e
+		return wire.AssistReport{}, nil, nil, nil, e
 	}
 	defer store.Close()
 	machine, _, _ := learningController(g)
@@ -222,6 +226,7 @@ Each kind adds exactly these fields:
 - label: "groups": [group], "label": a clearer name of 1 to 120 characters.
 - limit: "limit": the parallel limit, 1 to %d.
 - headroom: "memoryPercent", "cpuPercent" or both, each %d to %d.
+- pin: "groups": [group], "feature": a feature the report lists for that group or its workloads, "pin": "significant" to estimate runs with it apart, or "ignored" to let them share an estimate.
 - note: no extra field. An observation for the operator.
 A title has at most %d characters, a rationale %d and the summary %d.
 
@@ -291,7 +296,7 @@ func assistPrepare(g *Gate, runnerID string, names bool) (wire.AssistPrepared, e
 		}
 		return wire.AssistPrepared{}, errors.New("No harness can answer Ask agent: install Claude Code or Codex, or add an assistCommand to a runners.json entry")
 	}
-	report, groups, workloads, e := assistReport(g, names)
+	report, groups, workloads, features, e := assistReport(g, names)
 	if e != nil {
 		return wire.AssistPrepared{}, e
 	}
@@ -299,30 +304,61 @@ func assistPrepare(g *Gate, runnerID string, names bool) (wire.AssistPrepared, e
 	if e != nil {
 		return wire.AssistPrepared{}, e
 	}
-	prepared.Prompt, prepared.Revision, prepared.Groups, prepared.Workloads, prepared.Machine = prompt, report.Revision, groups, workloads, report.Machine
+	prepared.Prompt, prepared.Revision, prepared.Groups, prepared.Workloads, prepared.Machine, prepared.Features = prompt, report.Revision, groups, workloads, report.Machine, features
 	return prepared, nil
 }
 
 var (
 	assistGroupID    = regexp.MustCompile(`^g[1-9][0-9]{0,3}$`)
 	assistWorkloadID = regexp.MustCompile(`^w[1-9][0-9]{0,4}$`)
+	// A flag pseudonym has no dash, so it is not a feature name.
+	assistFlagPseudonym = regexp.MustCompile(`^flag:flag-[1-9][0-9]{0,4}$`)
+	// A code fence opens and closes at the start of a line.
+	assistFence = regexp.MustCompile("(?ms)^[ \t]*```[A-Za-z0-9]*[ \t]*\r?\n(.*?)^[ \t]*```")
 )
 
-// ParseAssistOutput decodes a harness's answer strictly: one JSON object, or
-// the last fenced json block, with no unknown fields or trailing data, and
-// each suggestion holding exactly its kind's fields within the limits.
+// assistPayload finds the answer's JSON object: the last fenced block holding
+// one, else the only object in the text.
+func assistPayload(raw []byte) ([]byte, error) {
+	blocks := assistFence.FindAllSubmatch(raw, -1)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if block := bytes.TrimSpace(blocks[i][1]); bytes.HasPrefix(block, []byte("{")) {
+			return block, nil
+		}
+	}
+	var objects []json.RawMessage
+	// Failures are capped so a pathological answer cannot take quadratic time.
+	for at, failures := 0, 0; len(objects) < 2 && failures < 100; {
+		start := bytes.IndexByte(raw[at:], '{')
+		if start < 0 {
+			break
+		}
+		at += start
+		var object json.RawMessage
+		decoder := json.NewDecoder(bytes.NewReader(raw[at:]))
+		if decoder.Decode(&object) != nil {
+			at, failures = at+1, failures+1
+			continue
+		}
+		objects = append(objects, object)
+		at += int(decoder.InputOffset())
+	}
+	if len(objects) != 1 {
+		return nil, errors.New("The answer must hold exactly one suggestion JSON object")
+	}
+	return objects[0], nil
+}
+
+// ParseAssistOutput reads a harness's answer. Text around the one JSON object
+// is ignored; the object is decoded strictly, with no unknown fields, and each
+// suggestion holds exactly its kind's fields within the limits.
 func ParseAssistOutput(raw []byte) (wire.AssistResult, error) {
 	if len(raw) > AssistOutputLimit {
 		return wire.AssistResult{}, fmt.Errorf("The answer exceeds the %d KiB limit", AssistOutputLimit/1024)
 	}
-	payload := bytes.TrimSpace(raw)
-	if start := bytes.LastIndex(payload, []byte("```json")); start >= 0 {
-		block := payload[start+len("```json"):]
-		end := bytes.Index(block, []byte("```"))
-		if end < 0 {
-			return wire.AssistResult{}, errors.New("The answer's json block is not closed")
-		}
-		payload = bytes.TrimSpace(block[:end])
+	payload, e := assistPayload(raw)
+	if e != nil {
+		return wire.AssistResult{}, e
 	}
 	var result wire.AssistResult
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -372,8 +408,8 @@ func assistValid(s wire.AssistSuggestion) error {
 		return fmt.Errorf("%q is not a workload id from the report", s.Workload)
 	}
 	// Which of the optional fields each kind requires; the rest must be absent.
-	has := map[string]bool{"groups": s.Groups != nil, "workload": s.Workload != "", "label": s.Label != "", "limit": s.Limit != 0, "memoryPercent": s.MemoryPercent != 0, "cpuPercent": s.CPUPercent != 0}
-	allowed := map[string][]string{"merge": {"groups"}, "split": {"groups", "workload"}, "label": {"groups", "label"}, "limit": {"limit"}, "headroom": {"memoryPercent", "cpuPercent"}, "note": {}}
+	has := map[string]bool{"groups": len(s.Groups) > 0, "workload": s.Workload != "", "label": s.Label != "", "limit": s.Limit != 0, "memoryPercent": s.MemoryPercent != 0, "cpuPercent": s.CPUPercent != 0, "feature": s.Feature != "", "pin": s.Pin != ""}
+	allowed := map[string][]string{"merge": {"groups"}, "split": {"groups", "workload"}, "label": {"groups", "label"}, "limit": {"limit"}, "headroom": {"memoryPercent", "cpuPercent"}, "pin": {"groups", "feature", "pin"}, "note": {}}
 	fields, ok := allowed[s.Kind]
 	if !ok {
 		return fmt.Errorf("unknown kind %q", s.Kind)
@@ -395,6 +431,10 @@ func assistValid(s wire.AssistSuggestion) error {
 	case "label":
 		if label := strings.TrimSpace(s.Label); len(s.Groups) != 1 || label != s.Label || !assistText(label, 1, assistTitleLength, false) {
 			return fmt.Errorf("a label names one group and a name of 1 to %d printable characters", assistTitleLength)
+		}
+	case "pin":
+		if len(s.Groups) != 1 || !profileFeatureName.MatchString(s.Feature) && !assistFlagPseudonym.MatchString(s.Feature) || s.Pin != pinSignificant && s.Pin != pinIgnored {
+			return errors.New(`a pin names one group, one of its features and "significant" or "ignored"`)
 		}
 	case "limit":
 		if ValidateLimit(s.Limit) != nil {
@@ -433,7 +473,7 @@ func AssistMain(g *Gate, args []string, stdout io.Writer) error {
 	encode := func(value any) error { return json.NewEncoder(stdout).Encode(value) }
 	switch args[0] {
 	case "report":
-		report, _, _, e := assistReport(g, names)
+		report, _, _, _, e := assistReport(g, names)
 		if e != nil {
 			return e
 		}

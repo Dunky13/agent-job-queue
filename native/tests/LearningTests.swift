@@ -64,14 +64,6 @@ private func testDetail(id: String = sourceID, revision: Int = 7, label: String 
         significance: [LearningSignificance(feature: "flag:-race", significant: true, oneWorkload: false, pinned: nil, differences: [])])
 }
 
-private let hierarchyFixture = LearningHierarchy(revision: 7, projects: [
-    LearningProjectRow(project: "Sample app", collapsed: false, workloadCount: 9, groupCount: 3, runCount: 40, operations: [
-        LearningOperationRow(operation: "tests", workloadCount: 5, groupCount: 2, runCount: 30),
-        LearningOperationRow(operation: "race-tests", workloadCount: 4, groupCount: 1, runCount: 10)]),
-    LearningProjectRow(project: "Other projects", collapsed: true, projectCount: 2, workloadCount: 2, groupCount: 2, runCount: 5, operations: [
-        LearningOperationRow(operation: "other", workloadCount: 2, groupCount: 2, runCount: 5)]),
-], total: 1, limit: 100, controllerAppliedRevision: 6, controllerStatus: "pending")
-
 /// Lists the groups with no filter, which selects the first.
 @MainActor private func openGroups(_ store: LearningStore) async {
     await store.loadPage()?.value
@@ -83,7 +75,6 @@ private actor LearningFixture {
     var shouldFail = false
     var shouldFailRead = false
     var catalogTotal = 104
-    var shouldFailHierarchy = false
     private var shouldHold = false
     private var held: CheckedContinuation<Void, Never>?
     private var waiter: CheckedContinuation<Void, Never>?
@@ -94,7 +85,6 @@ private actor LearningFixture {
     /// Group selection follows every list read with a detail read; this finds the list read itself.
     func lastList() -> [String]? { calls.last(where: { $0.arguments.count > 1 && $0.arguments[1] == "list" })?.arguments }
     func setCatalogTotal(_ value: Int) { catalogTotal = value }
-    func failHierarchy(_ value: Bool) { shouldFailHierarchy = value }
     func waitUntilHeld() async {
         if held != nil { return }
         await withCheckedContinuation { waiter = $0 }
@@ -113,16 +103,12 @@ private actor LearningFixture {
         guard arguments.first == "profiles", arguments.count >= 3 else { throw ClientError.message("Unexpected command") }
         let encoder = JSONEncoder()
         let operation = arguments[1]
-        if operation == "list" && arguments.contains("--hierarchy") {
-            if shouldFailHierarchy { throw ClientError.message("Overview unavailable") }
-            return try encoder.encode(hierarchyFixture)
-        }
         if operation == "list" {
             let offset = arguments.firstIndex(of: "--offset").flatMap { Int(arguments[$0 + 1]) } ?? 0
             let page = offset < catalogTotal ? [testDetail(revision: revision).profile, testDetail(id: targetID, revision: revision, label: "Build tests").profile] : []
             return try encoder.encode(LearningCatalog(revision: revision,
                 profiles: page,
-                total: catalogTotal, offset: offset, limit: 50, controllerAppliedRevision: revision - 1, controllerStatus: "pending"))
+                total: catalogTotal, offset: offset, limit: 50, projects: ["Sample app"], controllerAppliedRevision: revision - 1, controllerStatus: "pending"))
         }
         if operation == "show" {
             if shouldFailRead { throw ClientError.message("Profile no longer available") }
@@ -249,10 +235,13 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
             "learning-\(name).json keeps its keys through the Swift type (differing: \(expected.symmetricDifference(actual).sorted()))")
     }
     try verify("catalog", as: LearningCatalog.self)
-    try verify("hierarchy", as: LearningHierarchy.self)
     try verify("detail", as: LearningDetail.self)
     try verify("members", as: LearningDetail.self)
     try verify("regroup", as: LearningRegroup.self)
+    let crowded = LearningCatalog(revision: 1, profiles: [], total: 0, offset: 0, limit: 50,
+        projects: Array(repeating: "Sample app", count: LearningCatalog.maxProjects + 1))
+    try check((try? JSONDecoder().decode(LearningCatalog.self, from: JSONEncoder().encode(crowded))) == nil,
+        "A catalog past the project bound is refused")
     try verify("family", as: LearningDetail.self)
     try verify("confident", as: LearningDetail.self)
     try verify("pending", as: LearningDetail.self)
@@ -263,7 +252,6 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
         .replacingOccurrences(of: "\"lower\"", with: "\"grow\"")
     try check((try? JSONDecoder().decode(QueueAdvice.self, from: Data(unknownAction.utf8))) == nil, "an unknown advice action is rejected")
     try verify("empty-catalog", as: LearningCatalog.self)
-    try verify("empty-hierarchy", as: LearningHierarchy.self)
     try check(nullable.isSubset(of: present), "every nullable key is non-null in some fixture (null only: \(nullable.subtracting(present).sorted()))")
 }
 
@@ -329,7 +317,7 @@ struct LearningTests {
         try check(linkingStore.selectedID == targetID && linkingStore.detail?.profile.id == targetID,
             "Initial catalog I/O cannot overwrite a profile selected through a job link")
 
-        // First open from a job link: the window's own load is still reading the projects when the link selects its group.
+        // First open from a job link: the window's own load is still reading the list when the link selects its group.
         let firstOpenFixture = LearningFixture()
         let firstOpen = LearningStore(command: { try await firstOpenFixture.load($0.arguments, $0.input) })
         await firstOpenFixture.holdNextCall()
@@ -340,7 +328,7 @@ struct LearningTests {
         await firstOpenFixture.release()
         await windowLoad?.value
         try check(firstOpen.selectedID == targetID && firstOpen.detail?.profile.id == targetID,
-            "A group opened from a job link while the first projects read is in flight stays open")
+            "A group opened from a job link while the first list read is in flight stays open")
 
         let fixture = LearningFixture()
         let store = LearningStore(command: { try await fixture.load($0.arguments, $0.input) })
@@ -348,8 +336,7 @@ struct LearningTests {
         try check(openingCalls.isEmpty && store.catalog == nil, "Constructing learning state performs no implicit I/O")
         await openGroups(store)
         let initialCalls = await fixture.calls
-        try check(initialCalls.first?.arguments == ["profiles", "list", "--hierarchy", "--limit", "100", "--json"] &&
-            initialCalls.contains { $0.arguments == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--json"] } &&
+        try check(initialCalls.contains { $0.arguments == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--json"] } &&
             initialCalls.allSatisfy { $0.input == nil }, "Catalog reads use bounded pagination without mutation input")
         try check(store.detail?.profile.id == sourceID && store.detail?.profile.successCount == 18 &&
             store.detail?.profile.incompleteCount == 2 && store.hasNext && !store.hasPrevious,
@@ -442,7 +429,7 @@ struct LearningTests {
         let unfiltered = ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "", "--json"]
         try check(await browseFixture.lastList() == unfiltered && browse.selectedID == sourceID && !browse.isFiltered &&
             browse.projects == ["Sample app"],
-            "Learning lists every group at once, selects the first and offers the named projects as a filter")
+            "Learning lists every group at once, selects the first and offers every project as a filter")
         await browse.apply(LearningFilter(project: "Sample app", tool: "go", confidence: "low", significant: true))?.value
         try check(await browseFixture.lastList() == ["profiles", "list", "--offset", "0", "--limit", "50", "--query", "",
             "--project", "Sample app", "--tool", "go", "--confidence", "low", "--significant", "--json"] && browse.isFiltered &&
@@ -490,14 +477,6 @@ struct LearningTests {
         try check(browse.catalog?.offset == 50 && browse.catalog?.total == 100 && browse.pageLabel == "51–52 of 100",
             "A page past the end after a merge loads the last page that exists")
         await browseFixture.setCatalogTotal(104)
-
-        // The overview only supplies the project choices: without it the list still loads.
-        let noOverviewFixture = LearningFixture()
-        await noOverviewFixture.failHierarchy(true)
-        let noOverview = LearningStore(command: { try await noOverviewFixture.load($0.arguments, $0.input) })
-        await noOverview.loadPage()?.value
-        try check(noOverview.catalog?.profiles.isEmpty == false && noOverview.error == nil && noOverview.projects.isEmpty,
-            "A failed overview read leaves the project filter empty and still lists the groups")
 
         // Drag and drop is a thin layer: a drop joins both items to the selection, and the merge is the same combine.
         let dropFixture = LearningFixture()

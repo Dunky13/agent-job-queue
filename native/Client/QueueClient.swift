@@ -340,7 +340,6 @@ extension QueueClient.Command {
         if filter.significant { arguments.append("--significant") }
         return profilesRead(arguments)
     }
-    static func profilesHierarchy(limit: Int) -> Self { profilesRead(["list", "--hierarchy", "--limit", String(limit)]) }
     static func profilesShow(_ id: String) -> Self { profilesRead(["show", id]) }
     static func profilesShow(_ id: String, membersQuery: String, membersOffset: Int) -> Self {
         profilesRead(["show", id, "--members-query", membersQuery, "--members-offset", String(membersOffset)])

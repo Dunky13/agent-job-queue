@@ -119,14 +119,7 @@ const controllerFields = {
 export const profileCatalogSchema = z.object({
   revision: integer.nonnegative(), profiles: z.array(profileSchema).max(100), total: integer.nonnegative(),
   offset: integer.nonnegative(), limit: integer.min(1).max(100), ...controllerFields,
-});
-const hierarchyCounts = { workloadCount: integer.nonnegative(), groupCount: integer.nonnegative(), runCount: integer.nonnegative() };
-export const profileHierarchySchema = z.object({
-  revision: integer.nonnegative(), total: integer.nonnegative(), limit: integer.min(1).max(100), ...controllerFields,
-  projects: z.array(z.object({
-    project: z.string().min(1).max(120), collapsed: z.boolean(), projectCount: integer.positive().optional(), ...hierarchyCounts,
-    operations: z.array(z.object({ operation: operationSchema, ...hierarchyCounts })).max(32),
-  })).max(100),
+  projects: z.array(z.string().min(1).max(120)).max(500).optional(),
 });
 export const profileDetailSchema = z.object({
   revision: integer.nonnegative(), profile: profileSchema, ...controllerFields,

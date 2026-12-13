@@ -10,12 +10,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/wire"
-	"golang.org/x/text/unicode/norm"
 )
 
 func runGit(t *testing.T, directory string, args ...string) {
@@ -123,13 +123,13 @@ func TestProfileClassifyTable(t *testing.T) {
 		{[]string{"/repo/run-build.sh"}, "Build", "shell", "build"},
 		{[]string{"env", "FOO=1", "./tool"}, "Lint", "other", "lint"},
 		{[]string{"env", "FOO=1", "mystery-tool"}, "Lint", "other", "lint"},
-		{[]string{"env", "X=1", "xcodebuild", "build"}, "Build", "other", "build"},
+		{[]string{"env", "X=1", "xcodebuild", "build"}, "Build", "xcode", "build"},
 		{[]string{"env", "X=1", "go", "test", "./x"}, "Tests", "go", "tests"},
 		{[]string{"fnm", "exec", "--", "mystery-tool"}, "Tests", "other", "tests"},
 		{[]string{"fnm", "exec", "--", "node", "x"}, "Tests", "javascript", "tests"},
 		{[]string{"fnm", "use", "20"}, "Tests", "other", "tests"},
 		{[]string{"bash", "/private/batch.sh"}, "Issue 19 browser regression tests", "shell", "browser-tests"},
-		{[]string{"xcodebuild", "build"}, "Build", "other", "build"},
+		{[]string{"xcodebuild", "build"}, "Build", "xcode", "build"},
 		{[]string{"mystery"}, "Unclassified batch 123", "other", "other"},
 		{[]string{"bash", "-c", "go test ./internal/a"}, "Shell batch", "shell", "tests"},
 		{[]string{"sh", "-lc", "cd web && " + sentinel + "=1 npm run lint"}, "Shell batch", "shell", "lint"},
@@ -175,7 +175,7 @@ func TestProfileInlineProgramIsBounded(t *testing.T) {
 func TestProfileVocabularyMatchesLegacyKinds(t *testing.T) {
 	for _, tool := range profileTools {
 		for _, operation := range profileOperations {
-			legal := tool != "other" && operation != "other"
+			legal := tool != "other" && operation != "other" && !containsString(profileClassificationOnlyTools, tool)
 			if validProfileSimilarityKind(tool+":"+operation) != legal {
 				t.Errorf("%s:%s: legacy validity disagrees with the classification vocabulary", tool, operation)
 			}
@@ -277,8 +277,8 @@ func TestProfileGroupsSubdirectoriesAndSeparatesEverythingElse(t *testing.T) {
 		"another tool":        observeIn(t, store, "pnpm", repository, "Tests", "pnpm"),
 		"not a repository":    observeIn(t, store, "plain", plain, "Go tests", "go"),
 		"second plain":        observeIn(t, store, "plain two", plain, "Go tests", "go"),
-		"unrecognized tool":   observeIn(t, store, "xcode", repository, "Tests", "xcodebuild"),
-		"second unrecognized": observeIn(t, store, "xcode two", repository, "Tests", "xcodebuild"),
+		"unrecognized tool":   observeIn(t, store, "zig", repository, "Tests", "zig"),
+		"second unrecognized": observeIn(t, store, "zig two", repository, "Tests", "zig"),
 		"other operation":     observeIn(t, store, "other one", repository, "Mystery batch", "go"),
 		"other in a repo":     observeIn(t, store, "other elsewhere", other, "Mystery batch", "go"),
 	}
@@ -749,8 +749,8 @@ func TestProfileReadonlyOldDatabaseWithoutClassificationNeverMigrates(t *testing
 	if e != nil || catalog.Total != 0 {
 		t.Fatal("Unclassified families matched an operation filter", catalog, e)
 	}
-	if hierarchy, e := readonly.Hierarchy(10); e != nil || len(hierarchy.Projects) != 1 {
-		t.Fatal("The hierarchy needs the classification table", hierarchy, e)
+	if all, e := readonly.Catalog(0, 10, ""); e != nil || len(all.Projects) != 1 {
+		t.Fatal("The project list needs the classification table", all, e)
 	}
 	if _, e = readonly.Detail(text(identity["family"]), ""); e != nil {
 		t.Fatal(e)
@@ -760,7 +760,7 @@ func TestProfileReadonlyOldDatabaseWithoutClassificationNeverMigrates(t *testing
 	}
 }
 
-func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
+func TestProfileCatalogFiltersAndProjects(t *testing.T) {
 	store := fixtureProfileStore(t)
 	add := func(name, project, title, executable, repository string) Object {
 		t.Helper()
@@ -774,37 +774,6 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 	add("pair lint", "pair", "Lint", "pnpm", "pair")
 	add("single", "single", "Go tests", "go", "single")
 	add("mystery", "pair", "Mystery", "tool", "pair")
-	hierarchy, e := store.Hierarchy(100)
-	if e != nil {
-		t.Fatal(e)
-	}
-	projects := hierarchy.Projects
-	if len(projects) != 2 || projects[0].Project != "big" || projects[0].Collapsed || !projects[1].Collapsed {
-		t.Fatalf("Unexpected hierarchy %v", projects)
-	}
-	if projects[0].WorkloadCount != 3 || projects[0].GroupCount != 2 {
-		t.Fatalf("big counts %v", projects[0])
-	}
-	operations := projects[0].Operations
-	if len(operations) != 2 || operations[0].Operation != "tests" || operations[0].WorkloadCount != 2 || operations[0].GroupCount != 1 {
-		t.Fatalf("big operations %v", operations)
-	}
-	if projects[1].Project != "Other projects" || projects[1].WorkloadCount != 3 || projects[1].ProjectCount != 2 {
-		t.Fatalf("collapsed row %v", projects[1])
-	}
-	// A real project literally named like the collapsed row folds like any other.
-	add("lookalike", "Other projects", "Go tests", "go", "lookalike")
-	hierarchy, _ = store.Hierarchy(100)
-	rows := hierarchy.Projects
-	named := 0
-	for _, row := range rows {
-		if row.Project == "Other projects" && !row.Collapsed {
-			named++
-		}
-	}
-	if named != 0 {
-		t.Fatal("A one-workload project named like the collapsed row was not folded")
-	}
 	list := func(filter ProfileFilter) wire.Catalog {
 		t.Helper()
 		result, e := store.CatalogFiltered(0, 100, "", filter)
@@ -819,20 +788,12 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 	if r := list(ProfileFilter{Project: "big", Operation: "build"}); r.Total != 1 {
 		t.Fatal("Project and operation filter", r)
 	}
-	if r := list(ProfileFilter{Operation: "tests"}); r.Total != 3 {
+	if r := list(ProfileFilter{Operation: "tests"}); r.Total != 2 {
 		t.Fatal("Operation filter", r)
 	}
-	other := list(ProfileFilter{OtherProjects: true})
-	if other.Total != 4 {
-		t.Fatal("The collapsed set does not match the hierarchy row", other)
-	}
-	for _, p := range other.Profiles {
-		if p.Project == "big" {
-			t.Fatal("A named project leaked into the collapsed set")
-		}
-	}
-	if r := list(ProfileFilter{OtherProjects: true, Operation: "other"}); r.Total != 1 {
-		t.Fatal("Collapsed set and operation filter", r)
+	// Every project is listed, small ones too, whatever the page or filters.
+	if r, e := store.CatalogFiltered(1, 1, "", ProfileFilter{Project: "big"}); e != nil || !slices.Equal(r.Projects, []string{"big", "pair", "single"}) {
+		t.Fatal("Project list", r.Projects, e)
 	}
 	if page, e := store.CatalogFiltered(1, 1, "", ProfileFilter{Project: "big"}); e != nil || len(page.Profiles) != 1 || page.Total != 2 {
 		t.Fatal("Filters apply after paging", page, e)
@@ -844,9 +805,6 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 	if r, e := store.CatalogFiltered(0, 100, "SINGLE", ProfileFilter{}); e != nil || r.Total != 1 || r.Profiles[0].Project != "single" || strings.Contains(strings.ToLower(r.Profiles[0].Label), "single") {
 		t.Fatal("Search does not match the project name", r, e)
 	}
-	if limited, _ := store.Hierarchy(1); len(limited.Projects) != 1 || limited.Total != 1 {
-		t.Fatal("The hierarchy limit counts the other-projects row", limited)
-	}
 	// Foundation's Process passes arguments decomposed (NFD); a precomposed stored name must still be found, and the reverse.
 	add("cafe one", "caf\u00e9", "Go tests", "go", "cafe")
 	add("cafe two", "caf\u00e9", "Go tests", "go", "cafe")
@@ -857,38 +815,38 @@ func TestProfileCatalogFiltersAndHierarchy(t *testing.T) {
 	if r, e := store.CatalogFiltered(0, 100, "CAFE\u0301", ProfileFilter{}); e != nil || r.Total == 0 {
 		t.Fatal("A decomposed search does not match a precomposed project", r, e)
 	}
-	// The same project stored in both forms is one project: one row, one count, and no stray group in the other projects.
+	// The same project stored in both forms is one project.
 	add("nfc one", "caf\u00e9", "Go tests", "go", "cafe-nfc")
 	add("nfd one", "cafe\u0301", "Go tests", "go", "cafe-nfd")
 	add("nfd two", "cafe\u0301", "Go build", "go", "cafe-nfd")
-	hierarchy, _ = store.Hierarchy(100)
-	rows = hierarchy.Projects
-	cafeRows := 0
-	for _, row := range rows {
-		if norm.NFC.String(row.Project) == "caf\u00e9" {
-			cafeRows++
-			if row.Project != "caf\u00e9" || row.GroupCount != list(ProfileFilter{Project: "caf\u00e9"}).Total {
-				t.Fatal("The project row does not match the project filter", row)
-			}
-		}
+	if r := list(ProfileFilter{}); !slices.Equal(r.Projects, []string{"big", "caf\u00e9", "pair", "single"}) {
+		t.Fatalf("A project stored in two forms is listed twice: %q", r.Projects)
 	}
-	if cafeRows != 1 {
-		t.Fatalf("A project stored in two forms has %d rows", cafeRows)
-	}
-	for _, p := range list(ProfileFilter{OtherProjects: true}).Profiles {
-		if norm.NFC.String(p.Project) == "caf\u00e9" {
-			t.Fatal("A named project also appears under other projects", p)
-		}
-	}
-	for _, bad := range []ProfileFilter{{Operation: "typo"}, {Project: strings.Repeat("x", 121)}, {Project: "a\nb"}, {Project: " pad"}, {Project: "big", OtherProjects: true}} {
+	for _, bad := range []ProfileFilter{{Operation: "typo"}, {Project: strings.Repeat("x", 121)}, {Project: "a\nb"}, {Project: " pad"}} {
 		if _, e := store.CatalogFiltered(0, 100, "", bad); e == nil {
 			t.Errorf("Invalid filter accepted: %+v", bad)
 		}
 	}
-	for _, limit := range []int{0, 101, -1} {
-		if _, e := store.Hierarchy(limit); e == nil {
-			t.Errorf("Invalid hierarchy limit %d accepted", limit)
+}
+
+func TestProfileCatalogBoundsTheProjectList(t *testing.T) {
+	store := fixtureProfileStore(t)
+	if e := store.connection(true, func(c profileSQL) error {
+		for _, statement := range []string{
+			"INSERT INTO learning_profiles WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) SELECT printf('%064x',i),NULL,NULL,NULL,0,0,i FROM n",
+			"INSERT INTO learning_members WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) SELECT printf('%064x',i),printf('%064x',i),'Go tests',printf('project %04d',i),'go',i FROM n",
+		} {
+			if e := profileExec(c, statement, maxProfileProjects+1); e != nil {
+				return e
+			}
 		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	catalog, e := store.Catalog(0, 1, "")
+	if e != nil || catalog.Total != maxProfileProjects+1 || len(catalog.Projects) != maxProfileProjects || catalog.Projects[0] != "project 0001" {
+		t.Fatal("Unbounded project list", catalog.Total, len(catalog.Projects), e)
 	}
 }
 
@@ -932,18 +890,9 @@ func TestProfileCLICatalogFilters(t *testing.T) {
 	if code, r := run("--operation", "build"); code != 0 || metric(r["total"]) != 0 {
 		t.Fatal("Filtered list should be empty", code, r)
 	}
-	if code, r := run("--other-projects"); code != 0 || metric(r["total"]) != 1 {
-		t.Fatal("A one-workload project is in the collapsed set", code, r)
-	}
-	if code, r := run("--hierarchy"); code != 0 || len(r["projects"].([]any)) != 1 || r["controllerStatus"] == nil {
-		t.Fatal("Hierarchy", code, r)
-	}
 	for _, bad := range [][]string{
 		{"--operation", "nope"}, {"--project", ""}, {"--operation", ""}, {"--project", "a", "--project", "b"},
-		{"--project", "a", "--other-projects"}, {"--other-projects", "--other-projects"},
-		{"--hierarchy", "--project", "a"}, {"--hierarchy", "--query", "a"}, {"--hierarchy", "--offset", "1"},
-		{"--hierarchy", "--offset", "0"}, {"--hierarchy", "--query", ""}, {"--hierarchy", "--query="}, {"--hierarchy", "--offset=0"}, {"--hierarchy", "--other-projects"},
-		{"--hierarchy", "--limit", "101"}, {"--project"}, {"--kind", "go:tests"},
+		{"--significant", "--significant"}, {"--other-projects"}, {"--hierarchy"}, {"--project"}, {"--kind", "go:tests"},
 	} {
 		if code, r := run(bad...); code != 125 || r["error"] == nil {
 			t.Errorf("%v accepted: %d %v", bad, code, r)
@@ -1426,10 +1375,9 @@ func TestProfileInvalidStoredClassificationFailsEveryReadPath(t *testing.T) {
 			t.Fatal(e)
 		}
 		_, catalogError := readonly.Catalog(0, 100, "")
-		_, hierarchyError := readonly.Hierarchy(10)
 		_, detailError := readonly.Detail(text(identity["family"]), "")
 		_, previewError := LearningRegroup(g, false, nil)
-		for read, e := range map[string]error{"catalog": catalogError, "hierarchy": hierarchyError, "detail": detailError, "preview": previewError} {
+		for read, e := range map[string]error{"catalog": catalogError, "detail": detailError, "preview": previewError} {
 			if e == nil || !strings.Contains(e.Error(), "Invalid stored workload classification") {
 				t.Errorf("%s %s: %v", name, read, e)
 			}
@@ -1478,57 +1426,6 @@ func TestProfileSummaryProjectOperationAndMergeLabel(t *testing.T) {
 	}
 }
 
-func TestProfileHierarchyLimitCountsAndOrder(t *testing.T) {
-	store := fixtureProfileStore(t)
-	// Inserted out of order: names and sizes both decide the order.
-	var alpha Object
-	for i, entry := range []struct{ project, title, executable string }{
-		{"gamma", "Go tests", "go"}, {"gamma", "Go tests", "go"}, {"gamma", "Go tests", "go"},
-		{"beta", "Go tests", "go"}, {"beta", "Go build", "go"}, {"beta", "Go build", "go"},
-		{"alpha", "Go tests", "go"}, {"alpha", "Go tests", "go"}, {"alpha", "Go build", "go"}, {"alpha", "Lint", "pnpm"},
-		{"tiny", "Go tests", "go"},
-	} {
-		identity := observeClassified(t, store, fmt.Sprint("workload ", i), entry.project, entry.title, entry.executable, "repo "+entry.project)
-		if entry.project == "alpha" && alpha == nil {
-			alpha = identity
-		}
-	}
-	recordProfile(t, store, strings.Repeat("1", 32), alpha, GiB, 1, true, profileZero(), 0)
-	recordProfile(t, store, strings.Repeat("2", 32), alpha, GiB, 1, false, profileZero(), 0)
-	names := func(hierarchy wire.Hierarchy) []string {
-		result := []string{}
-		for _, row := range hierarchy.Projects {
-			result = append(result, row.Project)
-		}
-		return result
-	}
-	for limit, want := range map[int][]string{1: {"alpha"}, 2: {"alpha", "beta"}, 3: {"alpha", "beta", "gamma"}, 4: {"alpha", "beta", "gamma", "Other projects"}, 100: {"alpha", "beta", "gamma", "Other projects"}} {
-		hierarchy, e := store.Hierarchy(limit)
-		if e != nil || !reflect.DeepEqual(names(hierarchy), want) || hierarchy.Total != 3 || hierarchy.Limit != limit {
-			t.Fatalf("limit %d: %v %v", limit, names(hierarchy), e)
-		}
-	}
-	hierarchy, _ := store.Hierarchy(100)
-	rows := hierarchy.Projects
-	if rows[0].WorkloadCount != 4 || rows[0].GroupCount != 3 || rows[0].RunCount != 2 || rows[3].ProjectCount != 1 {
-		t.Fatal("Unexpected alpha counts", rows[0], rows[3])
-	}
-	operations := rows[0].Operations
-	beta := rows[1].Operations
-	if len(beta) != 2 || beta[0].Operation != "build" || beta[0].WorkloadCount != 2 || beta[0].GroupCount != 1 || beta[1].Operation != "tests" {
-		t.Fatal("Operations are not ordered by workload count", beta)
-	}
-	if len(operations) != 3 || operations[0].Operation != "tests" || operations[0].RunCount != 2 || operations[1].Operation != "build" || operations[1].RunCount != 0 {
-		t.Fatal("Unexpected alpha operations", operations)
-	}
-	for _, limit := range []int{1, 2, 100} {
-		if hierarchy, _ = store.Hierarchy(limit); len(hierarchy.Projects) > limit {
-			t.Fatalf("limit %d returned %d rows", limit, len(hierarchy.Projects))
-		}
-	}
-}
-
-// shuffledHistory is the whole retroactive conclusion for one evidence order.
 func shuffledHistory(evidence []profileEvidence, scopes map[string]string, members []Object) (*profileHistory, map[string]profileClass, []profileMerge) {
 	history := profileAggregate(evidence, scopes)
 	classes, planned := map[string]profileClass{}, []profileMemberClass{}

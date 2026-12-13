@@ -510,7 +510,7 @@ func (api *queueAPI) profileDetail(w http.ResponseWriter, r *http.Request, id st
 var profileOperation = regexp.MustCompile(`^(tests|browser-tests|native-tests|race-tests|full-tests|build|lint|typecheck|dependencies|benchmark|checks|other)$`)
 
 // Kept in step with backend.ProfileTools and backend.ProfileConfidences in the same way.
-var profileTool = regexp.MustCompile(`^(python|shell|javascript|go|cargo|swift|make|gmake|other)$`)
+var profileTool = regexp.MustCompile(`^(python|shell|javascript|go|cargo|swift|make|gmake|just|docker|gradle|maven|xcode|other)$`)
 var profileConfidence = regexp.MustCompile(`^(unknown|low|medium|high)$`)
 
 func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
@@ -520,7 +520,7 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for key, values := range query {
-		if !map[string]bool{"offset": true, "limit": true, "query": true, "project": true, "operation": true, "otherProjects": true, "hierarchy": true, "tool": true, "confidence": true, "significant": true}[key] || len(values) != 1 {
+		if !map[string]bool{"offset": true, "limit": true, "query": true, "project": true, "operation": true, "tool": true, "confidence": true, "significant": true}[key] || len(values) != 1 {
 			jsonError(w, 400, "Unknown profile query parameter")
 			return
 		}
@@ -537,27 +537,15 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, 400, "Invalid profile pagination or search")
 		return
 	}
-	for _, key := range []string{"otherProjects", "hierarchy", "significant"} {
-		if query.Has(key) && query.Get(key) != "true" {
-			jsonError(w, 400, "Invalid profile filter")
-			return
-		}
-	}
-	project, operation := query.Get("project"), query.Get("operation")
-	if query.Has("project") && (project == "" || utf8.RuneCountInString(project) > 120 || !printable(project) || strings.TrimSpace(project) != project) ||
-		query.Has("operation") && !profileOperation.MatchString(operation) || query.Has("project") && query.Has("otherProjects") ||
-		query.Has("tool") && !profileTool.MatchString(query.Get("tool")) || query.Has("confidence") && !profileConfidence.MatchString(query.Get("confidence")) {
+	if query.Has("significant") && query.Get("significant") != "true" {
 		jsonError(w, 400, "Invalid profile filter")
 		return
 	}
-	if query.Has("hierarchy") {
-		for key := range query {
-			if key != "hierarchy" && key != "limit" {
-				jsonError(w, 400, "The project hierarchy takes only a limit")
-				return
-			}
-		}
-		api.invoke(w, r, []string{"profiles", "list", "--hierarchy", "--limit", limit, "--json"}, nil)
+	project, operation := query.Get("project"), query.Get("operation")
+	if query.Has("project") && (project == "" || utf8.RuneCountInString(project) > 120 || !printable(project) || strings.TrimSpace(project) != project) ||
+		query.Has("operation") && !profileOperation.MatchString(operation) ||
+		query.Has("tool") && !profileTool.MatchString(query.Get("tool")) || query.Has("confidence") && !profileConfidence.MatchString(query.Get("confidence")) {
+		jsonError(w, 400, "Invalid profile filter")
 		return
 	}
 	arguments := []string{"profiles", "list", "--offset", offset, "--limit", limit, "--query", search}
@@ -568,9 +556,6 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 		if query.Has(key) {
 			arguments = append(arguments, "--"+key, query.Get(key))
 		}
-	}
-	if query.Has("otherProjects") {
-		arguments = append(arguments, "--other-projects")
 	}
 	if query.Has("significant") {
 		arguments = append(arguments, "--significant")

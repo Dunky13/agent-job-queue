@@ -35,6 +35,8 @@ struct AssistMachine: Codable, Equatable, Sendable {
 /// What one Ask agent sends and how its short ids map back. The mapping never leaves the Mac.
 struct AssistPrepared: Codable, Equatable, Sendable {
     let command: [String]
+    /// The real script and flag features behind the report's pseudonyms.
+    let features: [String: String]
     let groups: [String: AssistTarget]
     let machine: AssistMachine
     let preset: Bool
@@ -55,6 +57,8 @@ struct AssistSuggestion: Codable, Equatable, Sendable {
     var limit: Int?
     var memoryPercent: Int?
     var cpuPercent: Int?
+    var feature: String?
+    var pin: String?
 }
 
 struct AssistResult: Codable, Equatable, Sendable {
@@ -98,6 +102,13 @@ enum AssistApply {
         return item
     }
 
+    private static func pin(_ suggestion: AssistSuggestion, _ prepared: AssistPrepared) throws -> (feature: String, verdict: LearningSignificance.Pin) {
+        guard let feature = suggestion.feature, let verdict = suggestion.pin.flatMap(LearningSignificance.Pin.init(rawValue:)) else {
+            throw ClientError.message("This suggestion has no parameter to pin.")
+        }
+        return (prepared.features[feature] ?? feature, verdict)
+    }
+
     private static func name(_ target: AssistTarget) -> String {
         target.project.isEmpty ? "‘\(target.label)’" : "‘\(target.label)’ (\(target.project))"
     }
@@ -114,6 +125,10 @@ enum AssistApply {
             let target = try group(suggestion, 0, prepared)
             guard let label = suggestion.label else { throw ClientError.message("This suggestion has no name.") }
             return "Rename \(name(target)) to ‘\(label)’"
+        case "pin":
+            let target = try group(suggestion, 0, prepared)
+            let change = try pin(suggestion, prepared)
+            return "Pin \(change.feature) as \(change.verdict.rawValue) for \(name(target))"
         case "limit":
             guard let limit = suggestion.limit else { throw ClientError.message("This suggestion has no limit.") }
             return "Limit \(prepared.machine.limit.map(String.init) ?? "none") → \(limit)"
@@ -157,6 +172,10 @@ enum AssistApply {
             // Edit replaces the floors too, so it keeps the ones the report saw.
             let edit = LearningEdit(revision: revision, label: label, memoryFloorBytes: target.memoryFloorBytes, cpuFloorCores: target.cpuFloorCores)
             return [.profilesChange("edit", target.id, payload: try JSONEncoder().encode(edit))]
+        case "pin":
+            let target = try group(0)
+            let change = try pin(suggestion, prepared)
+            return [.profilesChange("significance", target.id, payload: try JSONEncoder().encode(LearningPin(revision: revision, feature: change.feature, pin: change.verdict)))]
         case "limit":
             guard let limit = suggestion.limit else { throw ClientError.message("This suggestion has no limit.") }
             return [.limit(limit)]

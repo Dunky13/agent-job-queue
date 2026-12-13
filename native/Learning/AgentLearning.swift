@@ -28,8 +28,30 @@ struct LearningCatalog: Codable, Sendable {
     let total: Int
     let offset: Int
     let limit: Int
+    /// Every project, whatever the page or filters.
+    let projects: [String]
     var controllerAppliedRevision: Int? = nil
     var controllerStatus: String? = nil
+}
+
+extension LearningCatalog {
+    /// The server's bound on `projects`.
+    static let maxProjects = 500
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try values.decode(Int.self, forKey: .revision)
+        profiles = try values.decode([LearningProfile].self, forKey: .profiles)
+        total = try values.decode(Int.self, forKey: .total)
+        offset = try values.decode(Int.self, forKey: .offset)
+        limit = try values.decode(Int.self, forKey: .limit)
+        projects = try values.decode([String].self, forKey: .projects)
+        guard projects.count <= Self.maxProjects else {
+            throw DecodingError.dataCorruptedError(forKey: .projects, in: values, debugDescription: "Too many project names")
+        }
+        controllerAppliedRevision = try values.decodeIfPresent(Int.self, forKey: .controllerAppliedRevision)
+        controllerStatus = try values.decodeIfPresent(String.self, forKey: .controllerStatus)
+    }
 }
 
 /// What `agent-heavy advice --json` prints. It only suggests a parallel limit.
@@ -52,34 +74,6 @@ struct QueueAdvice: Codable, Equatable, Sendable {
     let otherAppsPressure: Bool
     let reason: String
     let signals: Signals
-}
-
-struct LearningOperationRow: Codable, Identifiable, Equatable, Sendable {
-    let operation: String
-    let workloadCount: Int
-    let groupCount: Int
-    let runCount: Int
-    var id: String { operation }
-}
-
-struct LearningProjectRow: Codable, Identifiable, Equatable, Sendable {
-    let project: String
-    let collapsed: Bool
-    var projectCount: Int? = nil
-    let workloadCount: Int
-    let groupCount: Int
-    let runCount: Int
-    let operations: [LearningOperationRow]
-    var id: String { "\(collapsed ? "other" : "project"):\(project)" }
-}
-
-struct LearningHierarchy: Codable, Equatable, Sendable {
-    let revision: Int
-    let projects: [LearningProjectRow]
-    let total: Int
-    let limit: Int
-    var controllerAppliedRevision: Int? = nil
-    var controllerStatus: String? = nil
 }
 
 /// The preview or result of regrouping workloads. The CLI prints it; no window shows it yet.
@@ -107,7 +101,7 @@ struct LearningFilter: Equatable, Sendable {
     var confidence: String?
     var significant = false
     /// The values the backend accepts, in the order the menus list them.
-    static let tools = ["go", "javascript", "python", "swift", "cargo", "make", "gmake", "shell", "other"]
+    static let tools = ["go", "javascript", "python", "swift", "cargo", "make", "gmake", "just", "docker", "gradle", "maven", "xcode", "shell", "other"]
     static let confidences = ["high", "medium", "low", "unknown"]
 }
 
@@ -268,7 +262,7 @@ struct LearningEdit: Encodable, Sendable {
 private struct LearningSplit: Encodable { let revision: Int; let family: String }
 private struct LearningReset: Encodable { let revision: Int; let confirm: Bool }
 /// Clearing a pin sends an explicit null.
-private struct LearningPin: Encodable {
+struct LearningPin: Encodable {
     let revision: Int
     let feature: String
     let pin: LearningSignificance.Pin?
@@ -290,8 +284,6 @@ enum LearningMemoryUnit: String, CaseIterable {
 @MainActor
 final class LearningStore: ObservableObject {
     @Published private(set) var catalog: LearningCatalog?
-    /// The project overview; Learning reads it once for the project filter's choices.
-    @Published private(set) var hierarchy: LearningHierarchy?
     /// The filters the visible list answers. Change them through `apply(_:)`.
     @Published private(set) var filter = LearningFilter()
     /// The search the visible list answers. The box can hold something newer that was never submitted.
@@ -331,8 +323,8 @@ final class LearningStore: ObservableObject {
 
     /// True while a search or filter narrows the list.
     var isFiltered: Bool { !submittedQuery.isEmpty || filter != LearningFilter() }
-    /// The project filter's choices: the overview's named projects.
-    var projects: [String] { hierarchy?.projects.filter { !$0.collapsed }.map(\.project) ?? [] }
+    /// The project filter's choices.
+    var projects: [String] { catalog?.projects ?? [] }
 
     var canSave: Bool { !isLoading && !isMutating && !isMemberPageLoading && detail != nil }
     var hasPrevious: Bool { (catalog?.offset ?? 0) > 0 && (catalog?.total ?? 0) > 0 }
@@ -384,8 +376,6 @@ final class LearningStore: ObservableObject {
         return Task {
             defer { isLoading = false }
             do {
-                // Only the project filter's choices come from the overview; without it the list still loads.
-                if hierarchy == nil { hierarchy = try? await readHierarchy() }
                 let result = try await readCatalog(offset: max(0, offset), query: requestedQuery, filter: requestedFilter)
                 catalog = result
                 submittedQuery = requestedQuery
@@ -678,9 +668,6 @@ final class LearningStore: ObservableObject {
         // A merge can shrink the list below this page: show the last page that exists.
         guard page.total > 0, page.offset >= page.total else { return page }
         return try await read((page.total - 1) / pageSize * pageSize)
-    }
-    private func readHierarchy() async throws -> LearningHierarchy {
-        try JSONDecoder().decode(LearningHierarchy.self, from: try await command(.profilesHierarchy(limit: 100)))
     }
     private func readDetail(_ id: String) async throws -> LearningDetail {
         try JSONDecoder().decode(LearningDetail.self, from: try await command(.profilesShow(id)))

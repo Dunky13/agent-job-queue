@@ -369,21 +369,13 @@ func TestWorkloadIdentitySourceRevisionTracksContextWithoutDiscardingLearning(t 
 	}
 }
 
+// Regroup only previews; the controller's backfill is the one that applies it.
 func TestProfileSimilarityCLIRejectsUnreviewedAndUnknownMutations(t *testing.T) {
 	g := testGate(t)
-	for _, entry := range []struct {
-		args  []string
-		input string
-	}{
-		{[]string{"regroup", "--apply", "--json"}, `{}`},
-		{[]string{"regroup", "--apply", "--json"}, `{"revision":0,"extra":true}`},
-		{[]string{"regroup", "--apply", "--json"}, `{"revision":true}`},
-		{[]string{"regroup", "--apply", "--apply", "--json"}, `{"revision":0}`},
-		{[]string{"regroup", "unknown", "--json"}, ""},
-	} {
+	for _, args := range [][]string{{"regroup", "--apply", "--json"}, {"regroup", "unknown", "--json"}} {
 		var output, stderr bytes.Buffer
-		if code := LearningCLI(g, entry.args, strings.NewReader(entry.input), &output, &stderr); code != 125 {
-			t.Fatal("Unreviewed regroup mutation accepted", entry.args, output.String())
+		if code := LearningCLI(g, args, strings.NewReader(`{"revision":0}`), &output, &stderr); code != 125 {
+			t.Fatal("Unreviewed regroup mutation accepted", args, output.String())
 		}
 	}
 }

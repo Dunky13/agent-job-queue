@@ -145,7 +145,7 @@ func (s *ProfileStore) Combine(target string, revision int, profiles, families [
 			}
 			if remaining == nil {
 				err = profileExec(c, "DELETE FROM learning_profiles WHERE id=?", id)
-			} else {
+			} else if err = profilePrunePins(c, id, plan.groups[id], plan.families); err == nil {
 				err = profileExec(c, "UPDATE learning_profiles SET pinned=1,updated=? WHERE id=?", resourceNow(), id)
 			}
 			if err != nil {

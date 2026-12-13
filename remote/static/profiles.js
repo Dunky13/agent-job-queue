@@ -1,4 +1,4 @@
-import { profileCatalogSchema, profileDetailSchema, profileHierarchySchema } from "./schema.mjs";
+import { profileCatalogSchema, profileDetailSchema } from "./schema.mjs";
 import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet, estimateBasis } from "./ui.js";
 
 const gib = 1073741824;
@@ -129,6 +129,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
         if (generation !== state.generation) return;
       }
       state.catalog = data;
+      showProjects(data.projects ?? []);
       byId("profiles-count").textContent = data.profiles.length ? `${data.offset + 1}–${data.offset + data.profiles.length} of ${data.total}` : "No learned workloads";
       byId("profiles-list").replaceChildren(...(data.profiles.length ? data.profiles.map(groupRow) : [el("li", {}, filtered()
         ? emptyState("No matching groups", "Clear a filter or the search to see more groups.")
@@ -142,17 +143,13 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     } finally { if (generation === state.generation) { state.loading = false; controls(); } }
   }
 
-  // The project menu lists the overview's named projects; smaller ones are found by search.
-  async function loadProjects() {
-    try {
-      const data = await request("/api/profiles?hierarchy=true&limit=100", profileHierarchySchema);
-      const select = byId("filter-project");
-      const chosen = select.value;
-      const names = data.projects.filter((row) => !row.collapsed).map((row) => row.project);
-      if (chosen && !names.includes(chosen)) names.push(chosen);
-      select.replaceChildren(el("option", { value: "", text: "Any project" }), ...names.map((name) => el("option", { value: name, text: name })));
-      select.value = chosen;
-    } catch (failure) { fail(message(failure)); }
+  // The menu lists every project; the chosen one stays even once its last group is gone.
+  function showProjects(names) {
+    const select = byId("filter-project");
+    const chosen = select.value;
+    const all = chosen && !names.includes(chosen) ? [...names, chosen] : names;
+    select.replaceChildren(el("option", { value: "", text: "Any project" }), ...all.map((name) => el("option", { value: name, text: name })));
+    select.value = chosen;
   }
 
   const memberName = (data, family) => data.members.find((member) => member.family === family)?.label || `Workload ${family.slice(0, 12)}`;
@@ -368,7 +365,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
   // As in the Mac app, Reload Group discards an unsaved correction without asking.
   function reload() {
     if (state.busy) return;
-    if (state.selected === null) { void loadProjects(); void loadCatalog(); return; }
+    if (state.selected === null) { void loadCatalog(); return; }
     void loadDetail(state.selected);
   }
 
@@ -392,7 +389,6 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     byId("profiles-catalog").hidden = false;
     byId("profile-detail").hidden = true;
     focusView(byId("learning-title"));
-    void loadProjects();
     await loadCatalog();
   }
 

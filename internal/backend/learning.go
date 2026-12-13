@@ -108,12 +108,11 @@ func learningController(g *Gate) (string, any, string) {
 	return machine, applied, reason
 }
 
-// ProfileCatalogOptions selects a catalog page, or the project hierarchy.
+// ProfileCatalogOptions selects a catalog page.
 type ProfileCatalogOptions struct {
 	Offset, Limit int
 	Query         string
 	Filter        ProfileFilter
-	Hierarchy     bool
 }
 
 // learningControllerFields is the controller state a response carries: the
@@ -129,7 +128,7 @@ func learningControllerFields(revision int, applied any, status string) (*int, s
 	return &appliedRevision, status
 }
 
-// learningInspect returns a wire.Detail, wire.Hierarchy or wire.Catalog.
+// learningInspect returns a wire.Detail or wire.Catalog.
 func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, options ProfileDetailOptions) (any, error) {
 	if identity != "" {
 		return LearningInspect(g, identity, options)
@@ -140,14 +139,6 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 		return nil, e
 	}
 	defer store.Close()
-	if catalog.Hierarchy {
-		if catalog.Offset != 0 || catalog.Query != "" || catalog.Filter.any() {
-			return nil, fmt.Errorf("The project hierarchy takes no page, search or filter")
-		}
-		result, e := store.Hierarchy(catalog.Limit)
-		result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
-		return result, e
-	}
 	catalog.Filter.Machine = machine
 	result, e := store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
 	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
@@ -253,6 +244,27 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.De
 	return LearningInspect(g, identity, ProfileDetailOptions{MemberLimit: 256})
 }
 
+// learningAwareController reports that a running controller applies learning
+// revisions, which an older one does not. Its last pass may predate the latest
+// generation: every correction rotates it, so requiring the current one would
+// refuse the next correction until another pass.
+func learningAwareController(g *Gate) (bool, error) {
+	status, e := ReadPrivate(filepath.Join(g.State, "resource-status.json"))
+	if os.IsNotExist(e) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	boot, e := BootIdentity()
+	if e != nil {
+		return false, e
+	}
+	age := resourceNow() - metric(status["sampledAt"])
+	_, ok := schedulingInteger(status["learningRevision"])
+	return ok && status["boot"] == boot && age >= 0 && age <= resourceFreshSeconds, nil
+}
+
 // Callers hold scheduling.lock and lease.lock, and have checked the revision.
 func invalidateLearningAdmissions(g *Gate) error {
 	previous, e := SchedulingSettings(g)
@@ -260,11 +272,11 @@ func invalidateLearningAdmissions(g *Gate) error {
 		return e
 	}
 	if previous["mode"] == "adaptive" {
-		state, e := SchedulingView(g)
+		updated, e := learningAwareController(g)
 		if e != nil {
 			return e
 		}
-		if _, ok := schedulingInteger(state["learningRevision"]); !ok {
+		if !updated {
 			return fmt.Errorf("Wait for the updated resource controller before correcting adaptive learning, or select Fixed scheduling")
 		}
 	}
@@ -399,7 +411,6 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 	seenCatalogOptions := map[string]bool{}
 	detailOptions := ProfileDetailOptions{MemberLimit: 256}
 	seenDetailOptions := map[string]bool{}
-	apply := false
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--json" {
@@ -443,20 +454,13 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 			}
 		}
 		if operation == "regroup" {
-			if arg == "--apply" && !apply {
-				apply = true
-				continue
-			}
 			return fail(fmt.Errorf("Invalid workload regroup argument"))
 		}
-		if operation == "list" && (arg == "--other-projects" || arg == "--hierarchy" || arg == "--significant") {
-			if seenCatalogOptions[arg] {
+		if operation == "list" && arg == "--significant" {
+			if catalog.Filter.Significant {
 				return fail(fmt.Errorf("Duplicate workload profile option"))
 			}
-			seenCatalogOptions[arg] = true
-			catalog.Filter.OtherProjects = catalog.Filter.OtherProjects || arg == "--other-projects"
-			catalog.Hierarchy = catalog.Hierarchy || arg == "--hierarchy"
-			catalog.Filter.Significant = catalog.Filter.Significant || arg == "--significant"
+			catalog.Filter.Significant = true
 			continue
 		}
 		if operation == "list" {
@@ -502,23 +506,13 @@ func LearningCLI(gate *Gate, args []string, input io.Reader, output, errors io.W
 		}
 		return fail(fmt.Errorf("Invalid workload profile argument"))
 	}
-	// Presence decides, as in the HTTP route: a default-valued page is still a page.
-	if catalog.Hierarchy && (seenCatalogOptions["--offset"] || seenCatalogOptions["--query"]) {
-		return fail(fmt.Errorf("The project hierarchy takes no page, search or filter"))
-	}
 	if operation != "list" && operation != "regroup" && identity == "" {
 		return fail(fmt.Errorf("A workload profile identity is required"))
 	}
 	var result any
 	var e error
 	if operation == "regroup" {
-		var request Object
-		if apply {
-			request, e = ReadLearningInput(input)
-		}
-		if e == nil {
-			result, e = LearningRegroup(gate, apply, request)
-		}
+		result, e = LearningRegroup(gate, false, nil)
 	} else if operation == "list" || operation == "show" {
 		catalog.Offset, catalog.Limit, catalog.Query = offset, limit, query
 		result, e = learningInspect(gate, identity, catalog, detailOptions)
