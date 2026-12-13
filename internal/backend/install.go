@@ -1001,7 +1001,7 @@ func InstallMain(args []string) int {
 	options, optionErr := installParseOptions(args)
 	if optionErr != nil {
 		fmt.Fprintln(os.Stderr, optionErr)
-		return 2
+		return exitUsage
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || !integrationValidPath(home) {

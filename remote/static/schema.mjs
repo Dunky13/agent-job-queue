@@ -76,6 +76,8 @@ export const snapshotSchema = z.object({
   queue: z.object({
     status: z.string().min(1), limit: integer.min(1).max(8),
     running: integer.nonnegative(), waiting: integer.nonnegative(), legacyOccupied: z.boolean(),
+    // Absent from older daemons: a pause the daemon took after an unclean restart.
+    pausedByRestart: z.boolean().optional(),
     // Set only while a drain closes intake, or when its file cannot be trusted.
     drainUntil: z.string().max(64).optional(), drainError: z.string().max(4096).optional(),
   }),

@@ -24,6 +24,7 @@ const usage = `Usage: agent-heavy <command>
   idle --json
   update-restart prepare --json | cancel
   daemon
+  wait JOB_ID
   cancel|logs|start|next|last JOB_ID
   priority JOB_ID PRIORITY
   limit COUNT
@@ -78,10 +79,26 @@ func Main(args []string) int {
 	code, err := dispatch(g, args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
+		// run and wait return the wrapped command's status, and many tools exit
+		// 2, so their own usage errors keep 125.
+		var usage usageError
+		if errors.As(err, &usage) && args[0] != "run" && args[0] != "wait" {
+			return exitUsage
+		}
 		return 125
 	}
 	return code
 }
+
+// exitUsage is the status for a command line an admin command cannot parse, as
+// for lane, plugins, agents and install, so callers can tell it from 125, a
+// queue failure. run and wait keep 125 (see Main).
+const exitUsage = 2
+
+// usageError is a command line the CLI cannot parse.
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
 
 func commandHelp(args []string) bool {
 	if len(args) < 2 {
@@ -104,7 +121,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -116,7 +133,7 @@ func commandHelp(args []string) bool {
 func argumentInt(value string) (int, error) {
 	id, err := strconv.Atoi(value)
 	if err != nil {
-		return 0, errors.New("Expected an integer argument")
+		return 0, usageError("Expected an integer argument")
 	}
 	return id, nil
 }
@@ -160,7 +177,7 @@ func runLaneArguments(rest []string, lanes bool) ([]string, string, string, stri
 		}
 		if rest[0] == "--label" {
 			if len(rest) < 2 {
-				return nil, "", "", "", errors.New("--label requires a value")
+				return nil, "", "", "", usageError("--label requires a value")
 			}
 			label = rest[1]
 			rest = rest[2:]
@@ -171,7 +188,7 @@ func runLaneArguments(rest []string, lanes bool) ([]string, string, string, stri
 			return rest, label, lane, onDrain, nil
 		}
 		if strings.TrimSpace(label) == "" {
-			return nil, "", "", "", errors.New("Label must be 1 to 120 printable characters")
+			return nil, "", "", "", usageError("Label must be 1 to 120 printable characters")
 		}
 	}
 	return rest, label, lane, onDrain, nil
@@ -196,7 +213,7 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return PluginsMain(g, rest, os.Stdout, os.Stderr), nil
 	case "status":
 		if len(rest) > 1 || (len(rest) == 1 && rest[0] != "--json") {
-			return 125, errors.New("Usage: agent-heavy status [--json]")
+			return 125, usageError("Usage: agent-heavy status [--json]")
 		}
 		data, err := StatusData(g)
 		if err != nil {
@@ -215,7 +232,11 @@ func dispatch(g *Gate, args []string) (int, error) {
 		} else if data.Queue.DrainError != "" {
 			drainNote = ", intake closed by an invalid drain file"
 		}
-		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", data.Queue.Status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)
+		status := data.Queue.Status
+		if data.Queue.PausedByRestart {
+			status = "paused by an unclean restart (agent-heavy resume starts its jobs)"
+		}
+		fmt.Printf("Queue %s%s: %v running, %v waiting; limit %v\n", status, drainNote, data.Queue.Running, data.Queue.Waiting, limit)
 		fmt.Printf("Scheduling %s: %s\n", data.Scheduler.Mode, data.Scheduler.Reason)
 		if len(data.Scheduler.Hogs) > 0 {
 			fmt.Println("Low on resources. Using the most:")
@@ -245,15 +266,13 @@ func dispatch(g *Gate, args []string) (int, error) {
 			}
 			fmt.Printf("  job %v: %s | %s | %s%s\n", job.ID, job.Phase, job.Title, context, suffix)
 		}
-		occupied := "no"
 		if data.Queue.LegacyOccupied {
-			occupied = "yes"
+			fmt.Println("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.")
 		}
-		fmt.Println("Exclusive legacy owner:", occupied)
 		return 0, nil
 	case "daemon":
 		if len(rest) != 0 {
-			return 125, errors.New("Usage: agent-heavy daemon")
+			return 125, usageError("Usage: agent-heavy daemon")
 		}
 		return 0, ServeQueue(g)
 	case "drain":
@@ -266,13 +285,13 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return UpdateRestartMain(g, rest)
 	case "pause", "resume":
 		if len(rest) != 0 {
-			return 125, errors.New("Usage: agent-heavy pause|resume")
+			return 125, usageError("Usage: agent-heavy pause|resume")
 		}
 		_, err := g.QueueControl(command, nil)
 		return 0, err
 	case "execute-attempt":
 		if len(rest) != 3 {
-			return 125, errors.New("Invalid execution attempt arguments")
+			return 125, usageError("Invalid execution attempt arguments")
 		}
 		id, err := argumentInt(rest[0])
 		if err != nil {
@@ -283,12 +302,12 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return 125, errors.New("Legacy unfenced execution is unsupported; submit through run")
 	case "scheduler":
 		if len(rest) > 1 || (len(rest) == 1 && rest[0] != "--once") {
-			return 125, errors.New("Usage: agent-heavy scheduler [--once]")
+			return 125, usageError("Usage: agent-heavy scheduler [--once]")
 		}
 		return 0, ServeScheduler(g, len(rest) == 1)
 	case "scheduling":
 		if len(rest) != 1 {
-			return 125, errors.New("Usage: agent-heavy scheduling fixed|adaptive")
+			return 125, usageError("Usage: agent-heavy scheduling fixed|adaptive")
 		}
 		if err := SetSchedulingMode(g, rest[0]); err != nil {
 			return 125, err
@@ -305,7 +324,7 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return 0, SettingsMain(g, rest, os.Stdout)
 	case "priority":
 		if len(rest) != 2 {
-			return 125, errors.New("Expected two arguments")
+			return 125, usageError("Usage: agent-heavy priority JOB_ID PRIORITY")
 		}
 		first, err := argumentInt(rest[0])
 		if err != nil {
@@ -320,16 +339,28 @@ func dispatch(g *Gate, args []string) (int, error) {
 			fmt.Printf("agent-heavy: job %d priority %d\n", first, priority)
 		}
 		return 0, err
+	case "wait":
+		if len(rest) != 1 {
+			return 125, usageError("Usage: agent-heavy wait JOB_ID")
+		}
+		id, err := argumentInt(rest[0])
+		if err != nil || id < 0 {
+			return 125, usageError("Usage: agent-heavy wait JOB_ID")
+		}
+		return WaitJob(g, id)
 	case "cancel", "logs", "cleanup", "next", "last", "limit", "start":
 		if len(rest) != 1 {
-			return 125, errors.New("Expected one integer argument")
+			if command == "limit" {
+				return 125, usageError("Usage: agent-heavy limit COUNT")
+			}
+			return 125, usageError("Usage: agent-heavy " + command + " JOB_ID")
 		}
 		value, err := argumentInt(rest[0])
 		if err != nil {
 			return 125, err
 		}
 		if value < 0 {
-			return 125, errors.New("Task ID must be nonnegative")
+			return 125, usageError("Task ID must be nonnegative")
 		}
 		switch command {
 		case "cancel":
@@ -360,5 +391,5 @@ func dispatch(g *Gate, args []string) (int, error) {
 		}
 		return 0, err
 	}
-	return 125, fmt.Errorf("Unknown command %q; use --help", command)
+	return 125, usageError(fmt.Sprintf("Unknown command %q; use --help", command))
 }

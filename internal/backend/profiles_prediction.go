@@ -218,7 +218,21 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 	}
 	factor := max(.75, 1-max(0.0, age-30*profileDay)/(240*profileDay))
 	memory, cpu := maxMemory*margin*factor, maxCPU*margin*factor
-	if !useExact || recent < 5 {
+	confidence := "low"
+	if useExact {
+		confidence = profileExactConfidence(recent)
+	}
+	if age > 30*profileDay || (latest != nil && metric(latest["success"]) == 0) {
+		confidence = "low"
+	}
+	// Confident estimates may run above the parallel limit. An exact estimate
+	// needs medium or high confidence. A family estimate needs five recent
+	// successful sibling runs and a candidate whose latest run did not fail.
+	confident := confidence == "medium" || confidence == "high" || source == "family" && familySamples >= 5 && (latest == nil || metric(latest["success"]) != 0)
+	// The prior's 1 GiB and 2 cores stand in for missing evidence. A confident
+	// estimate rests on measured peaks with their margin, so it keeps only the
+	// small and operator floors.
+	if !confident && (!useExact || recent < 5) {
 		memory = max(memory, memoryFloor)
 		cpu = max(cpu, cpuFloor)
 	} else {
@@ -229,21 +243,10 @@ func profileEstimate(family, variant string, operator Object, envelopes, runs, f
 			cpu = max(cpu, metric(row["cpu"]))
 		}
 	}
-	confidence := "low"
-	if useExact {
-		confidence = profileExactConfidence(recent)
-	}
-	if age > 30*profileDay || (latest != nil && metric(latest["success"]) == 0) {
-		confidence = "low"
-	}
 	var duration any
 	if maxDuration > 0 {
 		duration = maxDuration * margin
 	}
-	// Confident estimates may run above the parallel limit. An exact estimate
-	// needs medium or high confidence. A family estimate needs five recent
-	// successful sibling runs and a candidate whose latest run did not fail.
-	confident := confidence == "medium" || confidence == "high" || source == "family" && familySamples >= 5 && (latest == nil || metric(latest["success"]) != 0)
 	return Object{"memoryBytes": profileCeilInteger(memory), "cpuCores": max(profileRoundedCPU(cpu), minimumCPU), "durationSeconds": duration, "samples": samples, "familySamples": familySamples, "confidence": confidence, "confident": confident, "source": source}
 }
 func (s *ProfileStore) Record(runToken string, identity Object, machine string, metrics Object, complete bool, exitCode *int) error {

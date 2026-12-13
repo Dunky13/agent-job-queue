@@ -152,6 +152,30 @@ func TestRealDaemonWorkerOutcomeSurvivesDaemonDeath(t *testing.T) {
 		t.Fatalf("caller lost the job result: %q", got)
 	}
 }
+
+// An operator's pause stays the operator's across an unclean restart, so a new
+// default-lane caller still runs outside the queue; the restart marks only a
+// queue it paused itself.
+func TestRealDaemonCrashKeepsAnOperatorPauseDeliberate(t *testing.T) {
+	f := daemonAcceptance(t)
+	if _, e := f.gate.QueueControl("pause", nil); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.daemon.Process.Kill(); e != nil {
+		t.Fatal(e)
+	}
+	_ = f.daemon.Wait()
+	queueRestartFixture(t, f)
+	snapshot, e := f.gate.Snapshot()
+	if group := obj(obj(snapshot["groups"])["default"]); e != nil || group["status"] != "Paused" || pausedByRestart(group) {
+		t.Fatalf("an operator pause must stay deliberate after a crash: %v %v", group, e)
+	}
+	direct := f.launch("/bin/sh", "-c", "printf direct > direct-ran")
+	direct.wait(t, 0)
+	if !strings.Contains(direct.errors.String(), pausedNotice) || readText(t, filepath.Join(f.root, "direct-ran")) != "direct" {
+		t.Fatalf("a deliberate pause must pass the command through: %q", direct.errors.String())
+	}
+}
 func TestRealDaemonUnclaimedAttemptFailsWithoutReplay(t *testing.T) {
 	f := daemonAcceptance(t)
 	s, e := openQueueStore(f.gate.State, false)

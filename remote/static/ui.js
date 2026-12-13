@@ -23,6 +23,8 @@ export const button = (text, onclick, props = {}) => el("button", { type: "butto
 
 const gib = 1073741824;
 const decimals = (value, digits) => value.toLocaleString(undefined, { maximumFractionDigits: digits });
+// The paused banner tells a pause the restart took from one the operator chose.
+export const pausedBanner = (queue) => queue.pausedByRestart ? "Paused after a restart; resume to run queued jobs." : "Queue paused. Waiting jobs will not start automatically.";
 export const bytes = (value) => `${decimals(value / gib, 2)} GiB`;
 export const cores = (value) => {
   const count = decimals(value, 1);

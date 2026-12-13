@@ -1,6 +1,6 @@
 import { setupProfiles } from "./profiles.js";
 import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, waiting, running, eligible } from "./schema.mjs";
-import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, statusWord, activeText, adviceHint, overHeadroomText, moreWaitingText, topAppText, memoryHeadroomShare, memoryHeadroomLabel, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, statusWord, activeText, adviceHint, overHeadroomText, moreWaitingText, topAppText, memoryHeadroomShare, memoryHeadroomLabel, durationText, chip, card, emptyState, facts, confirmSheet, pausedBanner } from "./ui.js";
 
 const POLL_MS = 5000;
 const STALE_MS = 20000;
@@ -320,9 +320,9 @@ function renderBanners(queue) {
     return el("div", { class: "notice warning banner" }, el("p", { text }), act);
   };
   byId("banners").replaceChildren(...[
-    queue.status === "paused" && banner("Queue paused. Waiting jobs will not start automatically.", "Resume queue", "/api/resume", "Queue resumed."),
+    queue.status === "paused" && banner(pausedBanner(queue), "Resume queue", "/api/resume", "Queue resumed."),
     (queue.drainUntil || queue.drainError) && banner(drainText(queue), queue.drainError ? "Remove drain" : "Stop draining", "/api/undrain", "Drain removed. New jobs are accepted."),
-    queue.legacyOccupied && banner("A legacy validation batch holds the shared slot."),
+    queue.legacyOccupied && banner("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything."),
   ].filter(Boolean));
 }
 

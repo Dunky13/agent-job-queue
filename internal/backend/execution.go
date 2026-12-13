@@ -120,6 +120,72 @@ func waitCleanupWithToken(g *Gate, id int, expectedToken string, signals <-chan 
 	}
 }
 
+// runNested runs a command that a running queued job started through
+// agent-heavy. The outer job already holds a slot and is measured as one
+// process group, so the command runs inline in that group rather than waiting
+// for a second slot it might never get. Anything else carrying the marker, such
+// as a command run outside the queue, is refused as before.
+func runNested(g *Gate, argv []string, lane, active string) (int, error) {
+	snapshot, err := g.ActiveSnapshot()
+	if err != nil {
+		return 125, fmt.Errorf("Nested agent-heavy cannot confirm its outer queued job: %w", err)
+	}
+	// The token is readable and the variable survives a child that leaves the
+	// job's process group (setsid), so only the job's own group runs inline.
+	running := false
+	for key, raw := range obj(snapshot["tasks"]) {
+		task := obj(raw)
+		name, _, err := TaskStatus(task)
+		if err != nil || name != "Running" || taskIsLease(task) || CommandToken(task) != active {
+			continue
+		}
+		id, err := strconv.Atoi(key)
+		if err != nil {
+			continue
+		}
+		receipt, err := g.Receipt(id)
+		if err != nil {
+			return 125, err
+		}
+		pgid, ok := integer(receipt["pgid"])
+		running = ok && pgid == syscall.Getpgrp()
+	}
+	if !running {
+		return 125, errors.New("Nested agent-heavy outside a running queued job's process group would deadlock or bypass the queue; wrap the outer command once")
+	}
+	if lane != "" {
+		return 125, fmt.Errorf("A command inside a queued job cannot take lane %q, because lanes protect exclusive resources; no command was run", lane)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return 125, err
+	}
+	fmt.Fprintln(os.Stderr, "agent-heavy: already inside a queued job; running this command inline in its slot")
+	code, err := commandExitCode(runExecutableObserved(argv, cwd, envMap(), os.Stdout, os.Stderr, nil))
+	if err != nil {
+		return 125, err
+	}
+	return code, nil
+}
+
+// WaitJob re-attaches to a queued, running or finished command job: it streams
+// the job's output from the start of its log and returns its exit status. It
+// takes no signals, so stopping a wait never cancels the job.
+func WaitJob(g *Gate, id int) (int, error) {
+	task, err := g.Task(id)
+	if err != nil {
+		return 125, err
+	}
+	if task == nil {
+		return 125, fmt.Errorf("Job %d does not exist", id)
+	}
+	value := CommandToken(task)
+	if taskIsLease(task) || value == "" {
+		return 125, fmt.Errorf("Job %d is not a queued command", id)
+	}
+	return followWithToken(g, id, nil, value, nil)
+}
+
 // followWithToken is the only place that rides out a queue outage. One outage
 // budget covers every step of a continuous outage: reading the job, delivering a
 // held interrupt and the cancellation it triggers. The budget is per continuous
@@ -358,7 +424,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 		recovered := rpcAvailable && outage.recover()
 		// The job reads as withdrawn on the next pass, even when this reply is
 		// lost; a refusal (the job started or the queue resumed) keeps waiting.
-		if (name == "Queued" || name == "Stashed") && argv != nil && pendingSignal == nil && rpcAvailable && group["status"] == "Paused" {
+		if (name == "Queued" || name == "Stashed") && argv != nil && pendingSignal == nil && rpcAvailable && group["status"] == "Paused" && !pausedByRestart(group) {
 			_, err := g.QueueControl("withdraw", Object{"id": id, "token": expectedToken})
 			if err == nil {
 				continue
@@ -387,7 +453,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			return code, nil
 		}
 		tick := time.Since(notice) >= 15*time.Second
-		if name == "Queued" && argv == nil && !pauseShown && outage.lostOnce && (recovered || tick || pauseCheckLost) {
+		if name == "Queued" && (argv == nil || pausedByRestart(group)) && !pauseShown && outage.lostOnce && (recovered || tick || pauseCheckLost) {
 			var answered bool
 			pauseShown, answered = announcePausedQueue(g, id)
 			pauseCheckLost = !answered
@@ -399,7 +465,7 @@ func followWithToken(g *Gate, id int, signals <-chan os.Signal, expectedToken st
 			}
 			phase := strings.ToLower(name)
 			if name == "Running" && receipt != nil && receipt["pgid"] == nil {
-				phase = "waiting for shared validation slot"
+				phase = "starting, waiting for its slot"
 			}
 			fmt.Fprintf(os.Stderr, "agent-heavy: job %d %s\n", id, phase)
 			notice = time.Now()
@@ -427,8 +493,13 @@ func announcePausedQueue(g *Gate, id int) (shown, answered bool) {
 	if err != nil {
 		return false, false
 	}
-	if obj(obj(snapshot["groups"])["default"])["status"] != "Paused" {
+	group := obj(obj(snapshot["groups"])["default"])
+	if group["status"] != "Paused" {
 		return false, true
+	}
+	if pausedByRestart(group) {
+		fmt.Fprintf(os.Stderr, "agent-heavy: the queue paused itself after an unclean restart; job %d waits until agent-heavy resume\n", id)
+		return true, true
 	}
 	fmt.Fprintf(os.Stderr, "agent-heavy: the queue is paused; job %d will not start until the queue is resumed\n", id)
 	return true, true
@@ -633,11 +704,11 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 	if lane == defaultLaneName {
 		lane = ""
 	}
-	if os.Getenv("AGENT_HEAVY_ACTIVE") != "" {
-		return 125, errors.New("Nested agent-heavy would deadlock; wrap the outer command once")
-	}
 	if len(argv) == 0 {
-		return 125, errors.New("Specify a command after --")
+		return 125, usageError("Specify a command after --")
+	}
+	if active := os.Getenv("AGENT_HEAVY_ACTIVE"); active != "" {
+		return runNested(g, argv, lane, active)
 	}
 	for _, arg := range argv {
 		if strings.ContainsRune(arg, 0) {
@@ -848,7 +919,10 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 		return 125, errors.New("Queue did not acknowledge a numeric task ID")
 	}
 	unlock()
-	fmt.Fprintf(os.Stderr, "agent-heavy: job %d queued\n", id)
+	fmt.Fprintf(os.Stderr, "agent-heavy: job %d queued; if this caller is killed, agent-heavy wait %d re-attaches\n", id, id)
+	if pausedByRestart(defaultGroup(snapshot)) {
+		fmt.Fprintf(os.Stderr, "agent-heavy: the queue paused itself after an unclean restart; job %d waits until agent-heavy resume\n", id)
+	}
 	var own []string
 	if lane == "" {
 		own = argv
@@ -879,8 +953,10 @@ func forwardedEnvironment() map[string]string {
 	return forwarded
 }
 
-// queueCommandEnvironment marks the command as queued (so nesting is refused)
-// and applies the Go resource defaults a queued command gets.
+// queueCommandEnvironment marks the command with its job token, so a nested
+// agent-heavy run inside the job's own process group runs inline (runNested)
+// and any other carrier of the mark is refused, and applies the Go resource
+// defaults a queued command gets.
 func queueCommandEnvironment(forwarded map[string]string, active string) map[string]string {
 	forwarded["AGENT_HEAVY_ACTIVE"] = active
 	for k, v := range map[string]string{"GOMAXPROCS": "2", "GOMEMLIMIT": "512MiB", "GOGC": "50"} {
@@ -929,7 +1005,8 @@ func submissionPrecheck(g *Gate, lane string) (Object, int, error) {
 	if err = ValidateLimit(limit); err != nil {
 		return nil, 125, err
 	}
-	if group["status"] != "Running" {
+	// A queue the restart paused takes the job, which waits for agent-heavy resume.
+	if group["status"] != "Running" && !pausedByRestart(group) {
 		return nil, 125, errQueuePaused
 	}
 	if lane != "" {

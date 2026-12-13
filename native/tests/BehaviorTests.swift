@@ -428,6 +428,9 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
         && marks["invalidDrainFile"]?.accessibilityLabel == "Agent Queue, drain needs attention, 0 running, 0 waiting"
         && marks["pausedWithPublishedLanes"]?.mark == .paused && marks["empty"]?.mark == .idle,
               "The status mark reads the producer's drain and pause fields")
+    try check(queuePausedBanner(variants["pausedByRestart"]?.queue) == "Paused after a restart; resume to run queued jobs."
+        && queuePausedBanner(variants["pausedWithPublishedLanes"]?.queue) == "Queue paused. Waiting jobs will not start automatically.",
+              "The paused banner tells a restart pause from an operator pause")
     guard let lease = snapshot.jobs.first(where: \.isLease) else {
         throw ClientError.message("Generated status has no lease")
     }

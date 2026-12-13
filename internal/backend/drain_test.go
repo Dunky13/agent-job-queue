@@ -862,8 +862,9 @@ func TestRealDaemonDrainKeepsCallerAttachedAcrossDaemonRestart(t *testing.T) {
 	}
 }
 
-// A restart with work running comes up paused. The default-lane caller then
-// withdraws its queued job and runs the command itself; the lane job waits.
+// A restart with work running comes up paused by the restart, not by the
+// operator, so both the default-lane and the lane caller keep waiting in the
+// queue and run there after undrain.
 func TestRealDaemonDrainQueuedCallersSurviveAPausedRestart(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.writePlugin("lanes", `{"schemaVersion":1,"name":"lanes","lanes":[{"name":"qa","concurrency":1}]}`)
@@ -887,22 +888,23 @@ func TestRealDaemonDrainQueuedCallersSurviveAPausedRestart(t *testing.T) {
 	}
 	queueRestartFixture(t, f)
 	first.wait(t, 0)
-	second.wait(t, 7)
-	if notices := second.errors.String(); !strings.Contains(notices, "was withdrawn, running this command outside the queue") {
-		t.Fatalf("the caller must say it ran outside the queue: %q", notices)
-	}
-	// Only a caller that cannot withdraw says this, after it read the pause.
-	lane.stderrHas(t, "will not start until the queue is resumed")
+	second.stderrHas(t, "paused itself after an unclean restart")
+	lane.stderrHas(t, "paused itself after an unclean restart")
 	task, err := f.gate.Task(laneID)
 	name, _, statusErr := TaskStatus(task)
-	if err != nil || statusErr != nil || name != "Queued" || f.queueStatus() != "Paused" || f.fileExists("lane-runs") {
-		t.Fatalf("the restarted queue must be paused with the lane job queued: queue=%v job=%q ran=%v %v %v", f.queueStatus(), name, f.fileExists("lane-runs"), err, statusErr)
+	if err != nil || statusErr != nil || name != "Queued" || f.queueStatus() != "Paused" || f.fileExists("lane-runs") || f.fileExists("second-runs") {
+		t.Fatalf("the restarted queue must be paused with both jobs queued: queue=%v job=%q ran=%v/%v %v %v", f.queueStatus(), name, f.fileExists("second-runs"), f.fileExists("lane-runs"), err, statusErr)
 	}
+	second.stillRunning(t)
 	lane.stillRunning(t)
 	undrain := f.cli("undrain")
 	undrain.wait(t, 0)
-	if !strings.Contains(undrain.errors.String(), "was paused and is resumed") {
-		t.Fatalf("undrain must say it ended a pause: %q", undrain.errors.String())
+	if !strings.Contains(undrain.errors.String(), "paused itself after an unclean restart and is resumed") {
+		t.Fatalf("undrain must say it ended the restart pause: %q", undrain.errors.String())
+	}
+	second.wait(t, 7)
+	if notices := second.errors.String(); strings.Contains(notices, "outside the queue") {
+		t.Fatalf("the default-lane job must run in the queue: %q", notices)
 	}
 	lane.wait(t, 9)
 	if notices := lane.errors.String(); strings.Contains(notices, "outside the queue") {
@@ -2314,7 +2316,7 @@ func TestRealDaemonIdleReportsTheDrainWaitCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	idle(`{"cleanupPending":0,"idle":true,"unfinished":0}`)
-	f.cli("idle").wait(t, 125)
+	f.cli("idle").wait(t, exitUsage) // a usage error, not a queue failure
 	f.stopDaemon()
 	if out := f.cli("idle", "--json").wait(t, 125); out != "" {
 		t.Fatalf("a failed check printed %q", out)

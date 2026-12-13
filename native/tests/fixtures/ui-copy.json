@@ -64,6 +64,7 @@
     { "confidence": "high", "familySamples": 1, "text": "High confidence, from 1 successful run on this Mac in the last 30 days. A workload new to the group borrows this estimate." },
     { "confidence": "unknown", "text": "Unknown confidence. A workload new to the group borrows this estimate." }
   ],
+  "paused": ["Queue paused. Waiting jobs will not start automatically.", "Paused after a restart; resume to run queued jobs."],
   "learning": [
     "Search groups, workloads and projects", "Significant", "Any project", "Any tool", "Any confidence",
     "No matching groups", "Clear a filter or the search to see more groups.",

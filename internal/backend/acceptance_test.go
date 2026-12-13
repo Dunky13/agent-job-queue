@@ -630,19 +630,42 @@ func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 	if err = Cleanup(f.gate, firstID); err != nil {
 		t.Fatal(err)
 	}
-	// The restart pause passes through like any pause: the waiter withdraws its
-	// queued job and runs the command itself, once.
-	second.wait(t, 0)
-	if text := readText(t, filepath.Join(f.root, "crash-forbidden")); text != "forbidden\n" {
-		t.Fatalf("withdrawn command output: %q", text)
+	// The restart chose this pause, not the operator: the waiter keeps waiting in
+	// the queue, a new caller queues behind it, and neither runs outside it.
+	third := f.launch("/bin/sh", "-c", "echo queued > crash-third")
+	third.stderrHas(t, "paused itself after an unclean restart")
+	second.stderrHas(t, "paused itself after an unclean restart")
+	time.Sleep(time.Second)
+	second.stillRunning(t)
+	third.stillRunning(t)
+	if _, err := os.Stat(filepath.Join(f.root, "crash-forbidden")); err == nil {
+		t.Fatal("a caller ran its command outside a queue the restart paused")
 	}
+	if _, err = f.gate.QueueControl("withdraw", Object{"id": secondID, "token": CommandToken(mustTask(t, f.gate, secondID))}); err == nil || !strings.Contains(err.Error(), "unclean restart") {
+		t.Fatalf("withdraw from a queue the restart paused: %v", err)
+	}
+	if out := f.cli("status").wait(t, 0); !strings.Contains(out, "Queue paused by an unclean restart") {
+		t.Fatalf("status must name the restart pause: %q", out)
+	}
+	if _, err = f.gate.QueueControl("resume", Object{}); err != nil {
+		t.Fatal(err)
+	}
+	second.wait(t, 0)
+	third.wait(t, 0)
 	task, err := f.gate.Task(secondID)
-	if name, _, statusErr := TaskStatus(task); err != nil || statusErr != nil || name != "Done" || !boolean(task["withdrawn"]) {
-		t.Fatalf("withdrawn job: %v %v %v", task, err, statusErr)
+	if name, _, statusErr := TaskStatus(task); err != nil || statusErr != nil || name != "Done" || boolean(task["withdrawn"]) {
+		t.Fatalf("queued job after resume: %v %v %v", task, err, statusErr)
+	}
+	if text := readText(t, filepath.Join(f.root, "crash-third")); text != "queued\n" {
+		t.Fatalf("queued command output: %q", text)
 	}
 	notices := second.errors.String()
-	if !strings.Contains(notices, "queue daemon not responding") || !strings.Contains(notices, "queue answering again") || strings.Count(notices, "the queue is paused") != 1 || !strings.Contains(notices, "was withdrawn") {
-		t.Fatalf("outage or pause was not announced once: %q", notices)
+	if !strings.Contains(notices, "queue daemon not responding") || !strings.Contains(notices, "queue answering again") || strings.Contains(notices, "outside the queue") {
+		t.Fatalf("outage or pause was announced wrongly: %q", notices)
+	}
+	// Resume removes the mark, so a later operator pause passes through again.
+	if s, e := f.gate.Snapshot(); e != nil || pausedByRestart(obj(obj(s["groups"])["default"])) {
+		t.Fatalf("resume left the restart pause mark: %v %v", s, e)
 	}
 	select {
 	case <-first.done:

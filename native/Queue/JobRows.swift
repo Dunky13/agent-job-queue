@@ -129,6 +129,11 @@ struct QueueJobRow: View {
     }
 }
 
+/// The paused banner tells a pause the daemon took after a restart from one the operator chose.
+func queuePausedBanner(_ queue: QueueSummary?) -> String {
+    queue?.pausedByRestart == true ? "Paused after a restart; resume to run queued jobs." : "Queue paused. Waiting jobs will not start automatically."
+}
+
 /// The queue's state notices: paused with Resume, a drain with its end, and the legacy slot.
 /// Shared by the main window and the menu bar panel.
 struct QueueBanners: View {
@@ -136,7 +141,7 @@ struct QueueBanners: View {
 
     var body: some View {
         if store.isPaused {
-            banner("Queue paused. Waiting jobs will not start automatically.", symbol: "pause.circle") {
+            banner(queuePausedBanner(store.snapshot?.queue), symbol: "pause.circle") {
                 Button(store.isResuming ? "Resuming…" : "Resume", systemImage: "play.fill") { store.dispatch(.resume) }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.actionsDisabled)
@@ -155,7 +160,7 @@ struct QueueBanners: View {
             }
         }
         if store.snapshot?.queue.legacyOccupied == true {
-            Label("A legacy validation batch holds the shared slot.", systemImage: "hourglass")
+            Label("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.", systemImage: "exclamationmark.triangle")
                 .font(.callout).foregroundStyle(Theme.secondary).padding(.top, 10)
         }
     }

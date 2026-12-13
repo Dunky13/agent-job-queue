@@ -193,6 +193,7 @@
   "queue": {
     "legacyOccupied": false,
     "limit": 1,
+    "pausedByRestart": false,
     "running": 2,
     "status": "running",
     "waiting": 1

@@ -279,10 +279,17 @@ func newHostHeadroom(host Object, held leaseReservations, settings ResourceSetti
 }
 
 // reserveGrowth charges each active job's predicted growth beyond its current
-// measurement. It fails when an active reservation is not valid.
+// measurement. A confident job without a complete measurement yet, such as a
+// pending grant or a job sampled once, is charged its whole predicted peak. It
+// fails when an active reservation is not valid.
 func (h *hostHeadroom) reserveGrowth(active []Object) bool {
 	for _, job := range active {
 		pred, observed := obj(job["prediction"]), obj(job["observed"])
+		if validPrediction(pred) && boolean(pred["confident"]) && !boolean(observed["complete"]) {
+			h.memoryGrowth += metric(pred["memoryBytes"])
+			h.cpuGrowth += min(h.cpuBudget, metric(pred["cpuCores"]))
+			continue
+		}
 		if !validPrediction(pred) || !schedulingNumber(observed["memoryBytes"], false) || !schedulingNumber(observed["cpuCores"], false) {
 			return false
 		}
@@ -357,10 +364,16 @@ func resourceDecision(host, prediction Object, active []Object, occupied, limit 
 		return false, "Waiting for swapping to settle"
 	}
 	for _, job := range active {
+		pred := obj(job["prediction"])
+		// A confident job not yet fully measured holds its whole margined peak
+		// (reserveGrowth), so only jobs the queue cannot size hold extras back.
+		if boolean(pred["confident"]) && validPrediction(pred) {
+			continue
+		}
 		if !boolean(obj(job["observed"])["complete"]) {
 			return false, "Waiting for complete measurements of active jobs"
 		}
-		if pred := obj(job["prediction"]); !boolean(pred["confident"]) && metric(pred["samples"]) < 3 {
+		if !boolean(pred["confident"]) && metric(pred["samples"]) < 3 {
 			return false, "Learning an unfamiliar workload before running more above the limit"
 		}
 	}
@@ -516,17 +529,19 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 	if !sharing {
 		return true, nil
 	}
-	if sharingMembers(queue) < limit {
+	// Held leases in limit-sharing lanes occupy floor slots, as the daemon and
+	// the controller count them.
+	heldSharing, held, e := heldLeases(queue)
+	if e != nil {
+		return false, e
+	}
+	if sharingMembers(queue)+heldSharing < limit {
 		return true, nil
 	}
 	if !granted || configuration["mode"] != "adaptive" {
 		return false, nil
 	}
 	state, e := SchedulingView(g)
-	if e != nil {
-		return false, e
-	}
-	heldSharing, held, e := heldLeases(queue)
 	if e != nil {
 		return false, e
 	}
@@ -543,7 +558,19 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 			return false, nil
 		}
 	}
+	// A grant the controller issued reserves its job's whole predicted peak until
+	// the job is measured, so grants issued in one tick do not wait for each other.
+	grants := obj(admissions["grants"])
+	reservation := func(value string) Object {
+		other := obj(grants[value])
+		prediction := obj(other["prediction"])
+		if other == nil || boolean(other["manual"]) || resourceNow() > metric(other["expires"]) || !validPrediction(prediction) || !boolean(prediction["confident"]) {
+			return nil
+		}
+		return Object{"prediction": prediction, "observed": Object{}}
+	}
 	active := []Object{}
+	joined := map[string]bool{text(marker["token"]): true}
 	if _, e := os.Stat(g.Slot); e == nil {
 		members, e := os.ReadDir(filepath.Join(g.Slot, "agent-heavy-jobs"))
 		if e != nil {
@@ -557,14 +584,23 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 			if !ok {
 				continue
 			}
-			measured := obj(obj(state["jobs"])[text(member["token"])])
+			value := text(member["token"])
+			joined[value] = true
+			measured := obj(obj(state["jobs"])[value])
 			if measured == nil || obj(measured["observed"]) == nil {
-				return false, nil
+				if measured = reservation(value); measured == nil {
+					return false, nil
+				}
 			}
 			active = append(active, measured)
 		}
 	} else if !os.IsNotExist(e) {
 		return false, e
+	}
+	for value := range grants {
+		if pending := reservation(value); pending != nil && !joined[value] {
+			active = append(active, pending)
+		}
 	}
 	settings, e := LoadResourceSettings(g)
 	if e != nil {

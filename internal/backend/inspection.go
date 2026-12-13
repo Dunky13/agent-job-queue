@@ -437,7 +437,7 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 		}
 		phase := name
 		if name == "Running" && receipt != nil && receipt["pgid"] == nil {
-			phase = "Waiting for shared validation slot"
+			phase = "Starting, waiting for its slot"
 		}
 		if (ownedWaiting || name == "Queued") && scheduling["mode"] == "adaptive" {
 			phase = text(obj(resources["decision"])["reason"])
@@ -549,7 +549,7 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 	if err != nil {
 		return wire.Snapshot{}, err
 	}
-	queue := wire.Queue{Status: status, Limit: limit, Running: len(active), Waiting: len(waiting), LegacyOccupied: LegacyOccupied(g)}
+	queue := wire.Queue{Status: status, Limit: limit, Running: len(active), Waiting: len(waiting), LegacyOccupied: LegacyOccupied(g), PausedByRestart: pausedByRestart(group)}
 	// Set only while intake is closed, or when the drain file cannot be trusted.
 	if until, draining, err := drainUntil(g); err != nil {
 		queue.DrainError = err.Error()

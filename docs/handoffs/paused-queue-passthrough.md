@@ -13,7 +13,7 @@ A paused queue no longer blocks `agent-heavy run`. Before, a run on a paused que
   - The caller runs its command when it reads `Done` plus `withdrawn`. It also does so through the queue store fallback (`queueStoredOutcome` reports `withdrawn`) when the reply was lost and the daemon stays away.
   - An interrupt that came first, including one not read yet, returns the signal status instead.
   - A failed withdraw is reported once per run, and the caller keeps waiting.
-- **Unclean restart pause:** this passes through too, as the owner decided. Orphaned jobs from before the restart are not waited for.
+- **Unclean restart pause:** superseded. The owner later decided that only a pause the operator chose passes through. The daemon marks the pause it takes after an unclean restart (crash, or an update installed at quit) in the private `state/restart-pause` file, and the snapshot reports `pausedByRestart`. Such a queue accepts submissions, refuses `withdraw`, and its callers wait until `resume` or `undrain`, which remove the mark like any pause or resume. An operator pause that was already in place stays deliberate across the restart. Covered by `TestRealDaemonCrashRetainsOwnershipAndPausesRestart`, `TestRealDaemonDrainQueuedCallersSurviveAPausedRestart` and `TestRealDaemonCrashKeepsAnOperatorPauseDeliberate`.
 - **Lanes and leases:** unchanged. A lane run on a paused queue still exits 125, and queued lane jobs and leases wait, because lanes protect exclusive resources.
 
 ## Evidence

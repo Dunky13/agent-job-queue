@@ -170,7 +170,7 @@ In adaptive mode the parallel limit becomes a guaranteed floor.
 
 - **Below the limit**, the daemon dispatches queued jobs and limit-sharing leases itself, exactly as in fixed mode. Adaptive mode stops stashing queued jobs, so the hold and re-hold code in `SetSchedulingMode` (`scheduler.go:600`) and `Tick` (`scheduler_controller.go:521`) is deleted. Jobs stashed by an older build are re-enqueued once, on the first tick.
 - **At or above the limit**, when jobs still wait, the controller may start an extra limit-sharing job through the existing `start` op, with an expiring grant, when section 5.6 admits it. There is no fixed upper bound on extras, apart from the queue's existing job and lane bounds.
-- **Pacing.** The controller starts at most one extra job per controller interval (about 2 s). The next decision then sees the started job in a fresh sample and in the active reservations. This is pacing, not a cap: it never limits how many extras run, only how fast they start.
+- **Pacing.** In one controller interval (about 2 s) the controller starts every confident extra that fits, in queue order. Each admitted extra holds its whole margined predicted peak in the active reservations before the next candidate is judged, so the batch stops at the headroom. The next interval judges them again against a fresh sample. There is no cap: if twenty small jobs fit, twenty start. A lease outside the limit starts one per interval.
 - **The worker permit** (`schedulingPermit`, `scheduler.go:432`) changes to match. Without a grant, it applies the fixed rule: fewer sharing members than the limit. With an automatic grant, it rechecks the extra-job rule in section 5.6 instead of the limit.
 
 Justification: limit 2 must run at least two jobs. Fixed mode at the same limit already runs them without resource checks, so adaptive must never do less. Above the limit, the only question is whether the Mac can take a job the queue knows; confidence and measured headroom answer it, so a count cap would only turn away jobs that fit.
@@ -197,7 +197,7 @@ The 30 s release replaces the 10 s `resourceRecoverySeconds` for swap. Memory pr
 
 Unknown and low-confidence jobs run only within the floor, exactly as in fixed mode. They are never extras. Extras also need the jobs already running to be measured, because their reservations would otherwise be guesses:
 
-- **Every** active job needs a complete measurement.
+- **Every** active job that is not confident needs a complete measurement. A confident active job, pending grant or extra admitted earlier in the interval that is not yet measured reserves its whole margined predicted peak instead.
 - An active job that is not confident also needs at least 3 samples. This keeps today's rule (`scheduler.go:308-321`), under which an unfamiliar job runs alone above the floor.
 - If the head waiting job, the first in priority order among limit-sharing candidates, is not confident, no extra job starts behind it. That job waits for a floor slot and then starts by the fixed rule. Starting confident jobs past it would keep it waiting longer and would delay its learning.
 
@@ -213,13 +213,13 @@ decide(candidate, host, active, settings, mode):
   if occupied < limit:
     return DAEMON_DISPATCHES                         # floor: fixed rules, leases included
   # extras
-  if startedExtraThisInterval: return WAIT("pacing: next start after a fresh sample")
+  # active includes every extra admitted earlier in this interval, unmeasured
   if not headWaitingSharingJob.prediction.confident: return WAIT("an unfamiliar job is next; it starts in the next free slot")
   if not candidate.prediction.confident: return WAIT("not confident enough to run above the limit")
   if not hostFresh or not host.complete: return WAIT("fresh sample")
   if brake.engaged: return WAIT("swap brake")
   if host.pressure != normal or recovering: return WAIT("memory pressure")
-  if any(a in active: not a.observed.complete or (not a.prediction.confident and a.samples < 3)):
+  if any(a in active: not a.prediction.confident and (not a.observed.complete or a.samples < 3)):
     return WAIT("active jobs not yet measured")
   memReserve = max(1 GiB, settings.headroom.memory% * host.totalMemory)
   cpuBudget  = host.cores * (1 - settings.headroom.cpu%)
@@ -789,7 +789,7 @@ The stack merges in table order. "Parallel with" means development can start at 
   - Real-daemon tests:
     - the floor runs under pressure and when its jobs alone breach the headroom;
     - a confident job above the limit starts only when its margined peak fits after the active jobs' predicted peaks;
-    - more than ten small confident jobs all start above limit 2, at most one per controller interval;
+    - more than ten small confident jobs all start above limit 2 within a few controller intervals, and the extras admitted in one interval stop at the headroom;
     - a low-confidence job never starts above the limit and runs in the next floor slot;
     - an unknown head job blocks extras behind it.
 - **Evidence**: test logs, plus a 30-minute local run with real builds showing the decisions.
@@ -866,7 +866,7 @@ The stack merges in table order. "Parallel with" means development can start at 
 Resolved by the manager after the advisor review:
 
 1. **"Learn only" is retired.** Fixed mode records the same shadow decisions, and the UI shows Fixed and Adaptive plus an always-on learning status.
-2. **No adaptive ceiling.** The owner overruled the ceiling. Extras have no fixed upper bound. They start only when every check in section 5.6 holds: the job is confident, its margined peak fits the remaining RAM and CPU headroom after the active jobs' predicted peaks, every active job is measured, and the swap brake is released. One extra starts per controller interval, as pacing.
+2. **No adaptive ceiling.** The owner overruled the ceiling. Extras have no fixed upper bound. They start only when every check in section 5.6 holds: the job is confident, its margined peak fits the remaining RAM and CPU headroom after the active jobs' predicted peaks, every active job that is not confident is measured, and the swap brake is released. Every extra that fits starts in the same interval, each reserving its whole margined peak before the next is judged.
 3. **The floor wins over headroom.** R5 ("keep 10% free at all times") and R11 ("at least the limit in parallel") conflict when the floor jobs alone breach the headroom, or the Mac is under critical pressure. The floor behaves as fixed mode and keeps running. Headroom and the swap brake govern only extras. The status pill, panel and System section show "Running over headroom" and the brake and pressure state, and the advisor recommends a lower limit when queue jobs cause it.
 4. **MCP is cut.** The read-only CLI surface (section 8.6) serves every harness that can run a shell.
 5. **Materials now, Liquid Glass later**, after a toolchain bump past Xcode 16.4.

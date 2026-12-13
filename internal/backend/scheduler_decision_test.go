@@ -56,7 +56,15 @@ func TestResourceDecisionTable(t *testing.T) {
 		{name: "extra with no other jobs running", occupied: 1, limit: 1, allowed: true, reason: "fits the headroom"},
 		{name: "extra that is not confident", occupied: 1, limit: 1, active: one, cand: unconfident, allowed: false, reason: "Not confident enough"},
 		{name: "unknown head job blocks extras behind it", occupied: 1, limit: 1, active: one, ctx: func(c *admissionContext) { c.headConfident = false }, allowed: false, reason: "unfamiliar job is next"},
-		{name: "active job not completely measured", occupied: 1, limit: 1, active: unmeasured, allowed: false, reason: "complete measurements"},
+		{name: "confident active job not yet completely measured holds its whole peak", occupied: 1, limit: 1, active: unmeasured, allowed: true, reason: "fits the headroom"},
+		{name: "confident active job not yet measured whose whole peak leaves no room", occupied: 1, limit: 1, active: unmeasured, host: func(h Object) {
+			h["availableMemoryBytes"] = int64(2*GiB) + int64(headroomReserve(h, defaultResourceSettings())) - 1
+		}, allowed: false, reason: "peak memory headroom"},
+		{name: "unfamiliar active job not completely measured", occupied: 1, limit: 1, active: func() []Object {
+			unknown := fixturePrediction()
+			unknown["confident"], unknown["samples"] = false, 3
+			return []Object{resourceActive(unknown, GiB, 1, false)}
+		}, allowed: false, reason: "complete measurements"},
 		{name: "active job never measured (a pending start)", occupied: 1, limit: 1, active: func() []Object { return []Object{unknownReservation()} }, allowed: false, reason: "complete measurements"},
 		{name: "unfamiliar active job with fewer than 3 samples", occupied: 1, limit: 1, active: unfamiliar, allowed: false, reason: "unfamiliar workload"},
 		{name: "unfamiliar active job with 3 samples and a complete measurement", occupied: 1, limit: 1, active: warmedUp, allowed: true, reason: "fits the headroom"},
