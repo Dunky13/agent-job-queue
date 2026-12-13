@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func fixtureController(t *testing.T) *controller {
@@ -721,9 +723,19 @@ func runRemoteLifecycleAcceptance(t *testing.T, legacyExecutable string) {
 		if !strings.Contains(string(data), "limit 2") {
 			t.Fatal("gateway request did not reach private controller")
 		}
-		config, _ := os.ReadFile(c.p.config)
-		if bytes.Contains(config, []byte(password)) || !bytes.Contains(config, []byte("$2a$14$")) {
-			t.Fatal("configuration does not contain only the expected hash")
+		// Compare parsed fields: the short fixture password can occur by chance inside the random hex secret key.
+		var stored map[string]any
+		if err := readPrivate(c.p.config, &stored); err != nil {
+			t.Fatal(err)
+		}
+		hash, _ := stored["password_hash"].(string)
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil || !strings.HasPrefix(hash, "$2a$14$") {
+			t.Fatal("configuration does not contain the expected hash")
+		}
+		for key, value := range stored {
+			if value == password || key == "password" {
+				t.Fatal("configuration stores the plaintext password", key)
+			}
 		}
 		for _, name := range []string{"root.key", "intermediate.key", "root.crt", "intermediate.crt"} {
 			info, err := os.Stat(filepath.Join(filepath.Dir(c.p.certificate), name))
