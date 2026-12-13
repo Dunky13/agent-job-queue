@@ -1,6 +1,11 @@
 package backend
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/Dunky13/agent-job-queue/internal/wire"
+)
 
 // The confident flag decides whether a job may run above the parallel limit.
 func TestProfileEstimateConfidentTable(t *testing.T) {
@@ -51,5 +56,37 @@ func TestProfileEstimateConfidentTable(t *testing.T) {
 				t.Fatalf("source %v confident %v (confidence %v), want %s %v", got["source"], got["confident"], got["confidence"], entry.source, entry.confident)
 			}
 		})
+	}
+}
+
+// With a significant feature, only the workload's own runs that share the
+// candidate's value count toward confidence, summed across its variants.
+func TestProfileEstimateConfidentAcrossMatchedVariants(t *testing.T) {
+	recent := resourceNow() - profileDay
+	pin := "significant"
+	significant := []wire.Significance{{Feature: "scope:subset", Pinned: &pin}}
+	history := func(counts map[string]int) (envelopes, runs []Object) {
+		for key, count := range counts {
+			parts := strings.SplitN(key, "/", 3)
+			family, variant, feature := parts[0], parts[1], parts[2]
+			envelopes = append(envelopes, Object{"family": family, "variant": variant, "memory": GiB, "cpu": 1.0, "duration": 10.0, "sampled": recent})
+			for i := 0; i < count; i++ {
+				runs = append(runs, Object{"family": family, "variant": variant, "success": 1, "sampled": recent - float64(i), "memory": GiB, "cpu": 1.0, "features": []string{feature}})
+			}
+		}
+		return envelopes, runs
+	}
+	for name, entry := range map[string]struct {
+		counts    map[string]int
+		confident bool
+	}{
+		"two matched variants reach 5":        {map[string]int{"fam/a/scope:subset": 3, "fam/b/scope:subset": 3, "other/x/scope:subset": 12}, true},
+		"its own unmatched runs do not count": {map[string]int{"fam/a/scope:subset": 2, "fam/b/scope:subset": 2, "fam/c/scope:all": 10, "other/x/scope:subset": 12}, false},
+	} {
+		envelopes, runs := history(entry.counts)
+		got := profileEstimate("fam", "never-run", Object{}, envelopes, runs, nil, significant, []string{"scope:subset"})
+		if got["source"] != "family" || boolean(got["confident"]) != entry.confident || (got["confidence"] == "medium") != entry.confident {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
