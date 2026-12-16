@@ -2,16 +2,31 @@ package backend
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"sort"
 )
 
+// taskPriority reads a task's priority: absent is 0, as in the status snapshot,
+// and a present but unreadable value is an error rather than a silent 0.
+func taskPriority(task Object) (int, error) {
+	raw, present := task["priority"]
+	if !present {
+		return 0, nil
+	}
+	v, ok := integer(raw)
+	if !ok {
+		return 0, errors.New("Queue holds an invalid priority")
+	}
+	return v, nil
+}
+
 // moveWaiting places job j directly before or after target in their shared
-// lane. Order is priority descending, then job ID, so j takes a priority that
-// sorts between its new neighbours and only renumbers the lane's waiting items
-// when no such priority exists. Other lanes, running jobs and held leases are
-// never read for ordering or written.
+// lane. Order is priority descending, then job ID. j takes a priority that
+// sorts between its new neighbours, strictly between them when a gap exists
+// (under a tie the lower job ID runs first, as everywhere in the queue). With
+// no such priority it shifts only the neighbours that must change, in whichever
+// direction changes fewer. All writes are one transaction. Other lanes, running
+// jobs and held leases are never written.
 func (d *queueDaemon) moveWaiting(j queueJob, p Object) (Object, error) {
 	targetID, ok := integer(p["target"])
 	if !ok || targetID < 0 {
@@ -56,9 +71,16 @@ func (d *queueDaemon) moveWaiting(j queueJob, p Object) (Object, error) {
 	if !targetFound {
 		return nil, errors.New("Queue target does not exist")
 	}
-	priorityOf := func(job queueJob) int { v, _ := integer(job.task["priority"]); return v }
-	sort.SliceStable(waiting, func(a, b int) bool {
-		if pa, pb := priorityOf(waiting[a]), priorityOf(waiting[b]); pa != pb {
+	priority := map[int]int64{}
+	for _, candidate := range waiting {
+		v, e := taskPriority(candidate.task)
+		if e != nil {
+			return nil, e
+		}
+		priority[candidate.id] = int64(v)
+	}
+	sort.Slice(waiting, func(a, b int) bool {
+		if pa, pb := priority[waiting[a].id], priority[waiting[b].id]; pa != pb {
 			return pa > pb
 		}
 		return waiting[a].id < waiting[b].id
@@ -80,47 +102,104 @@ func (d *queueDaemon) moveWaiting(j queueJob, p Object) (Object, error) {
 	for order[at].id != j.id {
 		at++
 	}
-	// lo and hi bound the priorities that sort j between its neighbours.
+	changes, e := planMove(order, at, priority)
+	if e != nil {
+		return nil, e
+	}
+	changed := []queueJob{}
+	for _, candidate := range order {
+		if value, ok := changes[candidate.id]; ok && value != priority[candidate.id] {
+			if e = ValidatePriority(int(value)); e != nil {
+				return nil, e
+			}
+			candidate.task["priority"] = int(value)
+			changed = append(changed, candidate)
+		}
+	}
+	if len(changed) > 0 {
+		if e = d.store.saveTasks(changed); e != nil {
+			return nil, e
+		}
+	}
+	return Object{"priority": int(changes[j.id])}, nil
+}
+
+// planMove returns the new priorities for order, where order[at] is the moved
+// job and priority holds the current values. Items keep their value unless the
+// order needs a change.
+func planMove(order []queueJob, at int, priority map[int]int64) (map[int]int64, error) {
+	j := order[at]
 	lo, hi := int64(math.MinInt32), int64(math.MaxInt32)
+	strictLo, strictHi := lo, hi
 	if at+1 < len(order) {
-		lo = int64(priorityOf(order[at+1]))
-		if j.id > order[at+1].id {
-			lo++
+		n := order[at+1]
+		strictLo = priority[n.id] + 1
+		lo = strictLo
+		if j.id < n.id {
+			lo--
 		}
 	}
 	if at > 0 {
-		hi = int64(priorityOf(order[at-1]))
-		if order[at-1].id > j.id {
-			hi--
+		p := order[at-1]
+		strictHi = priority[p.id] - 1
+		hi = strictHi
+		if p.id < j.id {
+			hi++
 		}
 	}
-	assigned := map[int]int{}
+	clamp := func(v, a, b int64) int64 { return min(max(v, a), b) }
 	if lo <= hi {
-		assigned[j.id] = int(min(max(int64(priorityOf(j)), lo), hi))
-	} else {
-		// No gap: renumber the lane's waiting items in the new order, from the
-		// lane's current highest priority down.
-		top := int64(priorityOf(order[0]))
-		for _, candidate := range order {
-			top = max(top, int64(priorityOf(candidate)))
+		if strictLo <= strictHi {
+			return map[int]int64{j.id: clamp(priority[j.id], strictLo, strictHi)}, nil
 		}
-		top = max(min(top, math.MaxInt32), math.MinInt32+int64(len(order))-1)
-		for index, candidate := range order {
-			assigned[candidate.id] = int(top - int64(index))
+		return map[int]int64{j.id: clamp(priority[j.id], lo, hi)}, nil
+	}
+	// No gap: shift followers down from hi, or predecessors up from lo.
+	var best map[int]int64
+	if hi >= math.MinInt32 {
+		plan := map[int]int64{j.id: hi}
+		bound, previous := hi, j
+		for i := at + 1; i < len(order); i++ {
+			next := order[i]
+			limit := bound
+			if next.id < previous.id {
+				limit--
+			}
+			if priority[next.id] <= limit {
+				break
+			}
+			if limit < math.MinInt32 {
+				plan = nil
+				break
+			}
+			plan[next.id], bound, previous = limit, limit, next
+		}
+		best = plan
+	}
+	if lo <= math.MaxInt32 {
+		plan := map[int]int64{j.id: lo}
+		bound, following := lo, j
+		for i := at - 1; i >= 0 && plan != nil; i-- {
+			prev := order[i]
+			need := bound
+			if prev.id > following.id {
+				need++
+			}
+			if priority[prev.id] >= need {
+				break
+			}
+			if need > math.MaxInt32 {
+				plan = nil
+				break
+			}
+			plan[prev.id], bound, following = need, need, prev
+		}
+		if plan != nil && (best == nil || len(plan) < len(best)) {
+			best = plan
 		}
 	}
-	for _, candidate := range order {
-		value, changed := assigned[candidate.id]
-		if !changed || value == priorityOf(candidate) {
-			continue
-		}
-		if e = ValidatePriority(value); e != nil {
-			return nil, e
-		}
-		candidate.task["priority"] = value
-		if e = d.store.saveTask(candidate); e != nil {
-			return nil, fmt.Errorf("Could not save the new order: %w", e)
-		}
+	if best == nil {
+		return nil, errors.New("No priority room to move the job within its lane")
 	}
-	return Object{"priority": assigned[j.id]}, nil
+	return best, nil
 }

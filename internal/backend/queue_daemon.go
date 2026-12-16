@@ -639,7 +639,10 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 				}
 				// Reordering stays within the item's own lane.
 				if (state == "Queued" || state == "Stashed") && taskLane(candidate.task) == taskLane(j.task) {
-					v, _ := integer(candidate.task["priority"])
+					v, e := taskPriority(candidate.task)
+					if e != nil {
+						return nil, e
+					}
 					values = append(values, v)
 				}
 			}
