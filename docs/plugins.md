@@ -76,7 +76,7 @@ A waiting job or lease may start only when all hold:
 3. If the lane `sharesLimit`, total running jobs plus held leases of all limit-sharing lanes are below the global parallel limit.
 4. Adaptive mode (when enabled): ordinary jobs run up to the limit as in fixed mode and above it only when they are known and fit (see [adaptive scheduling](adaptive-scheduling.md)). A lease in a lane that shares the limit is granted exactly as in fixed mode (rules 1 through 3, no resource check). A lease in a lane outside the limit is admitted by rules 1 and 2 plus its lane `reservation` fitting the current headroom; leases are never treated as "unfamiliar workloads that must run alone". Held lease reservations reduce headroom for every later admission.
 
-Ordering: among candidates that may start, the highest lane priority wins; within a lane, queue order applies. `agent-heavy next <id>` and `last <id>` reorder within that item's lane only. Lanes of equal priority interleave by queue order (job ID order after reordering).
+Ordering: among candidates that may start, the highest lane priority wins; within a lane, queue order applies. `agent-heavy next <id>`, `last <id>` and `move <id> --before|--after <target>` reorder within that item's lane only. Lanes of equal priority interleave by queue order (job ID order after reordering).
 
 **Start now** overrides the global parallel limit and resource admission exactly as today, but it **never** exceeds the target lane's concurrency. If the lane is full, Start now is refused with an explanation (CLI exit status, app and dashboard message).
 

@@ -616,6 +616,11 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 			return nil, e
 		}
 		return d.snapshot(queueActiveJobs)
+	case "move":
+		if name != "Queued" && name != "Stashed" {
+			return nil, errors.New("Only queued jobs can be reordered")
+		}
+		return d.moveWaiting(j, p)
 	case "priority", "next", "last":
 		if name != "Queued" && name != "Stashed" {
 			return nil, errors.New("Only queued jobs can be reordered")
