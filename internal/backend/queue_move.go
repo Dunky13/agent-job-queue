@@ -59,7 +59,7 @@ func (d *queueDaemon) laneWaiting(lane string) ([]queueJob, map[int]int64, error
 
 // applyPlan commits the planned priority changes of the lane's waiting items in
 // one transaction and returns job id's resulting priority.
-func (d *queueDaemon) applyPlan(waiting []queueJob, changes map[int]int64, priority map[int]int64, id int) (Object, error) {
+func (d *queueDaemon) applyPlan(waiting []queueJob, changes, priority map[int]int64, id int) (Object, error) {
 	changed := []queueJob{}
 	for _, candidate := range waiting {
 		if value, ok := changes[candidate.id]; ok && value != priority[candidate.id] {

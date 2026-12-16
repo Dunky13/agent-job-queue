@@ -5,12 +5,13 @@ package queueorder
 import (
 	"errors"
 	"math"
+	"slices"
 )
 
 // Plan returns the new priorities for order, the lane's waiting job IDs in the
 // wanted order, where order[at] is the moved job and priority holds the current
-// values. Dispatch order is priority descending, then job ID. Items keep their value unless the
-// order needs a change.
+// values. Dispatch order is priority descending, then job ID. Items keep their
+// value unless the order needs a change.
 func Plan(order []int, at int, priority map[int]int64) (map[int]int64, error) {
 	j := order[at]
 	lo, hi := int64(math.MinInt32), int64(math.MaxInt32)
@@ -104,7 +105,7 @@ func Plan(order []int, at int, priority map[int]int64) (map[int]int64, error) {
 // the tail of waiting, the lane's job IDs in dispatch order. It changes nothing
 // when id is already there.
 func PlanEnd(waiting []int, id int, front bool, priority map[int]int64) (map[int]int64, error) {
-	if len(waiting) == 0 {
+	if !slices.Contains(waiting, id) {
 		return nil, errors.New("The job is not waiting in its lane")
 	}
 	end := waiting[len(waiting)-1]
