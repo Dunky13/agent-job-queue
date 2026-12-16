@@ -171,7 +171,8 @@ func TestLeaseReorderIgnoresOtherLanes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if priority, _ := integer(result["priority"]); priority != 1 {
+	// The lease already heads its lane, so next changes nothing, whatever the other lane holds.
+	if priority, _ := integer(result["priority"]); priority != 0 {
 		t.Fatalf("next used another lane's priority: %v", result)
 	}
 }

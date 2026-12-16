@@ -63,11 +63,11 @@ agent-heavy -- go test -p 2 ./...
 ## Manage jobs
 
 ```sh
-agent-heavy status          # what runs and what waits
-agent-heavy limit 2         # run up to two jobs at once (1 to 8)
-agent-heavy next 17         # move job 17 to the front
+agent-heavy status               # what runs and what waits
+agent-heavy limit 2              # run up to two jobs at once (1 to 8)
+agent-heavy next 17              # move job 17 to the front
 agent-heavy move 17 --before 12  # place job 17 just ahead of waiting job 12 (or --after)
-agent-heavy start 17        # start job 17 now, beyond the limit
+agent-heavy start 17             # start job 17 now, beyond the limit
 agent-heavy cancel 17
 ```
 

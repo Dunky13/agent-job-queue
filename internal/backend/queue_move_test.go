@@ -3,10 +3,13 @@ package backend
 import (
 	"errors"
 	"math"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func moveFixture(t *testing.T) (*queueDaemon, []Object, Object) {
@@ -87,7 +90,7 @@ func TestMoveRefusals(t *testing.T) {
 	if _, err := d.control("move", Object{"id": id, "target": 99999, "position": "after"}); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("unknown target: %v", err)
 	}
-	if _, err := d.control("move", Object{"id": 99999, "target": id, "position": "after"}); err == nil {
+	if _, err := d.control("move", Object{"id": 99999, "target": id, "position": "after"}); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Error("unknown id accepted")
 	}
 	if _, err := d.control("move", Object{"id": id, "target": id + 1, "position": "beside"}); err == nil {
@@ -168,8 +171,8 @@ func TestMoveHelpNeedsNoDaemon(t *testing.T) {
 	}
 }
 
-// command inserts a command row directly, in the given lane and phase.
-func command(t *testing.T, d *queueDaemon, id int, lane string, priority int, status string) {
+// moveTestCommand inserts a command row directly, in the given lane and phase.
+func moveTestCommand(t *testing.T, d *queueDaemon, id int, lane string, priority int, status string) {
 	t.Helper()
 	value := strings.Repeat(string(rune('a'+id%26)), 31) + string(rune('a'+id/26))
 	task := Object{"token": value, "priority": priority, "created_at": queueNow(), "status": Object{status: Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(id)+".log")}
@@ -189,7 +192,7 @@ func command(t *testing.T, d *queueDaemon, id int, lane string, priority int, st
 	}
 }
 
-func priorities(t *testing.T, d *queueDaemon) map[int]int {
+func moveTestPriorities(t *testing.T, d *queueDaemon) map[int]int {
 	t.Helper()
 	jobs, err := d.store.jobs()
 	if err != nil {
@@ -202,7 +205,7 @@ func priorities(t *testing.T, d *queueDaemon) map[int]int {
 	return out
 }
 
-func move(t *testing.T, d *queueDaemon, id, target int, position string) error {
+func moveTestOp(t *testing.T, d *queueDaemon, id, target int, position string) error {
 	t.Helper()
 	_, err := d.control("move", Object{"id": id, "target": target, "position": position})
 	return err
@@ -223,44 +226,45 @@ func sameMap(a, b map[int]int) bool {
 func TestMoveCommandsInDefaultLaneShiftOnlyWhatMustChange(t *testing.T) {
 	d, _ := laneDaemon(t, 8, nil)
 	// e(1) a(0) b(0) c(0) in the default lane, plus a stashed item and another lane.
-	command(t, d, 1, "", 1, "Queued")
-	command(t, d, 2, "", 0, "Queued")
-	command(t, d, 3, "", 0, "Stashed")
-	command(t, d, 4, "", 0, "Queued")
-	command(t, d, 5, "elsewhere", 0, "Queued")
-	command(t, d, 6, "elsewhere", 7, "Queued")
-	if err := move(t, d, 4, 3, "before"); err != nil {
+	moveTestCommand(t, d, 1, "", 1, "Queued")
+	moveTestCommand(t, d, 2, "", 0, "Queued")
+	moveTestCommand(t, d, 3, "", 0, "Stashed")
+	moveTestCommand(t, d, 4, "", 0, "Queued")
+	moveTestCommand(t, d, 5, "elsewhere", 0, "Queued")
+	moveTestCommand(t, d, 6, "elsewhere", 7, "Queued")
+	if err := moveTestOp(t, d, 4, 3, "before"); err != nil {
 		t.Fatal(err)
 	}
 	want := map[int]int{1: 1, 2: 0, 3: -1, 4: 0, 5: 0, 6: 7}
-	if got := priorities(t, d); !sameMap(got, want) {
+	if got := moveTestPriorities(t, d); !sameMap(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	// Moving a stashed item works and renumbers nothing when a slot is free.
-	if err := move(t, d, 3, 1, "before"); err != nil {
+	// Moving a stashed item to the front writes only that item.
+	if err := moveTestOp(t, d, 3, 1, "before"); err != nil {
 		t.Fatal(err)
 	}
-	if got := priorities(t, d)[3]; got < 1 {
-		t.Fatalf("stashed item did not move to the front: %d", got)
+	want = map[int]int{1: 1, 2: 0, 3: 2, 4: 0, 5: 0, 6: 7}
+	if got := moveTestPriorities(t, d); !sameMap(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
 func TestMoveStrictGapAvoidsTies(t *testing.T) {
 	d, _ := laneDaemon(t, 8, nil)
-	command(t, d, 1, "", 10, "Queued")
-	command(t, d, 2, "", 0, "Queued")
-	command(t, d, 3, "", 5, "Queued")
-	if err := move(t, d, 3, 2, "before"); err != nil {
+	moveTestCommand(t, d, 1, "", 10, "Queued")
+	moveTestCommand(t, d, 2, "", 0, "Queued")
+	moveTestCommand(t, d, 3, "", 5, "Queued")
+	if err := moveTestOp(t, d, 3, 2, "before"); err != nil {
 		t.Fatal(err)
 	}
-	if got := priorities(t, d); got[3] != 5 || got[1] != 10 || got[2] != 0 {
+	if got := moveTestPriorities(t, d); got[3] != 5 || got[1] != 10 || got[2] != 0 {
 		t.Fatalf("an item with a strict gap changed needlessly: %v", got)
 	}
-	command(t, d, 4, "", 100, "Queued")
-	if err := move(t, d, 4, 1, "after"); err != nil {
+	moveTestCommand(t, d, 4, "", 100, "Queued")
+	if err := moveTestOp(t, d, 4, 1, "after"); err != nil {
 		t.Fatal(err)
 	}
-	if got := priorities(t, d); got[4] >= 10 || got[4] <= 5 {
+	if got := moveTestPriorities(t, d); got[4] >= 10 || got[4] <= 5 {
 		t.Fatalf("expected a priority strictly between neighbours: %v", got)
 	}
 }
@@ -268,20 +272,20 @@ func TestMoveStrictGapAvoidsTies(t *testing.T) {
 func TestMoveRenumbersBothDirectionsAndLimits(t *testing.T) {
 	// Bottom limit: the follower cannot shift down, so the leader shifts up.
 	d, _ := laneDaemon(t, 8, nil)
-	command(t, d, 1, "", math.MinInt32, "Queued")
-	command(t, d, 2, "", math.MinInt32, "Queued")
-	command(t, d, 3, "", math.MinInt32, "Queued")
-	command(t, d, 9, "elsewhere", math.MinInt32, "Queued")
-	if err := move(t, d, 3, 2, "before"); err != nil {
+	moveTestCommand(t, d, 1, "", math.MinInt32, "Queued")
+	moveTestCommand(t, d, 2, "", math.MinInt32, "Queued")
+	moveTestCommand(t, d, 3, "", math.MinInt32, "Queued")
+	moveTestCommand(t, d, 9, "elsewhere", math.MinInt32, "Queued")
+	if err := moveTestOp(t, d, 3, 2, "before"); err != nil {
 		t.Fatal(err)
 	}
-	if got := priorities(t, d); got[9] != math.MinInt32 || got[2] != math.MinInt32 {
+	if got := moveTestPriorities(t, d); got[9] != math.MinInt32 || got[2] != math.MinInt32 {
 		t.Fatalf("an untouched item or another lane changed: %v", got)
 	}
 	// 2 cannot shift below the floor, so 1 and 3 go up instead.
 	order := func(d *queueDaemon, ids ...int) {
 		t.Helper()
-		p := priorities(t, d)
+		p := moveTestPriorities(t, d)
 		for i := 1; i < len(ids); i++ {
 			a, b := ids[i-1], ids[i]
 			if p[a] < p[b] || p[a] == p[b] && a > b {
@@ -291,19 +295,19 @@ func TestMoveRenumbersBothDirectionsAndLimits(t *testing.T) {
 	}
 	order(d, 1, 3, 2)
 	// Top limit: moving 4 to the very front of items stuck at the ceiling.
-	command(t, d, 4, "", 0, "Queued")
-	command(t, d, 5, "", math.MaxInt32, "Queued")
-	command(t, d, 6, "", math.MaxInt32, "Queued")
-	if err := move(t, d, 4, 6, "before"); err != nil {
+	moveTestCommand(t, d, 4, "", 0, "Queued")
+	moveTestCommand(t, d, 5, "", math.MaxInt32, "Queued")
+	moveTestCommand(t, d, 6, "", math.MaxInt32, "Queued")
+	if err := moveTestOp(t, d, 4, 6, "before"); err != nil {
 		t.Fatal(err)
 	}
 	order(d, 5, 4, 6)
-	for _, v := range priorities(t, d) {
+	for _, v := range moveTestPriorities(t, d) {
 		if ValidatePriority(v) != nil {
 			t.Fatalf("invalid priority %d", v)
 		}
 	}
-	if got := priorities(t, d); got[9] != math.MinInt32 {
+	if got := moveTestPriorities(t, d); got[9] != math.MinInt32 {
 		t.Fatalf("another lane changed: %v", got)
 	}
 }
@@ -312,37 +316,37 @@ func TestMoveMixedLaneAndRunningRefusals(t *testing.T) {
 	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
 	held := acquireTestLease(t, d, "qa", nil)
 	lease := acquireTestLease(t, d, "qa", nil)
-	command(t, d, 50, "qa", 0, "Queued")
-	command(t, d, 51, "qa", 0, "Running")
-	command(t, d, 52, "", 0, "Running")
-	command(t, d, 53, "", 0, "Queued")
+	moveTestCommand(t, d, 50, "qa", 0, "Queued")
+	moveTestCommand(t, d, 51, "qa", 0, "Running")
+	moveTestCommand(t, d, 52, "", 0, "Running")
+	moveTestCommand(t, d, 53, "", 0, "Queued")
 	leaseID, _ := integer(lease["id"])
 	heldID, _ := integer(held["id"])
-	if err := move(t, d, 50, leaseID, "before"); err != nil {
+	if err := moveTestOp(t, d, 50, leaseID, "before"); err != nil {
 		t.Fatal(err)
 	}
 	if view := requireLeaseState(t, d, lease, "queued"); view["position"] != 2 {
 		t.Fatalf("a command moved before a lease in a mixed lane: %v", view)
 	}
-	before := priorities(t, d)
+	before := moveTestPriorities(t, d)
 	for _, c := range [][2]int{{51, 50}, {50, 51}, {52, 53}, {53, 52}, {heldID, 50}} {
-		if err := move(t, d, c[0], c[1], "after"); err == nil {
+		if err := moveTestOp(t, d, c[0], c[1], "after"); err == nil {
 			t.Errorf("move %v accepted", c)
 		}
 	}
-	if got := priorities(t, d); !sameMap(got, before) {
+	if got := moveTestPriorities(t, d); !sameMap(got, before) {
 		t.Fatalf("a refusal changed priorities: %v -> %v", before, got)
 	}
 }
 
 func TestMoveInvalidStoredPriorityFailsFast(t *testing.T) {
 	d, _ := laneDaemon(t, 8, nil)
-	command(t, d, 1, "", 0, "Queued")
-	command(t, d, 2, "", 0, "Queued")
+	moveTestCommand(t, d, 1, "", 0, "Queued")
+	moveTestCommand(t, d, 2, "", 0, "Queued")
 	if _, err := d.store.db.Exec(`UPDATE queue_jobs SET task=json_set(task,'$.priority','x') WHERE id=1`); err != nil {
 		t.Fatal(err)
 	}
-	if err := move(t, d, 2, 1, "before"); err == nil || !strings.Contains(err.Error(), "invalid priority") {
+	if err := moveTestOp(t, d, 2, 1, "before"); err == nil || !strings.Contains(err.Error(), "invalid priority") {
 		t.Fatalf("move: %v", err)
 	}
 	if _, err := d.control("next", Object{"id": 2}); err == nil || !strings.Contains(err.Error(), "invalid priority") {
@@ -352,8 +356,8 @@ func TestMoveInvalidStoredPriorityFailsFast(t *testing.T) {
 
 func TestSaveTasksRollsBackEveryRow(t *testing.T) {
 	d, _ := laneDaemon(t, 8, nil)
-	command(t, d, 1, "", 0, "Queued")
-	command(t, d, 2, "", 0, "Queued")
+	moveTestCommand(t, d, 1, "", 0, "Queued")
+	moveTestCommand(t, d, 2, "", 0, "Queued")
 	a, _ := d.store.job(1)
 	b, _ := d.store.job(2)
 	a.task["priority"] = 5
@@ -362,7 +366,109 @@ func TestSaveTasksRollsBackEveryRow(t *testing.T) {
 	if err := d.store.saveTasks([]queueJob{a, b}); !errors.Is(err, errQueueChanged) {
 		t.Fatalf("got %v, want errQueueChanged", err)
 	}
-	if got := priorities(t, d); got[1] != 0 || got[2] != 0 {
+	if got := moveTestPriorities(t, d); got[1] != 0 || got[2] != 0 {
 		t.Fatalf("a failed batch left a partial order: %v", got)
+	}
+}
+
+func TestNextAndLastAreNoOpsAtTheEndsAndSurviveTheCeiling(t *testing.T) {
+	d, _ := laneDaemon(t, 8, nil)
+	moveTestCommand(t, d, 1, "", 0, "Queued")
+	moveTestCommand(t, d, 2, "", 0, "Queued")
+	moveTestCommand(t, d, 3, "", 0, "Queued")
+	moveTestCommand(t, d, 9, "elsewhere", 0, "Queued")
+	want := map[int]int{1: 0, 2: 0, 3: 0, 9: 0}
+	for _, c := range []struct {
+		op string
+		id int
+	}{{"next", 1}, {"last", 3}, {"next", 1}, {"last", 3}} {
+		result, err := d.control(c.op, Object{"id": c.id})
+		if err != nil || mustInteger(result["priority"]) != 0 {
+			t.Fatalf("%s %d: %v %v", c.op, c.id, result, err)
+		}
+		if got := moveTestPriorities(t, d); !sameMap(got, want) {
+			t.Fatalf("%s %d changed priorities: %v", c.op, c.id, got)
+		}
+	}
+	// Re-applying an order does not creep.
+	for range 3 {
+		if _, err := d.control("next", Object{"id": 3}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := moveTestPriorities(t, d); got[3] != 1 || got[1] != 0 || got[2] != 0 || got[9] != 0 {
+		t.Fatalf("next crept or touched others: %v", got)
+	}
+	// A waiting item at the ceiling must not block next on another item.
+	if _, err := d.control("priority", Object{"id": 1, "priority": math.MaxInt32}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.control("next", Object{"id": 2}); err != nil {
+		t.Fatalf("next beside a job at the ceiling: %v", err)
+	}
+	got := moveTestPriorities(t, d)
+	if got[2] != math.MaxInt32 || got[1] != math.MaxInt32-1 || got[3] != 1 || got[9] != 0 {
+		t.Fatalf("ceiling shift touched more than the head: %v", got)
+	}
+}
+
+func TestMoveKeepsValueWhenOrderAlreadyHolds(t *testing.T) {
+	d, _ := laneDaemon(t, 8, nil)
+	moveTestCommand(t, d, 1, "", 5, "Queued")
+	moveTestCommand(t, d, 2, "", 5, "Queued")
+	moveTestCommand(t, d, 3, "", 0, "Queued")
+	before := moveTestPriorities(t, d)
+	// 2 already sits right after 1 (tie, higher ID): nothing is written.
+	if err := moveTestOp(t, d, 2, 1, "after"); err != nil {
+		t.Fatal(err)
+	}
+	if got := moveTestPriorities(t, d); !sameMap(got, before) {
+		t.Fatalf("a satisfied move wrote: %v", got)
+	}
+}
+
+func TestPlanMovePrefersFewerWritesThenUnchangedJob(t *testing.T) {
+	jobs := func(ids ...int) []queueJob {
+		out := []queueJob{}
+		for _, id := range ids {
+			out = append(out, queueJob{id: id})
+		}
+		return out
+	}
+	// Down would shift three followers, up shifts one predecessor and the job: up wins.
+	plan, err := planMove(jobs(1, 5, 2, 3, 4), 1, map[int]int64{1: 0, 5: 0, 2: 0, 3: 0, 4: 0})
+	if err != nil || len(plan) != 2 || plan[5] != 1 || plan[1] != 1 {
+		t.Fatalf("fewer writes: %v %v", plan, err)
+	}
+	// Down shifts one follower and leaves the moved job alone: it beats up.
+	plan, err = planMove(jobs(1, 3, 2), 1, map[int]int64{1: 0, 3: 0, 2: 0})
+	if err != nil || plan[3] != 0 || plan[2] != -1 {
+		t.Fatalf("unchanged job: %v %v", plan, err)
+	}
+}
+
+func TestMoveRefusalExitsWith125ThroughTheCLI(t *testing.T) {
+	f := daemonAcceptance(t)
+	f.launch("/bin/sh", "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")
+	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "ready")); return err == nil })
+	f.launch("/bin/sh", "-c", "true")
+	f.waitJobs(2)
+	f.launch("/bin/sh", "-c", "true")
+	f.waitJobs(3)
+	ids := f.taskIDs()
+	slices.Sort(ids)
+	running, a, b := ids[0], ids[1], ids[2]
+	f.cli("move", strconv.Itoa(b), "--before", strconv.Itoa(a)).wait(t, 0)
+	f.cli("move", strconv.Itoa(b), "--before", strconv.Itoa(running)).wait(t, 125)
+	f.cli("move", strconv.Itoa(b), "--before", strconv.Itoa(b)).wait(t, 125)
+	os.WriteFile(filepath.Join(f.root, "release"), nil, 0o600)
+}
+
+func TestMoveHintsWhenTheDaemonPredatesIt(t *testing.T) {
+	g := testGate(t)
+	g.queueControl = func(string, Object) (Object, error) { return nil, errors.New("Unknown queue operation") }
+	code, err := dispatch(g, []string{"move", "1", "--before", "2"})
+	if code != 125 && err == nil || err == nil || !strings.Contains(err.Error(), "restart the queue") {
+		t.Fatalf("%d %v", code, err)
 	}
 }

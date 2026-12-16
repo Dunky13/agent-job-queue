@@ -340,6 +340,10 @@ func dispatch(g *Gate, args []string) (int, error) {
 			return 125, usageError("Task ID must be nonnegative")
 		}
 		priority, err := Move(g, id, target, rest[1] == "--after")
+		// The app installs a new CLI in place while an older daemon may still run.
+		if err != nil && strings.Contains(err.Error(), "Unknown queue operation") {
+			err = fmt.Errorf("%w (the running queue daemon predates move: update agent-heavy and restart the queue)", err)
+		}
 		if err == nil {
 			fmt.Printf("agent-heavy: job %d priority %d\n", id, priority)
 		}
