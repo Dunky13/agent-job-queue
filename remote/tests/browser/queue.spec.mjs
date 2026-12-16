@@ -115,7 +115,7 @@ test("a tap anywhere on a row opens its details and log, and back returns to it"
   await page.getByRole("button", { name: "Refresh output", exact: true }).click();
   await expect(page.locator("#log-output")).toContainText("Starting Run browser tests");
   await page.locator("#job-actions").getByRole("button", { name: /^Move to end/ }).click();
-  await expect(page.locator("#announcement")).toHaveText("Job #102 was moved to the end.");
+  await expect(page.locator("#announcement")).toHaveText("Job #102 was moved to the end of its lane.");
   await page.locator("#back").click();
   await expect(page.locator("#job")).toBeHidden();
   await expect(page.locator('[data-focus-key="102-details"]')).toBeFocused();
@@ -146,6 +146,8 @@ test("limit, queue order and confirmed cancellation call only their selected con
   await openQueue(page);
   await parallel(page).selectOption("2");
   await expect(page.locator("#announcement")).toHaveText("Parallel limit set to 2.");
+  // 102 already heads its lane, so it is not offered Run next.
+  await expect(page.locator('[data-focus-key="102-next"]')).toHaveCount(0);
   await page.locator('[data-focus-key="103-next"]').click();
   await expect(page.locator("#waiting-jobs .row-open").first()).toHaveText("Typecheck client");
   await page.locator('[data-focus-key="101-cancel"]').click();

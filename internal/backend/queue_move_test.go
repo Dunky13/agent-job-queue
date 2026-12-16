@@ -468,7 +468,7 @@ func TestMoveHintsWhenTheDaemonPredatesIt(t *testing.T) {
 	g := testGate(t)
 	g.queueControl = func(string, Object) (Object, error) { return nil, errors.New("Unknown queue operation") }
 	code, err := dispatch(g, []string{"move", "1", "--before", "2"})
-	if code != 125 && err == nil || err == nil || !strings.Contains(err.Error(), "restart the queue") {
+	if err == nil || !strings.Contains(err.Error(), "restart the queue") {
 		t.Fatalf("%d %v", code, err)
 	}
 }

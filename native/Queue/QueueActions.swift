@@ -82,8 +82,8 @@ enum QueueAction: Equatable {
 
     var notice: String {
         switch self {
-        case .next(let job): "Job #\(job.id) will run next."
-        case .last(let job): "Job #\(job.id) moved to the end."
+        case .next(let job): "Job #\(job.id) moved to the front of its lane."
+        case .last(let job): "Job #\(job.id) moved to the end of its lane."
         case .start(let job): "Job #\(job.id) requested to start outside the parallel limit."
         case .cancel(let job): "Cancellation requested for job #\(job.id)."
         case .resume: "Queue resumed."
@@ -111,6 +111,19 @@ enum QueueConfirmationKind: String {
         switch self {
         case .start: "This job cannot be started from its current state. Return to the queue to see its latest status."
         case .cancel: "This job is no longer available to cancel."
+        }
+    }
+}
+
+extension QueueJob {
+    /// Whether this waiting job already heads (`front`) or ends its lane, in the daemon's order:
+    /// priority descending, then job ID. Run next or Move to end would then change nothing.
+    func isAtLaneEnd(front: Bool, in jobs: [QueueJob]) -> Bool {
+        guard isWaiting else { return false }
+        func ahead(_ a: QueueJob, _ b: QueueJob) -> Bool { a.priority > b.priority || (a.priority == b.priority && a.id < b.id) }
+        return !jobs.contains { other in
+            other.id != id && other.isWaiting && (other.lane ?? "default") == (lane ?? "default")
+                && (front ? ahead(other, self) : ahead(self, other))
         }
     }
 }

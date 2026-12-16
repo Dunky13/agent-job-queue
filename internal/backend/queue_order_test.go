@@ -67,6 +67,6 @@ func TestRealDaemonReorderingPreservesTiesAndHandlesLimits(t *testing.T) {
 	}
 	order, err := os.ReadFile(orderPath)
 	if err != nil || string(order) != "A\nD\nB\nC\n" {
-		t.Fatalf("priority, tie order or overflow rejection changed execution: %q %v", order, err)
+		t.Fatalf("priority, tie order or limit handling changed execution: %q %v", order, err)
 	}
 }

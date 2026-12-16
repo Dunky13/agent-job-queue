@@ -1,5 +1,5 @@
 import { setupProfiles } from "./profiles.js";
-import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, waiting, running, eligible } from "./schema.mjs";
+import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, waiting, running, eligible, atLaneEnd } from "./schema.mjs";
 import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, statusWord, activeText, adviceHint, overHeadroomText, moreWaitingText, topAppText, memoryHeadroomShare, memoryHeadroomLabel, durationText, chip, card, emptyState, facts, confirmSheet, pausedBanner } from "./ui.js";
 
 const POLL_MS = 5000;
@@ -181,7 +181,7 @@ async function mutate(send, message, check) {
   }
 }
 
-const jobMessages = { start: "was requested to start now", cancel: "was cancelled", next: "was moved to the front", last: "was moved to the end" };
+const jobMessages = { start: "was requested to start now", cancel: "was cancelled", next: "was moved to the front of its lane", last: "was moved to the end of its lane" };
 function jobAction(id, action) {
   return mutate(() => post(`/api/jobs/${id}/${action}`, {}), `Job #${id} ${jobMessages[action]}.`, (snapshot) => {
     if (!eligible(snapshot.jobs.find((job) => job.id === id), action)) throw new Error("That job has changed. Check its current state before trying again.");
@@ -269,7 +269,7 @@ function renderJob(job) {
   const actions = [];
   if (running(job) && job.canCancel) actions.push(actionButton("Cancel", job, "cancel"));
   if (waiting(job)) {
-    if (job.canReorder && job.queuePosition !== 1) actions.push(actionButton("Run next", job, "next"));
+    if (job.canReorder && !atLaneEnd(job, state.snapshot?.jobs ?? [], "next")) actions.push(actionButton("Run next", job, "next"));
     if (job.canStart) actions.push(actionButton("Start now", job, "start"));
     if (job.canCancel) actions.push(actionButton("Cancel", job, "cancel"));
   }
@@ -574,7 +574,7 @@ function renderJobDetail(disabled) {
   byId("job-status").replaceChildren(`Job #${job.id} · `, el("span", { class: statusTone(job), text: statusWord(job) }));
   document.title = `${jobName(job)} | Agent Queue`;
   const actions = [["Run next", "next"], ["Move to end", "last"], ["Start now", "start"], ["Cancel", "cancel"]]
-    .filter(([, action]) => eligible(job, action) && !(action === "next" && job.queuePosition === 1))
+    .filter(([, action]) => eligible(job, action) && !atLaneEnd(job, state.snapshot?.jobs ?? [], action))
     .map(([text, action]) => actionButton(text, job, action));
   byId("job-actions").replaceChildren(...actions);
   const when = (value) => value ? dateTime(value) : null;

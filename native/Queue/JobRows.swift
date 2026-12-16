@@ -91,9 +91,10 @@ struct QueueJobRow: View {
     }
 
     private func allowed(_ action: QueueAction) -> Bool { action.isAllowed(in: store.snapshot) }
+    private func atLaneEnd(front: Bool) -> Bool { job.isAtLaneEnd(front: front, in: store.snapshot?.jobs ?? []) }
 
     @ViewBuilder private var actions: some View {
-        if allowed(.next(job)) {
+        if allowed(.next(job)) && !atLaneEnd(front: true) {
             RowAction(title: "Run job \(job.id) next", symbol: "arrow.up.to.line", label: "Run next") { navigation.perform(.next(job), in: store) }
         }
         if allowed(.start(job)) {
@@ -117,8 +118,10 @@ struct QueueJobRow: View {
         }
         Divider()
         Group {
-            if allowed(.next(job)) {
+            if allowed(.next(job)) && !atLaneEnd(front: true) {
                 Button("Run next", systemImage: "arrow.up.to.line") { navigation.perform(.next(job), in: store) }
+            }
+            if allowed(.last(job)) && !atLaneEnd(front: false) {
                 Button("Move to end", systemImage: "arrow.down.to.line") { navigation.perform(.last(job), in: store) }
             }
             if allowed(.start(job)) { Button("Start now…", systemImage: "play") { navigation.perform(.start(job), in: store) } }

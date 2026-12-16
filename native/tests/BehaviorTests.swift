@@ -148,6 +148,16 @@ struct BehaviorTests {
         try allowed(.next(finished), false, "Run next refuses a finished job")
         try allowed(.last(movable), true, "Move to end accepts a waiting reorderable job")
         try allowed(.last(running), false, "Move to end refuses a running job")
+        func ranked(_ id: Int, _ priority: Int, lane: String?, state: String = "queued") -> QueueJob {
+            QueueJob(id: id, state: state, title: "", project: "", branch: "", directory: "", executable: "", priority: priority,
+                queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: nil, logPath: "", canReorder: true,
+                canCancel: true, phase: state, lane: lane)
+        }
+        let lane = [ranked(1, 0, lane: nil), ranked(2, 0, lane: "default"), ranked(3, 5, lane: nil, state: "stashed"), ranked(4, 9, lane: "qa"), ranked(5, 0, lane: nil, state: "running")]
+        try check(lane[2].isAtLaneEnd(front: true, in: lane) && !lane[2].isAtLaneEnd(front: false, in: lane), "A stashed job outranking its lane is already first")
+        try check(!lane[0].isAtLaneEnd(front: true, in: lane) && lane[1].isAtLaneEnd(front: false, in: lane), "Ties run in job ID order; a nil lane is the default lane")
+        try check(lane[3].isAtLaneEnd(front: true, in: lane) && lane[3].isAtLaneEnd(front: false, in: lane), "A lone job in its lane is both first and last")
+        try check(!lane[4].isAtLaneEnd(front: true, in: lane), "A running job is never offered the move")
         try allowed(.start(movable), true, "Start now falls back to reorderability when no start permission is reported")
         try allowed(.start(denied), false, "Start now refuses a waiting job whose start permission is false, even when reorderable")
         try allowed(.start(granted), true, "Start now accepts a waiting job whose start permission is true, even when not reorderable")
@@ -202,8 +212,8 @@ struct BehaviorTests {
         try check(drainBanner(drained(until: "soon").queue) == "Draining until soon. New jobs are not accepted; queued and running jobs are unaffected.",
                   "An unreadable end time is shown as reported")
         let sent: [(QueueAction, [String], String, Bool)] = [
-            (.next(movable), ["next", "7"], "Job #7 will run next.", false),
-            (.last(movable), ["last", "7"], "Job #7 moved to the end.", false),
+            (.next(movable), ["next", "7"], "Job #7 moved to the front of its lane.", false),
+            (.last(movable), ["last", "7"], "Job #7 moved to the end of its lane.", false),
             (.start(movable), ["start", "7"], "Job #7 requested to start outside the parallel limit.", true),
             (.cancel(movable), ["cancel", "7"], "Cancellation requested for job #7.", true),
             (.resume, ["resume"], "Queue resumed.", false),
