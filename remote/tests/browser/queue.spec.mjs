@@ -150,6 +150,14 @@ test("limit, queue order and confirmed cancellation call only their selected con
   await expect(page.locator('[data-focus-key="102-next"]')).toHaveCount(0);
   await page.locator('[data-focus-key="103-next"]').click();
   await expect(page.locator("#waiting-jobs .row-open").first()).toHaveText("Typecheck client");
+  // The buttons follow the move: 103 now heads its lane and 102 is offered Run next again.
+  await expect(page.locator('[data-focus-key="103-next"]')).toHaveCount(0);
+  await expect(page.locator('[data-focus-key="102-next"]')).toHaveCount(1);
+  await page.locator('[data-focus-key="102-details"]').click();
+  await expect(page.locator("#job-title")).toHaveText("Run browser tests");
+  await expect(page.locator("#job-actions").getByRole("button", { name: /^Run next/ })).toHaveCount(1);
+  await expect(page.locator("#job-actions").getByRole("button", { name: /^Move to end/ })).toHaveCount(0);
+  await page.locator("#back").click();
   await page.locator('[data-focus-key="101-cancel"]').click();
   await page.getByRole("button", { name: "Keep job", exact: true }).click();
   expect(await queueFixture.events()).toEqual([["limit", "2"], ["next", "103"]]);

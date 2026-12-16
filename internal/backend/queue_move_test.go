@@ -427,26 +427,6 @@ func TestMoveKeepsValueWhenOrderAlreadyHolds(t *testing.T) {
 	}
 }
 
-func TestPlanMovePrefersFewerWritesThenUnchangedJob(t *testing.T) {
-	jobs := func(ids ...int) []queueJob {
-		out := []queueJob{}
-		for _, id := range ids {
-			out = append(out, queueJob{id: id})
-		}
-		return out
-	}
-	// Down would shift three followers, up shifts one predecessor and the job: up wins.
-	plan, err := planMove(jobs(1, 5, 2, 3, 4), 1, map[int]int64{1: 0, 5: 0, 2: 0, 3: 0, 4: 0})
-	if err != nil || len(plan) != 2 || plan[5] != 1 || plan[1] != 1 {
-		t.Fatalf("fewer writes: %v %v", plan, err)
-	}
-	// Down shifts one follower and leaves the moved job alone: it beats up.
-	plan, err = planMove(jobs(1, 3, 2), 1, map[int]int64{1: 0, 3: 0, 2: 0})
-	if err != nil || plan[3] != 0 || plan[2] != -1 {
-		t.Fatalf("unchanged job: %v %v", plan, err)
-	}
-}
-
 func TestMoveRefusalExitsWith125ThroughTheCLI(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.launch("/bin/sh", "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")

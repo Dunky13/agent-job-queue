@@ -85,13 +85,18 @@ test("job controls require both current lifecycle and explicit server permission
 });
 test("next and last are not offered to a job already first or last in its own lane", () => {
   const item = (id, priority, lane, state = "queued") => ({ ...job, id, priority, lane, state });
-  const jobs = [item(1, 0, "default"), item(2, 0, "default"), item(3, 5, "default", "stashed"), item(4, 9, "qa"), item(5, 0, "default", "running")];
+  const jobs = [item(1, 0, "default"), item(2, 0, undefined), item(3, 5, "default", "stashed"), item(4, 9, "qa"), item(5, 0, "default", "running"),
+    { ...item(6, 0, "qa"), kind: "lease" }];
   assert.equal(atLaneEnd(jobs[2], jobs, "next"), true);
   assert.equal(atLaneEnd(jobs[2], jobs, "last"), false);
   assert.equal(atLaneEnd(jobs[0], jobs, "next"), false);
   assert.equal(atLaneEnd(jobs[1], jobs, "last"), true);
+  // A missing lane is the default lane; a queued lease in qa ranks with the command there.
+  assert.equal(atLaneEnd(jobs[1], jobs, "next"), false);
   assert.equal(atLaneEnd(jobs[3], jobs, "next"), true);
-  assert.equal(atLaneEnd(jobs[3], jobs, "last"), true);
+  assert.equal(atLaneEnd(jobs[3], jobs, "last"), false);
+  assert.equal(atLaneEnd(jobs[5], jobs, "last"), true);
+  assert.equal(atLaneEnd(jobs[5], jobs, "next"), false);
   assert.equal(atLaneEnd(jobs[4], jobs, "next"), false);
   assert.equal(atLaneEnd(jobs[0], jobs, "start"), false);
 });
