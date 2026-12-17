@@ -2,12 +2,13 @@ package backend
 
 import (
 	"errors"
-	"github.com/Dunky13/agent-job-queue/internal/census"
 	"os/exec"
 	"runtime"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
 type groupProbeFixture struct {
@@ -211,5 +212,21 @@ func TestGroupLivenessAuthoritativeKernelResults(t *testing.T) {
 				t.Fatalf("kernel liveness result lost: exists=%v error=%v", exists, e)
 			}
 		})
+	}
+}
+
+func TestLinuxBootIdentityWording(t *testing.T) {
+	readFailure := errors.New("open /proc: denied")
+	for name, test := range map[string]struct {
+		err  error
+		want string
+	}{
+		"invalid": {census.ErrInvalidBootID, "Invalid boot identity; shared slot retained"},
+		"read":    {readFailure, readFailure.Error()},
+	} {
+		_, err := linuxBootIdentity(func() (string, error) { return "", test.err })
+		if err == nil || err.Error() != test.want {
+			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
 	}
 }

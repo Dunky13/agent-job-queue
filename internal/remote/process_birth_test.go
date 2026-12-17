@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
 func TestProcessBirthFailsClosedOnUntrustedListings(t *testing.T) {
@@ -51,14 +54,13 @@ func TestProcessBirthFailsClosedOnUntrustedListings(t *testing.T) {
 }
 
 func TestProcessBirthReadsAnImpossiblePidAsExited(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		// shortcut: the PID cap guard in processBirth is macOS-only and untested on Linux, remove when the Linux process listing work package lands
-		t.Skip("macOS ps limit")
-	}
 	c := &controller{ctx: context.Background()}
 	birth, err := c.processBirth(darwinMaxPID + 1)
 	if err != nil || birth != "" {
 		t.Fatalf("impossible pid = %q, %v, want exited", birth, err)
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwinMaxPID is pinned against macOS ps, which alone refuses PIDs above it")
 	}
 	// The real ps pins the constant from both sides: it accepts the largest PID
 	// and refuses the next one, so a changed limit fails here first.
@@ -88,5 +90,21 @@ func TestProcessBirthMatchesRecordsFromTheSinglePidListing(t *testing.T) {
 	// macOS allocates PIDs below 99999, so this one is always absent.
 	if birth, err := c.processBirth(99999); err != nil || birth != "" {
 		t.Fatalf("absent birth = %q, %v", birth, err)
+	}
+}
+
+func TestLinuxBootIdentityWording(t *testing.T) {
+	readFailure := errors.New("open /proc: denied")
+	for name, test := range map[string]struct {
+		err  error
+		want string
+	}{
+		"invalid": {census.ErrInvalidBootID, "Could not establish boot identity"},
+		"read":    {readFailure, readFailure.Error()},
+	} {
+		_, err := linuxBootIdentity(func() (string, error) { return "", test.err })
+		if err == nil || err.Error() != test.want {
+			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
 	}
 }

@@ -429,13 +429,17 @@ func (c *controller) processBirth(pid int) (string, error) {
 	return process.RawBirth, nil
 }
 
+func linuxBootIdentity(read func() (string, error)) (string, error) {
+	id, err := read()
+	if errors.Is(err, census.ErrInvalidBootID) {
+		return "", errors.New("Could not establish boot identity")
+	}
+	return id, err
+}
+
 func (c *controller) bootIdentity() (string, error) {
 	if runtime.GOOS == "linux" {
-		id, err := census.LinuxBootIdentity()
-		if err != nil {
-			return "", errors.New("Could not establish boot identity")
-		}
-		return id, nil
+		return linuxBootIdentity(census.LinuxBootIdentity)
 	}
 	output, err := c.command([]string{"/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"}, nil, 5*time.Second, true)
 	if err != nil {
