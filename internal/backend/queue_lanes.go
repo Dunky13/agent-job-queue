@@ -344,7 +344,7 @@ func (d *queueDaemon) resolveBoot() (string, error) {
 	if boot, err := d.knownBoot(); err == nil {
 		return boot, nil
 	}
-	// One sysctl at a time: concurrent callers wait for it and share its result.
+	// One sysctl at a time: concurrent callers wait for it and share a success; after a failure each waiter tries again in turn.
 	d.bootFlight.Lock()
 	defer d.bootFlight.Unlock()
 	if boot, err := d.knownBoot(); err == nil {

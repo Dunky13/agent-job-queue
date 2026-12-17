@@ -12,9 +12,9 @@ The same class existed on four sibling paths, which also ran `ps` and `sysctl` u
 
 ## Fix
 
-Rule: while the daemon serves, nothing under `d.mu` runs a command. `queue_preflight.go` holds the mechanism.
+Rule: while the daemon serves, nothing under `d.mu` runs `ps` or `sysctl`, and nothing under it waits on a command (`launch` still starts the worker process under it, as main does). `queue_preflight.go` holds the mechanism.
 
-- **Boot identity:** `resolveBoot` runs `sysctl` outside the lock, once from the owner loop at start and again each second only while unknown (one `sysctl` at a time; concurrent callers share it), and logs a failure through the existing once-a-minute limit. Only a success is cached, because the boot cannot change within a daemon process. `knownBoot` never runs a command and refuses while it is unknown.
+- **Boot identity:** `resolveBoot` runs `sysctl` outside the lock, once from the owner loop at start and again each second only while unknown (one `sysctl` at a time; concurrent callers share a success; after a failure each waiter tries again in turn), and logs a failure through the existing once-a-minute limit. Only a success is cached, because the boot cannot change within a daemon process. `knownBoot` never runs a command and refuses while it is unknown.
 - **Owner loop:** `ownerCheck` resolves boot, then `checkLeaseOwners` uses the cache and returns early when no lease has an owner.
 - **Lease acquire:** the owner's `ps` runs in `gather`, before the request takes `d.mu`.
 - **Prepare restart:** the daemon's own identity is computed outside the lock and cached (pid, group, birth and boot cannot change).
@@ -29,7 +29,7 @@ The worker execs `ps` twice and `sysctl` twice before its command (`identityComm
 
 ## Diagnostics
 
-On any failure the fixture records the processes descended from the daemon and the clients and the unfinished store rows, SIGQUITs the daemon and live clients so their stacks show the stuck state, waits for the daemon to exit, then kills every worker group the store records (so workers of an earlier daemon are not leaked). Process groups killed are every group a daemon or client started, including a launched but unclaimed worker, plus recorded worker groups whose identity still verifies. It prints the daemon log before the dump, the dump itself, the tail of each job log, each client's output (tailed), and any read error. This covers every wait in the file. A live job that never started is a symptom to explain from those stacks, not a cause.
+On any failure the fixture records the processes descended from the daemon and the clients and the unfinished store rows, SIGQUITs the daemon and live clients so their stacks show the stuck state, waits for the daemon and each live client to finish its dump, then kills the groups started by the daemon or a client, plus recorded worker groups whose identity still verifies (so workers of an earlier daemon are not leaked). Process groups killed are every group a daemon or client started, including a launched but unclaimed worker, plus recorded worker groups whose identity still verifies. It prints the daemon log before the dump, the dump itself, the tail of each job log, each client's output (tailed), and any read error. This covers every wait in the file. A live job that never started is a symptom to explain from those stacks, not a cause.
 
 ## Validation
 

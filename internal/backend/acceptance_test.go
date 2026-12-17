@@ -119,9 +119,10 @@ func (f *daemonFixture) jobLogs() string {
 
 // freezeForDiagnosis runs when a test has already failed. It records the process
 // table and the jobs' phases, SIGQUITs the daemon and any live client so their
-// goroutine stacks show the stuck state in daemon.log and client stderr, then kills
-// every worker group the store records, whichever daemon started it: the later
-// cleanup could no longer cancel them through the stopped daemon.
+// goroutine stacks show the stuck state in daemon.log and client stderr, waits for
+// those dumps, then kills the groups started by the daemon or a client, plus
+// recorded worker groups whose identity still verifies, whichever daemon started
+// them: the later cleanup could no longer cancel them through the stopped daemon.
 func (f *daemonFixture) freezeForDiagnosis() string {
 	var report strings.Builder
 	listing, err := exec.Command("/bin/ps", "-axo", "pid,ppid,pgid,stat,etime,command").CombinedOutput()
@@ -165,7 +166,7 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 			_ = client.command.Process.Signal(syscall.SIGQUIT)
 		}
 	}
-	// The dump is complete when the daemon has exited; a zombie counts as exited.
+	// A dump is complete when its process has exited; a zombie counts as exited.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		state, _ := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(f.daemon.Process.Pid)).Output()
@@ -173,6 +174,12 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	for _, client := range f.clients {
+		select {
+		case <-client.done:
+		case <-time.After(max(0, time.Until(deadline))):
+		}
 	}
 	for _, pgid := range groups {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
