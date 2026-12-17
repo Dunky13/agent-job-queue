@@ -430,8 +430,12 @@ func (c *controller) processBirth(pid int) (string, error) {
 }
 
 func (c *controller) bootIdentity() (string, error) {
-	if runtime.GOOS != "darwin" {
-		return census.LinuxBootIdentity()
+	if runtime.GOOS == "linux" {
+		id, err := census.LinuxBootIdentity()
+		if err != nil {
+			return "", errors.New("Could not establish boot identity")
+		}
+		return id, nil
 	}
 	output, err := c.command([]string{"/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"}, nil, 5*time.Second, true)
 	if err != nil {

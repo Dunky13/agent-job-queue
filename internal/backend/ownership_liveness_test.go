@@ -2,6 +2,7 @@ package backend
 
 import (
 	"errors"
+	"github.com/Dunky13/agent-job-queue/internal/census"
 	"os/exec"
 	"runtime"
 	"syscall"
@@ -76,7 +77,24 @@ func TestGroupLivenessPreservesUncertainOwnership(t *testing.T) {
 // without a scheduler race or a probability-dependent process farm.
 func TestGroupLivenessReapedAfterDeniedProbe(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		t.Skip("Darwin zombie group errno: Linux signals a zombie-only group without EPERM")
+		// Linux signals a zombie-only group without EPERM, so the denied-probe path is Darwin-only; the slot stays held.
+		cmd := killedChild(t, 0)
+		defer cmd.Wait()
+		if e := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); e != nil {
+			t.Fatal(e)
+		}
+		zombie := false
+		for deadline := time.Now().Add(time.Second); !zombie && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			states, e := processGroupStates(cmd.Process.Pid)
+			zombie = e == nil && len(states) == 1 && census.IsZombie(states[0].State)
+		}
+		if !zombie {
+			t.Fatal("owned killed child did not become a zombie")
+		}
+		if exists, e := GroupExists(cmd.Process.Pid); !exists || e != nil {
+			t.Fatalf("a zombie-only group must keep its slot: %v %v", exists, e)
+		}
+		return
 	}
 	t.Run("empty-first-snapshot", reapedBeforeFirstSnapshot)
 	t.Run("shrinking-second-snapshot", reapedBetweenSnapshots)

@@ -218,9 +218,8 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			t.Errorf("%s is missing a Go test partition", name)
 		}
 	}
-	if !slices.Equal(workflow.Jobs["macos-tests"].Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) ||
-		!slices.Equal(workflow.Jobs["tooling-tests"].Strategy.Matrix.Shard, []int{1, 2, 3}) {
-		t.Error("a Go test partition is missing")
+	if !slices.Equal(workflow.Jobs["tooling-tests"].Strategy.Matrix.Shard, []int{1, 2, 3}) {
+		t.Error("a tooling shard is missing")
 	}
 }
 

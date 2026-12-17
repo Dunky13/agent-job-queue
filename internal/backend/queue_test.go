@@ -434,7 +434,7 @@ func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := Object{"pgid": cmd.Process.Pid, "boot_uuid": "wrong-boot", "members": members}
-	if ok, err := VerifyGroupIdentity(m); ok || err == nil {
+	if ok, err := VerifyGroupIdentity(m); ok || err == nil || !strings.Contains(err.Error(), "boot identity changed") {
 		t.Fatalf("accepted reused boot %v %v", ok, err)
 	}
 	if err = cmd.Process.Signal(syscall.Signal(0)); err != nil {

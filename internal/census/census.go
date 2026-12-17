@@ -168,6 +168,7 @@ func ParseBootIdentity(output string) (string, bool) {
 }
 
 // LinuxBootIdentity reads the kernel's boot id, which changes on every boot.
+// Callers wrap a failure in their own wording.
 func LinuxBootIdentity() (string, error) {
 	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
@@ -175,7 +176,7 @@ func LinuxBootIdentity() (string, error) {
 	}
 	id, valid := ParseBootIdentity(string(data))
 	if !valid {
-		return "", errors.New("Invalid boot identity")
+		return "", errors.New("invalid boot id")
 	}
 	return id, nil
 }

@@ -52,6 +52,7 @@ func TestProcessBirthFailsClosedOnUntrustedListings(t *testing.T) {
 
 func TestProcessBirthReadsAnImpossiblePidAsExited(t *testing.T) {
 	if runtime.GOOS != "darwin" {
+		// shortcut: the PID cap guard in processBirth is macOS-only and untested on Linux, remove when the Linux process listing work package lands
 		t.Skip("macOS ps limit")
 	}
 	c := &controller{ctx: context.Background()}

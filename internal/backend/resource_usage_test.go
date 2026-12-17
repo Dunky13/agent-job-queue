@@ -32,14 +32,11 @@ func TestWorkerKeepsTheChildsExitUsageInBytesAndSeconds(t *testing.T) {
 	if maxrssBytes(1000, "darwin") != 1000 || maxrssBytes(1000, "linux") != 1024000 {
 		t.Fatal("ru_maxrss is bytes on macOS and kilobytes elsewhere")
 	}
-	if runtime.GOOS != "darwin" {
-		return
-	}
 	if e := writeResourceUsage(g, value, &syscall.Rusage{Maxrss: 123456789, Utime: syscall.Timeval{Sec: 1, Usec: 500000}, Stime: syscall.Timeval{Usec: 250000}}); e != nil {
 		t.Fatal(e)
 	}
 	saved, e := readResourceUsage(g, value)
-	if e != nil || metric(saved["peakMemoryBytes"]) != 123456789 || metric(saved["cpuSeconds"]) != 1.75 {
+	if e != nil || metric(saved["peakMemoryBytes"]) != float64(maxrssBytes(123456789, runtime.GOOS)) || metric(saved["cpuSeconds"]) != 1.75 {
 		t.Fatalf("exit usage not kept in bytes and seconds: %v %v", saved, e)
 	}
 	if absent, e := readResourceUsage(g, strings.Repeat("4", 32)); absent != nil || e != nil {

@@ -41,7 +41,11 @@ func identityCommand(args ...string) (string, error) {
 }
 func BootIdentity() (string, error) {
 	if runtime.GOOS == "linux" {
-		return census.LinuxBootIdentity()
+		id, err := census.LinuxBootIdentity()
+		if err != nil {
+			return "", errors.New("Invalid boot identity; shared slot retained")
+		}
+		return id, nil
 	}
 	value, err := identityCommand("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
 	if err != nil {
