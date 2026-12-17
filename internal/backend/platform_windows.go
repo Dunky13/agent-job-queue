@@ -33,6 +33,7 @@ func ownerIsCurrentUser(info os.FileInfo) bool { return false }
 // shortcut: fail-closed stub, replace with GetFileInformationByHandle in the Windows port
 func linkCountKnown(info os.FileInfo) (uint64, bool) { return 0, false }
 
+// shortcut: fail-closed stub, replace with GetFileInformationByHandle in the Windows port
 func linkCount(info os.FileInfo) uint64 { return 0 }
 
 // shortcut: fail-closed stub, replace with the volume serial and file index in the Windows port
@@ -48,7 +49,7 @@ const (
 )
 
 // shortcut: fail-closed stub, replace with Job Object membership in the Windows port
-func processGroup() int { return 0 }
+func processGroup() int { return -1 }
 
 // shortcut: fail-closed stub, replace with TerminateProcess in the Windows port
 func signalProcess(pid int, signal syscall.Signal) error { return errWindows }
@@ -57,10 +58,10 @@ func signalProcess(pid int, signal syscall.Signal) error { return errWindows }
 func signalProcessGroup(pgid int, signal syscall.Signal) error { return errWindows }
 
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
-func ownProcessGroup(cmd *exec.Cmd) {}
+func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
 
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
-func ownSession(cmd *exec.Cmd) {}
+func ownSession(cmd *exec.Cmd) { cmd.Err = errWindows }
 
 // shortcut: no umask on windows, replace with an explicit DACL in the Windows port
 func setPrivateUmask() {}

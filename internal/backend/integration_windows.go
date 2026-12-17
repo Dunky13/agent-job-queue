@@ -4,6 +4,7 @@ package backend
 
 import (
 	"errors"
+	"fmt"
 	"os"
 )
 
@@ -31,6 +32,6 @@ func (runner integrationRunner) target() (string, error) { return "", errIntegra
 
 // shortcut: fail-closed stub, replace with the Windows integration in the Windows port
 func IntegrationMain(args []string) int {
-	println("agent-heavy: " + errIntegrationWindows.Error())
+	fmt.Fprintln(os.Stderr, "agent-heavy:", errIntegrationWindows)
 	return 1
 }

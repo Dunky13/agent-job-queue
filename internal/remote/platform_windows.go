@@ -42,7 +42,7 @@ func signalProcess(pid int, signal syscall.Signal) error { return errWindows }
 func signalProcessGroup(pid int, signal syscall.Signal) error { return errWindows }
 
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
-func ownProcessGroup(cmd *exec.Cmd) {}
+func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
 
 // shortcut: no umask on windows, replace with an explicit DACL in the Windows port
 func privateUmask() func() { return func() {} }

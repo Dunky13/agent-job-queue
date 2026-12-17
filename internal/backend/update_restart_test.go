@@ -129,7 +129,7 @@ func TestRealDaemonUpdateRestartWorkerLostDuringTheGap(t *testing.T) {
 		t.Fatalf("running row has no worker group: %v", worker)
 	}
 	f.prepared()
-	if err := signalProcess(-pgid, syscall.SIGKILL); err != nil {
+	if err := signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	f.setBuild(391)
@@ -414,7 +414,7 @@ func TestUpdateRestartAdoptedSetIsClearedAfterTheFirstTick(t *testing.T) {
 	if len(d.adopted) != 0 {
 		t.Fatalf("finishing the adoption must forget the adopted rows: %v", d.adopted)
 	}
-	if err := signalProcess(-pgid, syscall.SIGKILL); err != nil {
+	if err := signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	fixtureUntil(t, 8*time.Second, func() bool {

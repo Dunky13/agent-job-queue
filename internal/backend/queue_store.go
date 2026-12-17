@@ -18,8 +18,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// QueueDatabasePath is shared by the daemon and the installation health check.
 var errInstallStoppedQueueUnfinished = errors.New("Managed setup requires a drained queue; stopped queue has unfinished jobs or attempts")
+
+// QueueDatabasePath is shared by the daemon and the installation health check.
 
 func QueueDatabasePath(state string) string { return filepath.Join(state, "queue.sqlite3") }
 

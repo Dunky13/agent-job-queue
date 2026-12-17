@@ -1,5 +1,7 @@
 //go:build unix
 
+// On this package "unix" means darwin and linux: the terminal and process-identity
+// helpers exist only there, so other Unix systems are unsupported.
 package backend
 
 import (

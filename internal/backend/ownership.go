@@ -39,7 +39,7 @@ func identityCommand(args ...string) (string, error) {
 	return out.String(), nil
 }
 func BootIdentity() (string, error) {
-	value, err := identityCommand("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
+	value, err := bootIdentityText()
 	if err != nil {
 		return "", err
 	}

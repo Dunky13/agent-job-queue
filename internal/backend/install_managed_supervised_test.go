@@ -668,7 +668,7 @@ func TestManagedAppBundleUpgradeWithLiveOrphanWorkerCompletes(t *testing.T) {
 	if err := worker.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = signalProcess(-worker.Process.Pid, syscall.SIGKILL); _ = worker.Wait() })
+	t.Cleanup(func() { _ = signalProcessGroup(worker.Process.Pid, syscall.SIGKILL); _ = worker.Wait() })
 	table, err := identityCensus(processIdentityWording)
 	if err != nil {
 		t.Fatal(err)

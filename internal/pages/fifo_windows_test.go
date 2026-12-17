@@ -4,4 +4,8 @@ package pages
 
 import "errors"
 
-func mkfifo(path string) error { return errors.New("FIFOs are not available on windows") }
+const fifoSupported = false
+
+var errFIFOUnavailable = errors.New("FIFOs are not available on windows")
+
+func mkfifo(path string) error { return errFIFOUnavailable }

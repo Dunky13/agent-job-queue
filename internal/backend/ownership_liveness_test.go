@@ -94,11 +94,11 @@ func killedChild(t *testing.T, pgid int) *exec.Cmd {
 }
 func awaitZombieGroup(t *testing.T, pgid int) {
 	t.Helper()
-	if e := signalProcess(-pgid, syscall.SIGKILL); e != nil {
+	if e := signalProcessGroup(pgid, syscall.SIGKILL); e != nil {
 		t.Fatal(e)
 	}
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
-		e := signalProcess(-pgid, 0)
+		e := signalProcessGroup(pgid, 0)
 		if errors.Is(e, syscall.EPERM) {
 			return
 		}
@@ -115,7 +115,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 	reaped := false
 	defer func() {
 		if !reaped {
-			_ = signalProcess(-pgid, syscall.SIGKILL)
+			_ = signalProcessGroup(pgid, syscall.SIGKILL)
 			_ = cmd.Wait()
 		}
 	}()
@@ -143,7 +143,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 func reapedBetweenSnapshots(t *testing.T) {
 	leader := killedChild(t, 0)
 	pgid := leader.Process.Pid
-	defer func() { _ = signalProcess(-pgid, syscall.SIGKILL); _ = leader.Wait() }()
+	defer func() { _ = signalProcessGroup(pgid, syscall.SIGKILL); _ = leader.Wait() }()
 	child := killedChild(t, pgid)
 	childReaped := false
 	defer func() {

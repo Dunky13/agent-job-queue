@@ -544,6 +544,9 @@ func TestAssembleSiteAcceptsOnlyRegularFilesInsideTheSiteDirectory(t *testing.T)
 		"exceeds total budget": func(root string) error { return bigFiles(root) },
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "named pipe" && !fifoSupported {
+				t.Skip("FIFOs are not available on this platform")
+			}
 			root := build(t, map[string]string{"index.html": "x"})
 			if err := prepare(root); err != nil {
 				t.Skip("cannot build this fixture here:", err)

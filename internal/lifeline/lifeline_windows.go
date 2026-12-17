@@ -2,11 +2,19 @@
 
 package lifeline
 
-import "os"
+import (
+	"fmt"
+	"os"
+)
 
-// Adopt reports false: no lifeline is watched on windows yet. The variable is still removed so no child inherits it.
+// Adopt refuses a supervised start on windows: with no lifeline watcher the helper would run unsupervised.
 // shortcut: fail-closed stub, replace with a handle-based lifeline over a Job Object in the Windows port
 func Adopt(watch bool) bool {
+	_, present := os.LookupEnv(Env)
 	_ = os.Unsetenv(Env)
+	if watch && present {
+		fmt.Fprintln(os.Stderr, "agent-queue: supervised helpers are not supported on windows yet")
+		os.Exit(125)
+	}
 	return false
 }

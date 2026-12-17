@@ -4,6 +4,7 @@ package backend
 
 import (
 	"errors"
+	"fmt"
 	"os"
 )
 
@@ -11,7 +12,7 @@ var errInstallWindows = errors.New("managed installation is not supported on win
 
 // shortcut: fail-closed stub, replace with the Windows installer in the Windows port
 func InstallMain(args []string) int {
-	println("agent-heavy: " + errInstallWindows.Error())
+	fmt.Fprintln(os.Stderr, "agent-heavy:", errInstallWindows)
 	return 1
 }
 

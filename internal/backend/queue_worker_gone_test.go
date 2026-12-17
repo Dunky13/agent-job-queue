@@ -31,7 +31,7 @@ func orphanedWorker(t *testing.T) (Object, int) {
 		t.Fatal(err)
 	}
 	pgid := process.Process.Pid
-	t.Cleanup(func() { _ = signalProcess(-pgid, syscall.SIGKILL) })
+	t.Cleanup(func() { _ = signalProcessGroup(pgid, syscall.SIGKILL) })
 	if _, err = io.ReadFull(stdout, make([]byte, len("ready\n"))); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func orphanedWorker(t *testing.T) (Object, int) {
 	if err = process.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if err = signalProcess(-pgid, 0); err != nil {
+	if err = signalProcessGroup(pgid, 0); err != nil {
 		t.Fatalf("the descendant should hold the group: %v", err)
 	}
 	return Object{"pgid": pgid, "pid": pgid, "boot_uuid": boot, "members": []Object{leader}}, pgid
@@ -88,7 +88,7 @@ func TestSignalFromAStaleRowAfterTheWorkerExited(t *testing.T) {
 func requireGroupNotSignalled(t *testing.T, pgid int, by string) {
 	t.Helper()
 	time.Sleep(300 * time.Millisecond)
-	if err := signalProcess(-pgid, 0); err != nil {
+	if err := signalProcessGroup(pgid, 0); err != nil {
 		t.Fatalf("%s signalled an unverified group: %v", by, err)
 	}
 }
