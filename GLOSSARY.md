@@ -123,7 +123,7 @@ Any window, or the menu bar panel, that shows live queue data.
 _Avoid_: View, screen, popover
 
 **Shell**:
-One platform's desktop app: Swift on macOS, WinUI on Windows, GTK on Linux. It renders what Go decides and handles the OS integration; it holds no queue policy.
+One platform's desktop app: Swift on macOS, WinUI on Windows, GTK on Linux. It renders what Go decides and handles the OS integration; it holds no queue policy. Not the Unix command shell, and not the `native/Shell` directory, which holds only the macOS app's app-level code.
 _Avoid_: Frontend, client (the CLI client inside a shell)
 
 **Tray**:

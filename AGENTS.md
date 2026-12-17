@@ -23,6 +23,7 @@ The code keeps older names where the product vocabulary in [GLOSSARY.md](GLOSSAR
 | Variant | variant |
 | Run | run |
 | Harness | runner |
+| Shell (a platform's desktop app) | the app per platform: `native/` on macOS; `native/Shell` is only its app-level code |
 
 ## Where code lives
 
