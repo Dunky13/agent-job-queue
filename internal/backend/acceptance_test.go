@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,9 +76,6 @@ func fixtureUntil(t *testing.T, timeout time.Duration, predicate func() bool) {
 }
 func daemonAcceptance(t *testing.T) *daemonFixture {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("queue runtime uses macOS ownership APIs")
-	}
 	root, err := os.MkdirTemp("/tmp", "queue-go-")
 	if err != nil {
 		t.Fatal(err)

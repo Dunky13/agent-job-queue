@@ -430,13 +430,10 @@ func (c *controller) processBirth(pid int) (string, error) {
 }
 
 func (c *controller) bootIdentity() (string, error) {
-	var output []byte
-	var err error
-	if runtime.GOOS == "darwin" {
-		output, err = c.command([]string{"/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"}, nil, 5*time.Second, true)
-	} else {
-		output, err = os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if runtime.GOOS != "darwin" {
+		return census.LinuxBootIdentity()
 	}
+	output, err := c.command([]string{"/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"}, nil, 5*time.Second, true)
 	if err != nil {
 		return "", err
 	}

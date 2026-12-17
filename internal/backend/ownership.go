@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,9 @@ func identityCommand(args ...string) (string, error) {
 	return out.String(), nil
 }
 func BootIdentity() (string, error) {
+	if runtime.GOOS == "linux" {
+		return census.LinuxBootIdentity()
+	}
 	value, err := identityCommand("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
 	if err != nil {
 		return "", err

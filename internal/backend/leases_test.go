@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,9 +34,6 @@ func laneDaemon(t *testing.T, limit int, manifests map[string]string) (*queueDae
 
 func laneDaemonWith(t *testing.T, limit int, setup func(*Gate)) (*queueDaemon, *laneClock) {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("lease owners use macOS process identity")
-	}
 	g := testGate(t)
 	setup(g)
 	s, err := openQueueStore(g.State, true)
@@ -255,9 +251,6 @@ func TestLeaseOwnerDeathReleasesHeldAndDropsQueued(t *testing.T) {
 }
 
 func TestLeaseOwnerIdentityRejectsReusedPID(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("lease owners use macOS process identity")
-	}
 	boot, err := BootIdentity()
 	if err != nil {
 		t.Fatal(err)

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -302,9 +301,6 @@ func TestQueueEdgeLostAcknowledgementReconcilesSameJobAndExecutesOnce(t *testing
 }
 
 func TestQueueEdgeDuplicateWorkerCannotClaimAlreadyRunningAttempt(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("worker claim verification uses macOS process identities")
-	}
 	g, s := edgeQueueStore(t)
 	j := transitionCommand(t, s, 7, "running")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

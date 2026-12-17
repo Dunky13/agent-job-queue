@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,9 +20,6 @@ import (
 // the real daemon and scheduler entry points against temporary private state.
 func lifelineHelper(t *testing.T, command string, ready func(g *Gate) bool) (*exec.Cmd, *os.File, chan error, *bytes.Buffer) {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("queue runtime uses macOS ownership APIs")
-	}
 	root, err := os.MkdirTemp("/tmp", "queue-lifeline-")
 	if err != nil {
 		t.Fatal(err)

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -424,9 +423,6 @@ func TestDynamicMemberSnapshotPreservesReceipt(t *testing.T) {
 	}
 }
 func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("macOS boot identity")
-	}
 	cmd := exec.Command("/bin/sleep", "10")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {

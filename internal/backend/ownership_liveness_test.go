@@ -76,7 +76,7 @@ func TestGroupLivenessPreservesUncertainOwnership(t *testing.T) {
 // without a scheduler race or a probability-dependent process farm.
 func TestGroupLivenessReapedAfterDeniedProbe(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		t.Skip("Darwin zombie group errno")
+		t.Skip("Darwin zombie group errno: Linux signals a zombie-only group without EPERM")
 	}
 	t.Run("empty-first-snapshot", reapedBeforeFirstSnapshot)
 	t.Run("shrinking-second-snapshot", reapedBetweenSnapshots)
