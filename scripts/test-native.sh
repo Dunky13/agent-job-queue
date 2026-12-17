@@ -27,3 +27,6 @@ step "TransportTests" "$temporary/TransportTests"
 
 step "build AssistTests" bash "$root/native/tests/build-test.sh" "$temporary/AssistTests" "$root/native/tests/AssistTests.swift"
 step "AssistTests" "$temporary/AssistTests"
+
+step "build CrashReportTests" bash "$root/native/tests/build-test.sh" "$temporary/CrashReportTests" "$root/native/tests/CrashReportTests.swift"
+step "CrashReportTests" "$temporary/CrashReportTests"

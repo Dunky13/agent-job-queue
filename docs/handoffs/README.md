@@ -16,6 +16,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Recognizable notarization submission names](clarify-notarization-artifact.md)
 - [Complete installation and live upgrades](complete-installation.md)
 - [Cut pass](cut-pass.md)
+- [Report a Problem and the post-crash prompt](crash-report-prompt.md)
 - [Dependency batch: PRs 32, 34, 35, 36, and 37](dependabot-32-37.md)
 - [Dependency batch: PRs 82 and 85](dependabot-82-85.md)
 - [Disable phone access and continue](disable-phone-access-continue.md)
