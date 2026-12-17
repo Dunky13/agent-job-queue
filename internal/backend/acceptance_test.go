@@ -87,11 +87,11 @@ func (f *daemonFixture) untilClientRuns(c *queueClient, timeout time.Duration, p
 		}
 		select {
 		case err := <-c.done:
-			f.t.Fatalf("caller ended before the condition held: %v out=%q err=%q", err, c.out.String(), c.errors.String())
+			f.t.Fatalf("caller ended before the condition held: %v out=%q err=%q", err, tail([]byte(c.out.String()), 2000), tail([]byte(c.errors.String()), 2000))
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	f.t.Fatalf("isolated queue condition did not become true before deadline; out=%q err=%q", c.out.String(), c.errors.String())
+	f.t.Fatalf("isolated queue condition did not become true before deadline; out=%q err=%q", tail([]byte(c.out.String()), 2000), tail([]byte(c.errors.String()), 2000))
 }
 
 // tail keeps the end of a log: its last lines are what ended the run.
@@ -118,9 +118,10 @@ func (f *daemonFixture) jobLogs() string {
 }
 
 // freezeForDiagnosis runs when a test has already failed. It records the process
-// table and the jobs' phases, then SIGQUITs the daemon and any live client so their
-// goroutine stacks land in daemon.log and client stderr, and kills the workers
-// the daemon started, which the later cleanup could no longer cancel.
+// table and the jobs' phases, SIGQUITs the daemon and any live client so their
+// goroutine stacks show the stuck state in daemon.log and client stderr, then kills
+// every worker group the store records, whichever daemon started it: the later
+// cleanup could no longer cancel them through the stopped daemon.
 func (f *daemonFixture) freezeForDiagnosis() string {
 	var report strings.Builder
 	listing, err := exec.Command("/bin/ps", "-axo", "pid,ppid,pgid,stat,etime,command").CombinedOutput()
@@ -128,37 +129,22 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 		report.WriteString("ps: " + err.Error() + "\n")
 	}
 	report.WriteString("processes of the daemon and the clients:\n" + f.fixtureProcesses(string(listing)) + "\n")
-	snapshot, err := f.gate.Snapshot()
-	if err != nil {
-		report.WriteString("snapshot: " + err.Error() + "\n")
-	}
-	for key, raw := range obj(snapshot["tasks"]) {
-		status, _, _ := TaskStatus(obj(raw))
-		report.WriteString("job " + key + ": " + status + "\n")
-	}
+	var groups []int
 	if store, err := openQueueStore(f.gate.State, false); err != nil {
 		report.WriteString("store: " + err.Error() + "\n")
 	} else {
-		for _, id := range f.taskIDsFrom(snapshot) {
-			if j, err := store.job(id); err != nil {
-				report.WriteString("row " + strconv.Itoa(id) + ": " + err.Error() + "\n")
-			} else {
-				report.WriteString("row " + strconv.Itoa(id) + " phase: " + j.phase + "\n")
+		jobs, err := store.unfinishedJobs()
+		if err != nil {
+			report.WriteString("unfinished jobs: " + err.Error() + "\n")
+		}
+		for _, j := range jobs {
+			name, _, _ := TaskStatus(j.task)
+			report.WriteString("row " + strconv.Itoa(j.id) + ": " + j.phase + ", " + name + "\n")
+			if pgid, ok := integer(j.worker["pgid"]); ok && pgid > 1 {
+				groups = append(groups, pgid)
 			}
 		}
 		store.close()
-	}
-	for _, line := range strings.Split(string(listing), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		pid, _ := strconv.Atoi(fields[0])
-		ppid, _ := strconv.Atoi(fields[1])
-		pgid, _ := strconv.Atoi(fields[2])
-		if ppid == f.daemon.Process.Pid && pgid > 1 && pid == pgid {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		}
 	}
 	_ = f.daemon.Process.Signal(syscall.SIGQUIT)
 	for _, client := range f.clients {
@@ -167,6 +153,18 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 		default:
 			_ = client.command.Process.Signal(syscall.SIGQUIT)
 		}
+	}
+	// The dump is complete when the daemon has exited; a zombie counts as exited.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state, _ := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(f.daemon.Process.Pid)).Output()
+		if s := strings.TrimSpace(string(state)); s == "" || strings.HasPrefix(s, "Z") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, pgid := range groups {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
 	return report.String()
 }
@@ -200,15 +198,6 @@ func (f *daemonFixture) fixtureProcesses(listing string) string {
 	return kept.String()
 }
 
-func (f *daemonFixture) taskIDsFrom(snapshot Object) []int {
-	ids := []int{}
-	for key := range obj(snapshot["tasks"]) {
-		if id, err := strconv.Atoi(key); err == nil {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
 func daemonAcceptance(t *testing.T) *daemonFixture {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
@@ -305,10 +294,16 @@ func daemonAcceptance(t *testing.T) *daemonFixture {
 				t.Logf("daemon.log: %v", err)
 			}
 			t.Logf("failure state:\n%s", frozen)
-			t.Logf("private daemon output (tail): %s", tail(body, 20000))
+			// Its start, then the goroutine dump from the SIGQUIT onward.
+			if at := bytes.LastIndex(body, []byte("SIGQUIT:")); at >= 0 {
+				t.Logf("private daemon output before the dump: %s", tail(body[:at], 4000))
+				t.Logf("private daemon goroutines: %.60000s", body[at:])
+			} else {
+				t.Logf("private daemon output (tail): %s", tail(body, 20000))
+			}
 			t.Logf("job logs:\n%s", f.jobLogs())
 			for i, client := range f.clients {
-				t.Logf("client %d: out=%q err=%s", i, client.out.String(), tail([]byte(client.errors.String()), 8000))
+				t.Logf("client %d: out=%s err=%s", i, tail([]byte(client.out.String()), 4000), tail([]byte(client.errors.String()), 8000))
 			}
 		}
 	})

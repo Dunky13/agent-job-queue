@@ -8,19 +8,19 @@ Hosted CI run 50150137068, job 154645386636 (`macos-15-intel`, backend shard 1/3
 
 `checkLeaseOwners` runs every second (`leaseOwnerCheckInterval`). It took `d.mu` and ran `d.bootIdentity()`, an exec of `sysctl` bounded by 5s plus the 1s `WaitDelay`, before it knew whether any lease existed. Every request and the 100ms tick need `d.mu`, so a slow first `sysctl` on a cold VM stalled submission and worker launch. A failure left the cache empty and was dropped when no lease existed, so it repeated every second under the lock and logged nothing. The first check lands about a second after start, when the test client submits.
 
-Now:
+The same class existed on four sibling paths, which also ran `ps` and `sysctl` under `d.mu`. All are fixed here.
 
-- No command runs under `d.mu` on this path. `checkLeaseOwners` reads the job list under the lock and returns early when no lease has an owner.
-- Boot identity is resolved by `resolveBoot` outside the lock: once before serving, and again from the one-second loop only while it is unknown. Only a success is cached, because the boot cannot change within a daemon process.
-- Fail-closed is unchanged: `knownBoot` (used under `d.mu` by `leaseOwner`) never runs a command and refuses when the identity is unknown, so no lease decision is made without it.
+## Fix
 
-## Not changed, still under `d.mu`
+Rule: while the daemon serves, nothing under `d.mu` runs a command. `queue_preflight.go` holds the mechanism.
 
-These also run `ps` while holding the lock, but only on rare paths, and lifting them means restructuring cancel and restart adoption:
-
-- `leaseOwner` runs `leaseProcessSnapshot` (one `ps`) for each lease request that names an owner pid.
-- `queueDaemon.signal` calls `VerifyGroupIdentity` on a cancel.
-- `tick` calls `VerifyGroupIdentity` for an adopted running row after a restart.
+- **Boot identity:** `resolveBoot` runs `sysctl` outside the lock, once from the owner loop at start and again each second only while unknown, and logs a failure through the existing once-a-minute limit. Only a success is cached, because the boot cannot change within a daemon process. `knownBoot` never runs a command and refuses while it is unknown.
+- **Owner loop:** `ownerCheck` resolves boot, then `checkLeaseOwners` uses the cache and returns early when no lease has an owner.
+- **Lease acquire:** the owner's `ps` runs in `gather`, before the request takes `d.mu`.
+- **Prepare restart:** the daemon's own identity is computed outside the lock and cached (pid, group, birth and boot cannot change).
+- **Cancel, kill, pause, resume:** `gather` reads the row and verifies the worker group outside the lock. `signal` consumes that verdict only if it is for the same row, attempt and worker group. Otherwise it returns `errQueueChanged`, signals nothing, and the caller retries. The refusal and settled-row logic of `cancel-ownership-race.md` is unchanged, since only the source of the verdict moved.
+- **Adopted rows after a restart:** `verifyRows` verifies each running row without a child outside the lock, just before each tick. A row with no verdict yet stays occupied and nothing is settled or signalled.
+- Fail-closed holds: a missing verdict or an unknown boot identity refuses; nothing is decided on unverified ownership. Direct calls, as unit tests make, still verify inline because `d.serving` is false.
 
 ## Remaining hypothesis
 
@@ -28,11 +28,12 @@ The worker execs `ps` twice and `sysctl` twice before its command (`identityComm
 
 ## Diagnostics
 
-On any failure the fixture now records, before cleanup: the processes descended from the daemon and the clients, the jobs' states and store phases. It then SIGQUITs the daemon and live clients, so goroutine stacks reach `daemon.log` and client stderr, and kills the workers the daemon started. It prints the tail of `daemon.log` (20000 bytes), the tail of each job log, each client's output, and any read error. This covers every wait in the file. A live job that never started is a symptom to explain from those stacks, not a cause.
+On any failure the fixture records the processes descended from the daemon and the clients and the unfinished store rows, SIGQUITs the daemon and live clients so their stacks show the stuck state, waits for the daemon to exit, then kills every worker group the store records (so workers of an earlier daemon are not leaked). It prints the daemon log before the dump, the dump itself, the tail of each job log, each client's output (tailed), and any read error. This covers every wait in the file. A live job that never started is a symptom to explain from those stacks, not a cause.
 
 ## Validation
 
-- `TestSlowBootIdentityDoesNotBlockRequests`: a stubbed `sysctl` blocks while a request is served; no command runs with no lease; a failure is not cached and is retried; a lease needing an unknown boot is refused.
-- Not reproduced: the original failure did not recur in 40 sequential and 150 parallel runs (6 at a time, 24 CPU hogs, arm64, `-race`). The fix is argued from the code and the new test, not shown to remove the hosted failure.
-- `go test -race -p 2 -parallel 2` over `Lease|RealDaemon|Drain|Hooks|SlowBoot|Lane` in `internal/backend`: passed (165 s). `gofmt -l` and `go vet`: clean.
-- `scripts/validate.sh` stopped at the Go vulnerability scan: the local Go 1.27.4 standard library has six known advisories fixed in 1.27.5 (unrelated to this change), so the steps after it did not run locally. Hosted CI is the evidence for those.
+- `TestSlowBootIdentityDoesNotBlockRequests`: a held lease with a live owner, the cached boot cleared, a blocked stub; the owner check starts, a request needing `d.mu` is served within a bound, and the lease stays held afterwards. With `d.mu` put back around `resolveBoot` in `ownerCheck` it fails after 5s ("a request waited for the boot identity command"); it passes on the fix.
+- `TestUnknownBootIdentityRefusesLeaseOwners`: an acquire with the boot identity unknown refuses with the cause (`sysctl timed out`) on lane `qa`, nothing is cached, and the retry succeeds.
+- `TestServingLeaseAcquireNeedsItsGatheredOwner`, `TestServingSignalUsesTheGatheredVerdictOnly`, `TestServingTickVerifiesAdoptedRowsOutsideTheLock`: while serving, an ungathered request refuses, the gathered verdict gives the same refusals as the inline check, and a row without a verdict stays running until `verifyRows` supplies one.
+- Not reproduced: the original failure did not recur in 40 sequential and 150 parallel runs (6 at a time, 24 CPU hogs, arm64, `-race`). The fix is argued from the code and tests, not shown to remove the hosted failure.
+- Focused backend `-race` run and `scripts/validate.sh` with `GOTOOLCHAIN=go1.27.5`: results are in the PR description.

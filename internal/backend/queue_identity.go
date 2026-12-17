@@ -33,12 +33,15 @@ type queueProcessIdentity struct {
 }
 
 func queueDaemonIdentity() (queueProcessIdentity, error) {
-	result := queueProcessIdentity{PID: os.Getpid(), PGID: syscall.Getpgrp()}
 	boot, err := BootIdentity()
 	if err != nil {
-		return result, err
+		return queueProcessIdentity{PID: os.Getpid(), PGID: syscall.Getpgrp()}, err
 	}
-	result.BootUUID = boot
+	return queueDaemonIdentityBoot(boot)
+}
+
+func queueDaemonIdentityBoot(boot string) (queueProcessIdentity, error) {
+	result := queueProcessIdentity{PID: os.Getpid(), PGID: syscall.Getpgrp(), BootUUID: boot}
 	members, err := ProcessGroupMembers(result.PGID)
 	if err != nil {
 		return result, err

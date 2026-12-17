@@ -1,0 +1,175 @@
+package backend
+
+import (
+	"errors"
+)
+
+// The daemon serves every request and its tick under d.mu, so nothing under that
+// lock may run a command (ps, sysctl): a slow one stalls submission and launch.
+// A request therefore gathers what it needs from the process table first
+// (gather), outside the lock, and the locked code only consumes the result. While
+// serving, a result that is missing refuses the request; nothing is decided on
+// unverified ownership. Direct calls, as tests make, run the check inline.
+
+type groupVerdict struct {
+	owned bool
+	err   error
+}
+
+type verdictKey struct {
+	id      int
+	attempt string
+	pgid    int
+}
+
+func verdictKeyOf(j queueJob) verdictKey {
+	pgid, _ := integer(j.worker["pgid"])
+	return verdictKey{j.id, j.attempt, pgid}
+}
+
+type leaseOwnerResult struct {
+	pid   int
+	owner Object
+	err   error
+}
+
+type queueDaemonIdentityResult struct {
+	identity queueProcessIdentity
+	err      error
+}
+
+// queuePre is what one request gathered before it took d.mu.
+type queuePre struct {
+	verdicts map[verdictKey]groupVerdict
+	owner    *leaseOwnerResult
+	identity *queueDaemonIdentityResult
+}
+
+var errQueueNotGathered = errors.New("The queue could not verify process ownership for this request; try again")
+
+// verifyOutside verifies a worker's group, resolving boot identity if needed. The
+// caller must not hold d.mu.
+func (d *queueDaemon) verifyOutside(marker Object) groupVerdict {
+	owned, err := verifyGroupIdentityBoot(marker, d.resolveBoot)
+	return groupVerdict{owned, err}
+}
+
+// gather runs the process-table work a request will need. It never holds d.mu.
+func (d *queueDaemon) gather(op string, p Object) *queuePre {
+	pre := &queuePre{}
+	switch op {
+	case "lease-acquire":
+		if raw, present := p["ownerPid"]; present && raw != nil {
+			if pid, valid := integer(raw); valid {
+				owner, err := d.leaseOwnerOutside(pid)
+				pre.owner = &leaseOwnerResult{pid, owner, err}
+			}
+		}
+	case "cancel", "kill", "pause-job", "resume-job":
+		if id, valid := integer(p["id"]); valid && id >= 0 {
+			if j, err := d.store.job(id); err == nil && j.worker != nil {
+				pre.verdicts = map[verdictKey]groupVerdict{verdictKeyOf(j): d.verifyOutside(j.worker)}
+			}
+		}
+	case "prepare-restart":
+		identity, err := d.daemonIdentity()
+		pre.identity = &queueDaemonIdentityResult{identity, err}
+	}
+	return pre
+}
+
+// workerVerdict is VerifyGroupIdentity for a job's worker, under d.mu.
+func (d *queueDaemon) workerVerdict(j queueJob) (bool, error) {
+	if !d.serving {
+		return VerifyGroupIdentity(j.worker)
+	}
+	if d.pre != nil {
+		if v, ok := d.pre.verdicts[verdictKeyOf(j)]; ok {
+			return v.owned, v.err
+		}
+	}
+	// The row changed after the request read it. Nothing is signalled; the caller retries.
+	return false, errQueueChanged
+}
+
+// lockedLeaseOwner is leaseOwner for acquireLease, under d.mu.
+func (d *queueDaemon) lockedLeaseOwner(pid int) (Object, error) {
+	if !d.serving {
+		return d.leaseOwnerOutside(pid)
+	}
+	if d.pre != nil && d.pre.owner != nil && d.pre.owner.pid == pid {
+		return d.pre.owner.owner, d.pre.owner.err
+	}
+	return nil, errQueueNotGathered
+}
+
+// lockedDaemonIdentity is the daemon's own identity for prepareRestart, under d.mu.
+func (d *queueDaemon) lockedDaemonIdentity() (queueProcessIdentity, error) {
+	if !d.serving {
+		return queueDaemonIdentity()
+	}
+	if d.pre != nil && d.pre.identity != nil {
+		return d.pre.identity.identity, d.pre.identity.err
+	}
+	return queueProcessIdentity{}, errQueueNotGathered
+}
+
+// daemonIdentity caches this process's identity: pid, group, birth and boot do not
+// change while it runs. Only a success is cached. The caller must not hold d.mu.
+func (d *queueDaemon) daemonIdentity() (queueProcessIdentity, error) {
+	d.bootMu.Lock()
+	known := d.identity
+	d.bootMu.Unlock()
+	if known.PID != 0 {
+		return known, nil
+	}
+	boot, err := d.resolveBoot()
+	if err != nil {
+		return queueProcessIdentity{}, err
+	}
+	identity, err := queueDaemonIdentityBoot(boot)
+	if err != nil {
+		return identity, err
+	}
+	d.bootMu.Lock()
+	d.identity = identity
+	d.bootMu.Unlock()
+	return identity, nil
+}
+
+// needsRowVerdict says tick must verify this row's worker: a running row the daemon
+// has no child for, as after a restart.
+func (d *queueDaemon) needsRowVerdict(j queueJob) bool {
+	return j.phase == "running" && !taskIsLease(j.task) && d.children[j.id] == nil && (queueJobAgreement(j) == nil || j.worker != nil)
+}
+
+// verifyRows checks every such row outside d.mu, for the tick that follows.
+func (d *queueDaemon) verifyRows() map[verdictKey]groupVerdict {
+	d.mu.Lock()
+	jobs, err := d.store.unfinishedJobs()
+	var pending []queueJob
+	if err == nil {
+		for _, j := range jobs {
+			if d.needsRowVerdict(j) {
+				pending = append(pending, j)
+			}
+		}
+	}
+	d.mu.Unlock()
+	verdicts := map[verdictKey]groupVerdict{}
+	for _, j := range pending {
+		verdicts[verdictKeyOf(j)] = d.verifyOutside(j.worker)
+	}
+	return verdicts
+}
+
+// rowVerdict is the verdict tick uses for a row, under d.mu. ok is false while the
+// row has none yet: the row stays occupied and nothing is settled or signalled.
+func (d *queueDaemon) rowVerdict(j queueJob) (verdict groupVerdict, ok bool) {
+	if !d.serving {
+		owned, err := VerifyGroupIdentity(j.worker)
+		return groupVerdict{owned, err}, true
+	}
+	verdict, ok = d.rowVerdicts[verdictKeyOf(j)]
+	return verdict, ok
+}

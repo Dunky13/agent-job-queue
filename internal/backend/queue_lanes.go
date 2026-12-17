@@ -333,7 +333,7 @@ func (d *queueDaemon) knownBoot() (string, error) {
 	d.bootMu.Lock()
 	defer d.bootMu.Unlock()
 	if d.boot == "" {
-		return "", errors.New("Boot identity is not known yet; leases stay held")
+		return "", errors.New("Boot identity is not known yet")
 	}
 	return d.boot, nil
 }
@@ -358,11 +358,13 @@ func (d *queueDaemon) resolveBoot() (string, error) {
 	return boot, nil
 }
 
-func (d *queueDaemon) leaseOwner(pid int) (Object, error) {
+// leaseOwnerOutside describes a process, not queue state; it runs ps, so d.mu
+// must not be held while serving.
+func (d *queueDaemon) leaseOwnerOutside(pid int) (Object, error) {
 	if pid <= 1 || pid > math.MaxInt32 {
 		return nil, errors.New("Owner PID must name a running process")
 	}
-	boot, err := d.knownBoot()
+	boot, err := d.resolveBoot()
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +439,7 @@ func (d *queueDaemon) acquireLease(p Object) (Object, error) {
 		if !valid {
 			return nil, errors.New("Owner PID must name a running process")
 		}
-		owner, err := d.leaseOwner(pid)
+		owner, err := d.lockedLeaseOwner(pid)
 		if err != nil {
 			return nil, err
 		}
@@ -651,6 +653,16 @@ func (d *queueDaemon) releaseLease(p Object) (Object, error) {
 	return d.leaseView(id)
 }
 
+// ownerCheck is one pass of the one-second owner loop. Boot identity is resolved
+// first, outside d.mu and only while unknown; checkLeaseOwners then uses the cache.
+func (d *queueDaemon) ownerCheck() error {
+	_, bootErr := d.resolveBoot()
+	if err := d.checkLeaseOwners(); err != nil {
+		return err
+	}
+	return bootErr
+}
+
 // checkLeaseOwners runs outside the dispatch lock: the process listing can take
 // seconds. Each verdict is re-validated against durable state before it acts.
 func (d *queueDaemon) checkLeaseOwners() error {
@@ -669,9 +681,9 @@ func (d *queueDaemon) checkLeaseOwners() error {
 	if len(owners) == 0 {
 		return nil
 	}
-	boot, err := d.resolveBoot()
+	boot, err := d.knownBoot()
 	if err != nil {
-		return err
+		return fmt.Errorf("Lease owners could not be verified; leases stay held: %w", err)
 	}
 	processes, err := leaseProcessSnapshot(boot)
 	if err != nil {

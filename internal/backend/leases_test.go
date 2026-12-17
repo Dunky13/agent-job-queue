@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -674,40 +675,40 @@ func TestRetiredHandoverOperationsAreUnknown(t *testing.T) {
 // A slow sysctl must never hold the dispatch lock: the daemon's requests and tick
 // need it, so a cold first sysctl once stalled every submission.
 func TestSlowBootIdentityDoesNotBlockRequests(t *testing.T) {
-	d, _ := laneDaemon(t, 1, nil)
-	d.bootMu.Lock()
-	d.boot = ""
-	d.bootMu.Unlock()
-	release, started := make(chan struct{}), make(chan struct{})
-	calls := 0
-	d.bootFn = func() (string, error) {
-		calls++
-		if calls == 1 {
-			close(started)
-			<-release
-			return "", errors.New("sysctl timed out")
-		}
-		return "boot-1", nil
-	}
-	if err := d.checkLeaseOwners(); err != nil || calls != 0 {
-		t.Fatalf("no lease exists, so no command may run: err=%v calls=%d", err, calls)
-	}
+	d, _ := laneDaemon(t, 1, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
 	owner := exec.Command("/bin/sleep", "60")
 	if err := owner.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = owner.Process.Kill(); _ = owner.Wait() })
-	if _, err := d.control("lease-acquire", Object{"token": token(), "lane": defaultLaneName, "ownerPid": owner.Process.Pid}); err == nil {
-		t.Fatal("a lease needing an unknown boot identity was decided")
+	held := acquireTestLease(t, d, "qa", Object{"ownerPid": owner.Process.Pid})
+	requireLeaseState(t, d, held, "held")
+
+	d.bootMu.Lock()
+	d.boot = ""
+	d.bootMu.Unlock()
+	release, started := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	d.bootFn = func() (string, error) {
+		once.Do(func() { close(started) })
+		<-release
+		return BootIdentity()
 	}
-	done := make(chan error, 1)
-	go func() { _, err := d.resolveBoot(); done <- err }()
-	<-started
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	checked := make(chan error, 1)
+	go func() { checked <- d.ownerCheck() }()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the owner check never resolved the boot identity")
+	}
 	served := make(chan error, 1)
 	go func() {
 		d.mu.Lock()
+		defer d.mu.Unlock()
 		_, err := d.control("snapshot", nil)
-		d.mu.Unlock()
 		served <- err
 	}()
 	select {
@@ -718,14 +719,52 @@ func TestSlowBootIdentityDoesNotBlockRequests(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a request waited for the boot identity command")
 	}
-	close(release)
-	if err := <-done; err == nil {
-		t.Fatal("a failed resolution must stay an error")
+	unblock()
+	if err := <-checked; err != nil {
+		t.Fatal(err)
 	}
+	requireLeaseState(t, d, held, "held")
+}
+
+// Without a known boot identity no lease decision is made, and the refusal says why.
+func TestUnknownBootIdentityRefusesLeaseOwners(t *testing.T) {
+	d, _ := laneDaemon(t, 1, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
+	d.bootMu.Lock()
+	d.boot = ""
+	d.bootMu.Unlock()
+	d.bootFn = func() (string, error) { return "", errors.New("sysctl timed out") }
+	d.serving = true
+	payload := Object{"token": token(), "lane": "qa", "ownerPid": os.Getpid()}
+	d.pre = d.gather("lease-acquire", payload)
+	if _, err := d.control("lease-acquire", payload); err == nil || !strings.Contains(err.Error(), "sysctl timed out") {
+		t.Fatalf("an acquire needing an unknown boot identity must refuse with its cause: %v", err)
+	}
+	if err := d.checkLeaseOwners(); err != nil {
+		t.Fatalf("no lease holds an owner, so there is nothing to verify: %v", err)
+	}
+	d.bootFn = nil
 	if _, err := d.knownBoot(); err == nil {
 		t.Fatal("a failure was cached")
 	}
-	if boot, err := d.resolveBoot(); err != nil || boot != "boot-1" {
-		t.Fatalf("retry after a failure: %q %v", boot, err)
+	if _, err := d.resolveBoot(); err != nil {
+		t.Fatal(err)
+	}
+	d.pre = d.gather("lease-acquire", payload)
+	if _, err := d.control("lease-acquire", payload); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While serving, a request that was not gathered refuses instead of running ps.
+func TestServingLeaseAcquireNeedsItsGatheredOwner(t *testing.T) {
+	d, _ := laneDaemon(t, 1, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
+	d.serving = true
+	payload := Object{"token": token(), "lane": "qa", "ownerPid": os.Getpid()}
+	if _, err := d.control("lease-acquire", payload); !errors.Is(err, errQueueNotGathered) {
+		t.Fatalf("an ungathered owner must refuse: %v", err)
+	}
+	d.pre = d.gather("lease-acquire", payload)
+	if _, err := d.control("lease-acquire", payload); err != nil {
+		t.Fatal(err)
 	}
 }
