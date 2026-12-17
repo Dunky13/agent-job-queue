@@ -131,9 +131,9 @@ A shell's status icon with its quick panel or menu: the macOS menu bar, the Wind
 _Avoid_: System tray (unqualified), menu bar (outside macOS)
 
 **Action state**:
-Whether a queue action is available for a job or the queue, why not, and whether it needs confirmation, as Go publishes it in the status JSON.
+Whether a queue action is shown and available for a job or the queue, why not, and whether it needs confirmation, as Go publishes it in the status JSON.
 _Avoid_: Button state, permissions
 
 **Design token**:
-A named value for spacing, radius, colour, motion or the mark, defined once in `design/tokens.json` and generated into every shell and the dashboard.
+A named value for spacing, radius, color, motion or the mark, defined once in `design/tokens.json` and generated into every shell and the dashboard.
 _Avoid_: Style constant, theme variable
