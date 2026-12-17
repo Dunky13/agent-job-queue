@@ -184,7 +184,9 @@ type queueDaemon struct {
 	hooks      *hookRunner
 	ownerAlive map[int]bool
 	finished   map[int]bool
+	bootMu     sync.Mutex
 	boot       string
+	bootFn     func() (string, error) // nil means BootIdentity
 	now        func() time.Time
 	reported   map[int]bool
 	logOutput  io.Writer
@@ -308,6 +310,8 @@ func ServeQueue(g *Gate) error {
 	defer os.Remove(path)
 	d := newQueueDaemon(g, store)
 	defer d.hooks.wait()
+	// Before serving and outside d.mu. A failure is retried by the owner check.
+	_, _ = d.resolveBoot()
 	if e = d.recover(); e != nil {
 		return e
 	}
@@ -369,6 +373,7 @@ func ServeQueue(g *Gate) error {
 			case <-ctx.Done():
 				return
 			case <-owners.C:
+				_, _ = d.resolveBoot() // outside d.mu; a no-op once known
 				if e := d.checkLeaseOwners(); e != nil && time.Since(reported) > time.Minute {
 					fmt.Fprintln(os.Stderr, "agent-heavy daemon:", e)
 					reported = time.Now()

@@ -49,6 +49,9 @@ func laneDaemonWith(t *testing.T, limit int, setup func(*Gate)) (*queueDaemon, *
 		t.Fatal(err)
 	}
 	d := newQueueDaemon(g, s)
+	if _, err = d.resolveBoot(); err != nil {
+		t.Fatal(err)
+	}
 	clock := &laneClock{now: time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)}
 	d.now = func() time.Time { return clock.now }
 	t.Cleanup(d.hooks.wait)
@@ -665,5 +668,64 @@ func TestRetiredHandoverOperationsAreUnknown(t *testing.T) {
 		if _, err := d.control(op, Object{}); err == nil || err.Error() != "Unknown queue operation" {
 			t.Fatalf("%s: %v", op, err)
 		}
+	}
+}
+
+// A slow sysctl must never hold the dispatch lock: the daemon's requests and tick
+// need it, so a cold first sysctl once stalled every submission.
+func TestSlowBootIdentityDoesNotBlockRequests(t *testing.T) {
+	d, _ := laneDaemon(t, 1, nil)
+	d.bootMu.Lock()
+	d.boot = ""
+	d.bootMu.Unlock()
+	release, started := make(chan struct{}), make(chan struct{})
+	calls := 0
+	d.bootFn = func() (string, error) {
+		calls++
+		if calls == 1 {
+			close(started)
+			<-release
+			return "", errors.New("sysctl timed out")
+		}
+		return "boot-1", nil
+	}
+	if err := d.checkLeaseOwners(); err != nil || calls != 0 {
+		t.Fatalf("no lease exists, so no command may run: err=%v calls=%d", err, calls)
+	}
+	owner := exec.Command("/bin/sleep", "60")
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Process.Kill(); _ = owner.Wait() })
+	if _, err := d.control("lease-acquire", Object{"token": token(), "lane": defaultLaneName, "ownerPid": owner.Process.Pid}); err == nil {
+		t.Fatal("a lease needing an unknown boot identity was decided")
+	}
+	done := make(chan error, 1)
+	go func() { _, err := d.resolveBoot(); done <- err }()
+	<-started
+	served := make(chan error, 1)
+	go func() {
+		d.mu.Lock()
+		_, err := d.control("snapshot", nil)
+		d.mu.Unlock()
+		served <- err
+	}()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a request waited for the boot identity command")
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("a failed resolution must stay an error")
+	}
+	if _, err := d.knownBoot(); err == nil {
+		t.Fatal("a failure was cached")
+	}
+	if boot, err := d.resolveBoot(); err != nil || boot != "boot-1" {
+		t.Fatalf("retry after a failure: %q %v", boot, err)
 	}
 }
