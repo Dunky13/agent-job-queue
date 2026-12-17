@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -12,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -55,7 +56,7 @@ func (f *daemonFixture) launchLane(lane string, args ...string) *queueClient {
 	client.command.Dir = f.root
 	client.command.Stdout = &client.out
 	client.command.Stderr = &client.errors
-	client.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(client.command)
 	if err = client.command.Start(); err != nil {
 		f.t.Fatal(err)
 	}

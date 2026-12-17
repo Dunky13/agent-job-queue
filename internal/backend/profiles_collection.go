@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"syscall"
 )
 
 // profileSession owns one connection for a finite collection. It never retains a
@@ -34,8 +33,7 @@ func (s *ProfileStore) openSession(write bool) (*profileSession, error) {
 	if e != nil {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
-	st, ok := directory.Sys().(*syscall.Stat_t)
-	if !ok || !directory.IsDir() || directory.Mode().Perm()&0077 != 0 || int(st.Uid) != os.Getuid() {
+	if !directory.IsDir() || directory.Mode().Perm()&0077 != 0 || !ownerIsCurrentUser(directory) {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
 	file, e := os.Lstat(s.path)
@@ -80,8 +78,7 @@ func (s *profileSession) check() error {
 	if e != nil || !os.SameFile(s.directory, directory) || !directory.IsDir() || directory.Mode().Perm()&0077 != 0 {
 		return fmt.Errorf("Resource history directory changed during collection")
 	}
-	st, ok := directory.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != os.Getuid() {
+	if !ownerIsCurrentUser(directory) {
 		return fmt.Errorf("Unsafe resource history directory")
 	}
 	return nil

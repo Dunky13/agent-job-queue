@@ -19,7 +19,7 @@ func TestResourceDarwinCPUTimeIsNanoseconds(t *testing.T) {
 	}
 	read := func() (reported, kernel float64) {
 		t.Helper()
-		process, e := backend.Process(os.Getpid(), syscall.Getpgrp())
+		process, e := backend.Process(os.Getpid(), processGroup())
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -50,7 +50,7 @@ func TestResourceDarwinProcessExitClassification(t *testing.T) {
 	start := func(arguments ...string) *exec.Cmd {
 		t.Helper()
 		command := exec.Command(arguments[0], arguments[1:]...)
-		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		ownProcessGroup(command)
 		if e := command.Start(); e != nil {
 			t.Fatal(e)
 		}
@@ -98,14 +98,14 @@ func TestResourceDarwinNativeMetrics(t *testing.T) {
 	if metric(host["totalMemoryBytes"]) <= 0 || metric(host["availableMemoryBytes"]) > metric(host["totalMemoryBytes"]) || metric(host["cpuCores"]) <= 0 || metric(host["diskFreeBytes"]) <= 0 || len(text(host["machine"])) != 24 || len(list(host["cpuTicks"])) != 4 {
 		t.Fatalf("Invalid native capacity/counters: %v", host)
 	}
-	process, e := backend.Process(os.Getpid(), syscall.Getpgrp())
+	process, e := backend.Process(os.Getpid(), processGroup())
 	if e != nil {
 		t.Fatal(e)
 	}
 	if metric(process["memoryBytes"]) <= 0 || metric(process["start"]) <= 0 {
 		t.Fatalf("Invalid libproc footprint/birth counters: %v", process)
 	}
-	members, e := backend.Members(syscall.Getpgrp())
+	members, e := backend.Members(processGroup())
 	if e != nil {
 		t.Fatal(e)
 	}

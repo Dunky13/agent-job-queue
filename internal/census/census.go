@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -58,7 +57,7 @@ func (w Wording) Of(err error) error {
 type Observer struct{ PID, PGID int }
 
 // Self returns the calling process as the observer.
-func Self() Observer { return Observer{os.Getpid(), syscall.Getpgrp()} }
+func Self() Observer { return Observer{os.Getpid(), processGroup()} }
 
 // Process is one row. Birth has single spaces, the form backend records hold.
 // RawBirth keeps ps's spacing, the form remote service records hold.

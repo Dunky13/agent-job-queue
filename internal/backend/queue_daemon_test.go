@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -86,7 +88,7 @@ func queueRestartFixture(t *testing.T, f *daemonFixture) {
 	cmd.Env = f.environment
 	cmd.Stdout = f.log
 	cmd.Stderr = f.log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	if e = cmd.Start(); e != nil {
 		t.Fatal(e)
 	}
@@ -217,7 +219,7 @@ func TestRealDaemonUnclaimedAttemptFailsWithoutReplay(t *testing.T) {
 	}
 	cmd := exec.Command(executable, "execute-attempt", strconv.Itoa(id), value, attempt)
 	cmd.Env = f.environment
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output

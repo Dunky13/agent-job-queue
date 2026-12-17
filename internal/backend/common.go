@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -167,8 +166,7 @@ func decodeObject(data []byte) (Object, error) {
 }
 
 func fileOwned(info os.FileInfo, private bool) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(stat.Uid) != os.Getuid() || !info.Mode().IsRegular() {
+	if !ownerIsCurrentUser(info) || !info.Mode().IsRegular() {
 		return false
 	}
 	mask := os.FileMode(0o022)
@@ -180,11 +178,10 @@ func fileOwned(info os.FileInfo, private bool) bool {
 
 // ReadPrivate refuses symlinks and files readable or writable by other users.
 func ReadPrivate(path string) (Object, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	file, err := openPrivate(path, openReadNoFollow)
 	if err != nil {
 		return nil, err
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
@@ -261,8 +258,7 @@ func privateDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(stat.Uid) != os.Getuid() {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownerIsCurrentUser(info) {
 		return fmt.Errorf("Unsafe private directory: %s", path)
 	}
 	return os.Chmod(path, 0o700)
@@ -434,32 +430,32 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 		return nil, errors.New("Invalid coordination lock name")
 	}
 	path := filepath.Join(g.State, name)
-	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	file, err := openPrivate(path, openLockFile)
 	if err != nil {
 		return nil, err
 	}
-	file := os.NewFile(uintptr(fd), path)
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
 		return nil, err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !fileOwned(info, true) || stat.Nlink != 1 {
+	if !fileOwned(info, true) || linkCount(info) != 1 {
 		file.Close()
 		return nil, errors.New("Unsafe queue coordination lock")
 	}
 	deadline := time.Now().Add(queueLockWait)
+	var unlock func()
+	var busy bool
 	for {
 		if err := ctx.Err(); err != nil {
 			file.Close()
 			return nil, err
 		}
-		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		unlock, busy, err = tryLock(file)
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+		if !busy {
 			file.Close()
 			return nil, err
 		}
@@ -474,7 +470,7 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return func() { _ = syscall.Flock(fd, syscall.LOCK_UN); _ = file.Close() }, nil
+	return func() { unlock(); _ = file.Close() }, nil
 }
 
 func TaskStatus(task Object) (string, Object, error) {

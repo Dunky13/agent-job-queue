@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -569,8 +568,6 @@ func TestAssembleSiteAcceptsOnlyRegularFilesInsideTheSiteDirectory(t *testing.T)
 		}
 	})
 }
-
-func mkfifo(path string) error { return syscall.Mkfifo(path, 0o600) }
 
 func manyFiles(root string, count int) error {
 	for index := 0; index < count; index++ {

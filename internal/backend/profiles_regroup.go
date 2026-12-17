@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
@@ -63,8 +62,7 @@ func profileReadEvidence(g *Gate, tokens map[string]string) ([]profileEvidence, 
 	if e != nil {
 		return nil, e
 	}
-	stat, owned := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || !owned || int(stat.Uid) != os.Getuid() {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || !ownerIsCurrentUser(info) {
 		return nil, fmt.Errorf("Unsafe workload metadata directory")
 	}
 	entries, e := os.ReadDir(g.Metadata)

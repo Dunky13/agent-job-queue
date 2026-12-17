@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -92,11 +94,11 @@ func killedChild(t *testing.T, pgid int) *exec.Cmd {
 }
 func awaitZombieGroup(t *testing.T, pgid int) {
 	t.Helper()
-	if e := syscall.Kill(-pgid, syscall.SIGKILL); e != nil {
+	if e := signalProcess(-pgid, syscall.SIGKILL); e != nil {
 		t.Fatal(e)
 	}
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
-		e := syscall.Kill(-pgid, 0)
+		e := signalProcess(-pgid, 0)
 		if errors.Is(e, syscall.EPERM) {
 			return
 		}
@@ -113,7 +115,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 	reaped := false
 	defer func() {
 		if !reaped {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			_ = signalProcess(-pgid, syscall.SIGKILL)
 			_ = cmd.Wait()
 		}
 	}()
@@ -121,7 +123,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 	probes := []error{}
 	var observed []groupState
 	exists, e := groupExistsWith(pgid, func(group int, sig syscall.Signal) error {
-		e := syscall.Kill(group, sig)
+		e := signalProcess(group, sig)
 		probes = append(probes, e)
 		return e
 	}, func(group int) ([]groupState, error) {
@@ -141,7 +143,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 func reapedBetweenSnapshots(t *testing.T) {
 	leader := killedChild(t, 0)
 	pgid := leader.Process.Pid
-	defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL); _ = leader.Wait() }()
+	defer func() { _ = signalProcess(-pgid, syscall.SIGKILL); _ = leader.Wait() }()
 	child := killedChild(t, pgid)
 	childReaped := false
 	defer func() {
@@ -154,7 +156,7 @@ func reapedBetweenSnapshots(t *testing.T) {
 	probes := []error{}
 	snapshots := [][]groupState{}
 	exists, e := groupExistsWith(pgid, func(group int, sig syscall.Signal) error {
-		e := syscall.Kill(group, sig)
+		e := signalProcess(group, sig)
 		probes = append(probes, e)
 		return e
 	}, func(group int) ([]groupState, error) {

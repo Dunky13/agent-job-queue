@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -662,11 +664,11 @@ func TestManagedAppBundleUpgradeWithLiveOrphanWorkerCompletes(t *testing.T) {
 	}
 	managedSeedUnfinishedQueue(t, i, "running")
 	worker := exec.Command("/bin/sleep", "60")
-	worker.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(worker)
 	if err := worker.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(-worker.Process.Pid, syscall.SIGKILL); _ = worker.Wait() })
+	t.Cleanup(func() { _ = signalProcess(-worker.Process.Pid, syscall.SIGKILL); _ = worker.Wait() })
 	table, err := identityCensus(processIdentityWording)
 	if err != nil {
 		t.Fatal(err)
@@ -701,7 +703,7 @@ func TestManagedAppBundleUpgradeWithLiveOrphanWorkerCompletes(t *testing.T) {
 	if after := managedQueueRows(t, i); after != before {
 		t.Fatalf("setup changed the queue rows:\nbefore %q\nafter  %q", before, after)
 	}
-	if err := syscall.Kill(pid, 0); err != nil {
+	if err := signalProcess(pid, 0); err != nil {
 		t.Fatalf("setup touched the live worker: %v", err)
 	}
 }

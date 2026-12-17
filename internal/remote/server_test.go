@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/gorilla/csrf"
@@ -282,9 +281,7 @@ func TestAPILogsBoundedAndFailClosed(t *testing.T) {
 		t.Fatal("followed log symlink")
 	}
 	_ = os.Remove(logPath)
-	if err := syscall.Mkfifo(logPath, 0600); err != nil {
-		t.Fatal(err)
-	}
+	makeFIFO(t, logPath)
 	if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
 		t.Fatal("opened log FIFO")
 	}
