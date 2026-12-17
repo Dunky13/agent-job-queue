@@ -121,3 +121,19 @@ _Avoid_: Auto-fix, self-heal
 **Surface**:
 Any window, or the menu bar panel, that shows live queue data.
 _Avoid_: View, screen, popover
+
+**Shell**:
+One platform's desktop app: Swift on macOS, WinUI on Windows, GTK on Linux. It renders what Go decides and handles the OS integration; it holds no queue policy. Not the Unix command shell, and not the `native/Shell` directory, which holds only the macOS app's app-level code.
+_Avoid_: Frontend, client (the CLI client inside a shell)
+
+**Tray**:
+A shell's status icon with its quick panel or menu: the macOS menu bar, the Windows notification area or a Linux StatusNotifierItem host.
+_Avoid_: System tray (unqualified), menu bar (outside macOS)
+
+**Action state**:
+Whether a queue action is shown and available for a job or the queue, why not, and whether it needs confirmation, as Go publishes it in the status JSON.
+_Avoid_: Button state, permissions
+
+**Design token**:
+A named value for spacing, radius, color, motion or the mark, defined once in `design/tokens.json` and generated into every shell and the dashboard.
+_Avoid_: Style constant, theme variable
