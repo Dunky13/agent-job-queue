@@ -28,7 +28,7 @@ func openPrivate(path string, kind openKind) (*os.File, error) { return nil, err
 func createExclusive(path string, closeOnExec bool) error { return errWindows }
 
 // shortcut: fail-closed stub, replace with an owner SID comparison in the Windows port
-func ownerIsCurrentUser(info os.FileInfo) bool { return false }
+func ownedByCurrentUser(info os.FileInfo) bool { return false }
 
 // shortcut: fail-closed stub, replace with GetFileInformationByHandle in the Windows port
 func linkCountKnown(info os.FileInfo) (uint64, bool) { return 0, false }

@@ -5,6 +5,7 @@ package lifeline
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // Adopt refuses a supervised start on windows: with no lifeline watcher the helper would run unsupervised.
@@ -13,7 +14,7 @@ func Adopt(watch bool) bool {
 	_, present := os.LookupEnv(Env)
 	_ = os.Unsetenv(Env)
 	if watch && present {
-		fmt.Fprintln(os.Stderr, "agent-queue: supervised helpers are not supported on windows yet")
+		fmt.Fprintln(os.Stderr, filepath.Base(os.Args[0])+": supervised helpers are not supported on windows yet")
 		os.Exit(125)
 	}
 	return false

@@ -62,7 +62,7 @@ func profileReadEvidence(g *Gate, tokens map[string]string) ([]profileEvidence, 
 	if e != nil {
 		return nil, e
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || !ownerIsCurrentUser(info) {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || !ownedByCurrentUser(info) {
 		return nil, fmt.Errorf("Unsafe workload metadata directory")
 	}
 	entries, e := os.ReadDir(g.Metadata)

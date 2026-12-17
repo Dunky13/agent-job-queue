@@ -33,7 +33,7 @@ func (s *ProfileStore) openSession(write bool) (*profileSession, error) {
 	if e != nil {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
-	if !directory.IsDir() || directory.Mode().Perm()&0077 != 0 || !ownerIsCurrentUser(directory) {
+	if !directory.IsDir() || directory.Mode().Perm()&0077 != 0 || !ownedByCurrentUser(directory) {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
 	file, e := os.Lstat(s.path)
@@ -78,7 +78,7 @@ func (s *profileSession) check() error {
 	if e != nil || !os.SameFile(s.directory, directory) || !directory.IsDir() || directory.Mode().Perm()&0077 != 0 {
 		return fmt.Errorf("Resource history directory changed during collection")
 	}
-	if !ownerIsCurrentUser(directory) {
+	if !ownedByCurrentUser(directory) {
 		return fmt.Errorf("Unsafe resource history directory")
 	}
 	return nil

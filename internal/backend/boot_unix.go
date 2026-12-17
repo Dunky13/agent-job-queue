@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 func bootIdentityText() (string, error) {

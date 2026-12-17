@@ -40,7 +40,7 @@ func safeQueueSocket(path string) error {
 		if e != nil {
 			return e
 		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownerIsCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
 			return errors.New("Unsafe queue socket directory")
 		}
 	}
@@ -52,7 +52,7 @@ func safeQueueSocket(path string) error {
 	if known && links == 0 {
 		return os.ErrNotExist // Lstat raced an unlink during a restart: gone, not unsafe.
 	}
-	if info.Mode()&os.ModeSocket == 0 || !ownerIsCurrentUser(info) || info.Mode().Perm() != 0600 || !known || links != 1 {
+	if info.Mode()&os.ModeSocket == 0 || !ownedByCurrentUser(info) || info.Mode().Perm() != 0600 || !known || links != 1 {
 		return errors.New("Unsafe queue socket; work is held")
 	}
 	return nil

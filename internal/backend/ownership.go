@@ -209,7 +209,7 @@ func SharedManifest(g *Gate) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !info.IsDir() || !ownerIsCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
+		if !info.IsDir() || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
 			return nil, errors.New("Unsafe shared lease directory; retaining the validation slot")
 		}
 	}

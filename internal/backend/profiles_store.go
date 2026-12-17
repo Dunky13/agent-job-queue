@@ -87,7 +87,7 @@ func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 	if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
-	if !ownerIsCurrentUser(info) {
+	if !ownedByCurrentUser(info) {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
 	if !readonly {
@@ -138,7 +138,7 @@ func (s *ProfileStore) checkFiles() error {
 		if e != nil {
 			return fmt.Errorf("Resource history is missing")
 		}
-		if !info.Mode().IsRegular() || !ownerIsCurrentUser(info) || info.Mode().Perm()&0077 != 0 || linkCount(info) != 1 {
+		if !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 || linkCount(info) != 1 {
 			return fmt.Errorf("Unsafe resource history file")
 		}
 	}

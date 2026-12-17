@@ -1,8 +1,9 @@
 //go:build unix
 
-// On this package "unix" means darwin and linux: the terminal and process-identity
-// helpers exist only there, so other Unix systems are unsupported.
 package backend
+
+// In this package "unix" means darwin and linux: the terminal and process-identity
+// helpers exist only there, so other Unix systems are unsupported.
 
 import (
 	"os"
@@ -59,8 +60,8 @@ func createExclusive(path string, closeOnExec bool) error {
 	return nil
 }
 
-// ownerIsCurrentUser is false when the platform cannot report an owner.
-func ownerIsCurrentUser(info os.FileInfo) bool {
+// ownedByCurrentUser is false when the platform cannot report an owner.
+func ownedByCurrentUser(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(stat.Uid) == os.Getuid()
 }

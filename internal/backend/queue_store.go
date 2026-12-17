@@ -18,11 +18,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var errInstallStoppedQueueUnfinished = errors.New("Managed setup requires a drained queue; stopped queue has unfinished jobs or attempts")
-
 // QueueDatabasePath is shared by the daemon and the installation health check.
-
 func QueueDatabasePath(state string) string { return filepath.Join(state, "queue.sqlite3") }
+
+var errInstallStoppedQueueUnfinished = errors.New("Managed setup requires a drained queue; stopped queue has unfinished jobs or attempts")
 
 type queueStore struct {
 	state, path string
@@ -146,7 +145,7 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || !ownerIsCurrentUser(info) {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || !ownedByCurrentUser(info) {
 		return nil, errors.New("Unsafe queue state directory")
 	}
 	path := QueueDatabasePath(state)

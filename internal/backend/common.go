@@ -166,7 +166,7 @@ func decodeObject(data []byte) (Object, error) {
 }
 
 func fileOwned(info os.FileInfo, private bool) bool {
-	if !ownerIsCurrentUser(info) || !info.Mode().IsRegular() {
+	if !ownedByCurrentUser(info) || !info.Mode().IsRegular() {
 		return false
 	}
 	mask := os.FileMode(0o022)
@@ -258,7 +258,7 @@ func privateDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownerIsCurrentUser(info) {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) {
 		return fmt.Errorf("Unsafe private directory: %s", path)
 	}
 	return os.Chmod(path, 0o700)

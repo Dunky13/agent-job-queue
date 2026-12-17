@@ -72,7 +72,7 @@ func pluginDirectoryInfo(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownerIsCurrentUser(info) || info.Mode().Perm()&0o022 != 0 {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) || info.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("Unsafe plugin directory %s: it must be a real directory owned by you and not group or world writable", path)
 	}
 	return nil
