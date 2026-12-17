@@ -4,9 +4,8 @@ import AppKit
 enum QueueBrand {
     /// The queue's own mark: a plate on two stacked layers, drawn on a 16-point grid.
     /// The top plate carries the state, so the outline stays the same in every state.
-    enum Mark: String, Sendable, CaseIterable {
-        case idle, running, paused, draining, attention
-    }
+    /// The states come from design/tokens.json through `Tokens.Mark.Kind`, so a missing state cannot compile.
+    typealias Mark = Tokens.Mark.Kind
 
     /// A one-colour template image, tinted by the menu bar or the view like an SF Symbol.
     static func image(_ mark: Mark = .running, height: CGFloat = 16) -> NSImage {
@@ -21,7 +20,7 @@ enum QueueBrand {
 
     /// Draws the mark on the current context, flipped (y down), at 16 points times `scale`.
     static func draw(_ mark: Mark, scale: CGFloat, color: NSColor = .black) {
-        guard let state = Tokens.Mark.states[mark.rawValue] else { preconditionFailure("design/tokens.json has no mark state \(mark.rawValue)") }
+        let state = mark.state
         let transform = AffineTransform(scale: scale)
         func stroked(_ points: [NSPoint], closed: Bool, dashed: Bool = false) {
             let path = NSBezierPath()

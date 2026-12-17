@@ -96,15 +96,19 @@ func (t *designTokens) swift() string {
 		}
 		fmt.Fprintf(&b, "        static let %sHoles: [NSRect] = [%s]\n", key, strings.Join(rects, ", "))
 	}
-	b.WriteString("        /// Each state's parts, keyed by the state name.\n        static let states: [String: State] = [\n")
+	b.WriteString("\n        /// A mark state; adding one in tokens.json adds a case, so every switch over it must handle it.\n        enum Kind: String, Sendable, CaseIterable {\n")
+	for _, s := range t.states() {
+		fmt.Fprintf(&b, "            case %s\n", s.Name)
+	}
+	b.WriteString("\n            var state: State {\n                switch self {\n")
 	for _, s := range t.states() {
 		holes := "[]"
 		if s.Holes != "" {
-			holes = s.Holes + "Holes"
+			holes = "Mark." + s.Holes + "Holes"
 		}
-		fmt.Fprintf(&b, "            %q: State(plate: .%s, dashed: %t, holes: %s),\n", s.Name, s.Plate, s.Dashed, holes)
+		fmt.Fprintf(&b, "                case .%s: State(plate: .%s, dashed: %t, holes: %s)\n", s.Name, s.Plate, s.Dashed, holes)
 	}
-	b.WriteString("        ]\n    }\n}\n")
+	b.WriteString("                }\n            }\n        }\n    }\n}\n")
 	return b.String()
 }
 
@@ -145,23 +149,26 @@ func (t *designTokens) xaml() string {
 	argb := func(v string) string { return "#FF" + strings.ToUpper(v[1:]) }
 	fmt.Fprintf(&b, "<!-- %s -->\n", tokenHeader)
 	b.WriteString("<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\n")
-	// In a contrast theme the system colors replace every token color. Secondary text is not disabled
-	// text, so it uses WindowText like the other text colors.
+	// In a contrast theme the system colors replace every token color, following Microsoft's pairing table
+	// (learn.microsoft.com/windows/apps/design/accessibility/high-contrast-themes). Text, including secondary
+	// text (GrayText is for disabled content only), uses WindowText; links use Hotlight, for hyperlinks only.
+	// Both fills are buttons, so they use the ButtonFace and ButtonText pair. Brushes resolve the system color
+	// with ThemeResource so they follow a switch between contrast themes at run time.
 	highContrast := map[string]string{"Positive": "SystemColorWindowTextColor", "Caution": "SystemColorWindowTextColor", "Critical": "SystemColorWindowTextColor",
 		"SecondaryText": "SystemColorWindowTextColor", "Link": "SystemColorHotlightColor",
-		"PrimaryFill": "SystemColorHighlightColor", "PrimaryTextOn": "SystemColorHighlightTextColor",
-		"DestructiveFill": "SystemColorHighlightColor", "DestructiveTextOn": "SystemColorHighlightTextColor"}
+		"PrimaryFill": "SystemColorButtonFaceColor", "PrimaryTextOn": "SystemColorButtonTextColor",
+		"DestructiveFill": "SystemColorButtonFaceColor", "DestructiveTextOn": "SystemColorButtonTextColor"}
 	b.WriteString("  <ResourceDictionary.ThemeDictionaries>\n")
 	for _, theme := range []string{"Light", "Dark", "HighContrast"} {
 		fmt.Fprintf(&b, "    <ResourceDictionary x:Key=\"%s\">\n", theme)
 		emit := func(key, light, dark string) {
 			switch theme {
 			case "HighContrast":
-				fmt.Fprintf(&b, "      <StaticResource x:Key=\"Aq%sColor\" ResourceKey=\"%s\" />\n", key, highContrast[key])
+				fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"Aq%sBrush\" Color=\"{ThemeResource %s}\" />\n", key, highContrast[key])
 			case "Light":
-				fmt.Fprintf(&b, "      <Color x:Key=\"Aq%sColor\">%s</Color>\n", key, argb(light))
+				fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"Aq%sBrush\" Color=\"%s\" />\n", key, argb(light))
 			default:
-				fmt.Fprintf(&b, "      <Color x:Key=\"Aq%sColor\">%s</Color>\n", key, argb(dark))
+				fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"Aq%sBrush\" Color=\"%s\" />\n", key, argb(dark))
 			}
 		}
 		for _, c := range t.textColors() {
@@ -235,11 +242,12 @@ func (t *designTokens) gtkCSS() string {
 // ignores strokes, so every stroke of the mark is converted to a filled outline.
 func (t *designTokens) svg(state namedState) string {
 	m := t.Mark
-	hw := m.StrokeWidth / 2
+	line := strokeStyle{m.StrokeWidth / 2, m.LineCap, m.LineJoin}
+	dashed := strokeStyle{m.StrokeWidth / 2, m.DashedLineCap, m.LineJoin}
 	var union []string
 	for _, layer := range m.Layers {
 		p, _ := parseMarkPath(layer)
-		union = append(union, strokeRun(p.points, false, true, hw)...)
+		union = append(union, strokeRun(p.points, false, line)...)
 	}
 	var solid string
 	if state.Plate == "outline" {
@@ -247,10 +255,10 @@ func (t *designTokens) svg(state namedState) string {
 		if state.Dashed {
 			loop := append(append([]point{}, p.points...), p.points[0])
 			for _, run := range dashRuns(loop, m.Dash[0], m.Dash[1]) {
-				union = append(union, strokeRun(run, false, false, hw)...)
+				union = append(union, strokeRun(run, false, dashed)...)
 			}
 		} else {
-			union = append(union, strokeRun(p.points, true, false, hw)...)
+			union = append(union, strokeRun(p.points, true, line)...)
 		}
 	} else {
 		solid = m.PlateSolid
@@ -272,41 +280,62 @@ func (t *designTokens) svg(state namedState) string {
 
 func round4(v float64) string { return num(math.Round(v*1e4) / 1e4) }
 
-// strokeRun converts a polyline of the given half width into filled shapes: a rectangle per segment,
-// a wedge on the outside of each corner (a round join) and, for an open run with roundCaps, a disc
-// at each end. A closed run wraps its last corner to the first point.
-func strokeRun(poly []point, closed, roundCaps bool, hw float64) []string {
+// strokeStyle is the mark's stroke: half width, cap and join keywords from tokens.json.
+type strokeStyle struct {
+	hw        float64
+	cap, join string
+}
+
+// strokeRun converts a polyline into filled shapes: a rectangle per segment, the join of each corner
+// (round wedge, bevel triangle, or a miter up to the SVG default limit of 4) and, for an open run,
+// the cap at each end. A closed run wraps its last corner to the first point and has no caps.
+// Every shape winds the same way (negative area), so the nonzero rule fills their union.
+func strokeRun(poly []point, closed bool, style strokeStyle) []string {
+	hw := style.hw
 	n := len(poly)
 	segments := n - 1
 	if closed {
 		segments = n
 	}
-	var shapes []string
 	dir := func(i int) (float64, float64) {
 		a, b := poly[i%n], poly[(i+1)%n]
 		length := math.Hypot(b[0]-a[0], b[1]-a[1])
 		return (b[0] - a[0]) / length, (b[1] - a[1]) / length
 	}
-	for i := 0; i < segments; i++ {
-		a, b := poly[i%n], poly[(i+1)%n]
-		dx, dy := dir(i)
+	// quad is the rectangle of a segment from a to b.
+	quad := func(a, b point, dx, dy float64) string {
 		nx, ny := -dy*hw, dx*hw
-		shapes = append(shapes, fmt.Sprintf("M%s %s L%s %s L%s %s L%s %s Z",
-			round4(a[0]+nx), round4(a[1]+ny), round4(b[0]+nx), round4(b[1]+ny), round4(b[0]-nx), round4(b[1]-ny), round4(a[0]-nx), round4(a[1]-ny)))
+		return fmt.Sprintf("M%s %s L%s %s L%s %s L%s %s Z",
+			round4(a[0]+nx), round4(a[1]+ny), round4(b[0]+nx), round4(b[1]+ny), round4(b[0]-nx), round4(b[1]-ny), round4(a[0]-nx), round4(a[1]-ny))
+	}
+	var shapes []string
+	for i := 0; i < segments; i++ {
+		dx, dy := dir(i)
+		shapes = append(shapes, quad(poly[i%n], poly[(i+1)%n], dx, dy))
+	}
+	if !closed {
+		firstDx, firstDy := dir(0)
+		lastDx, lastDy := dir(n - 2)
+		for _, end := range []struct {
+			at     point
+			dx, dy float64
+		}{{poly[0], -firstDx, -firstDy}, {poly[n-1], lastDx, lastDy}} {
+			switch style.cap {
+			case "round":
+				shapes = append(shapes, fmt.Sprintf("M%s %s a%s %s 0 1 0 %s 0 a%s %s 0 1 0 -%s 0 Z",
+					round4(end.at[0]-hw), round4(end.at[1]), num(hw), num(hw), num(2*hw), num(hw), num(hw), num(2*hw)))
+			case "square":
+				far := point{end.at[0] + end.dx*hw, end.at[1] + end.dy*hw}
+				shapes = append(shapes, quad(end.at, far, end.dx, end.dy))
+			}
+		}
 	}
 	for i := 0; i < n; i++ {
-		first, last := i == 0, i == n-1
-		if !closed && (first || last) {
-			if roundCaps {
-				p := poly[i]
-				shapes = append(shapes, fmt.Sprintf("M%s %s a%s %s 0 1 0 %s 0 a%s %s 0 1 0 -%s 0 Z",
-					round4(p[0]-hw), round4(p[1]), num(hw), num(hw), num(2*hw), num(hw), num(hw), num(2*hw)))
-			}
+		if !closed && (i == 0 || i == n-1) {
 			continue
 		}
-		in, out := (i-1+n)%n, i
-		d1x, d1y := dir(in)
-		d2x, d2y := dir(out)
+		d1x, d1y := dir((i - 1 + n) % n)
+		d2x, d2y := dir(i)
 		cross := d1x*d2y - d1y*d2x
 		if math.Abs(cross) < 1e-9 {
 			continue
@@ -319,12 +348,26 @@ func strokeRun(poly []point, closed, roundCaps bool, hw float64) []string {
 		p := poly[i]
 		ax, ay := -d1y*hw*side, d1x*hw*side
 		bx, by := -d2y*hw*side, d2x*hw*side
-		// Wind the wedge like the rectangles: the arc runs a to b with (a x b) negative, sweep 0.
+		// Wind the wedge like the rectangles: from a to b with (a x b) negative.
 		if ax*by-ay*bx > 0 {
 			ax, ay, bx, by = bx, by, ax, ay
 		}
-		shapes = append(shapes, fmt.Sprintf("M%s %s L%s %s A%s %s 0 0 0 %s %s Z",
-			round4(p[0]), round4(p[1]), round4(p[0]+ax), round4(p[1]+ay), num(hw), num(hw), round4(p[0]+bx), round4(p[1]+by)))
+		start, end := fmt.Sprintf("M%s %s L%s %s", round4(p[0]), round4(p[1]), round4(p[0]+ax), round4(p[1]+ay)), fmt.Sprintf("%s %s Z", round4(p[0]+bx), round4(p[1]+by))
+		switch style.join {
+		case "round":
+			shapes = append(shapes, fmt.Sprintf("%s A%s %s 0 0 0 %s", start, num(hw), num(hw), end))
+		case "miter":
+			if dot := ax*bx + ay*by; hw*hw+dot > 0 {
+				scale := hw * hw / (hw*hw + dot)
+				if tx, ty := (ax+bx)*scale, (ay+by)*scale; math.Hypot(tx, ty)/hw <= 4 {
+					shapes = append(shapes, fmt.Sprintf("%s L%s %s L%s", start, round4(p[0]+tx), round4(p[1]+ty), end))
+					continue
+				}
+			}
+			fallthrough // beyond the miter limit a miter becomes a bevel
+		default:
+			shapes = append(shapes, fmt.Sprintf("%s L%s", start, end))
+		}
 	}
 	return shapes
 }

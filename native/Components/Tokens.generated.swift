@@ -53,13 +53,24 @@ enum Tokens {
         static let plateSolid: [NSPoint] = [NSPoint(x: 8, y: 1.6), NSPoint(x: 14.6, y: 5), NSPoint(x: 8, y: 8.4), NSPoint(x: 1.4, y: 5)]
         static let pausedHoles: [NSRect] = [NSRect(x: 6.2, y: 3.5, width: 1.2, height: 3), NSRect(x: 8.6, y: 3.5, width: 1.2, height: 3)]
         static let attentionHoles: [NSRect] = [NSRect(x: 7.4, y: 3.2, width: 1.2, height: 2.2), NSRect(x: 7.4, y: 6, width: 1.2, height: 1)]
-        /// Each state's parts, keyed by the state name.
-        static let states: [String: State] = [
-            "idle": State(plate: .outline, dashed: false, holes: []),
-            "running": State(plate: .solid, dashed: false, holes: []),
-            "paused": State(plate: .solid, dashed: false, holes: pausedHoles),
-            "draining": State(plate: .outline, dashed: true, holes: []),
-            "attention": State(plate: .solid, dashed: false, holes: attentionHoles),
-        ]
+
+        /// A mark state; adding one in tokens.json adds a case, so every switch over it must handle it.
+        enum Kind: String, Sendable, CaseIterable {
+            case idle
+            case running
+            case paused
+            case draining
+            case attention
+
+            var state: State {
+                switch self {
+                case .idle: State(plate: .outline, dashed: false, holes: [])
+                case .running: State(plate: .solid, dashed: false, holes: [])
+                case .paused: State(plate: .solid, dashed: false, holes: Mark.pausedHoles)
+                case .draining: State(plate: .outline, dashed: true, holes: [])
+                case .attention: State(plate: .solid, dashed: false, holes: Mark.attentionHoles)
+                }
+            }
+        }
     }
 }

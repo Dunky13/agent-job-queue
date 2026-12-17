@@ -54,9 +54,9 @@ type tokenText struct {
 
 // tokenState is one mark state. Holes and dashed are optional and apply to a solid and an outlined plate respectively.
 type tokenState struct {
-	Plate  string `json:"plate"`
-	Holes  string `json:"holes,omitempty"`
-	Dashed bool   `json:"dashed,omitempty"`
+	Plate  string  `json:"plate"`
+	Holes  *string `json:"holes,omitempty"`
+	Dashed bool    `json:"dashed,omitempty"`
 }
 
 type designTokens struct {
@@ -166,8 +166,8 @@ type namedValue struct {
 }
 
 type namedState struct {
-	Name string
-	tokenState
+	Name, Plate, Holes string
+	Dashed             bool
 }
 
 var (
@@ -186,9 +186,27 @@ func (t *designTokens) radii() []namedValue {
 	return []namedValue{{"s", t.Radius.S}, {"m", t.Radius.M}}
 }
 
-func (t *designTokens) states() []namedState {
+func (t *designTokens) rawStates() []struct {
+	Name string
+	tokenState
+} {
 	s := t.Mark.States
-	return []namedState{{"idle", s.Idle}, {"running", s.Running}, {"paused", s.Paused}, {"draining", s.Draining}, {"attention", s.Attention}}
+	return []struct {
+		Name string
+		tokenState
+	}{{"idle", s.Idle}, {"running", s.Running}, {"paused", s.Paused}, {"draining", s.Draining}, {"attention", s.Attention}}
+}
+
+func (t *designTokens) states() []namedState {
+	var states []namedState
+	for _, item := range t.rawStates() {
+		holes := ""
+		if item.Holes != nil {
+			holes = *item.Holes
+		}
+		states = append(states, namedState{item.Name, item.Plate, holes, item.Dashed})
+	}
+	return states
 }
 
 func (t *designTokens) holes(name string) [][]float64 {
@@ -254,6 +272,8 @@ func checkShape(raw any, typ reflect.Type, path string) []string {
 			}
 		}
 		return problems
+	case reflect.Pointer:
+		return checkShape(raw, typ.Elem(), path)
 	case reflect.Slice:
 		array, ok := raw.([]any)
 		if !ok {
@@ -361,12 +381,28 @@ func (t *designTokens) validate() error {
 	}
 	for name, web := range map[string]tokenWebColors{"light": t.Platform.Web.Light, "dark": t.Platform.Web.Dark} {
 		hex("platform.web."+name, web.Bg, web.Surface, web.Control, web.Line, web.Edge, web.Text, web.BlueTint, web.RedTint, web.OrangeTint)
+		// The reference surfaces may grow (WP8, WP9) but must always include the web surfaces the dashboard draws on.
+		surfaces := t.Contrast.Surfaces.Light
+		if name == "dark" {
+			surfaces = t.Contrast.Surfaces.Dark
+		}
+		for _, surface := range []string{web.Bg, web.Surface, web.Control} {
+			if !slices.ContainsFunc(surfaces, func(s string) bool { return strings.EqualFold(s, surface) }) {
+				fail("contrast.surfaces.%s must list platform.web.%s %s", name, name, surface)
+			}
+		}
 	}
 	positive("motion.durationMs", float64(t.Motion.DurationMs))
 	if len(t.Motion.Easing) != 4 {
 		fail("motion.easing needs four numbers")
-	} else if e := t.Motion.Easing; e[0] < 0 || e[0] > 1 || e[2] < 0 || e[2] > 1 {
-		fail("motion.easing x values must be within 0 and 1")
+	} else {
+		// KeySpline control points, the CSS curve and the GTK approximation all take 0 to 1.
+		for _, v := range t.Motion.Easing {
+			if !(v >= 0 && v <= 1) {
+				fail("motion.easing values must be within 0 and 1")
+				break
+			}
+		}
 	}
 	positive("mark.grid", t.Mark.Grid)
 	positive("mark.strokeWidth", t.Mark.StrokeWidth)
@@ -382,31 +418,43 @@ func (t *designTokens) validate() error {
 	if len(t.Mark.Layers) == 0 {
 		fail("mark.layers is empty")
 	}
-	for _, data := range append([]string{t.Mark.PlateOutline, t.Mark.PlateSolid}, t.Mark.Layers...) {
-		if _, err := parseMarkPath(data); err != nil {
-			fail("mark path %q: %v", data, err)
-		}
+	// Layers are open strokes; plates are closed. Every point stays on the grid.
+	for _, item := range []struct {
+		label, data string
+		closed      bool
+	}{{"mark.plateOutline", t.Mark.PlateOutline, true}, {"mark.plateSolid", t.Mark.PlateSolid, true}} {
+		t.checkPath(item.label, item.data, item.closed, fail)
+	}
+	for i, layer := range t.Mark.Layers {
+		t.checkPath(fmt.Sprintf("mark.layers[%d]", i), layer, false, fail)
 	}
 	for _, name := range []string{"paused", "attention"} {
+		if len(t.holes(name)) == 0 {
+			fail("mark.holes.%s is empty", name)
+		}
 		for i, hole := range t.holes(name) {
+			label := fmt.Sprintf("mark.holes.%s[%d]", name, i)
 			if len(hole) != 4 {
-				fail("mark.holes.%s[%d] needs [x, y, width, height]", name, i)
+				fail("%s needs [x, y, width, height]", label)
 				continue
 			}
-			positive(fmt.Sprintf("mark.holes.%s[%d] width", name, i), hole[2])
-			positive(fmt.Sprintf("mark.holes.%s[%d] height", name, i), hole[3])
+			positive(label+" width", hole[2])
+			positive(label+" height", hole[3])
+			if hole[0] < 0 || hole[1] < 0 || hole[0]+hole[2] > t.Mark.Grid || hole[1]+hole[3] > t.Mark.Grid {
+				fail("%s leaves the %s-unit grid", label, num(t.Mark.Grid))
+			}
 		}
 	}
-	for _, state := range t.states() {
+	for _, state := range t.rawStates() {
 		label := "mark.states." + state.Name
 		oneOf(label+".plate", state.Plate, []string{"outline", "solid"})
-		if state.Holes != "" {
-			oneOf(label+".holes", state.Holes, []string{"paused", "attention"})
+		if state.Holes != nil {
+			oneOf(label+".holes", *state.Holes, []string{"paused", "attention"})
 		}
 		if state.Plate == "solid" && state.Dashed {
 			fail("%s: a solid plate cannot be dashed", label)
 		}
-		if state.Plate == "outline" && state.Holes != "" {
+		if state.Plate == "outline" && state.Holes != nil {
 			fail("%s: an outlined plate has no holes", label)
 		}
 	}
@@ -415,6 +463,24 @@ func (t *designTokens) validate() error {
 		return errors.New("tokens.json is invalid:\n" + strings.Join(problems, "\n"))
 	}
 	return nil
+}
+
+// checkPath validates one mark path: its closure, and every point on the grid.
+func (t *designTokens) checkPath(label, data string, closed bool, fail func(string, ...any)) {
+	path, err := parseMarkPath(data)
+	if err != nil {
+		fail("%s %q: %v", label, data, err)
+		return
+	}
+	if path.closed != closed {
+		fail("%s %q must %s end with Z", label, data, map[bool]string{true: "", false: "not"}[closed])
+	}
+	for _, p := range path.points {
+		if p[0] < 0 || p[1] < 0 || p[0] > t.Mark.Grid || p[1] > t.Mark.Grid {
+			fail("%s %q leaves the %s-unit grid", label, data, num(t.Mark.Grid))
+			return
+		}
+	}
 }
 
 func hexRGB(hex string) [3]float64 {
@@ -464,10 +530,15 @@ func (t *designTokens) checkContrast() error {
 			check("dark "+c.Name, c.Dark, surface)
 		}
 	}
+	light, dark := t.Platform.Web.Light, t.Platform.Web.Dark
+	for name, web := range map[string]tokenWebColors{"light": light, "dark": dark} {
+		for _, surface := range []string{web.Bg, web.Surface, web.Control} {
+			check(name+" web text", web.Text, surface)
+		}
+	}
 	link, _ := t.textColor("link")
 	critical, _ := t.textColor("critical")
 	caution, _ := t.textColor("caution")
-	light, dark := t.Platform.Web.Light, t.Platform.Web.Dark
 	check("light link on blueTint", link.Light, light.BlueTint)
 	check("dark link on blueTint", link.Dark, dark.BlueTint)
 	check("light critical on redTint", critical.Light, light.RedTint)
@@ -515,6 +586,15 @@ func parseMarkPath(data string) (path markPath, err error) {
 	}
 	if len(path.points) < 2 {
 		return markPath{}, errors.New("a path needs at least two points")
+	}
+	// A zero-length segment has no direction to stroke.
+	for i := 1; i < len(path.points); i++ {
+		if path.points[i] == path.points[i-1] {
+			return markPath{}, errors.New("repeated consecutive point")
+		}
+	}
+	if path.closed && path.points[0] == path.points[len(path.points)-1] {
+		return markPath{}, errors.New("the closing segment has zero length")
 	}
 	return path, nil
 }

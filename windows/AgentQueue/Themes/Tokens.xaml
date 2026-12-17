@@ -2,37 +2,37 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <ResourceDictionary.ThemeDictionaries>
     <ResourceDictionary x:Key="Light">
-      <Color x:Key="AqPositiveColor">#FF006B21</Color>
-      <Color x:Key="AqCautionColor">#FF8F4300</Color>
-      <Color x:Key="AqCriticalColor">#FFB81212</Color>
-      <Color x:Key="AqSecondaryTextColor">#FF525258</Color>
-      <Color x:Key="AqLinkColor">#FF0058B0</Color>
-      <Color x:Key="AqPrimaryFillColor">#FF0058B0</Color>
-      <Color x:Key="AqPrimaryTextOnColor">#FFFFFFFF</Color>
-      <Color x:Key="AqDestructiveFillColor">#FFB81212</Color>
-      <Color x:Key="AqDestructiveTextOnColor">#FFFFFFFF</Color>
+      <SolidColorBrush x:Key="AqPositiveBrush" Color="#FF006B21" />
+      <SolidColorBrush x:Key="AqCautionBrush" Color="#FF8F4300" />
+      <SolidColorBrush x:Key="AqCriticalBrush" Color="#FFB81212" />
+      <SolidColorBrush x:Key="AqSecondaryTextBrush" Color="#FF525258" />
+      <SolidColorBrush x:Key="AqLinkBrush" Color="#FF0058B0" />
+      <SolidColorBrush x:Key="AqPrimaryFillBrush" Color="#FF0058B0" />
+      <SolidColorBrush x:Key="AqPrimaryTextOnBrush" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="AqDestructiveFillBrush" Color="#FFB81212" />
+      <SolidColorBrush x:Key="AqDestructiveTextOnBrush" Color="#FFFFFFFF" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="Dark">
-      <Color x:Key="AqPositiveColor">#FF66E07A</Color>
-      <Color x:Key="AqCautionColor">#FFFFB34D</Color>
-      <Color x:Key="AqCriticalColor">#FFFFA29B</Color>
-      <Color x:Key="AqSecondaryTextColor">#FFBDBDC4</Color>
-      <Color x:Key="AqLinkColor">#FF8CC2FF</Color>
-      <Color x:Key="AqPrimaryFillColor">#FF1466C0</Color>
-      <Color x:Key="AqPrimaryTextOnColor">#FFFFFFFF</Color>
-      <Color x:Key="AqDestructiveFillColor">#FFB81212</Color>
-      <Color x:Key="AqDestructiveTextOnColor">#FFFFFFFF</Color>
+      <SolidColorBrush x:Key="AqPositiveBrush" Color="#FF66E07A" />
+      <SolidColorBrush x:Key="AqCautionBrush" Color="#FFFFB34D" />
+      <SolidColorBrush x:Key="AqCriticalBrush" Color="#FFFFA29B" />
+      <SolidColorBrush x:Key="AqSecondaryTextBrush" Color="#FFBDBDC4" />
+      <SolidColorBrush x:Key="AqLinkBrush" Color="#FF8CC2FF" />
+      <SolidColorBrush x:Key="AqPrimaryFillBrush" Color="#FF1466C0" />
+      <SolidColorBrush x:Key="AqPrimaryTextOnBrush" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="AqDestructiveFillBrush" Color="#FFB81212" />
+      <SolidColorBrush x:Key="AqDestructiveTextOnBrush" Color="#FFFFFFFF" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="HighContrast">
-      <StaticResource x:Key="AqPositiveColor" ResourceKey="SystemColorWindowTextColor" />
-      <StaticResource x:Key="AqCautionColor" ResourceKey="SystemColorWindowTextColor" />
-      <StaticResource x:Key="AqCriticalColor" ResourceKey="SystemColorWindowTextColor" />
-      <StaticResource x:Key="AqSecondaryTextColor" ResourceKey="SystemColorWindowTextColor" />
-      <StaticResource x:Key="AqLinkColor" ResourceKey="SystemColorHotlightColor" />
-      <StaticResource x:Key="AqPrimaryFillColor" ResourceKey="SystemColorHighlightColor" />
-      <StaticResource x:Key="AqPrimaryTextOnColor" ResourceKey="SystemColorHighlightTextColor" />
-      <StaticResource x:Key="AqDestructiveFillColor" ResourceKey="SystemColorHighlightColor" />
-      <StaticResource x:Key="AqDestructiveTextOnColor" ResourceKey="SystemColorHighlightTextColor" />
+      <SolidColorBrush x:Key="AqPositiveBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+      <SolidColorBrush x:Key="AqCautionBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+      <SolidColorBrush x:Key="AqCriticalBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+      <SolidColorBrush x:Key="AqSecondaryTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+      <SolidColorBrush x:Key="AqLinkBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+      <SolidColorBrush x:Key="AqPrimaryFillBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+      <SolidColorBrush x:Key="AqPrimaryTextOnBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="AqDestructiveFillBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+      <SolidColorBrush x:Key="AqDestructiveTextOnBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
   <Thickness x:Key="AqSpace1">4</Thickness>

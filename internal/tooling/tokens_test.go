@@ -58,41 +58,53 @@ func TestTokensRequireExactlyTheKnownShape(t *testing.T) {
 			l["PanelWidth"] = l["panelWidth"]
 			delete(l, "panelWidth")
 		},
-		"layout removed":                func(r map[string]any) { delete(r, "layout") },
-		"lineCap removed":               func(r map[string]any) { delete(at(r, "mark"), "lineCap") },
-		"easing removed":                func(r map[string]any) { delete(at(r, "motion"), "easing") },
-		"five easing values":            func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, 0, 0, 1, 1} },
-		"easing x out of range":         func(r map[string]any) { at(r, "motion")["easing"] = []any{1.5, 0, 0, 1} },
-		"easing is not numbers":         func(r map[string]any) { at(r, "motion")["easing"] = []any{"a", 0, 0, 1} },
-		"five-number hole":              func(r map[string]any) { at(r, "mark", "holes")["paused"] = []any{[]any{1, 1, 1, 1, 1}} },
-		"one-element dash":              func(r map[string]any) { at(r, "mark")["dash"] = []any{1.5} },
-		"zero dash":                     func(r map[string]any) { at(r, "mark")["dash"] = []any{0, 1.5} },
-		"negative space":                func(r map[string]any) { at(r, "space")["1"] = -4 },
-		"null space":                    func(r map[string]any) { at(r, "space")["1"] = nil },
-		"zero radius":                   func(r map[string]any) { at(r, "radius")["s"] = 0 },
-		"zero panel width":              func(r map[string]any) { at(r, "layout")["panelWidth"] = 0 },
-		"zero hole width":               func(r map[string]any) { at(r, "mark", "holes")["paused"] = []any{[]any{1, 1, 0, 1}} },
-		"dashed solid plate":            func(r map[string]any) { at(r, "mark", "states", "running")["dashed"] = true },
-		"holes on outline plate":        func(r map[string]any) { at(r, "mark", "states", "idle")["holes"] = "paused" },
-		"unknown holes name":            func(r map[string]any) { at(r, "mark", "states", "paused")["holes"] = "tiny" },
-		"unknown plate":                 func(r map[string]any) { at(r, "mark", "states", "idle")["plate"] = "double" },
-		"state removed":                 func(r map[string]any) { delete(at(r, "mark", "states"), "paused") },
-		"markup in lineJoin":            func(r map[string]any) { at(r, "mark")["lineJoin"] = `round" onload="x` },
-		"unknown lineCap":               func(r map[string]any) { at(r, "mark")["lineCap"] = "pointy" },
-		"bad hex":                       func(r map[string]any) { at(r, "color", "text", "positive")["light"] = "green" },
-		"unknown tone":                  func(r map[string]any) { at(r, "tone")["neutral"] = "nothing" },
-		"null section":                  func(r map[string]any) { r["motion"] = nil },
-		"wrong type":                    func(r map[string]any) { at(r, "motion")["durationMs"] = "250" },
-		"fractional duration":           func(r map[string]any) { at(r, "motion")["durationMs"] = 250.5 },
-		"missing primary fill":          func(r map[string]any) { delete(at(r, "color", "fill"), "primary") },
-		"web tint not hex":              func(r map[string]any) { at(r, "platform", "web", "light")["redTint"] = "pink" },
-		"surfaces list emptied":         func(r map[string]any) { at(r, "contrast", "surfaces")["light"] = []any{} },
-		"minimum below one":             func(r map[string]any) { at(r, "contrast")["minimum"] = 0.5 },
-		"path with relative command":    func(r map[string]any) { at(r, "mark")["plateOutline"] = "M8 2 l6 3 L8 8 Z" },
-		"unsupported version":           func(r map[string]any) { r["version"] = 2 },
-		"layers emptied":                func(r map[string]any) { at(r, "mark")["layers"] = []any{} },
-		"hole list as object":           func(r map[string]any) { at(r, "mark", "holes")["paused"] = map[string]any{} },
-		"easing y free but not numeric": func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, nil, 0, 1} },
+		"layout removed":                      func(r map[string]any) { delete(r, "layout") },
+		"lineCap removed":                     func(r map[string]any) { delete(at(r, "mark"), "lineCap") },
+		"easing removed":                      func(r map[string]any) { delete(at(r, "motion"), "easing") },
+		"five easing values":                  func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, 0, 0, 1, 1} },
+		"easing x out of range":               func(r map[string]any) { at(r, "motion")["easing"] = []any{1.5, 0, 0, 1} },
+		"easing is not numbers":               func(r map[string]any) { at(r, "motion")["easing"] = []any{"a", 0, 0, 1} },
+		"five-number hole":                    func(r map[string]any) { at(r, "mark", "holes")["paused"] = []any{[]any{1, 1, 1, 1, 1}} },
+		"one-element dash":                    func(r map[string]any) { at(r, "mark")["dash"] = []any{1.5} },
+		"zero dash":                           func(r map[string]any) { at(r, "mark")["dash"] = []any{0, 1.5} },
+		"negative space":                      func(r map[string]any) { at(r, "space")["1"] = -4 },
+		"null space":                          func(r map[string]any) { at(r, "space")["1"] = nil },
+		"zero radius":                         func(r map[string]any) { at(r, "radius")["s"] = 0 },
+		"zero panel width":                    func(r map[string]any) { at(r, "layout")["panelWidth"] = 0 },
+		"zero hole width":                     func(r map[string]any) { at(r, "mark", "holes")["paused"] = []any{[]any{1, 1, 0, 1}} },
+		"dashed solid plate":                  func(r map[string]any) { at(r, "mark", "states", "running")["dashed"] = true },
+		"holes on outline plate":              func(r map[string]any) { at(r, "mark", "states", "idle")["holes"] = "paused" },
+		"unknown holes name":                  func(r map[string]any) { at(r, "mark", "states", "paused")["holes"] = "tiny" },
+		"unknown plate":                       func(r map[string]any) { at(r, "mark", "states", "idle")["plate"] = "double" },
+		"state removed":                       func(r map[string]any) { delete(at(r, "mark", "states"), "paused") },
+		"markup in lineJoin":                  func(r map[string]any) { at(r, "mark")["lineJoin"] = `round" onload="x` },
+		"unknown lineCap":                     func(r map[string]any) { at(r, "mark")["lineCap"] = "pointy" },
+		"bad hex":                             func(r map[string]any) { at(r, "color", "text", "positive")["light"] = "green" },
+		"unknown tone":                        func(r map[string]any) { at(r, "tone")["neutral"] = "nothing" },
+		"null section":                        func(r map[string]any) { r["motion"] = nil },
+		"wrong type":                          func(r map[string]any) { at(r, "motion")["durationMs"] = "250" },
+		"fractional duration":                 func(r map[string]any) { at(r, "motion")["durationMs"] = 250.5 },
+		"missing primary fill":                func(r map[string]any) { delete(at(r, "color", "fill"), "primary") },
+		"web tint not hex":                    func(r map[string]any) { at(r, "platform", "web", "light")["redTint"] = "pink" },
+		"surfaces list emptied":               func(r map[string]any) { at(r, "contrast", "surfaces")["light"] = []any{} },
+		"minimum below one":                   func(r map[string]any) { at(r, "contrast")["minimum"] = 0.5 },
+		"path with relative command":          func(r map[string]any) { at(r, "mark")["plateOutline"] = "M8 2 l6 3 L8 8 Z" },
+		"web surface not a reference surface": func(r map[string]any) { at(r, "platform", "web", "dark")["surface"] = "#888888" },
+		"zero-length segment":                 func(r map[string]any) { at(r, "mark")["layers"] = []any{"M2 8 L2 8 L14 8"} },
+		"repeated plate point":                func(r map[string]any) { at(r, "mark")["plateSolid"] = "M8 1.6 L8 1.6 L14.6 5 L8 8.4 Z" },
+		"zero-length closing segment":         func(r map[string]any) { at(r, "mark")["plateOutline"] = "M8 2 L14 5 L8 8 L8 2 Z" },
+		"layer closed with Z":                 func(r map[string]any) { at(r, "mark")["layers"] = []any{"M2 8 L8 11 L14 8 Z"} },
+		"plate without Z":                     func(r map[string]any) { at(r, "mark")["plateOutline"] = "M8 2 L14 5 L8 8 L2 5" },
+		"point off the grid":                  func(r map[string]any) { at(r, "mark")["layers"] = []any{"M2 8 L8 11 L17 8"} },
+		"hole off the grid":                   func(r map[string]any) { at(r, "mark", "holes")["paused"] = []any{[]any{15.5, 3, 1.2, 3}} },
+		"empty hole list":                     func(r map[string]any) { at(r, "mark", "holes")["attention"] = []any{} },
+		"explicitly empty holes name":         func(r map[string]any) { at(r, "mark", "states", "paused")["holes"] = "" },
+		"easing y out of range":               func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, -0.1, 0, 1} },
+		"easing y above one":                  func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, 0, 0, 1.2} },
+		"unsupported version":                 func(r map[string]any) { r["version"] = 2 },
+		"layers emptied":                      func(r map[string]any) { at(r, "mark")["layers"] = []any{} },
+		"hole list as object":                 func(r map[string]any) { at(r, "mark", "holes")["paused"] = map[string]any{} },
+		"easing y free but not numeric":       func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, nil, 0, 1} },
 	} {
 		if _, err := parseTokens(mutateTokens(t, change)); err == nil {
 			t.Errorf("%s: accepted invalid tokens", name)
@@ -113,10 +125,11 @@ func TestTokensContrastGateRejectsLowContrast(t *testing.T) {
 		change func(map[string]any)
 		want   string
 	}{
-		"text on a surface": {func(r map[string]any) { at(r, "color", "text", "caution")["light"] = "#FFB34D" }, "light caution #FFB34D on #FFFFFF"},
-		"text on a tint":    {func(r map[string]any) { at(r, "platform", "web", "light")["blueTint"] = "#3377CC" }, "light link on blueTint"},
-		"destructive fill":  {func(r map[string]any) { at(r, "color", "fill", "destructive")["textOn"] = "#CCCCCC" }, "destructive textOn"},
-		"primary fill":      {func(r map[string]any) { at(r, "color", "fill", "primary")["dark"] = "#99BBEE" }, "dark primary textOn"},
+		"text on a surface":     {func(r map[string]any) { at(r, "color", "text", "caution")["light"] = "#FFB34D" }, "light caution #FFB34D on #FFFFFF"},
+		"text on a tint":        {func(r map[string]any) { at(r, "platform", "web", "light")["blueTint"] = "#3377CC" }, "light link on blueTint"},
+		"web text on a surface": {func(r map[string]any) { at(r, "platform", "web", "light")["text"] = "#EEEEEE" }, "light web text #EEEEEE on #FFFFFF"},
+		"destructive fill":      {func(r map[string]any) { at(r, "color", "fill", "destructive")["textOn"] = "#CCCCCC" }, "destructive textOn"},
+		"primary fill":          {func(r map[string]any) { at(r, "color", "fill", "primary")["dark"] = "#99BBEE" }, "dark primary textOn"},
 	} {
 		if _, err := parseTokens(mutateTokens(t, item.change)); err == nil || !strings.Contains(err.Error(), item.want) {
 			t.Errorf("%s: passed the gate or failed differently: %v", name, err)
@@ -214,9 +227,9 @@ func TestTokensGoldenOutputs(t *testing.T) {
 	files := tokens.tokenFiles()
 	for path, want := range map[string]string{
 		"remote/static/tokens.css":                 "    --red: #ffa29b;\n    --red-tint: #452a2a;",
-		"native/Components/Tokens.generated.swift": `"paused": State(plate: .solid, dashed: false, holes: pausedHoles)`,
+		"native/Components/Tokens.generated.swift": `case .paused: State(plate: .solid, dashed: false, holes: Mark.pausedHoles)`,
 		"linux/data/tokens.css":                    "@define-color aq_secondary_text_light #525258;",
-		"windows/AgentQueue/Themes/Tokens.xaml":    `<StaticResource x:Key="AqSecondaryTextColor" ResourceKey="SystemColorWindowTextColor" />`,
+		"windows/AgentQueue/Themes/Tokens.xaml":    `<SolidColorBrush x:Key="AqSecondaryTextBrush" Color="{ThemeResource SystemColorWindowTextColor}" />`,
 		"design/mark/attention.svg":                `<path d="M8 1.6 L14.6 5 L8 8.4 L1.4 5 Z M7.4 3.2 h1.2 v2.2 h-1.2 Z M7.4 6 h1.2 v1 h-1.2 Z" fill="#000000" fill-rule="evenodd" />`,
 	} {
 		if !strings.Contains(string(files[path]), want) {
@@ -241,5 +254,56 @@ func TestTokensGoldenOutputs(t *testing.T) {
 	dashed := strings.Count(string(files["design/mark/draining.svg"]), "M")
 	if idle := strings.Count(string(files["design/mark/idle.svg"]), "M"); dashed <= idle {
 		t.Errorf("draining has %d subpaths, idle %d", dashed, idle)
+	}
+}
+
+// The SVGs must follow lineCap, dashedLineCap and lineJoin, so they cannot drift from the macOS drawing.
+func TestTokensSVGsHonourCapsAndJoins(t *testing.T) {
+	render := func(cap, dashedCap, join string) map[string]string {
+		data := mutateTokens(t, func(r map[string]any) {
+			m := at(r, "mark")
+			m["lineCap"], m["dashedLineCap"], m["lineJoin"] = cap, dashedCap, join
+		})
+		tokens, err := parseTokens(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{}
+		for _, state := range tokens.states() {
+			files[state.Name] = tokens.svg(state)
+		}
+		return files
+	}
+	base := render("round", "butt", "round")
+	if strings.Count(base["idle"], " a") != 8 { // two layers, a disc (two arcs) at each end
+		t.Errorf("round caps: %d arcs", strings.Count(base["idle"], " a"))
+	}
+	if !strings.Contains(base["idle"], " A") {
+		t.Error("round joins produce no arc wedge")
+	}
+	for name, got := range map[string]map[string]string{
+		"butt caps":    render("butt", "butt", "round"),
+		"square caps":  render("square", "butt", "round"),
+		"miter joins":  render("round", "butt", "miter"),
+		"bevel joins":  render("round", "butt", "bevel"),
+		"round dashes": render("round", "round", "round"),
+	} {
+		if got["idle"] == base["idle"] && got["draining"] == base["draining"] {
+			t.Errorf("%s did not change the SVGs", name)
+		}
+		for state, svg := range got {
+			if strings.Contains(svg, "NaN") || strings.Contains(svg, "Inf") {
+				t.Errorf("%s: %s has a non-finite coordinate", name, state)
+			}
+		}
+	}
+	if butt := render("butt", "butt", "round"); strings.Contains(butt["idle"], " a") {
+		t.Error("butt caps still draw discs")
+	}
+	if bevel := render("round", "butt", "bevel"); strings.Contains(bevel["idle"], " A") {
+		t.Error("bevel joins still draw arcs")
+	}
+	if round := render("round", "round", "round"); strings.Count(round["draining"], " a") <= strings.Count(base["draining"], " a") {
+		t.Error("round dashed caps draw no extra discs")
 	}
 }
