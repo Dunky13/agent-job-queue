@@ -8,15 +8,18 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 // Design tokens: design/tokens.json is the one source for the values every app shares
-// (docs/specs/cross-platform-desktop.md section 3). The decoder rejects unknown keys, the
-// contrast gate rejects unreadable colors, and the generator writes one file per consumer.
+// (docs/specs/cross-platform-desktop.md section 3). The decoder requires exactly the keys the
+// types below name, the contrast gate rejects unreadable colors, and the generator writes one
+// file per consumer.
 
 type tokenPair struct {
 	Light string `json:"light"`
@@ -39,7 +42,6 @@ type tokenWebColors struct {
 	BlueTint   string `json:"blueTint"`
 	RedTint    string `json:"redTint"`
 	OrangeTint string `json:"orangeTint"`
-	Fill       string `json:"fill"`
 }
 
 type tokenText struct {
@@ -50,182 +52,362 @@ type tokenText struct {
 	Link          tokenPair `json:"link"`
 }
 
+// tokenState is one mark state. Holes and dashed are optional and apply to a solid and an outlined plate respectively.
+type tokenState struct {
+	Plate  string `json:"plate"`
+	Holes  string `json:"holes,omitempty"`
+	Dashed bool   `json:"dashed,omitempty"`
+}
+
 type designTokens struct {
-	Version int                `json:"version"`
-	Space   map[string]float64 `json:"space"`
-	Radius  map[string]float64 `json:"radius"`
-	Layout  struct {
+	Version int `json:"version"`
+	Space   struct {
+		S1 float64 `json:"1"`
+		S2 float64 `json:"2"`
+		S3 float64 `json:"3"`
+		S4 float64 `json:"4"`
+		S5 float64 `json:"5"`
+	} `json:"space"`
+	Radius struct {
+		S float64 `json:"s"`
+		M float64 `json:"m"`
+	} `json:"radius"`
+	Layout struct {
 		PanelWidth   float64 `json:"panelWidth"`
 		ContentWidth float64 `json:"contentWidth"`
 	} `json:"layout"`
 	Color struct {
 		Text tokenText `json:"text"`
 		Fill struct {
+			Primary     tokenFill `json:"primary"`
 			Destructive tokenFill `json:"destructive"`
 		} `json:"fill"`
 	} `json:"color"`
 	Contrast struct {
-		Minimum      float64             `json:"minimum"`
-		Text         string              `json:"text"`
-		Fill         string              `json:"fill"`
-		Surfaces     map[string][]string `json:"surfaces"`
-		SurfacesNote string              `json:"surfacesNote"`
+		Minimum  float64 `json:"minimum"`
+		Text     string  `json:"text"`
+		Fill     string  `json:"fill"`
+		Tints    string  `json:"tints"`
+		Surfaces struct {
+			Light []string `json:"light"`
+			Dark  []string `json:"dark"`
+		} `json:"surfaces"`
+		SurfacesNote string `json:"surfacesNote"`
 	} `json:"contrast"`
-	Tone   map[string]string `json:"tone"`
+	Tone struct {
+		Neutral  string `json:"neutral"`
+		Positive string `json:"positive"`
+		Caution  string `json:"caution"`
+		Critical string `json:"critical"`
+	} `json:"tone"`
 	Motion struct {
-		DurationMs   int               `json:"durationMs"`
-		Easing       [4]float64        `json:"easing"`
-		ReduceMotion string            `json:"reduceMotion"`
-		Platform     map[string]string `json:"platform"`
+		DurationMs   int       `json:"durationMs"`
+		Easing       []float64 `json:"easing"`
+		ReduceMotion string    `json:"reduceMotion"`
+		Platform     struct {
+			Macos   string `json:"macos"`
+			Windows string `json:"windows"`
+			GTK     string `json:"gtk"`
+			Web     string `json:"web"`
+		} `json:"platform"`
 	} `json:"motion"`
 	Mark struct {
-		Coordinates string                  `json:"coordinates"`
-		Grid        float64                 `json:"grid"`
-		StrokeWidth float64                 `json:"strokeWidth"`
-		Layers      []string                `json:"layers"`
-		PlateOutl   string                  `json:"plateOutline"`
-		PlateSolid  string                  `json:"plateSolid"`
-		Dash        [2]float64              `json:"dash"`
-		Holes       map[string][][4]float64 `json:"holes"`
-		States      map[string]struct {
-			Plate  string `json:"plate"`
-			Holes  string `json:"holes"`
-			Dashed bool   `json:"dashed"`
+		Coordinates  string    `json:"coordinates"`
+		Grid         float64   `json:"grid"`
+		StrokeWidth  float64   `json:"strokeWidth"`
+		Layers       []string  `json:"layers"`
+		PlateOutline string    `json:"plateOutline"`
+		PlateSolid   string    `json:"plateSolid"`
+		Dash         []float64 `json:"dash"`
+		Holes        struct {
+			Paused    [][]float64 `json:"paused"`
+			Attention [][]float64 `json:"attention"`
+		} `json:"holes"`
+		States struct {
+			Idle      tokenState `json:"idle"`
+			Running   tokenState `json:"running"`
+			Paused    tokenState `json:"paused"`
+			Draining  tokenState `json:"draining"`
+			Attention tokenState `json:"attention"`
 		} `json:"states"`
 		LineCap       string `json:"lineCap"`
 		DashedLineCap string `json:"dashedLineCap"`
 		LineJoin      string `json:"lineJoin"`
 	} `json:"mark"`
 	Platform struct {
-		Macos   map[string]string `json:"macos"`
-		Windows map[string]string `json:"windows"`
-		GTK     map[string]string `json:"gtk"`
-		Web     struct {
+		Macos struct {
+			Surfaces string `json:"surfaces"`
+			Accent   string `json:"accent"`
+		} `json:"macos"`
+		Windows struct {
+			Backdrop string `json:"backdrop"`
+			Surfaces string `json:"surfaces"`
+			Accent   string `json:"accent"`
+		} `json:"windows"`
+		GTK struct {
+			Surfaces string `json:"surfaces"`
+			Accent   string `json:"accent"`
+		} `json:"gtk"`
+		Web struct {
 			Light tokenWebColors `json:"light"`
 			Dark  tokenWebColors `json:"dark"`
 		} `json:"web"`
-		HighContrast map[string]string `json:"highContrast"`
+		HighContrast struct {
+			Windows string `json:"windows"`
+			GTK     string `json:"gtk"`
+			Macos   string `json:"macos"`
+		} `json:"highContrast"`
 	} `json:"platform"`
 }
 
+type namedValue struct {
+	Name  string
+	Value float64
+}
+
+type namedState struct {
+	Name string
+	tokenState
+}
+
 var (
-	markToken     = regexp.MustCompile(`[A-Za-z]|-?[0-9]+(?:\.[0-9]+)?`)
-	tokenHex      = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
-	tokenSpaces   = []string{"1", "2", "3", "4", "5"}
-	tokenRadii    = []string{"s", "m"}
-	tokenTones    = []string{"neutral", "positive", "caution", "critical"}
-	tokenStates   = []string{"idle", "running", "paused", "draining", "attention"}
-	tokenHoleKeys = []string{"paused", "attention"}
+	markToken  = regexp.MustCompile(`[A-Za-z]|-?[0-9]+(?:\.[0-9]+)?`)
+	tokenHex   = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+	capStyles  = []string{"butt", "round", "square"}
+	joinStyles = []string{"miter", "round", "bevel"}
 )
 
-// ParseTokens decodes design/tokens.json strictly and checks the contrast rule.
-func ParseTokens(data []byte) (*designTokens, error) {
-	var t designTokens
+func (t *designTokens) spaces() []namedValue {
+	s := t.Space
+	return []namedValue{{"1", s.S1}, {"2", s.S2}, {"3", s.S3}, {"4", s.S4}, {"5", s.S5}}
+}
+
+func (t *designTokens) radii() []namedValue {
+	return []namedValue{{"s", t.Radius.S}, {"m", t.Radius.M}}
+}
+
+func (t *designTokens) states() []namedState {
+	s := t.Mark.States
+	return []namedState{{"idle", s.Idle}, {"running", s.Running}, {"paused", s.Paused}, {"draining", s.Draining}, {"attention", s.Attention}}
+}
+
+func (t *designTokens) holes(name string) [][]float64 {
+	switch name {
+	case "paused":
+		return t.Mark.Holes.Paused
+	case "attention":
+		return t.Mark.Holes.Attention
+	}
+	return nil
+}
+
+// textColors lists the text colors in a fixed order.
+func (t *designTokens) textColors() []struct {
+	Name string
+	tokenPair
+} {
+	c := t.Color.Text
+	return []struct {
+		Name string
+		tokenPair
+	}{{"positive", c.Positive}, {"caution", c.Caution}, {"critical", c.Critical}, {"secondaryText", c.SecondaryText}, {"link", c.Link}}
+}
+
+func (t *designTokens) textColor(name string) (tokenPair, bool) {
+	for _, c := range t.textColors() {
+		if c.Name == name {
+			return c.tokenPair, true
+		}
+	}
+	return tokenPair{}, false
+}
+
+// checkShape requires raw (decoded JSON) to hold exactly the keys, array and scalar types of typ:
+// every field present, no extra key, no case-mismatched key. Fields tagged omitempty are optional.
+func checkShape(raw any, typ reflect.Type, path string) []string {
+	bad := func(want string) []string { return []string{fmt.Sprintf("%s: expected %s", path, want)} }
+	switch typ.Kind() {
+	case reflect.Struct:
+		object, ok := raw.(map[string]any)
+		if !ok {
+			return bad("an object")
+		}
+		var problems []string
+		known := map[string]bool{}
+		for i := 0; i < typ.NumField(); i++ {
+			name, options, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			if known[name] {
+				continue
+			}
+			known[name] = true
+			value, present := object[name]
+			switch {
+			case present:
+				problems = append(problems, checkShape(value, typ.Field(i).Type, path+"."+name)...)
+			case options != "omitempty":
+				problems = append(problems, fmt.Sprintf("%s.%s is missing", path, name))
+			}
+		}
+		for key := range object {
+			if !known[key] {
+				problems = append(problems, fmt.Sprintf("%s.%s is not a known key", path, key))
+			}
+		}
+		return problems
+	case reflect.Slice:
+		array, ok := raw.([]any)
+		if !ok {
+			return bad("an array")
+		}
+		var problems []string
+		for i, item := range array {
+			problems = append(problems, checkShape(item, typ.Elem(), fmt.Sprintf("%s[%d]", path, i))...)
+		}
+		return problems
+	case reflect.String:
+		if _, ok := raw.(string); !ok {
+			return bad("a string")
+		}
+	case reflect.Bool:
+		if _, ok := raw.(bool); !ok {
+			return bad("a boolean")
+		}
+	case reflect.Float64:
+		if _, ok := raw.(float64); !ok {
+			return bad("a number")
+		}
+	case reflect.Int:
+		if number, ok := raw.(float64); !ok || number != math.Trunc(number) {
+			return bad("an integer")
+		}
+	}
+	return nil
+}
+
+// parseTokens decodes design/tokens.json strictly, validates every value and applies the contrast gate.
+func parseTokens(data []byte) (*designTokens, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&t); err != nil {
+	var raw any
+	if err := decoder.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("tokens.json: %w", err)
 	}
 	if decoder.More() {
 		return nil, errors.New("tokens.json: trailing data")
 	}
+	var t designTokens
+	if problems := checkShape(raw, reflect.TypeOf(t), "tokens"); len(problems) > 0 {
+		sort.Strings(problems)
+		return nil, errors.New("tokens.json has the wrong shape:\n" + strings.Join(problems, "\n"))
+	}
+	if err := json.Unmarshal(data, &t); err != nil {
+		return nil, fmt.Errorf("tokens.json: %w", err)
+	}
 	if err := t.validate(); err != nil {
 		return nil, err
 	}
-	return &t, t.checkContrast()
-}
-
-func hasExactKeys[V any](m map[string]V, keys []string) bool {
-	if len(m) != len(keys) {
-		return false
+	if err := t.checkContrast(); err != nil {
+		return nil, err
 	}
-	for _, key := range keys {
-		if _, ok := m[key]; !ok {
-			return false
-		}
-	}
-	return true
+	return &t, nil
 }
 
 func (t *designTokens) validate() error {
 	var problems []string
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	positive := func(label string, v float64) {
+		if !(v > 0) || math.IsInf(v, 0) {
+			fail("%s must be a positive number", label)
+		}
+	}
+	hex := func(label string, values ...string) {
+		for _, value := range values {
+			if !tokenHex.MatchString(value) {
+				fail("%s: %q is not #RRGGBB", label, value)
+			}
+		}
+	}
+	oneOf := func(label, value string, allowed []string) {
+		if !slices.Contains(allowed, value) {
+			fail("%s: %q is not one of %v", label, value, allowed)
+		}
+	}
 	if t.Version != 1 {
 		fail("version must be 1")
 	}
-	if !hasExactKeys(t.Space, tokenSpaces) {
-		fail("space needs exactly the keys %v", tokenSpaces)
+	for _, v := range append(t.spaces(), t.radii()...) {
+		positive("space and radius "+v.Name, v.Value)
 	}
-	if !hasExactKeys(t.Radius, tokenRadii) {
-		fail("radius needs exactly the keys %v", tokenRadii)
+	positive("layout.panelWidth", t.Layout.PanelWidth)
+	positive("layout.contentWidth", t.Layout.ContentWidth)
+	for _, c := range t.textColors() {
+		hex("color.text."+c.Name, c.Light, c.Dark)
 	}
-	if !hasExactKeys(t.Tone, tokenTones) {
-		fail("tone needs exactly the keys %v", tokenTones)
+	for name, fill := range map[string]tokenFill{"primary": t.Color.Fill.Primary, "destructive": t.Color.Fill.Destructive} {
+		hex("color.fill."+name, fill.Light, fill.Dark, fill.TextOn)
 	}
-	for tone, name := range t.Tone {
-		if _, ok := t.textColors()[name]; !ok {
-			fail("tone %s names unknown text color %q", tone, name)
+	for _, tone := range [][2]string{{"neutral", t.Tone.Neutral}, {"positive", t.Tone.Positive}, {"caution", t.Tone.Caution}, {"critical", t.Tone.Critical}} {
+		if _, ok := t.textColor(tone[1]); !ok {
+			fail("tone %s names unknown text color %q", tone[0], tone[1])
 		}
 	}
-	for name, pair := range t.textColors() {
-		for _, value := range []string{pair.Light, pair.Dark} {
-			if !tokenHex.MatchString(value) {
-				fail("color.text.%s: %q is not #RRGGBB", name, value)
-			}
-		}
-	}
-	fill := t.Color.Fill.Destructive
-	for _, value := range []string{fill.Light, fill.Dark, fill.TextOn} {
-		if !tokenHex.MatchString(value) {
-			fail("color.fill.destructive: %q is not #RRGGBB", value)
-		}
-	}
-	if t.Contrast.Minimum < 1 {
+	if !(t.Contrast.Minimum >= 1) {
 		fail("contrast.minimum must be a ratio of at least 1")
 	}
-	for _, appearance := range []string{"light", "dark"} {
-		if len(t.Contrast.Surfaces[appearance]) == 0 {
-			fail("contrast.surfaces.%s is empty", appearance)
+	for name, surfaces := range map[string][]string{"light": t.Contrast.Surfaces.Light, "dark": t.Contrast.Surfaces.Dark} {
+		if len(surfaces) == 0 {
+			fail("contrast.surfaces.%s is empty", name)
 		}
-		for _, value := range t.Contrast.Surfaces[appearance] {
-			if !tokenHex.MatchString(value) {
-				fail("contrast.surfaces.%s: %q is not #RRGGBB", appearance, value)
-			}
-		}
+		hex("contrast.surfaces."+name, surfaces...)
 	}
-	if len(t.Contrast.Surfaces) != 2 {
-		fail("contrast.surfaces needs exactly light and dark")
+	for name, web := range map[string]tokenWebColors{"light": t.Platform.Web.Light, "dark": t.Platform.Web.Dark} {
+		hex("platform.web."+name, web.Bg, web.Surface, web.Control, web.Line, web.Edge, web.Text, web.BlueTint, web.RedTint, web.OrangeTint)
 	}
-	if t.Motion.DurationMs <= 0 {
-		fail("motion.durationMs must be positive")
+	positive("motion.durationMs", float64(t.Motion.DurationMs))
+	if len(t.Motion.Easing) != 4 {
+		fail("motion.easing needs four numbers")
+	} else if e := t.Motion.Easing; e[0] < 0 || e[0] > 1 || e[2] < 0 || e[2] > 1 {
+		fail("motion.easing x values must be within 0 and 1")
 	}
-	for _, web := range []tokenWebColors{t.Platform.Web.Light, t.Platform.Web.Dark} {
-		for _, value := range []string{web.Bg, web.Surface, web.Control, web.Line, web.Edge, web.Text, web.BlueTint, web.RedTint, web.OrangeTint, web.Fill} {
-			if !tokenHex.MatchString(value) {
-				fail("platform.web: %q is not #RRGGBB", value)
-			}
-		}
+	positive("mark.grid", t.Mark.Grid)
+	positive("mark.strokeWidth", t.Mark.StrokeWidth)
+	if len(t.Mark.Dash) != 2 {
+		fail("mark.dash needs two numbers")
+	} else {
+		positive("mark.dash on length", t.Mark.Dash[0])
+		positive("mark.dash off length", t.Mark.Dash[1])
 	}
-	if t.Mark.Grid <= 0 || t.Mark.StrokeWidth <= 0 || len(t.Mark.Layers) == 0 {
-		fail("mark needs a grid, a stroke width and layers")
+	oneOf("mark.lineCap", t.Mark.LineCap, capStyles)
+	oneOf("mark.dashedLineCap", t.Mark.DashedLineCap, capStyles)
+	oneOf("mark.lineJoin", t.Mark.LineJoin, joinStyles)
+	if len(t.Mark.Layers) == 0 {
+		fail("mark.layers is empty")
 	}
-	for _, data := range append([]string{t.Mark.PlateOutl, t.Mark.PlateSolid}, t.Mark.Layers...) {
-		if _, _, err := parseMarkPath(data); err != nil {
+	for _, data := range append([]string{t.Mark.PlateOutline, t.Mark.PlateSolid}, t.Mark.Layers...) {
+		if _, err := parseMarkPath(data); err != nil {
 			fail("mark path %q: %v", data, err)
 		}
 	}
-	if !hasExactKeys(t.Mark.Holes, tokenHoleKeys) {
-		fail("mark.holes needs exactly %v", tokenHoleKeys)
-	}
-	if !hasExactKeys(t.Mark.States, tokenStates) {
-		fail("mark.states needs exactly %v", tokenStates)
-	}
-	for name, state := range t.Mark.States {
-		if state.Plate != "outline" && state.Plate != "solid" {
-			fail("mark.states.%s: plate must be outline or solid", name)
+	for _, name := range []string{"paused", "attention"} {
+		for i, hole := range t.holes(name) {
+			if len(hole) != 4 {
+				fail("mark.holes.%s[%d] needs [x, y, width, height]", name, i)
+				continue
+			}
+			positive(fmt.Sprintf("mark.holes.%s[%d] width", name, i), hole[2])
+			positive(fmt.Sprintf("mark.holes.%s[%d] height", name, i), hole[3])
 		}
-		if _, ok := t.Mark.Holes[state.Holes]; state.Holes != "" && !ok {
-			fail("mark.states.%s: unknown holes %q", name, state.Holes)
+	}
+	for _, state := range t.states() {
+		label := "mark.states." + state.Name
+		oneOf(label+".plate", state.Plate, []string{"outline", "solid"})
+		if state.Holes != "" {
+			oneOf(label+".holes", state.Holes, []string{"paused", "attention"})
+		}
+		if state.Plate == "solid" && state.Dashed {
+			fail("%s: a solid plate cannot be dashed", label)
+		}
+		if state.Plate == "outline" && state.Holes != "" {
+			fail("%s: an outlined plate has no holes", label)
 		}
 	}
 	if len(problems) > 0 {
@@ -233,11 +415,6 @@ func (t *designTokens) validate() error {
 		return errors.New("tokens.json is invalid:\n" + strings.Join(problems, "\n"))
 	}
 	return nil
-}
-
-func (t *designTokens) textColors() map[string]tokenPair {
-	c := t.Color.Text
-	return map[string]tokenPair{"positive": c.Positive, "caution": c.Caution, "critical": c.Critical, "secondaryText": c.SecondaryText, "link": c.Link}
 }
 
 func hexRGB(hex string) [3]float64 {
@@ -270,8 +447,8 @@ func contrastRatio(a, b string) float64 {
 	return (la + 0.05) / (lb + 0.05)
 }
 
-// checkContrast applies the rule in contrast: each text color against every surface of its
-// appearance, and each fill by its textOn against the fill (WCAG 2 formula).
+// checkContrast applies the rule in contrast (WCAG 2 formula): each text color against every
+// surface of its appearance, each text color on the tint it sits on, and each fill by its textOn.
 func (t *designTokens) checkContrast() error {
 	var failures []string
 	check := func(label, foreground, background string) {
@@ -279,17 +456,28 @@ func (t *designTokens) checkContrast() error {
 			failures = append(failures, fmt.Sprintf("%s %s on %s is %.2f:1, below %.1f:1", label, foreground, background, ratio, t.Contrast.Minimum))
 		}
 	}
-	for name, pair := range t.textColors() {
-		for _, surface := range t.Contrast.Surfaces["light"] {
-			check("light "+name, pair.Light, surface)
+	for _, c := range t.textColors() {
+		for _, surface := range t.Contrast.Surfaces.Light {
+			check("light "+c.Name, c.Light, surface)
 		}
-		for _, surface := range t.Contrast.Surfaces["dark"] {
-			check("dark "+name, pair.Dark, surface)
+		for _, surface := range t.Contrast.Surfaces.Dark {
+			check("dark "+c.Name, c.Dark, surface)
 		}
 	}
-	fill := t.Color.Fill.Destructive
-	check("light destructive textOn", fill.TextOn, fill.Light)
-	check("dark destructive textOn", fill.TextOn, fill.Dark)
+	link, _ := t.textColor("link")
+	critical, _ := t.textColor("critical")
+	caution, _ := t.textColor("caution")
+	light, dark := t.Platform.Web.Light, t.Platform.Web.Dark
+	check("light link on blueTint", link.Light, light.BlueTint)
+	check("dark link on blueTint", link.Dark, dark.BlueTint)
+	check("light critical on redTint", critical.Light, light.RedTint)
+	check("dark critical on redTint", critical.Dark, dark.RedTint)
+	check("light caution on orangeTint", caution.Light, light.OrangeTint)
+	check("dark caution on orangeTint", caution.Dark, dark.OrangeTint)
+	for name, fill := range map[string]tokenFill{"primary": t.Color.Fill.Primary, "destructive": t.Color.Fill.Destructive} {
+		check("light "+name+" textOn", fill.TextOn, fill.Light)
+		check("dark "+name+" textOn", fill.TextOn, fill.Dark)
+	}
 	if len(failures) > 0 {
 		sort.Strings(failures)
 		return errors.New("tokens.json fails the contrast gate:\n" + strings.Join(failures, "\n"))
@@ -298,260 +486,47 @@ func (t *designTokens) checkContrast() error {
 }
 
 // parseMarkPath reads the absolute M, L and Z commands the mark uses; anything else is rejected.
-func parseMarkPath(data string) (points [][2]float64, closed bool, err error) {
+func parseMarkPath(data string) (path markPath, err error) {
 	fields := markToken.FindAllString(data, -1)
 	if strings.Join(fields, "") != strings.Join(strings.Fields(data), "") {
-		return nil, false, errors.New("unexpected characters")
+		return path, errors.New("unexpected characters")
 	}
 	for i := 0; i < len(fields); i++ {
 		switch fields[i] {
 		case "M", "L":
-			if i+2 >= len(fields) || (fields[i] == "M") != (len(points) == 0) {
-				return nil, false, errors.New("expected one M followed by L commands, each with two numbers")
+			if i+2 >= len(fields) || (fields[i] == "M") != (len(path.points) == 0) {
+				return markPath{}, errors.New("expected one M followed by L commands, each with two numbers")
 			}
 			x, errX := strconv.ParseFloat(fields[i+1], 64)
 			y, errY := strconv.ParseFloat(fields[i+2], 64)
 			if errX != nil || errY != nil {
-				return nil, false, errors.New("coordinates must be numbers")
+				return markPath{}, errors.New("coordinates must be numbers")
 			}
-			points = append(points, [2]float64{x, y})
+			path.points = append(path.points, point{x, y})
 			i += 2
 		case "Z":
 			if i != len(fields)-1 {
-				return nil, false, errors.New("Z must end the path")
+				return markPath{}, errors.New("Z must end the path")
 			}
-			closed = true
+			path.closed = true
 		default:
-			return nil, false, fmt.Errorf("unsupported command %q", fields[i])
+			return markPath{}, fmt.Errorf("unsupported command %q", fields[i])
 		}
 	}
-	if len(points) < 2 {
-		return nil, false, errors.New("a path needs at least two points")
+	if len(path.points) < 2 {
+		return markPath{}, errors.New("a path needs at least two points")
 	}
-	return points, closed, nil
-}
-
-func num(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
-
-func rgbParts(hex string) (r, g, b string) {
-	return strings.ToUpper(hex[1:3]), strings.ToUpper(hex[3:5]), strings.ToUpper(hex[5:7])
-}
-
-// tokenFiles returns every generated file keyed by its repository path.
-func (t *designTokens) tokenFiles() map[string][]byte {
-	files := map[string][]byte{
-		"native/Components/Tokens.generated.swift": []byte(t.swift()),
-		"remote/static/tokens.css":                 []byte(t.webCSS()),
-		"windows/AgentQueue/Themes/Tokens.xaml":    []byte(t.xaml()),
-		"linux/data/tokens.css":                    []byte(t.gtkCSS()),
-	}
-	for name := range t.Mark.States {
-		files["design/mark/"+name+".svg"] = []byte(t.svg(name))
-	}
-	return files
-}
-
-const tokenSource = "design/tokens.json by `go run ./cmd/queue-tool tokens`; edit the source and regenerate"
-
-var tokenTextOrder = []string{"positive", "caution", "critical", "secondaryText", "link"}
-
-func upperFirst(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
-
-func (t *designTokens) swift() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "// Generated from %s. Do not edit.\nimport AppKit\n\nenum Tokens {\n", tokenSource)
-	b.WriteString("    static func color(_ hex: UInt32) -> NSColor {\n        NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)\n    }\n\n")
-	for _, k := range tokenSpaces {
-		fmt.Fprintf(&b, "    static let space%s: CGFloat = %s\n", k, num(t.Space[k]))
-	}
-	for _, k := range tokenRadii {
-		fmt.Fprintf(&b, "    static let radius%s: CGFloat = %s\n", strings.ToUpper(k), num(t.Radius[k]))
-	}
-	fmt.Fprintf(&b, "    static let panelWidth: CGFloat = %s\n    static let contentWidth: CGFloat = %s\n", num(t.Layout.PanelWidth), num(t.Layout.ContentWidth))
-	fmt.Fprintf(&b, "    static let motionDuration: Double = %s\n", num(float64(t.Motion.DurationMs)/1000))
-	hex := func(v string) string { return "0x" + strings.ToUpper(v[1:]) }
-	pairs := t.textColors()
-	for _, name := range tokenTextOrder {
-		fmt.Fprintf(&b, "    static let %sLight = color(%s)\n    static let %sDark = color(%s)\n", name, hex(pairs[name].Light), name, hex(pairs[name].Dark))
-	}
-	fill := t.Color.Fill.Destructive
-	fmt.Fprintf(&b, "    static let destructiveFillLight = color(%s)\n    static let destructiveFillDark = color(%s)\n    static let destructiveTextOn = color(%s)\n", hex(fill.Light), hex(fill.Dark), hex(fill.TextOn))
-	b.WriteString("\n    /// The queue mark on a 16-unit grid, y down. Open and closed paths are point lists.\n    enum Mark {\n")
-	fmt.Fprintf(&b, "        static let grid: CGFloat = %s\n        static let strokeWidth: CGFloat = %s\n        static let dash: [CGFloat] = [%s, %s]\n", num(t.Mark.Grid), num(t.Mark.StrokeWidth), num(t.Mark.Dash[0]), num(t.Mark.Dash[1]))
-	points := func(data string) string {
-		p, _, _ := parseMarkPath(data)
-		parts := make([]string, len(p))
-		for i, pt := range p {
-			parts[i] = fmt.Sprintf("NSPoint(x: %s, y: %s)", num(pt[0]), num(pt[1]))
-		}
-		return "[" + strings.Join(parts, ", ") + "]"
-	}
-	layers := make([]string, len(t.Mark.Layers))
-	for i, l := range t.Mark.Layers {
-		layers[i] = points(l)
-	}
-	fmt.Fprintf(&b, "        static let layers: [[NSPoint]] = [%s]\n        static let plateOutline: [NSPoint] = %s\n        static let plateSolid: [NSPoint] = %s\n", strings.Join(layers, ", "), points(t.Mark.PlateOutl), points(t.Mark.PlateSolid))
-	for _, key := range tokenHoleKeys {
-		rects := make([]string, len(t.Mark.Holes[key]))
-		for i, r := range t.Mark.Holes[key] {
-			rects[i] = fmt.Sprintf("NSRect(x: %s, y: %s, width: %s, height: %s)", num(r[0]), num(r[1]), num(r[2]), num(r[3]))
-		}
-		fmt.Fprintf(&b, "        static let %sHoles: [NSRect] = [%s]\n", key, strings.Join(rects, ", "))
-	}
-	b.WriteString("    }\n}\n")
-	return b.String()
-}
-
-func (t *designTokens) webCSS() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "/* Generated from %s. Do not edit. */\n:root {\n", tokenSource)
-	for _, k := range tokenSpaces {
-		fmt.Fprintf(&b, "  --space-%s: %spx;\n", k, num(t.Space[k]))
-	}
-	for _, k := range tokenRadii {
-		fmt.Fprintf(&b, "  --radius-%s: %spx;\n", k, num(t.Radius[k]))
-	}
-	fmt.Fprintf(&b, "  --panel-width: %spx;\n  --content-width: %spx;\n  --motion-duration: %dms;\n  --motion-easing: cubic-bezier(%s, %s, %s, %s);\n",
-		num(t.Layout.PanelWidth), num(t.Layout.ContentWidth), t.Motion.DurationMs, num(t.Motion.Easing[0]), num(t.Motion.Easing[1]), num(t.Motion.Easing[2]), num(t.Motion.Easing[3]))
-	b.WriteString(t.webColors("  ", t.Platform.Web.Light, func(p tokenPair) string { return p.Light }, t.Color.Fill.Destructive.Light))
-	b.WriteString("}\n@media (prefers-color-scheme: dark) {\n  :root {\n")
-	b.WriteString(t.webColors("    ", t.Platform.Web.Dark, func(p tokenPair) string { return p.Dark }, t.Color.Fill.Destructive.Dark))
-	b.WriteString("  }\n}\n")
-	return b.String()
-}
-
-func (t *designTokens) webColors(indent string, web tokenWebColors, pick func(tokenPair) string, destructive string) string {
-	var b strings.Builder
-	pairs := t.textColors()
-	for _, item := range [][2]string{{"bg", web.Bg}, {"surface", web.Surface}, {"control", web.Control}, {"line", web.Line}, {"edge", web.Edge}, {"text", web.Text},
-		{"secondary", pick(pairs["secondaryText"])}, {"blue", pick(pairs["link"])}, {"blue-tint", web.BlueTint}, {"green", pick(pairs["positive"])}, {"orange", pick(pairs["caution"])},
-		{"red", pick(pairs["critical"])}, {"red-tint", web.RedTint}, {"orange-tint", web.OrangeTint}, {"fill", web.Fill}, {"danger-fill", destructive}, {"on-danger-fill", t.Color.Fill.Destructive.TextOn}} {
-		fmt.Fprintf(&b, "%s--%s: %s;\n", indent, item[0], strings.ToLower(item[1]))
-	}
-	return b.String()
-}
-
-func (t *designTokens) xaml() string {
-	var b strings.Builder
-	argb := func(v string) string { return "#FF" + strings.ToUpper(v[1:]) }
-	fmt.Fprintf(&b, "<!-- Generated from %s. -->\n", tokenSource)
-	b.WriteString("<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\n")
-	// High contrast: platform contrast colors replace every token color.
-	highContrast := map[string]string{"Positive": "SystemColorWindowTextColor", "Caution": "SystemColorWindowTextColor", "Critical": "SystemColorWindowTextColor",
-		"SecondaryText": "SystemColorGrayTextColor", "Link": "SystemColorHotlightColor", "DestructiveFill": "SystemColorHighlightColor", "DestructiveTextOn": "SystemColorHighlightTextColor"}
-	names := append([]string{}, tokenTextOrder...)
-	b.WriteString("  <ResourceDictionary.ThemeDictionaries>\n")
-	for _, theme := range []string{"Light", "Dark", "HighContrast"} {
-		fmt.Fprintf(&b, "    <ResourceDictionary x:Key=\"%s\">\n", theme)
-		emit := func(key, light, dark string) {
-			switch theme {
-			case "HighContrast":
-				fmt.Fprintf(&b, "      <StaticResource x:Key=\"Aq%sColor\" ResourceKey=\"%s\" />\n", key, highContrast[key])
-			case "Light":
-				fmt.Fprintf(&b, "      <Color x:Key=\"Aq%sColor\">%s</Color>\n", key, argb(light))
-			default:
-				fmt.Fprintf(&b, "      <Color x:Key=\"Aq%sColor\">%s</Color>\n", key, argb(dark))
-			}
-		}
-		pairs := t.textColors()
-		for _, name := range names {
-			emit(upperFirst(name), pairs[name].Light, pairs[name].Dark)
-		}
-		fill := t.Color.Fill.Destructive
-		emit("DestructiveFill", fill.Light, fill.Dark)
-		emit("DestructiveTextOn", fill.TextOn, fill.TextOn)
-		b.WriteString("    </ResourceDictionary>\n")
-	}
-	b.WriteString("  </ResourceDictionary.ThemeDictionaries>\n")
-	for _, k := range tokenSpaces {
-		fmt.Fprintf(&b, "  <Thickness x:Key=\"AqSpace%s\">%s</Thickness>\n", k, num(t.Space[k]))
-	}
-	for _, k := range tokenRadii {
-		fmt.Fprintf(&b, "  <CornerRadius x:Key=\"AqRadius%s\">%s</CornerRadius>\n", strings.ToUpper(k), num(t.Radius[k]))
-	}
-	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqPanelWidth\">%s</x:Double>\n  <x:Double x:Key=\"AqContentWidth\">%s</x:Double>\n", num(t.Layout.PanelWidth), num(t.Layout.ContentWidth))
-	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqMotionDurationMs\">%d</x:Double>\n  <x:String x:Key=\"AqMotionKeySpline\">%s,%s,%s,%s</x:String>\n",
-		t.Motion.DurationMs, num(t.Motion.Easing[0]), num(t.Motion.Easing[1]), num(t.Motion.Easing[2]), num(t.Motion.Easing[3]))
-	for i, layer := range t.Mark.Layers {
-		fmt.Fprintf(&b, "  <x:String x:Key=\"AqMarkLayer%d\">%s</x:String>\n", i+1, layer)
-	}
-	fmt.Fprintf(&b, "  <x:String x:Key=\"AqMarkPlateOutline\">%s</x:String>\n  <x:String x:Key=\"AqMarkPlateSolid\">%s</x:String>\n", t.Mark.PlateOutl, t.Mark.PlateSolid)
-	for _, key := range tokenHoleKeys {
-		fmt.Fprintf(&b, "  <x:String x:Key=\"AqMark%sHoles\">%s</x:String>\n", upperFirst(key), holesPath(t.Mark.Holes[key]))
-	}
-	b.WriteString("</ResourceDictionary>\n")
-	return b.String()
-}
-
-// holesPath draws each hole [x, y, width, height] as a closed rectangle subpath.
-func holesPath(holes [][4]float64) string {
-	parts := make([]string, len(holes))
-	for i, h := range holes {
-		parts[i] = fmt.Sprintf("M%s %s h%s v%s h-%s Z", num(h[0]), num(h[1]), num(h[2]), num(h[3]), num(h[2]))
-	}
-	return strings.Join(parts, " ")
-}
-
-func (t *designTokens) gtkCSS() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "/* Generated from %s. Load with GtkCssProvider; skip in high contrast. */\n", tokenSource)
-	pairs := t.textColors()
-	for _, appearance := range []string{"light", "dark"} {
-		pick := func(p tokenPair) string {
-			if appearance == "light" {
-				return p.Light
-			}
-			return p.Dark
-		}
-		for _, name := range tokenTextOrder {
-			fmt.Fprintf(&b, "@define-color aq_%s_%s %s;\n", name, appearance, strings.ToUpper(pick(pairs[name])))
-		}
-		fill := t.Color.Fill.Destructive
-		fmt.Fprintf(&b, "@define-color aq_destructive_fill_%s %s;\n@define-color aq_destructive_text_on_%s %s;\n", appearance, strings.ToUpper(pick(tokenPair{fill.Light, fill.Dark})), appearance, strings.ToUpper(fill.TextOn))
-	}
-	return b.String()
-}
-
-func (t *designTokens) svg(state string) string {
-	s := t.Mark.States[state]
-	var b strings.Builder
-	fmt.Fprintf(&b, "<!-- Generated from %s. -->\n", tokenSource)
-	fmt.Fprintf(&b, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\" viewBox=\"0 0 %s %s\">\n", num(t.Mark.Grid), num(t.Mark.Grid), num(t.Mark.Grid), num(t.Mark.Grid))
-	stroke := func(d string, cap string, dashed bool) {
-		dash := ""
-		if dashed {
-			dash = fmt.Sprintf(" stroke-dasharray=\"%s %s\"", num(t.Mark.Dash[0]), num(t.Mark.Dash[1]))
-		}
-		fmt.Fprintf(&b, "  <path d=\"%s\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"%s\" stroke-linecap=\"%s\" stroke-linejoin=\"%s\"%s />\n", d, num(t.Mark.StrokeWidth), cap, t.Mark.LineJoin, dash)
-	}
-	for _, layer := range t.Mark.Layers {
-		stroke(layer, t.Mark.LineCap, false)
-	}
-	if s.Plate == "outline" {
-		cap := t.Mark.LineCap
-		if s.Dashed {
-			cap = t.Mark.DashedLineCap
-		}
-		stroke(t.Mark.PlateOutl, cap, s.Dashed)
-	} else {
-		d := t.Mark.PlateSolid
-		if s.Holes != "" {
-			d += " " + holesPath(t.Mark.Holes[s.Holes])
-		}
-		fmt.Fprintf(&b, "  <path d=\"%s\" fill=\"currentColor\" fill-rule=\"evenodd\" />\n", d)
-	}
-	b.WriteString("</svg>\n")
-	return b.String()
+	return path, nil
 }
 
 // Tokens generates every consumer file under root, or with check reports each one that differs
-// from the committed copy.
+// from the committed copy, including generated mark SVGs for states that no longer exist.
 func Tokens(root string, check bool) error {
 	data, err := os.ReadFile(filepath.Join(root, "design", "tokens.json"))
 	if err != nil {
 		return err
 	}
-	t, err := ParseTokens(data)
+	t, err := parseTokens(data)
 	if err != nil {
 		return err
 	}
@@ -562,6 +537,22 @@ func Tokens(root string, check bool) error {
 	}
 	sort.Strings(names)
 	var stale []string
+	markDir := filepath.Join(root, "design", "mark")
+	if entries, err := os.ReadDir(markDir); err == nil {
+		for _, entry := range entries {
+			name := "design/mark/" + entry.Name()
+			if _, ok := files[name]; ok || filepath.Ext(name) != ".svg" {
+				continue
+			}
+			if !check {
+				if err := os.Remove(filepath.Join(markDir, entry.Name())); err != nil {
+					return err
+				}
+				continue
+			}
+			stale = append(stale, name)
+		}
+	}
 	for _, name := range names {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if check {

@@ -26,7 +26,7 @@ enum Theme {
     static let secondaryLabel = adaptiveColor(light: Tokens.secondaryTextLight, dark: Tokens.secondaryTextDark)
     /// Link text: the system link blue measured 3.8:1 on light cards, so both appearances use the token blue.
     static let link = adaptive(light: Tokens.linkLight, dark: Tokens.linkDark)
-    /// A prominent destructive button's fill: white text on it keeps 4.5:1 in both appearances.
+    /// A prominent destructive button's fill; text on it uses `Tokens.destructiveTextOn`, which keeps 4.5:1 in both appearances.
     static let destructiveFill = adaptive(light: Tokens.destructiveFillLight, dark: Tokens.destructiveFillDark)
 
     private static func adaptive(light: NSColor, dark: NSColor) -> Color { Color(nsColor: adaptiveColor(light: light, dark: dark)) }

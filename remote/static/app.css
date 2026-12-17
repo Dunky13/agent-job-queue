@@ -35,7 +35,7 @@ input[aria-invalid="true"] { border: 2px solid var(--red); }
 button:disabled, select:disabled, input:disabled { cursor: default; opacity: .45; }
 button:hover:enabled { filter: brightness(.95); }
 :is(button, select, input, summary, a, pre, ul, [tabindex]):focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
-.primary { background: var(--fill); color: #fff; }
+.primary { background: var(--fill); color: var(--on-fill); }
 .destructive { background: var(--red-tint); color: var(--red); }
 .destructive-fill { background: var(--danger-fill); color: var(--on-danger-fill); }
 .link { background: none; padding-inline: 0; align-self: flex-start; }

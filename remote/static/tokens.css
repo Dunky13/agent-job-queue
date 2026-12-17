@@ -1,4 +1,4 @@
-/* Generated from design/tokens.json by `go run ./cmd/queue-tool tokens`; edit the source and regenerate. Do not edit. */
+/* Generated from design/tokens.json by `go run ./cmd/queue-tool tokens`. Do not edit. */
 :root {
   --space-1: 4px;
   --space-2: 8px;
@@ -26,6 +26,7 @@
   --red-tint: #fdeceb;
   --orange-tint: #fbf0e0;
   --fill: #0058b0;
+  --on-fill: #ffffff;
   --danger-fill: #b81212;
   --on-danger-fill: #ffffff;
 }
@@ -46,6 +47,7 @@
     --red-tint: #452a2a;
     --orange-tint: #3d3020;
     --fill: #1466c0;
+    --on-fill: #ffffff;
     --danger-fill: #b81212;
     --on-danger-fill: #ffffff;
   }

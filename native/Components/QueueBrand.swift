@@ -4,7 +4,7 @@ import AppKit
 enum QueueBrand {
     /// The queue's own mark: a plate on two stacked layers, drawn on a 16-point grid.
     /// The top plate carries the state, so the outline stays the same in every state.
-    enum Mark: Sendable, CaseIterable {
+    enum Mark: String, Sendable, CaseIterable {
         case idle, running, paused, draining, attention
     }
 
@@ -21,6 +21,7 @@ enum QueueBrand {
 
     /// Draws the mark on the current context, flipped (y down), at 16 points times `scale`.
     static func draw(_ mark: Mark, scale: CGFloat, color: NSColor = .black) {
+        guard let state = Tokens.Mark.states[mark.rawValue] else { preconditionFailure("design/tokens.json has no mark state \(mark.rawValue)") }
         let transform = AffineTransform(scale: scale)
         func stroked(_ points: [NSPoint], closed: Bool, dashed: Bool = false) {
             let path = NSBezierPath()
@@ -29,31 +30,25 @@ enum QueueBrand {
             if closed { path.close() }
             path.transform(using: transform)
             path.lineWidth = Tokens.Mark.strokeWidth * scale
-            // Round caps would close the gaps of a dash, so the dashed plate uses butt caps.
-            path.lineCapStyle = dashed ? .butt : .round
-            path.lineJoinStyle = .round
-            if dashed { path.setLineDash(Tokens.Mark.dash.map { $0 * scale }, count: 2, phase: 0) }
+            // Round caps would close the gaps of a dash, so the dashed plate uses its own cap.
+            path.lineCapStyle = dashed ? Tokens.Mark.dashedLineCap : Tokens.Mark.lineCap
+            path.lineJoinStyle = Tokens.Mark.lineJoin
+            if dashed { path.setLineDash(Tokens.Mark.dash.map { $0 * scale }, count: Tokens.Mark.dash.count, phase: 0) }
             path.stroke()
         }
         color.set()
         Tokens.Mark.layers.forEach { stroked($0, closed: false) }
-        switch mark {
-        case .idle, .draining:
-            // Outlined while nothing runs; dashed while intake closes.
-            stroked(Tokens.Mark.plateOutline, closed: true, dashed: mark == .draining)
-        case .running, .paused, .attention:
+        switch state.plate {
+        case .outline:
+            stroked(Tokens.Mark.plateOutline, closed: true, dashed: state.dashed)
+        case .solid:
             let plate = NSBezierPath()
             plate.windingRule = .evenOdd
             plate.move(to: Tokens.Mark.plateSolid[0])
             Tokens.Mark.plateSolid.dropFirst().forEach(plate.line(to:))
             plate.close()
             // Even-odd fill cuts these out of the plate.
-            let holes: [NSRect] = switch mark {
-            case .paused: Tokens.Mark.pausedHoles
-            case .attention: Tokens.Mark.attentionHoles
-            default: []
-            }
-            holes.forEach { plate.appendRect($0) }
+            state.holes.forEach { plate.appendRect($0) }
             plate.transform(using: transform)
             plate.fill()
         }

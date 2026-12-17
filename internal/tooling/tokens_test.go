@@ -2,6 +2,7 @@ package tooling
 
 import (
 	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"io"
 	"os"
@@ -19,40 +20,131 @@ func readTokens(t *testing.T) string {
 	return string(data)
 }
 
-func TestTokensRejectUnknownKeys(t *testing.T) {
-	source := readTokens(t)
-	for name, mutated := range map[string]string{
-		"top level":    strings.Replace(source, `"version": 1,`, `"version": 1, "extra": true,`, 1),
-		"nested":       strings.Replace(source, `"panelWidth": 360,`, `"panelWidth": 360, "sidebar": 1,`, 1),
-		"color name":   strings.Replace(source, `"link": {`, `"hyperlink": {`, 1),
-		"bad hex":      strings.Replace(source, `"#006B21"`, `"green"`, 1),
-		"unknown tone": strings.Replace(source, `"neutral": "secondaryText"`, `"neutral": "nothing"`, 1),
+// mutateTokens applies change to the decoded tokens.json and returns the new document.
+func mutateTokens(t *testing.T, change func(root map[string]any)) []byte {
+	t.Helper()
+	var root map[string]any
+	if err := json.Unmarshal([]byte(readTokens(t)), &root); err != nil {
+		t.Fatal(err)
+	}
+	change(root)
+	data, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func at(root map[string]any, path ...string) map[string]any {
+	node := root
+	for _, key := range path {
+		node = node[key].(map[string]any)
+	}
+	return node
+}
+
+func TestTokensRequireExactlyTheKnownShape(t *testing.T) {
+	for name, change := range map[string]func(map[string]any){
+		"unknown top-level key":       func(r map[string]any) { r["extra"] = true },
+		"unknown nested key":          func(r map[string]any) { at(r, "layout")["sidebar"] = 1 },
+		"unknown note key (macos)":    func(r map[string]any) { at(r, "platform", "macos")["extra"] = "x" },
+		"unknown note key (windows)":  func(r map[string]any) { at(r, "platform", "windows")["extra"] = "x" },
+		"unknown note key (gtk)":      func(r map[string]any) { at(r, "platform", "gtk")["extra"] = "x" },
+		"unknown note key (contrast)": func(r map[string]any) { at(r, "platform", "highContrast")["extra"] = "x" },
+		"unknown note key (motion)":   func(r map[string]any) { at(r, "motion", "platform")["extra"] = "x" },
+		"unknown color name":          func(r map[string]any) { c := at(r, "color", "text"); c["hyperlink"] = c["link"]; delete(c, "link") },
+		"case-mismatched key": func(r map[string]any) {
+			l := at(r, "layout")
+			l["PanelWidth"] = l["panelWidth"]
+			delete(l, "panelWidth")
+		},
+		"layout removed":                func(r map[string]any) { delete(r, "layout") },
+		"lineCap removed":               func(r map[string]any) { delete(at(r, "mark"), "lineCap") },
+		"easing removed":                func(r map[string]any) { delete(at(r, "motion"), "easing") },
+		"five easing values":            func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, 0, 0, 1, 1} },
+		"easing x out of range":         func(r map[string]any) { at(r, "motion")["easing"] = []any{1.5, 0, 0, 1} },
+		"easing is not numbers":         func(r map[string]any) { at(r, "motion")["easing"] = []any{"a", 0, 0, 1} },
+		"five-number hole":              func(r map[string]any) { at(r, "mark", "holes")["paused"] = []any{[]any{1, 1, 1, 1, 1}} },
+		"one-element dash":              func(r map[string]any) { at(r, "mark")["dash"] = []any{1.5} },
+		"zero dash":                     func(r map[string]any) { at(r, "mark")["dash"] = []any{0, 1.5} },
+		"negative space":                func(r map[string]any) { at(r, "space")["1"] = -4 },
+		"null space":                    func(r map[string]any) { at(r, "space")["1"] = nil },
+		"zero radius":                   func(r map[string]any) { at(r, "radius")["s"] = 0 },
+		"zero panel width":              func(r map[string]any) { at(r, "layout")["panelWidth"] = 0 },
+		"zero hole width":               func(r map[string]any) { at(r, "mark", "holes")["paused"] = []any{[]any{1, 1, 0, 1}} },
+		"dashed solid plate":            func(r map[string]any) { at(r, "mark", "states", "running")["dashed"] = true },
+		"holes on outline plate":        func(r map[string]any) { at(r, "mark", "states", "idle")["holes"] = "paused" },
+		"unknown holes name":            func(r map[string]any) { at(r, "mark", "states", "paused")["holes"] = "tiny" },
+		"unknown plate":                 func(r map[string]any) { at(r, "mark", "states", "idle")["plate"] = "double" },
+		"state removed":                 func(r map[string]any) { delete(at(r, "mark", "states"), "paused") },
+		"markup in lineJoin":            func(r map[string]any) { at(r, "mark")["lineJoin"] = `round" onload="x` },
+		"unknown lineCap":               func(r map[string]any) { at(r, "mark")["lineCap"] = "pointy" },
+		"bad hex":                       func(r map[string]any) { at(r, "color", "text", "positive")["light"] = "green" },
+		"unknown tone":                  func(r map[string]any) { at(r, "tone")["neutral"] = "nothing" },
+		"null section":                  func(r map[string]any) { r["motion"] = nil },
+		"wrong type":                    func(r map[string]any) { at(r, "motion")["durationMs"] = "250" },
+		"fractional duration":           func(r map[string]any) { at(r, "motion")["durationMs"] = 250.5 },
+		"missing primary fill":          func(r map[string]any) { delete(at(r, "color", "fill"), "primary") },
+		"web tint not hex":              func(r map[string]any) { at(r, "platform", "web", "light")["redTint"] = "pink" },
+		"surfaces list emptied":         func(r map[string]any) { at(r, "contrast", "surfaces")["light"] = []any{} },
+		"minimum below one":             func(r map[string]any) { at(r, "contrast")["minimum"] = 0.5 },
+		"path with relative command":    func(r map[string]any) { at(r, "mark")["plateOutline"] = "M8 2 l6 3 L8 8 Z" },
+		"unsupported version":           func(r map[string]any) { r["version"] = 2 },
+		"layers emptied":                func(r map[string]any) { at(r, "mark")["layers"] = []any{} },
+		"hole list as object":           func(r map[string]any) { at(r, "mark", "holes")["paused"] = map[string]any{} },
+		"easing y free but not numeric": func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, nil, 0, 1} },
 	} {
-		if mutated == source {
-			t.Fatalf("%s: mutation did not apply", name)
-		}
-		if _, err := ParseTokens([]byte(mutated)); err == nil {
+		if _, err := parseTokens(mutateTokens(t, change)); err == nil {
 			t.Errorf("%s: accepted invalid tokens", name)
 		}
 	}
-	if _, err := ParseTokens([]byte(source + "{}")); err == nil {
-		t.Error("accepted trailing data")
+	for name, data := range map[string]string{"trailing data": readTokens(t) + "{}", "not json": "{", "empty": ""} {
+		if _, err := parseTokens([]byte(data)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := parseTokens([]byte(readTokens(t))); err != nil {
+		t.Fatalf("committed tokens rejected: %v", err)
 	}
 }
 
 func TestTokensContrastGateRejectsLowContrast(t *testing.T) {
-	source := readTokens(t)
-	mutated := strings.Replace(source, `"light": "#8F4300"`, `"light": "#FFB34D"`, 1)
-	_, err := ParseTokens([]byte(mutated))
-	if err == nil || !strings.Contains(err.Error(), "light caution #FFB34D on #FFFFFF") {
-		t.Fatalf("low-contrast text color passed the gate: %v", err)
+	for name, item := range map[string]struct {
+		change func(map[string]any)
+		want   string
+	}{
+		"text on a surface": {func(r map[string]any) { at(r, "color", "text", "caution")["light"] = "#FFB34D" }, "light caution #FFB34D on #FFFFFF"},
+		"text on a tint":    {func(r map[string]any) { at(r, "platform", "web", "light")["blueTint"] = "#3377CC" }, "light link on blueTint"},
+		"destructive fill":  {func(r map[string]any) { at(r, "color", "fill", "destructive")["textOn"] = "#CCCCCC" }, "destructive textOn"},
+		"primary fill":      {func(r map[string]any) { at(r, "color", "fill", "primary")["dark"] = "#99BBEE" }, "dark primary textOn"},
+	} {
+		if _, err := parseTokens(mutateTokens(t, item.change)); err == nil || !strings.Contains(err.Error(), item.want) {
+			t.Errorf("%s: passed the gate or failed differently: %v", name, err)
+		}
 	}
-	mutated = strings.Replace(source, `"textOn": "#FFFFFF"`, `"textOn": "#CCCCCC"`, 1)
-	if _, err = ParseTokens([]byte(mutated)); err == nil || !strings.Contains(err.Error(), "destructive textOn") {
-		t.Fatalf("low-contrast fill passed the gate: %v", err)
-	}
-	if _, err = ParseTokens([]byte(source)); err != nil {
-		t.Fatalf("committed tokens fail their own gate: %v", err)
+}
+
+func TestParseMarkPath(t *testing.T) {
+	for data, ok := range map[string]bool{
+		"M2 8 L8 11 L14 8":       true,
+		"M8 2 L14 5 L8 8 L2 5 Z": true,
+		"M8 1.6 L14.6 5 Z":       true,
+		"m2 8 l6 3":              false, // lowercase (relative) commands
+		"M2 8 l6 3":              false,
+		"M2 8 L8 11 Z L14 8":     false, // Z not last
+		"L2 8 L8 11":             false, // missing M
+		"M2 8 M8 11":             false, // second M
+		"M2 8":                   false, // one point
+		"M2 8 L8":                false, // missing coordinate
+		"M2 8 L8 x":              false,
+		"M2 8 C8 11 9 9 14 8":    false, // curves
+		"M2 8 L1e2 3":            false,
+		"M2 8 L.5 3":             false,
+		"":                       false,
+	} {
+		if _, err := parseMarkPath(data); (err == nil) != ok {
+			t.Errorf("parseMarkPath(%q) error = %v, want ok = %v", data, err, ok)
+		}
 	}
 }
 
@@ -77,42 +169,77 @@ func TestTokensCheckMatchesCommittedFilesAndDetectsDrift(t *testing.T) {
 	if err := Tokens(root, true); err != nil {
 		t.Fatalf("fresh output is stale: %v", err)
 	}
-	path := filepath.Join(root, "remote", "static", "tokens.css")
-	if err := os.WriteFile(path, []byte("--red: #ff0000;\n"), 0o644); err != nil {
+	css := filepath.Join(root, "remote", "static", "tokens.css")
+	if err := os.WriteFile(css, []byte("--red: #ff0000;\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := Tokens(root, true); err == nil || !strings.Contains(err.Error(), "remote/static/tokens.css") {
 		t.Fatalf("hand edit was not reported: %v", err)
 	}
+	if err := Tokens(root, false); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(root, "design", "mark", "retired.svg")
+	if err := os.WriteFile(orphan, []byte("<svg/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Tokens(root, true); err == nil || !strings.Contains(err.Error(), "design/mark/retired.svg") {
+		t.Fatalf("stale mark SVG was not reported: %v", err)
+	}
+	if err := Tokens(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatal("generation left a stale mark SVG behind")
+	}
+}
+
+func wellFormed(t *testing.T, name string, data []byte) {
+	t.Helper()
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		if _, err := decoder.Token(); err == io.EOF {
+			return
+		} else if err != nil {
+			t.Fatalf("%s is not well formed: %v", name, err)
+		}
+	}
 }
 
 func TestTokensGoldenOutputs(t *testing.T) {
-	tokens, err := ParseTokens([]byte(readTokens(t)))
+	tokens, err := parseTokens([]byte(readTokens(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	files := tokens.tokenFiles()
 	for path, want := range map[string]string{
 		"remote/static/tokens.css":                 "    --red: #ffa29b;\n    --red-tint: #452a2a;",
-		"native/Components/Tokens.generated.swift": "static let linkDark = color(0x8CC2FF)",
-		"linux/data/tokens.css":                    "@define-color aq_caution_light #8F4300;",
-		"windows/AgentQueue/Themes/Tokens.xaml":    `<Color x:Key="AqCriticalColor">#FFFFA29B</Color>`,
-		"design/mark/attention.svg":                `d="M8 1.6 L14.6 5 L8 8.4 L1.4 5 Z M7.4 3.2 h1.2 v2.2 h-1.2 Z M7.4 6 h1.2 v1 h-1.2 Z" fill="currentColor" fill-rule="evenodd"`,
-		"design/mark/draining.svg":                 `stroke-linecap="butt" stroke-linejoin="round" stroke-dasharray="1.5 1.5"`,
+		"native/Components/Tokens.generated.swift": `"paused": State(plate: .solid, dashed: false, holes: pausedHoles)`,
+		"linux/data/tokens.css":                    "@define-color aq_secondary_text_light #525258;",
+		"windows/AgentQueue/Themes/Tokens.xaml":    `<StaticResource x:Key="AqSecondaryTextColor" ResourceKey="SystemColorWindowTextColor" />`,
+		"design/mark/attention.svg":                `<path d="M8 1.6 L14.6 5 L8 8.4 L1.4 5 Z M7.4 3.2 h1.2 v2.2 h-1.2 Z M7.4 6 h1.2 v1 h-1.2 Z" fill="#000000" fill-rule="evenodd" />`,
 	} {
 		if !strings.Contains(string(files[path]), want) {
 			t.Errorf("%s lacks %q", path, want)
 		}
 	}
-	if len(files) != 4+len(tokenStates) {
+	if len(files) != 4+len(tokens.states()) {
 		t.Errorf("generated %d files", len(files))
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(files["windows/AgentQueue/Themes/Tokens.xaml"]))
-	for {
-		if _, err := decoder.Token(); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatalf("XAML is not well formed: %v", err)
+	for path, data := range files {
+		if !strings.Contains(string(data), tokenHeader) {
+			t.Errorf("%s lacks the do-not-edit header", path)
 		}
+		if strings.HasSuffix(path, ".svg") || strings.HasSuffix(path, ".xaml") {
+			wellFormed(t, path, data)
+		}
+		if strings.HasSuffix(path, ".svg") && (strings.Contains(string(data), "stroke") || strings.Contains(string(data), "currentColor")) {
+			t.Errorf("%s keeps a stroke; symbolic icons are recolored by fill only", path)
+		}
+	}
+	// A dashed outline is several separate dashes, an idle one is not.
+	dashed := strings.Count(string(files["design/mark/draining.svg"]), "M")
+	if idle := strings.Count(string(files["design/mark/idle.svg"]), "M"); dashed <= idle {
+		t.Errorf("draining has %d subpaths, idle %d", dashed, idle)
 	}
 }
