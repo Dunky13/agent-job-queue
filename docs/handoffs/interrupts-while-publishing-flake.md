@@ -34,4 +34,5 @@ On any failure the fixture now records, before cleanup: the processes descended 
 
 - `TestSlowBootIdentityDoesNotBlockRequests`: a stubbed `sysctl` blocks while a request is served; no command runs with no lease; a failure is not cached and is retried; a lease needing an unknown boot is refused.
 - Not reproduced: the original failure did not recur in 40 sequential and 150 parallel runs (6 at a time, 24 CPU hogs, arm64, `-race`). The fix is argued from the code and the new test, not shown to remove the hosted failure.
-- Backend tests, `go vet` and `scripts/validate.sh`: see the PR for the results.
+- `go test -race -p 2 -parallel 2` over `Lease|RealDaemon|Drain|Hooks|SlowBoot|Lane` in `internal/backend`: passed (165 s). `gofmt -l` and `go vet`: clean.
+- `scripts/validate.sh` stopped at the Go vulnerability scan: the local Go 1.27.4 standard library has six known advisories fixed in 1.27.5 (unrelated to this change), so the steps after it did not run locally. Hosted CI is the evidence for those.
