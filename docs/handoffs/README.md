@@ -45,6 +45,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Learning measurement handoff](learning-measurement.md)
 - [Live installer job-start flake handoff](live-installer-job-start.md)
 - [Removal refused a healthy app as "unowned" (intermittent)](lock-holder-flake.md)
+- [Interrupts-while-publishing test missed its start deadline once (cause unproven)](interrupts-while-publishing-flake.md)
 - [Main CI: squash author recurrence](main-ci-squash-author-recurrence.md)
 - [Main and Homebrew CI recovery](main-homebrew-ci-recovery.md)
 - [Notarization stage record owned by Go](notarization-record.md)

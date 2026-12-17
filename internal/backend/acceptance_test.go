@@ -75,6 +75,35 @@ func fixtureUntil(t *testing.T, timeout time.Duration, predicate func() bool) {
 	}
 	t.Fatal("isolated queue condition did not become true before deadline")
 }
+
+// untilClientRuns waits like fixtureUntil, but a client that ends first fails the
+// test at once with what the job and its worker logged, instead of a bare deadline.
+func (f *daemonFixture) untilClientRuns(c *queueClient, timeout time.Duration, predicate func() bool) {
+	f.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if predicate() {
+			return
+		}
+		select {
+		case err := <-c.done:
+			f.t.Fatalf("caller ended before the condition held: %v out=%q err=%q logs=%q", err, c.out.String(), c.errors.String(), f.jobLogs())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	f.t.Fatalf("isolated queue condition did not become true before deadline; out=%q err=%q logs=%q", c.out.String(), c.errors.String(), f.jobLogs())
+}
+
+// jobLogs is what every job's worker wrote, including its own start failures.
+func (f *daemonFixture) jobLogs() string {
+	var all strings.Builder
+	paths, _ := filepath.Glob(filepath.Join(f.gate.State, "logs", "*.log"))
+	for _, path := range paths {
+		body, _ := os.ReadFile(path)
+		all.WriteString(filepath.Base(path) + ": " + string(body[:min(len(body), 2000)]) + "\n")
+	}
+	return all.String()
+}
 func daemonAcceptance(t *testing.T) *daemonFixture {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
@@ -363,7 +392,7 @@ func TestRealDaemonWorkerSurvivesInterruptsWhilePublishing(t *testing.T) {
 	f := daemonAcceptance(t)
 	client := f.launch("/bin/sh", "-c", `trap '' INT; echo $PPID > worker; while [ ! -f go ]; do sleep .01; done; exit 7`)
 	var worker int
-	fixtureUntil(t, 8*time.Second, func() bool {
+	f.untilClientRuns(client, 8*time.Second, func() bool {
 		body, err := os.ReadFile(filepath.Join(f.root, "worker"))
 		if err != nil {
 			return false
