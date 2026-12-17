@@ -128,8 +128,16 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 	if err != nil {
 		report.WriteString("ps: " + err.Error() + "\n")
 	}
-	report.WriteString("processes of the daemon and the clients:\n" + f.fixtureProcesses(string(listing)) + "\n")
+	report.WriteString("processes of the daemon and the clients:\n")
+	// Every group a daemon or client started, claimed or not: a worker the daemon
+	// launched but that has not claimed its row has no recorded group yet.
 	var groups []int
+	for _, row := range f.fixtureRows(string(listing)) {
+		report.WriteString(row.line + "\n")
+		if row.pgid > 1 && row.pgid != syscall.Getpgrp() {
+			groups = append(groups, row.pgid)
+		}
+	}
 	if store, err := openQueueStore(f.gate.State, false); err != nil {
 		report.WriteString("store: " + err.Error() + "\n")
 	} else {
@@ -140,7 +148,10 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 		for _, j := range jobs {
 			name, _, _ := TaskStatus(j.task)
 			report.WriteString("row " + strconv.Itoa(j.id) + ": " + j.phase + ", " + name + "\n")
-			if pgid, ok := integer(j.worker["pgid"]); ok && pgid > 1 {
+			// Workers of an earlier daemon were reparented; the record's identity says
+			// the group is still the one the row named before anything is killed.
+			if owned, err := VerifyGroupIdentity(j.worker); err == nil && owned {
+				pgid, _ := integer(j.worker["pgid"])
 				groups = append(groups, pgid)
 			}
 		}
@@ -169,10 +180,15 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 	return report.String()
 }
 
-// fixtureProcesses keeps the listing rows descended from the daemon or a client.
-func (f *daemonFixture) fixtureProcesses(listing string) string {
+type psRow struct {
+	pid, ppid, pgid int
+	line            string
+}
+
+// fixtureRows keeps the listing rows descended from the daemon or a client.
+func (f *daemonFixture) fixtureRows(listing string) []psRow {
 	parent := map[int]int{}
-	rows := map[int]string{}
+	rows := map[int]psRow{}
 	for _, line := range strings.Split(listing, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 {
@@ -180,22 +196,23 @@ func (f *daemonFixture) fixtureProcesses(listing string) string {
 		}
 		pid, _ := strconv.Atoi(fields[0])
 		ppid, _ := strconv.Atoi(fields[1])
-		parent[pid], rows[pid] = ppid, line
+		pgid, _ := strconv.Atoi(fields[2])
+		parent[pid], rows[pid] = ppid, psRow{pid, ppid, pgid, line}
 	}
 	roots := map[int]bool{f.daemon.Process.Pid: true}
 	for _, client := range f.clients {
 		roots[client.command.Process.Pid] = true
 	}
-	var kept strings.Builder
-	for pid, line := range rows {
+	var kept []psRow
+	for pid, row := range rows {
 		for at, hops := pid, 0; at > 1 && hops < 64; at, hops = parent[at], hops+1 {
 			if roots[at] {
-				kept.WriteString(line + "\n")
+				kept = append(kept, row)
 				break
 			}
 		}
 	}
-	return kept.String()
+	return kept
 }
 
 func daemonAcceptance(t *testing.T) *daemonFixture {

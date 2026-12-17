@@ -185,6 +185,7 @@ type queueDaemon struct {
 	ownerAlive map[int]bool
 	finished   map[int]bool
 	bootMu     sync.Mutex
+	bootFlight sync.Mutex // serialises resolveBoot; never held with d.mu
 	boot       string
 	bootFn     func() (string, error) // nil means BootIdentity
 	identity   queueProcessIdentity   // guarded by bootMu; zero until known
@@ -193,6 +194,8 @@ type queueDaemon struct {
 	serving     bool
 	pre         *queuePre // the running request's gathered results, under mu
 	rowVerdicts map[verdictKey]groupVerdict
+	// afterGather runs between a request's gather and its lock; tests land a change there.
+	afterGather func()
 	now         func() time.Time
 	reported    map[int]bool
 	logOutput   io.Writer
@@ -354,12 +357,7 @@ func ServeQueue(g *Gate) error {
 					e = errors.New("Unsupported queue protocol")
 				}
 				if e == nil {
-					pre := d.gather(req.Operation, req.Payload) // before d.mu
-					d.mu.Lock()
-					d.pre = pre
-					result, e = d.control(req.Operation, req.Payload)
-					d.pre = nil
-					d.mu.Unlock()
+					result, e = d.serveControl(req.Operation, req.Payload)
 				}
 				response := queueResponse{Version: 1, Result: result}
 				if e != nil {
@@ -510,6 +508,9 @@ func (d *queueDaemon) markCancelled(j queueJob) error {
 }
 
 func (d *queueDaemon) control(op string, p Object) (Object, error) {
+	if d.serving {
+		return d.controlOnce(op, p) // serveControl retries, gathering again each time
+	}
 	for range 8 {
 		value, e := d.controlOnce(op, p)
 		if !errors.Is(e, errQueueChanged) {

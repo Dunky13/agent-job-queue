@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -766,5 +767,56 @@ func TestServingLeaseAcquireNeedsItsGatheredOwner(t *testing.T) {
 	d.pre = d.gather("lease-acquire", payload)
 	if _, err := d.control("lease-acquire", payload); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The owner check never runs a command itself: with the boot identity unknown it
+// refuses, names why, keeps every lease held and never calls the resolver.
+func TestOwnerCheckWithUnknownBootRefusesAndKeepsLeasesHeld(t *testing.T) {
+	d, _ := laneDaemon(t, 1, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
+	owner := exec.Command("/bin/sleep", "60")
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = owner.Process.Kill(); _ = owner.Wait() })
+	held := acquireTestLease(t, d, "qa", Object{"ownerPid": owner.Process.Pid})
+	d.bootMu.Lock()
+	d.boot = ""
+	d.bootMu.Unlock()
+	d.bootFn = func() (string, error) {
+		t.Error("checkLeaseOwners ran the boot identity command")
+		return "", errors.New("must not run")
+	}
+	err := d.checkLeaseOwners()
+	if err == nil || !strings.Contains(err.Error(), "Boot identity is not known yet") {
+		t.Fatalf("an unknown boot identity must refuse and say why: %v", err)
+	}
+	requireLeaseState(t, d, held, "held")
+}
+
+// The controller's start recheck reads the scheduling view under d.mu, so it must
+// use the cached boot identity and refuse while it is unknown.
+func TestStartRecheckNeverRunsTheBootCommandUnderTheLock(t *testing.T) {
+	d, _ := laneDaemon(t, 2, map[string]string{"devices": `{"schemaVersion":1,"name":"devices","lanes":[
+  {"name":"inside","concurrency":1,"reservation":{"memoryMiB":6144}},
+  {"name":"outside","concurrency":1,"sharesLimit":false,"reservation":{"memoryMiB":4096}}]}`})
+	if e := WritePrivate(filepath.Join(d.g.State, "scheduling.json"), Object{"mode": "adaptive", "generation": "fixture-generation"}); e != nil {
+		t.Fatal(e)
+	}
+	publishSchedulerFixture(t, d.g, fixtureResourceHost(), 0)
+	outside := acquireTestLease(t, d, "outside", nil)
+	id, _ := integer(outside["id"])
+	d.bootMu.Lock()
+	d.boot = ""
+	d.bootMu.Unlock()
+	d.bootFn = func() (string, error) {
+		t.Error("the start recheck ran the boot identity command")
+		return "", errors.New("must not run")
+	}
+	if _, e := d.control("start", Object{"id": id, "recheck": true}); e == nil || !strings.Contains(e.Error(), "Boot identity is not known yet") {
+		t.Fatalf("a recheck with an unknown boot identity must refuse: %v", e)
+	}
+	if state := text(leaseState(t, d, outside)["state"]); state != "queued" {
+		t.Fatalf("the refused lease changed state: %s", state)
 	}
 }

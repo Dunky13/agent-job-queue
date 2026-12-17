@@ -8,8 +8,10 @@ import (
 // lock may run a command (ps, sysctl): a slow one stalls submission and launch.
 // A request therefore gathers what it needs from the process table first
 // (gather), outside the lock, and the locked code only consumes the result. While
-// serving, a result that is missing refuses the request; nothing is decided on
-// unverified ownership. Direct calls, as tests make, run the check inline.
+// serving, a result that is missing refuses the request and nothing is decided on
+// unverified ownership; serveControl then gathers again before each retry, so the
+// caller's retry sees the row as it is now. Direct calls, as tests make, run the
+// check inline, and the scheduling view uses the cached boot identity either way.
 
 type groupVerdict struct {
 	owned bool
@@ -88,7 +90,8 @@ func (d *queueDaemon) workerVerdict(j queueJob) (bool, error) {
 			return v.owned, v.err
 		}
 	}
-	// The row changed after the request read it. Nothing is signalled; the caller retries.
+	// The row changed after the request gathered. Nothing is signalled; serveControl
+	// gathers again against the row as it is now.
 	return false, errQueueChanged
 }
 
@@ -172,4 +175,25 @@ func (d *queueDaemon) rowVerdict(j queueJob) (verdict groupVerdict, ok bool) {
 	}
 	verdict, ok = d.rowVerdicts[verdictKeyOf(j)]
 	return verdict, ok
+}
+
+// serveControl is how the socket serves a request. controlOnce reports
+// errQueueChanged when a row moved under it; the retry gathers again before each
+// relock, because what was gathered describes the row as it was then.
+func (d *queueDaemon) serveControl(op string, p Object) (Object, error) {
+	for range 8 {
+		pre := d.gather(op, p)
+		if d.afterGather != nil {
+			d.afterGather()
+		}
+		d.mu.Lock()
+		d.pre = pre
+		result, e := d.controlOnce(op, p)
+		d.pre = nil
+		d.mu.Unlock()
+		if !errors.Is(e, errQueueChanged) {
+			return result, e
+		}
+	}
+	return nil, errQueueChanged
 }

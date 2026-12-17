@@ -344,6 +344,12 @@ func (d *queueDaemon) resolveBoot() (string, error) {
 	if boot, err := d.knownBoot(); err == nil {
 		return boot, nil
 	}
+	// One sysctl at a time: concurrent callers wait for it and share its result.
+	d.bootFlight.Lock()
+	defer d.bootFlight.Unlock()
+	if boot, err := d.knownBoot(); err == nil {
+		return boot, nil
+	}
 	resolve := d.bootFn
 	if resolve == nil {
 		resolve = BootIdentity
@@ -499,7 +505,7 @@ func (d *queueDaemon) leaseStillFits(j queueJob) error {
 	if memory+cpu == 0 {
 		return nil
 	}
-	state, err := SchedulingView(d.g)
+	state, err := schedulingViewBoot(d.g, d.knownBoot) // never runs a command under d.mu
 	if err != nil {
 		return err
 	}
