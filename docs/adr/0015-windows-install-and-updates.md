@@ -76,7 +76,7 @@ These follow from the decisions above and from D1 to D3; they are implementation
 - **WinSparkle.** Correct trust model, but its dialogs are not Fluent.
 - **MSIX and App Installer.** OS-managed updates, but package identity virtualizes state the CLI must share, and `unvirtualizedResources` is a restricted capability.
 - **In-place overwrite with Restart Manager.** Closes running `agent-heavy run` processes and their callers on every update.
-- **Side-by-side build directories behind stable launchers.** Also keeps running wrappers alive, but every launcher needs its own kill-on-close Job Object, console and exit-code pass-through and elevation through that job, and changing paths disturb the firewall rule. Renaming before copying keeps one set of paths with none of that.
+- **Side-by-side build directories behind stable launchers.** Also keeps running wrappers alive, but every launcher needs its own kill-on-close Job Object, console and exit-code pass-through and elevation through that Job Object, and changing paths disturb the firewall rule. Renaming before copying keeps one set of paths with none of that.
 - **Shared Ed25519 key with macOS.** One secret fewer, but one leak would compromise both platforms.
 - **Azure Artifact Signing.** Not available to an individual in the Netherlands.
 - **Microsoft Store.** Not pursued, for the same packaging reasons as MSIX.
