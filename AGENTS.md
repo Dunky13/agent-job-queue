@@ -23,6 +23,7 @@ The code keeps older names where the product vocabulary in [GLOSSARY.md](GLOSSAR
 | Variant | variant |
 | Run | run |
 | Harness | runner |
+| Shell (a platform's desktop app) | the app per platform: `native/` on macOS; `native/Shell` is only its app-level code |
 
 ## Where code lives
 
@@ -35,3 +36,4 @@ The code keeps older names where the product vocabulary in [GLOSSARY.md](GLOSSAR
 - `native/`: the menu bar app in Swift, one directory per area: `Shell` (app delegate, main window, supervisor), `Components` (shared tokens and views), `Client`, `Queue`, `Learning`, `System`, `Settings`, `MenuBar`, `Setup`, `Updates` and `Assist`. `native/tests/fixtures`: Go-generated API fixtures.
 - `internal/census`, `internal/lifeline`: process identity and lifetime checks that keep fail-closed ownership.
 - `docs/`: guides, ADRs (`docs/adr`) and specs (`docs/specs`).
+- `design/`: `tokens.json`, the design tokens every shell and the dashboard share ([cross-platform desktop spec](docs/specs/cross-platform-desktop.md#3-design-tokens)).
