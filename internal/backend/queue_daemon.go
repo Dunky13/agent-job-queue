@@ -616,35 +616,19 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 			return nil, e
 		}
 		return d.snapshot(queueActiveJobs)
+	case "move":
+		if name != "Queued" && name != "Stashed" {
+			return nil, errors.New("Only queued jobs can be reordered")
+		}
+		return d.moveWaiting(j, p)
 	case "priority", "next", "last":
 		if name != "Queued" && name != "Stashed" {
 			return nil, errors.New("Only queued jobs can be reordered")
 		}
-		priority, valid := integer(p["priority"])
 		if op != "priority" {
-			jobs, e := d.store.jobs()
-			if e != nil {
-				return nil, e
-			}
-			values := []int{}
-			for _, candidate := range jobs {
-				state, _, e := TaskStatus(candidate.task)
-				if e != nil {
-					return nil, e
-				}
-				// Reordering stays within the item's own lane.
-				if (state == "Queued" || state == "Stashed") && taskLane(candidate.task) == taskLane(j.task) {
-					v, _ := integer(candidate.task["priority"])
-					values = append(values, v)
-				}
-			}
-			sort.Ints(values)
-			priority = values[0] - 1
-			if op == "next" {
-				priority = values[len(values)-1] + 1
-			}
-			valid = true
+			return d.reorderEnd(j, op == "next")
 		}
+		priority, valid := integer(p["priority"])
 		if !valid {
 			return nil, errors.New("Invalid priority")
 		}

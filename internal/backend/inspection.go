@@ -756,6 +756,27 @@ func Reorder(g *Gate, id int, action string, priority int) (int, error) {
 	}
 	return n, nil
 }
+
+// Move places a waiting job or lease directly before or after another waiting
+// item of its lane, in one daemon operation, and returns its new priority.
+func Move(g *Gate, id, target int, after bool) (int, error) {
+	if id < 0 || target < 0 {
+		return 0, errors.New("Task ID must be nonnegative")
+	}
+	position := "before"
+	if after {
+		position = "after"
+	}
+	result, e := g.QueueControl("move", Object{"id": id, "target": target, "position": position})
+	if e != nil {
+		return 0, e
+	}
+	n, ok := integer(result["priority"])
+	if !ok {
+		return 0, errors.New("Invalid acknowledged priority")
+	}
+	return n, nil
+}
 func (g *Gate) LogPathFromTask(id int, task Object) string {
 	if path := text(task["logPath"]); path != "" {
 		return path

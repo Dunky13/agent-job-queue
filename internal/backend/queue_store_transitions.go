@@ -146,6 +146,38 @@ func (s *queueStore) saveTask(j queueJob) error {
 	return s.swapJob(j, errQueueChanged, "UPDATE queue_jobs SET task=? WHERE id=? AND token=? AND attempt=? AND phase=?", data, j.id, j.token, j.attempt, j.phase)
 }
 
+// saveTasks writes several rows' task fields in one transaction, with saveTask's
+// guards for each. Any failure rolls every row back, so a reader and a retried
+// operation never see half of a reorder.
+func (s *queueStore) saveTasks(jobs []queueJob) error {
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	for _, j := range jobs {
+		if e = queueJobAgreement(j); e != nil {
+			return e
+		}
+		data, e := queueJSON(j.task)
+		if e != nil {
+			return e
+		}
+		result, e := tx.Exec("UPDATE queue_jobs SET task=? WHERE id=? AND token=? AND attempt=? AND phase=?", data, j.id, j.token, j.attempt, j.phase)
+		if e != nil {
+			return e
+		}
+		n, e := result.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n != 1 {
+			return errQueueChanged
+		}
+	}
+	return tx.Commit()
+}
+
 // setWaiting moves a queued command between Queued and Stashed. A lease cannot
 // be stashed: it has no resource admission to wait for.
 func (s *queueStore) setWaiting(j queueJob, stashed bool) error {

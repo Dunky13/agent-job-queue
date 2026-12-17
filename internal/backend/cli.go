@@ -26,6 +26,7 @@ const usage = `Usage: agent-heavy <command>
   daemon
   wait JOB_ID
   cancel|logs|start|next|last JOB_ID
+  move JOB_ID --before|--after TARGET_ID
   priority JOB_ID PRIORITY
   limit COUNT
   scheduling fixed|adaptive
@@ -121,7 +122,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -322,6 +323,31 @@ func dispatch(g *Gate, args []string) (int, error) {
 		return 0, AssistMain(g, rest, os.Stdout)
 	case "settings":
 		return 0, SettingsMain(g, rest, os.Stdout)
+	case "move":
+		moveUsage := usageError("Usage: agent-heavy move JOB_ID --before|--after TARGET_ID")
+		if len(rest) != 3 || (rest[1] != "--before" && rest[1] != "--after") {
+			return 125, moveUsage
+		}
+		id, err := argumentInt(rest[0])
+		if err != nil {
+			return 125, err
+		}
+		target, err := argumentInt(rest[2])
+		if err != nil {
+			return 125, err
+		}
+		if id < 0 || target < 0 {
+			return 125, usageError("Task ID must be nonnegative")
+		}
+		priority, err := Move(g, id, target, rest[1] == "--after")
+		// The app installs a new CLI in place while an older daemon may still run.
+		if err != nil && strings.Contains(err.Error(), "Unknown queue operation") {
+			err = fmt.Errorf("%w (the running queue daemon predates move: update agent-heavy and restart the queue)", err)
+		}
+		if err == nil {
+			fmt.Printf("agent-heavy: job %d priority %d\n", id, priority)
+		}
+		return 0, err
 	case "priority":
 		if len(rest) != 2 {
 			return 125, usageError("Usage: agent-heavy priority JOB_ID PRIORITY")

@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/queueorder"
 	"github.com/Dunky13/agent-job-queue/internal/remote"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
@@ -158,26 +159,54 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			job.CanCancel = false
 			job.CanReorder = false
 		case "next", "last":
-			waiting := make([]*wire.Job, 0)
-			if arguments[0] == "next" {
-				waiting = append(waiting, job)
-			}
-			for other := range q.jobs {
-				if other != index && q.jobs[other].State == "queued" {
-					waiting = append(waiting, &q.jobs[other])
-				}
-			}
-			if arguments[0] == "last" {
-				waiting = append(waiting, job)
-			}
-			for position, candidate := range waiting {
-				candidate.QueuePosition = new(position + 1)
+			if err := q.reorder(id, arguments[0] == "next"); err != nil {
+				return nil, err
 			}
 		default:
 			return nil, errors.New("Unknown fixture queue action")
 		}
 	}
 	return map[string]any{"ok": true}, nil
+}
+
+// reorder moves a waiting job to the front or end of the fixture's one lane
+// with the daemon's own planner, then ranks the waiting jobs as the daemon does.
+func (q *fakeQueue) reorder(id int, front bool) error {
+	waiting := []*wire.Job{}
+	for index := range q.jobs {
+		if q.jobs[index].State == "queued" {
+			waiting = append(waiting, &q.jobs[index])
+		}
+	}
+	rank := func() {
+		slices.SortFunc(waiting, func(a, b *wire.Job) int {
+			if a.Priority != b.Priority {
+				return b.Priority - a.Priority
+			}
+			return a.ID - b.ID
+		})
+		for position, job := range waiting {
+			job.QueuePosition = new(position + 1)
+		}
+	}
+	rank()
+	priority := map[int]int64{}
+	ids := make([]int, len(waiting))
+	for index, job := range waiting {
+		priority[job.ID] = int64(job.Priority)
+		ids[index] = job.ID
+	}
+	changes, err := queueorder.PlanEnd(ids, id, front, priority)
+	if err != nil {
+		return err
+	}
+	for _, job := range waiting {
+		if value, ok := changes[job.ID]; ok {
+			job.Priority = int(value)
+		}
+	}
+	rank()
+	return nil
 }
 
 // statusObject gives the controller interface the same plain JSON values a real

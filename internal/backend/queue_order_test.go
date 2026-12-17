@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestRealDaemonReorderingPreservesTiesAndRejectsOverflow(t *testing.T) {
+func TestRealDaemonReorderingPreservesTiesAndHandlesLimits(t *testing.T) {
 	f := daemonAcceptance(t)
 	first := f.launch("/bin/sh", "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")
 	fixtureUntil(t, 8*time.Second, func() bool {
@@ -41,8 +41,9 @@ func TestRealDaemonReorderingPreservesTiesAndRejectsOverflow(t *testing.T) {
 	if _, err := Reorder(f.gate, aID, "priority", math.MaxInt32); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Reorder(f.gate, cID, "next", 0); err == nil {
-		t.Fatal("next overflow changed the queue")
+	// A sits at the ceiling: next shifts it down instead of overflowing.
+	if priority, err := Reorder(f.gate, cID, "next", 0); err != nil || priority != math.MaxInt32 {
+		t.Fatal("next did not move C ahead of a job at the ceiling", priority, err)
 	}
 	if _, err := Reorder(f.gate, aID, "priority", 0); err != nil {
 		t.Fatal(err)
@@ -50,8 +51,9 @@ func TestRealDaemonReorderingPreservesTiesAndRejectsOverflow(t *testing.T) {
 	if _, err := Reorder(f.gate, bID, "priority", math.MinInt32); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Reorder(f.gate, cID, "last", 0); err == nil {
-		t.Fatal("last overflow changed the queue")
+	// B sits at the floor: last ties behind it (C has the higher job ID).
+	if priority, err := Reorder(f.gate, cID, "last", 0); err != nil || priority != math.MinInt32 {
+		t.Fatal("last did not move C behind a job at the floor", priority, err)
 	}
 	if _, err := Reorder(f.gate, bID, "priority", -1); err != nil {
 		t.Fatal(err)
@@ -60,11 +62,11 @@ func TestRealDaemonReorderingPreservesTiesAndRejectsOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.wait(t, 0)
-	for _, client := range []*queueClient{c, a, d, b} {
+	for _, client := range []*queueClient{a, d, b, c} {
 		client.wait(t, 0)
 	}
 	order, err := os.ReadFile(orderPath)
-	if err != nil || string(order) != "C\nA\nD\nB\n" {
-		t.Fatalf("priority, tie order or overflow rejection changed execution: %q %v", order, err)
+	if err != nil || string(order) != "A\nD\nB\nC\n" {
+		t.Fatalf("priority, tie order or limit handling changed execution: %q %v", order, err)
 	}
 }

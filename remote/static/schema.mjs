@@ -99,6 +99,15 @@ export const errorSchema = z.object({ error: z.string().min(1).max(4096) });
 export const logSchema = z.object({ output: z.string().max(262144), truncated: z.boolean() });
 export const waiting = (job) => ["queued", "waiting", "stashed"].includes(job.state);
 export const running = (job) => ["running", "starting", "cancelling", "paused", "held"].includes(job.state);
+// Whether a waiting job already heads ("next") or ends ("last") its lane, so moving it changes nothing.
+// Order is the daemon's: priority descending, then job ID, among the lane's waiting items.
+export function atLaneEnd(job, jobs, action) {
+  if (!waiting(job) || (action !== "next" && action !== "last")) return false;
+  const ahead = (other, subject) => other.priority > subject.priority || (other.priority === subject.priority && other.id < subject.id);
+  const peers = jobs.filter((other) => other.id !== job.id && waiting(other) && (other.lane ?? "default") === (job.lane ?? "default"));
+  return !peers.some((other) => (action === "next" ? ahead(other, job) : ahead(job, other)));
+}
+
 export function eligible(job, action) {
   if (!job) return false;
   if (action === "start") return job.canStart && waiting(job);
