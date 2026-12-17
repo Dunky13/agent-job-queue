@@ -135,6 +135,9 @@ func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, erro
 			if suffix == "" || st.Nlink != 0 || attempt == 2 {
 				return errors.New("Unsafe queue database or sidecar; work is held")
 			}
+			// Linux drops the link count before it unhashes the name, so give
+			// the unlinking thread a moment instead of rereading inside that gap.
+			time.Sleep(time.Millisecond)
 		}
 	}
 	return nil
