@@ -12,7 +12,7 @@ enum QueueBrand {
     static func image(_ mark: Mark = .running, height: CGFloat = 16) -> NSImage {
         // AppKit may draw an image on any thread.
         let image = NSImage(size: NSSize(width: height, height: height), flipped: true) { @Sendable _ in
-            draw(mark, scale: height / 16)
+            draw(mark, scale: height / Tokens.Mark.grid)
             return true
         }
         image.isTemplate = true
@@ -28,31 +28,29 @@ enum QueueBrand {
             points.dropFirst().forEach(path.line(to:))
             if closed { path.close() }
             path.transform(using: transform)
-            path.lineWidth = 1.5 * scale
+            path.lineWidth = Tokens.Mark.strokeWidth * scale
             // Round caps would close the gaps of a dash, so the dashed plate uses butt caps.
             path.lineCapStyle = dashed ? .butt : .round
             path.lineJoinStyle = .round
-            if dashed { path.setLineDash([1.5 * scale, 1.5 * scale], count: 2, phase: 0) }
+            if dashed { path.setLineDash(Tokens.Mark.dash.map { $0 * scale }, count: 2, phase: 0) }
             path.stroke()
         }
         color.set()
-        stroked([NSPoint(x: 2, y: 8), NSPoint(x: 8, y: 11), NSPoint(x: 14, y: 8)], closed: false)
-        stroked([NSPoint(x: 2, y: 11), NSPoint(x: 8, y: 14), NSPoint(x: 14, y: 11)], closed: false)
+        Tokens.Mark.layers.forEach { stroked($0, closed: false) }
         switch mark {
         case .idle, .draining:
             // Outlined while nothing runs; dashed while intake closes.
-            stroked([NSPoint(x: 8, y: 2), NSPoint(x: 14, y: 5), NSPoint(x: 8, y: 8), NSPoint(x: 2, y: 5)], closed: true, dashed: mark == .draining)
+            stroked(Tokens.Mark.plateOutline, closed: true, dashed: mark == .draining)
         case .running, .paused, .attention:
             let plate = NSBezierPath()
             plate.windingRule = .evenOdd
-            plate.move(to: NSPoint(x: 8, y: 1.6))
-            [NSPoint(x: 14.6, y: 5), NSPoint(x: 8, y: 8.4), NSPoint(x: 1.4, y: 5)].forEach(plate.line(to:))
+            plate.move(to: Tokens.Mark.plateSolid[0])
+            Tokens.Mark.plateSolid.dropFirst().forEach(plate.line(to:))
             plate.close()
             // Even-odd fill cuts these out of the plate.
             let holes: [NSRect] = switch mark {
-            // Bars and gap of 1.2 points stay apart even on a 1x display.
-            case .paused: [NSRect(x: 6.2, y: 3.5, width: 1.2, height: 3), NSRect(x: 8.6, y: 3.5, width: 1.2, height: 3)]
-            case .attention: [NSRect(x: 7.4, y: 3.2, width: 1.2, height: 2.2), NSRect(x: 7.4, y: 6, width: 1.2, height: 1)]
+            case .paused: Tokens.Mark.pausedHoles
+            case .attention: Tokens.Mark.attentionHoles
             default: []
             }
             holes.forEach { plate.appendRect($0) }

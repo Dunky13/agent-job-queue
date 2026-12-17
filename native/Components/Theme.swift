@@ -1,39 +1,33 @@
 import AppKit
 import SwiftUI
 
-/// The layout tokens every surface shares. The dashboard defines the same values as CSS custom properties.
+/// The shared tokens every surface uses, read from `Tokens` (generated from design/tokens.json).
 enum Theme {
-    static let space1: CGFloat = 4
-    static let space2: CGFloat = 8
-    static let space3: CGFloat = 12
-    static let space4: CGFloat = 16
-    static let space5: CGFloat = 24
-    static let radiusS: CGFloat = 6
-    static let radiusM: CGFloat = 10
+    static let space1 = Tokens.space1
+    static let space2 = Tokens.space2
+    static let space3 = Tokens.space3
+    static let space4 = Tokens.space4
+    static let space5 = Tokens.space5
+    static let radiusS = Tokens.radiusS
+    static let radiusM = Tokens.radiusM
     /// The menu bar panel's width.
-    static let panelWidth: CGFloat = 360
+    static let panelWidth = Tokens.panelWidth
     /// The widest a System or Settings page's content grows, so lines stay readable in a wide window.
-    static let contentWidth: CGFloat = 720
+    static let contentWidth = Tokens.contentWidth
 
-    /// Status colours for text: the system colours in dark mode, darker shades in light mode so small
-    /// text keeps at least 4.5:1 on the window and on the light panel material.
-    // Dark values keep 4.5:1 on the dark window, the opaque panel and their hover and selection fills.
-    static let green = adaptive(light: NSColor(srgbRed: 0.0, green: 0.42, blue: 0.13, alpha: 1),
-                                dark: NSColor(srgbRed: 0.40, green: 0.88, blue: 0.48, alpha: 1))
-    // Light orange measured 4.0:1 on the selection fill at 0.62/0.29; this shade keeps 4.5:1 on it, cards and the inspector.
-    static let orange = adaptive(light: NSColor(srgbRed: 0.56, green: 0.26, blue: 0.0, alpha: 1),
-                                 dark: NSColor(srgbRed: 1.0, green: 0.70, blue: 0.30, alpha: 1))
-    static let red = adaptive(light: NSColor(srgbRed: 0.72, green: 0.07, blue: 0.07, alpha: 1),
-                              dark: NSColor(srgbRed: 1.0, green: 0.58, blue: 0.55, alpha: 1))
+    /// Status colours for text: each keeps at least 4.5:1 on every reference surface (the contrast gate in tokens.json).
+    static let green = adaptive(light: Tokens.positiveLight, dark: Tokens.positiveDark)
+    static let orange = adaptive(light: Tokens.cautionLight, dark: Tokens.cautionDark)
+    static let red = adaptive(light: Tokens.criticalLight, dark: Tokens.criticalDark)
 
     /// Secondary text: darker than the system's in light mode and lighter in dark mode, for 4.5:1 on hover and chip fills.
     static let secondary = Color(nsColor: secondaryLabel)
     /// The same secondary text colour for AppKit labels.
-    static let secondaryLabel = adaptiveColor(light: NSColor(white: 0.32, alpha: 1), dark: NSColor(white: 0.74, alpha: 1))
-    /// Link text: the system link blue measured 3.8:1 on light cards, so light mode uses a darker blue.
-    static let link = Color(nsColor: adaptiveColor(light: NSColor(srgbRed: 0.0, green: 0.30, blue: 0.72, alpha: 1), dark: .linkColor))
+    static let secondaryLabel = adaptiveColor(light: Tokens.secondaryTextLight, dark: Tokens.secondaryTextDark)
+    /// Link text: the system link blue measured 3.8:1 on light cards, so both appearances use the token blue.
+    static let link = adaptive(light: Tokens.linkLight, dark: Tokens.linkDark)
     /// A prominent destructive button's fill: white text on it keeps 4.5:1 in both appearances.
-    static let destructiveFill = Color(nsColor: NSColor(srgbRed: 0.72, green: 0.07, blue: 0.07, alpha: 1))
+    static let destructiveFill = adaptive(light: Tokens.destructiveFillLight, dark: Tokens.destructiveFillDark)
 
     private static func adaptive(light: NSColor, dark: NSColor) -> Color { Color(nsColor: adaptiveColor(light: light, dark: dark)) }
     private static func adaptiveColor(light: NSColor, dark: NSColor) -> NSColor {
@@ -41,7 +35,7 @@ enum Theme {
     }
 
     /// The one spring the app animates with; none under Reduce Motion.
-    static func motion(reduceMotion: Bool) -> Animation? { reduceMotion ? nil : .snappy(duration: 0.25) }
+    static func motion(reduceMotion: Bool) -> Animation? { reduceMotion ? nil : .snappy(duration: Tokens.motionDuration) }
 
     /// The fill of a hovered or selected row.
     static func rowFill(hovering: Bool, selected: Bool) -> some ShapeStyle {
