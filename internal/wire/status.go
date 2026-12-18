@@ -170,6 +170,9 @@ type Scheduler struct {
 	Available         bool   `json:"available"`
 	Brake             *Brake `json:"brake"`
 	FloorOverHeadroom bool   `json:"floorOverHeadroom"`
+	// Headroom is what the capacity meters mark as kept free; it is absent while
+	// the host is unmeasured.
+	Headroom *Headroom `json:"headroom,omitempty"`
 	// Hogs is omitted unless the Mac is short of resources; an empty list then
 	// means no app is large enough to name.
 	Hogs []Hog  `json:"hogs,omitzero"`
@@ -184,6 +187,15 @@ type Scheduler struct {
 	Reason           string  `json:"reason"`
 	Summary          string  `json:"summary"`
 	UpdatedAt        *string `json:"updatedAt"`
+}
+
+// Headroom is the share of memory and CPU kept free, as the meters mark it. The
+// memory share is the operator's, at least the controller's minimum.
+type Headroom struct {
+	CPULabel    string  `json:"cpuLabel"`
+	CPUShare    float64 `json:"cpuShare"`
+	MemoryLabel string  `json:"memoryLabel"`
+	MemoryShare float64 `json:"memoryShare"`
 }
 
 // Note is one word beside the status pill, with the sentence that explains it.

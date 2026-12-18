@@ -105,11 +105,13 @@ type LearningRules struct {
 	MaxCPUCores         int    `json:"maxCpuCores"`
 	MaxLabelLength      int    `json:"maxLabelLength"`
 	MaxMemoryBytes      int64  `json:"maxMemoryBytes"`
+	MaxSearchLength     int    `json:"maxSearchLength"`
 	MaxSelection        int    `json:"maxSelection"`
 	MemoryInvalid       string `json:"memoryInvalid"`
 	MemoryNumberInvalid string `json:"memoryNumberInvalid"`
 	NeedDestination     string `json:"needDestination"`
 	NeedOther           string `json:"needOther"`
+	SearchInvalid       string `json:"searchInvalid"`
 	SelectionChanged    string `json:"selectionChanged"`
 	SelectionStale      string `json:"selectionStale"`
 	TooMany             string `json:"tooMany"`

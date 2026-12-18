@@ -189,13 +189,15 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     var notes: [SchedulerNote] = []
     /// The over-headroom notice in numbers; nil while the floor leaves the headroom free.
     var overHeadroomText: String? = nil
+    /// What the capacity meters mark as kept free; nil while the host is unmeasured.
+    var headroom: SchedulerHeadroom? = nil
     /// The mode and whether the resource monitoring is active.
     var summary: String = ""
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
         // Acquisition timestamps do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
             && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom && lhs.overHeadroom == rhs.overHeadroom
-            && lhs.hogs == rhs.hogs && lhs.notes == rhs.notes && lhs.overHeadroomText == rhs.overHeadroomText && lhs.summary == rhs.summary
+            && lhs.hogs == rhs.hogs && lhs.notes == rhs.notes && lhs.headroom == rhs.headroom && lhs.overHeadroomText == rhs.overHeadroomText && lhs.summary == rhs.summary
     }
 }
 
@@ -238,6 +240,13 @@ struct QueueActionResult: Codable, Sendable { let message: String }
 struct QueueBrake: Codable, Sendable, Equatable {
     let engaged: Bool
     let reason: String
+}
+
+struct SchedulerHeadroom: Codable, Sendable, Equatable {
+    let cpuLabel: String
+    let cpuShare: Double
+    let memoryLabel: String
+    let memoryShare: Double
 }
 
 struct SchedulerNote: Codable, Sendable, Equatable {

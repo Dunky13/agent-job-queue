@@ -31,11 +31,13 @@ struct LearningRules: Codable, Sendable, Equatable {
     let maxCpuCores: Int
     let maxLabelLength: Int
     let maxMemoryBytes: Int64
+    let maxSearchLength: Int
     let maxSelection: Int
     let memoryInvalid: String
     let memoryNumberInvalid: String
     let needDestination: String
     let needOther: String
+    let searchInvalid: String
     let selectionChanged: String
     let selectionStale: String
     let tooMany: String
@@ -494,8 +496,8 @@ final class LearningStore: ObservableObject {
     func loadMembers(offset: Int = 0) -> Task<Void, Never>? {
         guard !isMutating, !isLoading, !isDetailLoading, !isMemberPageLoading, let detail else { return nil }
         let query = memberQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard query.count <= 120, !query.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
-            memberError = "Search with up to 120 printable characters."
+        guard query.count <= detail.rules.maxSearchLength, !query.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            memberError = detail.rules.searchInvalid
             return nil
         }
         let previous = memberTask

@@ -32,14 +32,13 @@ struct SystemSection: View {
                 let queueMemory = Double(running.reduce(Int64(0)) { $0 + $1.memoryBytes })
                 let used = Double(host.totalMemoryBytes - host.availableMemoryBytes)
                 CapacityMeter(title: "Memory", queue: queueMemory / total, other: max(used - queueMemory, 0) / total,
-                    headroom: settings.settings.map { (memoryHeadroomLabel(percent: $0.memory, total: host.totalMemoryBytes),
-                                                       memoryHeadroomShare(percent: $0.memory, total: host.totalMemoryBytes)) },
+                    headroom: scheduler.headroom.map { ($0.memoryLabel, $0.memoryShare) },
                     legend: "Queue jobs \(resourceBytes(Int64(queueMemory))) · other apps \(resourceBytes(Int64(max(used - queueMemory, 0)))) · \(resourceBytes(host.availableMemoryBytes)) free of \(resourceBytes(host.totalMemoryBytes))",
                     state: pressureWords(host.memoryPressure))
                 let cores = Double(max(host.cpuCores, 1))
                 let queueCPU = running.reduce(0) { $0 + $1.cpuCores }
                 CapacityMeter(title: "CPU", queue: queueCPU / cores, other: max(host.cpuBusyCores - queueCPU, 0) / cores,
-                    headroom: settings.settings.map { ("Headroom \($0.cpu)%", Double($0.cpu) / 100) },
+                    headroom: scheduler.headroom.map { ($0.cpuLabel, $0.cpuShare) },
                     legend: "Queue jobs \(resourceCores(queueCPU)) · other apps \(resourceCores(max(host.cpuBusyCores - queueCPU, 0))) · \(host.cpuCores) cores",
                     state: nil)
                 swap(scheduler)

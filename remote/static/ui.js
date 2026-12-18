@@ -46,11 +46,6 @@ export const toneClass = (tone) => ({ positive: "green", caution: "orange", crit
 export const moreWaitingText = (hidden) => `Show ${hidden} more waiting`;
 /** The app using the most, as the meters' caption names it. */
 export const topAppText = (hog) => `Using the most: ${hog.name} ${bytes(hog.memoryBytes)}`;
-/** The share of memory the controller keeps free: the operator's headroom, at least 1 GiB. */
-export const memoryHeadroomShare = (percent, total) => Math.max(percent / 100, gib / total);
-/** The memory headroom's label, naming the 1 GiB minimum while it is the larger. */
-export const memoryHeadroomLabel = (percent, total) => memoryHeadroomShare(percent, total) > percent / 100 ? `Headroom ${percent}%, at least 1 GiB` : `Headroom ${percent}%`;
-
 // What a group's estimate rests on: its successful runs on this Mac in the last 30 days.
 export function estimateBasis({ confidence, familySamples }) {
   const runs = familySamples === undefined ? "" : `, from ${plural(familySamples, "successful run")} on this Mac in the last 30 days`;

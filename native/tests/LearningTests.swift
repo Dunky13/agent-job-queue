@@ -181,11 +181,9 @@ private struct SharedCopy: Decodable {
     }
     struct Estimate: Decodable { let confidence: String; let familySamples: Int?; let text: String }
     struct TopApp: Decodable { let name: String; let memoryBytes: Int64; let text: String }
-    struct MemoryHeadroom: Decodable { let percent: Int; let total: Int64; let share: Double; let text: String }
     let cpuLoads: [[Example]]
     let moreWaiting: [[Example]]
     let topApp: [TopApp]
-    let memoryHeadroom: [MemoryHeadroom]
     let queue: [String]
     let estimates: [Estimate]
     let durations: [[Example]]
@@ -215,11 +213,6 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     for example in copy.topApp {
         let shown = pointed(topAppText(ResourceHog(category: "other", cpuCores: 0, memoryBytes: example.memoryBytes, name: example.name, processes: 1)))
         try check(shown == example.text, "Shared top app caption: \(shown) is \(example.text)")
-    }
-    for example in copy.memoryHeadroom {
-        try check(memoryHeadroomShare(percent: example.percent, total: example.total) == example.share
-            && memoryHeadroomLabel(percent: example.percent, total: example.total) == example.text,
-                  "Shared memory headroom: \(memoryHeadroomLabel(percent: example.percent, total: example.total)) is \(example.text)")
     }
     // The hint is the controller's; the app shows it only while it is about the limit the queue has now.
     func advised(_ hint: String, limit: Int?) -> QueueAdvice {

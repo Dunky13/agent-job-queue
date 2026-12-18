@@ -1,6 +1,6 @@
 import { setupProfiles } from "./profiles.js";
 import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, queueActionsSchema, waiting, running } from "./schema.mjs";
-import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, toneClass, moreWaitingText, topAppText, memoryHeadroomShare, memoryHeadroomLabel, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, toneClass, moreWaitingText, topAppText, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
 
 const POLL_MS = 5000;
 const STALE_MS = 20000;
@@ -240,7 +240,7 @@ function detailLine(job) {
   const word = el("span", { class: statusTone(job), text: job.statusWord });
   const prediction = job.resources?.prediction;
   // Under Running, beside its green mark, a running job need not say Running again; screen readers still hear it.
-  const parts = [job.state === "running" ? el("span", { class: "visually-hidden", text: "Running, " }) : word];
+  const parts = [job.state === "running" ? el("span", { class: "visually-hidden", text: `${job.statusWord}, ` }) : word];
   if (running(job)) {
     if (job.startedAt) {
       const elapsed = el("span", { "data-start": String(Date.parse(job.startedAt)), "data-expected": prediction?.durationSeconds?.toString() });
@@ -395,10 +395,9 @@ function resourcesCard(scheduler, jobs) {
     const queueCPU = observed.reduce((sum, sample) => sum + sample.cpuCores, 0);
     const otherCPU = Math.max(host.cpuBusyCores - queueCPU, 0);
     content.push(
-      capacity("Memory", pressureWords[host.memoryPressure], state.settings ? { label: memoryHeadroomLabel(state.settings["headroom.memory"], host.totalMemoryBytes),
-        share: memoryHeadroomShare(state.settings["headroom.memory"], host.totalMemoryBytes) } : undefined, queueMemory / host.totalMemoryBytes, otherMemory / host.totalMemoryBytes,
+      capacity("Memory", pressureWords[host.memoryPressure], scheduler.headroom && { label: scheduler.headroom.memoryLabel, share: scheduler.headroom.memoryShare }, queueMemory / host.totalMemoryBytes, otherMemory / host.totalMemoryBytes,
         `Queue jobs ${bytes(queueMemory)} · other apps ${bytes(otherMemory)} · ${bytes(host.availableMemoryBytes)} free of ${bytes(host.totalMemoryBytes)}`),
-      capacity("CPU", null, state.settings ? { label: `Headroom ${state.settings["headroom.cpu"]}%`, share: state.settings["headroom.cpu"] / 100 } : undefined, queueCPU / host.cpuCores, otherCPU / host.cpuCores,
+      capacity("CPU", null, scheduler.headroom && { label: scheduler.headroom.cpuLabel, share: scheduler.headroom.cpuShare }, queueCPU / host.cpuCores, otherCPU / host.cpuCores,
         `Queue jobs ${cores(queueCPU)} · other apps ${cores(otherCPU)} · ${host.cpuCores} cores`));
     const brake = !scheduler.brake ? ["Unknown", "The resource controller has not reported the swap brake.", "secondary"]
       : scheduler.mode === "fixed" ? ["Off in Fixed", "The swap brake only holds back the extra jobs Adaptive adds.", "secondary"]

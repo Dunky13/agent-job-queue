@@ -625,7 +625,7 @@ func checkPolicyDecoding(_ check: (Bool, String) throws -> Void) throws {
         try check(!confirm.title.isEmpty && !confirm.body.isEmpty && !confirm.action.isEmpty && !confirm.decline.isEmpty,
                   "\(kind.rawValue): a job that moved on still carries the confirmation's words")
     }
-    try check(QueueConfirmationKind.start.reason(for: running)?.isEmpty == false && !QueueConfirmationKind.start.action(for: running).isAllowed(in: snapshot)
+    try check(QueueConfirmationKind.start.reason(for: running).isEmpty == false && !QueueConfirmationKind.start.action(for: running).isAllowed(in: snapshot)
               && QueueConfirmationKind.start.confirm(for: waiting) == waiting.actions.start.confirm,
               "A confirmation that can no longer proceed says why, in the controller's words")
     func mutated(_ edit: (inout [String: Any]) -> Void) throws -> Data {

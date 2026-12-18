@@ -450,7 +450,7 @@ func (api *queueAPI) queueAction(w http.ResponseWriter, r *http.Request) {
 		api.mutate(w, r, []string{"limit", strconv.FormatInt(limit, 10)})
 	case "/api/scheduling":
 		mode, valid := text(value["mode"])
-		if !valid || !keysAre(value, "mode") || mode != "fixed" && mode != "adaptive" {
+		if !valid || !keysAre(value, "mode") || !policy.ValidMode(mode) {
 			jsonError(w, 400, "Scheduling mode must be fixed or adaptive")
 			return
 		}
@@ -513,7 +513,7 @@ func (api *queueAPI) profileDetail(w http.ResponseWriter, r *http.Request, id st
 		}
 	}
 	search := query.Get("membersQuery")
-	if utf8.RuneCountInString(search) > 120 || !printable(search) {
+	if utf8.RuneCountInString(search) > policy.MaxSearchLength || !printable(search) {
 		jsonError(w, 400, "Invalid group member search")
 		return
 	}
@@ -546,7 +546,7 @@ func (api *queueAPI) profiles(w http.ResponseWriter, r *http.Request) {
 		limit = query.Get("limit")
 	}
 	n, _ := strconv.Atoi(limit)
-	if !pageOffset.MatchString(offset) || !pageLimit.MatchString(limit) || n < 1 || n > 100 || utf8.RuneCountInString(search) > 120 || strings.ContainsFunc(search, func(r rune) bool { return r < 32 }) {
+	if !pageOffset.MatchString(offset) || !pageLimit.MatchString(limit) || n < 1 || n > 100 || utf8.RuneCountInString(search) > policy.MaxSearchLength || strings.ContainsFunc(search, func(r rune) bool { return r < 32 }) {
 		jsonError(w, 400, "Invalid profile pagination or search")
 		return
 	}
@@ -594,15 +594,15 @@ func (api *queueAPI) profileAction(w http.ResponseWriter, r *http.Request, id, a
 	switch action {
 	case "edit":
 		label, valid := text(value["label"])
-		valid = valid && utf8.RuneCountInString(label) >= 1 && utf8.RuneCountInString(label) <= 120 && label == strings.TrimSpace(label) && printable(label)
+		valid = valid && utf8.RuneCountInString(label) >= 1 && utf8.RuneCountInString(label) <= policy.MaxLabelLength && label == strings.TrimSpace(label) && printable(label)
 		if !bytes.Equal(value["memoryFloorBytes"], []byte("null")) {
-			_, memoryOK := integer(value["memoryFloorBytes"], 1, 1<<50)
+			_, memoryOK := integer(value["memoryFloorBytes"], 1, policy.MaxMemoryFloorBytes)
 			valid = valid && memoryOK
 		}
 		if !bytes.Equal(value["cpuFloorCores"], []byte("null")) {
 			var cpu float64
 			err := json.Unmarshal(value["cpuFloorCores"], &cpu)
-			valid = valid && err == nil && cpu > 0 && cpu <= 1024 && !math.IsInf(cpu, 0) && !math.IsNaN(cpu)
+			valid = valid && err == nil && cpu > 0 && cpu <= policy.MaxCPUFloorCores && !math.IsInf(cpu, 0) && !math.IsNaN(cpu)
 		}
 		if !valid {
 			jsonError(w, 400, "Use a valid name and positive memory or CPU floors, or null for automatic")
@@ -626,8 +626,8 @@ func (api *queueAPI) profileAction(w http.ResponseWriter, r *http.Request, id, a
 			}
 			total += len(ids)
 		}
-		if total < 1 || total > 32 {
-			jsonError(w, 400, "Choose between 1 and 32 groups or workloads")
+		if total < 1 || total > policy.MaxSelection {
+			jsonError(w, 400, fmt.Sprintf("Choose between 1 and %d groups or workloads", policy.MaxSelection))
 			return
 		}
 	case "merge", "split":
@@ -759,7 +759,12 @@ func (api *queueAPI) asset(w http.ResponseWriter, r *http.Request, name string) 
 			jsonError(w, 500, "Internal Server Error")
 			return
 		}
-		data = bytes.Replace(data, []byte(`id="initial-policy">{}</script>`), append(append([]byte(`id="initial-policy">`), initial...), "</script>"...), 1)
+		marker := []byte(`id="initial-policy">{}</script>`)
+		if !bytes.Contains(data, marker) {
+			jsonError(w, 500, "The dashboard page has no place for its controls")
+			return
+		}
+		data = bytes.Replace(data, marker, append(append([]byte(`id="initial-policy">`), initial...), "</script>"...), 1)
 	}
 	contentType := mime.TypeByExtension(path.Ext(name))
 	if strings.HasSuffix(name, ".mjs") {

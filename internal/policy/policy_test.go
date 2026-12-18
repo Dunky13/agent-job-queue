@@ -330,3 +330,25 @@ func TestSchedulerNotesAndOverHeadroomText(t *testing.T) {
 		t.Errorf("%+v %q", snapshot.Scheduler.Notes, snapshot.Scheduler.Summary)
 	}
 }
+
+func TestHeadroomForTheMeters(t *testing.T) {
+	small := &wire.Host{TotalMemoryBytes: json.Number("8589934592")}  // 8 GiB: 10% is below the 1 GiB minimum
+	large := &wire.Host{TotalMemoryBytes: json.Number("17179869184")} // 16 GiB
+	settings := wire.Settings{HeadroomMemory: 10, HeadroomCPU: 20}
+	if got := headroom(small, settings); got.MemoryShare != 0.125 || got.MemoryLabel != "Headroom 10%, at least 1 GiB" || got.CPUShare != 0.2 || got.CPULabel != "Headroom 20%" {
+		t.Errorf("%+v", got)
+	}
+	if got := headroom(large, settings); got.MemoryShare != 0.1 || got.MemoryLabel != "Headroom 10%" {
+		t.Errorf("%+v", got)
+	}
+	snapshot := wire.Snapshot{Queue: wire.Queue{Status: "running"}, Scheduler: &wire.Scheduler{Mode: "fixed", Host: large}}
+	Apply(&snapshot, settings, time.Now())
+	if snapshot.Scheduler.Headroom == nil {
+		t.Error("a measured host has headroom marks")
+	}
+	snapshot.Scheduler.Host = nil
+	Apply(&snapshot, settings, time.Now())
+	if snapshot.Scheduler.Headroom != nil || !ValidMode("fixed") || ValidMode("turbo") {
+		t.Error("an unmeasured host has none, and only the offered modes are valid")
+	}
+}

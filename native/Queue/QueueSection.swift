@@ -208,7 +208,7 @@ struct QueueSchedulingPickers: View {
                     ForEach(store.snapshot?.queue.actions.limit.choices.map { ($0.value, $0.label) } ?? [(1, "1")], id: \.0) { Text($0.1).tag($0.0) }
                 }
                 .fixedSize()
-                .help("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.")
+                .help("How many jobs run at a time\(limitRange). Lowering the limit lets active jobs finish.")
                 .accessibilityLabel("Parallel job limit")
             }
             if showsMode, store.snapshot?.scheduler != nil {
@@ -221,6 +221,12 @@ struct QueueSchedulingPickers: View {
         }
         .pickerStyle(.menu).controlSize(compact ? .small : .regular).font(compact ? .caption : .body)
         .disabled(store.snapshot == nil || store.actionsDisabled)
+    }
+
+    /// ", 1 to 8", from the limits the controller offers; empty before the first status.
+    private var limitRange: String {
+        guard let choices = store.snapshot?.queue.actions.limit.choices, let first = choices.first, let last = choices.last else { return "" }
+        return ", \(first.value) to \(last.value)"
     }
 
     private var limitSelection: Binding<Int> {

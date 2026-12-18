@@ -125,6 +125,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       }
       state.catalog = data;
       showProjects(data.projects ?? []);
+      byId("profiles-query").maxLength = data.rules.maxSearchLength;
       byId("profiles-count").textContent = data.profiles.length ? `${data.offset + 1}–${data.offset + data.profiles.length} of ${data.total}` : "No learned workloads";
       byId("profiles-list").replaceChildren(...(data.profiles.length ? data.profiles.map(groupRow) : [el("li", {}, filtered()
         ? emptyState("No matching groups", "Clear a filter or the search to see more groups.")
@@ -165,7 +166,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     const result = card("Workloads", plural(page?.total ?? data.members.length, "workload"),
       search && el("form", { id: "member-search", onsubmit: (event) => { event.preventDefault(); void loadMembers(byId("member-query").value.trim().normalize("NFC"), 0); } },
         el("label", { htmlFor: "member-query", text: "Find a workload in this group" }),
-        el("div", { class: "search-row" }, el("input", { id: "member-query", type: "search", maxLength: 120, value: page.query, autocomplete: "off" }), el("button", { type: "submit", text: "Search" }))),
+        el("div", { class: "search-row" }, el("input", { id: "member-query", type: "search", maxLength: data.rules.maxSearchLength, value: page.query, autocomplete: "off" }), el("button", { type: "submit", text: "Search" }))),
       el("ul", { class: "rows", role: "list" }, ...rows),
       !data.members.length && el("p", { class: "secondary", text: "No workload matches this search." }),
       search && el("div", { class: "pager" },

@@ -1312,6 +1312,12 @@
         "reason": "Swap is calm"
       },
       "floorOverHeadroom": false,
+      "headroom": {
+        "cpuLabel": "Headroom 10%",
+        "cpuShare": 0.1,
+        "memoryLabel": "Headroom 10%",
+        "memoryShare": 0.1
+      },
       "host": {
         "availableMemoryBytes": 4294967296,
         "complete": false,
@@ -2069,6 +2075,12 @@
         "reason": "Paused extra jobs: the Mac is swapping"
       },
       "floorOverHeadroom": true,
+      "headroom": {
+        "cpuLabel": "Headroom 10%",
+        "cpuShare": 0.1,
+        "memoryLabel": "Headroom 10%",
+        "memoryShare": 0.1
+      },
       "host": {
         "availableMemoryBytes": 4294967296,
         "complete": false,
@@ -2305,6 +2317,12 @@
       "available": true,
       "brake": null,
       "floorOverHeadroom": false,
+      "headroom": {
+        "cpuLabel": "Headroom 10%",
+        "cpuShare": 0.1,
+        "memoryLabel": "Headroom 10%",
+        "memoryShare": 0.1
+      },
       "host": {
         "availableMemoryBytes": 4294967296,
         "complete": false,

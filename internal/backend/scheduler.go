@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 )
 
 const resourceFreshSeconds = 10.0
@@ -270,7 +272,7 @@ func leaseSettled(host Object) string {
 
 // headroomReserve is the memory kept free: the operator's share, at least 1 GiB.
 func headroomReserve(host Object, settings ResourceSettings) float64 {
-	return max(float64(GiB), math.Trunc(metric(host["totalMemoryBytes"])*float64(settings.MemoryHeadroom)/100))
+	return max(float64(policy.MinMemoryHeadroomBytes), math.Trunc(metric(host["totalMemoryBytes"])*float64(settings.MemoryHeadroom)/100))
 }
 
 // headroomCPUBudget is the CPU the queue may fill, leaving the operator's share idle.

@@ -93,11 +93,12 @@ enum QueueConfirmationKind: String {
         return confirm
     }
 
-    /// Why the confirmation can no longer proceed, in the controller's words.
-    func reason(for job: QueueJob) -> String? {
-        switch self {
-        case .start: job.actions.start.reason
-        case .cancel: job.actions.cancel.reason
+    /// Why the confirmation can no longer proceed, in the controller's words. A refused action always has one
+    /// (decoding refuses it otherwise).
+    func reason(for job: QueueJob) -> String {
+        guard let reason = switch self { case .start: job.actions.start.reason; case .cancel: job.actions.cancel.reason } else {
+            preconditionFailure("A decoded refused action carries its reason")
         }
+        return reason
     }
 }

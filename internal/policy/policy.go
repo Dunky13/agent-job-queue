@@ -27,9 +27,14 @@ const (
 	MaxSelection = 32
 	// MaxLabelLength is a group name's length in characters.
 	MaxLabelLength = 120
+	// MaxSearchLength is the longest search text of the learning screens.
+	MaxSearchLength = 120
 	// MaxCPUFloorCores and MaxMemoryFloorBytes bound an operator's minimums.
 	MaxCPUFloorCores    = 1024
 	MaxMemoryFloorBytes = 1 << 50
+	// MinMemoryHeadroomBytes is the memory the controller always keeps free, more
+	// than a small headroom on a small Mac.
+	MinMemoryHeadroomBytes = 1 << 30
 )
 
 // Choices the queue offers.
@@ -58,6 +63,12 @@ func capitalized(value string) string {
 
 func failed(job wire.Job) bool {
 	return job.State == "failed" || job.ExitCode != nil && *job.ExitCode != 0
+}
+
+// releasedCleanly reports whether a released lease was released by its owner; a
+// cancelled or corrupted one is also reported as released, with the reason.
+func releasedCleanly(job wire.Job) bool {
+	return job.Lease == nil || job.Lease.Reason == nil || *job.Lease.Reason == "released"
 }
 
 // exitWord names a finished job's non-zero exit: a kill and a stop are not the
@@ -98,7 +109,7 @@ func StatusWord(job wire.Job) string {
 	case "done", "succeeded":
 		return "Succeeded"
 	case "released":
-		if job.Lease == nil || job.Lease.Reason == nil || *job.Lease.Reason == "released" {
+		if releasedCleanly(job) {
 			return "Released"
 		}
 		return "Cancelled"
@@ -213,8 +224,7 @@ func Icon(job wire.Job) string {
 	case isWaiting(job.State):
 		return "waiting"
 	}
-	switch StatusWord(job) {
-	case "Succeeded", "Released":
+	if job.State == "done" || job.State == "succeeded" || job.State == "released" && releasedCleanly(job) {
 		return "succeeded"
 	}
 	return "stopped"
@@ -331,6 +341,9 @@ func DrainEffect(cancelQueued, cancelRunning bool) string {
 	return "New jobs are not accepted; queued and running jobs are unaffected."
 }
 
+// ValidMode reports whether mode is one the queue schedules by.
+func ValidMode(mode string) bool { return slices.Contains(modes, mode) }
+
 // ModeLabel is a scheduling mode's name.
 func ModeLabel(mode string) string { return capitalized(mode) }
 
@@ -372,11 +385,10 @@ func QueueActions(queue wire.Queue, scheduler *wire.Scheduler) wire.QueueActions
 const (
 	pausedByRestartText = "Paused after a restart; resume to run queued jobs."
 	pausedText          = "Queue paused. Waiting jobs will not start automatically."
-	gib                 = 1 << 30
 )
 
 func gibText(bytes int64) string {
-	return strconvFloat(math.Round(float64(bytes)/gib*100)/100) + " GiB"
+	return strconvFloat(math.Round(float64(bytes)/(1<<30)*100)/100) + " GiB"
 }
 
 func percentText(share float64) string { return fmt.Sprintf("%d%%", int(math.Round(share*100))) }
@@ -411,7 +423,7 @@ func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Setti
 	}
 	memory := fmt.Sprintf("%s of memory is free (%s)", gibText(int64(available)), percentText(available/total))
 	// The controller keeps at least 1 GiB free, more than a small headroom on a small Mac.
-	if total*float64(settings.HeadroomMemory)/100 < gib {
+	if total*float64(settings.HeadroomMemory)/100 < MinMemoryHeadroomBytes {
 		memory += ", less than the 1 GiB minimum headroom"
 	} else {
 		memory += fmt.Sprintf(", less than your %d%% headroom", settings.HeadroomMemory)
@@ -427,6 +439,18 @@ func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Setti
 		state = memory + ", and " + cpu
 	}
 	return fmt.Sprintf("Over headroom: %s running and %s. The jobs your limit guarantees keep running; no extra job starts until it clears.", jobs, state)
+}
+
+// headroom is what the capacity meters mark as kept free.
+func headroom(host *wire.Host, settings wire.Settings) *wire.Headroom {
+	total, _ := host.TotalMemoryBytes.Float64()
+	share := math.Max(float64(settings.HeadroomMemory)/100, MinMemoryHeadroomBytes/math.Max(total, 1))
+	result := &wire.Headroom{MemoryShare: share, MemoryLabel: fmt.Sprintf("Headroom %d%%", settings.HeadroomMemory),
+		CPUShare: float64(settings.HeadroomCPU) / 100, CPULabel: fmt.Sprintf("Headroom %d%%", settings.HeadroomCPU)}
+	if share > float64(settings.HeadroomMemory)/100 {
+		result.MemoryLabel += ", at least " + memoryWords(MinMemoryHeadroomBytes)
+	}
+	return result
 }
 
 // Apply fills the policy fields of a status reading: every job's word, tone,
@@ -456,6 +480,10 @@ func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 	if scheduler := snapshot.Scheduler; scheduler != nil {
 		scheduler.Notes = notes(*scheduler)
 		scheduler.OverHeadroomText = OverHeadroomText(*scheduler, queue.Running, settings)
+		scheduler.Headroom = nil
+		if scheduler.Host != nil {
+			scheduler.Headroom = headroom(scheduler.Host, settings)
+		}
 		state := "unavailable"
 		if scheduler.Available {
 			state = "active"

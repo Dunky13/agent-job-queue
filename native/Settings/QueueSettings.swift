@@ -42,7 +42,7 @@ final class QueueSettingsStore: ObservableObject {
         loginItem = await readLoginItem()
     }
 
-    /// Saves one headroom. Values outside 5 to 50 percent never reach the backend.
+    /// Saves one headroom. Values outside the range the controller publishes never reach the backend.
     @discardableResult
     func setHeadroom(_ key: ResourceSettings.Key, percent: Int) -> Task<Void, Never>? {
         guard !isBusy else { return nil }
@@ -188,13 +188,4 @@ struct SchedulingSettings: View {
             .accessibilityValue("\(value) percent")
         }
     }
-}
-
-/// The share of memory the controller keeps free: the operator's headroom, at least 1 GiB.
-func memoryHeadroomShare(percent: Int, total: Int64) -> Double {
-    max(Double(percent) / 100, 1_073_741_824 / Double(max(total, 1)))
-}
-/// The memory headroom's label, naming the 1 GiB minimum while it is the larger.
-func memoryHeadroomLabel(percent: Int, total: Int64) -> String {
-    memoryHeadroomShare(percent: percent, total: total) > Double(percent) / 100 ? "Headroom \(percent)%, at least 1 GiB" : "Headroom \(percent)%"
 }
