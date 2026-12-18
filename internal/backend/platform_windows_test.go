@@ -347,8 +347,7 @@ func TestWindowsQueueDatabasePathMustBeADriveLetterPath(t *testing.T) {
 	if _, err := sqlitePath(`\\?\` + filepath.Join(state, "queue.sqlite3")); err == nil {
 		t.Fatal("an extended-length database path must be refused")
 	}
-	g := &Gate{State: state}
-	if err := g.Prepare(); err != nil {
+	if err := privateDirectory(state); err != nil {
 		t.Fatal(err)
 	}
 	store, err := openQueueStore(state, true)

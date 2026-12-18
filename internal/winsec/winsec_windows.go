@@ -69,7 +69,7 @@ func Lstat(path string) (os.FileInfo, error) {
 	}
 	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		return nil, &fs.PathError{Op: "lstat", Path: path, Err: err}
+		return nil, &fs.PathError{Op: "lstat", Path: path, Err: refine(name, err)}
 	}
 	defer windows.CloseHandle(handle)
 	info, err := inspect(handle, filepath.Base(path))
@@ -77,6 +77,26 @@ func Lstat(path string) (os.FileInfo, error) {
 		return nil, &fs.PathError{Op: "lstat", Path: path, Err: err}
 	}
 	return info, nil
+}
+
+// refine turns the access denied that Windows reports for a file whose deletion is pending
+// into file not found. DeleteFile on a file with open handles only marks it, and until the
+// last handle closes every new open fails with access denied; SQLite journals retire this
+// way. A file that is merely unreadable still opens for FILE_READ_ATTRIBUTES, which the
+// parent directory's list right grants, so only a pending deletion fails that probe too.
+func refine(name *uint16, err error) error {
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return err
+	}
+	probe, probeErr := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if probeErr == nil {
+		windows.CloseHandle(probe)
+		return err
+	}
+	if errors.Is(probeErr, windows.ERROR_ACCESS_DENIED) {
+		return windows.ERROR_FILE_NOT_FOUND
+	}
+	return err
 }
 
 // Stat inspects an open file through its handle, which must carry READ_CONTROL (Open does).
@@ -214,6 +234,9 @@ func Open(path string, access uint32, create bool) (*os.File, error) {
 	}
 	handle, err := windows.CreateFile(name, access|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, attributes, disposition, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
+		if !create {
+			err = refine(name, err)
+		}
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
 	var data windows.ByHandleFileInformation

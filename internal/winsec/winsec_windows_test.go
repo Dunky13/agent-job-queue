@@ -3,6 +3,7 @@
 package winsec
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -229,5 +230,37 @@ func TestSQLitePath(t *testing.T) {
 		if got, err := SQLitePath(path); err == nil {
 			t.Errorf("%s must be refused, got %q", path, got)
 		}
+	}
+}
+
+func TestDeletePendingFileReadsAsMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	holder, err := Open(path, windows.GENERIC_READ|windows.GENERIC_WRITE, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// The holder still has the file open, so its deletion is pending and new opens are denied.
+	if _, err = Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a delete-pending file must read as missing, got %v", err)
+	}
+	if _, err = Open(path, windows.GENERIC_READ, false); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("opening a delete-pending file must read as missing, got %v", err)
+	}
+}
+
+func TestUnreadableFileStaysDenied(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "locked")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An empty DACL grants nothing, not even READ_CONTROL to a non-owner; the owner may still read the descriptor,
+	// so this checks the probe never turns a plain denial into missing.
+	setDACL(t, path, "D:P", true)
+	if _, err := Open(path, windows.GENERIC_READ, false); errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a denied file must not read as missing: %v", err)
 	}
 }
