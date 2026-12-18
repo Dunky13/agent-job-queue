@@ -327,6 +327,7 @@ func psOutput(arguments ...string) (string, error) {
 	command := exec.CommandContext(ctx, "/bin/ps", arguments...)
 	command.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	command.WaitDelay = time.Second
+	ownProcessGroup(command)
 	output := &boundedOutput{limit: 8 * 1024 * 1024}
 	command.Stdout = output
 	command.Stderr = io.Discard

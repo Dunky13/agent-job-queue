@@ -30,6 +30,8 @@ func identityCommand(args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	cmd.WaitDelay = time.Second
+	// Its own group: a job's cancel signals the worker's group, and must not kill the probe.
+	ownProcessGroup(cmd)
 	out := &boundedOutput{limit: 8 * 1024 * 1024}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
