@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 	"github.com/Dunky13/agent-job-queue/internal/selfexec"
 )
 
@@ -101,7 +103,11 @@ func (d *queueDaemon) buildReport() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	return Object{"build": installedBuild(d.g), "pid": identity.PID, "birth": identity.Birth, "boot": identity.BootUUID}, nil
+	build := installedBuild(d.g)
+	if runtime.GOOS == "linux" {
+		build = buildinfo.Number() // the image's own, never a file a package upgrade replaced
+	}
+	return Object{"build": build, "pid": identity.PID, "birth": identity.Birth, "boot": identity.BootUUID}, nil
 }
 func (g *Gate) QueueControl(operation string, payload Object) (Object, error) {
 	ctx := g.operationContext()

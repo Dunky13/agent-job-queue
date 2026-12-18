@@ -1,0 +1,17 @@
+# Tests that exist only on Linux (build tags). scripts/check-linux-tests.sh fails when one is no
+# longer listed, so a tag change cannot drop it silently. Format: package, tab, test name.
+./internal/backend	TestTakeReexecMarker
+./internal/backend	TestEntryProbeDecisions
+./internal/backend	TestEntryProbeFailsClosed
+./internal/backend	TestProbeWaitsForADaemonThenFailsClosed
+./internal/backend	TestVerifyPeerImageAcceptsOnlyTheConnectedDaemon
+./internal/backend	TestVerifyPeerImageRefusesAnExitedProcess
+./internal/backend	TestVerifyPeerImageRefusesAForeignOwner
+./internal/backend	TestDaemonReportsOnlyItsEmbeddedBuild
+./internal/backend	TestDaemonlessCommandsProceedOnlyWithoutADaemonLock
+./internal/backend	TestDaemonlessCommandsRunPromptlyWithoutADaemon
+./internal/backend	TestReplacedBinaryKeepsWorkersAndCLIsOnTheDaemonsBuild
+./internal/backend	TestRunWaitingAcrossARestartIntoANewerBuildFinishesOnce
+./internal/backend	TestReleaseBuildIgnoresTheTestOnlyHomeOverride
+./internal/lifeline	TestHelperDiesWithItsStartingThread
+./internal/selfexec	TestChildKeepsArgvZeroAndNamesItself

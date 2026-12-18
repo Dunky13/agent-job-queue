@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -32,6 +33,8 @@ func TestTakeReexecMarker(t *testing.T) {
 		}
 	}
 }
+
+func never() bool { return false }
 
 func probeHarness(daemon int) (finder func() (daemonImage, error), reexec func(daemonImage, []string) error, found, executed *int, executedArgs *[]string) {
 	found, executed, executedArgs = new(int), new(int), new([]string)
@@ -73,7 +76,7 @@ func TestEntryProbeDecisions(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			find, reexec, found, executed, executedArgs := probeHarness(c.daemon)
-			err := runEntryProbe(c.command, c.own, false, 0, args, find, reexec)
+			err := runEntryProbe(c.command, never, c.own, false, 0, args, find, reexec)
 			if c.reexec {
 				// The injected exec returns, which the real one never does.
 				if err == nil || *executed != c.daemon || len(*executedArgs) != 3 {
@@ -92,19 +95,19 @@ func TestEntryProbeDecisions(t *testing.T) {
 func TestEntryProbeFailsClosed(t *testing.T) {
 	unreachable := errors.New("Queue daemon unavailable")
 	failing := func() (daemonImage, error) { return daemonImage{}, unreachable }
-	if err := runEntryProbe("run", 200, false, 0, nil, failing, nil); !errors.Is(err, unreachable) {
+	if err := runEntryProbe("run", never, 200, false, 0, nil, failing, nil); !errors.Is(err, unreachable) {
 		t.Fatalf("an unprobed daemon must stop the command: %v", err)
 	}
 	find, _, _, _, _ := probeHarness(100)
 	refuse := func(daemonImage, []string) error { return errors.New("noexec") }
-	if err := runEntryProbe("run", 200, false, 0, nil, find, refuse); err == nil {
+	if err := runEntryProbe("run", never, 200, false, 0, nil, find, refuse); err == nil {
 		t.Fatal("a failed re-execution must stop the command")
 	}
 	// A re-executed image never probes, and must be the build it was started for.
-	if err := runEntryProbe("run", 100, true, 100, nil, failing, nil); err != nil {
+	if err := runEntryProbe("run", never, 100, true, 100, nil, failing, nil); err != nil {
 		t.Fatalf("a re-executed image continues without probing: %v", err)
 	}
-	if err := runEntryProbe("run", 200, true, 100, nil, failing, nil); err == nil {
+	if err := runEntryProbe("run", never, 200, true, 100, nil, failing, nil); err == nil {
 		t.Fatal("an image of another build than the marker names must fail")
 	}
 }
@@ -198,6 +201,8 @@ func TestVerifyPeerImageAcceptsOnlyTheConnectedDaemon(t *testing.T) {
 	}
 }
 
+// TestVerifyPeerImageRefusesAnExitedProcess gives the daemon's true pid, start
+// time and boot ID, so only the pidfd's liveness can refuse it.
 func TestVerifyPeerImageRefusesAnExitedProcess(t *testing.T) {
 	child := exec.Command("sleep", "60")
 	if err := child.Start(); err != nil {
@@ -208,10 +213,106 @@ func TestVerifyPeerImageRefusesAnExitedProcess(t *testing.T) {
 		t.Fatalf("pidfd_open: %v", err)
 	}
 	defer unix.Close(pidfd)
+	stat, err := census.ReadStat(census.ProcRoot, child.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	birth, boot := strconv.FormatUint(stat.StartTicks, 10), mustBoot(t)
+	if exe, err := verifyPeerImage(pidfd, child.Process.Pid, birth, boot); err != nil {
+		t.Fatalf("the live child must verify: %v", err)
+	} else {
+		exe.Close()
+	}
 	_ = child.Process.Kill()
 	_ = child.Wait()
-	if exe, err := verifyPeerImage(pidfd, child.Process.Pid, "1", "boot"); err == nil {
+	if exe, err := verifyPeerImage(pidfd, child.Process.Pid, birth, boot); err == nil {
 		exe.Close()
 		t.Fatal("an exited daemon must not be identified")
+	}
+}
+
+func mustBoot(t *testing.T) string {
+	t.Helper()
+	boot, err := BootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return boot
+}
+
+// TestVerifyPeerImageRefusesAForeignOwner: a process of another user is never
+// the daemon, even with a matching start time and boot ID.
+func TestVerifyPeerImageRefusesAForeignOwner(t *testing.T) {
+	entries, err := os.ReadDir(census.ProcRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		var info unix.Stat_t
+		if unix.Stat(census.ProcRoot+"/"+entry.Name(), &info) != nil || int(info.Uid) == os.Geteuid() {
+			continue
+		}
+		stat, err := census.ReadStat(census.ProcRoot, pid)
+		if err != nil {
+			continue
+		}
+		pidfd, err := unix.PidfdOpen(pid, 0)
+		if err != nil {
+			continue
+		}
+		defer unix.Close(pidfd)
+		exe, err := verifyPeerImage(pidfd, pid, strconv.FormatUint(stat.StartTicks, 10), mustBoot(t))
+		if err == nil {
+			exe.Close()
+			t.Fatalf("accepted process %d of another user", pid)
+		}
+		if !strings.Contains(err.Error(), "another user") {
+			t.Fatalf("refused for the wrong reason: %v", err)
+		}
+		return
+	}
+	t.Skip("no process of another user is visible")
+}
+
+// TestDaemonlessCommandsProceedOnlyWithoutADaemonLock: the commands documented to
+// work without a daemon skip the probe only while no daemon holds its lock.
+func TestDaemonlessCommandsProceedOnlyWithoutADaemonLock(t *testing.T) {
+	// A real daemon holds the lock from another process: a lock taken by this
+	// test would not conflict with itself.
+	f := daemonAcceptance(t)
+	g := f.gate
+	type command struct {
+		name string
+		args []string
+		free bool
+	}
+	commands := []command{
+		{"drain", nil, true}, {"drain", []string{"--for=1h"}, true},
+		{"drain", []string{"--wait"}, false}, {"drain", []string{"--cancel-queued"}, false}, {"drain", []string{"--cancel-running"}, false},
+		{"undrain", nil, false}, {"undrain", []string{"--force"}, true}, {"undrain", []string{"--keep-paused"}, true},
+		{"status", nil, true}, {"logs", []string{"3"}, true},
+		{"pause", nil, false}, {"run", []string{"--", "true"}, false},
+	}
+	check := func(held bool) {
+		for _, c := range commands {
+			want := c.free && !held
+			if got := g.runsWithoutDaemon(c.name, c.args); got != want {
+				t.Errorf("held=%v %s %v: skips the probe = %v, want %v", held, c.name, c.args, got, want)
+			}
+		}
+	}
+	check(true)
+	f.stopDaemon()
+	check(false)
+	// run joins the set only while a drain is active.
+	if err := WritePrivate(drainPath(g), Object{"until": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if !g.runsWithoutDaemon("run", []string{"--", "true"}) {
+		t.Error("run during a drain must not wait for a daemon")
 	}
 }

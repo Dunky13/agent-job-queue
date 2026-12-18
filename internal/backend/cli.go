@@ -86,7 +86,7 @@ func Main(args []string) int {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
 		return 125
 	}
-	if err := g.entryProbe(args[0], buildinfo.Number(), reexecuted, reexecBuild, original); err != nil {
+	if err := g.entryProbe(args[0], args[1:], buildinfo.Number(), reexecuted, reexecBuild, original); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
 		return 125
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -31,8 +32,11 @@ import (
 // ADR 0005's supported case: the CLI simply continues.
 //
 // A daemon the probe cannot reach is waited for until the control deadline, then
-// the command fails: it never continues unprobed. The commands that must run with
-// no daemon at all (the update gate, WP6b) will name themselves in probesAtEntry.
+// the command fails: it never continues unprobed. The one exception is
+// runsWithoutDaemon: while no daemon holds the daemon lock there is no running
+// build to disagree with, so the commands documented to work without a daemon
+// (docs/drain.md) proceed at once on their own build. A daemon that holds the
+// lock but cannot be reached is waited for like any other.
 
 // reexecFlag is the marker that carries the build the CLI re-executed into.
 // It is an argument, never an environment variable, because `run` forwards its
@@ -60,6 +64,44 @@ func probesAtEntry(command string) bool {
 	return true
 }
 
+// runsWithoutDaemon is the one place that names the commands documented to work
+// with no daemon. They proceed unprobed only while no daemon holds the lock.
+func (g *Gate) runsWithoutDaemon(command string, rest []string) bool {
+	documented := false
+	switch command {
+	case "drain": // writes drain.json itself; only the cancel flags and --wait ask the daemon
+		options, err := parseDrainArguments(rest)
+		documented = err != nil || !(options.wait || options.cancelQueued || options.cancelRunning)
+	case "undrain": // --force and --keep-paused remove the drain without resuming the queue
+		documented = containsString(rest, "--force") || containsString(rest, "--keep-paused")
+	case "run": // the --on-drain wait, fail and direct paths never reach the daemon
+		documented = drainHolds(g)
+	case "status", "logs": // read-only, and agent-remote serve runs them while the daemon is down
+		documented = true
+	}
+	return documented && !daemonLockHeld(g)
+}
+
+// daemonLockHeld reports whether a daemon may be running. It fails closed: a lock
+// file it cannot open or test counts as held.
+func daemonLockHeld(g *Gate) bool {
+	path := filepath.Join(g.State, "queue-daemon.lock")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	file, err := openPrivate(path, openLockFile)
+	if err != nil {
+		return true
+	}
+	defer file.Close()
+	unlock, _, err := tryLock(file)
+	if err != nil {
+		return true
+	}
+	unlock()
+	return false
+}
+
 // daemonImage is the daemon's running executable, opened through its /proc entry.
 type daemonImage struct {
 	build int
@@ -69,7 +111,7 @@ type daemonImage struct {
 // runEntryProbe is the decision, with the daemon lookup and the exec injected.
 // A marked image was started for the build in marker; that must be its own
 // build, or the exec reached the wrong file.
-func runEntryProbe(command string, own int, marked bool, marker int, args []string, find func() (daemonImage, error), reexec func(daemonImage, []string) error) error {
+func runEntryProbe(command string, skip func() bool, own int, marked bool, marker int, args []string, find func() (daemonImage, error), reexec func(daemonImage, []string) error) error {
 	if marked {
 		if marker != own {
 			return fmt.Errorf("Re-executed into build %d, but the daemon runs build %d", own, marker)
@@ -77,6 +119,9 @@ func runEntryProbe(command string, own int, marked bool, marker int, args []stri
 		return nil
 	}
 	if runtime.GOOS != "linux" || own == 0 || !probesAtEntry(command) {
+		return nil
+	}
+	if skip() {
 		return nil
 	}
 	daemon, err := find()
@@ -94,6 +139,8 @@ func runEntryProbe(command string, own int, marked bool, marker int, args []stri
 }
 
 // entryProbe is runEntryProbe against the real daemon.
-func (g *Gate) entryProbe(command string, own int, marked bool, marker int, args []string) error {
-	return runEntryProbe(command, own, marked, marker, args, g.findDaemonImage, reexecInto)
+// rest is the command's own arguments; args is what a re-executed image receives.
+func (g *Gate) entryProbe(command string, rest []string, own int, marked bool, marker int, args []string) error {
+	skip := func() bool { return g.runsWithoutDaemon(command, rest) }
+	return runEntryProbe(command, skip, own, marked, marker, args, g.findDaemonImage, reexecInto)
 }

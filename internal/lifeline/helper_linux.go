@@ -8,9 +8,10 @@ import (
 	"syscall"
 )
 
-// StartHelper arranges for the kernel to send SIGTERM to a helper (a daemon,
-// scheduler or phone-access child, never a queue worker) when the thread that
-// started it exits. That is a second line behind the lifeline pipe.
+// StartHelper arranges for the kernel to send SIGTERM to a helper when the thread
+// that started it exits. Helpers are what `supervise` launches: never a queue
+// worker, and never an agent-remote serve child, which survives its supervisor
+// until cleanup is confirmed. This is a second line behind the lifeline pipe.
 //
 // The signal follows the parent's thread, not its process, so every helper must be
 // started from the goroutine RunOnOwnThread gives, which outlives its helpers

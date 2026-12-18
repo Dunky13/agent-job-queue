@@ -229,6 +229,8 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ runner.arch }}-macos-tests-${{ matrix.scope }}-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-${{ runner.arch }}-macos-tests-${{ matrix.scope }}-
+      - name: Linux-only tests are still compiled in
+        run: bash scripts/check-linux-tests.sh
       - name: Go unit, ownership, SQLite, real daemon, and HTTPS regressions
         run: bash scripts/test-go-runtime.sh '${{ matrix.scope }}'
       - name: Save the Go cache from main
@@ -307,7 +309,7 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ runner.arch }}-linux-distro-${{ matrix.image }}-${{ matrix.scope }}-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-${{ runner.arch }}-linux-distro-${{ matrix.image }}-${{ matrix.scope }}-
-      # The toolchain is the runner's; the distribution supplies libc, procps and the kernel's /proc.
+      # The toolchain and the kernel are the runner's; the container supplies the distribution's libc and procps.
       - name: Go runtime partitions with race detection on ${{ matrix.image }}
         run: bash scripts/test-go-linux-container.sh '${{ matrix.image }}' '${{ matrix.scope }}'
       - name: Save the Go cache from main

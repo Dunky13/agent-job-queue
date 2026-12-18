@@ -2,6 +2,7 @@
 # Source: median top-level macos-15-intel -race durations over 63 core shard jobs from 22 CI runs
 # (runs 49046188631 to 49079351157). Tests that only ever skip there count 1 ms.
 # Refresh from all three core shard logs when the shard weight sums printed by CI drift apart.
+# Linux-only tests (entry probe and running image) carry local Docker timings, to be replaced from CI.
 TestAdaptiveCorrectionsDoNotWaitForAControllerPass	1025
 TestAdviceCountsOnlyWhatHappenedAtThisLimitThisWeek	330
 TestAdviceNamesTheTopHogsWhenOtherAppsCausePressure	1
@@ -74,7 +75,9 @@ TestCorruptedStartingRowsLetRecoverFinish	130
 TestDaemonAddsTheEndTimeIndexToAnExistingStore	80
 TestDaemonRebuildsAnOutdatedEndTimeIndex	50
 TestDaemonRechecksAControllerStartedLeaseAgainstTheLeasesHeldNow	190
+TestDaemonReportsOnlyItsEmbeddedBuild	1500
 TestDaemonStartsWithoutTheEndTimeIndex	50
+TestDaemonlessCommandsRunPromptlyWithoutADaemon	1500
 TestDescriptionLabelValidation	60
 TestDrainArguments	1
 TestDrainCancelReportsWhenRunningJobsCannotBeRead	20
@@ -424,6 +427,7 @@ TestPluginReloadRejectsLaneReuseUntilDrained	390
 TestPollingReadsOnlyWhatItNeeds	50
 TestPrivateFilesRejectUnsafeInputs	20
 TestPrivateLockRejectsSymlinkAndHardlink	10
+TestProbeWaitsForADaemonThenFailsClosed	400
 TestProcessLookupsForTheTestProcess	1
 TestProfileAggregatePrefersDescribedMetadataOverBlankFields	1
 TestProfileAliasAmbiguityAndConflicts	1
@@ -655,6 +659,8 @@ TestRecentScopeKeepsAFinishedRowWithNoEndTime	670
 TestRecentScopesReadIndexesInsteadOfHistory	40
 TestRefusalClearsAnEarlierLostResponse	1260
 TestRefusedSubmitKeepsItsFilesForTheRetry	1360
+TestReleaseBuildIgnoresTheTestOnlyHomeOverride	10000
+TestReplacedBinaryKeepsWorkersAndCLIsOnTheDaemonsBuild	30000
 TestResourceBoundaries	1
 TestResourceCensusRejectsTruncationDuplicatesAndMalformedRows	1
 TestResourceDarwinCPUTimeIsNanoseconds	250
@@ -682,6 +688,7 @@ TestRunArgumentFormsPreserveArgv	1
 TestRunDetailsAndPinsFollowTheirOwners	37755
 TestRunInLaneOnDrainRaceAppliesThePolicy	10115
 TestRunInLaneOnDrainUncertainSubmitSaysSoAndKeepsItsFiles	185
+TestRunWaitingAcrossARestartIntoANewerBuildFinishesOnce	3000
 TestSchedulerShutdownWhileInstallerHoldsSchedulingLock	110
 TestSchedulerWindowIgnoresFinishedLeases	250
 TestSchedulingPayloadMigrationRequiresAcknowledgedIdentity	50

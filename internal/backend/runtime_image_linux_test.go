@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -226,6 +227,11 @@ func TestRunWaitingAcrossARestartIntoANewerBuildFinishesOnce(t *testing.T) {
 	queueRestartFixture(t, f)
 	holder.stillRunning(t)
 	waiting.stillRunning(t)
+	if report, err := f.gate.QueueControl("build", nil); err != nil {
+		t.Fatal(err)
+	} else if build, _ := integer(report["build"]); build != 500 {
+		t.Fatalf("the restarted daemon runs build %d, want 500", build)
+	}
 	// A new CLI meets the new daemon: same build, no re-execution.
 	undrain := f.cli("undrain")
 	undrain.wait(t, 0)
@@ -251,6 +257,13 @@ func TestReleaseBuildIgnoresTheTestOnlyHomeOverride(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-p", "2", "-o", binary, "../../cmd/agent-heavy").CombinedOutput(); err != nil {
 		t.Fatalf("building the command: %v\n%s", err, out)
 	}
+	// The release binary reads the passwd home, which no environment can redirect:
+	// never run it against a real installation.
+	if account, err := user.Current(); err != nil {
+		t.Fatal(err)
+	} else if _, err := os.Lstat(filepath.Join(account.HomeDir, ".local/state/agent-heavy/paths.json")); err == nil {
+		t.Fatalf("%s holds a real Agent Queue paths record; run this test as a user without one", account.HomeDir)
+	}
 	home, err := os.MkdirTemp("", "rh")
 	if err != nil {
 		t.Fatal(err)
@@ -265,5 +278,50 @@ func TestReleaseBuildIgnoresTheTestOnlyHomeOverride(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatalf("the release build wrote under $HOME: %v %v", entries, err)
+	}
+}
+
+// TestDaemonReportsOnlyItsEmbeddedBuild: an untracked daemon reports 0 even when a
+// build-info.json on disk (which a package upgrade replaces) names another build.
+func TestDaemonReportsOnlyItsEmbeddedBuild(t *testing.T) {
+	f := restartFixture(t, 390)
+	report, err := f.gate.QueueControl("build", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if build, ok := integer(report["build"]); !ok || build != 0 {
+		t.Fatalf("the daemon reported build %v from disk instead of its image", report["build"])
+	}
+}
+
+// TestDaemonlessCommandsRunPromptlyWithoutADaemon: a tracked CLI with no daemon
+// lets drain through at once and does not stop status at the probe.
+func TestDaemonlessCommandsRunPromptlyWithoutADaemon(t *testing.T) {
+	image := builtImage(t, 400)
+	root, err := os.MkdirTemp("/tmp", "queue-go-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	environment := []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"),
+		"AGENT_HEAVY_STATE=" + filepath.Join(root, "state"), "AGENT_HEAVY_CONFIG=" + filepath.Join(root, "config.yml"),
+		"AGENT_HEAVY_LEGACY_SLOT=" + filepath.Join(root, "slot")}
+	run := func(args ...string) (string, error) {
+		command := exec.Command(image, args...)
+		command.Env = environment
+		var out bytes.Buffer
+		command.Stdout, command.Stderr = &out, &out
+		err := command.Run()
+		return out.String(), err
+	}
+	if out, err := run("drain", "--for=1h"); err != nil {
+		t.Fatalf("drain needs no daemon: %v %s", err, out)
+	}
+	out, err := run("status")
+	if err == nil || strings.Contains(out, "cannot be checked") {
+		t.Fatalf("status must reach its own daemon error, not the probe's: %v %s", err, out)
+	}
+	if out, err := run("undrain", "--force"); err != nil {
+		t.Fatalf("undrain --force needs no daemon: %v %s", err, out)
 	}
 }
