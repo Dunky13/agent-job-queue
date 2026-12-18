@@ -12,18 +12,29 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ErrJobExists reports a worker Job Object name that is already taken, which means
-// a previous process with this PID left members running.
+// ErrJobExists reports a worker Job Object name that is already taken. The name carries the PID and the
+// creation time, so only the same process creating its Job Object twice can meet it.
 var ErrJobExists = errors.New("a Job Object with this name already exists")
+
+// TerminatedCode is the exit code of processes ended by Job Object termination, matching Unix SIGKILL.
+const TerminatedCode = 137
 
 // Job is an open Job Object handle.
 type Job struct{ handle windows.Handle }
 
 func (j *Job) Close() { _ = windows.CloseHandle(j.handle) }
 
-// WorkerJobName is the name of the Job Object that holds a worker and its descendants.
-// The worker's PID names it; its creation time guards the PID (see Identity).
-func WorkerJobName(pid int) string { return `Local\agent-heavy-worker-` + strconv.Itoa(pid) }
+// WorkerJobName is the name of the Job Object that holds a worker and its descendants. It carries the PID
+// and the creation time, so a reused PID never reaches the Job Object of its predecessor. A named Job
+// Object loses its name when its last handle closes even while members live, so whoever must cancel the
+// worker later (the daemon) keeps a handle open for the queue job's lifetime.
+func WorkerJobName(pid int, birth string) (string, error) {
+	nanos, err := BirthNanos(birth)
+	if err != nil {
+		return "", err
+	}
+	return `Local\agent-heavy-worker-` + strconv.Itoa(pid) + "-" + strconv.FormatUint(nanos/100, 10), nil
+}
 
 func setLimits(handle windows.Handle, flags uint32) error {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
@@ -32,20 +43,34 @@ func setLimits(handle windows.Handle, flags uint32) error {
 	return err
 }
 
-// CreateWorkerJob creates the named Job Object for the calling worker: an owner-only DACL,
-// no kill-on-close so a restarted daemon can reopen it, and breakaway allowed so a build tool that
-// creates processes with CREATE_BREAKAWAY_FROM_JOB does not fail with access denied.
-func CreateWorkerJob(name string) (*Job, error) {
-	sd, err := winsec.PrivateDescriptor("GA")
+// CreateWorkerJob creates the named Job Object for the calling worker: an owner-only DACL, no
+// kill-on-close so a restarted daemon can reopen it, and breakaway allowed so a build tool that
+// creates processes with CREATE_BREAKAWAY_FROM_JOB does not fail with access denied. It returns
+// the worker's identity, which names the Job Object.
+func CreateWorkerJob() (*Job, Identity, error) {
+	id, err := SelfIdentity()
+	if err != nil {
+		return nil, id, err
+	}
+	name, err := id.JobName()
+	if err != nil {
+		return nil, id, err
+	}
+	job, err := createNamedJob(name)
+	return job, id, err
+}
+
+func createNamedJob(name string) (*Job, error) {
+	attributes, err := winsec.PrivateAttributes("GA")
 	if err != nil {
 		return nil, err
 	}
-	attributes := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
 	pointer, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err
 	}
-	handle, _, callErr := procCreateJobObject.Call(uintptr(unsafe.Pointer(&attributes)), uintptr(unsafe.Pointer(pointer)))
+	// The x/sys wrapper hides ERROR_ALREADY_EXISTS, which says the name was taken, so call it directly.
+	handle, _, callErr := procCreateJobObject.Call(uintptr(unsafe.Pointer(attributes)), uintptr(unsafe.Pointer(pointer)))
 	if handle == 0 {
 		return nil, callErr
 	}
@@ -66,17 +91,34 @@ const (
 	jobQuery     = 0x0004
 )
 
-// OpenWorkerJob reopens a worker's Job Object by name to query or terminate it.
+// OpenWorkerJob reopens a worker's Job Object by name to query or terminate it. Only a Job Object the
+// current user owns is returned, so a name another user squats on fails closed.
 func OpenWorkerJob(name string) (*Job, error) {
 	pointer, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err
 	}
-	handle, _, callErr := procOpenJobObject.Call(uintptr(jobTerminate|jobQuery|windows.SYNCHRONIZE), 0, uintptr(unsafe.Pointer(pointer)))
+	handle, _, callErr := procOpenJobObject.Call(uintptr(jobTerminate|jobQuery|windows.SYNCHRONIZE|windows.READ_CONTROL), 0, uintptr(unsafe.Pointer(pointer)))
 	if handle == 0 {
 		return nil, callErr
 	}
-	return &Job{windows.Handle(handle)}, nil
+	job := &Job{windows.Handle(handle)}
+	descriptor, err := windows.GetSecurityInfo(job.handle, windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err == nil {
+		var owner *windows.SID
+		owner, _, err = descriptor.Owner()
+		var me *windows.SID
+		if err == nil {
+			if me, err = winsec.CurrentSID(); err == nil && !windows.EqualSid(owner, me) {
+				err = errors.New("the Job Object is owned by another user")
+			}
+		}
+	}
+	if err != nil {
+		job.Close()
+		return nil, err
+	}
+	return job, nil
 }
 
 // Limits describes the Job Object a process is immediately in.
@@ -110,24 +152,23 @@ func ImmediateLimits() (Limits, error) {
 	}, nil
 }
 
-// assignSelf is replaced only by tests, to make the refusal reproducible.
-var assignSelf = func(job windows.Handle) error {
-	return windows.AssignProcessToJobObject(job, windows.CurrentProcess())
-}
-
 // AssignSelf puts the calling process in the job, so the command it starts next is born inside.
 // Go exposes no thread handle for a suspended start, so the worker joins before it starts anything.
-// Windows refuses it when the Job Object this process is in cannot nest, and the error names UI limits when it sees them.
+// A failure reports the limits of the Job Object the process is in, without guessing a cause: only a
+// target Job Object with UI limits is known to block nesting, and this one sets none.
 func (j *Job) AssignSelf() error {
-	err := assignSelf(j.handle)
+	err := windows.AssignProcessToJobObject(j.handle, windows.CurrentProcess())
 	if err == nil {
 		return nil
 	}
 	limits, limitsErr := ImmediateLimits()
-	if limitsErr == nil && limits.UILimits != 0 {
-		return fmt.Errorf("cannot join the worker Job Object: the terminal or editor that started this command runs it inside a Job Object with UI limits (0x%x), which can prevent nesting. Start the queue from a regular terminal or the Agent Job Queue app: %w", limits.UILimits, err)
+	switch {
+	case limitsErr != nil:
+		return fmt.Errorf("cannot join the worker Job Object: %w", err)
+	case !limits.InJob:
+		return fmt.Errorf("cannot join the worker Job Object (this process is in no other Job Object): %w", err)
 	}
-	return fmt.Errorf("cannot join the worker Job Object: %w", err)
+	return fmt.Errorf("cannot join the worker Job Object (the Job Object this process is in: breakaway %v, UI limits 0x%x): %w", limits.Breakaway, limits.UILimits, err)
 }
 
 // PIDs lists the processes in the job.
@@ -156,20 +197,20 @@ func (j *Job) PIDs() ([]int, error) {
 }
 
 // Terminate kills every process in the job.
-func (j *Job) Terminate(code uint32) error { return windows.TerminateJobObject(j.handle, code) }
+func (j *Job) Terminate() error { return windows.TerminateJobObject(j.handle, TerminatedCode) }
 
 // JoinKillOnClose puts the calling process in a new unnamed Job Object that kills its members when
 // the last handle closes, which is when this process dies. Members may still break away
 // (JOB_OBJECT_LIMIT_BREAKAWAY_OK), so a queue worker the daemon starts with CREATE_BREAKAWAY_FROM_JOB
 // outlives the app. The returned job stays open for the life of the process. An error means the
-// process stays outside it and the lifeline is the only guard: nesting fails when either Job Object
-// sets UI limits.
+// process stays outside it and the lifeline is the only guard. The target has no UI limits, which is
+// the only property known to block an assignment into a Job Object.
 func JoinKillOnClose() (*Job, error) {
-	handle, _, callErr := procCreateJobObject.Call(0, 0)
-	if handle == 0 {
-		return nil, callErr
+	handle, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, err
 	}
-	job := &Job{windows.Handle(handle)}
+	job := &Job{handle}
 	if err := setLimits(job.handle, windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK); err != nil {
 		job.Close()
 		return nil, err

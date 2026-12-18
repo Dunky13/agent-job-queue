@@ -26,6 +26,9 @@ import (
 
 const modeEnv = "WINPROC_TEST_MODE"
 
+// heldOpen is the write end of the escaped child's stdin, kept reachable so it closes only when the worker dies.
+var heldOpen io.WriteCloser
+
 // TestMain turns the test binary into the processes the tests stand up: a worker, a stubborn worker,
 // a daemon inside a restricted Job Object, a console helper, and a test parent standing in for the app.
 func TestMain(m *testing.M) {
@@ -40,6 +43,9 @@ func TestMain(m *testing.M) {
 		// It lives as long as the process that holds the write end of its stdin, so no test leaves it behind.
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
+	case "idle":
+		fmt.Printf("idle %d\n", os.Getpid())
+		time.Sleep(2 * time.Minute)
 	case "ctrlbreak":
 		pid, _ := strconv.Atoi(os.Args[1])
 		if err := SendCtrlBreak(pid); err != nil {
@@ -57,20 +63,15 @@ func TestMain(m *testing.M) {
 			fmt.Println("helper without lifeline")
 			os.Exit(2)
 		}
+		// A runtime with nothing else running would end on a deadlock.
 		time.Sleep(2 * time.Minute)
 	}
 	os.Exit(0)
 }
 
-// heldOpen is the write end of the escaped child's stdin, kept reachable so it closes only when the worker dies.
-var heldOpen io.WriteCloser
-
 // workerMain is a queue worker: it joins its own named Job Object, then waits for a break.
 func workerMain(stubborn bool) {
-	if os.Getenv("WINPROC_FAIL_ASSIGN") != "" {
-		assignSelf = func(windows.Handle) error { return windows.ERROR_ACCESS_DENIED }
-	}
-	job, err := CreateWorkerJob(WorkerJobName(os.Getpid()))
+	job, _, err := CreateWorkerJob()
 	if err == nil {
 		err = job.AssignSelf()
 	}
@@ -84,9 +85,9 @@ func workerMain(stubborn bool) {
 	escaped := exec.Command(os.Args[0])
 	escaped.Env = environment("sleeper")
 	escaped.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_BREAKAWAY_FROM_JOB}
-	var err2 error
-	heldOpen, err2 = escaped.StdinPipe()
-	if err = errors.Join(err2, escaped.Start()); err != nil {
+	var holdErr error
+	heldOpen, holdErr = escaped.StdinPipe()
+	if err = errors.Join(holdErr, escaped.Start()); err != nil {
 		fmt.Printf("worker %d breakaway-failed %q\n", os.Getpid(), err.Error())
 	} else {
 		fmt.Printf("worker %d breakaway-ok %d\n", os.Getpid(), escaped.Process.Pid)
@@ -102,13 +103,13 @@ func environment(mode string, extra ...string) []string {
 	return append(append(os.Environ(), modeEnv+"="+mode), extra...)
 }
 
-// startWorker starts a worker the way the daemon does: a hidden console of its own, its own process
-// group, and breakaway only when flag asks for it.
 func startWorker(exe, mode string, flag uint32) (*exec.Cmd, int, error) {
 	cmd, pid, _, err := startReporting(exe, mode, flag)
 	return cmd, pid, err
 }
 
+// startReporting starts a worker the way the daemon does: a hidden console of its own, its own process
+// group, and breakaway only when flag asks for it. It returns what the worker said after its PID.
 func startReporting(exe, mode string, flag uint32) (*exec.Cmd, int, string, error) {
 	cmd := exec.Command(exe)
 	cmd.Env = environment(mode)
@@ -126,18 +127,17 @@ func startReporting(exe, mode string, flag uint32) (*exec.Cmd, int, string, erro
 		return nil, 0, "", err
 	}
 	var pid int
-	var rest string
 	if _, err = fmt.Sscanf(line, "worker %d", &pid); err != nil || pid == 0 {
 		_ = cmd.Process.Kill()
 		return nil, 0, "", fmt.Errorf("worker said %q", line)
 	}
-	_, rest, _ = strings.Cut(strings.TrimSpace(line), strconv.Itoa(pid)+" ")
+	_, rest, _ := strings.Cut(strings.TrimSpace(line), strconv.Itoa(pid)+" ")
 	return cmd, pid, rest, nil
 }
 
 // breakFunc sends CTRL_BREAK from a helper with no console of its own.
-func breakFunc(exe string, pid int) func() error {
-	return func() error {
+func breakFunc(exe string) func(int) error {
+	return func(pid int) error {
 		cmd := exec.Command(exe, strconv.Itoa(pid))
 		cmd.Env = environment("ctrlbreak")
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
@@ -152,6 +152,15 @@ func selfExe(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return exe
+}
+
+func identityOf(t *testing.T, pid int) Identity {
+	t.Helper()
+	birth, err := Birth(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Identity{pid, birth}
 }
 
 func exitCode(t *testing.T, cmd *exec.Cmd) int {
@@ -169,8 +178,7 @@ func exitCode(t *testing.T, cmd *exec.Cmd) int {
 }
 
 // A queue job's worker is identified by PID, creation time and named Job Object, never its image. A
-// re-adopted worker is cancelled from the record alone, after its image was renamed, by a break
-// first.
+// re-adopted worker is cancelled from the record alone, after its image was renamed, by a break first.
 func TestWindowsReadoptedWorkerIsCancelledAfterRenameByBreak(t *testing.T) {
 	dir := t.TempDir()
 	first, second := filepath.Join(dir, "queue-old.exe"), filepath.Join(dir, "queue-new.exe")
@@ -191,20 +199,17 @@ func TestWindowsReadoptedWorkerIsCancelledAfterRenameByBreak(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What a restarted daemon has: the record, with no handle from the first run.
-	identity, err := Self(pid, WorkerJobName(pid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	job, err := Verify(identity)
+	identity := identityOf(t, pid)
+	worker, err := Verify(identity)
 	if err != nil {
 		t.Fatalf("a worker whose image was renamed is not recognised: %v", err)
 	}
-	defer job.Close()
-	pids, err := job.PIDs()
+	defer worker.Close()
+	pids, err := worker.Job.PIDs()
 	if err != nil || len(pids) != 1 || pids[0] != pid {
 		t.Fatalf("job members %v, %v", pids, err)
 	}
-	if err = job.Cancel(breakFunc(second, pid), 15*time.Second); err != nil {
+	if err = worker.Cancel(breakFunc(second), 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if code := exitCode(t, cmd); code != 77 {
@@ -215,32 +220,128 @@ func TestWindowsReadoptedWorkerIsCancelledAfterRenameByBreak(t *testing.T) {
 	}
 }
 
-// A PID that is reused has another creation time, and a record naming the old one is refused.
+// A PID that is reused has another creation time, and a record naming the old one is refused. A process
+// that is not in the Job Object the record names is refused too.
 func TestWindowsReusedProcessIdIsRefused(t *testing.T) {
 	cmd, pid, err := startWorker(selfExe(t), "worker", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	identity, err := Self(pid, WorkerJobName(pid))
+	identity := identityOf(t, pid)
+	worker, err := Verify(identity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := Verify(identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	job.Close()
+	worker.Close()
 	other := identity
 	other.Birth = strings.Replace(identity.Birth, ":", ".", 1)
 	if _, err = Verify(other); !errors.Is(err, ErrReused) {
 		t.Fatalf("a different creation time verified as %v", err)
 	}
-	// The same process under another worker's Job Object name is not that worker.
-	other = identity
-	other.Job = WorkerJobName(os.Getpid())
-	if _, err = Verify(other); err == nil {
-		t.Fatal("a process outside the recorded Job Object verified")
+}
+
+func TestWindowsProcessOutsideTheRecordedJobObjectIsRefused(t *testing.T) {
+	cmd := exec.Command(selfExe(t))
+	cmd.Env = environment("sleeper")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill() })
+	identity := identityOf(t, cmd.Process.Pid)
+	name, err := identity.JobName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Someone else holds the name the record points at, and the process is not in it.
+	squatter, err := createNamedJob(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer squatter.Close()
+	if _, err = Verify(identity); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("a process outside its recorded Job Object verified as %v", err)
+	}
+}
+
+// A named Job Object loses its name when its last handle closes, even while members live. That is why the
+// daemon keeps a handle for the queue job's lifetime.
+func TestWindowsJobObjectNameEndsWithItsLastHandle(t *testing.T) {
+	cmd := exec.Command(selfExe(t))
+	cmd.Env = environment("sleeper")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill() })
+	identity := identityOf(t, cmd.Process.Pid)
+	name, _ := identity.JobName()
+	job, err := createNamedJob(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	if err = windows.AssignProcessToJobObject(job.handle, process); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := OpenWorkerJob(name); err != nil {
+		t.Fatalf("the Job Object cannot be reopened while a handle is open: %v", err)
+	} else {
+		again.Close()
+	}
+	job.Close()
+	if reopened, err := OpenWorkerJob(name); err == nil {
+		reopened.Close()
+		t.Fatal("the name outlived its last handle")
+	}
+	if running, _ := OpenProcess(cmd.Process.Pid, 0); running == nil || !running.Running() {
+		t.Fatal("the member died with the handle")
+	} else {
+		running.Close()
+	}
+}
+
+// Cancelling holds the worker's process handle, which pins the PID: nothing sent to it can reach
+// another process that reuses the number.
+func TestWindowsCancelKeepsTheVerifiedProcessPinned(t *testing.T) {
+	cmd, pid, err := startWorker(selfExe(t), "stubborn", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	worker, err := Verify(identityOf(t, pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	// The worker dies and the test lets go of its own handle, so only the verified Worker holds the PID.
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	var pinned bool
+	err = worker.Cancel(func(target int) error {
+		holder, openErr := OpenProcess(target, 0)
+		if openErr == nil {
+			holder.Close()
+		}
+		pinned = openErr == nil
+		return errors.New("no console left")
+	}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pinned {
+		t.Fatal("the PID was free while a break was being sent to it")
 	}
 }
 
@@ -250,37 +351,66 @@ func TestWindowsCancelTerminatesAWorkerThatIgnoresTheBreak(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	identity, _ := Self(pid, WorkerJobName(pid))
-	job, err := Verify(identity)
+	worker, err := Verify(identityOf(t, pid))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer job.Close()
-	if err = job.Cancel(breakFunc(selfExe(t), pid), 500*time.Millisecond); err != nil {
+	defer worker.Close()
+	if err = worker.Cancel(breakFunc(selfExe(t)), 500*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if code := exitCode(t, cmd); code != 1 {
-		t.Fatalf("exit code %d, want the Job Object termination code 1", code)
+	if code := exitCode(t, cmd); code != TerminatedCode {
+		t.Fatalf("exit code %d, want the Job Object termination code %d", code, TerminatedCode)
 	}
 }
 
 func TestWindowsWorkerJobNameInUseIsRefused(t *testing.T) {
-	name := WorkerJobName(os.Getpid()) + "-duplicate"
-	first, err := CreateWorkerJob(name)
+	first, _, err := CreateWorkerJob()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer first.Close()
-	if second, err := CreateWorkerJob(name); !errors.Is(err, ErrJobExists) {
+	if second, _, err := CreateWorkerJob(); !errors.Is(err, ErrJobExists) {
 		if err == nil {
 			second.Close()
 		}
-		t.Fatalf("a second job with the same name gave %v", err)
+		t.Fatalf("a second job for the same process gave %v", err)
 	}
 }
 
-// restricted starts mode inside a Job Object with the given limits and returns its report line.
-func restricted(t *testing.T, flags, ui uint32) map[string]any {
+// restrictedRun is a stand-in daemon inside a Job Object the test limits.
+type restrictedRun struct {
+	t      *testing.T
+	handle windows.Handle
+	stdin  io.Writer
+	out    *bufio.Reader
+	first  map[string]any
+}
+
+func (r *restrictedRun) read() map[string]any {
+	r.t.Helper()
+	line, err := r.out.ReadString('\n')
+	if err != nil {
+		r.t.Fatalf("no report: %v", err)
+	}
+	report := map[string]any{}
+	if err = json.Unmarshal([]byte(line), &report); err != nil {
+		r.t.Fatalf("report %q: %v", line, err)
+	}
+	return report
+}
+
+// finish lets the stand-in cancel its worker and returns its final report.
+func (r *restrictedRun) finish() map[string]any {
+	r.t.Helper()
+	if _, err := io.WriteString(r.stdin, "finish\n"); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.read()
+}
+
+// restricted starts a stand-in daemon inside a Job Object with the given limits and returns its first report.
+func restricted(t *testing.T, flags, ui uint32) *restrictedRun {
 	t.Helper()
 	handle, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -306,12 +436,10 @@ func restricted(t *testing.T, flags, ui uint32) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill() })
 	// The child waits for the go line, so it is in the Job Object before it does anything.
 	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
 	if err != nil {
@@ -324,21 +452,16 @@ func restricted(t *testing.T, flags, ui uint32) map[string]any {
 	if _, err = io.WriteString(stdin, "go\n"); err != nil {
 		t.Fatal(err)
 	}
-	line, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil {
-		t.Fatalf("no report: %v\n%s", err, stderr.String())
-	}
-	report := map[string]any{}
-	if err = json.Unmarshal([]byte(line), &report); err != nil {
-		t.Fatalf("report %q: %v", line, err)
-	}
-	return report
+	run := &restrictedRun{t: t, handle: handle, stdin: stdin, out: bufio.NewReader(out)}
+	run.first = run.read()
+	return run
 }
 
-// daemonMain stands in for the queue daemon inside a restricted Job Object: it reports what it may
-// do, starts a worker the way the daemon does and cancels it.
+// daemonMain stands in for the queue daemon inside a restricted Job Object: it reports what it may do and
+// starts a worker the way the daemon does, then cancels it when told to finish.
 func daemonMain() {
-	bufio.NewReader(os.Stdin).ReadString('\n')
+	reader := bufio.NewReader(os.Stdin)
+	_, _ = reader.ReadString('\n')
 	report := map[string]any{}
 	limits, err := ImmediateLimits()
 	report["inJob"], report["breakaway"], report["ui"] = limits.InJob, limits.Breakaway, limits.UILimits
@@ -348,33 +471,43 @@ func daemonMain() {
 	flag, _ := BreakawayFlag()
 	report["flag"] = flag != 0
 	exe, _ := os.Executable()
-	cmd, pid, err := startWorker(exe, "worker", flag)
-	if err != nil {
-		report["startError"] = err.Error()
+	cmd, pid, startErr := startWorker(exe, "worker", flag)
+	var worker *Worker
+	if startErr != nil {
+		report["startError"] = startErr.Error()
 	} else {
-		defer cmd.Process.Kill()
-		identity, _ := Self(pid, WorkerJobName(pid))
-		job, verifyErr := Verify(identity)
-		if verifyErr != nil {
+		defer func() { _ = cmd.Process.Kill() }()
+		report["worker"] = pid
+		birth, _ := Birth(pid)
+		identity := Identity{pid, birth}
+		var verifyErr error
+		if worker, verifyErr = Verify(identity); verifyErr != nil {
 			report["verifyError"] = verifyErr.Error()
-		} else {
-			report["cancelled"] = job.Cancel(breakFunc(exe, pid), 15*time.Second) == nil
-			job.Close()
-			cmd.Wait()
-			report["exit"] = cmd.ProcessState.ExitCode()
 		}
 	}
 	// Breakaway is only allowed when the immediate Job Object says so.
 	forced := exec.Command(exe)
 	forced.Env = environment("sleeper")
 	forced.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_BREAKAWAY_FROM_JOB}
+	forcedStdin, _ := forced.StdinPipe()
 	if err = forced.Start(); err != nil {
 		report["forcedBreakaway"] = err.Error()
 	} else {
 		report["forcedBreakaway"] = "started"
-		_ = forced.Process.Kill()
+		_ = forcedStdin.Close()
+		_ = forced.Wait()
 	}
 	line, _ := json.Marshal(report)
+	fmt.Println(string(line))
+	_, _ = reader.ReadString('\n')
+	final := map[string]any{}
+	if worker != nil {
+		final["cancelled"] = worker.Cancel(breakFunc(exe), 15*time.Second) == nil
+		worker.Close()
+		_ = cmd.Wait()
+		final["exit"] = cmd.ProcessState.ExitCode()
+	}
+	line, _ = json.Marshal(final)
 	fmt.Println(string(line))
 	os.Exit(0)
 }
@@ -383,27 +516,30 @@ func daemonMain() {
 // cancels a worker, because the worker nests its own Job Object, and it is not given the flag the
 // Job Object would refuse.
 func TestWindowsDaemonInsideAJobWithoutBreakawayStartsTracksAndCancelsAWorker(t *testing.T) {
-	report := restricted(t, 0, 0)
-	if report["inJob"] != true || report["breakaway"] != false || report["flag"] != false {
-		t.Fatalf("immediate limits %v", report)
+	run := restricted(t, 0, 0)
+	if run.first["inJob"] != true || run.first["breakaway"] != false || run.first["flag"] != false {
+		t.Fatalf("immediate limits %v", run.first)
 	}
-	if report["cancelled"] != true || report["exit"] != float64(77) {
-		t.Fatalf("worker not tracked and cancelled: %v", report)
+	if run.first["worker"] == nil || run.first["verifyError"] != nil {
+		t.Fatalf("worker not tracked: %v", run.first)
 	}
-	if message, _ := report["forcedBreakaway"].(string); message == "started" {
-		t.Fatalf("CREATE_BREAKAWAY_FROM_JOB worked in a Job Object that forbids it: %v", report)
+	if message, _ := run.first["forcedBreakaway"].(string); message == "started" {
+		t.Fatalf("CREATE_BREAKAWAY_FROM_JOB worked in a Job Object that forbids it: %v", run.first)
+	}
+	if final := run.finish(); final["cancelled"] != true || final["exit"] != float64(77) {
+		t.Fatalf("worker not cancelled: %v", final)
 	}
 }
 
 // With breakaway allowed the daemon uses it, and a command a worker starts with
 // CREATE_BREAKAWAY_FROM_JOB runs instead of failing with access denied.
 func TestWindowsBreakawayRunsWhereTheImmediateJobAllowsIt(t *testing.T) {
-	report := restricted(t, windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK, 0)
-	if report["breakaway"] != true || report["flag"] != true {
-		t.Fatalf("immediate limits %v", report)
+	run := restricted(t, windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK, 0)
+	if run.first["breakaway"] != true || run.first["flag"] != true || run.first["forcedBreakaway"] != "started" {
+		t.Fatalf("%v", run.first)
 	}
-	if report["cancelled"] != true || report["forcedBreakaway"] != "started" {
-		t.Fatalf("%v", report)
+	if final := run.finish(); final["cancelled"] != true {
+		t.Fatalf("%v", final)
 	}
 }
 
@@ -417,61 +553,123 @@ func TestWindowsWorkerJobObjectAllowsABuildToolToBreakAway(t *testing.T) {
 	if _, err = fmt.Sscanf(result, "breakaway-ok %d", &escaped); err != nil {
 		t.Fatalf("a command started with CREATE_BREAKAWAY_FROM_JOB inside the worker did not run: %s", result)
 	}
-	if process, openErr := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(escaped)); openErr == nil {
-		defer windows.CloseHandle(process)
-		defer windows.TerminateProcess(process, 1)
-	}
-	identity, _ := Self(pid, WorkerJobName(pid))
-	job, err := Verify(identity)
+	worker, err := Verify(identityOf(t, pid))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The process that broke away is no longer cancelled with the worker, like a process that
 	// leaves its process group on macOS.
-	members, err := job.PIDs()
+	members, err := worker.Job.PIDs()
 	if err != nil || len(members) != 1 || members[0] != pid {
 		t.Fatalf("job members %v, %v", members, err)
 	}
-	// Without kill-on-close, closing the last handle leaves the worker running, so a restarted
-	// daemon can reopen the Job Object by name.
-	job.Close()
-	reopened, err := OpenWorkerJob(WorkerJobName(pid))
+	worker.Close()
+	// The worker holds its own handle, so a restarted daemon can reopen the Job Object by name.
+	reopened, err := Verify(identityOf(t, pid))
 	if err != nil {
 		t.Fatalf("the Job Object cannot be reopened by name: %v", err)
 	}
 	reopened.Close()
-	if running, _ := OpenProcess(pid, 0); running == nil || !running.Running() {
-		t.Fatal("the worker did not outlive its Job Object handle")
-	} else {
-		running.Close()
+}
+
+// Only a target Job Object with UI limits blocks nesting. A worker joins its own Job Object under a parent
+// that has UI limits, and is then in both.
+func TestWindowsWorkerNestsItsJobObjectUnderAParentWithUILimits(t *testing.T) {
+	run := restricted(t, 0, windows.JOB_OBJECT_UILIMIT_HANDLES)
+	if run.first["ui"] != float64(windows.JOB_OBJECT_UILIMIT_HANDLES) {
+		t.Fatalf("the parent's UI limits were not applied: %v", run.first)
+	}
+	if run.first["startError"] != nil || run.first["verifyError"] != nil || run.first["worker"] == nil {
+		t.Fatalf("the worker could not nest: %v", run.first)
+	}
+	pid := int(run.first["worker"].(float64))
+	process, err := OpenProcess(pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Close()
+	if in, err := process.InJob(&Job{run.handle}); err != nil || !in {
+		t.Fatalf("the worker is not in the parent Job Object: %v %v", in, err)
+	}
+	worker, err := Verify(identityOf(t, pid))
+	if err != nil {
+		t.Fatalf("the worker is not in its own Job Object: %v", err)
+	}
+	worker.Close()
+	if final := run.finish(); final["cancelled"] != true {
+		t.Fatalf("%v", final)
 	}
 }
 
-// Windows can refuse the assignment (the spec expects it where a terminal's Job Object sets UI
-// limits, though a Job Object that sets none nests fine, as the tests above show). The worker then
-// does not run the command, and the error names the UI limits it found.
-func TestWindowsSelfAssignmentUnderUILimitsRefusesWithAReason(t *testing.T) {
-	t.Setenv("WINPROC_FAIL_ASSIGN", "1")
-	report := restricted(t, 0, windows.JOB_OBJECT_UILIMIT_HANDLES)
-	message, _ := report["startError"].(string)
-	if !strings.Contains(message, "UI limits") || !strings.Contains(message, "Job Object") {
-		t.Fatalf("the worker was not refused with a reason: %v", report)
+// Assigning a process that is already in a Job Object into one that has UI limits fails.
+func TestWindowsAssigningAProcessIntoAJobWithUILimitsFails(t *testing.T) {
+	cmd := exec.Command(selfExe(t))
+	cmd.Env = environment("sleeper")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill() })
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	outer, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(outer)
+	if err = windows.AssignProcessToJobObject(outer, process); err != nil {
+		t.Fatal(err)
+	}
+	limited, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(limited)
+	restrictions := windows.JOBOBJECT_BASIC_UI_RESTRICTIONS{UIRestrictionsClass: windows.JOB_OBJECT_UILIMIT_HANDLES}
+	if _, err = windows.SetInformationJobObject(limited, windows.JobObjectBasicUIRestrictions, uintptr(unsafe.Pointer(&restrictions)), uint32(unsafe.Sizeof(restrictions))); err != nil {
+		t.Fatal(err)
+	}
+	if err = windows.AssignProcessToJobObject(limited, process); err == nil {
+		t.Fatal("a process already in a Job Object joined one with UI limits")
 	}
 }
+
+// A refused self-assignment names the Job Object the process is in, without guessing a cause.
+func TestWindowsRefusedSelfAssignmentReportsTheImmediateLimits(t *testing.T) {
+	// An invalid handle makes the real assignment fail.
+	err := (&Job{}).AssignSelf()
+	if err == nil || !strings.Contains(err.Error(), "cannot join the worker Job Object") || strings.Contains(err.Error(), "because") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// helperReport is what the stand-in app printed: the helper and the queue job's worker.
+type helperReport struct{ helper, worker int }
 
 // The test parent stands in for the app: it is in a kill-on-close Job Object, holds the lifeline and
 // starts a helper and a worker. Killing it ends the helper, and the queue job's worker, which broke
-// away, keeps running.
+// away, keeps running. Each guard also works alone.
 func TestWindowsKillingTheAppEndsTheHelpersButNotTheQueueJob(t *testing.T) {
-	for _, withJob := range []bool{true, false} {
-		t.Run(map[bool]string{true: "kill-on-close job and lifeline", false: "lifeline only"}[withJob], func(t *testing.T) {
-			mode := "app"
-			extra := []string{}
-			if !withJob {
-				extra = append(extra, "WINPROC_NO_JOB=1")
-			}
+	for name, guards := range map[string][2]bool{
+		"kill-on-close job and lifeline": {true, true},
+		"lifeline only":                  {false, true},
+		"kill-on-close job only":         {true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			app := exec.Command(selfExe(t))
-			app.Env = environment(mode, extra...)
+			app.Env = environment("app")
+			if !guards[0] {
+				app.Env = append(app.Env, "WINPROC_NO_JOB=1")
+			}
+			if !guards[1] {
+				app.Env = append(app.Env, "WINPROC_NO_LIFELINE=1")
+			}
 			out, err := app.StdoutPipe()
 			if err != nil {
 				t.Fatal(err)
@@ -486,24 +684,27 @@ func TestWindowsKillingTheAppEndsTheHelpersButNotTheQueueJob(t *testing.T) {
 			stuck := time.AfterFunc(60*time.Second, func() { _ = app.Process.Kill(); _ = out.Close() })
 			defer stuck.Stop()
 			reader := bufio.NewReader(out)
-			var helper, worker int
+			var report helperReport
 			var helperProcess, workerProcess windows.Handle
-			for helper == 0 || worker == 0 {
+			for report.helper == 0 || report.worker == 0 {
 				line, err := reader.ReadString('\n')
 				if err != nil {
-					t.Fatalf("the app reported %d, %d then %v\n%s", helper, worker, err, appStderr.String())
+					t.Fatalf("the app reported %+v then %v\n%s", report, err, appStderr.String())
 				}
 				if strings.HasPrefix(line, "app error") {
 					t.Fatal(line)
 				}
-				if _, err = fmt.Sscanf(line, "helper %d", &helper); err == nil {
-					helperProcess, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(helper))
+				var pid int
+				if _, err = fmt.Sscanf(line, "helper %d", &pid); err == nil && report.helper == 0 {
+					report.helper = pid
+					helperProcess, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(pid))
 					if err != nil {
 						t.Fatal(err)
 					}
 				}
-				if _, err = fmt.Sscanf(line, "worker %d", &worker); err == nil {
-					workerProcess, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, uint32(worker))
+				if _, err = fmt.Sscanf(line, "worker %d", &pid); err == nil && report.worker == 0 {
+					report.worker = pid
+					workerProcess, err = windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, uint32(pid))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -523,8 +724,11 @@ func TestWindowsKillingTheAppEndsTheHelpersButNotTheQueueJob(t *testing.T) {
 			}
 			var code uint32
 			_ = windows.GetExitCodeProcess(helperProcess, &code)
-			if !withJob && code != 143 {
+			if guards[1] && !guards[0] && code != 143 {
 				t.Fatalf("helper exit code %d: the lifeline did not end it", code)
+			}
+			if !guards[1] && code == 143 {
+				t.Fatal("the lifeline ended a helper that had none")
 			}
 			if event, _ = windows.WaitForSingleObject(workerProcess, 500); event != uint32(windows.WAIT_TIMEOUT) {
 				t.Fatal("the queue job's worker died with the app")
@@ -544,21 +748,31 @@ func appMain() {
 		}
 		flag, _ = BreakawayFlag()
 	}
-	var read, write windows.Handle
-	inheritable := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
-	if err := windows.CreatePipe(&read, &write, &inheritable, 0); err != nil {
-		fmt.Println("app error", err)
-		os.Exit(1)
+	mode := "lifehelper"
+	if os.Getenv("WINPROC_NO_LIFELINE") != "" {
+		mode = "idle"
 	}
-	// Only the helper inherits the read end; no child may hold the write end.
-	_ = windows.SetHandleInformation(write, windows.HANDLE_FLAG_INHERIT, 0)
 	helper := exec.Command(exe)
-	helper.Env = append(environment("lifehelper"), lifeline.Env+"="+strconv.FormatUint(uint64(read), 10))
+	helper.Env = environment(mode)
 	helper.Stdout, helper.Stderr = os.Stdout, os.Stderr
-	helper.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(read)}}
+	var parent *lifeline.Parent
+	if mode == "lifehelper" {
+		var err error
+		if parent, err = lifeline.Attach(helper); err != nil {
+			fmt.Println("app error", err)
+			os.Exit(1)
+		}
+	}
 	if err := helper.Start(); err != nil {
 		fmt.Println("app error", err)
 		os.Exit(1)
+	}
+	if parent != nil {
+		parent.Started()
+	}
+	if mode == "idle" {
+		// The idle helper prints its own PID as "idle N"; the app names it the way the others do.
+		fmt.Printf("helper %d\n", helper.Process.Pid)
 	}
 	queued := exec.Command(exe)
 	queued.Env = environment("worker")
@@ -613,5 +827,66 @@ func TestWindowsHostAndProcessCounters(t *testing.T) {
 	counters, err := process.Counters()
 	if err != nil || counters.PrivateBytes == 0 || counters.CPUNanoseconds == 0 {
 		t.Fatalf("process counters %+v, %v", counters, err)
+	}
+}
+
+// Paging counters are cumulative since boot: the system has paged something in, and a later reading is never lower.
+func TestWindowsPagingCountersAreCumulative(t *testing.T) {
+	firstIn, firstOut, err := Paging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondIn, secondOut, err := Paging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstIn == 0 || secondIn < firstIn || secondOut < firstOut {
+		t.Fatalf("pages in %d then %d, out %d then %d", firstIn, secondIn, firstOut, secondOut)
+	}
+}
+
+var procSetSystemTime = kernel32.NewProc("SetSystemTime")
+
+func setClock(at time.Time) error {
+	at = at.UTC()
+	value := windows.Systemtime{Year: uint16(at.Year()), Month: uint16(at.Month()), DayOfWeek: uint16(at.Weekday()), Day: uint16(at.Day()), Hour: uint16(at.Hour()), Minute: uint16(at.Minute()), Second: uint16(at.Second()), Milliseconds: uint16(at.Nanosecond() / 1e6)}
+	if r, _, err := procSetSystemTime.Call(uintptr(unsafe.Pointer(&value))); r == 0 {
+		return err
+	}
+	return nil
+}
+
+// Setting the clock does not change the boot identity: a change mid-boot would wedge shared slots.
+func TestWindowsBootIdentitySurvivesSteppingTheClock(t *testing.T) {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	var luid windows.LUID
+	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr("SeSystemtimePrivilege"), &luid); err != nil {
+		t.Fatal(err)
+	}
+	privileges := windows.Tokenprivileges{PrivilegeCount: 1, Privileges: [1]windows.LUIDAndAttributes{{Luid: luid, Attributes: windows.SE_PRIVILEGE_ENABLED}}}
+	_ = windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil)
+	before, err := BootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const step = 10 * time.Minute
+	if err = setClock(time.Now().Add(step)); err != nil {
+		if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+			t.Skip("setting the clock needs an elevated token, which the hosted runners have")
+		}
+		t.Fatal(err)
+	}
+	// The clock goes back by the same step even if an assertion fails.
+	defer func() { _ = setClock(time.Now().Add(-step)) }()
+	after, err := BootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("boot identity %s became %s when the clock was stepped", before, after)
 	}
 }

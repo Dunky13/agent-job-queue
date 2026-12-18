@@ -11,9 +11,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// birthLayout is the census birth form (see internal/census) with the 100 ns
+// BirthLayout is the census birth form (see internal/census) with the 100 ns
 // resolution FILETIME offers, so a reused PID never shares a birth with its predecessor.
-const birthLayout = "Mon Jan 2 15:04:05.0000000 2006"
+const BirthLayout = "Mon Jan 2 15:04:05.0000000 2006"
 
 var (
 	kernel32                 = windows.NewLazySystemDLL("kernel32.dll")
@@ -62,7 +62,7 @@ func (p *Process) Birth() (string, error) {
 	if err := windows.GetProcessTimes(p.handle, &created, &exited, &kernel, &user); err != nil {
 		return "", err
 	}
-	return time.Unix(0, created.Nanoseconds()).UTC().Format(birthLayout), nil
+	return time.Unix(0, created.Nanoseconds()).UTC().Format(BirthLayout), nil
 }
 
 // Birth opens pid and returns its creation time.
@@ -89,4 +89,13 @@ func (p *Process) InJob(job *Job) (bool, error) {
 		return false, err
 	}
 	return result != 0, nil
+}
+
+// BirthNanos is a birth in nanoseconds since the Unix epoch, for counters that need a number.
+func BirthNanos(birth string) (uint64, error) {
+	parsed, err := time.Parse(BirthLayout, birth)
+	if err != nil {
+		return 0, err
+	}
+	return uint64(parsed.UnixNano()), nil
 }

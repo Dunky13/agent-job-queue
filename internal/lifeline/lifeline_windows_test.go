@@ -5,6 +5,7 @@ package lifeline
 import (
 	"os"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -78,5 +79,36 @@ func TestWindowsLifelineIgnoresHandlesThatAreNotAPipeReadEnd(t *testing.T) {
 	t.Setenv(Env, "not a number")
 	if adopt(true, never) {
 		t.Fatal("a malformed value was adopted")
+	}
+}
+
+// A helper that asked to be notified gets SIGTERM, its ordinary shutdown path, instead of an abrupt exit.
+func TestWindowsLifelineClosingNotifiesTheHelperInsteadOfExiting(t *testing.T) {
+	read, write := pipe(t)
+	notified := make(chan os.Signal, 1)
+	Notify(notified)
+	if !claim(t, read, true, terminateSelf) {
+		t.Fatal("a pipe read end was not adopted")
+	}
+	_ = windows.CloseHandle(write)
+	select {
+	case signal := <-notified:
+		if signal != syscall.SIGTERM {
+			t.Fatalf("got %v", signal)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the helper was not told its lifeline closed")
+	}
+}
+
+// A handle the helper does not watch is still made non-inheritable, like close-on-exec, so no child holds it.
+func TestWindowsLifelineClearsInheritanceEvenWhenNotWatching(t *testing.T) {
+	read, _ := pipe(t)
+	if claim(t, read, false, func() {}) {
+		t.Fatal("a command that does not watch adopted the lifeline")
+	}
+	var flags uint32
+	if r, _, err := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetHandleInformation").Call(uintptr(read), uintptr(unsafe.Pointer(&flags))); r == 0 || flags&windows.HANDLE_FLAG_INHERIT != 0 {
+		t.Fatalf("the handle stays inheritable (%v, %v)", flags, err)
 	}
 }

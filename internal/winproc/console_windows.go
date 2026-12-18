@@ -10,9 +10,8 @@ import (
 )
 
 var (
-	procAttachConsole         = kernel32.NewProc("AttachConsole")
-	procFreeConsole           = kernel32.NewProc("FreeConsole")
-	procSetConsoleCtrlHandler = kernel32.NewProc("SetConsoleCtrlHandler")
+	procAttachConsole = kernel32.NewProc("AttachConsole")
+	procFreeConsole   = kernel32.NewProc("FreeConsole")
 )
 
 // SendCtrlBreak delivers CTRL_BREAK_EVENT to the process group that pid leads, through the hidden
@@ -27,43 +26,40 @@ func SendCtrlBreak(pid int) error {
 		return err
 	}
 	defer procFreeConsole.Call()
-	// The helper shares the console it attached to, so it must ignore the event it sends.
-	procSetConsoleCtrlHandler.Call(0, 1)
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(pid))
 }
 
-// Cancel asks the job's processes to stop with sendBreak, waits up to grace for them to leave, then
-// terminates whatever remains. It returns once the job is empty.
-func (j *Job) Cancel(sendBreak func() error, grace time.Duration) error {
-	if sendBreak != nil && sendBreak() == nil {
-		deadline := time.Now().Add(grace)
-		for time.Now().Before(deadline) {
-			if pids, err := j.PIDs(); err == nil && len(pids) == 0 {
-				return nil
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
+// Cancel asks the worker's processes to stop with sendBreak, waits up to grace for them to leave, then
+// terminates whatever remains. It returns once the Job Object is empty. The worker's process handle
+// stays open until then, so the PID sendBreak receives cannot have been reused by another process.
+func (w *Worker) Cancel(sendBreak func(pid int) error, grace time.Duration) error {
+	if sendBreak != nil && sendBreak(w.ID.PID) == nil && w.Job.WaitEmpty(grace) {
+		return nil
 	}
-	if err := j.Terminate(1); err != nil {
+	if err := w.Job.Terminate(); err != nil {
 		return err
 	}
-	return j.waitEmpty()
+	return w.Job.waitTerminated()
 }
 
-// waitEmpty waits for the job's processes to be gone after a termination, which is asynchronous.
-func (j *Job) waitEmpty() error {
-	deadline := time.Now().Add(10 * time.Second)
+// WaitEmpty reports whether the job's processes all left within grace.
+func (j *Job) WaitEmpty(grace time.Duration) bool {
+	deadline := time.Now().Add(grace)
 	for {
-		pids, err := j.PIDs()
-		if err != nil {
-			return err
+		if pids, err := j.PIDs(); err == nil && len(pids) == 0 {
+			return true
 		}
-		if len(pids) == 0 {
-			return nil
+		if !time.Now().Before(deadline) {
+			return false
 		}
-		if time.Now().After(deadline) {
-			return errors.New("processes in the Job Object did not exit after termination")
-		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// waitTerminated waits for the job's processes to be gone after a termination, which is asynchronous.
+func (j *Job) waitTerminated() error {
+	if !j.WaitEmpty(10 * time.Second) {
+		return errors.New("processes in the Job Object did not exit after termination")
+	}
+	return nil
 }

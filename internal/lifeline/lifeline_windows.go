@@ -5,6 +5,8 @@ package lifeline
 import (
 	"os"
 	"strconv"
+	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -26,7 +28,33 @@ func Adopt(watch bool) bool {
 	return adopt(watch, terminateSelf)
 }
 
-func terminateSelf() { os.Exit(143) }
+// A helper that registers with Notify gets its ordinary shutdown path, as SIGTERM gives on Unix.
+// One that does not is ended outright, because nothing else would stop it.
+var (
+	mu        sync.Mutex
+	listeners []chan<- os.Signal
+)
+
+// Notify sends SIGTERM to c when the lifeline closes, so the caller shuts down in order.
+func Notify(c chan<- os.Signal) {
+	mu.Lock()
+	defer mu.Unlock()
+	listeners = append(listeners, c)
+}
+
+func terminateSelf() {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(listeners) == 0 {
+		os.Exit(143)
+	}
+	for _, c := range listeners {
+		select {
+		case c <- syscall.SIGTERM:
+		default:
+		}
+	}
+}
 
 func adopt(watch bool, onClose func()) bool {
 	value, present := os.LookupEnv(Env)
@@ -39,10 +67,11 @@ func adopt(watch bool, onClose func()) bool {
 		return false
 	}
 	handle := windows.Handle(number)
+	// Like close-on-exec on Unix, whatever the helper does next: no child may hold the read end open.
+	_ = windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, 0)
 	if !watch || !pipeReadEnd(handle) {
 		return false
 	}
-	_ = windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, 0)
 	watched = handle
 	go func() {
 		buffer := make([]byte, 64)

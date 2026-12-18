@@ -9,10 +9,16 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
-	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"golang.org/x/sys/windows"
+)
+
+// Physical memory load, in percent, from which the host counts as under warning or critical pressure.
+const (
+	warningMemoryLoad  = 85
+	criticalMemoryLoad = 95
+	pageSize           = 4096
 )
 
 // windowsResourceBackend reads the host from GlobalMemoryStatusEx and GetSystemTimes, and a worker's
@@ -50,9 +56,9 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 	// Windows has no pressure level. Physical memory in use stands in for it.
 	level := "normal"
 	switch {
-	case memory.Load >= 95:
+	case memory.Load >= criticalMemoryLoad:
 		level = "critical"
-	case memory.Load >= 85:
+	case memory.Load >= warningMemoryLoad:
 		level = "warning"
 	}
 	// The page file holds what commit charge exceeds in physical memory.
@@ -60,17 +66,46 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 	if committed, resident := memory.TotalCommit-memory.AvailCommit, memory.TotalPhys-memory.AvailPhys; committed > resident {
 		swap = committed - resident
 	}
-	// Kernel time includes idle time. Windows keeps no nice time. There is no cumulative swap counter
-	// without performance counters, so swap traffic reads as zero and the swap brake sees only usage.
+	// Kernel time includes idle time. Windows keeps no nice time.
 	system := times.Kernel - times.Idle
-	return Object{"totalMemoryBytes": b.total, "availableMemoryBytes": min(b.total, memory.AvailPhys), "cpuCores": b.cores, "cpuTicks": []any{times.User, system, times.Idle, uint64(0)}, "memoryPressure": level, "swapUsedBytes": swap, "swapInBytes": uint64(0), "swapOutBytes": uint64(0), "diskFreeBytes": free, "machine": b.machine}, nil
+	pagesIn, pagesOut, err := winproc.Paging()
+	if err != nil {
+		return nil, fmt.Errorf("Host paging counters are unavailable")
+	}
+	return Object{"totalMemoryBytes": b.total, "availableMemoryBytes": min(b.total, memory.AvailPhys), "cpuCores": b.cores, "cpuTicks": []any{times.User, system, times.Idle, uint64(0)}, "memoryPressure": level, "swapUsedBytes": swap, "swapInBytes": pagesIn * pageSize, "swapOutBytes": pagesOut * pageSize, "diskFreeBytes": free, "machine": b.machine}, nil
+}
+
+// groupJob opens a worker's Job Object by the name its leader's PID and creation time give. The leader's
+// process handle stays open until the caller is done, so the PID cannot be reused meanwhile.
+func groupJob(pgid int) (*winproc.Job, *winproc.Process, error) {
+	leader, err := winproc.OpenProcess(pgid, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	birth, err := leader.Birth()
+	if err != nil {
+		leader.Close()
+		return nil, nil, err
+	}
+	name, err := winproc.WorkerJobName(pgid, birth)
+	if err != nil {
+		leader.Close()
+		return nil, nil, err
+	}
+	job, err := winproc.OpenWorkerJob(name)
+	if err != nil {
+		leader.Close()
+		return nil, nil, err
+	}
+	return job, leader, nil
 }
 
 func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
-	job, err := winproc.OpenWorkerJob(winproc.WorkerJobName(pgid))
+	job, leader, err := groupJob(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
+	defer leader.Close()
 	defer job.Close()
 	pids, err := job.PIDs()
 	if err != nil {
@@ -78,14 +113,24 @@ func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
 	}
 	members := []Object{}
 	for _, pid := range pids {
-		birth, err := winproc.Birth(pid)
+		process, err := winproc.OpenProcess(pid, 0)
 		if errors.Is(err, winproc.ErrExited) {
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("Process resource identities are unavailable")
 		}
-		members = append(members, Object{"pid": pid, "birth": birth})
+		// Membership and birth come from one handle, so they describe one process.
+		member, memberErr := process.InJob(job)
+		birth, birthErr := process.Birth()
+		running := process.Running()
+		process.Close()
+		if memberErr != nil || birthErr != nil {
+			return nil, fmt.Errorf("Process resource identities are unavailable")
+		}
+		if member && running {
+			members = append(members, Object{"pid": pid, "birth": birth})
+		}
 	}
 	return members, nil
 }
@@ -102,10 +147,11 @@ func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
 	if !process.Running() {
 		return nil, errResourceProcessExited
 	}
-	job, err := winproc.OpenWorkerJob(winproc.WorkerJobName(pgid))
+	job, leader, err := groupJob(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("A process resource identity is unavailable")
 	}
+	defer leader.Close()
 	defer job.Close()
 	member, err := process.InJob(job)
 	if err != nil || !member {
@@ -122,11 +168,11 @@ func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
 		}
 		return nil, fmt.Errorf("A process resource counter is unavailable")
 	}
-	started, err := time.Parse("Mon Jan 2 15:04:05.0000000 2006", birth)
+	started, err := winproc.BirthNanos(birth)
 	if err != nil {
 		return nil, fmt.Errorf("A process resource identity is unavailable")
 	}
-	return Object{"start": uint64(started.UnixNano()), "memoryBytes": counters.PrivateBytes, "cpuNanoseconds": counters.CPUNanoseconds, "readBytes": counters.ReadBytes, "writeBytes": counters.WriteBytes}, nil
+	return Object{"start": started, "memoryBytes": counters.PrivateBytes, "cpuNanoseconds": counters.CPUNanoseconds, "readBytes": counters.ReadBytes, "writeBytes": counters.WriteBytes}, nil
 }
 
 func processFootprint(pid int) (int64, bool) {

@@ -4,9 +4,9 @@ package backend
 
 import (
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
-
-	"github.com/Dunky13/agent-job-queue/internal/winproc"
 )
 
 func fakeClocks(s *ResourceSampler) {
@@ -34,34 +34,14 @@ func TestWindowsHostResourceSample(t *testing.T) {
 }
 
 // A worker's resource group is its Job Object: the monitor lists its members by PID and creation time
-// and reads their process counters.
+// and reads their process counters. It runs in a child process, which joins a Job Object as a worker does.
 func TestWindowsWorkerResourceGroupIsItsJobObject(t *testing.T) {
-	job, err := winproc.CreateWorkerJob(winproc.WorkerJobName(os.Getpid()))
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer job.Close()
-	if err = job.AssignSelf(); err != nil {
-		t.Fatalf("the test process cannot join a Job Object: %v", err)
-	}
-	birth, err := winproc.Birth(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sampler := NewResourceSampler(t.TempDir(), nil)
-	fakeClocks(sampler)
-	expected := []Object{{"pid": os.Getpid(), "birth": birth}}
-	if _, err = sampler.Group(os.Getpid(), expected); err != nil {
-		t.Fatal(err)
-	}
-	group, err := sampler.Group(os.Getpid(), expected)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if group["processCount"] != 1 || metric(group["memoryBytes"]) == 0 || group["complete"] != true {
-		t.Fatalf("group sample %v", group)
-	}
-	if _, err = sampler.Group(os.Getpid(), []Object{{"pid": os.Getpid(), "birth": "Mon Jan 2 15:04:05.0000000 2006"}}); err == nil {
-		t.Fatal("a group whose recorded creation time is not any member's was sampled")
+	out, err := exec.Command(exe, "fixture-monitor").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
