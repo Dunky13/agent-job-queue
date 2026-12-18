@@ -5,11 +5,14 @@ package paths
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func linuxEnvironment(t *testing.T, vars map[string]string) environment {
@@ -232,12 +235,123 @@ func TestSocketDirectoryBelongsToTheRecordedState(t *testing.T) {
 	recorded := filepath.Join(home, "state/agent-heavy")
 	writeRecord(t, environment{home: home}, `{"version":1,"state":"`+recorded+`","data":"`+home+`/d","config":"`+home+`/c"}`, 0o600)
 	want := filepath.Join(root, strconv.Itoa(os.Getuid()), "agent-heavy")
-	if got := SocketDirectory(recorded); got != want || !UsesRuntimeDirectory(recorded) {
+	if got := SocketDirectory(recorded); got != want {
 		t.Fatalf("recorded state: %q", got)
+	}
+	// The recorded directory named through a symlink is still the recorded queue.
+	link := filepath.Join(home, "link")
+	if err := os.MkdirAll(recorded, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(recorded, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := SocketDirectory(link); got != want {
+		t.Fatalf("a symlink to the recorded state: %q", got)
 	}
 	// AGENT_HEAVY_STATE elsewhere is its own queue, with its own socket.
 	other := filepath.Join(home, "other")
-	if got := SocketDirectory(other); got != filepath.Join(other, "run") || UsesRuntimeDirectory(other) {
+	if got := SocketDirectory(other); got != filepath.Join(other, "run") {
 		t.Fatalf("overridden state: %q", got)
+	}
+}
+
+// TestConcurrentFirstSetupsAllSucceed starts many first setups at once, in this
+// process and in others. Every one must return the same record, and the record
+// must end with a single link.
+func TestConcurrentFirstSetupsAllSucceed(t *testing.T) {
+	for round := 0; round < 100; round++ {
+		e := linuxEnvironment(t, map[string]string{"XDG_STATE_HOME": "/xdg/state"})
+		var wait sync.WaitGroup
+		results := make([]error, 8)
+		paths := make([]Paths, 8)
+		for i := range results {
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				paths[i], results[i] = e.ensure()
+			}()
+		}
+		wait.Wait()
+		for i, err := range results {
+			if err != nil || paths[i] != paths[0] {
+				t.Fatalf("round %d setup %d: %v %v", round, i, paths[i], err)
+			}
+		}
+		if _, err := e.load(); err != nil {
+			t.Fatalf("round %d: the record is unusable afterwards: %v", round, err)
+		}
+	}
+}
+
+func TestConcurrentFirstSetupProcessesAllSucceed(t *testing.T) {
+	if os.Getenv("AGENT_HEAVY_PATHS_ENSURE_HELPER") != "" {
+		return
+	}
+	for round := 0; round < 20; round++ {
+		home := t.TempDir()
+		var commands []*exec.Cmd
+		for range 6 {
+			command := exec.Command(os.Args[0], "-test.run=^TestHelperFirstSetup$")
+			command.Env = append(os.Environ(), "AGENT_HEAVY_PATHS_ENSURE_HELPER="+home, "HOME="+home, "XDG_STATE_HOME="+home+"/xdg")
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			commands = append(commands, command)
+		}
+		for _, command := range commands {
+			if err := command.Wait(); err != nil {
+				t.Fatalf("round %d: a first setup process failed: %v", round, err)
+			}
+		}
+	}
+}
+
+func TestHelperFirstSetup(t *testing.T) {
+	if os.Getenv("AGENT_HEAVY_PATHS_ENSURE_HELPER") == "" {
+		t.Skip("helper process")
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if _, err := EnsureRecord(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A crash between linking and removing the temporary name leaves two links; the
+// next setup repairs it instead of failing forever.
+func TestFirstSetupRepairsACrashLeftoverRecord(t *testing.T) {
+	e := linuxEnvironment(t, nil)
+	path := writeRecord(t, e, validRecord, 0o600)
+	stray := filepath.Join(filepath.Dir(path), ".paths.json.deadbeef.tmp")
+	if err := os.Link(path, stray); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(filepath.Dir(path), ".paths.json.old.tmp")
+	if err := os.WriteFile(old, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	longAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, longAgo, longAgo); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := e.ensure(); err != nil || p.State != "/s/agent-heavy" {
+		t.Fatalf("setup after a crash: %v %v", p, err)
+	}
+	for _, name := range []string{stray, old} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			t.Errorf("%s was not cleaned up: %v", name, err)
+		}
+	}
+}
+
+func TestStateOverrideMustBeAbsoluteAndClean(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, value := range []string{"relative/state", "/abs/state/", "/abs/../state", "/abs//state"} {
+		t.Setenv("AGENT_HEAVY_STATE", value)
+		if _, err := State(); err == nil {
+			t.Errorf("AGENT_HEAVY_STATE=%q was accepted", value)
+		}
 	}
 }

@@ -162,3 +162,25 @@ func TestCommandsFailClosedWithoutARecord(t *testing.T) {
 		}
 	}
 }
+
+// An existing but unsafe record is an error for version, not "not set up yet".
+func TestVersionReportsAnUnsafeRecord(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the paths record exists on Linux only; macOS keeps fixed paths")
+	}
+	home := t.TempDir()
+	record := filepath.Join(home, ".local/state/agent-heavy/paths.json")
+	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, []byte(`{"version":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(record, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	environment := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "AGENT_HEAVY_TEST_REQUIRE_RECORD=1"}
+	if _, stderr, err := runTestCLI(t, environment, "version"); err == nil || !strings.Contains(stderr, "open Agent Queue") {
+		t.Fatalf("version accepted an unsafe record: %v %q", err, stderr)
+	}
+}

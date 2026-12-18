@@ -124,6 +124,10 @@ func (e environment) load() (Paths, error) {
 // directory. It covers the state directory only, never the data directory.
 func State() (string, error) {
 	if value := os.Getenv("AGENT_HEAVY_STATE"); value != "" {
+		// Absolute and clean, so the same directory is never named two ways.
+		if !filepath.IsAbs(value) || filepath.Clean(value) != value {
+			return "", errors.New("AGENT_HEAVY_STATE must be an absolute, clean path")
+		}
 		return value, nil
 	}
 	p, err := Load()
@@ -240,6 +244,7 @@ func (e environment) ensure() (Paths, error) {
 		return fixed(e.home), nil
 	}
 	path := RecordPath(e.home)
+	repairRecordDirectory(path)
 	if _, err := os.Lstat(path); err == nil {
 		return readRecord(path, e.uid)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -310,15 +315,20 @@ func DataFor(home string) (string, error) {
 // <state>/run.
 func SocketDirectory(state string) string {
 	if directory := RuntimeDirectory(); directory != "" {
-		if location, err := Load(); err == nil && location.State == state {
+		if location, err := Load(); err == nil && sameDirectory(location.State, state) {
 			return directory
 		}
 	}
 	return filepath.Join(state, "run")
 }
 
-// UsesRuntimeDirectory reports whether SocketDirectory is the fixed Linux one.
-func UsesRuntimeDirectory(state string) bool {
-	directory := RuntimeDirectory()
-	return directory != "" && SocketDirectory(state) == directory
+// sameDirectory is true for one directory reached by two names, such as through a
+// symlink; directories that do not exist are compared by their cleaned names.
+func sameDirectory(a, b string) bool {
+	left, leftErr := os.Stat(a)
+	right, rightErr := os.Stat(b)
+	if leftErr == nil && rightErr == nil {
+		return os.SameFile(left, right)
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }

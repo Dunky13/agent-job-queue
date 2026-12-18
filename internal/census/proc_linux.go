@@ -76,24 +76,34 @@ func ReadStat(root string, pid int) (Stat, error) {
 	return ParseStat(data)
 }
 
-// processOf reads one process through a directory descriptor of its /proc
-// entry, so stat and the owner always describe the same process even if the PID
-// is reused while the listing runs.
+// denied is a permission refusal reading a process, with the owner of its /proc
+// entry, which a hidepid mount or a non-dumpable process causes.
+type denied struct {
+	owner int
+	err   error
+}
+
+func (d *denied) Error() string { return d.err.Error() }
+func (d *denied) Unwrap() error { return d.err }
+
+// processOf reads one process through a directory descriptor of its /proc entry,
+// opened with O_PATH, so the owner and stat always describe the same process
+// even if the PID is reused while the listing runs.
 func processOf(root string, pid int) (Process, error) {
-	directory, err := os.Open(filepath.Join(root, strconv.Itoa(pid)))
+	fd, err := unix.Open(filepath.Join(root, strconv.Itoa(pid)), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return Process{}, err
+		return Process{}, &os.PathError{Op: "open", Path: strconv.Itoa(pid), Err: err}
 	}
+	directory := os.NewFile(uintptr(fd), strconv.Itoa(pid))
 	defer directory.Close()
-	info, err := directory.Stat()
-	if err != nil {
+	var info unix.Stat_t
+	if err := unix.Fstat(fd, &info); err != nil {
 		return Process{}, err
-	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return Process{}, ErrInvalid
 	}
 	data, err := readIn(directory, "stat")
+	if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+		return Process{}, &denied{int(info.Uid), err}
+	}
 	if err != nil {
 		return Process{}, err
 	}
@@ -102,7 +112,7 @@ func processOf(root string, pid int) (Process, error) {
 		return Process{}, err
 	}
 	birth := strconv.FormatUint(stat.StartTicks, 10)
-	return Process{PID: pid, PGID: stat.PGID, UID: int(owner.Uid), State: stat.State, Birth: birth, RawBirth: birth}, nil
+	return Process{PID: pid, PGID: stat.PGID, UID: int(info.Uid), State: stat.State, Birth: birth, RawBirth: birth}, nil
 }
 
 // readIn reads name relative to an open directory.
@@ -135,7 +145,7 @@ func ReadTable(root string, observer Observer) (Table, error) {
 			continue
 		}
 		process, err := processOf(root, pid)
-		if vanished(err) || hiddenFromUs(root, pid, err) {
+		if vanished(err) || hiddenFromUs(err, os.Getuid()) {
 			continue
 		}
 		if err != nil {
@@ -154,19 +164,14 @@ func ReadTable(root string, observer Observer) (Table, error) {
 }
 
 // hiddenFromUs is a permission refusal for another user's process, which a
-// hidepid=1 mount causes for every such process. The daemon identifies its own
-// user's processes, so those are left out; an unreadable process of ours is
-// still an error.
-func hiddenFromUs(root string, pid int, err error) bool {
-	if !errors.Is(err, syscall.EACCES) && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	info, statErr := os.Stat(filepath.Join(root, strconv.Itoa(pid)))
-	if statErr != nil {
-		return false
-	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(owner.Uid) != os.Getuid()
+// hidepid=1 mount causes for every such process; hidepid=2 omits them from the
+// listing altogether. The daemon identifies its own user's processes, so those
+// are left out. A refusal for one of our own processes, such as a non-dumpable
+// ssh-agent under hidepid=1, still rejects the listing: it could be a member of
+// a job's group, and an incomplete census must never read as an exited process.
+func hiddenFromUs(err error, own int) bool {
+	var refused *denied
+	return errors.As(err, &refused) && refused.owner != own
 }
 
 // Lookup reads one process. present is false once it has exited or is a zombie.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -213,5 +214,18 @@ func TestRealProcShowsThisProcess(t *testing.T) {
 		if app.PID == os.Getpid() && (app.RSSBytes <= 0 || app.Command == "" || app.UID != os.Getuid()) {
 			t.Fatalf("self as an app process: %+v", app)
 		}
+	}
+}
+
+func TestOnlyOtherUsersRefusalsAreSkipped(t *testing.T) {
+	refusal := &denied{owner: 1000, err: syscall.EACCES}
+	if !hiddenFromUs(refusal, 1001) {
+		t.Error("another user's refused process must be skipped")
+	}
+	if hiddenFromUs(refusal, 1000) {
+		t.Error("a refused process of ours must reject the listing")
+	}
+	if hiddenFromUs(errors.New("other"), 1001) || hiddenFromUs(nil, 1001) {
+		t.Error("only permission refusals are skippable")
 	}
 }

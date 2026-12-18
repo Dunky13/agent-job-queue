@@ -15,3 +15,5 @@ func readPrivate(string, int, int64) ([]byte, error) { return ReadPrivateFile(""
 func writeExclusive(string, []byte) error {
 	return errors.New("the paths record needs the Windows port")
 }
+
+func repairRecordDirectory(string) {}

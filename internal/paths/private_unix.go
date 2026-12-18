@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // ReadPrivateFile is the one private-file reader: it refuses a symlink, anything
@@ -46,9 +47,11 @@ func readPrivate(path string, uid int, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+var errNoRename = errors.New("no-replace rename is unsupported")
+
 // writeExclusive publishes the record whole or not at all: it writes and syncs a
-// private temporary file, then links it into place, which fails when the name
-// exists. A crash before the link leaves no record, never a partial one.
+// private temporary file, then moves it into place without replacing anything,
+// so the record never has two names. A crash before the move leaves no record.
 func writeExclusive(path string, data []byte) error {
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -74,10 +77,18 @@ func writeExclusive(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Link(temporary, path); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return os.ErrExist
+	err = renameNoReplace(temporary, path)
+	if errors.Is(err, errNoRename) {
+		// Without it, link the name in and drop the temporary name before the
+		// directory sync, so the window with two links is as short as it can be.
+		if err = os.Link(temporary, path); err == nil {
+			// A concurrent setup's repair may already have removed the name.
+			if err = os.Remove(temporary); errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
 		}
+	}
+	if err != nil {
 		return err
 	}
 	dir, err := os.Open(directory)
@@ -86,4 +97,26 @@ func writeExclusive(path string, data []byte) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// repairRecordDirectory is first setup's cleanup after a crash. A crash between
+// a link and its removal leaves the record with a second name, a temporary
+// sibling with the same inode, which the one-link rule would refuse forever; that
+// sibling is removed. Other temporary files older than a minute are removed too.
+func repairRecordDirectory(path string) {
+	record, err := os.Lstat(path)
+	directory := filepath.Dir(path)
+	siblings, globErr := filepath.Glob(filepath.Join(directory, "."+filepath.Base(path)+".*.tmp"))
+	if globErr != nil {
+		return
+	}
+	for _, sibling := range siblings {
+		info, statErr := os.Lstat(sibling)
+		if statErr != nil {
+			continue
+		}
+		if err == nil && os.SameFile(record, info) || time.Since(info.ModTime()) > time.Minute {
+			os.Remove(sibling)
+		}
+	}
 }
