@@ -55,7 +55,7 @@ func (s *ProfileStore) historicalSimilarityDescriptions(g *Gate) (*profileHistor
 }
 
 func profileReadEvidence(g *Gate, tokens map[string]string) ([]profileEvidence, error) {
-	info, e := os.Lstat(g.Metadata)
+	info, e := lstat(g.Metadata)
 	if os.IsNotExist(e) {
 		return nil, nil
 	}

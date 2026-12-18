@@ -4,9 +4,14 @@ package backend
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
+
+	"github.com/Dunky13/agent-job-queue/internal/winsec"
+	"golang.org/x/sys/windows"
 )
 
 type openKind int
@@ -21,26 +26,77 @@ const (
 
 var errWindows = errors.New("private files, locks and process control are not supported on windows yet")
 
-// shortcut: fail-closed stub, replace with a DACL-checked CreateFile open in the Windows port
-func openPrivate(path string, kind openKind) (*os.File, error) { return nil, errWindows }
+// openPrivate opens path without following a reparse point; files it creates get an owner-only DACL.
+func openPrivate(path string, kind openKind) (*os.File, error) {
+	switch kind {
+	case openLockFile:
+		return winsec.Open(path, windows.GENERIC_READ|windows.GENERIC_WRITE, true)
+	case openAppendNonblock, openAppendNoFollow:
+		return winsec.Open(path, windows.FILE_APPEND_DATA, true)
+	}
+	return winsec.Open(path, windows.GENERIC_READ, false)
+}
 
-// shortcut: fail-closed stub, replace with a DACL-checked CreateFile (CREATE_NEW) in the Windows port
-func createExclusive(path string, closeOnExec bool) error { return errWindows }
+// createExclusive creates path as a new private file and closes it again.
+func createExclusive(path string, closeOnExec bool) error { return winsec.CreateExclusive(path) }
 
-// shortcut: fail-closed stub, replace with an owner SID comparison in the Windows port
-func ownedByCurrentUser(info os.FileInfo) bool { return false }
+// ownedByCurrentUser is false for anything winsec did not inspect, so it fails closed.
+func ownedByCurrentUser(info os.FileInfo) bool {
+	inspected, ok := info.(*winsec.Info)
+	return ok && inspected.Owned
+}
 
-// shortcut: fail-closed stub, replace with GetFileInformationByHandle in the Windows port
-func linkCountKnown(info os.FileInfo) (uint64, bool) { return 0, false }
+func linkCountKnown(info os.FileInfo) (uint64, bool) {
+	inspected, ok := info.(*winsec.Info)
+	if !ok {
+		return 0, false
+	}
+	return uint64(inspected.Links), true
+}
 
-// shortcut: fail-closed stub, replace with GetFileInformationByHandle in the Windows port
-func linkCount(info os.FileInfo) uint64 { return 0 }
+// linkCount is 0 when unknown, so a check for exactly one link fails closed.
+func linkCount(info os.FileInfo) uint64 {
+	n, _ := linkCountKnown(info)
+	return n
+}
 
-// shortcut: fail-closed stub, replace with the volume serial and file index in the Windows port
-func fileIdentity(info os.FileInfo) (uint64, uint64) { return 0, 0 }
+// fileIdentity returns the volume serial number and file index, or zeros when unknown.
+func fileIdentity(info os.FileInfo) (uint64, uint64) {
+	inspected, ok := info.(*winsec.Info)
+	if !ok {
+		return 0, 0
+	}
+	return uint64(inspected.Volume), inspected.Index
+}
 
-// shortcut: fail-closed stub, replace with LockFileEx in the Windows port
-func tryLock(f *os.File) (unlock func(), busy bool, err error) { return nil, false, errWindows }
+func tryLock(f *os.File) (unlock func(), busy bool, err error) { return winsec.TryLock(f) }
+
+// lstat and fstat return the handle-based info the ownership checks need.
+func sameFile(a, b os.FileInfo) bool {
+	first, ok := a.(*winsec.Info)
+	second, other := b.(*winsec.Info)
+	return ok && other && first.Volume == second.Volume && first.Index == second.Index
+}
+func lstat(path string) (os.FileInfo, error) { return winsec.Lstat(path) }
+func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
+
+// protectDirectory is chmod 0700: an inheritable owner-only DACL.
+func protectDirectory(path string) error { return winsec.ProtectDirectory(path) }
+
+func homeDirectory() (string, error) { return winsec.Home() }
+
+func defaultStateDirectory(string) (string, error) {
+	folder, err := winsec.LocalAppData()
+	return filepath.Join(folder, "agent-heavy", "state"), err
+}
+
+func defaultConfigDirectory(string) (string, error) {
+	folder, err := winsec.LocalAppData()
+	return filepath.Join(folder, "agent-heavy", "config"), err
+}
+
+// platformEnvironment is the allowlisted helper environment; see winsec.Environment.
+func platformEnvironment() (map[string]string, error) { return winsec.Environment() }
 
 // shortcut: windows has no stop and continue signals, replace with job suspension in the Windows port
 const (
@@ -63,8 +119,13 @@ func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
 func ownSession(cmd *exec.Cmd) { cmd.Err = errWindows }
 
-// shortcut: no umask on windows, replace with an explicit DACL in the Windows port
-func setPrivateUmask() {}
+// setPrivateUmask makes new files and directories owner-only, which Windows has no umask for.
+func setPrivateUmask() {
+	if err := winsec.PrivateDefaults(); err != nil {
+		fmt.Fprintln(os.Stderr, "Cannot make new files private to the current user:", err)
+		os.Exit(1)
+	}
+}
 
 // shortcut: fail-closed stub, replace with GetProcessTimes and PeakWorkingSetSize in the Windows port
 func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {

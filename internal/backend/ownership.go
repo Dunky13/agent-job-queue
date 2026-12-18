@@ -205,7 +205,7 @@ func SharedManifest(g *Gate) (Object, error) {
 		return nil, errors.New("Invalid shared lease ownership; retaining the validation slot")
 	}
 	for _, directory := range []string{g.Slot, filepath.Join(g.Slot, "agent-heavy-jobs")} {
-		info, err := os.Lstat(directory)
+		info, err := lstat(directory)
 		if err != nil {
 			return nil, err
 		}

@@ -87,7 +87,7 @@ func queueDatabaseIdentity(g *Gate) error {
 	if err := queuePrivateFiles(path); err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return err
 	}

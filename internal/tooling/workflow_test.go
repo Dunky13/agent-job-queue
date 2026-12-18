@@ -181,6 +181,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	for name, commands := range map[string][]string{
 		"commit-policy":      {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
 		"macos-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'"},
 		"tooling-tests":      {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"native-tests":       {"bash scripts/test-native.sh"},
 		"native-ui":          {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
@@ -196,7 +197,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"macos-tests", "tooling-tests", "native-tests", "native-ui"} {
+	for _, name := range []string{"macos-tests", "windows-tests", "tooling-tests", "native-tests", "native-ui"} {
 		job := workflow.Jobs[name]
 		if job.Timeout != 20 || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 			t.Errorf("%s must keep its 20-minute budget and run every matrix entry", name)
@@ -209,6 +210,12 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, labels) {
 			t.Errorf("%s must run on both architectures: %s %v", name, job.RunsOn, job.Strategy.Matrix.OS)
 		}
+	}
+	// Windows runs on both hosted images the support floor names, with every partition.
+	if windows := workflow.Jobs["windows-tests"]; windows.RunsOn != "${{ matrix.os }}" ||
+		!slices.Equal(windows.Strategy.Matrix.OS, []string{"windows-2022", "windows-2025"}) ||
+		!slices.Equal(windows.Strategy.Matrix.Scope, []string{"backend", "other"}) {
+		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
 	}
 	if !slices.Equal(workflow.Jobs["macos-tests"].Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) ||
 		!slices.Equal(workflow.Jobs["tooling-tests"].Strategy.Matrix.Shard, []int{1, 2, 3}) {

@@ -110,7 +110,7 @@ func (o *hookOutput) Write(p []byte) (int, error) {
 func hookEnvironment(g *Gate, plugin, event string) []string {
 	home := g.ControlEnv["HOME"]
 	if home == "" {
-		home, _ = os.UserHomeDir()
+		home, _ = homeDirectory()
 	}
 	return []string{"HOME=" + home, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "AGENT_QUEUE_EVENT=" + event, "AGENT_QUEUE_PLUGIN=" + plugin}
 }
@@ -262,7 +262,7 @@ func (r *hookRunner) log(plugin, event, relative, result string, output *hookOut
 		return
 	}
 	defer file.Close()
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil {
 		return
 	}

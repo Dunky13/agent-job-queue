@@ -110,7 +110,7 @@ func ensureQueueSchema(db *sql.DB, create bool) error {
 }
 
 func queuePrivateFiles(path string) error {
-	return queuePrivateFilesInspect(path, os.Lstat)
+	return queuePrivateFilesInspect(path, lstat)
 }
 
 func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, error)) error {
@@ -141,7 +141,7 @@ func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, erro
 	return nil
 }
 func openQueueStore(state string, create bool) (*queueStore, error) {
-	info, err := os.Lstat(state)
+	info, err := lstat(state)
 	if err != nil {
 		return nil, err
 	}

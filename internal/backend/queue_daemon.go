@@ -36,7 +36,7 @@ type queueResponse struct {
 func queueSocket(g *Gate) string { return filepath.Join(g.State, "run", "queue.sock") }
 func safeQueueSocket(path string) error {
 	for _, directory := range []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
-		info, e := os.Lstat(directory)
+		info, e := lstat(directory)
 		if e != nil {
 			return e
 		}
@@ -44,7 +44,7 @@ func safeQueueSocket(path string) error {
 			return errors.New("Unsafe queue socket directory")
 		}
 	}
-	info, e := os.Lstat(path)
+	info, e := lstat(path)
 	if e != nil {
 		return e
 	}
@@ -848,7 +848,7 @@ func (d *queueDaemon) launch(j queueJob) error {
 		return d.finish(j, 125)
 	}
 	defer log.Close()
-	info, e := log.Stat()
+	info, e := fstat(log)
 	if e != nil {
 		return d.finish(j, 125)
 	}

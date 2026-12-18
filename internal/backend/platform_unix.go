@@ -8,6 +8,7 @@ package backend
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"syscall"
 )
@@ -59,6 +60,27 @@ func createExclusive(path string, closeOnExec bool) error {
 	syscall.Close(fd)
 	return nil
 }
+
+// lstat and fstat are the plain os calls: the Unix mode and Sys carry everything the checks need.
+func sameFile(a, b os.FileInfo) bool         { return os.SameFile(a, b) }
+func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
+func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
+
+// protectDirectory makes an existing directory private to its owner.
+func protectDirectory(path string) error { return os.Chmod(path, 0o700) }
+
+func homeDirectory() (string, error) { return os.UserHomeDir() }
+
+func defaultStateDirectory(home string) (string, error) {
+	return filepath.Join(home, ".local/state/agent-heavy"), nil
+}
+
+func defaultConfigDirectory(home string) (string, error) {
+	return filepath.Join(home, ".config/agent-heavy"), nil
+}
+
+// platformEnvironment adds nothing on Unix; the allowlist names the variables to copy.
+func platformEnvironment() (map[string]string, error) { return nil, nil }
 
 // ownedByCurrentUser is false when the platform cannot report an owner.
 func ownedByCurrentUser(info os.FileInfo) bool {

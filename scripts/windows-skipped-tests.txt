@@ -1,0 +1,3 @@
+# shortcut: needs the Windows process model, remove when WP4b lands
+# One skipped test per line: the test name, a tab, then why it cannot run on Windows yet.
+# scripts/test-go-windows.sh passes every name to `go test -skip`.
