@@ -1,0 +1,82 @@
+//go:build windows
+
+package lifeline
+
+import (
+	"os"
+	"strconv"
+	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+func pipe(t *testing.T) (read, write windows.Handle) {
+	t.Helper()
+	inheritable := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
+	if err := windows.CreatePipe(&read, &write, &inheritable, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = windows.CloseHandle(read); _ = windows.CloseHandle(write) })
+	return read, write
+}
+
+func claim(t *testing.T, handle windows.Handle, watch bool, onClose func()) bool {
+	t.Helper()
+	t.Setenv(Env, strconv.FormatUint(uint64(handle), 10))
+	started := adopt(watch, onClose)
+	if _, present := os.LookupEnv(Env); present {
+		t.Fatal("the variable was left for children to forward")
+	}
+	return started
+}
+
+func TestWindowsLifelineEndsTheHelperWhenTheParentCloses(t *testing.T) {
+	read, write := pipe(t)
+	closed := make(chan struct{})
+	if !claim(t, read, true, func() { close(closed) }) {
+		t.Fatal("a pipe read end was not adopted")
+	}
+	var flags uint32
+	if r, _, err := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetHandleInformation").Call(uintptr(read), uintptr(unsafe.Pointer(&flags))); r == 0 || flags&windows.HANDLE_FLAG_INHERIT != 0 {
+		t.Fatalf("the read end stays inheritable (%v, %v), so a child would hold it open", flags, err)
+	}
+	select {
+	case <-closed:
+		t.Fatal("the helper ended while its parent was alive")
+	case <-time.After(100 * time.Millisecond):
+	}
+	_ = windows.CloseHandle(write)
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the helper did not end when its parent closed the lifeline")
+	}
+}
+
+func TestWindowsLifelineIgnoresHandlesThatAreNotAPipeReadEnd(t *testing.T) {
+	read, write := pipe(t)
+	file, err := os.CreateTemp(t.TempDir(), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	never := func() { t.Error("a bogus lifeline ended the process") }
+	if claim(t, write, true, never) {
+		t.Fatal("the write end of a pipe was adopted")
+	}
+	if claim(t, windows.Handle(file.Fd()), true, never) {
+		t.Fatal("a file was adopted")
+	}
+	if claim(t, windows.Handle(1<<20), true, never) {
+		t.Fatal("a handle that does not exist was adopted")
+	}
+	if claim(t, read, false, never) {
+		t.Fatal("a command that does not watch adopted the lifeline")
+	}
+	t.Setenv(Env, "not a number")
+	if adopt(true, never) {
+		t.Fatal("a malformed value was adopted")
+	}
+}
