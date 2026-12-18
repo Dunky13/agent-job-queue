@@ -21,6 +21,11 @@ step "UpdateTests" "$temporary/UpdateTests"
 
 step "build LearningTests" bash "$root/native/tests/build-test.sh" "$temporary/LearningTests" "$root/native/tests/LearningTests.swift"
 step "LearningTests" "$temporary/LearningTests"
+# Legacy scroll bars toggled the Learning inspector's width until AppKit aborted the window; the crash exits non-zero.
+step "build fixture app" bash "$root/native/tests/build-test.sh" "$temporary/AgentQueue" "$root/native/app/AgentQueueMain.swift"
+step "Learning inspector with legacy scroll bars" "$temporary/AgentQueue" --fixture "$root/native/tests/fixtures/queue.json" \
+  --snapshot "$temporary/learning-legacy-scrollers.png" --snapshot-learning --snapshot-learning-open 0 --snapshot-size 1040x720 \
+  -AppleShowScrollBars Always
 
 step "build TransportTests" bash "$root/native/tests/build-test.sh" "$temporary/TransportTests" "$root/native/tests/TransportTests.swift"
 step "TransportTests" "$temporary/TransportTests"

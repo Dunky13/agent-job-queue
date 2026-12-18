@@ -40,6 +40,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Installer service port](installer-service-port.md)
 - [Interrupts-while-publishing test missed its start deadline (daemon lock held across sysctl)](interrupts-while-publishing-flake.md)
 - [Issue 4: quarantined Homebrew installer](issue-4-quarantined-cask.md)
+- [Issue 154: Learning crash, failed update and crash reporting](issue-154-learning-crash.md)
 - [Learning browse handoff](learning-browse.md)
 - [Learning estimates handoff](learning-estimates.md)
 - [Learning grouping handoff](learning-grouping.md)
