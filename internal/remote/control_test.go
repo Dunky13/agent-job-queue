@@ -26,7 +26,7 @@ import (
 
 func fixtureController(t *testing.T) *controller {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "ar-unit-")
+	root, err := os.MkdirTemp(shortTemporaryRoot, "ar-unit-")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -134,7 +134,7 @@ func profileRelative(value, root, alias string) string {
 	return value
 }
 func profileFingerprint(path string) (any, error) {
-	info, e := lstat(path)
+	info, e := os.Lstat(path)
 	if os.IsNotExist(e) {
 		return []any{"missing"}, nil
 	}
