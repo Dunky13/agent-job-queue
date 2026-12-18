@@ -1,0 +1,35 @@
+name: Problem report
+description: Something went wrong in Agent Queue, including a crash.
+title: "Problem: "
+body:
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App version and build
+      description: Filled in by Help, Report a Problem.
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware model
+  - type: input
+    id: signature
+    attributes:
+      label: Crash signature
+      description: Filled in after a crash. Search existing issues for it first.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Crash summary
+      description: Redacted. The full redacted report is on your clipboard after a crash; paste it below if it helps.
+      render: text
