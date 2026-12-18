@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -56,6 +57,19 @@ const powershellRestricted = "Windows PowerShell could not manage the firewall (
 
 // powershellOutput runs a script without elevation and returns its output; any failure is an
 // error, so an unreadable firewall is never mistaken for an empty one.
+// withStderr adds what PowerShell said to a failed exit, so the cause is not just a status.
+func withStderr(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		text := string(exit.Stderr)
+		if len(text) > 2000 {
+			text = text[:2000]
+		}
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(text))
+	}
+	return err
+}
+
 func powershellOutput(ctx context.Context, script string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -65,7 +79,7 @@ func powershellOutput(ctx context.Context, script string) ([]byte, error) {
 	}
 	output, err := exec.CommandContext(ctx, program, powershellArguments(script)...).Output()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", powershellRestricted, err)
+		return nil, fmt.Errorf("%s: %w", powershellRestricted, withStderr(err))
 	}
 	if len(output) > 1<<20 {
 		return nil, errors.New("Windows Firewall reported too many rules")
@@ -82,8 +96,8 @@ func powershellElevated(ctx context.Context, owner windows.Handle, script string
 	}
 	arguments := powershellArguments(script)
 	if windows.GetCurrentProcessToken().IsElevated() {
-		if err := exec.CommandContext(ctx, program, arguments...).Run(); err != nil {
-			return fmt.Errorf("%s: %w", powershellRestricted, err)
+		if _, err := exec.CommandContext(ctx, program, arguments...).Output(); err != nil {
+			return fmt.Errorf("%s: %w", powershellRestricted, withStderr(err))
 		}
 		return nil
 	}
