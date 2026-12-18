@@ -3,6 +3,7 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 bash scripts/lint.sh
+go run -p 2 ./cmd/queue-tool tokens --check
 go run -p 2 golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/agent-heavy ./cmd/agent-remote ./cmd/queue-tool
 # Run the partitions hosted CI requires. -timeout applies per package, so one go test over
 # internal/backend and internal/tooling cannot fit in 12 minutes. The drivers keep -race, two

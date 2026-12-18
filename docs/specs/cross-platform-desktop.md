@@ -55,11 +55,11 @@ Platform guidelines: [Apple HIG](https://developer.apple.com/design/human-interf
 [`design/tokens.json`](../../design/tokens.json) is the single source for:
 
 - `space` (4, 8, 12, 16, 24) and `radius` (6, 10), and `layout` (`panelWidth` 360, `contentWidth` 720).
-- `color.text`: `positive`, `caution`, `critical`, `secondaryText` and `link`, each with light and dark sRGB values. `color.fill.destructive`: the destructive fill and the text color on it (`textOn`).
-- `contrast`: the 4.5:1 minimum, the reference surfaces (the web surfaces for now, Fluent and libadwaita surfaces from WP8 and WP9), and the rule: each text color is checked against every reference surface of its appearance; each fill is checked by its `textOn` against the fill.
+- `color.text`: `positive`, `caution`, `critical`, `secondaryText` and `link`, each with light and dark sRGB values. `color.fill.primary` and `color.fill.destructive`: each fill and the text color on it (`textOn`).
+- `contrast`: the 4.5:1 minimum, the reference surfaces (the web surfaces for now, Fluent and libadwaita surfaces from WP8 and WP9), and the rule: each text color is checked against every reference surface of its appearance (the web `bg`, `surface` and `control` must be among them, and `platform.web.text` is checked against them) and, for link, critical and caution, against the web tint it sits on; each fill is checked by its `textOn` against the fill.
 - `tone`: which text color each Go `tone` uses.
 - `motion`: 250 ms with a cubic-bezier easing and no motion under each platform's reduce-motion setting. macOS keeps its `snappy` spring of that duration; Windows uses the easing as a `KeySpline`; GTK uses a timed animation with the nearest easing; the web uses the `cubic-bezier`.
-- `mark`: the 16-unit grid, stroke width, round line caps and joins, butt caps for the dashed plate, SVG path data for the two layers, the plate outline and the solid plate, the dash, the even-odd holes for paused and attention, and which parts each state uses. This replaces the hand-written geometry in `QueueBrand.swift` as the source.
+- `mark`: the 16-unit grid, stroke width, round line caps and joins, butt caps for the dashed plate, the miter limit (10, the macOS default), SVG path data for the two layers, the plate outline and the solid plate, the dash, the even-odd holes for paused and attention, and which parts each state uses. This replaces the hand-written geometry in `QueueBrand.swift` as the source.
 - `platform`: the per-platform layer. Windows and GTK take window surfaces and accent from the system. The web layer carries the dashboard's surface colors, because a browser has no system palette. `highContrast` records that platform contrast colors replace the tokens.
 
 ### 3.2 Generator
@@ -72,7 +72,7 @@ A Go generator in `internal/tooling` (`tokens.go`), run as `go run ./cmd/queue-t
 | `remote/static/tokens.css` | Dashboard: custom properties, light and `prefers-color-scheme: dark` |
 | `windows/AgentQueue/Themes/Tokens.xaml` | Windows: a `ResourceDictionary` with `ThemeDictionaries` for Light, Dark and HighContrast (the last mapping to `SystemColor*`), `Thickness` and `CornerRadius` values, and mark `Geometry` path strings |
 | `linux/data/tokens.css` | Linux: GTK CSS `@define-color` values for light and dark, loaded through `GtkCssProvider` and skipped in high contrast |
-| `design/mark/*.svg` | Mark per state, used for the Linux symbolic icons and as the input for Windows `.ico` rendering |
+| `design/mark/*.svg` | Mark per state as filled shapes only (GTK recolors a symbolic icon by fill and ignores strokes), used for the Linux symbolic icons and as the input for Windows `.ico` rendering |
 
 Generated files carry a header naming the source and the command. The Windows and Linux paths are placeholders until their scaffolds fix the directory layout.
 

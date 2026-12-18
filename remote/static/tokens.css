@@ -1,0 +1,54 @@
+/* Generated from design/tokens.json by `go run ./cmd/queue-tool tokens`. Do not edit. */
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --panel-width: 360px;
+  --content-width: 720px;
+  --motion-duration: 250ms;
+  --motion-easing: cubic-bezier(0.2, 0, 0, 1);
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --control: #ececf0;
+  --line: #d9d9de;
+  --edge: #6e6e76;
+  --text: #1d1d1f;
+  --secondary: #525258;
+  --blue: #0058b0;
+  --blue-tint: #e6f1ff;
+  --green: #006b21;
+  --orange: #8f4300;
+  --red: #b81212;
+  --red-tint: #fdeceb;
+  --orange-tint: #fbf0e0;
+  --fill: #0058b0;
+  --on-fill: #ffffff;
+  --danger-fill: #b81212;
+  --on-danger-fill: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161618;
+    --surface: #232325;
+    --control: #333337;
+    --line: #3f3f45;
+    --edge: #8d8d95;
+    --text: #f4f4f6;
+    --secondary: #bdbdc4;
+    --blue: #8cc2ff;
+    --blue-tint: #22364f;
+    --green: #66e07a;
+    --orange: #ffb34d;
+    --red: #ffa29b;
+    --red-tint: #452a2a;
+    --orange-tint: #3d3020;
+    --fill: #1466c0;
+    --on-fill: #ffffff;
+    --danger-fill: #b81212;
+    --on-danger-fill: #ffffff;
+  }
+}
