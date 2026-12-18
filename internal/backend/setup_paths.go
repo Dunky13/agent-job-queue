@@ -12,6 +12,9 @@ import (
 // files (ADR 0016). It is the only command that writes the paths record, and
 // one of the few that run without one. A record that exists is kept unchanged.
 func SetupMain(args []string) int {
+	if len(args) > 0 && args[0] == "next" {
+		return setupNext(args)
+	}
 	if len(args) != 0 {
 		fmt.Fprintln(os.Stderr, "agent-heavy: usage: agent-heavy setup")
 		return exitUsage

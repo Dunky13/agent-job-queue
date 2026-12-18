@@ -1,0 +1,294 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+)
+
+// The update restart gate (ADR 0014, decision 7). A shell starts `update-gate run` when its updater is
+// ready to relaunch and releases the relaunch when the command reports ready. The gate drains intake
+// for a bounded time, asks the daemon to prepare a restart (running jobs are re-adopted by the new
+// daemon, ADR 0005), retries a refusal every minute and keeps a lapsed drain closed. Progress is
+// JSON lines on stdout. `cancel` ends a session that did not relaunch and `release` ends the drain
+// after the relaunch, each only for a drain this flow began.
+
+const (
+	// updateGateDrain is the drain the gate begins, long enough to outlast an update.
+	updateGateDrain = 4 * time.Hour
+	// updateGateRetry is how long a refused prepare waits before it is asked again.
+	updateGateRetry = time.Minute
+	updateGateWait  = "Update ready: waiting for starting jobs before it restarts"
+)
+
+// updateGateLine is one line of the progress channel.
+type updateGateLine struct {
+	// Phase is draining, waiting, ready or cancelled.
+	Phase   string `json:"phase"`
+	Message string `json:"message,omitempty"`
+	// Adoptable is set on ready: whether the restarted daemon can adopt running jobs.
+	Adoptable *bool `json:"adoptable,omitempty"`
+}
+
+// updateDrainRecord is the marker's content: the drain this flow began, by its exact expiry. A drain
+// whose expiry differs (an operator's own, or one they extended) is never released.
+type updateDrainRecord struct {
+	until     time.Time
+	wasPaused bool
+}
+
+func updateDrainMarker(g *Gate) string { return filepath.Join(g.State, "update-drain.json") }
+
+// updateDrain is the update flow's drain. The marker is private to the account and lives only as long
+// as the drain.
+type updateDrain struct {
+	g   *Gate
+	now func() time.Time
+	// paused reports whether the queue is paused now, which needs the daemon.
+	paused func() (bool, error)
+}
+
+func newUpdateDrain(g *Gate) *updateDrain {
+	return &updateDrain{g: g, now: time.Now, paused: func() (bool, error) {
+		snapshot, err := g.ActiveSnapshot()
+		if err != nil {
+			return false, err
+		}
+		return defaultGroup(snapshot)["status"] == "Paused", nil
+	}}
+}
+
+// record is the recorded drain while it can still be live. A missing, unreadable, foreign or lapsed
+// marker is none.
+func (d *updateDrain) record() *updateDrainRecord {
+	value, err := ReadPrivate(updateDrainMarker(d.g))
+	if err != nil {
+		return nil
+	}
+	raw, okUntil := value["drainUntil"].(string)
+	paused, okPaused := value["wasPaused"].(bool)
+	until, parseErr := time.Parse(time.RFC3339, raw)
+	if len(value) != 2 || !okUntil || !okPaused || parseErr != nil || !until.After(d.now()) {
+		return nil
+	}
+	return &updateDrainRecord{until, paused}
+}
+
+func (d *updateDrain) removeMarker() { _ = os.Remove(updateDrainMarker(d.g)) }
+
+// begin closes intake and records it. A failed drain is reported and the update proceeds: the drain only
+// protects callers.
+func (d *updateDrain) begin(log io.Writer) {
+	if err := d.tryBegin(); err != nil {
+		fmt.Fprintln(log, "agent-heavy: the update drain failed, continuing:", err)
+	}
+}
+
+func (d *updateDrain) tryBegin() error {
+	if err := d.g.Prepare(); err != nil {
+		return err
+	}
+	if live, draining, err := drainUntil(d.g); err == nil && draining {
+		// Our own drain from an earlier call keeps its marker; anything else is not ours.
+		if ours := d.record(); ours == nil || !ours.until.Equal(live) {
+			d.removeMarker()
+		}
+		return nil
+	}
+	d.removeMarker()
+	paused, err := d.paused()
+	if err != nil {
+		return err
+	}
+	until := drainExpiry(d.now(), updateGateDrain)
+	if err := WritePrivate(drainPath(d.g), Object{"until": until.Format(time.RFC3339)}); err != nil {
+		return err
+	}
+	return WritePrivate(updateDrainMarker(d.g), Object{"drainUntil": until.Format(time.RFC3339), "wasPaused": paused})
+}
+
+// keepClosed keeps this flow's drain closed while the update waits. False when it was lifted before its
+// expiry: someone undrained on purpose, so the marker goes and intake stays open. A lapsed or
+// never-taken drain is begun again.
+func (d *updateDrain) keepClosed(log io.Writer) bool {
+	ours := d.record()
+	if ours == nil {
+		d.begin(log)
+		return true
+	}
+	live, draining, err := drainUntil(d.g)
+	if err != nil {
+		return true
+	}
+	if !draining {
+		d.removeMarker()
+		return false
+	}
+	// An operator's replacement drain is theirs from now on.
+	if !live.Equal(ours.until) {
+		d.removeMarker()
+	}
+	return true
+}
+
+// release is one attempt per relaunch: the marker goes either way, and an unreleased drain expires on
+// its own. Only a queue known to be running is resumed; a paused one stays paused.
+func (d *updateDrain) release(log io.Writer) {
+	ours := d.record()
+	d.removeMarker()
+	if ours == nil {
+		return
+	}
+	if live, draining, err := drainUntil(d.g); err != nil || !draining || !live.Equal(ours.until) {
+		return
+	}
+	args := []string(nil)
+	if ours.wasPaused {
+		args = []string{"--keep-paused"}
+	}
+	if _, err := UndrainMain(d.g, args); err != nil {
+		fmt.Fprintln(log, "agent-heavy: the update drain could not be released; it expires on its own:", err)
+	}
+}
+
+// updateGate is the retry loop. Everything outside the process is injected.
+type updateGate struct {
+	g     *Gate
+	drain *updateDrain
+	// prepare asks the daemon to prepare a restart; nil error means ready.
+	prepare func() (adoptable bool, err error)
+	// daemonless reports that no daemon holds the queue's lock.
+	daemonless func() bool
+	// sleep waits out a retry and returns early with an error when ctx ends.
+	sleep func(context.Context, time.Duration) error
+	emit  func(updateGateLine)
+	log   io.Writer
+}
+
+func newUpdateGate(g *Gate, emit func(updateGateLine)) *updateGate {
+	return &updateGate{
+		g: g, drain: newUpdateDrain(g), emit: emit, log: os.Stderr,
+		daemonless: func() bool { return daemonLockFree(g) },
+		prepare: func() (bool, error) {
+			var out bytes.Buffer
+			_, err := prepareUntilReady(func(op string) (Object, error) {
+				// The session is this process's own, so its late polls cannot outlive a cancel from another.
+				return g.QueueControl(op, Object{"session": updateGateSession})
+			}, updatePrepareWait, &out)
+			if err != nil {
+				return false, err
+			}
+			result, err := decodeObject(bytes.TrimSpace(out.Bytes()))
+			if err != nil {
+				return false, err
+			}
+			adoptable, _ := result["adoptable"].(bool)
+			return adoptable, nil
+		},
+		sleep: func(ctx context.Context, d time.Duration) error {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+}
+
+// updateGateSession names the one prepare session of this process.
+var updateGateSession = token()
+
+// run returns nil once the restart is prepared. With no daemon there is nothing to prepare and no marker
+// is written, so the next daemon takes the paused restart of ADR 0005 and re-adopts what still runs.
+func (u *updateGate) run(ctx context.Context) error {
+	u.emit(updateGateLine{Phase: "draining"})
+	if u.daemonless() {
+		no := false
+		u.emit(updateGateLine{Phase: "ready", Adoptable: &no, Message: "No queue daemon is running, so the restarted queue starts paused and re-adopts running jobs."})
+		return nil
+	}
+	u.drain.begin(u.log)
+	for ctx.Err() == nil {
+		adoptable, err := u.prepare()
+		if err == nil {
+			u.emit(updateGateLine{Phase: "ready", Adoptable: &adoptable})
+			return nil
+		}
+		// A prepare still in flight when the session ended must not show a refusal.
+		if ctx.Err() != nil {
+			break
+		}
+		fmt.Fprintln(u.log, "agent-heavy: could not prepare the queue for an update restart, retrying:", err)
+		u.emit(updateGateLine{Phase: "waiting", Message: updateGateWait})
+		if u.sleep(ctx, updateGateRetry) != nil {
+			break
+		}
+		// A lapsed drain closes again; one lifted on purpose stays open.
+		u.drain.keepClosed(u.log)
+	}
+	u.emit(updateGateLine{Phase: "cancelled"})
+	return errors.New("The update gate was cancelled")
+}
+
+const updateGateUsage = "Usage: agent-heavy update-gate run [--json] | cancel | release"
+
+// UpdateGateMain is the shell's gate: run before the updater relaunches, cancel when the session ended
+// without a relaunch, release once the relaunched queue is up.
+func UpdateGateMain(g *Gate, args []string) (int, error) {
+	if len(args) == 0 {
+		return 125, usageError(updateGateUsage)
+	}
+	switch args[0] {
+	case "run":
+		if len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
+			return 125, usageError(updateGateUsage)
+		}
+		// The shell ends the run with SIGTERM or its lifeline, and either one cancels it.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+		lifeline.Notify(signals)
+		defer signal.Stop(signals)
+		go func() {
+			select {
+			case <-signals:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		encoder := json.NewEncoder(os.Stdout)
+		gate := newUpdateGate(g, func(line updateGateLine) { _ = encoder.Encode(line) })
+		if err := gate.run(ctx); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	case "cancel", "release":
+		if len(args) != 1 {
+			return 125, usageError(updateGateUsage)
+		}
+		drain := newUpdateDrain(g)
+		if args[0] == "cancel" && !daemonLockFree(g) {
+			// Dispatch resumes on its own after ten minutes if this cannot be told, so it is reported, not fatal.
+			if _, err := g.QueueControl("cancel-restart", Object{"session": ""}); err != nil {
+				fmt.Fprintln(os.Stderr, "agent-heavy: could not cancel the update restart; dispatch resumes on its own after ten minutes:", err)
+			}
+		}
+		drain.release(os.Stderr)
+		return 0, nil
+	}
+	return 125, usageError(updateGateUsage)
+}

@@ -27,6 +27,8 @@ const usage = `Usage: agent-heavy <command>
   undrain [--force | --keep-paused] [--json]
   idle --json
   update-restart prepare --json | cancel
+  update-gate run [--json] | cancel | release
+  supervise
   daemon
   wait JOB_ID
   logs JOB_ID
@@ -43,13 +45,13 @@ const usage = `Usage: agent-heavy <command>
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner ID] [--json]
   version [--json|--build]
-  setup
+  setup [next --json]
 Commands receive stdin EOF. Supply input as argv or an explicit file.
 `
 
 func Main(args []string) int {
 	// First, before anything can spawn a process: see internal/lifeline.
-	lifeline.Adopt(len(args) > 0 && (args[0] == "daemon" || args[0] == "scheduler"))
+	lifelineHeld = lifeline.Adopt(len(args) > 0 && (args[0] == "daemon" || args[0] == "scheduler" || args[0] == "supervise" || args[0] == "update-gate"))
 	setPrivateUmask()
 	args, reexecBuild, reexecuted, markerErr := takeReexecMarker(args)
 	if markerErr != nil {
@@ -140,7 +142,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "setup", "lane", "plugins":
+	case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "setup", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -376,6 +378,10 @@ func dispatchCommand(g *Gate, args []string) (int, error) {
 		return IdleMain(g, rest)
 	case "update-restart":
 		return UpdateRestartMain(g, rest)
+	case "update-gate":
+		return UpdateGateMain(g, rest)
+	case "supervise":
+		return SuperviseMain(g, rest)
 	case "pause", "resume":
 		if len(rest) != 0 {
 			return 125, usageError("Usage: agent-heavy pause|resume")

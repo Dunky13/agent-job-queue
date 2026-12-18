@@ -5,6 +5,8 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,36 +20,34 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 )
 
 const fixtureSupervisingApp = "fixture-supervising-app"
 const fixturePhoneService = "fixture-phone-service"
 
-// fixtureSuperviseHelpers stands in for the menu bar app: it starts the bundle's
-// real helpers as its own children and stops them before it exits.
+// fixtureSuperviseHelpers stands in for the menu bar app: it starts the bundle's real
+// `agent-heavy supervise` with a lifeline and a command channel it keeps open, as the app does,
+// and stops it before it exits. Supervise starts the helpers.
 func fixtureSuperviseHelpers(helper string, phone ...string) int {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
-	children := []*exec.Cmd{}
-	commands := [][]string{{helper, "daemon"}, {helper, "scheduler"}}
-	if len(phone) == 2 {
-		commands = append(commands, []string{phone[0], fixturePhoneService, phone[1]})
+	supervise := exec.Command(helper, "supervise")
+	supervise.Stdout, supervise.Stderr = io.Discard, os.Stderr
+	commands, err := supervise.StdinPipe()
+	if err != nil {
+		return 1
 	}
-	for _, command := range commands {
-		child := exec.Command(command[0], command[1:]...)
-		child.Stdout, child.Stderr = os.Stderr, os.Stderr
-		if err := child.Start(); err != nil {
-			return 1
-		}
-		children = append(children, child)
+	if _, err := lifeline.Attach(supervise); err != nil {
+		return 1
 	}
+	if err := supervise.Start(); err != nil {
+		return 1
+	}
+	fmt.Printf("supervise %d\n", supervise.Process.Pid)
 	<-stop
-	for _, child := range children {
-		_ = child.Process.Signal(syscall.SIGTERM)
-	}
-	for _, child := range children {
-		_ = child.Wait()
-	}
+	_, _ = io.WriteString(commands, "{\"command\":\"stop\"}\n")
+	_ = supervise.Wait()
 	return 0
 }
 
@@ -147,6 +147,10 @@ func (a *runningApp) start(t *testing.T) {
 	}
 	a.process = exec.Command(filepath.Join(i.app, "Contents/MacOS/AgentQueue"), arguments...)
 	a.process.Env = a.environment()
+	if a.phone {
+		// Supervise runs this stand-in for agent-remote when remote.json turns phone access on.
+		a.process.Env = append(a.process.Env, "AGENT_HEAVY_TEST_REMOTE="+filepath.Join(i.app, "Contents/MacOS/agent-remote"))
+	}
 	if err := a.process.Start(); err != nil {
 		t.Fatal(err)
 	}

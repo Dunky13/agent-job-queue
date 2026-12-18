@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 
@@ -39,4 +40,35 @@ func installProcessParent(pid int) (int, error) {
 		return 0, errors.New("process does not belong to this user")
 	}
 	return int(info.Eproc.Ppid), nil
+}
+
+// installProcessArguments returns the argument vector pid was started with, argv[0] included. The kernel
+// keeps it as a count, the executable path, padding, then the arguments, each ended by a NUL.
+func installProcessArguments(pid int) ([]string, error) {
+	raw, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < 5 {
+		return nil, errors.New("process arguments are truncated")
+	}
+	count := int(binary.NativeEndian.Uint32(raw[:4]))
+	_, rest, found := bytes.Cut(raw[4:], []byte{0})
+	if !found {
+		return nil, errors.New("process arguments are truncated")
+	}
+	rest = bytes.TrimLeft(rest, "\x00")
+	var arguments []string
+	for len(arguments) < count {
+		argument, after, found := bytes.Cut(rest, []byte{0})
+		if !found {
+			return nil, errors.New("process arguments are truncated")
+		}
+		arguments = append(arguments, string(argument))
+		rest = after
+	}
+	if count == 0 {
+		return nil, errors.New("process has no arguments")
+	}
+	return arguments, nil
 }

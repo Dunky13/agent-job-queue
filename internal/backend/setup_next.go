@@ -1,0 +1,131 @@
+//go:build unix
+
+package backend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
+)
+
+// setupNextVersion is the schema of `setup next --json`.
+const setupNextVersion = 1
+
+// What the shell does now (ADR 0014, decision 6). The shell keeps only presentation state: which step it
+// shows and whether a request is in flight.
+const (
+	setupNone    = "none"    // nothing: setup is complete
+	setupInstall = "install" // run setup, showing Reason
+	setupFix     = "repair"  // run the approved Repair, then ask again
+	setupWait    = "wait"    // jobs or another installer must finish first; ask again later
+	setupAsk     = "ask"     // the operator decides about Issues, each with its own recoveries
+)
+
+type setupRepair struct {
+	Action string `json:"action"`
+	JobID  *int   `json:"jobId,omitempty"`
+}
+
+type setupNextResult struct {
+	SchemaVersion int                     `json:"schemaVersion"`
+	Action        string                  `json:"action"`
+	Reason        string                  `json:"reason,omitempty"`
+	Repair        *setupRepair            `json:"repair,omitempty"`
+	Issues        []installPreflightIssue `json:"issues,omitempty"`
+}
+
+// setupFacts is everything the decision reads, so tests supply their own.
+type setupFacts struct {
+	// record is the paths record's state; nil when it loaded.
+	record error
+	// incomplete is whether setup's marker for an unfinished installation exists.
+	incomplete bool
+	// preflight is the existing preflight report, or nil where there is no preflight.
+	preflight func(context.Context) installPreflightReport
+	// account names the account kind in the install reason.
+	account string
+}
+
+func decideSetupNext(ctx context.Context, f setupFacts) (setupNextResult, error) {
+	result := setupNextResult{SchemaVersion: setupNextVersion, Action: setupNone}
+	switch {
+	case errors.Is(f.record, os.ErrNotExist):
+		result.Action, result.Reason = setupInstall, "Setting up this version for your "+f.account+" account…"
+		return result, nil
+	case f.record != nil:
+		// A record that exists but is unsafe or malformed is the operator's to look at; setup never rewrites it.
+		result.Action, result.Reason = setupAsk, f.record.Error()
+		result.Issues = []installPreflightIssue{{ID: "paths-record", Title: "Review the paths record", Detail: f.record.Error(), Actions: []installRecoveryAction{}}}
+		return result, nil
+	case f.incomplete:
+		result.Action, result.Reason = setupInstall, "Finishing an incomplete installation…"
+		return result, nil
+	case f.preflight == nil:
+		return result, nil
+	}
+	report := f.preflight(ctx)
+	step, err := installApprovedNext(report)
+	var review *installReviewError
+	switch {
+	case errors.As(err, &review):
+		report.compact()
+		result.Action, result.Reason, result.Issues = setupAsk, review.title, report.Issues
+	case err != nil:
+		return result, err
+	case step.action != "":
+		result.Action, result.Reason = setupFix, "Repairing: "+step.action
+		result.Repair = &setupRepair{Action: step.action, JobID: step.jobID}
+	case len(report.Issues) > 0:
+		result.Action, result.Reason = setupWait, report.Issues[0].Title
+	}
+	return result, nil
+}
+
+const setupNextUsage = "Usage: agent-heavy setup next --json [--app-bundle ABSOLUTE_APP_PATH]"
+
+// setupNext is `agent-heavy setup next --json`. It reads, and changes nothing. Only macOS has a preflight
+// today, which needs the app bundle's path.
+func setupNext(args []string) int {
+	if len(args) < 2 || args[0] != "next" || args[1] != "--json" || (len(args) != 2 && (len(args) != 4 || args[2] != "--app-bundle")) {
+		fmt.Fprintln(os.Stderr, "agent-heavy:", setupNextUsage)
+		return exitUsage
+	}
+	facts := setupFacts{account: map[string]string{"darwin": "macOS", "linux": "Linux"}[runtime.GOOS]}
+	location, err := paths.Load()
+	facts.record = err
+	if err == nil {
+		_, statErr := os.Lstat(filepath.Join(location.Data, "install-in-progress.json"))
+		facts.incomplete = statErr == nil
+	}
+	if len(args) == 4 && runtime.GOOS == "darwin" {
+		options := installOptions{app: args[3]}
+		if !integrationValidPath(options.app) || filepath.Clean(options.app) != options.app {
+			fmt.Fprintln(os.Stderr, "agent-heavy:", setupNextUsage)
+			return exitUsage
+		}
+		install, err := installFromOptions(options)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-heavy:", err)
+			return 125
+		}
+		facts.preflight = install.preflight
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	result, err := decideSetupNext(ctx, facts)
+	if err == nil {
+		err = json.NewEncoder(os.Stdout).Encode(result)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
+		return 125
+	}
+	return 0
+}

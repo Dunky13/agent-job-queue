@@ -32,7 +32,10 @@ func TestMain(m *testing.M) {
 			os.Exit(fixtureSuperviseHelpers(os.Args[2], os.Args[3:]...))
 		case fixturePhoneService:
 			os.Exit(fixtureHoldPhoneService(os.Args[2]))
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "setup":
+		case "serve":
+			// A supervised phone service stand-in: supervise runs it with its scrubbed environment, which keeps HOME.
+			os.Exit(fixtureHoldPhoneService(filepath.Join(os.Getenv("HOME"), ".local/state/agent-heavy/remote")))
+		case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "setup":
 			os.Exit(Main(os.Args[1:]))
 		}
 	}
