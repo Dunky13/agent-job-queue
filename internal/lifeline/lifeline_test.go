@@ -66,7 +66,8 @@ func helperInherit() {
 func helperReport() {
 	var info syscall.Stat_t
 	state := "closed"
-	if syscall.Fstat(3, &info) == nil {
+	// Linux Go runtimes may keep their own descriptor at 3; only an inherited pipe counts.
+	if syscall.Fstat(3, &info) == nil && info.Mode&syscall.S_IFMT == syscall.S_IFIFO {
 		state = "open"
 	}
 	_, present := os.LookupEnv(Env)
