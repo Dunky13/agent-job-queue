@@ -440,6 +440,12 @@ func ValidateMarker(g *Gate, id int) (Object, error) {
 	return marker, nil
 }
 func VerifyGroupIdentity(marker Object) (bool, error) {
+	return verifyGroupIdentityBoot(marker, BootIdentity)
+}
+
+// verifyGroupIdentityBoot is VerifyGroupIdentity with the boot identity supplied,
+// so the daemon can use its cached value and never run sysctl under its lock.
+func verifyGroupIdentityBoot(marker Object, bootIdentity func() (string, error)) (bool, error) {
 	pgid, ok := integer(marker["pgid"])
 	if !ok || pgid <= 1 || pgid == processGroup() {
 		return false, errors.New("Unsafe process group; shared slot retained")
@@ -448,7 +454,7 @@ func VerifyGroupIdentity(marker Object) (bool, error) {
 	if err != nil || !exists {
 		return false, err
 	}
-	boot, err := BootIdentity()
+	boot, err := bootIdentity()
 	if err != nil {
 		return false, err
 	}
