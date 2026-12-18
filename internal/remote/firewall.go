@@ -103,7 +103,9 @@ func psQuote(value string) (string, error) {
 	return quoted.String(), nil
 }
 
-// readScript lists the named rule and every rule for the program, as one JSON array.
+// readScript lists the named rule and every enabled inbound Block rule for the program, as one
+// JSON array. Only the Block rules can defeat ours, and listing every rule's filters is slow and
+// fails with "Provider load failure" on machines with many rules.
 func readScript(id, program string) (string, error) {
 	quotedID, err := psQuote(id)
 	if err != nil {
@@ -114,14 +116,14 @@ func readScript(id, program string) (string, error) {
 		return "", err
 	}
 	return `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $program = ` + quotedProgram + `
 $found = @{}
 foreach ($rule in @(Get-NetFirewallRule -Name ` + quotedID + ` -ErrorAction SilentlyContinue)) { $found[$rule.Name] = $rule }
 if ($program -ne '') {
-  foreach ($filter in @(Get-NetFirewallApplicationFilter | Where-Object { $_.Program -ieq $program })) {
-    $rule = $filter | Get-NetFirewallRule
-    $found[$rule.Name] = $rule
+  foreach ($rule in @(Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue)) {
+    if (($rule | Get-NetFirewallApplicationFilter).Program -ieq $program) { $found[$rule.Name] = $rule }
   }
 }
 $rules = @(foreach ($rule in $found.Values) {
