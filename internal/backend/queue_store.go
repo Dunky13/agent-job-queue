@@ -113,6 +113,13 @@ func queuePrivateFiles(path string) error {
 	return queuePrivateFilesInspect(path, os.Lstat)
 }
 
+func awaitDirectoryUnlinks(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_, _ = d.Readdirnames(1)
+		d.Close()
+	}
+}
+
 func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, error)) error {
 	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
 		for attempt := 0; attempt < 3; attempt++ {
@@ -136,6 +143,8 @@ func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, erro
 			if suffix == "" || linkCount(info) != 0 || attempt == 2 {
 				return errors.New("Unsafe queue database or sidecar; work is held")
 			}
+			// Linux drops the link count before it unhashes the name; a directory read waits for the unlink holding the directory lock.
+			awaitDirectoryUnlinks(filepath.Dir(path))
 		}
 	}
 	return nil

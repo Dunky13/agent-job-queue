@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"syscall"
 	"testing"
@@ -83,9 +82,6 @@ func BenchmarkQueueHistoryTick(b *testing.B) {
 // Measure a small RPC through the actual private daemon while its reconciliation
 // ticker runs. Only one-job and active snapshots are independent of history.
 func BenchmarkQueueHistoryRPC(b *testing.B) {
-	if runtime.GOOS != "darwin" {
-		b.Skip("queue runtime uses macOS ownership APIs")
-	}
 	for _, done := range []int{0, 100, 1000, 10000} {
 		b.Run(fmt.Sprintf("done=%d", done), func(b *testing.B) {
 			g, s := historyBenchmarkStore(b, done)

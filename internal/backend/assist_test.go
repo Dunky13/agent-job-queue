@@ -315,7 +315,7 @@ func TestAssistCommands(t *testing.T) {
 	}
 	// A symlink to a shell is still a shell.
 	disguised := filepath.Join(f.home, "my-harness")
-	if e = os.Symlink("/bin/zsh", disguised); e != nil {
+	if e = os.Symlink("/bin/bash", disguised); e != nil {
 		t.Fatal(e)
 	}
 	integrationTestWrite(t, filepath.Join(f.home, ".config/agent-heavy/runners.json"), []byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","assistCommand":["`+disguised+`","-c","x"]}]`))
