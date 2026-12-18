@@ -462,7 +462,9 @@ func TestSuperviseStopsGracefullyThenForcibly(t *testing.T) {
 	f.until(helperPhase(helperQueue, phaseRunning), "the daemon")
 	f.until(helperPhase(helperResources, phaseRunning), "the scheduler")
 	f.engine.post(commandEvent{superviseCommand{Command: "stop"}})
-	f.until(helperPhase(helperQueue, phaseStopping), "the stop")
+	for _, name := range helperNames {
+		f.until(helperPhase(name, phaseStopping), "the stop of "+string(name))
+	}
 	for _, name := range helperNames {
 		if f.child(name, 0).terminated.Load() != 1 || f.child(name, 0).killed.Load() != 0 {
 			t.Fatalf("%s: terminated %d killed %d", name, f.child(name, 0).terminated.Load(), f.child(name, 0).killed.Load())
