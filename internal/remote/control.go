@@ -169,7 +169,13 @@ func writePrivate(path string, value any) error {
 	return replaceFile(name, path)
 }
 
-func readPrivate(path string, target any) error {
+func readPrivate(path string, target any) error { return readPrivateJSON(path, target, true) }
+
+// readPrivateLenient ignores keys it does not know. The record a service writes is read by every
+// build, including an older one that must still find and stop a newer writer's service.
+func readPrivateLenient(path string, target any) error { return readPrivateJSON(path, target, false) }
+
+func readPrivateJSON(path string, target any, strict bool) error {
 	data, err := readPrivateFile(path, 1<<20)
 	switch {
 	case errors.Is(err, paths.ErrUnsafe):
@@ -183,7 +189,9 @@ func readPrivate(path string, target any) error {
 		return errors.New("Invalid remote settings")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
 	return decoder.Decode(target)
 }
 
@@ -278,7 +286,7 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	c.bootFn = c.bootIdentity
 	c.serviceFn = c.serviceAction
 	c.reconcileFn = c.reconcileChildren
-	c.firewall = platformFirewall(p)
+	c.firewall = platformFirewall(ctx, p)
 	return c
 }
 
@@ -386,7 +394,7 @@ func (c *controller) lanAddress() (string, error) {
 			return "", err
 		}
 		ip := net.ParseIP(strings.TrimSpace(string(output)))
-		if ip != nil && ip.To4() != nil && ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+		if privateLAN(ip) {
 			return ip.String(), nil
 		}
 	}
@@ -529,7 +537,7 @@ func (c *controller) lock(name string, nonblocking bool) (func(), error) {
 
 func (c *controller) generation() (*generationRecord, error) {
 	var record generationRecord
-	if err := readPrivate(c.p.pid, &record); errors.Is(err, os.ErrNotExist) {
+	if err := readPrivateLenient(c.p.pid, &record); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
@@ -853,14 +861,15 @@ func (c *controller) enable() error {
 	if err != nil {
 		return err
 	}
-	// Before phone access is recorded as on: a declined prompt leaves it off.
+	// Before phone access is recorded as on: a declined prompt leaves it off. An update's
+	// migration never asks for administrator rights.
 	if c.firewall != nil {
 		program, err := os.Executable()
 		if err != nil {
 			return err
 		}
-		if err := c.firewall.ensure(program, settings.Port); err != nil {
-			return err
+		if err := c.firewall.ensure(program, settings.Port, !c.installMigration); err != nil {
+			return c.firewallFailure(settings, err)
 		}
 	}
 	settings.Enabled = true
@@ -886,7 +895,27 @@ func (c *controller) enable() error {
 			return errors.New("Remote access was enabled but its service did not become ready")
 		}
 	}
+	if notice := c.hostFirewallNotice(settings.Port); notice != "" && !c.p.testing {
+		fmt.Fprintln(os.Stderr, notice)
+	}
 	return removeIfExists(c.p.errorFile)
+}
+
+// firewallFailure leaves phone access off whatever configure or an earlier enable recorded, so
+// it never reads as on while its port is not allowed. An update has no one to tell, so it records
+// the reason as the phone-access error and succeeds.
+func (c *controller) firewallFailure(settings *Settings, cause error) error {
+	settings.Enabled = false
+	if err := writePrivate(c.p.config, settings); err != nil {
+		return errors.Join(cause, err)
+	}
+	if err := c.stopOwnedService(); err != nil {
+		return errors.Join(cause, err)
+	}
+	if c.installMigration && errors.Is(cause, errFirewallNeedsChange) {
+		return writePrivate(c.p.errorFile, map[string]any{"error": cause.Error()})
+	}
+	return cause
 }
 
 func (c *controller) disable() error {
@@ -1465,7 +1494,7 @@ func (c *controller) supervisor() (result error) {
 		unlock()
 		return err
 	}
-	if err := writePrivate(c.p.pid, generationRecord{Token: token, Active: true, BootUUID: boot, Revision: revision(settings), Supervisor: own, Gateway: embeddedGateway, Build: buildinfo.Number()}); err != nil {
+	if err := writePrivate(c.p.pid, generationRecord{Token: token, Active: true, BootUUID: boot, Revision: revision(settings), Supervisor: own, Gateway: embeddedGateway, Build: serveBuild()}); err != nil {
 		unlock()
 		return err
 	}

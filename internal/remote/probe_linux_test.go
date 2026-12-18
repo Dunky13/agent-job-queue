@@ -4,9 +4,13 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Dunky13/agent-job-queue/internal/backend"
 )
 
 // probeFixture records this test process as `agent-remote serve`, so the identity checks run on a real process.
@@ -88,5 +92,60 @@ func TestServiceProbeFailsClosedOnADoubtfulIdentity(t *testing.T) {
 	}
 	if err := c.probeService("enable", 9, false, 0, nil); err == nil || !strings.Contains(err.Error(), "start time") {
 		t.Errorf("a doubtful identity continued: %v", err)
+	}
+}
+
+// A CLI newer than the service hands the service's own image, with its recorded build and the
+// command's arguments, to the exec; the exec itself is replaced because it would end the test.
+func TestServiceProbeReexecutesAnOlderService(t *testing.T) {
+	c, _ := probeFixture(t, 5)
+	var gotBuild, gotFD int
+	var gotArgs []string
+	previous := reexecImage
+	reexecImage = func(image backend.PeerImage, args []string) error {
+		defer image.Exe.Close()
+		gotBuild, gotFD, gotArgs = image.Build, int(image.Exe.Fd()), args
+		return nil
+	}
+	t.Cleanup(func() { reexecImage = previous })
+	err := c.probeService("enable", 6, false, 0, []string{"enable"})
+	if err == nil || gotBuild != 5 || gotFD <= 2 || !slices.Equal(gotArgs, []string{"enable"}) {
+		t.Fatalf("re-execution: build %d, fd %d, args %v, err %v", gotBuild, gotFD, gotArgs, err)
+	}
+}
+
+// A marked image proves its build whatever it was asked to do, status included.
+func TestServiceProbeChecksAMarkedImageForEveryCommand(t *testing.T) {
+	c, _ := probeFixture(t, 5)
+	if err := c.probeService("status", 6, true, 5, nil); err == nil {
+		t.Error("a marked status ran in the wrong build")
+	}
+	if err := c.probeService("status", 5, true, 5, nil); err != nil {
+		t.Error(err)
+	}
+}
+
+// Every build reads the service's record, whatever keys a newer writer added.
+func TestServiceRecordIgnoresKeysItDoesNotKnow(t *testing.T) {
+	c, record := probeFixture(t, 5)
+	raw, _ := json.Marshal(record)
+	raw = append(raw[:len(raw)-1], []byte(`,"future":true}`)...)
+	if err := writePrivate(c.p.pid, raw); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.generation(); err != nil || got == nil || got.Build != 5 {
+		t.Fatalf("%v %v", got, err)
+	}
+}
+
+func TestLinuxFirewallNotice(t *testing.T) {
+	if linuxFirewallNotice(8743, false, false) != "" {
+		t.Error("a notice without a firewall")
+	}
+	got := linuxFirewallNotice(8743, true, true)
+	for _, want := range []string{"sudo firewall-cmd --permanent --add-port=8743/tcp && sudo firewall-cmd --reload", "sudo ufw allow 8743/tcp"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q lacks %q", got, want)
+		}
 	}
 }

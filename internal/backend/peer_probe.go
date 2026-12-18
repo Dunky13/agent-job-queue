@@ -18,10 +18,17 @@ func TakeReexecMarker(args []string) (rest []string, build int, marked bool, err
 // agent-remote uses with `agent-remote serve`. The caller has already decided that the
 // service may be running, which skip says, and that command may change state; find names its image. The decision,
 // the marker and the re-execution are the daemon probe's own.
-func ProbeEntry(command string, own int, marked bool, marker int, args []string, skip func() bool, find func() (PeerImage, error)) error {
+func ProbeEntry(command string, own int, marked bool, marker int, args []string, skip func() bool, find func() (PeerImage, error), reexec func(PeerImage, []string) error) error {
 	return runEntryProbe(command, skip, own, marked, marker, args,
 		func() (daemonImage, error) {
 			image, err := find()
 			return daemonImage{build: image.Build, exe: image.Exe}, err
-		}, reexecInto)
+		}, func(image daemonImage, args []string) error {
+			return reexec(PeerImage{Build: image.build, Exe: image.exe}, args)
+		})
+}
+
+// ReexecInto replaces this process with the image, keeping argv[0] and putting the marker first.
+func ReexecInto(image PeerImage, args []string) error {
+	return reexecInto(daemonImage{build: image.Build, exe: image.Exe}, args)
 }

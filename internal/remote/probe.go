@@ -2,9 +2,24 @@ package remote
 
 import (
 	"errors"
+	"runtime"
 
 	"github.com/Dunky13/agent-job-queue/internal/backend"
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 )
+
+// reexecImage replaces this process with the service's image; tests replace it, since a real
+// exec would end the test.
+var reexecImage = backend.ReexecInto
+
+// serveBuild is the build serve reports. Only Linux probes, so the other platforms keep the record
+// they always had and a rollback never meets a key it does not know.
+func serveBuild() int {
+	if runtime.GOOS == "linux" {
+		return buildinfo.Number()
+	}
+	return 0
+}
 
 // probeService is ADR 0014's entry probe for this CLI against a running `agent-remote serve`
 // (Linux only, as the daemon's is). Once, before anything changes, a CLI newer than the serve
@@ -13,7 +28,8 @@ import (
 // are the service itself and never re-execute, and migrate is the installer replacing files.
 // With no service running there is no build to disagree with.
 func (c *controller) probeService(action string, own int, marked bool, marker int, args []string) error {
-	if action != "configure" && action != "enable" && action != "disable" {
+	// A marked image proves its build whatever it was asked to do.
+	if !marked && action != "configure" && action != "enable" && action != "disable" {
 		return nil
 	}
 	var record *generationRecord
@@ -45,5 +61,5 @@ func (c *controller) probeService(action string, own int, marked bool, marker in
 			return backend.PeerImage{}, err
 		}
 		return backend.PeerImage{Build: record.Build, Exe: exe}, nil
-	})
+	}, reexecImage)
 }

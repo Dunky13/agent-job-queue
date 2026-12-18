@@ -3,59 +3,91 @@
 package remote
 
 import (
+	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// platformFirewall adds the rule with the system's own netsh and nothing of ours running elevated:
-// the prompt names netsh with fixed arguments, so no user-writable file ever runs with
-// administrator rights. A user who is already an elevated administrator gets no prompt.
-func platformFirewall(p remotePaths) firewallControl {
+// platformFirewall manages the rule with the system's own PowerShell and nothing of ours running
+// elevated: the prompt names powershell.exe with an encoded script of fixed text, so no
+// user-writable file ever runs with administrator rights. An already elevated administrator gets
+// no prompt. The owner window for the prompt is the app's, which WP10 passes; 0 is none.
+func platformFirewall(ctx context.Context, p remotePaths) firewallControl {
 	if p.testing {
 		return nil
 	}
-	return recordedRules(p, &rules{query: netshQuery, elevated: netshElevated})
+	return newWindowsRules(ctx, firewallRuleID, 0)
 }
 
-func netshPath() (string, error) {
+func newWindowsRules(ctx context.Context, id string, owner windows.Handle) *rules {
+	return &rules{
+		id:    id,
+		read:  func(script string) ([]byte, error) { return powershellOutput(ctx, script) },
+		write: func(script string) error { return powershellElevated(ctx, owner, script) },
+	}
+}
+
+func powershellArguments(script string) []string {
+	units := utf16.Encode([]rune(script))
+	raw := make([]byte, 0, 2*len(units))
+	for _, unit := range units {
+		raw = append(raw, byte(unit), byte(unit>>8))
+	}
+	return []string{"-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(raw)}
+}
+
+func powershellPath() (string, error) {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(system, "netsh.exe"), nil
+	return filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), nil
 }
 
-// netshQuery reports whether netsh exited with success; the output is localized and never read.
-func netshQuery(arguments []string) (bool, error) {
-	netsh, err := netshPath()
+const powershellRestricted = "Windows PowerShell could not manage the firewall (it may be restricted by AppLocker or Constrained Language mode)"
+
+// powershellOutput runs a script without elevation and returns its output; any failure is an
+// error, so an unreadable firewall is never mistaken for an empty one.
+func powershellOutput(ctx context.Context, script string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	program, err := powershellPath()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	err = exec.Command(netsh, arguments...).Run()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return false, nil
+	output, err := exec.CommandContext(ctx, program, powershellArguments(script)...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", powershellRestricted, err)
 	}
-	return err == nil, err
+	if len(output) > 1<<20 {
+		return nil, errors.New("Windows Firewall reported too many rules")
+	}
+	return output, nil
 }
 
-func netshElevated(arguments []string) error {
-	netsh, err := netshPath()
+func powershellElevated(ctx context.Context, owner windows.Handle, script string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute) // time to answer the prompt
+	defer cancel()
+	program, err := powershellPath()
 	if err != nil {
 		return err
 	}
+	arguments := powershellArguments(script)
 	if windows.GetCurrentProcessToken().IsElevated() {
-		if err := exec.Command(netsh, arguments...).Run(); err != nil {
-			return fmt.Errorf("netsh failed: %w", err)
+		if err := exec.CommandContext(ctx, program, arguments...).Run(); err != nil {
+			return fmt.Errorf("%s: %w", powershellRestricted, err)
 		}
 		return nil
 	}
-	return runAs(netsh, windows.ComposeCommandLine(arguments))
+	return runAs(ctx, owner, program, windows.ComposeCommandLine(arguments))
 }
 
 type shellExecuteInfo struct {
@@ -80,21 +112,20 @@ const seeMaskNoCloseProcess = 0x40
 
 var shellExecuteEx = windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
 
-// runAs shows the one UAC prompt and waits for the elevated program to finish.
-func runAs(program, parameters string) error {
-	verb, err := windows.UTF16PtrFromString("runas")
+// runAs shows the one UAC prompt, over the owner window when there is one, and waits for the
+// elevated program to finish or the context to end.
+func runAs(ctx context.Context, owner windows.Handle, program, parameters string) error {
+	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
 	}
-	file, err := windows.UTF16PtrFromString(program)
-	if err != nil {
-		return err
+	var text [4]*uint16
+	for i, value := range []string{"runas", program, parameters, system} {
+		if text[i], err = windows.UTF16PtrFromString(value); err != nil {
+			return err
+		}
 	}
-	arguments, err := windows.UTF16PtrFromString(parameters)
-	if err != nil {
-		return err
-	}
-	info := shellExecuteInfo{mask: seeMaskNoCloseProcess, verb: verb, file: file, parameters: arguments, show: windows.SW_HIDE}
+	info := shellExecuteInfo{mask: seeMaskNoCloseProcess, window: owner, verb: text[0], file: text[1], parameters: text[2], directory: text[3], show: windows.SW_HIDE}
 	info.size = uint32(unsafe.Sizeof(info))
 	if r, _, callErr := shellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
 		if errors.Is(callErr, windows.ERROR_CANCELLED) {
@@ -103,8 +134,17 @@ func runAs(program, parameters string) error {
 		return fmt.Errorf("Cannot ask for administrator rights: %w", callErr)
 	}
 	defer windows.CloseHandle(info.process)
-	if event, err := windows.WaitForSingleObject(info.process, windows.INFINITE); err != nil || event != windows.WAIT_OBJECT_0 {
-		return errors.New("Waiting for the firewall change failed")
+	for {
+		event, err := windows.WaitForSingleObject(info.process, 200)
+		if err != nil {
+			return fmt.Errorf("Waiting for the firewall change failed: %w", err)
+		}
+		if event == windows.WAIT_OBJECT_0 {
+			break
+		}
+		if ctx.Err() != nil {
+			return errors.New("The firewall change did not finish in time")
+		}
 	}
 	var code uint32
 	if err := windows.GetExitCodeProcess(info.process, &code); err != nil || code != 0 {

@@ -1,120 +1,248 @@
 package remote
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
-// firewallRuleName is the one inbound rule phone access owns on Windows (ADR 0015).
-const firewallRuleName = "Agent Queue phone access"
+// firewallRuleID is the one inbound rule phone access owns on Windows (ADR 0015). It is the
+// rule's Name, which Windows keeps unique, so a second rule can never appear beside it.
+const firewallRuleID = "AgentQueue.PhoneAccess"
 
-// errFirewallDeclined is a refused elevation prompt; phone access stays off.
-var errFirewallDeclined = errors.New("Windows Firewall access was declined, so phone access stays off. Turn it on again and accept the administrator prompt to allow phone connections")
+const firewallDisplayName = "Agent Queue phone access"
+
+var (
+	// errFirewallDeclined is a refused elevation prompt; phone access stays off.
+	errFirewallDeclined = errors.New("Windows Firewall access was declined, so phone access stays off. Turn it on again and accept the administrator prompt to allow phone connections")
+	// errFirewallRemovalDeclined leaves the rule in place, though nothing listens behind it any more.
+	errFirewallRemovalDeclined = errors.New("Phone access is off, but the administrator prompt to remove its Windows Firewall rule was declined, so the rule remains. Run agent-remote disable again to remove it")
+	// errFirewallNeedsChange is what an update reports: it never asks for administrator rights.
+	errFirewallNeedsChange = errors.New("Phone access is off because its Windows Firewall rule needs a change that requires administrator approval. Run agent-remote enable to allow it")
+)
 
 // firewallControl keeps the firewall in line with phone access. It is nil where there is none.
+// ensure asks for administrator rights at most once, and never when prompt is false.
 type firewallControl interface {
-	ensure(program string, port int) error
+	ensure(program string, port int, prompt bool) error
 	remove() error
 }
 
-// appliedRule is what the rule was last made to say. netsh's exit status says whether the rule
-// exists, but its text is localized, so the program and port are remembered here instead.
-type appliedRule struct {
-	Program string `json:"program"`
-	Port    int    `json:"port"`
+// firewallRule is one rule as the reader reports it. Every value is the text PowerShell prints
+// for the NetSecurity enumerations, which does not depend on the display language.
+type firewallRule struct {
+	Name          string
+	Enabled       string
+	Direction     string
+	Action        string
+	Profile       string
+	Protocol      string
+	LocalPort     string
+	Program       string
+	RemoteAddress string
+	EdgeTraversal string
 }
 
-// The rule is the narrowest that works: inbound TCP to the phone-access port, only for the
-// program, only on private networks.
-func ruleScope(program string, port int) []string {
-	return []string{"program=" + program, "protocol=TCP", "localport=" + strconv.Itoa(port), "profile=private", "enable=yes"}
+// decodeFirewallRules reads the reader's JSON array strictly: no other keys, and the identifying
+// fields present, so a changed shape fails visibly instead of reading as "no rule".
+func decodeFirewallRules(data []byte) ([]firewallRule, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var found []firewallRule
+	if err := decoder.Decode(&found); err != nil || decoder.More() {
+		return nil, errors.New("Windows Firewall reported its rules in an unexpected form")
+	}
+	for _, rule := range found {
+		if rule.Name == "" || rule.Enabled == "" || rule.Direction == "" || rule.Action == "" {
+			return nil, errors.New("Windows Firewall reported a rule without its identity")
+		}
+	}
+	return found, nil
 }
 
-func ruleArguments(verb string, rest ...string) []string {
-	return append([]string{"advfirewall", "firewall", verb, "rule", "name=" + firewallRuleName, "dir=in"}, rest...)
+func samePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
+
+// matches is the exact rule: inbound TCP to the phone-access port, for the program only, on
+// private networks only, from the local subnet only, with no edge traversal. Anything looser,
+// tighter or disabled is drift.
+func (r firewallRule) matches(program string, port int) bool {
+	return strings.EqualFold(r.Enabled, "True") && strings.EqualFold(r.Direction, "Inbound") && strings.EqualFold(r.Action, "Allow") &&
+		strings.EqualFold(r.Protocol, "TCP") && r.LocalPort == strconv.Itoa(port) && samePath(r.Program, program) &&
+		strings.EqualFold(r.Profile, "Private") && strings.EqualFold(r.RemoteAddress, "LocalSubnet") && strings.EqualFold(r.EdgeTraversal, "Block")
 }
 
-func firewallAddArguments(program string, port int) []string {
-	return ruleArguments("add", append([]string{"action=allow"}, ruleScope(program, port)...)...)
+// blocks is an enabled inbound Block rule for the program that applies on private networks.
+// Block beats Allow, and Windows makes one when a user cancels its "blocked some features" dialog.
+func (r firewallRule) blocks(program string) bool {
+	profile := strings.ToLower(r.Profile)
+	return strings.EqualFold(r.Enabled, "True") && strings.EqualFold(r.Direction, "Inbound") && strings.EqualFold(r.Action, "Block") &&
+		samePath(r.Program, program) && (strings.Contains(profile, "private") || profile == "any" || profile == "all")
 }
 
-// firewallSetArguments rewrites the existing rule in place, so a changed port or program is one command.
-func firewallSetArguments(program string, port int) []string {
-	return ruleArguments("set", append([]string{"new"}, ruleScope(program, port)...)...)
+// psQuote is a PowerShell single-quoted literal. PowerShell reads the typographic single quotes
+// as quotes too, so each is doubled like the ASCII one.
+func psQuote(value string) (string, error) {
+	for _, r := range value {
+		if r < 0x20 {
+			return "", errors.New("A control character cannot be part of a firewall rule")
+		}
+	}
+	var quoted strings.Builder
+	quoted.WriteByte('\'')
+	for _, r := range value {
+		quoted.WriteRune(r)
+		if r == '\'' || r >= 0x2018 && r <= 0x201b {
+			quoted.WriteRune(r)
+		}
+	}
+	quoted.WriteByte('\'')
+	return quoted.String(), nil
 }
 
-func firewallDeleteArguments() []string { return ruleArguments("delete") }
-func firewallShowArguments() []string   { return ruleArguments("show") }
+// readScript lists the named rule and every rule for the program, as one JSON array.
+func readScript(id, program string) (string, error) {
+	quotedID, err := psQuote(id)
+	if err != nil {
+		return "", err
+	}
+	quotedProgram, err := psQuote(program)
+	if err != nil {
+		return "", err
+	}
+	return `$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$program = ` + quotedProgram + `
+$found = @{}
+foreach ($rule in @(Get-NetFirewallRule -Name ` + quotedID + ` -ErrorAction SilentlyContinue)) { $found[$rule.Name] = $rule }
+if ($program -ne '') {
+  foreach ($filter in @(Get-NetFirewallApplicationFilter | Where-Object { $_.Program -ieq $program })) {
+    $rule = $filter | Get-NetFirewallRule
+    $found[$rule.Name] = $rule
+  }
+}
+$rules = @(foreach ($rule in $found.Values) {
+  $app = $rule | Get-NetFirewallApplicationFilter
+  $port = $rule | Get-NetFirewallPortFilter
+  $address = $rule | Get-NetFirewallAddressFilter
+  [pscustomobject]@{
+    Name = [string]$rule.Name; Enabled = [string]$rule.Enabled; Direction = [string]$rule.Direction
+    Action = [string]$rule.Action; Profile = [string]$rule.Profile; Protocol = [string]$port.Protocol
+    LocalPort = (@($port.LocalPort) -join ','); Program = [string]$app.Program
+    RemoteAddress = (@($address.RemoteAddress) -join ','); EdgeTraversal = [string]$rule.EdgeTraversalPolicy
+  }
+})
+ConvertTo-Json -InputObject $rules -Compress`, nil
+}
 
-// rules is the firewall behind its seams: query runs netsh without elevation and reports whether
-// it succeeded, elevated runs netsh once with elevation, and load, save and clear keep appliedRule.
+// installScript replaces the rule in one elevated run. The fixed Name means a second run
+// rewrites it rather than adding another.
+func installScript(id, program string, port int) (string, error) {
+	quotedID, err := psQuote(id)
+	if err != nil {
+		return "", err
+	}
+	quotedProgram, err := psQuote(program)
+	if err != nil {
+		return "", err
+	}
+	display, err := psQuote(firewallDisplayName)
+	if err != nil {
+		return "", err
+	}
+	return `$ErrorActionPreference = 'Stop'
+Remove-NetFirewallRule -Name ` + quotedID + ` -ErrorAction SilentlyContinue
+New-NetFirewallRule -Name ` + quotedID + ` -DisplayName ` + display + ` -Direction Inbound -Action Allow -Protocol TCP -LocalPort ` + strconv.Itoa(port) + ` -Program ` + quotedProgram + ` -Profile Private -RemoteAddress LocalSubnet -EdgeTraversalPolicy Block -Enabled True | Out-Null`, nil
+}
+
+func removeScript(id string) (string, error) {
+	quotedID, err := psQuote(id)
+	if err != nil {
+		return "", err
+	}
+	return "$ErrorActionPreference = 'Stop'\nRemove-NetFirewallRule -Name " + quotedID + " -ErrorAction SilentlyContinue", nil
+}
+
+// rules is the firewall behind its two seams: read runs PowerShell without elevation, and write
+// runs one script with elevation, which is one prompt.
 type rules struct {
-	query    func([]string) (bool, error)
-	elevated func([]string) error
-	load     func() (*appliedRule, error)
-	save     func(appliedRule) error
-	clear    func() error
+	id    string
+	read  func(script string) ([]byte, error)
+	write func(script string) error
 }
 
-func (r *rules) ensure(program string, port int) error {
-	want := appliedRule{Program: program, Port: port}
-	exists, err := r.query(firewallShowArguments())
+func (r *rules) list(program string) ([]firewallRule, error) {
+	script, err := readScript(r.id, program)
+	if err != nil {
+		return nil, err
+	}
+	output, err := r.read(script)
+	if err != nil {
+		return nil, err
+	}
+	return decodeFirewallRules(output)
+}
+
+// state is whether our rule is exactly right, and an error when a Block rule would defeat it.
+func (r *rules) state(program string, port int) (ok bool, err error) {
+	found, err := r.list(program)
+	if err != nil {
+		return false, err
+	}
+	var ours []firewallRule
+	for _, rule := range found {
+		if rule.Name == r.id {
+			ours = append(ours, rule)
+		} else if rule.blocks(program) {
+			return false, fmt.Errorf("Windows Firewall has a Block rule named %q for %s, which overrides any allow rule. Remove it in Windows Defender Firewall with Advanced Security (Inbound Rules), or run Remove-NetFirewallRule -Name %s as an administrator, then enable phone access again", rule.Name, program, rule.Name)
+		}
+	}
+	return len(ours) == 1 && ours[0].matches(program, port), nil
+}
+
+func (r *rules) ensure(program string, port int, prompt bool) error {
+	if ok, err := r.state(program, port); err != nil || ok {
+		return err
+	}
+	if !prompt {
+		return errFirewallNeedsChange
+	}
+	script, err := installScript(r.id, program, port)
 	if err != nil {
 		return err
 	}
-	applied, err := r.load()
-	if err != nil {
+	if err := r.write(script); err != nil {
 		return err
 	}
-	if exists && applied != nil && *applied == want {
-		return nil
+	if ok, err := r.state(program, port); err != nil || !ok {
+		return errors.Join(errors.New("The Windows Firewall rule for phone access is not as intended after the change"), err)
 	}
-	arguments := firewallAddArguments(program, port)
-	if exists {
-		arguments = firewallSetArguments(program, port)
-	}
-	if err := r.elevated(arguments); err != nil {
-		return err
-	}
-	if exists, err = r.query(firewallShowArguments()); err != nil || !exists {
-		return errors.New("The Windows Firewall rule for phone access was not created")
-	}
-	return r.save(want)
+	return nil
 }
 
 func (r *rules) remove() error {
-	exists, err := r.query(firewallShowArguments())
+	found, err := r.list("")
 	if err != nil {
 		return err
 	}
-	if exists {
-		if err := r.elevated(firewallDeleteArguments()); err != nil {
-			return err
-		}
-		if exists, err = r.query(firewallShowArguments()); err != nil || exists {
-			return errors.New("The Windows Firewall rule for phone access was not removed")
-		}
+	if len(found) == 0 {
+		return nil
 	}
-	return r.clear()
-}
-
-// recordedRules keeps appliedRule in the remote state directory.
-func recordedRules(p remotePaths, r *rules) *rules {
-	path := filepath.Join(p.state, "firewall.json")
-	r.load = func() (*appliedRule, error) {
-		var applied appliedRule
-		if err := readPrivate(path, &applied); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, nil
-			}
-			return nil, fmt.Errorf("Cannot read the firewall record: %w", err)
-		}
-		return &applied, nil
+	script, err := removeScript(r.id)
+	if err != nil {
+		return err
 	}
-	r.save = func(applied appliedRule) error { return writePrivate(path, applied) }
-	r.clear = func() error { return removeIfExists(path) }
-	return r
+	if err := r.write(script); err != nil {
+		if errors.Is(err, errFirewallDeclined) {
+			return errFirewallRemovalDeclined
+		}
+		return err
+	}
+	if found, err = r.list(""); err != nil || len(found) != 0 {
+		return errors.Join(errors.New("The Windows Firewall rule for phone access was not removed"), err)
+	}
+	return nil
 }
