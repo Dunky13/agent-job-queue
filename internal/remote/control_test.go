@@ -26,7 +26,7 @@ import (
 
 func fixtureController(t *testing.T) *controller {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "ar-unit-")
+	root, err := os.MkdirTemp(shortTemporaryRoot, "ar-unit-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestRemoteDependencyAndPrivateSettings(t *testing.T) {
 	if err != nil || loaded.Port != settings.Port {
 		t.Fatal(loaded, err)
 	}
-	info, _ := os.Stat(c.p.config)
+	info, _ := lstat(c.p.config)
 	if info.Mode().Perm() != 0600 {
 		t.Fatal("unsafe settings permissions")
 	}
@@ -70,16 +70,17 @@ func TestRemoteDependencyAndPrivateSettings(t *testing.T) {
 		}
 	}
 	_ = writePrivate(c.p.config, settings)
-	_ = os.Chmod(c.p.config, 0644)
+	setMode(t, c.p.config, 0644)
 	if _, err := loadSettings(c.p); err == nil {
 		t.Fatal("accepted public settings")
 	}
 	_ = os.Remove(c.p.config)
 	target := filepath.Join(c.p.state, "private-target")
 	_ = writePrivate(target, settings)
-	_ = os.Symlink(target, c.p.config)
-	if _, err := loadSettings(c.p); err == nil {
-		t.Fatal("followed settings symlink")
+	if symlinkOrSkip(t, target, c.p.config) {
+		if _, err := loadSettings(c.p); err == nil {
+			t.Fatal("followed settings symlink")
+		}
 	}
 	_ = os.Remove(c.p.config)
 	makeFIFO(t, c.p.config)
@@ -362,7 +363,7 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	hashCommand := exec.CommandContext(ctx, executable, "hash-password", "--algorithm", "bcrypt", "--bcrypt-cost", "14")
-	hashCommand.Env = controlEnvironment(false)
+	hashCommand.Env = testEnvironment(t, false)
 	hashCommand.Stdin = strings.NewReader(password + "\n")
 	hash, err := hashCommand.Output()
 	if err != nil {
@@ -389,7 +390,7 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 		t.Fatal(err)
 	}
 	process := exec.Command(executable, "run", "--config", configPath, "--adapter", "caddyfile")
-	process.Env = controlEnvironment(false)
+	process.Env = testEnvironment(t, false)
 	process.Stdout = log
 	process.Stderr = log
 	ownProcessGroup(process)
@@ -916,4 +917,13 @@ func runRemoteLifecycleAcceptance(t *testing.T, legacyExecutable string) {
 			t.Fatal(status)
 		}
 	})
+}
+
+func testEnvironment(t *testing.T, testing bool) []string {
+	t.Helper()
+	environment, err := controlEnvironment(testing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return environment
 }

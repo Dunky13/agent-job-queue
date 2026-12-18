@@ -68,7 +68,7 @@ func pluginText(value string, limit int) error {
 // pluginDirectoryInfo applies the repository's configuration-directory posture:
 // a real directory owned by this user that no other user can modify.
 func pluginDirectoryInfo(path string) error {
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func pluginDirectoryInfo(path string) error {
 }
 
 func pluginRegularInfo(path string, executable bool) (os.FileInfo, error) {
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return nil, err
 	}
@@ -108,11 +108,11 @@ func readPluginManifest(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
+	opened, err := fstat(file)
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(info, opened) {
+	if !sameFile(info, opened) {
 		return nil, errors.New("plugin.json changed while it was opened")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, pluginManifestLimit+1))
