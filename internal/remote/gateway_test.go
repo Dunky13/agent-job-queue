@@ -258,7 +258,7 @@ func TestGatewayLogRefusesUnsafeExistingTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Close()
-	info, err := os.Stat(filepath.Join(c.p.state, "gateway.log"))
+	info, err := lstat(filepath.Join(c.p.state, "gateway.log"))
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("gateway log creation is not private", err)
 	}

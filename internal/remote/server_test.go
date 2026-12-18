@@ -256,6 +256,7 @@ func TestAPILogsBoundedAndFailClosed(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(strings.Repeat("x", 70000)), 0600); err != nil {
 		t.Fatal(err)
 	}
+	setMode(t, logPath, 0600)
 	f.result = map[string]any{"jobs": []any{map[string]any{"id": 4, "logPath": logPath}}}
 	w := f.request("GET", "/api/jobs/4/log", "", nil)
 	var output struct {

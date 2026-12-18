@@ -183,6 +183,9 @@ func TestWindowsRestartAfterCrash(t *testing.T) {
 	if err = privateDirectory(filepath.Join(root, "run")); err != nil {
 		t.Fatal(err)
 	}
+	if err = privateDirectory(root); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(root, "run", "queue.sock")
 	crashed, err := listenQueueSocket(path)
 	if err != nil {

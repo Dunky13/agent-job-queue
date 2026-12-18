@@ -242,12 +242,7 @@ func WritePrivate(path string, value Object) error {
 	if err = os.Rename(temporary, path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return syncDirectory(filepath.Dir(path))
 }
 
 func privateDirectory(path string) error {

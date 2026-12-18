@@ -422,6 +422,10 @@ func TestAuthorityKeepsCurrentIntermediateWhenRenewalFails(t *testing.T) {
 	directory := filepath.Dir(c.p.certificate)
 	setMode(t, directory, 0500)
 	t.Cleanup(func() { setMode(t, directory, 0700) })
+	if err := os.WriteFile(filepath.Join(directory, "probe"), nil, 0600); err == nil {
+		_ = os.Remove(filepath.Join(directory, "probe"))
+		t.Skip("the read-only directory fixture does not apply to this process token")
+	}
 	*clock = clock.Add(5 * 24 * time.Hour)
 	current, err := a.certificate()
 	if err != nil || !bytes.Equal(current.Certificate[1], first.Certificate[1]) || current == first {
