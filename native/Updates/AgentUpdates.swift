@@ -271,10 +271,8 @@ final class QueueUpdateGateClient {
             launch.output = output.write
             let child: QueueHelper.Child
             do {
-                child = try QueueHelper.spawn(launch) { _ in
-                    lifeline.release()
-                    continuation.finish()
-                }
+                // The stream ends at end of file, not at exit: the last lines are still in the pipe when the process is gone.
+                child = try QueueHelper.spawn(launch) { _ in lifeline.release() }
             } catch {
                 close(output.read)
                 close(output.write)
@@ -289,6 +287,7 @@ final class QueueUpdateGateClient {
                 let data = handle.availableData
                 if data.isEmpty {
                     handle.readabilityHandler = nil
+                    continuation.finish()
                     return
                 }
                 for line in buffer.lines(adding: data) {
