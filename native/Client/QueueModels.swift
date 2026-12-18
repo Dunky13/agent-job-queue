@@ -6,7 +6,7 @@ import Combine
 
 struct QueueSnapshot: Codable, Sendable {
     let updatedAt: String
-    let queue: QueueSummary
+    var queue: QueueSummary
     let jobs: [QueueJob]
     var scheduler: QueueScheduler? = nil
     // Daemons that predate plugin lanes omit these; treat that as the default lane alone.
@@ -39,12 +39,89 @@ struct QueuePlugin: Codable, Sendable, Equatable {
     let lanes: [String]
 }
 
+/// How the controller says a word is colored; each surface maps it to its own color token.
+enum QueueTone: String, Codable, Sendable {
+    case neutral, positive, caution, critical
+    var color: Color {
+        switch self {
+        case .neutral: Theme.secondary
+        case .positive: Theme.green
+        case .caution: Theme.orange
+        case .critical: Theme.red
+        }
+    }
+}
+
+/// The queue's icon state the controller reports; `QueueBrand.Mark` draws it.
+enum QueueMarkName: String, Codable, Sendable { case idle, running, paused, draining, attention }
+
+/// A confirmation the controller asks before an action: its title, body and the two buttons.
+struct ActionConfirm: Codable, Sendable, Equatable {
+    let action: String
+    let body: String
+    let decline: String
+    let title: String
+}
+
+/// One control as the controller reports it: whether to show it, whether it may be used, and why not.
+struct ActionState: Codable, Sendable, Equatable {
+    let visible: Bool
+    let enabled: Bool
+    var reason: String? = nil
+    var confirm: ActionConfirm? = nil
+}
+
+struct JobActions: Codable, Sendable, Equatable {
+    let cancel: ActionState
+    let last: ActionState
+    let next: ActionState
+    let start: ActionState
+}
+
+struct ActionChoice<Value: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
+    let enabled: Bool
+    let label: String
+    let value: Value
+}
+
+struct ChoiceActionState<Value: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
+    let choices: [ActionChoice<Value>]
+    let enabled: Bool
+    let visible: Bool
+    var reason: String? = nil
+    /// Whether `value` may be chosen now.
+    func allows(_ value: Value) -> Bool { enabled && choices.contains { $0.value == value && $0.enabled } }
+}
+
+struct DrainActionState: Codable, Sendable, Equatable {
+    let choices: [ActionChoice<Int>]
+    /// What a drain does, wherever a surface mentions one.
+    let effect: String
+    let enabled: Bool
+    let visible: Bool
+}
+
+struct QueueActionStates: Codable, Sendable, Equatable {
+    let drain: DrainActionState
+    let limit: ChoiceActionState<Int>
+    let resume: ActionState
+    var scheduling: ChoiceActionState<String>
+    let undrain: ActionState
+}
+
 struct QueueSummary: Codable, Sendable, Equatable {
     let status: String
     let limit: Int
     let running: Int
     let waiting: Int
     let legacyOccupied: Bool
+    // What the controller says of the queue: its word and tone, icon state, count line and actions.
+    let statusWord: String
+    let tone: QueueTone
+    let mark: QueueMarkName
+    let activeText: String
+    var pausedText: String? = nil
+    var actions: QueueActionStates
     // Absent from older daemons: the daemon paused the queue itself after an unclean restart.
     var pausedByRestart: Bool? = nil
     // Set by the daemon only while a drain closes intake, or when its drain file cannot be trusted.
@@ -54,9 +131,6 @@ struct QueueSummary: Codable, Sendable, Equatable {
 
 enum SchedulingMode: String, Codable, CaseIterable, Sendable {
     case fixed, adaptive
-    var label: String {
-        switch self { case .fixed: "Fixed"; case .adaptive: "Adaptive" }
-    }
 }
 
 struct QueueScheduler: Codable, Sendable, Equatable {
@@ -85,7 +159,7 @@ struct QueueScheduler: Codable, Sendable, Equatable {
         }
         return result
     }
-    var summary: String { "\(mode.label) · Resource monitoring \(available ? "active" : "unavailable")" }
+    var summary: String { "\(mode.rawValue.capitalized) · Resource monitoring \(available ? "active" : "unavailable")" }
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
         // Acquisition timestamps do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
@@ -97,12 +171,21 @@ struct QueueScheduler: Codable, Sendable, Equatable {
 /// What `agent-heavy settings get` prints: the share of memory and CPU admission above the limit keeps free.
 struct ResourceSettings: Codable, Sendable, Equatable {
     enum Key: String, Sendable { case memory = "headroom.memory", cpu = "headroom.cpu" }
-    /// The backend accepts whole percents in this range.
-    static let headroomRange = 5...50
+    /// The whole percents the backend accepts, with the sentences that name and refuse them.
+    struct Range: Codable, Sendable, Equatable {
+        let error: String
+        let max: Int
+        let min: Int
+        let text: String
+    }
     var memory: Int
     var cpu: Int
-    enum CodingKeys: String, CodingKey { case memory = "headroom.memory", cpu = "headroom.cpu" }
+    var range: Range
+    enum CodingKeys: String, CodingKey { case memory = "headroom.memory", cpu = "headroom.cpu", range = "headroomRange" }
 }
+
+/// What an action command prints with --json: the sentence to show once it succeeded.
+struct QueueActionResult: Codable, Sendable { let message: String }
 
 struct QueueBrake: Codable, Sendable, Equatable {
     let engaged: Bool
@@ -194,23 +277,6 @@ func resourceCores(_ value: Double) -> String {
 func cpuLoad(_ busy: Double, of cores: Int) -> String {
     "\(busy.formatted(.number.precision(.fractionLength(1)).rounded(rule: .toNearestOrAwayFromZero)))/\(cores) cores"
 }
-/// The active jobs by kind, so the pill and the Running count agree: "3 running · 1 lease · 1 paused".
-func activeText(_ jobs: [QueueJob]) -> String {
-    let active = jobs.filter(\.isRunning)
-    let leases = active.filter(\.isLease).count
-    let paused = active.filter { !$0.isLease && $0.state == "paused" }.count
-    return ["\(active.count - leases - paused) running", leases == 0 ? nil : learningPlural(leases, "lease"),
-            paused == 0 ? nil : "\(paused) paused"].compactMap { $0 }.joined(separator: " · ")
-}
-/// A finished job's non-zero exit in words: a kill and a stop are not the command's own failure.
-func exitWord(_ code: Int) -> String {
-    switch code {
-    case 137: "Killed (exit 137)"
-    case 143: "Stopped (exit 143)"
-    default: "Failed (exit \(code))"
-    }
-}
-
 struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     let id: Int
     let state: String
@@ -226,10 +292,11 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     let finishedAt: String?
     let exitCode: Int?
     let logPath: String
-    let canReorder: Bool
-    let canCancel: Bool
     let phase: String
-    var canStart: Bool? = nil
+    // The controller's word for the job, its color, and what the operator may do with it.
+    let statusWord: String
+    let tone: QueueTone
+    var actions: JobActions
     var resources: JobResources? = nil
     var lane: String? = nil
     var kind: String? = nil
@@ -250,7 +317,7 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     var isWaiting: Bool { ["queued", "waiting", "stashed"].contains(state) }
     // The daemon counts paused commands and held leases as active.
     var isRunning: Bool { ["running", "starting", "cancelling", "paused", "held"].contains(state) }
-    var isFailed: Bool { state == "failed" || (exitCode ?? 0) != 0 }
+    var isFailed: Bool { tone == .critical }
     var distinctPhase: String? {
         let display = phase.replacingOccurrences(of: "_", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -261,16 +328,6 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         return display.prefix(1).uppercased() + display.dropFirst()
     }
     var context: String { [project, branch].filter { !$0.isEmpty }.joined(separator: " / ") }
-    /// A finished job's outcome in one word, with the exit code when it failed.
-    var outcome: String {
-        if let code = exitCode, code != 0 { return exitWord(code) }
-        switch state {
-        case "done", "succeeded": return "Succeeded"
-        case "released": return (reason ?? "released") == "released" ? "Released" : "Cancelled"
-        case "cancelled", "canceled": return "Cancelled"
-        default: return state.replacingOccurrences(of: "_", with: " ").capitalized
-        }
-    }
     /// How long the job ran, or has run so far.
     func elapsed(at now: Date = Date()) -> TimeInterval? {
         guard let start = startedAt.flatMap(parseDate) else { return nil }
@@ -303,34 +360,14 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         if isLease { tags.append("Lease") }
         return tags
     }
-    /// The one status word every surface shows: the state while running, Waiting while it waits, the outcome once finished.
-    var statusLabel: String {
-        if isLease && isRunning { return StatusWord.leased }
-        if state == "paused" { return StatusWord.paused }
-        if isRunning { return state == "running" ? StatusWord.running : stateLabel }
-        return isWaiting ? StatusWord.waiting : outcome
-    }
-    var stateLabel: String {
-        if let code = exitCode, code != 0 { return exitWord(code) }
-        return state.capitalized
-    }
     var symbol: String {
         if state == "paused" { return "pause.fill" }
         if isRunning { return "play.fill" }
         if isFailed { return "exclamationmark.circle" }
         if isWaiting { return "clock" }
-        // A lease that was cancelled or corrupted is also reported as released, with the reason.
-        let succeeded = state == "done" || (state == "released" && (reason ?? "released") == "released")
-        return succeeded ? "checkmark.circle" : "xmark.circle"
+        return statusWord == "Succeeded" || statusWord == "Released" ? "checkmark.circle" : "xmark.circle"
     }
-    var color: Color {
-        if isFailed { return Theme.red }
-        if state == "cancelled" || state == "canceled" { return Theme.secondary }
-        if state == "paused" { return Theme.orange }
-        if isRunning { return Theme.green }
-        if isWaiting { return Theme.orange }
-        return Theme.secondary
-    }
+    var color: Color { tone.color }
 }
 
 /// A duration such as "4m 35s".

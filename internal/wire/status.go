@@ -26,20 +26,34 @@ type Snapshot struct {
 // case intake is closed as well. PausedByRestart says a paused queue was paused
 // by the daemon after an unclean restart, not by the operator: its callers wait
 // in the queue instead of running outside it.
+//
+// Actions, ActiveText, Mark, PausedText, StatusWord and Tone are the policy the
+// shells render (ADR 0014): ActiveText is the count line "1 running · 2 waiting",
+// Mark the icon state, and PausedText the banner sentence while the queue is
+// paused.
 type Queue struct {
-	DrainError      string `json:"drainError,omitempty"`
-	DrainUntil      string `json:"drainUntil,omitempty"`
-	LegacyOccupied  bool   `json:"legacyOccupied"`
-	Limit           *int   `json:"limit"`
-	PausedByRestart bool   `json:"pausedByRestart"`
-	Running         int    `json:"running"`
-	Status          string `json:"status"`
-	Waiting         int    `json:"waiting"`
+	Actions         QueueActions `json:"actions"`
+	ActiveText      string       `json:"activeText"`
+	DrainError      string       `json:"drainError,omitempty"`
+	DrainUntil      string       `json:"drainUntil,omitempty"`
+	LegacyOccupied  bool         `json:"legacyOccupied"`
+	Limit           *int         `json:"limit"`
+	Mark            string       `json:"mark"`
+	PausedByRestart bool         `json:"pausedByRestart"`
+	PausedText      string       `json:"pausedText,omitempty"`
+	Running         int          `json:"running"`
+	Status          string       `json:"status"`
+	StatusWord      string       `json:"statusWord"`
+	Tone            string       `json:"tone"`
+	Waiting         int          `json:"waiting"`
 }
 
 // Job is a queued, running or finished command or lease. Lease is set only for
 // leases; a command has none of its keys, while a lease has all of them.
+// StatusWord is the one word every surface shows for the job, Tone how it is
+// colored, and Actions what the operator may do with it.
 type Job struct {
+	Actions       JobActions `json:"actions"`
 	Branch        string     `json:"branch"`
 	CanCancel     bool       `json:"canCancel"`
 	CanReorder    bool       `json:"canReorder"`
@@ -59,8 +73,10 @@ type Job struct {
 	Resources     *Resources `json:"resources,omitempty"`
 	StartedAt     *string    `json:"startedAt"`
 	State         string     `json:"state"`
+	StatusWord    string     `json:"statusWord"`
 	SubmittedAt   *string    `json:"submittedAt"`
 	Title         string     `json:"title"`
+	Tone          string     `json:"tone"`
 	*Lease
 }
 

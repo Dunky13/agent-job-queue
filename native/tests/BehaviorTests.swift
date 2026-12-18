@@ -74,12 +74,11 @@ struct BehaviorTests {
         try await checkSettingsRoundTrip(settingsFixture, settingsFixture.coordinator(), check)
         let navigation = QueueNavigation()
         let paused = QueueSnapshot(updatedAt: original.updatedAt,
-            queue: QueueSummary(status: "paused", limit: original.queue.limit, running: 0,
-                                waiting: original.queue.waiting, legacyOccupied: false), jobs: original.jobs)
+            queue: try Golden.queue("pausedByRestart", limit: original.queue.limit, running: 0, waiting: original.queue.waiting), jobs: original.jobs)
         fixture.snapshot = paused
         store.snapshot = paused
         await store.dispatch(.resume)?.value
-        try check(fixture.changes == [.resume] && store.notice == "Queue resumed." && store.error == nil && !store.isMutating,
+        try check(fixture.changes == [.resume] && store.notice == QueueFixture.message(for: .resume) && store.error == nil && !store.isMutating,
                   "Fixture Resume runs the live pipeline and ends at the recorder")
         fixture.snapshot = original
         store.snapshot = original
@@ -105,7 +104,7 @@ struct BehaviorTests {
         try check(navigation.unavailability(in: store) != nil && navigation.confirm(in: store) == nil, "A stale job cannot be confirmed")
         store.snapshot = original
         var measured = queued
-        measured.canStart = false
+        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, start: .fixture(false))
         measured.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 2_147_483_648,
             cpuCores: 2, durationSeconds: nil, samples: 3, confidence: "low", source: "family"),
             observed: ResourceObservation(memoryBytes: 1_073_741_824, peakMemoryBytes: 1_610_612_736,
@@ -118,7 +117,7 @@ struct BehaviorTests {
         try check(decoded.resources?.observed?.summary.contains("Memory 1 GiB") == true &&
                   decoded.resources?.observed?.summary.contains(expectedPeak) == true,
                   "Native observations show current and peak memory with the current locale")
-        try check(decoded.canStart == false && !QueueAction.start(decoded).isAllowed(in: nil),
+        try check(!decoded.actions.start.enabled && !QueueAction.start(decoded).isAllowed(in: nil),
                   "Native decoding preserves explicit start denial")
         store.snapshot = QueueSnapshot(updatedAt: original.updatedAt, queue: original.queue, jobs: [measured])
         navigation.request(.start, job: queued)
@@ -126,105 +125,81 @@ struct BehaviorTests {
                   "Start confirmation rechecks explicit permission")
         store.snapshot = original
         navigation.decline()
-        func job(_ id: Int, state: String, canReorder: Bool, canCancel: Bool, canStart: Bool? = nil) -> QueueJob {
-            var job = QueueJob(id: id, state: state, title: "Action rules", project: "Fixture", branch: "", directory: "",
-                executable: "", priority: 0, queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil,
-                exitCode: nil, logPath: "", canReorder: canReorder, canCancel: canCancel, phase: state)
-            job.canStart = canStart
-            return job
+        // The controller decides what is allowed and what is shown; the app asks each job's and the queue's action states.
+        guard let movable = original.jobs.first(where: { $0.actions.next.enabled && $0.actions.cancel.enabled }),
+              let running = original.jobs.first(where: { $0.state == "running" }) else {
+            throw ClientError.message("The fixture needs a movable waiting job and a running job.")
         }
-        let movable = job(7, state: "queued", canReorder: true, canCancel: true)
-        let pinned = job(8, state: "waiting", canReorder: false, canCancel: true)
-        let denied = job(9, state: "waiting", canReorder: true, canCancel: true, canStart: false)
-        let granted = job(12, state: "waiting", canReorder: false, canCancel: true, canStart: true)
-        let running = job(10, state: "running", canReorder: true, canCancel: true)
-        let finished = job(11, state: "succeeded", canReorder: false, canCancel: false)
-        func allowed(_ action: QueueAction, _ expected: Bool, _ name: String) throws {
-            try check(action.isAllowed(in: nil) == expected, name)
+        for job in original.jobs {
+            try check(QueueAction.next(job).isAllowed(in: original) == job.actions.next.enabled
+                && QueueAction.last(job).isAllowed(in: original) == job.actions.last.enabled
+                && QueueAction.start(job).isAllowed(in: original) == job.actions.start.enabled
+                && QueueAction.cancel(job).isAllowed(in: original) == job.actions.cancel.enabled,
+                "Job \(job.id) actions follow the controller's states")
+            try check(!job.actions.next.visible || job.actions.next.enabled, "A control the controller shows is one it allows")
+            if job.actions.start.enabled { try check(job.actions.start.confirm != nil, "A start the controller allows carries its confirmation") }
         }
-        try allowed(.next(movable), true, "Run next accepts a waiting reorderable job")
-        try allowed(.next(pinned), false, "Run next refuses a job that cannot be reordered")
-        try allowed(.next(running), false, "Run next refuses a running job")
-        try allowed(.next(finished), false, "Run next refuses a finished job")
-        try allowed(.last(movable), true, "Move to end accepts a waiting reorderable job")
-        try allowed(.last(running), false, "Move to end refuses a running job")
-        func ranked(_ id: Int, _ priority: Int, lane: String?, state: String = "queued") -> QueueJob {
-            QueueJob(id: id, state: state, title: "", project: "", branch: "", directory: "", executable: "", priority: priority,
-                queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: nil, logPath: "", canReorder: true,
-                canCancel: true, phase: state, lane: lane)
+        try check(!QueueAction.next(running).isAllowed(in: nil) && QueueAction.cancel(running).isAllowed(in: nil), "A running job offers Cancel only")
+        func snapshot(_ variant: String) throws -> QueueSnapshot {
+            QueueSnapshot(updatedAt: original.updatedAt, queue: try Golden.queue(variant), jobs: [movable])
         }
-        let lane = [ranked(1, 0, lane: nil), ranked(2, 0, lane: "default"), ranked(3, 5, lane: nil, state: "stashed"), ranked(4, 9, lane: "qa"), ranked(5, 0, lane: nil, state: "running")]
-        try check(lane[2].isAtLaneEnd(front: true, in: lane) && !lane[2].isAtLaneEnd(front: false, in: lane), "A stashed job outranking its lane is already first")
-        try check(!lane[0].isAtLaneEnd(front: true, in: lane) && lane[1].isAtLaneEnd(front: false, in: lane), "Ties run in job ID order; a nil lane is the default lane")
-        try check(lane[3].isAtLaneEnd(front: true, in: lane) && lane[3].isAtLaneEnd(front: false, in: lane), "A lone job in its lane is both first and last")
-        try check(!lane[4].isAtLaneEnd(front: true, in: lane), "A running job is never offered the move")
-        try allowed(.start(movable), true, "Start now falls back to reorderability when no start permission is reported")
-        try allowed(.start(denied), false, "Start now refuses a waiting job whose start permission is false, even when reorderable")
-        try allowed(.start(granted), true, "Start now accepts a waiting job whose start permission is true, even when not reorderable")
-        try allowed(.start(running), false, "Start now refuses a running job")
-        try allowed(.cancel(movable), true, "Cancel accepts a cancellable waiting job")
-        try allowed(.cancel(running), true, "Cancel accepts a cancellable running job")
-        try allowed(.cancel(finished), false, "Cancel refuses a job that cannot be cancelled")
-        let pausedQueue = QueueSnapshot(updatedAt: original.updatedAt, queue: QueueSummary(status: "Paused", limit: 2,
-            running: 0, waiting: 1, legacyOccupied: false), jobs: [movable])
-        var activeQueue = QueueSnapshot(updatedAt: original.updatedAt, queue: QueueSummary(status: "running", limit: 2,
-            running: 0, waiting: 1, legacyOccupied: false), jobs: [movable])
+        let pausedQueue = try snapshot("pausedByRestart")
+        let drainingQueue = try snapshot("draining")
+        let untrustedQueue = try snapshot("invalidDrainFile")
+        var activeQueue = original
         activeQueue.scheduler = QueueScheduler(mode: .fixed, available: true, reason: "", updatedAt: nil, host: nil)
         try check(QueueAction.resume.isAllowed(in: pausedQueue), "Resume is allowed on a paused queue")
         try check(!QueueAction.resume.isAllowed(in: activeQueue), "Resume is refused on a running queue")
         try check(!QueueAction.resume.isAllowed(in: nil), "Resume is refused without a snapshot")
-        for limit in QueueAction.limits {
-            try check(QueueAction.limit(limit).isAllowed(in: nil) == true, "Limit \(limit) is in range")
+        for choice in original.queue.actions.limit.choices {
+            try check(QueueAction.limit(choice.value).isAllowed(in: original) == choice.enabled, "Limit \(choice.value) follows the controller's choices")
         }
-        try check(!QueueAction.limit(0).isAllowed(in: nil) && !QueueAction.limit(9).isAllowed(in: nil), "Limit outside one to eight is refused")
-        try check(QueueAction.limit(3).isAllowed(in: activeQueue), "Limit accepts a different value")
-        try check(!QueueAction.limit(2).isAllowed(in: activeQueue), "Limit refuses the current value")
-        try check(QueueAction.scheduling(.adaptive).isAllowed(in: activeQueue), "Scheduling accepts a different mode")
-        try check(!QueueAction.scheduling(.fixed).isAllowed(in: activeQueue), "Scheduling refuses the current mode")
-        try check(!QueueAction.scheduling(.adaptive).isAllowed(in: pausedQueue), "Scheduling needs a reported scheduler")
-        func drained(until: String? = nil, error: String? = nil) -> QueueSnapshot {
-            QueueSnapshot(updatedAt: original.updatedAt, queue: QueueSummary(status: "running", limit: 2, running: 0, waiting: 1,
-                legacyOccupied: false, drainUntil: until, drainError: error), jobs: [movable])
+        try check(!QueueAction.limit(0).isAllowed(in: original) && !QueueAction.limit(9).isAllowed(in: original), "A limit the controller does not list is refused")
+        try check(!QueueAction.limit(3).isAllowed(in: nil), "Limit is refused without a snapshot")
+        for choice in original.queue.actions.scheduling.choices {
+            let mode = SchedulingMode(rawValue: choice.value)
+            try check(mode.map { QueueAction.scheduling($0).isAllowed(in: original) == choice.enabled } == true, "Scheduling \(choice.value) follows the controller's choices")
         }
-        let drainingQueue = drained(until: "2099-01-01T00:00:00Z")
-        let untrustedQueue = drained(error: "Invalid drain file")
-        for minutes in QueueAction.drainMinutes {
-            try check(QueueAction.drain(minutes: minutes).isAllowed(in: activeQueue), "Drain for \(minutes) minutes is offered")
+        for choice in original.queue.actions.drain.choices {
+            try check(QueueAction.drain(minutes: choice.value).isAllowed(in: activeQueue), "Drain for \(choice.label) is offered")
         }
         try check(QueueAction.drain(minutes: 60).isAllowed(in: drainingQueue), "A new drain replaces the end time of an active one")
-        try check(!QueueAction.drain(minutes: 45).isAllowed(in: activeQueue), "Drain refuses a duration outside its list")
+        try check(!QueueAction.drain(minutes: 45).isAllowed(in: activeQueue), "Drain refuses a duration outside the controller's list")
         try check(!QueueAction.drain(minutes: 60).isAllowed(in: nil), "Drain is refused without a snapshot")
         try check(QueueAction.undrain.isAllowed(in: drainingQueue), "Stop draining is allowed while draining")
         try check(QueueAction.undrain.isAllowed(in: untrustedQueue), "Undrain removes a drain file the daemon cannot trust")
         try check(!QueueAction.undrain.isAllowed(in: activeQueue) && !QueueAction.undrain.isAllowed(in: nil), "Undrain is refused without a drain")
-        try check(QueueAction.drainMinutes.map(QueueAction.drainLabel) == ["30 minutes", "1 hour", "2 hours", "4 hours"], "Drain durations read naturally")
+        func drained(until: String? = nil, error: String? = nil) throws -> QueueSnapshot {
+            var queue = try Golden.queue("draining")
+            queue.drainUntil = until
+            queue.drainError = error
+            return QueueSnapshot(updatedAt: original.updatedAt, queue: queue, jobs: [movable])
+        }
+        let effect = original.queue.actions.drain.effect
         // One in the morning, so an hour later is the same day and 23 hours later is the next.
         let morning = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)).addingTimeInterval(3600)
         for hours in [1.0, 23.0, 72.0] {
             let until = morning.addingTimeInterval(hours * 3600)
             let time = until.formatted(date: .omitted, time: .shortened)
             let end = [1.0: time, 23.0: "tomorrow \(time)"][hours] ?? until.formatted(date: .abbreviated, time: .shortened)
-            try check(drainBanner(drained(until: ISO8601DateFormatter().string(from: until)).queue, now: morning)
-                      == "Draining until \(end). New jobs are not accepted; queued and running jobs are unaffected.",
+            try check(drainBanner(try drained(until: ISO8601DateFormatter().string(from: until)).queue, now: morning) == "Draining until \(end). \(effect)",
                       "The drain banner shows when intake reopens, \(hours) hours ahead")
         }
-        try check(drainBanner(untrustedQueue.queue) == "Invalid drain file", "An untrusted drain file shows its problem")
-        try check(drainBanner(drained(until: "soon").queue) == "Draining until soon. New jobs are not accepted; queued and running jobs are unaffected.",
-                  "An unreadable end time is shown as reported")
-        let sent: [(QueueAction, [String], String, Bool)] = [
-            (.next(movable), ["next", "7"], "Job #7 moved to the front of its lane.", false),
-            (.last(movable), ["last", "7"], "Job #7 moved to the end of its lane.", false),
-            (.start(movable), ["start", "7"], "Job #7 requested to start outside the parallel limit.", true),
-            (.cancel(movable), ["cancel", "7"], "Cancellation requested for job #7.", true),
-            (.resume, ["resume"], "Queue resumed.", false),
-            (.drain(minutes: 30), ["drain", "--for", "30m"], "Draining for 30 minutes. New jobs are not accepted; queued and running jobs are unaffected.", false),
-            (.drain(minutes: 120), ["drain", "--for", "120m"], "Draining for 2 hours. New jobs are not accepted; queued and running jobs are unaffected.", false),
-            (.undrain, ["undrain", "--keep-paused"], "Drain removed. New jobs are accepted.", false),
-            (.limit(3), ["limit", "3"], "Parallel job limit changed to 3.", false),
-            (.scheduling(.fixed), ["scheduling", "fixed"], "Scheduling changed to Fixed.", false)]
-        for (action, arguments, notice, confirms) in sent {
+        try check(drainBanner(try drained(error: "Invalid drain file").queue) == "Invalid drain file", "An untrusted drain file shows its problem")
+        try check(drainBanner(try drained(until: "soon").queue) == "Draining until soon. \(effect)", "An unreadable end time is shown as reported")
+        let sent: [(QueueAction, [String], Bool)] = [
+            (.next(movable), ["next", "\(movable.id)", "--json"], false),
+            (.last(movable), ["last", "\(movable.id)", "--json"], false),
+            (.start(movable), ["start", "\(movable.id)", "--json"], true),
+            (.cancel(movable), ["cancel", "\(movable.id)", "--json"], true),
+            (.resume, ["resume", "--json"], false),
+            (.drain(minutes: 30), ["drain", "--for", "30m", "--json"], false),
+            (.drain(minutes: 120), ["drain", "--for", "120m", "--json"], false),
+            (.undrain, ["undrain", "--keep-paused", "--json"], false),
+            (.limit(3), ["limit", "3", "--json"], false),
+            (.scheduling(.fixed), ["scheduling", "fixed", "--json"], false)]
+        for (action, arguments, confirms) in sent {
             try check(action.command.arguments == arguments, "\(action.name) sends its controller arguments")
-            try check(action.notice == notice, "\(action.name) shows its notice")
             try check((action.confirmation != nil) == confirms, "\(action.name) confirmation need")
         }
         for kind in [QueueConfirmationKind.start, .cancel] {
@@ -399,23 +374,21 @@ struct BehaviorTests {
             && AppDestination.settings.map(\.title) == ["General", "Scheduling", "Agents", "Phone access", "About and updates", "Permissions"]
             && Set(AppDestination.sections + AppDestination.settings) == Set(AppDestination.allCases),
                   "The sidebar lists every section and settings group once")
-        let summary = QueueSummary(status: "running", limit: 1, running: 2, waiting: 3, legacyOccupied: false)
+        let summary = try Golden.queue("daemonWithoutLanes", limit: 1, running: 2, waiting: 3)
         let snapshot = QueueSnapshot(updatedAt: "fixture", queue: summary, jobs: [])
         let presentation = QueueStatusPresentation(snapshot: snapshot, error: nil)
         try check(presentation.title == "2 · 3" && presentation.accessibilityLabel == "Agent Queue, 2 running, 3 waiting",
                   "Status item preserves running and waiting counts and accessibility")
-        func mark(_ status: String, running: Int, drainUntil: String? = nil, error: String? = nil) -> QueueStatusPresentation {
-            QueueStatusPresentation(snapshot: QueueSnapshot(updatedAt: "fixture", queue: QueueSummary(
-                status: status, limit: 1, running: running, waiting: 3, legacyOccupied: false, drainUntil: drainUntil), jobs: []), error: error)
+        func mark(_ variant: String, running: Int = 2, error: String? = nil) throws -> QueueStatusPresentation {
+            QueueStatusPresentation(snapshot: QueueSnapshot(updatedAt: "fixture", queue: try Golden.queue(variant, limit: 1, running: running, waiting: 3), jobs: []), error: error)
         }
-        try check(presentation.mark == .running && mark("running", running: 0).mark == .idle
-            && mark("running", running: 2, drainUntil: "2026-11-27T12:00:00Z").mark == .draining
-            && mark("paused", running: 2, drainUntil: "2026-11-27T12:00:00Z").mark == .paused
-            && mark("paused", running: 2, error: "Fixture error").mark == .attention,
-                  "Status mark follows running, idle, draining, paused and unavailable, in that precedence")
-        try check(mark("paused", running: 2).title == "2 · 3"
-            && mark("paused", running: 2).accessibilityLabel == "Agent Queue, paused, 2 running, 3 waiting"
-            && mark("running", running: 2, drainUntil: "2026-11-27T12:00:00Z").accessibilityLabel == "Agent Queue, draining, 2 running, 3 waiting",
+        try check(presentation.mark == .running && (try mark("empty", running: 0)).mark == .idle
+            && (try mark("draining")).mark == .draining && (try mark("pausedByRestart")).mark == .paused
+            && (try mark("pausedByRestart", error: "Fixture error")).mark == .attention,
+                  "Status mark follows the controller's state, and unavailable when the read failed")
+        try check((try mark("pausedByRestart")).title == "2 · 3"
+            && (try mark("pausedByRestart")).accessibilityLabel == "Agent Queue, paused, 2 running, 3 waiting"
+            && (try mark("draining")).accessibilityLabel == "Agent Queue, draining, 2 running, 3 waiting",
                   "Paused and draining keep the counts and say so")
         try check(QueueStatusPresentation(snapshot: snapshot, error: "Fixture error").title == "!"
             && QueueStatusPresentation(snapshot: nil, error: nil).title.isEmpty,
@@ -438,9 +411,9 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
         && marks["invalidDrainFile"]?.accessibilityLabel == "Agent Queue, drain needs attention, 0 running, 0 waiting"
         && marks["pausedWithPublishedLanes"]?.mark == .paused && marks["empty"]?.mark == .idle,
               "The status mark reads the producer's drain and pause fields")
-    try check(queuePausedBanner(variants["pausedByRestart"]?.queue) == "Paused after a restart; resume to run queued jobs."
-        && queuePausedBanner(variants["pausedWithPublishedLanes"]?.queue) == "Queue paused. Waiting jobs will not start automatically.",
-              "The paused banner tells a restart pause from an operator pause")
+    try check(variants["pausedByRestart"]?.queue.pausedText?.isEmpty == false && variants["pausedWithPublishedLanes"]?.queue.pausedText?.isEmpty == false
+        && variants["pausedByRestart"]?.queue.pausedText != variants["pausedWithPublishedLanes"]?.queue.pausedText && variants["draining"]?.queue.pausedText == nil,
+              "The paused banner is the controller's, and tells a restart pause from an operator pause")
     guard let lease = snapshot.jobs.first(where: \.isLease) else {
         throw ClientError.message("Generated status has no lease")
     }
@@ -472,7 +445,7 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
     if let learned = snapshot.jobs.first(where: { $0.resources?.learning != nil }) {
         try check(learned.tags.prefix(3) == ["Browser tests", "flag:--headed", "scope:subset"],
                   "A row shows its learned group, then its parameters; an operation its label already names is left out: \(learned.tags)")
-        try check(activeText(snapshot.jobs) == "1 running · 1 lease", "The pill counts the Running list by kind: \(activeText(snapshot.jobs))")
+        try check(snapshot.queue.activeText.hasPrefix("1 running · 1 lease"), "The pill shows the controller's count line: \(snapshot.queue.activeText)")
     }
     var older = snapshot
     older.lanes = nil
@@ -481,17 +454,19 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
     try check(reencoded.lanes == nil && !reencoded.hasSameContent(as: snapshot), "Lane changes are visible to refresh comparison")
 }
 
-private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil) -> QueueJob {
+/// A job as the controller reports it, with the word and tone the test says it gave.
+private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil, word: String = "Word", tone: QueueTone = .neutral) -> QueueJob {
     QueueJob(id: id, state: state, title: "Job \(id)", project: "Fixture", branch: "main", directory: "/fixture",
         executable: "test", priority: 0, queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil,
-        exitCode: exitCode, logPath: "", canReorder: false, canCancel: false, phase: state.capitalized)
+        exitCode: exitCode, logPath: "", phase: state.capitalized, statusWord: word, tone: tone, actions: .fixture())
 }
 
 func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     func finished(_ id: Int, exitCode: Int, minutesAgo: Double) -> QueueJob {
         QueueJob(id: id, state: "done", title: "Job \(id)", project: "", branch: "", directory: "", executable: "test", priority: 0,
             queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: Date().addingTimeInterval(-minutesAgo * 60).ISO8601Format(),
-            exitCode: exitCode, logPath: "", canReorder: false, canCancel: false, phase: "Done")
+            exitCode: exitCode, logPath: "", phase: "Done", statusWord: exitCode == 0 ? "Succeeded" : "Failed", tone: exitCode == 0 ? .neutral : .critical,
+            actions: .fixture())
     }
     try check(MenuBarPanelView.recentFailures([finished(1, exitCode: 137, minutesAgo: 5), finished(2, exitCode: 0, minutesAgo: 5),
                                                finished(3, exitCode: 7, minutesAgo: 90), finished(4, exitCode: 143, minutesAgo: 59),
@@ -502,17 +477,13 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
         observed: nil, decision: nil, learning: JobLearningReference(id: "a", label: "Go build", reason: "", operation: "tests", features: ["flag:--race"]))
     try check(tagged.tags == ["Go build", "tests", "flag:--race", "Fixture", "main"], "A row shows its learned operation and parameters: \(tagged.tags)")
     try check(["running", "paused", "held"].allSatisfy { stateJob(1, $0).isRunning }, "The daemon's active states are active jobs")
-    let symbols = ["running", "held", "paused", "done", "released", "cancelled", "expired", "dropped"].map { stateJob(1, $0).symbol }
-    try check(symbols == ["play.fill", "play.fill", "pause.fill", "checkmark.circle", "checkmark.circle", "xmark.circle", "xmark.circle", "xmark.circle"]
-              && stateJob(1, "done", exitCode: 1).symbol == "exclamationmark.circle", "Only successful jobs get a check mark")
-    var lease = stateJob(1, "released")
-    lease.reason = "cancelled"
-    var released = stateJob(1, "released")
-    released.reason = "released"
-    var holding = stateJob(1, "held")
-    holding.kind = "lease"
-    try check(holding.statusLabel == "Leased" && stateJob(1, "running").statusLabel == "Running"
-              && stateJob(1, "queued").statusLabel == "Waiting", "A running lease says Leased, distinct from waiting reasons")
+    let symbols: [QueueJob] = [stateJob(1, "running", word: "Running", tone: .positive), stateJob(1, "held", word: "Leased", tone: .positive),
+        stateJob(1, "paused", word: "Paused", tone: .caution), stateJob(1, "done", word: "Succeeded"), stateJob(1, "released", word: "Released"),
+        stateJob(1, "cancelled", word: "Cancelled"), stateJob(1, "expired", word: "Expired"), stateJob(1, "dropped", word: "Dropped")]
+    try check(symbols.map(\.symbol) == ["play.fill", "play.fill", "pause.fill", "checkmark.circle", "checkmark.circle", "xmark.circle", "xmark.circle", "xmark.circle"]
+              && stateJob(1, "done", exitCode: 1, word: "Failed (exit 1)", tone: .critical).symbol == "exclamationmark.circle", "Only successful jobs get a check mark")
+    let lease = stateJob(1, "released", word: "Cancelled")
+    let released = stateJob(1, "released", word: "Released")
     let running = RunningQueueVersion(version: "1.2.0", bundleBuild: "120")
     func installed(_ version: String, _ build: Int) -> InstalledQueueVersion {
         InstalledQueueVersion(version: version, build: build, bundleBuild: String(build), commit: nil, tracked: true, displayVersion: "\(version) (\(build))")
@@ -579,7 +550,7 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     try check(settings.loginItem == .enabled && settings.settings == nil && settings.advice == nil && fixture.reads.isEmpty,
               "General reads only the login item, never the headroom or the advice")
     await settings.refresh()
-    try check(settings.settings == ResourceSettings(memory: 10, cpu: 10) && settings.advice?.action == .lower && settings.error == nil,
+    try check(settings.settings == QueueFixture.previewSettings && settings.advice?.action == .lower && settings.error == nil,
               "System and Scheduling read the headroom and the advice through the backend")
     // A slow headroom save never holds the login switch.
     let saving = settings.setHeadroom(.memory, percent: 10)
@@ -589,12 +560,12 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     await loginDuringSave?.value
     let before = fixture.changes.count
     try check(settings.setHeadroom(.cpu, percent: 51) == nil && settings.setHeadroom(.memory, percent: 4) == nil
-              && fixture.changes.count == before && settings.error?.contains("5 to 50") == true,
+              && fixture.changes.count == before && settings.error == QueueFixture.previewSettings.range.error,
               "Headroom outside 5 to 50 percent is refused before the backend")
     await settings.setHeadroom(.memory, percent: 25)?.value
     await settings.setHeadroom(.cpu, percent: 5)?.value
-    try check(fixture.changes.dropFirst(before).map(\.arguments) == [["settings", "set", "headroom.memory", "25"], ["settings", "set", "headroom.cpu", "5"]]
-              && settings.settings == ResourceSettings(memory: 25, cpu: 5) && settings.error == nil && settings.notice != nil,
+    try check(fixture.changes.dropFirst(before).map(\.arguments) == [["settings", "set", "headroom.memory", "25", "--json"], ["settings", "set", "headroom.cpu", "5", "--json"]]
+              && settings.settings == ResourceSettings(memory: 25, cpu: 5, range: QueueFixture.previewSettings.range) && settings.error == nil && settings.notice != nil,
               "Headroom changes go through settings set and are read back")
     await settings.setLoginItem(false)?.value
     try check(settings.loginItem == .notRegistered && fixture.loginItem.changes == [true, false], "Turning the login item off unregisters it")

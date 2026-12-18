@@ -78,7 +78,7 @@ struct AssistTests {
         let limit = try AssistApply.commands(result.suggestions[3], prepared: prepared, revision: revision)
         try check(limit == [.limit(2)], "limit maps to agent-heavy limit")
         let headroom = try AssistApply.commands(result.suggestions[4], prepared: prepared, revision: revision)
-        try check(headroom == [.init(arguments: ["settings", "set", "headroom.memory", "25"]), .init(arguments: ["settings", "set", "headroom.cpu", "15"])],
+        try check(headroom == [.init(arguments: ["settings", "set", "headroom.memory", "25", "--json"]), .init(arguments: ["settings", "set", "headroom.cpu", "15", "--json"])],
               "headroom maps to settings set for each given percent")
         try check((try? AssistApply.commands(result.suggestions[5], prepared: prepared, revision: revision)) == nil, "a note applies nothing")
         // A pseudonymised feature maps back to the real one before it is pinned.

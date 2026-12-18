@@ -1,6 +1,7 @@
 {
   "controllerAppliedRevision": null,
   "controllerStatus": "Saved learning is awaiting fresh controller predictions. Saved learning is waiting for a fresh controller pass; jobs above the limit are held",
+  "controllerText": "Controller: Saved learning is awaiting fresh controller predictions. Saved learning is waiting for a fresh controller pass; jobs above the limit are held. Corrections take effect on its next fresh pass. Active jobs continue.",
   "memberPage": {
     "limit": 256,
     "offset": 0,
@@ -72,6 +73,21 @@
     "variantCount": 2
   },
   "revision": 3,
+  "rules": {
+    "cpuInvalid": "Minimum CPU must be at most 1024 cores, or blank for automatic.",
+    "cpuNumberInvalid": "Minimum CPU must be a positive number, or blank for automatic.",
+    "draftUnsaved": "Save your correction draft before merging the selection.",
+    "labelInvalid": "Use a name of 1 to 120 printable characters.",
+    "maxSelection": 32,
+    "memoryInvalid": "Minimum RAM must be between 1 byte and 1 PiB, or blank for automatic.",
+    "memoryNumberInvalid": "Minimum RAM must be a positive number, or blank for automatic.",
+    "needDestination": "Add the group to keep to the selection first.",
+    "needOther": "Select another group or workload for this destination.",
+    "selectionChanged": "The merge selection changed. Review it again before confirming.",
+    "selectionStale": "Learning changed. Clear the selection, reload and review the items again.",
+    "tooMany": "Select at most 32 groups or workloads per merge.",
+    "workloadChanged": "The selected workload changed. Review its details before confirming."
+  },
   "runs": [
     {
       "cpuCores": 1,

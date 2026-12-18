@@ -17,6 +17,46 @@ final class LoginItemFixture: @unchecked Sendable {
     }
 }
 
+/// The Go-generated contract fixtures, read from the checkout this library was built from.
+enum Golden {
+    static func data(_ name: String) throws -> Data {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures")
+        return try Data(contentsOf: directory.appendingPathComponent("\(name).json"))
+    }
+    static func decode<Value: Decodable>(_ type: Value.Type, _ name: String) throws -> Value {
+        try JSONDecoder().decode(type, from: data(name))
+    }
+    /// A queue summary as the controller reports it in one of `status-variants.json`'s states.
+    static func queue(_ variant: String, limit: Int? = nil, running: Int? = nil, waiting: Int? = nil) throws -> QueueSummary {
+        let snapshot = try decode([String: QueueSnapshot].self, "status-variants")[variant]
+        guard let base = snapshot?.queue else { throw ClientError.message("No status variant \(variant).") }
+        return base.counting(limit: limit, running: running, waiting: waiting)
+    }
+}
+
+extension QueueSummary {
+    /// The same controller report with other counts, for a test that moves them under a store.
+    func counting(limit: Int? = nil, running: Int? = nil, waiting: Int? = nil) -> QueueSummary {
+        QueueSummary(status: status, limit: limit ?? self.limit, running: running ?? self.running, waiting: waiting ?? self.waiting,
+            legacyOccupied: legacyOccupied, statusWord: statusWord, tone: tone, mark: mark, activeText: activeText,
+            pausedText: pausedText, actions: actions, pausedByRestart: pausedByRestart, drainUntil: drainUntil, drainError: drainError)
+    }
+}
+
+extension ActionState {
+    /// A control the controller allowed (or refused) in a hand-built queue; the reason is the test's own.
+    static func fixture(_ allowed: Bool, confirm: ActionConfirm? = nil) -> ActionState {
+        ActionState(visible: allowed, enabled: allowed, reason: allowed ? nil : "Refused by the fixture controller.", confirm: allowed ? confirm : nil)
+    }
+}
+
+extension JobActions {
+    static let fixtureConfirm = ActionConfirm(action: "Confirm", body: "Fixture body.", decline: "Decline", title: "Fixture title?")
+    static func fixture(next: Bool = false, last: Bool = false, start: Bool = false, cancel: Bool = false) -> JobActions {
+        JobActions(cancel: .fixture(cancel, confirm: fixtureConfirm), last: .fixture(last), next: .fixture(next), start: .fixture(start, confirm: fixtureConfirm))
+    }
+}
+
 struct RecordedQueueAction: Codable, Equatable {
     let action: String
     let jobID: Int
@@ -39,14 +79,15 @@ final class QueueFixture {
     /// `--snapshot-learning-empty` answers every Learning list with nothing learned.
     private let learningEmpty: Bool
     /// What `settings get` answers; `settings set` changes it.
-    private(set) var resourceSettings = ResourceSettings(memory: 10, cpu: 10)
+    private(set) var resourceSettings = QueueFixture.previewSettings
+    nonisolated static let previewSettings = try! Golden.decode(ResourceSettings.self, "learning-settings")
     private let remoteStopFailure: Bool
     private var readWaiters: [(QueueClient.Command, CheckedContinuation<Void, Never>)] = []
 
     /// Job actions among the changes, as the operator named them.
     var actions: [RecordedQueueAction] {
         changes.compactMap { command in
-            guard command.arguments.count == 2, let id = Int(command.arguments[1]),
+            guard command.arguments.count == 3, let id = Int(command.arguments[1]),
                   command == .jobAction(command.arguments[0], id: id), command.arguments[0] != "limit" else { return nil }
             return RecordedQueueAction(action: command.arguments[0], jobID: id)
         }
@@ -125,17 +166,17 @@ final class QueueFixture {
             return try read(command, installed)
         case (.heavy, "next"), (.heavy, "last"), (.heavy, "start"), (.heavy, "cancel"),
              (.heavy, "resume"), (.heavy, "limit"), (.heavy, "scheduling"):
-            return try change(command, [String: String]())
+            return try accept(command)
         case (.heavy, "settings") where command == .settingsGet:
             return try read(command, resourceSettings)
-        case (.heavy, "settings") where arguments.count == 4 && arguments[1] == "set":
-            guard let percent = Int(arguments[3]), ResourceSettings.headroomRange.contains(percent) else {
-                throw ClientError.message("\(arguments[2]) must be a whole percent from 5 to 50")
+        case (.heavy, "settings") where arguments.count == 5 && arguments[1] == "set":
+            guard let percent = Int(arguments[3]), (resourceSettings.range.min...resourceSettings.range.max).contains(percent) else {
+                throw ClientError.message(resourceSettings.range.error)
             }
             if arguments[2] == ResourceSettings.Key.memory.rawValue { resourceSettings.memory = percent }
             else if arguments[2] == ResourceSettings.Key.cpu.rawValue { resourceSettings.cpu = percent }
             else { throw ClientError.message("Unknown setting \(arguments[2])") }
-            return try change(command, [String: String]())
+            return try accept(command)
         case (.heavy, "advice") where command == .advice:
             return try read(command, Self.previewAdvice)
         case (.heavy, "agents") where command == .agentsStatus:
@@ -154,6 +195,15 @@ final class QueueFixture {
         for waiter in readWaiters where waiter.0 == command { waiter.1.resume() }
         readWaiters.removeAll { $0.0 == command }
         return try JSONEncoder().encode(answer)
+    }
+
+    /// Records an action and answers with the sentence a controller would; the fixture's is its own.
+    private func accept(_ command: QueueClient.Command) throws -> Data {
+        try change(command, QueueActionResult(message: Self.message(for: command)))
+    }
+
+    nonisolated static func message(for command: QueueClient.Command) -> String {
+        "Fixture accepted \(command.arguments.filter { $0 != "--json" }.joined(separator: " "))."
     }
 
     private func change(_ command: QueueClient.Command, _ answer: some Encodable) throws -> Data {
@@ -199,7 +249,8 @@ final class QueueFixture {
             }
             return try read(command, LearningCatalog(revision: sample.revision, profiles: Array(matches.dropFirst(offset).prefix(50)),
                 total: matches.count, offset: offset, limit: 50, projects: learningEmpty ? [] : ["Sample app", "Sample project", "Sample service"],
-                controllerAppliedRevision: sample.revision, controllerStatus: "applied"))
+                controllerAppliedRevision: sample.revision, controllerStatus: "applied",
+                controllerText: sample.controllerText, rules: Self.previewRules))
         case "show":
             if let query = value("--members-query"), let offset = value("--members-offset").flatMap(Int.init) {
                 let matches = sample.members.filter { query.isEmpty || $0.label.localizedCaseInsensitiveContains(query) }
@@ -212,9 +263,13 @@ final class QueueFixture {
             }
             return try read(command, sample)
         case "edit", "reset", "combine", "significance":
-            return try change(command, detail(id: arguments[2]))
+            var result = detail(id: arguments[2])
+            result.message = Self.message(for: command)
+            return try change(command, result)
         case "split":
-            return try change(command, detail(id: String(repeating: "f", count: 64)))
+            var result = detail(id: String(repeating: "f", count: 64))
+            result.message = Self.message(for: command)
+            return try change(command, result)
         default:
             throw ClientError.message("The fixture has no answer for profiles \(arguments[1]).")
         }
@@ -233,7 +288,7 @@ final class QueueFixture {
             variants: sample.variants, runs: sample.runs,
             prediction: sample.prediction, predictionMachine: sample.predictionMachine, truncated: sample.truncated,
             controllerAppliedRevision: sample.controllerAppliedRevision, controllerStatus: sample.controllerStatus,
-            significance: sample.significance)
+            controllerText: sample.controllerText, rules: sample.rules, significance: sample.significance)
     }
 
     /// The list Learning shows: the sample group first, then groups that exercise every tag, confidence and filter.
@@ -276,16 +331,17 @@ final class QueueFixture {
                       member(1, "\(profile.label), one package", ["scope:subset"], runs: 10, memory: profile.peakMemoryBytes / 4)],
             variants: sample.variants, runs: runs, prediction: sample.prediction, predictionMachine: sample.predictionMachine,
             truncated: sample.truncated, controllerAppliedRevision: sample.controllerAppliedRevision, controllerStatus: sample.controllerStatus,
+            controllerText: sample.controllerText, rules: sample.rules,
             significance: [
                 LearningSignificance(feature: "flag:-race", significant: true, oneWorkload: true, pinned: .significant, differences: [
                     LearningDifference(metric: "memory", ratio: 4, runs: 12, median: 6_442_450_944, otherRuns: 10, otherMedian: 1_610_612_736)]),
                 LearningSignificance(feature: "scope:subset", significant: false, oneWorkload: true, pinned: nil, differences: [])])
     }
 
-    nonisolated static let previewAdvice = QueueAdvice(action: .lower, limit: 2, otherAppsPressure: false,
-        reason: "Lower the limit to 1: queue jobs put memory under pressure for 20% of the time at the limit.",
-        signals: .init(finishedJobs: 40, fullShare: 0.15, kills: 0, minutesAtLimit: 160, otherPressureShare: 0,
-                       queueKills: 0, queuePressureShare: 0.2, waitSeconds: 300))
+    nonisolated static let previewAdvice = try! Golden.decode(QueueAdvice.self, "learning-advice")
+
+    /// The limits and refusals the controller publishes with every catalog.
+    nonisolated static let previewRules = try! Golden.decode(LearningCatalog.self, "learning-catalog").rules
 
     nonisolated static func previewDetail() -> LearningDetail {
         let family = String(repeating: "b", count: 64)
@@ -309,6 +365,7 @@ final class QueueFixture {
                 samples: 0, confidence: "low", source: "family", familySamples: 16), predictionMachine: "preview-machine",
             truncated: LearningTruncation(members: false, variants: false, runs: false),
             controllerAppliedRevision: 4, controllerStatus: "applied",
+            controllerText: "Controller has applied these corrections.", rules: previewRules,
             significance: [
                 LearningSignificance(feature: "scope:all", significant: true, oneWorkload: false, pinned: nil,
                     differences: [LearningDifference(metric: "memory", ratio: 2.5, runs: 9, median: 1_342_177_280,

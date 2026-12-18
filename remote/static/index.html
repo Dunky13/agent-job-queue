@@ -36,8 +36,8 @@
         <div class="controls">
           <label>Parallel <select class="limit" aria-label="Parallel job limit" disabled></select></label>
           <span id="advice-hint" class="orange advice-hint" hidden></span>
-          <label class="mode-control">Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label>
-          <label><select id="drain" aria-label="Drain queue" disabled><option value="">Drain</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option></select></label>
+          <label class="mode-control">Scheduling <select class="mode" disabled></select></label>
+          <label><select id="drain" aria-label="Drain queue" disabled></select></label>
         </div>
         <p id="host-meters" class="host-meters"></p>
         <div id="banners"></div>
@@ -98,17 +98,17 @@
         </section>
         <section class="card mode-control">
           <div class="section-header"><h3>Mode</h3><p>Whether extra jobs may start</p></div>
-          <div class="controls"><label>Scheduling <select class="mode" disabled><option value="fixed">Fixed</option><option value="adaptive">Adaptive</option></select></label></div>
+          <div class="controls"><label>Scheduling <select class="mode" disabled></select></label></div>
           <p class="secondary">Fixed runs the limit. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically.</p>
         </section>
         <section class="card">
           <div class="section-header"><h3>Headroom</h3><p>Kept free when Adaptive adds jobs</p></div>
           <form id="headroom-form" novalidate>
             <div class="controls">
-              <label>Memory headroom (%) <input id="headroom-memory" type="number" inputmode="numeric" min="5" max="50" step="1" required aria-describedby="headroom-hint" disabled></label>
-              <label>CPU headroom (%) <input id="headroom-cpu" type="number" inputmode="numeric" min="5" max="50" step="1" required aria-describedby="headroom-hint" disabled></label>
+              <label>Memory headroom (%) <input id="headroom-memory" type="number" inputmode="numeric" step="1" required aria-describedby="headroom-hint" disabled></label>
+              <label>CPU headroom (%) <input id="headroom-cpu" type="number" inputmode="numeric" step="1" required aria-describedby="headroom-hint" disabled></label>
             </div>
-            <p id="headroom-hint" class="secondary">Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. From 5 to 50 percent.</p>
+            <p id="headroom-hint" class="secondary">Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. <span id="headroom-range"></span></p>
             <p id="headroom-error" class="notice error" role="alert" hidden></p>
             <button id="headroom-save" type="submit" class="primary" disabled>Save headroom</button>
           </form>

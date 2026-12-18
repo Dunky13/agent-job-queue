@@ -505,12 +505,12 @@ func TestAPISettingsAdviceAndQueueActions(t *testing.T) {
 		path, body string
 		want       []string
 	}{
-		{"/api/settings", `{"key":"headroom.memory","percent":5}`, []string{"settings", "set", "headroom.memory", "5"}},
-		{"/api/settings", `{"key":"headroom.cpu","percent":50}`, []string{"settings", "set", "headroom.cpu", "50"}},
-		{"/api/drain", `{"minutes":30}`, []string{"drain", "--for", "30m"}},
-		{"/api/drain", `{"minutes":240}`, []string{"drain", "--for", "240m"}},
-		{"/api/undrain", `{}`, []string{"undrain", "--keep-paused"}},
-		{"/api/resume", `{}`, []string{"resume"}},
+		{"/api/settings", `{"key":"headroom.memory","percent":5}`, []string{"settings", "set", "headroom.memory", "5", "--json"}},
+		{"/api/settings", `{"key":"headroom.cpu","percent":50}`, []string{"settings", "set", "headroom.cpu", "50", "--json"}},
+		{"/api/drain", `{"minutes":30}`, []string{"drain", "--for", "30m", "--json"}},
+		{"/api/drain", `{"minutes":240}`, []string{"drain", "--for", "240m", "--json"}},
+		{"/api/undrain", `{}`, []string{"undrain", "--keep-paused", "--json"}},
+		{"/api/resume", `{}`, []string{"resume", "--json"}},
 	} {
 		before := len(f.calls)
 		if w := f.request("POST", valid.path, valid.body, nil); w.Code != 200 || len(f.calls) != before+1 || !reflect.DeepEqual(f.calls[before].args, valid.want) {

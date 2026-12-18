@@ -1,0 +1,10 @@
+{
+  "headroom.cpu": 10,
+  "headroom.memory": 10,
+  "headroomRange": {
+    "error": "Headroom is a whole percent from 5 to 50.",
+    "max": 50,
+    "min": 5,
+    "text": "From 5 to 50 percent."
+  }
+}

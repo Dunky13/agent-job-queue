@@ -149,8 +149,8 @@ final class QueueStore: ObservableObject {
 
     private func complete(_ action: QueueAction) async {
         do {
-            _ = try await command(action.command)
-            notice = action.notice
+            let answer = try await command(action.command)
+            notice = try JSONDecoder().decode(QueueActionResult.self, from: answer).message
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -197,7 +197,9 @@ final class QueueNavigation: ObservableObject {
         guard let current = store.snapshot?.jobs.first(where: { $0.id == confirmation.job.id }) else {
             return "This job is no longer in the current queue. Return to the queue to see its latest status."
         }
-        if !confirmation.kind.action(for: current).isAllowed(in: store.snapshot) { return confirmation.kind.unavailableMessage }
+        if !confirmation.kind.action(for: current).isAllowed(in: store.snapshot) {
+            return confirmation.kind.reason(for: current) ?? "Return to the queue to see its latest status."
+        }
         return nil
     }
 

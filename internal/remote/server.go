@@ -216,12 +216,15 @@ func phoneHogs(value any) ([]any, bool) {
 	return kept[:min(len(kept), phoneHogLimit)], true
 }
 
+// mutate runs one action and answers with the sentence the controller says to
+// show once it succeeded.
 func (api *queueAPI) mutate(w http.ResponseWriter, r *http.Request, arguments []string) {
-	if _, err := api.run(r.Context(), arguments, nil); err != nil {
+	result, err := api.run(r.Context(), append(arguments, "--json"), nil)
+	if err != nil {
 		jsonError(w, 502, err.Error())
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"ok": true})
+	jsonResponse(w, 200, result)
 }
 
 func readObject(w http.ResponseWriter, r *http.Request, optional bool) (map[string]json.RawMessage, bool) {
@@ -805,6 +808,18 @@ func executableRunner(executable string) Runner {
 			return nil, errors.New("Queue action failed; inspect the local Agent Queue")
 		}
 		reads := len(arguments) == 2 && (arguments[0] == "status" && arguments[1] == "--json" || arguments[0] == "advice" || arguments[0] == "settings" && arguments[1] == "get")
+		// An action command prints {"message": ...} with --json.
+		action := len(arguments) > 1 && arguments[len(arguments)-1] == "--json" && !reads && arguments[0] != "profiles"
+		if action {
+			fields, objectErr := decodeObject(output.Bytes())
+			var result struct {
+				Message string `json:"message"`
+			}
+			if objectErr != nil || !keysAre(fields, "message") || json.Unmarshal(output.Bytes(), &result) != nil || result.Message == "" {
+				return nil, errors.New("Queue controller returned an invalid result")
+			}
+			return map[string]any{"message": result.Message}, nil
+		}
 		if len(arguments) > 0 && (arguments[0] == "profiles" || reads) {
 			var value map[string]any
 			decoder := json.NewDecoder(bytes.NewReader(output.Bytes()))

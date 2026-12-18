@@ -1,5 +1,3 @@
-import { running, waiting } from "./schema.mjs";
-
 // What every section shares: DOM building, the words and number formats the Mac app uses, and the
 // one confirmation sheet.
 
@@ -23,8 +21,6 @@ export const button = (text, onclick, props = {}) => el("button", { type: "butto
 
 const gib = 1073741824;
 const decimals = (value, digits) => value.toLocaleString(undefined, { maximumFractionDigits: digits });
-// The paused banner tells a pause the restart took from one the operator chose.
-export const pausedBanner = (queue) => queue.pausedByRestart ? "Paused after a restart; resume to run queued jobs." : "Queue paused. Waiting jobs will not start automatically.";
 export const bytes = (value) => `${decimals(value / gib, 2)} GiB`;
 export const cores = (value) => {
   const count = decimals(value, 1);
@@ -43,27 +39,8 @@ const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 export const day = (value) => dayFormat.format(new Date(value));
 export const capitalized = (value) => value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
 
-// The same word on a row, its detail and the Mac app: the state while running, Waiting while it
-// waits, the outcome once finished.
-export function statusWord(job) {
-  if (running(job)) return job.kind === "lease" ? "Leased" : capitalized(job.state);
-  if (waiting(job)) return "Waiting";
-  if ((job.exitCode ?? 0) !== 0) return exitWord(job.exitCode);
-  if (job.state === "done" || job.state === "succeeded") return "Succeeded";
-  if (job.state === "released") return (job.reason ?? "released") === "released" ? "Released" : "Cancelled";
-  return job.state === "canceled" ? "Cancelled" : capitalized(job.state);
-}
-
-// A kill and a stop are not the command's own failure.
-const exitWord = (code) => code === 137 ? "Killed (exit 137)" : code === 143 ? "Stopped (exit 143)" : `Failed (exit ${code})`;
-
-/** The active jobs by kind, so the pill and the Running count agree: "3 running · 1 lease · 1 paused". */
-export function activeText(jobs) {
-  const active = jobs.filter(running);
-  const leases = active.filter((job) => job.kind === "lease").length;
-  const paused = active.filter((job) => job.kind !== "lease" && job.state === "paused").length;
-  return [`${active.length - leases - paused} running`, leases && plural(leases, "lease"), paused && `${paused} paused`].filter(Boolean).join(" · ");
-}
+// The controller's tone as the dashboard's color class.
+export const toneClass = (tone) => ({ positive: "green", caution: "orange", critical: "red", neutral: "" })[tone];
 
 /** The fold's button while it hides waiting jobs. */
 export const moreWaitingText = (hidden) => `Show ${hidden} more waiting`;

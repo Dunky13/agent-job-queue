@@ -38,6 +38,14 @@ const laneNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 // The vendored zod subset has no record type; a catchall object checks the same.
 const leaseMetaSchema = z.object({}).catchall(z.string().max(512)).refine((meta) =>
   Object.keys(meta).length <= 8 && Object.keys(meta).every((key) => /^[a-z][a-z0-9_]{0,31}$/.test(key)));
+// The words, tones and action states the controller computes; the dashboard renders them as they are.
+const toneSchema = z.literal(["neutral", "positive", "caution", "critical"]);
+const actionSchema = z.object({
+  visible: z.boolean(), enabled: z.boolean(), reason: z.string().max(4096).optional(),
+  confirm: z.object({ action: z.string().min(1), body: z.string().min(1), decline: z.string().min(1), title: z.string().min(1) }).optional(),
+});
+const choicesSchema = (value) => z.array(z.object({ enabled: z.boolean(), label: z.string().min(1), value })).min(1).max(16);
+const choiceActionSchema = (value) => actionSchema.extend({ choices: choicesSchema(value) });
 // Lane and lease fields are optional: daemons that predate plugin lanes omit them.
 export const jobSchema = z.object({
   id: integer.nonnegative(), state: z.string().min(1), title: z.string(),
@@ -47,6 +55,8 @@ export const jobSchema = z.object({
   finishedAt: timestamp.nullable(), exitCode: integer.nullable(),
   logPath: z.string(), canReorder: z.boolean(), canStart: z.boolean(),
   canCancel: z.boolean(), phase: z.string(),
+  statusWord: z.string().min(1), tone: toneSchema,
+  actions: z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, start: actionSchema }),
   resources: resourcesSchema.optional(),
   lane: laneNameSchema.optional(), kind: z.literal(["command", "lease"]).optional(),
   label: z.string().max(120).optional(),
@@ -75,6 +85,12 @@ export const snapshotSchema = z.object({
   updatedAt: timestamp,
   queue: z.object({
     status: z.string().min(1), limit: integer.min(1).max(8),
+    statusWord: z.string().min(1), tone: toneSchema, mark: z.literal(["idle", "running", "paused", "draining", "attention"]),
+    activeText: z.string().min(1), pausedText: z.string().optional(),
+    actions: z.object({
+      drain: choiceActionSchema(integer).extend({ effect: z.string().min(1) }), limit: choiceActionSchema(integer),
+      resume: actionSchema, scheduling: choiceActionSchema(schedulingModeSchema), undrain: actionSchema,
+    }),
     running: integer.nonnegative(), waiting: integer.nonnegative(), legacyOccupied: z.boolean(),
     // Absent from older daemons: a pause the daemon took after an unclean restart.
     pausedByRestart: z.boolean().optional(),
@@ -94,27 +110,12 @@ export const snapshotSchema = z.object({
   plugins: z.array(pluginSchema).max(64).optional(),
 }).refine((snapshot) => new Set(snapshot.jobs.map((job) => job.id)).size === snapshot.jobs.length);
 export const csrfSchema = z.object({ token: z.string().min(1).max(4096) });
-export const resultSchema = z.object({ ok: z.literal(true) });
+// What an action answers: the sentence to show once it succeeded.
+export const resultSchema = z.object({ message: z.string().min(1).max(4096) });
 export const errorSchema = z.object({ error: z.string().min(1).max(4096) });
 export const logSchema = z.object({ output: z.string().max(262144), truncated: z.boolean() });
 export const waiting = (job) => ["queued", "waiting", "stashed"].includes(job.state);
 export const running = (job) => ["running", "starting", "cancelling", "paused", "held"].includes(job.state);
-// Whether a waiting job already heads ("next") or ends ("last") its lane, so moving it changes nothing.
-// Order is the daemon's: priority descending, then job ID, among the lane's waiting items.
-export function atLaneEnd(job, jobs, action) {
-  if (!waiting(job) || (action !== "next" && action !== "last")) return false;
-  const ahead = (other, subject) => other.priority > subject.priority || (other.priority === subject.priority && other.id < subject.id);
-  const peers = jobs.filter((other) => other.id !== job.id && waiting(other) && (other.lane ?? "default") === (job.lane ?? "default"));
-  return !peers.some((other) => (action === "next" ? ahead(other, job) : ahead(job, other)));
-}
-
-export function eligible(job, action) {
-  if (!job) return false;
-  if (action === "start") return job.canStart && waiting(job);
-  if (action === "next" || action === "last") return job.canReorder && waiting(job);
-  return action === "cancel" && job.canCancel;
-}
-
 const significanceSchema = z.object({
   feature: featureSchema, significant: z.boolean(), oneWorkload: z.boolean(), pinned: z.literal(["significant", "ignored"]).nullable(),
   differences: z.array(z.object({ metric: z.literal(["memory", "cpu", "duration"]), ratio: z.number().positive(),
@@ -130,22 +131,28 @@ const profileSchema = z.object({
   confidence: z.literal(["unknown", "low", "medium", "high"]).optional(), significantFeatures: z.array(featureSchema).max(256).optional(),
 });
 const controllerFields = {
-  controllerAppliedRevision: integer.nonnegative().nullable(), controllerStatus: z.string().max(4096),
+  controllerAppliedRevision: integer.nonnegative().nullable(), controllerStatus: z.string().max(4096), controllerText: z.string().min(1).max(4096),
 };
+// The limits and refusals the controller publishes for the learning screens.
+const learningRulesSchema = z.object({
+  maxSelection: integer.positive(), cpuInvalid: z.string(), cpuNumberInvalid: z.string(), draftUnsaved: z.string(), labelInvalid: z.string(),
+  memoryInvalid: z.string(), memoryNumberInvalid: z.string(), needDestination: z.string(), needOther: z.string(),
+  selectionChanged: z.string(), selectionStale: z.string(), tooMany: z.string(), workloadChanged: z.string(),
+});
 export const profileCatalogSchema = z.object({
   revision: integer.nonnegative(), profiles: z.array(profileSchema).max(100), total: integer.nonnegative(),
   offset: integer.nonnegative(), limit: integer.min(1).max(100), ...controllerFields,
-  projects: z.array(z.string().min(1).max(120)).max(500).optional(),
+  projects: z.array(z.string().min(1).max(120)).max(500).optional(), rules: learningRulesSchema,
 });
 export const profileDetailSchema = z.object({
-  revision: integer.nonnegative(), profile: profileSchema, ...controllerFields,
+  revision: integer.nonnegative(), profile: profileSchema, ...controllerFields, rules: learningRulesSchema,
   members: z.array(z.object({ family: identitySchema, label: labelSchema, project: z.string().max(120), executable: z.string().max(120),
     features: featuresSchema.optional(), operation: operationSchema.optional(), tool: z.string().max(32).optional(),
     measurements: z.object({ variantCount: integer.nonnegative(), successCount: integer.nonnegative(), incompleteCount: integer.nonnegative(),
       peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative, lastRunAt: nonnegative.nullable() }).optional(),
   })).max(256),
   memberPage: z.object({ total: integer.nonnegative(), offset: integer.nonnegative(), limit: integer.min(1).max(256), query: z.string().max(120) }).optional(),
-  inspectedFamily: identitySchema.optional(),
+  inspectedFamily: identitySchema.optional(), message: z.string().max(4096).optional(),
   variants: z.array(z.object({ id: identitySchema, family: identitySchema, successCount: integer.nonnegative(),
     incompleteCount: integer.nonnegative(), lastRunAt: nonnegative.nullable(), peakMemoryBytes: integer.nonnegative(), peakCpuCores: nonnegative })).max(256),
   runs: z.array(z.object({ id: z.string().min(1).max(128), family: identitySchema, variant: identitySchema, machine: identitySchema,
@@ -155,13 +162,15 @@ export const profileDetailSchema = z.object({
   significance: z.array(significanceSchema).max(256).optional(),
   truncated: z.object({ members: z.boolean(), variants: z.boolean(), runs: z.boolean() }),
 });
-const headroomSchema = integer.min(5).max(50);
-// `agent-heavy settings get`: the headroom, in percent.
-export const settingsSchema = z.object({ "headroom.cpu": headroomSchema, "headroom.memory": headroomSchema });
+// `agent-heavy settings get`: the headroom, in percent, and the range the controller accepts.
+export const settingsSchema = z.object({
+  "headroom.cpu": integer.min(1).max(100), "headroom.memory": integer.min(1).max(100),
+  headroomRange: z.object({ error: z.string().min(1), max: integer.positive(), min: integer.positive(), text: z.string().min(1) }),
+});
 // `agent-heavy advice --json`.
 export const adviceSchema = z.object({
   action: z.literal(["raise", "lower", "keep"]), limit: integer.min(1).max(8).nullable(),
-  otherAppsPressure: z.boolean(), reason: z.string().max(4096),
+  otherAppsPressure: z.boolean(), reason: z.string().max(4096), tone: toneSchema, word: z.string().min(1),
   signals: z.object({
     finishedJobs: integer.nonnegative(), fullShare: nonnegative.max(1), kills: integer.nonnegative(),
     minutesAtLimit: integer.nonnegative(), otherPressureShare: nonnegative.max(1),

@@ -46,8 +46,9 @@ final class QueueSettingsStore: ObservableObject {
     @discardableResult
     func setHeadroom(_ key: ResourceSettings.Key, percent: Int) -> Task<Void, Never>? {
         guard !isBusy else { return nil }
-        guard ResourceSettings.headroomRange.contains(percent) else {
-            error = "Headroom is a whole percent from \(ResourceSettings.headroomRange.lowerBound) to \(ResourceSettings.headroomRange.upperBound)."
+        guard let range = settings?.range else { return nil }
+        guard (range.min...range.max).contains(percent) else {
+            error = range.error
             return nil
         }
         isBusy = true
@@ -56,9 +57,9 @@ final class QueueSettingsStore: ObservableObject {
         return Task {
             defer { isBusy = false }
             do {
-                _ = try await command(.setting(key, percent: percent))
+                let answer = try await command(.setting(key, percent: percent))
                 settings = try JSONDecoder().decode(ResourceSettings.self, from: try await command(.settingsGet))
-                notice = "\(key == .memory ? "Memory" : "CPU") headroom saved. The next admission decision uses it."
+                notice = try JSONDecoder().decode(QueueActionResult.self, from: answer).message
             } catch {
                 self.error = "Could not save the headroom. \(error.localizedDescription)"
             }
@@ -149,13 +150,13 @@ struct SchedulingSettings: View {
             }
             Card(title: "Headroom", subtitle: "Kept free when Adaptive adds jobs") {
                 if let settings = store.settings {
-                    headroom("Memory", key: .memory, value: settings.memory)
-                    headroom("CPU", key: .cpu, value: settings.cpu)
+                    headroom("Memory", key: .memory, value: settings.memory, range: settings.range)
+                    headroom("CPU", key: .cpu, value: settings.cpu, range: settings.range)
                 } else {
                     Text(store.isBusy ? "Reading the headroom…" : "The headroom could not be read. Use Refresh to try again.")
                         .font(.callout).foregroundStyle(Theme.secondary)
                 }
-                caption("Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. From \(ResourceSettings.headroomRange.lowerBound) to \(ResourceSettings.headroomRange.upperBound) percent.")
+                caption("Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. \(store.settings?.range.text ?? "")".trimmingCharacters(in: .whitespaces))
             }
             if let scheduler = queue.snapshot?.scheduler,
                let text = overHeadroomText(scheduler, settings: store.settings, running: queue.snapshot?.queue.running ?? 0) {
@@ -178,9 +179,9 @@ struct SchedulingSettings: View {
         Text(text).font(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
-    private func headroom(_ title: String, key: ResourceSettings.Key, value: Int) -> some View {
+    private func headroom(_ title: String, key: ResourceSettings.Key, value: Int, range: ResourceSettings.Range) -> some View {
         row(title) {
-            Stepper(value: Binding(get: { value }, set: { store.setHeadroom(key, percent: $0) }), in: ResourceSettings.headroomRange) {
+            Stepper(value: Binding(get: { value }, set: { store.setHeadroom(key, percent: $0) }), in: range.min...range.max) {
                 Text("\(value)%").monospacedDigit().frame(width: 40, alignment: .leading)
             }
             .disabled(store.isBusy)

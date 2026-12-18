@@ -185,6 +185,9 @@ func withoutAddedTags(t *testing.T, data []byte) []byte {
 	}
 	rows := func(key string) []any { list, _ := value[key].([]any); return list }
 	drop(value, "significance", `[]`)
+	// The policy copy added after the capture: its sentences are held by the contract fixtures.
+	delete(value, "controllerText")
+	delete(value, "rules")
 	drop(value, "projects", `["big","legacy","small"]`, `[]`)
 	profile(value["profile"])
 	for _, row := range rows("profiles") {
@@ -314,6 +317,11 @@ func TestLearningContractGolden(t *testing.T) {
 		}
 		outputs[name] = output
 	}
+	settings, e := json.Marshal(ResourceSettings{CPUHeadroom: 10, MemoryHeadroom: 10}.wire())
+	if e != nil {
+		t.Fatal(e)
+	}
+	outputs["settings"] = settings
 	for name, output := range outputs {
 		var indented bytes.Buffer
 		if e := json.Indent(&indented, bytes.TrimSpace(output), "", "  "); e != nil {

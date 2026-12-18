@@ -46,16 +46,21 @@ type Profile struct {
 
 // Catalog is one page of workload groups. ControllerAppliedRevision is null
 // until the resource controller has applied a learning revision.
+//
+// ControllerText is the sentence that says whether the controller has applied
+// the learning, and Rules the limits and refusals the screens apply.
 type Catalog struct {
 	ControllerAppliedRevision *int      `json:"controllerAppliedRevision"`
 	ControllerStatus          string    `json:"controllerStatus"`
+	ControllerText            string    `json:"controllerText"`
 	Limit                     int       `json:"limit"`
 	Offset                    int       `json:"offset"`
 	Profiles                  []Profile `json:"profiles"`
 	// Projects names every project, whatever the page or filters.
-	Projects []string `json:"projects"`
-	Revision int      `json:"revision"`
-	Total    int      `json:"total"`
+	Projects []string      `json:"projects"`
+	Revision int           `json:"revision"`
+	Rules    LearningRules `json:"rules"`
+	Total    int           `json:"total"`
 }
 
 // Measurements are one workload's history, as in a member row.
@@ -162,17 +167,21 @@ type Truncated struct {
 // Detail is one workload group with a page of its members, variants and
 // recent runs. Prediction and PredictionMachine are null without a machine.
 // Significance is measured on that machine; without one it lists only pins.
-// InspectedFamily is set only when one member was inspected.
+// InspectedFamily is set only when one member was inspected. Message is set
+// only on the result of a change: the sentence the shell shows once it applied.
 type Detail struct {
 	ControllerAppliedRevision *int             `json:"controllerAppliedRevision"`
 	ControllerStatus          string           `json:"controllerStatus"`
+	ControllerText            string           `json:"controllerText"`
 	InspectedFamily           string           `json:"inspectedFamily,omitempty"`
 	MemberPage                MemberPage       `json:"memberPage"`
 	Members                   []Member         `json:"members"`
+	Message                   string           `json:"message,omitempty"`
 	Prediction                *GroupPrediction `json:"prediction"`
 	PredictionMachine         *string          `json:"predictionMachine"`
 	Profile                   Profile          `json:"profile"`
 	Revision                  int              `json:"revision"`
+	Rules                     LearningRules    `json:"rules"`
 	Runs                      []Run            `json:"runs"`
 	Significance              []Significance   `json:"significance"`
 	Truncated                 Truncated        `json:"truncated"`

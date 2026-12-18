@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"github.com/google/shlex"
 )
@@ -556,7 +557,9 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 	} else if draining {
 		queue.DrainUntil = until.UTC().Format(time.RFC3339)
 	}
-	return wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: queue, Jobs: all, Scheduler: &scheduler, Lanes: statusLaneList, Plugins: plugins}, nil
+	result := wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: queue, Jobs: all, Scheduler: &scheduler, Lanes: statusLaneList, Plugins: plugins}
+	policy.Apply(&result)
+	return result, nil
 }
 
 // decodeWire converts a value the daemon or resource controller owns into its

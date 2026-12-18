@@ -12,5 +12,7 @@
     "queueKills": 0,
     "queuePressureShare": 0.2,
     "waitSeconds": 300
-  }
+  },
+  "tone": "caution",
+  "word": "Lower"
 }

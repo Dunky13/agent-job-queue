@@ -22,6 +22,23 @@ struct LearningProfile: Codable, Identifiable, Equatable, Sendable {
     var significantFeatures: [String]? = nil
 }
 
+/// The limits and refusals the learning screens apply before they send a change, as the controller words them.
+struct LearningRules: Codable, Sendable, Equatable {
+    let cpuInvalid: String
+    let cpuNumberInvalid: String
+    let draftUnsaved: String
+    let labelInvalid: String
+    let maxSelection: Int
+    let memoryInvalid: String
+    let memoryNumberInvalid: String
+    let needDestination: String
+    let needOther: String
+    let selectionChanged: String
+    let selectionStale: String
+    let tooMany: String
+    let workloadChanged: String
+}
+
 struct LearningCatalog: Codable, Sendable {
     let revision: Int
     let profiles: [LearningProfile]
@@ -32,6 +49,9 @@ struct LearningCatalog: Codable, Sendable {
     let projects: [String]
     var controllerAppliedRevision: Int? = nil
     var controllerStatus: String? = nil
+    /// Whether the controller has applied the learning, in the controller's words.
+    let controllerText: String
+    let rules: LearningRules
 }
 
 extension LearningCatalog {
@@ -51,6 +71,8 @@ extension LearningCatalog {
         }
         controllerAppliedRevision = try values.decodeIfPresent(Int.self, forKey: .controllerAppliedRevision)
         controllerStatus = try values.decodeIfPresent(String.self, forKey: .controllerStatus)
+        controllerText = try values.decode(String.self, forKey: .controllerText)
+        rules = try values.decode(LearningRules.self, forKey: .rules)
     }
 }
 
@@ -74,6 +96,9 @@ struct QueueAdvice: Codable, Equatable, Sendable {
     let otherAppsPressure: Bool
     let reason: String
     let signals: Signals
+    /// The word and color the controller gives the action.
+    let tone: QueueTone
+    let word: String
 }
 
 /// The preview or result of regrouping workloads. The CLI prints it; no window shows it yet.
@@ -232,6 +257,10 @@ struct LearningDetail: Codable, Sendable {
     let truncated: LearningTruncation
     var controllerAppliedRevision: Int? = nil
     var controllerStatus: String? = nil
+    let controllerText: String
+    let rules: LearningRules
+    /// Set only on the result of a change: the sentence to show once it applied.
+    var message: String? = nil
     var memberPage: LearningMemberPage? = nil
     var inspectedFamily: String? = nil
     var significance: [LearningSignificance]? = nil
@@ -340,17 +369,9 @@ final class LearningStore: ObservableObject {
         guard let catalog, catalog.total > 0, !catalog.profiles.isEmpty else { return "No learned workloads" }
         return "\(catalog.offset + 1)–\(catalog.offset + catalog.profiles.count) of \(catalog.total)"
     }
-    var controllerMessage: String? {
-        let revision = detail?.revision ?? catalog?.revision
-        let applied = detail?.controllerAppliedRevision ?? catalog?.controllerAppliedRevision
-        let status = detail?.controllerStatus ?? catalog?.controllerStatus
-        if let revision, let applied, applied >= revision { return "Controller has applied these corrections." }
-        if let status, !status.isEmpty, status != "applied" {
-            return "Controller: \(status). Corrections take effect on its next fresh pass. Active jobs continue."
-        }
-        guard revision != nil else { return nil }
-        return "Waiting for the controller to apply these corrections. Active jobs continue."
-    }
+    var controllerMessage: String? { detail?.controllerText ?? catalog?.controllerText }
+    /// The controller's limits and refusals; nil until the first page or group is read.
+    var rules: LearningRules? { catalog?.rules ?? detail?.rules }
 
     /// Submits the search box and reads the list from `offset` with the current filters.
     @discardableResult
@@ -518,9 +539,10 @@ final class LearningStore: ObservableObject {
     func toggleMergeItem(_ item: LearningMergeItem) {
         guard !isLoading, !isMutating else { return }
         if let index = mergeSelection.firstIndex(where: { $0.id == item.id }) { mergeSelection.remove(at: index); return }
-        guard mergeSelection.count < 32 else { error = "Select at most 32 groups or workloads per merge."; return }
+        guard let rules else { return }
+        guard mergeSelection.count < rules.maxSelection else { error = rules.tooMany; return }
         guard mergeSelection.first?.revision == nil || mergeSelection.first?.revision == item.revision else {
-            error = "Learning changed. Clear the selection, reload and review the items again."; return
+            error = rules.selectionStale; return
         }
         mergeSelection.append(item)
     }
@@ -533,43 +555,41 @@ final class LearningStore: ObservableObject {
     func clearMergeSelection() { mergeSelection = [] }
     @discardableResult
     func combine(into targetID: String, reviewed: [LearningMergeItem]? = nil) -> Task<Void, Never>? {
-        guard canMergeSelection, let revision = mergeSelection.first?.revision else { return nil }
-        guard !hasUnsavedCorrections else { error = "Save your correction draft before merging the selection."; return nil }
-        guard reviewed == nil || reviewed == mergeSelection else { error = "The merge selection changed. Review it again before confirming."; return nil }
+        guard canMergeSelection, let revision = mergeSelection.first?.revision, let rules else { return nil }
+        guard !hasUnsavedCorrections else { error = rules.draftUnsaved; return nil }
+        guard reviewed == nil || reviewed == mergeSelection else { error = rules.selectionChanged; return nil }
         guard targetID.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { return nil }
         guard mergeTargets.contains(where: { $0.identity == targetID }) else {
-            error = "Add the group to keep to the selection first."; return nil
+            error = rules.needDestination; return nil
         }
         let profiles = mergeSelection.filter { $0.isGroup && $0.identity != targetID }.map(\.identity)
         let families = mergeSelection.filter { !$0.isGroup && !movesWithItsGroup($0) }.map(\.identity)
-        guard !profiles.isEmpty || !families.isEmpty else { error = "Select another group or workload for this destination."; return nil }
+        guard !profiles.isEmpty || !families.isEmpty else { error = rules.needOther; return nil }
         do {
             return mutate("combine", payload: try JSONEncoder().encode(LearningCombine(revision: revision, profileIds: profiles, families: families)),
-                success: "Selected groups and workloads merged. History and minimum reservations are preserved.", changesSelection: true,
-                expectedTarget: targetID, requestID: targetID)
+                changesSelection: true, expectedTarget: targetID, requestID: targetID)
         } catch { self.error = error.localizedDescription; return nil }
     }
 
     func changeMemoryUnit(_ unit: LearningMemoryUnit) {
         guard unit != memoryUnit else { return }
-        let oldBytes = (try? parseNumber(draftMemory, name: "Minimum RAM")).map { $0 * memoryUnit.bytes }
+        let oldBytes = (try? parseNumber(draftMemory, invalid: "")).map { $0 * memoryUnit.bytes }
         memoryUnit = unit
         if let oldBytes { draftMemory = Self.number(oldBytes / unit.bytes) }
     }
 
     func editPayload() throws -> LearningEdit {
         guard let detail else { throw ClientError.message("Choose a workload first.") }
+        let rules = detail.rules
         let label = draftLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty, label.count <= 120, !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
-            throw ClientError.message("Use a name of 1 to 120 printable characters.")
+            throw ClientError.message(rules.labelInvalid)
         }
-        let memory = try parseNumber(draftMemory, name: "Minimum RAM")
-        let cpu = try parseNumber(draftCPU, name: "Minimum CPU")
+        let memory = try parseNumber(draftMemory, invalid: rules.memoryNumberInvalid)
+        let cpu = try parseNumber(draftCPU, invalid: rules.cpuNumberInvalid)
         let memoryBytes = memory.map { $0 * memoryUnit.bytes }
-        if let memoryBytes, memoryBytes < 1 || memoryBytes > 1_125_899_906_842_624 {
-            throw ClientError.message("Minimum RAM must be between 1 byte and 1 PiB, or blank for automatic.")
-        }
-        if let cpu, cpu > 1024 { throw ClientError.message("Minimum CPU must be at most 1024 cores, or blank for automatic.") }
+        if let memoryBytes, memoryBytes < 1 || memoryBytes > 1_125_899_906_842_624 { throw ClientError.message(rules.memoryInvalid) }
+        if let cpu, cpu > 1024 { throw ClientError.message(rules.cpuInvalid) }
         let memoryUnchanged = detail.profile.memoryFloorBytes.map {
             draftMemory.trimmingCharacters(in: .whitespacesAndNewlines) == Self.number(Double($0) / memoryUnit.bytes)
         } ?? false
@@ -583,7 +603,7 @@ final class LearningStore: ObservableObject {
 
     func confirm(sourceID: String, revision: Int, action: () -> Void) {
         guard selectedID == sourceID, detail?.revision == revision else {
-            error = "The selected workload changed. Review its details before confirming."
+            error = rules?.workloadChanged
             notice = nil
             return
         }
@@ -593,7 +613,7 @@ final class LearningStore: ObservableObject {
     @discardableResult
     func save() -> Task<Void, Never>? {
         guard canSave else { return nil }
-        do { return mutate("edit", payload: try JSONEncoder().encode(editPayload()), success: "Workload corrections saved.") }
+        do { return mutate("edit", payload: try JSONEncoder().encode(editPayload())) }
         catch { self.error = error.localizedDescription; notice = nil; return nil }
     }
 
@@ -603,7 +623,7 @@ final class LearningStore: ObservableObject {
               detail.members.contains(where: { $0.family == family }) else { return nil }
         do {
             return mutate("split", payload: try JSONEncoder().encode(LearningSplit(revision: detail.revision, family: family)),
-                success: "Workload ungrouped. Its measurements are preserved and it stays out of automatic grouping.", changesSelection: true,
+                changesSelection: true,
                 returnGroup: LearningGroupReference(id: detail.profile.id, label: detail.profile.label))
         } catch { self.error = error.localizedDescription; return nil }
     }
@@ -613,8 +633,7 @@ final class LearningStore: ObservableObject {
     func pin(feature: String, as pin: LearningSignificance.Pin?) -> Task<Void, Never>? {
         guard canSave, let detail, detail.significance?.contains(where: { $0.feature == feature }) == true else { return nil }
         do {
-            return mutate("significance", payload: try JSONEncoder().encode(LearningPin(revision: detail.revision, feature: feature, pin: pin)),
-                success: pin == nil ? "Pin cleared. Significance follows the measured runs again." : "Pin saved. Estimates follow it from the next job.")
+            return mutate("significance", payload: try JSONEncoder().encode(LearningPin(revision: detail.revision, feature: feature, pin: pin)))
         } catch { self.error = error.localizedDescription; return nil }
     }
 
@@ -622,12 +641,11 @@ final class LearningStore: ObservableObject {
     func reset() -> Task<Void, Never>? {
         guard canSave, let detail else { return nil }
         do {
-            return mutate("reset", payload: try JSONEncoder().encode(LearningReset(revision: detail.revision, confirm: true)),
-                success: "Measurements reset. Naming, grouping and minimum reservations are preserved.")
+            return mutate("reset", payload: try JSONEncoder().encode(LearningReset(revision: detail.revision, confirm: true)))
         } catch { self.error = error.localizedDescription; return nil }
     }
 
-    private func mutate(_ operation: String, payload: Data, success: String, changesSelection: Bool = false, expectedTarget: String? = nil, returnGroup: LearningGroupReference? = nil, requestID: String? = nil) -> Task<Void, Never>? {
+    private func mutate(_ operation: String, payload: Data, changesSelection: Bool = false, expectedTarget: String? = nil, returnGroup: LearningGroupReference? = nil, requestID: String? = nil) -> Task<Void, Never>? {
         guard !isMutating, let sourceID = requestID ?? selectedID else { return nil }
         let originalSelection = selectedID
         let sourceGeneration = selectionGeneration
@@ -651,7 +669,7 @@ final class LearningStore: ObservableObject {
                     apply(result)
                     if let returnGroup { ungroupedFrom = returnGroup }
                     else if operation == "combine" { ungroupedFrom = nil }
-                    notice = success
+                    notice = result.message
                 }
                 do {
                     catalog = try await readCatalog(offset: catalog?.offset ?? 0, query: submittedQuery, filter: filter)
@@ -682,13 +700,13 @@ final class LearningStore: ObservableObject {
         draftMemory = next.profile.memoryFloorBytes.map { Self.number(Double($0) / memoryUnit.bytes) } ?? ""
         draftCPU = next.profile.cpuFloorCores.map(Self.number) ?? ""
     }
-    private func parseNumber(_ text: String, name: String) throws -> Double? {
+    private func parseNumber(_ text: String, invalid: String) throws -> Double? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
         let separator = Locale.current.decimalSeparator ?? "."
         let normalized = separator == "." ? trimmed : trimmed.replacingOccurrences(of: separator, with: ".")
         guard let value = Double(normalized), value.isFinite, value > 0 else {
-            throw ClientError.message("\(name) must be a positive number, or blank for automatic.")
+            throw ClientError.message(invalid)
         }
         return value
     }

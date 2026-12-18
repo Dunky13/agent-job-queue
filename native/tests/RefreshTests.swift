@@ -29,13 +29,15 @@ actor StatusFixture {
     func command(_ arguments: [String]) throws -> Data {
         commands.append(arguments)
         var snapshot = try JSONDecoder().decode(QueueSnapshot.self, from: data)
-        guard arguments.count == 2, arguments[0] == "scheduling", let mode = SchedulingMode(rawValue: arguments[1]),
+        guard arguments.count == 3, arguments[0] == "scheduling", arguments[2] == "--json", let mode = SchedulingMode(rawValue: arguments[1]),
               let scheduler = snapshot.scheduler else { throw ClientError.message("Invalid fixture command") }
         if mode == .adaptive && !scheduler.available { throw ClientError.message("Resource sampler unavailable") }
         snapshot.scheduler = QueueScheduler(mode: mode, available: scheduler.available,
             reason: scheduler.reason, updatedAt: scheduler.updatedAt, host: scheduler.host)
+        // The controller reports what may be chosen next: the other mode, as its own fixtures do.
+        snapshot.queue.actions.scheduling = try Golden.queue(mode == .adaptive ? "olderController" : "empty").actions.scheduling
         data = try JSONEncoder().encode(snapshot)
-        return Data("{}".utf8)
+        return Data(#"{"message":"Scheduling changed by the fixture."}"#.utf8)
     }
     func load() async throws -> Data {
         loads += 1
@@ -76,15 +78,14 @@ private actor ResumeFixture {
     func command(_ arguments: [String]) async throws -> Data {
         commands.append(arguments)
         _ = try await commandGate.load()
-        guard arguments == ["resume"], !fails else { throw ClientError.message("Resume rejected by fixture") }
+        guard arguments == ["resume", "--json"], !fails else { throw ClientError.message("Resume rejected by fixture") }
         let previous = try JSONDecoder().decode(QueueSnapshot.self, from: await status.load())
         let queue = previous.queue
         let next = QueueSnapshot(updatedAt: previous.updatedAt,
-            queue: QueueSummary(status: "running", limit: queue.limit, running: queue.running,
-                                waiting: queue.waiting, legacyOccupied: queue.legacyOccupied), jobs: previous.jobs,
+            queue: try Golden.queue("daemonWithoutLanes").counting(limit: queue.limit, running: queue.running, waiting: queue.waiting), jobs: previous.jobs,
             scheduler: previous.scheduler, lanes: previous.lanes, plugins: previous.plugins)
         await status.set(try JSONEncoder().encode(next))
-        return Data("{}".utf8)
+        return Data(#"{"message":"Resumed by the fixture."}"#.utf8)
     }
 }
 
@@ -297,8 +298,8 @@ struct RefreshTests {
             .profilesList(offset: 0, limit: 50, query: "", filter: LearningFilter(project: "Sample project")),
             .profilesList(offset: 0, limit: 50, query: ""), .settingsGet, .advice]
         var result = reads.filter { !fixture.reads.contains($0) }.map { $0.arguments.joined(separator: " ") }
-        let changes = [["resume"], ["configure"], ["agents", "install", "--runner", "codex", "--json"],
-            ["profiles", "edit", id, "--json"], ["settings", "set", "headroom.memory", "20"]]
+        let changes = [["resume", "--json"], ["configure"], ["agents", "install", "--runner", "codex", "--json"],
+            ["profiles", "edit", id, "--json"], ["settings", "set", "headroom.memory", "20", "--json"]]
         if fixture.changes.map(\.arguments) != changes { result.append("exactly the expected changes") }
         if fixture.logPaths != ["/example/state/logs/1.log"] { result.append("log tail") }
         if fixture.desktopRequests != [.copy("fixture address")] { result.append("desktop request") }
@@ -329,7 +330,7 @@ struct RefreshTests {
 
         let queue = home.appendingPathComponent("queue.json")
         try JSONEncoder().encode(QueueSnapshot(updatedAt: "isolation",
-            queue: QueueSummary(status: "paused", limit: 1, running: 0, waiting: 0, legacyOccupied: false), jobs: []))
+            queue: try Golden.queue("pausedByRestart", limit: 1, running: 0, waiting: 0), jobs: []))
             .write(to: queue)
         let fixture = QueueFixture(arguments: ["--fixture", queue.path])
         try await drive(fixture.coordinator())
@@ -345,7 +346,7 @@ struct RefreshTests {
     @MainActor static func main() async throws {
         func snapshot(_ stamp: String, limit: Int = 1) throws -> Data {
             try JSONEncoder().encode(QueueSnapshot(updatedAt: stamp,
-                queue: QueueSummary(status: "running", limit: limit, running: 0, waiting: 0, legacyOccupied: false), jobs: []))
+                queue: try Golden.queue("empty", limit: limit), jobs: []))
         }
         let fixture = StatusFixture(try snapshot("2026-10-18T10:00:00Z"))
         let store = QueueStore(statusLoader: { try await fixture.load() },
@@ -389,7 +390,7 @@ struct RefreshTests {
         subscription.cancel()
 
         let pausedData = try JSONEncoder().encode(QueueSnapshot(updatedAt: "resume-fixture",
-            queue: QueueSummary(status: "Paused", limit: 3, running: 0, waiting: 0, legacyOccupied: false), jobs: []))
+            queue: try Golden.queue("pausedByRestart", limit: 3, running: 0, waiting: 0), jobs: []))
         let resumeStatus = StatusFixture(pausedData)
         let commandGate = StatusFixture(Data())
         let resumeFixture = ResumeFixture(status: resumeStatus, commandGate: commandGate)
@@ -406,8 +407,8 @@ struct RefreshTests {
         await commandGate.releaseRead()
         await resuming?.value
         let resumedCommands = await resumeFixture.commands
-        try check(resumedCommands == [["resume"]] && !resumable.isPaused && !resumable.isMutating
-                  && !resumable.isResuming && resumable.notice == "Queue resumed." && resumable.error == nil,
+        try check(resumedCommands == [["resume", "--json"]] && !resumable.isPaused && !resumable.isMutating
+                  && !resumable.isResuming && resumable.notice == "Resumed by the fixture." && resumable.error == nil,
                   "Resume sends the exact CLI action and refreshes confirmed queue state")
         try check(resumable.dispatch(.resume) == nil, "An already running queue does not dispatch Resume")
         await resumeStatus.set(pausedData)
@@ -448,9 +449,10 @@ struct RefreshTests {
                   "Scheduling mutation reserves before I/O and rejects duplicate changes")
         await change?.value
         let commands = await schedulingFixture.commands
-        try check(commands == [["scheduling", "adaptive"]] && scheduling.snapshot?.scheduler?.mode == .adaptive,
+        try check(commands == [["scheduling", "adaptive", "--json"]] && scheduling.snapshot?.scheduler?.mode == .adaptive,
                   "Scheduling dispatch uses allowlisted mode and refreshes actual status")
         telemetry.scheduler = QueueScheduler(mode: .adaptive, available: false, reason: "Sampling failed", updatedAt: nil, host: nil)
+        telemetry.queue.actions.scheduling = try Golden.queue("olderController").actions.scheduling
         await schedulingFixture.set(try JSONEncoder().encode(telemetry))
         await scheduling.refresh()
         await scheduling.dispatch(.scheduling(.fixed))?.value
@@ -458,7 +460,9 @@ struct RefreshTests {
         await scheduling.dispatch(.scheduling(.adaptive))?.value
         try check(scheduling.error?.contains("Resource sampler unavailable") == true && scheduling.snapshot?.scheduler?.mode == .fixed,
                   "Unavailable adaptive mode reports failure and preserves confirmed mode")
-        let olderData = try snapshot("2026-10-19T10:00:01Z")
+        var older = try JSONDecoder().decode(QueueSnapshot.self, from: snapshot("2026-10-19T10:00:01Z"))
+        older.queue.actions.scheduling = ChoiceActionState(choices: [], enabled: false, visible: false, reason: "Resource monitoring is unavailable.")
+        let olderData = try JSONEncoder().encode(older)
         let unsupported = QueueStore(statusLoader: { olderData }, command: { _ in
             throw ClientError.message("Unsupported controller must never mutate")
         })
@@ -468,7 +472,7 @@ struct RefreshTests {
         let preparation = PreparationFixture()
         let preparedFixture = StatusFixture(try snapshot("initial"))
         let preparedStore = QueueStore(statusLoader: { try await preparedFixture.load() },
-            command: { _ in Data("{}".utf8) },
+            command: { _ in Data(#"{"message":"Accepted by the fixture."}"#.utf8) },
             snapshotPreparer: { try await preparation.prepare($0, previous: $1) })
         await preparedStore.refresh()
         await preparation.hold()
@@ -501,7 +505,7 @@ struct RefreshTests {
                 title: "Fixture \(id)", project: "Fixture", branch: "test", directory: "/fixture",
                 executable: "test", priority: 0, queuePosition: id % 3 == 0 ? nil : 1000 - id,
                 submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: nil, logPath: "/fixture/log",
-                canReorder: true, canCancel: true, phase: "fixture")
+                phase: "fixture", statusWord: "Fixture", tone: .neutral, actions: .fixture(next: true, cancel: true))
         }
         let large = QueueSnapshot(updatedAt: "large", queue: telemetry.queue, jobs: jobs)
         let largeData = try JSONEncoder().encode(large)

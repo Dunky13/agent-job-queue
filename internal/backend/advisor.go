@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
@@ -83,6 +84,11 @@ func adviseQueue(limit int, signals wire.AdviceSignals) wire.Advice {
 // Advice measures the four signals from the last 7 days of history at the most
 // recently recorded limit. totalMemory is the Mac's physical memory.
 func (s *ProfileStore) Advice(totalMemory int64, now float64) (wire.Advice, error) {
+	advice, err := s.measureAdvice(totalMemory, now)
+	return policy.AdviceWords(advice), err
+}
+
+func (s *ProfileStore) measureAdvice(totalMemory int64, now float64) (wire.Advice, error) {
 	signals, limit := wire.AdviceSignals{}, 0
 	if totalMemory <= 0 {
 		return wire.Advice{Action: "keep", Reason: "This Mac's memory size is not known yet. Advice starts once Agent Queue has sampled it."}, nil

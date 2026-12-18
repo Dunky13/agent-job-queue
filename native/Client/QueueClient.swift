@@ -309,16 +309,17 @@ extension QueueClient.Command {
     // The update gate. Prepare waits up to 30 seconds for starting jobs; cancel resumes dispatch.
     static let prepareUpdateRestart = Self(arguments: ["update-restart", "prepare", "--json"], timeout: 45)
     static let cancelUpdateRestart = Self(arguments: ["update-restart", "cancel"])
-    static func jobAction(_ action: String, id: Int) -> Self { .init(arguments: [action, String(id)]) }
-    static let resume = Self(arguments: ["resume"])
-    static func drain(minutes: Int) -> Self { .init(arguments: ["drain", "--for", "\(minutes)m"]) }
-    static func limit(_ limit: Int) -> Self { .init(arguments: ["limit", String(limit)]) }
-    static func scheduling(_ mode: SchedulingMode) -> Self { .init(arguments: ["scheduling", mode.rawValue]) }
+    // Accepted changes ask for --json and answer with the sentence to show.
+    static func jobAction(_ action: String, id: Int) -> Self { .init(arguments: [action, String(id), "--json"]) }
+    static let resume = Self(arguments: ["resume", "--json"])
+    static func drain(minutes: Int) -> Self { .init(arguments: ["drain", "--for", "\(minutes)m", "--json"]) }
+    static func limit(_ limit: Int) -> Self { .init(arguments: ["limit", String(limit), "--json"]) }
+    static func scheduling(_ mode: SchedulingMode) -> Self { .init(arguments: ["scheduling", mode.rawValue, "--json"]) }
     static let version = Self(arguments: ["version", "--json"])
     // Admission settings and the queue-length advice. Both reads are discardable.
     static let settingsGet = Self(arguments: ["settings", "get"], timeout: 8, cancellation: .discard)
     static func setting(_ key: ResourceSettings.Key, percent: Int) -> Self {
-        .init(arguments: ["settings", "set", key.rawValue, String(percent)])
+        .init(arguments: ["settings", "set", key.rawValue, String(percent), "--json"])
     }
     static let advice = Self(arguments: ["advice", "--json"], timeout: 8, cancellation: .discard)
 
@@ -352,6 +353,8 @@ extension QueueClient.Command {
     static let drain = Self(arguments: ["drain", "--for", "4h"])
     static let undrain = Self(arguments: ["undrain"])
     static let undrainKeepPaused = Self(arguments: ["undrain", "--keep-paused"])
+    /// The operator's Stop draining: the same command, asking for the sentence to show.
+    static let undrainKeepPausedWithMessage = Self(arguments: ["undrain", "--keep-paused", "--json"])
 
     // Phone lifecycle owns up to 120 seconds for native stop/start and
     // readiness. Its caller must allow startup and result delivery too.

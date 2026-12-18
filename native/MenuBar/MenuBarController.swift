@@ -34,13 +34,11 @@ struct QueueStatusPresentation {
         // An untrusted drain file keeps intake closed until someone runs undrain, so it needs attention.
         let untrustedDrain = error == nil && snapshot?.queue.drainError != nil
         title = error != nil ? "!" : (running == 0 && waiting == 0 ? "" : "\(running) · \(waiting)")
-        // A pause outranks a drain: queued jobs wait for a resume either way.
-        mark = error != nil || untrustedDrain ? .attention : QueueAction.resume.isAllowed(in: snapshot) ? .paused
-            : snapshot?.queue.drainUntil != nil ? .draining : running > 0 ? .running : .idle
+        // The controller chooses the state; a read that failed is the shell's own attention.
+        mark = error != nil ? .attention : QueueBrand.Mark(snapshot?.queue.mark ?? .idle)
         let state = switch mark {
-        case .paused: "paused, "
-        case .draining: "draining, "
-        case .attention where untrustedDrain: "drain needs attention, "
+        case .paused, .draining: "\(snapshot?.queue.statusWord.lowercased() ?? ""), "
+        case .attention where untrustedDrain: "\(snapshot?.queue.statusWord.lowercased() ?? ""), "
         default: ""
         }
         let pressure = error == nil ? snapshot?.scheduler?.notes.map { $0.text.lowercased() } ?? [] : []

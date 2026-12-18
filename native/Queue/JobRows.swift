@@ -23,7 +23,7 @@ struct JobRowContent: View {
         }
         .accessibilityElement(children: .combine)
         // The detail line leaves the word out for a plain running job; VoiceOver still hears it.
-        .accessibilityValue(job.statusLabel == StatusWord.running ? StatusWord.running : "")
+        .accessibilityValue(job.state == "running" ? job.statusWord : "")
     }
 
     /// Running: elapsed time and memory against the prediction. Waiting: why it waits.
@@ -33,7 +33,7 @@ struct JobRowContent: View {
         if job.isRunning {
             HStack(spacing: Theme.space1) {
                 // Under Running, beside its green glyph, a running job need not say Running again; Paused or Leased differ.
-                let word = job.statusLabel == StatusWord.running ? nil : job.statusLabel
+                let word = job.state == "running" ? nil : job.statusWord
                 if let word { Text(word).foregroundStyle(job.color) }
                 if let start = job.startedAt.flatMap(parseDate) {
                     if word != nil { Text("·") }
@@ -54,13 +54,13 @@ struct JobRowContent: View {
             }
         } else if job.isWaiting {
             HStack(spacing: Theme.space1) {
-                Text(job.statusLabel).foregroundStyle(job.color)
+                Text(job.statusWord).foregroundStyle(job.color)
                 Text(job.waitDetail)
                 if let prediction { Text("· est. \(resourceBytes(prediction.memoryBytes))") }
             }
         } else {
             HStack(spacing: Theme.space1) {
-                Text(job.statusLabel).foregroundStyle(job.color)
+                Text(job.statusWord).foregroundStyle(job.color)
                 if let elapsed = job.elapsed() { Text("· ran \(durationText(elapsed))") }
                 if let finished = job.finishedAt.flatMap(parseDate) { Text("· \(finishedText(finished))") }
             }
@@ -90,17 +90,14 @@ struct QueueJobRow: View {
         .contextMenu { menu }
     }
 
-    private func allowed(_ action: QueueAction) -> Bool { action.isAllowed(in: store.snapshot) }
-    private func atLaneEnd(front: Bool) -> Bool { job.isAtLaneEnd(front: front, in: store.snapshot?.jobs ?? []) }
-
     @ViewBuilder private var actions: some View {
-        if allowed(.next(job)) && !atLaneEnd(front: true) {
+        if job.actions.next.visible {
             RowAction(title: "Run job \(job.id) next", symbol: "arrow.up.to.line", label: "Run next") { navigation.perform(.next(job), in: store) }
         }
-        if allowed(.start(job)) {
+        if job.actions.start.visible {
             RowAction(title: "Start job \(job.id) now", symbol: "play", label: "Start now") { navigation.perform(.start(job), in: store) }
         }
-        if allowed(.cancel(job)) {
+        if job.actions.cancel.visible {
             RowAction(title: "Cancel job \(job.id)", symbol: "xmark.circle", label: "Cancel", role: .destructive) { navigation.perform(.cancel(job), in: store) }
         }
         if !job.isRunning && !job.isWaiting && !job.logPath.isEmpty {
@@ -118,23 +115,18 @@ struct QueueJobRow: View {
         }
         Divider()
         Group {
-            if allowed(.next(job)) && !atLaneEnd(front: true) {
+            if job.actions.next.visible {
                 Button("Run next", systemImage: "arrow.up.to.line") { navigation.perform(.next(job), in: store) }
             }
-            if allowed(.last(job)) && !atLaneEnd(front: false) {
+            if job.actions.last.visible {
                 Button("Move to end", systemImage: "arrow.down.to.line") { navigation.perform(.last(job), in: store) }
             }
-            if allowed(.start(job)) { Button("Start now…", systemImage: "play") { navigation.perform(.start(job), in: store) } }
-            if allowed(.cancel(job)) {
+            if job.actions.start.visible { Button("Start now…", systemImage: "play") { navigation.perform(.start(job), in: store) } }
+            if job.actions.cancel.visible {
                 Button("Cancel job…", systemImage: "xmark.circle", role: .destructive) { navigation.perform(.cancel(job), in: store) }
             }
         }.disabled(store.actionsDisabled)
     }
-}
-
-/// The paused banner tells a pause the daemon took after a restart from one the operator chose.
-func queuePausedBanner(_ queue: QueueSummary?) -> String {
-    queue?.pausedByRestart == true ? "Paused after a restart; resume to run queued jobs." : "Queue paused. Waiting jobs will not start automatically."
 }
 
 /// The queue's state notices: paused with Resume, a drain with its end, and the legacy slot.
@@ -144,7 +136,7 @@ struct QueueBanners: View {
 
     var body: some View {
         if store.isPaused {
-            banner(queuePausedBanner(store.snapshot?.queue), symbol: "pause.circle") {
+            banner(store.snapshot?.queue.pausedText ?? "", symbol: "pause.circle") {
                 Button(store.isResuming ? "Resuming…" : "Resume", systemImage: "play.fill") { store.dispatch(.resume) }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.actionsDisabled)
@@ -152,7 +144,7 @@ struct QueueBanners: View {
                     .help("Resume automatic starts for waiting jobs.")
             }
         }
-        if let queue = store.snapshot?.queue, queue.drainUntil != nil || queue.drainError != nil {
+        if let queue = store.snapshot?.queue, queue.actions.undrain.visible {
             banner(drainBanner(queue), symbol: queue.drainError == nil ? "hourglass" : "exclamationmark.triangle") {
                 Button(queue.drainError == nil ? "Stop draining" : "Remove drain", systemImage: "xmark.circle") { store.dispatch(.undrain) }
                     .buttonStyle(.bordered)

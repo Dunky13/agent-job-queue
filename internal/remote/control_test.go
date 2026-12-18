@@ -497,7 +497,7 @@ func runRemoteLifecycleAcceptance(t *testing.T, legacyExecutable string) {
 	_ = listener.Close()
 	controllerPath := filepath.Join(c.p.state, "controller")
 	callLog := filepath.Join(c.p.state, "calls.jsonl")
-	controllerScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + callLog + "'\nif [ \"$1\" = status ]; then printf '%s' '{\"jobs\":[],\"queue\":{\"limit\":1}}'; else printf '%s' '{\"ok\":true}'; fi\n"
+	controllerScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + callLog + "'\nif [ \"$1\" = status ]; then printf '%s' '{\"jobs\":[],\"queue\":{\"limit\":1}}'; else printf '%s' '{\"message\":\"Done.\"}'; fi\n"
 	if err := os.WriteFile(controllerPath, []byte(controllerScript), 0700); err != nil {
 		t.Fatal(err)
 	}

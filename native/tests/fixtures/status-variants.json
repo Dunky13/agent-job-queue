@@ -2,6 +2,33 @@
   "daemonWithoutLanes": {
     "jobs": [
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This stops the running command and its managed child processes. Work already written to disk remains.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "main",
         "canCancel": true,
         "canReorder": false,
@@ -20,10 +47,42 @@
         "queuePosition": null,
         "startedAt": "2026-10-18T21:07:00.000001+02:00",
         "state": "running",
+        "statusWord": "Running",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
+        "title": "Fixture validation",
+        "tone": "positive"
       },
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": true,
+            "visible": true
+          },
+          "next": {
+            "enabled": true,
+            "visible": false
+          },
+          "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
+            "enabled": true,
+            "visible": true
+          }
+        },
         "branch": "main",
         "canCancel": true,
         "canReorder": true,
@@ -42,10 +101,42 @@
         "queuePosition": 1,
         "startedAt": null,
         "state": "queued",
+        "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
+        "title": "Fixture validation",
+        "tone": "caution"
       },
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": true,
+            "visible": false
+          },
+          "next": {
+            "enabled": true,
+            "visible": true
+          },
+          "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
+            "enabled": true,
+            "visible": true
+          }
+        },
         "branch": "",
         "canCancel": true,
         "canReorder": true,
@@ -64,8 +155,10 @@
         "queuePosition": 2,
         "startedAt": null,
         "state": "queued",
+        "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Validation batch"
+        "title": "Validation batch",
+        "tone": "caution"
       }
     ],
     "lanes": [
@@ -83,11 +176,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "1 running · 2 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "running",
       "pausedByRestart": false,
       "running": 1,
       "status": "running",
+      "statusWord": "Running",
+      "tone": "positive",
       "waiting": 2
     },
     "scheduler": {
@@ -104,6 +302,33 @@
   "doneResults": {
     "jobs": [
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This stops the running command and its managed child processes. Work already written to disk remains.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": true,
         "canReorder": false,
@@ -122,10 +347,39 @@
         "queuePosition": null,
         "startedAt": null,
         "state": "paused",
+        "statusWord": "Paused",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Validation batch"
+        "title": "Validation batch",
+        "tone": "caution"
       },
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": true,
         "canReorder": false,
@@ -144,10 +398,34 @@
         "queuePosition": null,
         "startedAt": null,
         "state": "stashed",
+        "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Validation batch"
+        "title": "Validation batch",
+        "tone": "caution"
       },
       {
+        "actions": {
+          "cancel": {
+            "enabled": false,
+            "reason": "This job is no longer available to cancel.",
+            "visible": false
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": false,
         "canReorder": false,
@@ -166,10 +444,34 @@
         "queuePosition": null,
         "startedAt": null,
         "state": "done",
+        "statusWord": "Failed (exit 125)",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Validation batch"
+        "title": "Validation batch",
+        "tone": "critical"
       },
       {
+        "actions": {
+          "cancel": {
+            "enabled": false,
+            "reason": "This job is no longer available to cancel.",
+            "visible": false
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": false,
         "canReorder": false,
@@ -188,10 +490,34 @@
         "queuePosition": null,
         "startedAt": null,
         "state": "done",
+        "statusWord": "Killed (exit 137)",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Validation batch"
+        "title": "Validation batch",
+        "tone": "critical"
       },
       {
+        "actions": {
+          "cancel": {
+            "enabled": false,
+            "reason": "This job is no longer available to cancel.",
+            "visible": false
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": false,
         "canReorder": false,
@@ -210,8 +536,10 @@
         "queuePosition": null,
         "startedAt": null,
         "state": "done",
+        "statusWord": "Succeeded",
         "submittedAt": null,
-        "title": "Line break \u003cb\u003e\u0026\u003c/b\u003e"
+        "title": "Line break \u003cb\u003e\u0026\u003c/b\u003e",
+        "tone": "neutral"
       }
     ],
     "lanes": [
@@ -229,11 +557,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "0 running · 1 paused · 1 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "running",
       "pausedByRestart": false,
       "running": 1,
       "status": "running",
+      "statusWord": "Running",
+      "tone": "positive",
       "waiting": 1
     },
     "scheduler": {
@@ -250,6 +683,33 @@
   "draining": {
     "jobs": [
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This stops the running command and its managed child processes. Work already written to disk remains.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "main",
         "canCancel": true,
         "canReorder": false,
@@ -268,8 +728,10 @@
         "queuePosition": null,
         "startedAt": "2026-10-18T21:07:00.000001+02:00",
         "state": "running",
+        "statusWord": "Running",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
+        "title": "Fixture validation",
+        "tone": "positive"
       }
     ],
     "lanes": [
@@ -287,12 +749,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": true,
+          "visible": true
+        }
+      },
+      "activeText": "1 running · 0 waiting",
       "drainUntil": "2099-01-01T00:00:00Z",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "draining",
       "pausedByRestart": false,
       "running": 1,
       "status": "running",
+      "statusWord": "Draining",
+      "tone": "caution",
       "waiting": 0
     },
     "scheduler": {
@@ -323,11 +889,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "0 running · 0 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "idle",
       "pausedByRestart": false,
       "running": 0,
       "status": "running",
+      "statusWord": "Idle",
+      "tone": "neutral",
       "waiting": 0
     },
     "scheduler": {
@@ -344,6 +1015,36 @@
   "fixedLearning": {
     "jobs": [
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": true,
+            "visible": false
+          },
+          "next": {
+            "enabled": true,
+            "visible": false
+          },
+          "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
+            "enabled": true,
+            "visible": true
+          }
+        },
         "branch": "main",
         "canCancel": true,
         "canReorder": true,
@@ -378,8 +1079,10 @@
         },
         "startedAt": null,
         "state": "queued",
+        "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
+        "title": "Fixture validation",
+        "tone": "caution"
       }
     ],
     "lanes": [
@@ -397,11 +1100,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "0 running · 1 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "idle",
       "pausedByRestart": false,
       "running": 0,
       "status": "running",
+      "statusWord": "Idle",
+      "tone": "neutral",
       "waiting": 1
     },
     "scheduler": {
@@ -448,12 +1256,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": true,
+          "visible": true
+        }
+      },
+      "activeText": "0 running · 0 waiting",
       "drainError": "Invalid drain file; run agent-heavy undrain to remove it",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "attention",
       "pausedByRestart": false,
       "running": 0,
       "status": "running",
+      "statusWord": "Drain needs attention",
+      "tone": "critical",
       "waiting": 0
     },
     "scheduler": {
@@ -470,6 +1382,33 @@
   "leaseStates": {
     "jobs": [
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This ends the lease or its request. No process is stopped.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": true,
         "canReorder": false,
@@ -498,10 +1437,42 @@
         "renewedAt": "2026-10-29T10:00:00Z",
         "startedAt": "2026-10-29T09:59:01Z",
         "state": "held",
+        "statusWord": "Leased",
         "submittedAt": "2026-10-29T09:59:00Z",
-        "title": "QA session"
+        "title": "QA session",
+        "tone": "positive"
       },
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This ends the lease or its request. No process is stopped.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": true,
+            "visible": true
+          },
+          "next": {
+            "enabled": true,
+            "visible": false
+          },
+          "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
+            "enabled": true,
+            "visible": true
+          }
+        },
         "branch": "",
         "canCancel": true,
         "canReorder": true,
@@ -532,10 +1503,42 @@
         "renewedAt": null,
         "startedAt": null,
         "state": "queued",
+        "statusWord": "Waiting",
         "submittedAt": "2026-10-29T09:59:00Z",
-        "title": "QA session"
+        "title": "QA session",
+        "tone": "caution"
       },
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This ends the lease or its request. No process is stopped.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": true,
+            "visible": false
+          },
+          "next": {
+            "enabled": true,
+            "visible": true
+          },
+          "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
+            "enabled": true,
+            "visible": true
+          }
+        },
         "branch": "",
         "canCancel": true,
         "canReorder": true,
@@ -566,10 +1569,34 @@
         "renewedAt": null,
         "startedAt": null,
         "state": "queued",
+        "statusWord": "Waiting",
         "submittedAt": "2026-10-29T09:59:00Z",
-        "title": "QA session"
+        "title": "QA session",
+        "tone": "caution"
       },
       {
+        "actions": {
+          "cancel": {
+            "enabled": false,
+            "reason": "This job is no longer available to cancel.",
+            "visible": false
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": false,
         "canReorder": false,
@@ -600,10 +1627,34 @@
         "renewedAt": null,
         "startedAt": null,
         "state": "released",
+        "statusWord": "Released",
         "submittedAt": "2026-10-29T09:59:00Z",
-        "title": "QA session"
+        "title": "QA session",
+        "tone": "neutral"
       },
       {
+        "actions": {
+          "cancel": {
+            "enabled": false,
+            "reason": "This job is no longer available to cancel.",
+            "visible": false
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": false,
         "canReorder": false,
@@ -634,10 +1685,34 @@
         "renewedAt": null,
         "startedAt": null,
         "state": "dropped",
+        "statusWord": "Dropped",
         "submittedAt": "2026-10-29T09:59:00Z",
-        "title": "QA session"
+        "title": "QA session",
+        "tone": "neutral"
       },
       {
+        "actions": {
+          "cancel": {
+            "enabled": false,
+            "reason": "This job is no longer available to cancel.",
+            "visible": false
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "",
         "canCancel": false,
         "canReorder": false,
@@ -668,8 +1743,10 @@
         "renewedAt": null,
         "startedAt": null,
         "state": "expired",
+        "statusWord": "Expired",
         "submittedAt": "2026-10-29T09:59:00Z",
-        "title": "QA session"
+        "title": "QA session",
+        "tone": "neutral"
       }
     ],
     "lanes": [
@@ -720,11 +1797,116 @@
       }
     ],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": false,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "0 running · 1 lease · 2 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "running",
       "pausedByRestart": false,
       "running": 1,
       "status": "running",
+      "statusWord": "Running",
+      "tone": "positive",
       "waiting": 2
     },
     "scheduler": {
@@ -758,6 +1940,36 @@
   "olderController": {
     "jobs": [
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": true,
+            "visible": false
+          },
+          "next": {
+            "enabled": true,
+            "visible": false
+          },
+          "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
+            "enabled": true,
+            "visible": true
+          }
+        },
         "branch": "main",
         "canCancel": true,
         "canReorder": true,
@@ -788,8 +2000,10 @@
         },
         "startedAt": null,
         "state": "queued",
+        "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
+        "title": "Fixture validation",
+        "tone": "caution"
       }
     ],
     "lanes": [
@@ -807,11 +2021,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": false,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "0 running · 1 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "idle",
       "pausedByRestart": false,
       "running": 0,
       "status": "running",
+      "statusWord": "Idle",
+      "tone": "neutral",
       "waiting": 1
     },
     "scheduler": {
@@ -855,11 +2174,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": true,
+          "visible": true
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "0 running · 0 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "paused",
       "pausedByRestart": true,
+      "pausedText": "Paused after a restart; resume to run queued jobs.",
       "running": 0,
       "status": "paused",
+      "statusWord": "Paused",
+      "tone": "caution",
       "waiting": 0
     },
     "scheduler": {
@@ -890,11 +2314,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": true,
+          "visible": true
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "0 running · 0 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "paused",
       "pausedByRestart": false,
+      "pausedText": "Queue paused. Waiting jobs will not start automatically.",
       "running": 0,
       "status": "paused",
+      "statusWord": "Paused",
+      "tone": "caution",
       "waiting": 0
     },
     "scheduler": {
@@ -911,6 +2440,33 @@
   "receiptPhases": {
     "jobs": [
       {
+        "actions": {
+          "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This stops the running command and its managed child processes. Work already written to disk remains.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
+            "enabled": true,
+            "visible": true
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "main",
         "canCancel": true,
         "canReorder": false,
@@ -929,10 +2485,34 @@
         "queuePosition": null,
         "startedAt": "2026-10-18T21:07:00.000001+02:00",
         "state": "running",
+        "statusWord": "Running",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
+        "title": "Fixture validation",
+        "tone": "positive"
       },
       {
+        "actions": {
+          "cancel": {
+            "enabled": false,
+            "reason": "This job is no longer available to cancel.",
+            "visible": false
+          },
+          "last": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "next": {
+            "enabled": false,
+            "reason": "This job cannot be moved from its current state.",
+            "visible": false
+          },
+          "start": {
+            "enabled": false,
+            "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+            "visible": false
+          }
+        },
         "branch": "main",
         "canCancel": false,
         "canReorder": false,
@@ -951,8 +2531,10 @@
         "queuePosition": null,
         "startedAt": null,
         "state": "done",
+        "statusWord": "Succeeded",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
-        "title": "Fixture validation"
+        "title": "Fixture validation",
+        "tone": "neutral"
       }
     ],
     "lanes": [
@@ -970,11 +2552,116 @@
     ],
     "plugins": [],
     "queue": {
+      "actions": {
+        "drain": {
+          "choices": [
+            {
+              "enabled": true,
+              "label": "30 minutes",
+              "value": 30
+            },
+            {
+              "enabled": true,
+              "label": "1 hour",
+              "value": 60
+            },
+            {
+              "enabled": true,
+              "label": "2 hours",
+              "value": 120
+            },
+            {
+              "enabled": true,
+              "label": "4 hours",
+              "value": 240
+            }
+          ],
+          "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+          "enabled": true,
+          "visible": true
+        },
+        "limit": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "1",
+              "value": 1
+            },
+            {
+              "enabled": true,
+              "label": "2",
+              "value": 2
+            },
+            {
+              "enabled": true,
+              "label": "3",
+              "value": 3
+            },
+            {
+              "enabled": true,
+              "label": "4",
+              "value": 4
+            },
+            {
+              "enabled": true,
+              "label": "5",
+              "value": 5
+            },
+            {
+              "enabled": true,
+              "label": "6",
+              "value": 6
+            },
+            {
+              "enabled": true,
+              "label": "7",
+              "value": 7
+            },
+            {
+              "enabled": true,
+              "label": "8",
+              "value": 8
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "The queue is not paused.",
+          "visible": false
+        },
+        "scheduling": {
+          "choices": [
+            {
+              "enabled": false,
+              "label": "Fixed",
+              "value": "fixed"
+            },
+            {
+              "enabled": true,
+              "label": "Adaptive",
+              "value": "adaptive"
+            }
+          ],
+          "enabled": true,
+          "visible": true
+        },
+        "undrain": {
+          "enabled": false,
+          "reason": "The queue is not draining.",
+          "visible": false
+        }
+      },
+      "activeText": "1 running · 0 waiting",
       "legacyOccupied": false,
       "limit": 1,
+      "mark": "running",
       "pausedByRestart": false,
       "running": 1,
       "status": "running",
+      "statusWord": "Running",
+      "tone": "positive",
       "waiting": 0
     },
     "scheduler": {

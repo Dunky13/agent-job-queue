@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"golang.org/x/text/unicode/norm"
 )
@@ -142,7 +143,7 @@ func learningInspect(g *Gate, identity string, catalog ProfileCatalogOptions, op
 	catalog.Filter.Machine = machine
 	result, e := store.CatalogFiltered(catalog.Offset, catalog.Limit, catalog.Query, catalog.Filter)
 	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
-	return result, e
+	return policy.Catalog(result), e
 }
 
 // LearningInspect inspects one workload group with the controller state.
@@ -158,6 +159,7 @@ func LearningInspect(g *Gate, identity string, options ProfileDetailOptions) (wi
 	}
 	result, e := store.Inspect(identity, machine, options)
 	result.ControllerAppliedRevision, result.ControllerStatus = learningControllerFields(result.Revision, applied, status)
+	result = policy.Detail(result)
 	return result, e
 }
 func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.Detail, error) {
@@ -241,7 +243,11 @@ func LearningCorrect(g *Gate, operation, identity string, value Object) (wire.De
 	if e != nil {
 		return wire.Detail{}, e
 	}
-	return LearningInspect(g, identity, ProfileDetailOptions{MemberLimit: 256})
+	result, e := LearningInspect(g, identity, ProfileDetailOptions{MemberLimit: 256})
+	if e == nil {
+		result.Message = policy.LearningMessage(operation, text(request["pin"]))
+	}
+	return result, e
 }
 
 // learningAwareController reports that a running controller applies learning

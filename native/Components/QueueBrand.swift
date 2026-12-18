@@ -6,6 +6,17 @@ enum QueueBrand {
     /// The top plate carries the state, so the outline stays the same in every state.
     enum Mark: Sendable, CaseIterable {
         case idle, running, paused, draining, attention
+
+        /// The state the controller reports.
+        init(_ name: QueueMarkName) {
+            switch name {
+            case .idle: self = .idle
+            case .running: self = .running
+            case .paused: self = .paused
+            case .draining: self = .draining
+            case .attention: self = .attention
+            }
+        }
     }
 
     /// A one-colour template image, tinted by the menu bar or the view like an SF Symbol.

@@ -83,8 +83,8 @@ struct SystemSection: View {
         Card(title: "Queue advice", subtitle: "From the last 7 days at the current limit") {
             if let advice = settings.advice {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
-                    Text(adviceWord(advice.action)).font(.callout.weight(.medium))
-                        .foregroundStyle(advice.action == .keep ? Theme.green : Theme.orange)
+                    Text(advice.word).font(.callout.weight(.medium))
+                        .foregroundStyle(advice.tone.color)
                     Text(advice.reason).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
@@ -124,9 +124,6 @@ struct SystemSection: View {
         Button(title, action: openScheduling).linkStyle().font(.caption)
     }
 
-    private func adviceWord(_ action: QueueAdvice.Action) -> String {
-        switch action { case .raise: "Raise"; case .lower: "Lower"; case .keep: "Keep" }
-    }
     private func percent(_ share: Double) -> String { share.formatted(.percent.precision(.fractionLength(0))) }
 }
 

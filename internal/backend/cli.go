@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/policy"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
 const usage = `Usage: agent-heavy <command>
@@ -193,7 +196,78 @@ func runLaneArguments(rest []string, lanes bool) ([]string, string, string, stri
 	}
 	return rest, label, lane, onDrain, nil
 }
+
+// actionMessage is the sentence an action command prints with --json, empty
+// when args is not one of those actions. The ID or value is already validated
+// by the action itself, so a failure never reaches it.
+func actionMessage(args []string) string {
+	command, rest := args[0], args[1:]
+	number := func() int {
+		if len(rest) == 0 {
+			return -1
+		}
+		value, err := strconv.Atoi(rest[0])
+		if err != nil {
+			return -1
+		}
+		return value
+	}
+	switch command {
+	case "next":
+		return policy.MovedFirst(number())
+	case "last":
+		return policy.MovedLast(number())
+	case "start":
+		return policy.Started(number())
+	case "cancel":
+		return policy.Cancelled(number())
+	case "limit":
+		return policy.LimitChanged(number())
+	case "scheduling":
+		if len(rest) == 1 {
+			return policy.SchedulingChanged(rest[0])
+		}
+	case "resume":
+		return policy.Resumed()
+	case "undrain":
+		return policy.Undrained()
+	case "drain":
+		if options, err := parseDrainArguments(rest); err == nil {
+			return policy.Drained(int(options.duration.Minutes()))
+		}
+	}
+	return ""
+}
+
+// dispatch runs one command. A trailing --json on an action command makes it
+// print only {"message": ...} once it succeeded, so a shell shows Go's sentence.
 func dispatch(g *Gate, args []string) (int, error) {
+	if len(args) < 2 || args[len(args)-1] != "--json" || actionMessage(args[:len(args)-1]) == "" {
+		return dispatchCommand(g, args)
+	}
+	args = args[:len(args)-1]
+	// The action's own notes are held back: on success only the message is printed,
+	// and on failure they reach stderr as they would without --json.
+	held, err := os.CreateTemp("", "agent-heavy-action-")
+	if err != nil {
+		return 125, err
+	}
+	defer os.Remove(held.Name())
+	defer held.Close()
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = held, held
+	code, err := dispatchCommand(g, args)
+	os.Stdout, os.Stderr = stdout, stderr
+	if code != 0 || err != nil {
+		if _, seekErr := held.Seek(0, io.SeekStart); seekErr == nil {
+			_, _ = io.Copy(os.Stderr, held)
+		}
+		return code, err
+	}
+	return 0, json.NewEncoder(os.Stdout).Encode(wire.Result{Message: actionMessage(args)})
+}
+
+func dispatchCommand(g *Gate, args []string) (int, error) {
 	command := args[0]
 	rest := args[1:]
 	switch command {

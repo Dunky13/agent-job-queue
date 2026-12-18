@@ -165,15 +165,10 @@ struct StatusPill: View {
     var openSystem: (() -> Void)?
 
     var body: some View {
-        let mark = QueueStatusPresentation(snapshot: snapshot, error: error).mark
-        // Running needs no word: the green dot and "3 running" say it.
-        let (word, color): (String?, Color) = switch mark {
-        case .attention: (error == nil ? StatusWord.drainAttention : StatusWord.unavailable, Theme.red)
-        case .paused: (StatusWord.paused, Theme.orange)
-        case .draining: (StatusWord.draining, Theme.orange)
-        case .running: (nil, Theme.green)
-        case .idle: (StatusWord.idle, Theme.secondary)
-        }
+        // Running needs no word: the green dot and "3 running" say it. A read that failed has no controller to say it.
+        let (word, color): (String?, Color) = if error != nil { (StatusWord.unavailable, Theme.red) }
+            else if let queue = snapshot?.queue { (queue.mark == .running ? nil : queue.statusWord, queue.tone.color) }
+            else { (nil, Theme.secondary) }
         let notes = error == nil ? snapshot?.scheduler?.notes ?? [] : []
         // The notes sit beside the capsule where they fit, as in the window, and under it in the panel.
         ViewThatFits(in: .horizontal) {
@@ -189,7 +184,7 @@ struct StatusPill: View {
             Circle().fill(color).frame(width: 7, height: 7)
             if let word { Text(word).fontWeight(.medium) }
             if let snapshot, error == nil {
-                Text("\(activeText(snapshot.jobs)) · \(snapshot.jobs.filter(\.isWaiting).count) waiting")
+                Text(snapshot.queue.activeText)
                     .foregroundStyle(Theme.secondary).contentTransition(.numericText())
             }
         }

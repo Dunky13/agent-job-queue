@@ -157,6 +157,9 @@ agent-heavy plugins reload
 
 Additive only. `agent-heavy status --json` gains:
 
+- per job: `statusWord` (the exact word every surface shows), `tone` (`neutral`, `positive`, `caution` or `critical`) and `actions` (`next`, `last`, `start`, `cancel`, each `{visible, enabled, reason, confirm}`; `visible` is whether a surface shows the control, `reason` says why a disabled one is, and `confirm` is the confirmation's `{title, body, action, decline}`). `canReorder`, `canStart` and `canCancel` stay for one release.
+- `queue`: `statusWord`, `tone`, `mark` (`idle`, `running`, `paused`, `draining`, `attention`), `activeText` (the count line, such as `1 running · 2 waiting`), `pausedText` while paused, and `actions` for `resume`, `undrain`, `drain`, `limit` and `scheduling`, whose `choices` list the allowed values with their labels.
+- `agent-heavy settings get` adds `headroomRange`, `advice --json` adds `word` and `tone`, learning catalogs and details add `controllerText` and `rules` (limits and refusal sentences), and a learning change's result adds `message`. Action commands (`next`, `last`, `start`, `cancel`, `resume`, `drain`, `undrain`, `limit`, `scheduling`, `settings set`) print `{"message": ...}` with a trailing `--json`.
 - per job: `lane` (string, `"default"` when absent) and `kind` (`"command"` or `"lease"`); leases also carry the lease fields above (no `outcome`/log fields).
 - top level: `lanes`: array of `{name, label, plugin, concurrency, priority, sharesLimit, running, held, waiting}` including `default`, in priority order; `plugins`: array of `{name, loaded, error, warning, lanes}`.
 

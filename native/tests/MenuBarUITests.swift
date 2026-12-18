@@ -507,8 +507,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         try check(controller.isVisible, "anotherAppTakingFocusKeepsPanelOpen")
         guard let before = fixture.snapshot else { throw ClientError.message("Fixture has no snapshot") }
         for (running, waiting, title) in [(7, 8, "7 · 8"), (12, 0, "12 · 0"), (0, 0, "")] {
-            fixture.snapshot = QueueSnapshot(updatedAt: title, queue: QueueSummary(status: before.queue.status, limit: before.queue.limit,
-                running: running, waiting: waiting, legacyOccupied: false), jobs: before.jobs, scheduler: before.scheduler)
+            fixture.snapshot = QueueSnapshot(updatedAt: title, queue: before.queue.counting(running: running, waiting: waiting), jobs: before.jobs, scheduler: before.scheduler)
             await coordinator.store.refresh()
             try await waitUntil { controller.statusItem.button?.title == title }
             try check(controller.statusItem.button?.title == title, "statusTitleShows '\(title)' WhilePanelShown")

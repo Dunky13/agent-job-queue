@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/queueorder"
 	"github.com/Dunky13/agent-job-queue/internal/remote"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
@@ -82,10 +83,10 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 	}
 	// Reads record no event.
 	if slices.Equal(arguments, []string{"settings", "get"}) {
-		return plainObject(q.settings)
+		return plainObject(policy.Settings(q.settings))
 	}
 	if slices.Equal(arguments, []string{"advice", "--json"}) {
-		return plainObject(golden[wire.Advice]("learning-advice.json"))
+		return plainObject(policy.AdviceWords(golden[wire.Advice]("learning-advice.json")))
 	}
 	if slices.Equal(arguments, []string{"status", "--json"}) {
 		if q.snapshot != nil {
@@ -102,10 +103,14 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 		}
 		return statusObject(wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: wire.Queue{Status: "running", Limit: &q.limit, Running: running, Waiting: waiting, DrainUntil: q.drainUntil}, Jobs: q.jobs, Scheduler: q.scheduler})
 	}
+	// Actions are asked with --json and answer with their message.
+	arguments = slices.DeleteFunc(slices.Clone(arguments), func(argument string) bool { return argument == "--json" })
 	q.events = append(q.events, append([]string(nil), arguments...))
+	message := ""
 	switch arguments[0] {
 	case "limit":
 		q.limit, _ = strconv.Atoi(arguments[1])
+		message = policy.LimitChanged(q.limit)
 	case "scheduling":
 		if q.scheduler == nil {
 			return nil, errors.New("Resource sampler unavailable")
@@ -114,6 +119,7 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			return nil, errors.New("Resource sampler unavailable")
 		}
 		q.scheduler.Mode = arguments[1]
+		message = policy.SchedulingChanged(arguments[1])
 	case "settings":
 		percent, err := strconv.Atoi(arguments[3])
 		if err != nil {
@@ -124,15 +130,19 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 		} else {
 			q.settings.HeadroomCPU = percent
 		}
+		message = policy.HeadroomSaved(arguments[2])
 	case "drain":
 		duration, err := time.ParseDuration(arguments[2])
 		if err != nil {
 			return nil, err
 		}
 		q.drainUntil = time.Now().Add(duration).UTC().Format(time.RFC3339)
+		message = policy.Drained(int(duration.Minutes()))
 	case "undrain":
 		q.drainUntil = ""
+		message = policy.Undrained()
 	case "resume":
+		message = policy.Resumed()
 	default:
 		id, err := strconv.Atoi(arguments[1])
 		if err != nil {
@@ -151,6 +161,7 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			job.CanStart = false
 			job.CanReorder = false
 			job.StartedAt = new("2026-01-01T10:02:00+00:00")
+			message = policy.Started(id)
 		case "cancel":
 			job.State = "cancelled"
 			job.Phase = "Cancelled"
@@ -158,15 +169,20 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			job.CanStart = false
 			job.CanCancel = false
 			job.CanReorder = false
+			message = policy.Cancelled(id)
 		case "next", "last":
 			if err := q.reorder(id, arguments[0] == "next"); err != nil {
 				return nil, err
+			}
+			message = policy.MovedLast(id)
+			if arguments[0] == "next" {
+				message = policy.MovedFirst(id)
 			}
 		default:
 			return nil, errors.New("Unknown fixture queue action")
 		}
 	}
-	return map[string]any{"ok": true}, nil
+	return map[string]any{"message": message}, nil
 }
 
 // reorder moves a waiting job to the front or end of the fixture's one lane
@@ -211,7 +227,12 @@ func (q *fakeQueue) reorder(id int, front bool) error {
 
 // statusObject gives the controller interface the same plain JSON values a real
 // controller's output decodes into.
-func statusObject(snapshot wire.Snapshot) (map[string]any, error) { return plainObject(snapshot) }
+// The policy is computed here as the daemon's status reading does.
+func statusObject(snapshot wire.Snapshot) (map[string]any, error) {
+	snapshot.Jobs = slices.Clone(snapshot.Jobs)
+	policy.Apply(&snapshot)
+	return plainObject(snapshot)
+}
 
 func (q *fakeQueue) profilesCall(arguments []string, input []byte) (map[string]any, error) {
 	var result any

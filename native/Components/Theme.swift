@@ -49,17 +49,9 @@ enum Theme {
     }
 }
 
-/// The status words every surface shares, so the panel, the pill, rows and the inspector never disagree.
+/// The one word the shell says itself: the controller cannot report a read that failed.
 enum StatusWord {
-    static let running = "Running"
-    static let paused = "Paused"
-    static let draining = "Draining"
-    static let idle = "Idle"
-    static let waiting = "Waiting"
     static let unavailable = "Unavailable"
-    static let drainAttention = "Drain needs attention"
-    /// A lease that holds its slot; distinct from any wait reason.
-    static let leased = "Leased"
 }
 
 extension View {
