@@ -33,7 +33,7 @@ The code keeps older names where the product vocabulary in [GLOSSARY.md](GLOSSAR
 - `internal/remote`: phone access server. `remote/static`: its dashboard, including `schema.mjs`.
 - `internal/preview`: a fake queue that serves the dashboard with simulated data.
 - `internal/queueorder`: the lane reorder planner shared by the queue daemon and the preview.
-- `native/`: the menu bar app in Swift, one directory per area: `Shell` (app delegate, main window, supervisor), `Components` (shared tokens and views), `Client`, `Queue`, `Learning`, `System`, `Settings`, `MenuBar`, `Setup`, `Updates` and `Assist`. `native/tests/fixtures`: Go-generated API fixtures.
+- `native/`: the menu bar app in Swift, one directory per area: `Shell` (app delegate, main window, supervisor), `Components` (shared tokens and views), `Client`, `Queue`, `Learning`, `System`, `Settings`, `MenuBar`, `Setup`, `Updates`, `Assist` and `Reporting` (crash and problem reports). `native/tests/fixtures`: Go-generated API fixtures, plus the hand-made `crash-report.ips` with a fake identity.
 - `internal/paths`: where state, data and configuration live (the Linux `paths.json` record, the daemon socket directory) and the one private-file reader.
 - `internal/census`, `internal/lifeline`: process identity and lifetime checks that keep fail-closed ownership.
 - `docs/`: guides, ADRs (`docs/adr`) and specs (`docs/specs`).
