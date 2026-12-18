@@ -150,7 +150,7 @@ func writePrivate(path string, value any) error {
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if err = f.Chmod(0600); err == nil {
+	if err = protectFile(f); err == nil {
 		_, err = f.Write(data)
 	}
 	if err == nil {

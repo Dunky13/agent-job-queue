@@ -351,3 +351,16 @@ func PrivateDefaults() error {
 	runtime.KeepAlive(sd)
 	return err
 }
+
+// ProtectFile replaces the DACL of a file the user owns with a protected owner-only one.
+func ProtectFile(path string) error {
+	sd, err := descriptor(false)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}

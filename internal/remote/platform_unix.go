@@ -55,6 +55,8 @@ func ownedByCurrentUser(info os.FileInfo) bool {
 func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
 
+func protectFile(f *os.File) error { return f.Chmod(0o600) }
+
 func protectDirectory(path string) error { return os.Chmod(path, 0o700) }
 
 func homeDirectory() (string, error) { return os.UserHomeDir() }

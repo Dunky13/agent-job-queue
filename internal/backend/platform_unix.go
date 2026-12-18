@@ -67,6 +67,9 @@ func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
 
 // protectDirectory makes an existing directory private to its owner.
+// protectFile has nothing to do: the file was created 0600 under umask 077.
+func protectFile(*os.File) error { return nil }
+
 func protectDirectory(path string) error { return os.Chmod(path, 0o700) }
 
 func homeDirectory() (string, error) { return os.UserHomeDir() }

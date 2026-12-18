@@ -57,6 +57,9 @@ func tryLock(f *os.File) (unlock func(), busy bool, err error) { return winsec.T
 func lstat(path string) (os.FileInfo, error) { return winsec.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
 
+// protectFile gives a file the user owns a protected owner-only DACL.
+func protectFile(f *os.File) error { return winsec.ProtectFile(f.Name()) }
+
 // protectDirectory is chmod 0700: an inheritable owner-only DACL.
 func protectDirectory(path string) error { return winsec.ProtectDirectory(path) }
 

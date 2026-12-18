@@ -228,7 +228,10 @@ func WritePrivate(path string, value Object) error {
 		return err
 	}
 	defer os.Remove(temporary)
-	_, err = file.Write(data)
+	err = protectFile(file)
+	if err == nil {
+		_, err = file.Write(data)
+	}
 	if err == nil {
 		err = file.Sync()
 	}
