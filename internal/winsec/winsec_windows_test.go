@@ -578,3 +578,35 @@ func TestNameSurrogateTags(t *testing.T) {
 		}
 	}
 }
+
+// Pins what the first, non-inheriting write of ProtectDirectory does to children that took their
+// access from the root. If it propagates, a walk refused before reaching them leaves them unreadable.
+func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.T) {
+	me, _ := CurrentSID()
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	directory := filepath.Join(root, "state")
+	for _, path := range []string{outside, directory} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDACL(t, directory, "D:(A;OICI;FA;;;"+me.String()+")(A;OICI;FA;;;WD)", false)
+	// "a" sorts first, so the walk meets the junction before it reaches z.
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(directory, "a"), outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, output)
+	}
+	z := filepath.Join(directory, "z")
+	if err := os.WriteFile(z, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(z); err != nil {
+		t.Fatalf("z must be readable before: %v", err)
+	}
+	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
+		t.Fatalf("the walk must be refused at the junction, got %v", err)
+	}
+	if _, err := os.ReadFile(z); err != nil {
+		t.Fatalf("a refused walk left an inheriting child unreadable: %v", err)
+	}
+}
