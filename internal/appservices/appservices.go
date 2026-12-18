@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"howett.net/plist"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 type Installation struct {
@@ -78,8 +80,16 @@ func validAppPath(home, app string) bool {
 // Load returns nil only when installation.json is absent. Malformed or unsafe
 // metadata never falls back to the legacy service layout.
 func Load(home string) (*Installation, error) {
-	root := filepath.Join(home, ".local/share/agent-heavy")
-	raw, err := ReadFile(home, filepath.Join(root, "installation.json"), 16384, false)
+	root, err := paths.DataFor(home)
+	if err != nil {
+		return nil, err
+	}
+	boundary := home
+	if !strings.HasPrefix(root, home+"/") {
+		// An XDG data directory outside home is its own trust boundary.
+		boundary = filepath.Dir(root)
+	}
+	raw, err := ReadFile(boundary, filepath.Join(root, "installation.json"), 16384, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

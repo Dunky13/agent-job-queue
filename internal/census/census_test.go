@@ -115,8 +115,8 @@ func TestIdentify(t *testing.T) {
 }
 
 func TestWordingKeepsCallerMessages(t *testing.T) {
-	wording := Wording{"truncated", "invalid", "ambiguous", "incomplete"}
-	for sentinel, want := range map[error]string{ErrTruncated: "truncated", ErrInvalid: "invalid", ErrAmbiguous: "ambiguous", ErrIncomplete: "incomplete", errors.New("other"): "other"} {
+	wording := Wording{"truncated", "invalid", "ambiguous", "incomplete", "unreadable"}
+	for sentinel, want := range map[error]string{ErrTruncated: "truncated", ErrInvalid: "invalid", ErrAmbiguous: "ambiguous", ErrIncomplete: "incomplete", ErrUnreadable: "unreadable", errors.New("other"): "other"} {
 		if got := wording.Of(sentinel); got.Error() != want {
 			t.Fatalf("Of(%v) = %v, want %s", sentinel, got, want)
 		}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -241,7 +242,11 @@ Report:
 // must name an existing executable file.
 func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 	if runner.assistPreset != nil {
-		directories := []string{filepath.Join(integrationHome(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"}
+		fixed := []string{"/usr/local/bin"}
+		if runtime.GOOS == "darwin" {
+			fixed = []string{"/opt/homebrew/bin", "/usr/local/bin"}
+		}
+		directories := append([]string{filepath.Join(integrationHome(), ".local/bin")}, fixed...)
 		directories = append(directories, filepath.SplitList(os.Getenv("PATH"))...)
 		for _, directory := range directories {
 			candidate := filepath.Join(directory, runner.ID)
@@ -249,7 +254,7 @@ func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 				return append([]string{candidate}, runner.assistPreset...), true, nil
 			}
 		}
-		return nil, true, fmt.Errorf("%s is not installed in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin or PATH", runner.Name)
+		return nil, true, fmt.Errorf("%s is not installed in %s or PATH", runner.Name, strings.Join(append([]string{"~/.local/bin"}, fixed...), ", "))
 	}
 	if runner.AssistCommand == nil {
 		return nil, false, fmt.Errorf("%s has no assistCommand", runner.Name)

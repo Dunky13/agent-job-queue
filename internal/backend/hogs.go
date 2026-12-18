@@ -55,11 +55,11 @@ type processProbe struct {
 	path func(pid int) string
 	// responsible is the app a helper process, such as a web view, works for.
 	responsible func(pid int) int
+	// app is the desktop app a Linux process runs under, from its systemd unit.
+	app func(pid int) string
 }
 
-var systemProbe = processProbe{processFootprint, processPath, responsiblePID}
-
-func readApps() ([]census.AppProcess, error) { return listApps(psOutput) }
+var systemProbe = processProbe{processFootprint, processPath, responsiblePID, processApp}
 
 // listApps runs both listings at once, so a tick waits for one ps timeout, not two.
 func listApps(ps func(arguments ...string) (string, error)) ([]census.AppProcess, error) {
@@ -269,7 +269,7 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 			}
 		}
 		if !found {
-			id = key{"other", cmp.Or(appBundle(probe.path(subject.PID)), subject.Name, "Unnamed process")}
+			id = key{"other", cmp.Or(appBundle(probe.path(subject.PID)), probe.app(subject.PID), subject.Name, "Unnamed process")}
 		}
 		group := groups[id]
 		if group == nil {

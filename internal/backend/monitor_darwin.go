@@ -216,3 +216,6 @@ func processPath(pid int) string {
 
 // responsiblePID is the app a helper process works for, or 0.
 func responsiblePID(pid int) int { return int(C.queue_responsible_pid(C.int(pid))) }
+
+// processApp is a Linux notion: macOS attributes helpers through responsiblePID.
+func processApp(int) string { return "" }

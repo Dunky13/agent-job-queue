@@ -42,6 +42,7 @@ const usage = `Usage: agent-heavy <command>
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner ID] [--json]
   version [--json]
+  setup
 Commands receive stdin EOF. Supply input as argv or an explicit file.
 `
 
@@ -72,6 +73,8 @@ func Main(args []string) int {
 		return IntegrationMain(args[1:])
 	case "install":
 		return InstallMain(args[1:])
+	case "setup":
+		return SetupMain(args[1:])
 	}
 	if args[0] == "--" || args[0] == "--label" || args[0] == "--lane" || args[0] == "--on-drain" {
 		args = append([]string{"run"}, args...)
@@ -126,7 +129,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "lane", "plugins":
+	case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "setup", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true

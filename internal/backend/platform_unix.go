@@ -7,9 +7,9 @@ package backend
 
 import (
 	"errors"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"syscall"
 )
@@ -100,14 +100,29 @@ func connectionLost(err error) bool {
 // protectDirectory makes an existing directory private to its owner.
 func protectDirectory(path string) error { return os.Chmod(path, 0o700) }
 
-func homeDirectory() (string, error) { return os.UserHomeDir() }
+// homeDirectory is the passwd home on Linux and $HOME on macOS.
+func homeDirectory() (string, error) { return paths.Home() }
 
+// The state and configuration directories come from the Linux paths record, or
+// the fixed layout on macOS.
 func defaultStateDirectory(home string) (string, error) {
-	return filepath.Join(home, ".local/state/agent-heavy"), nil
+	location, err := paths.LoadFor(home)
+	return location.State, err
+}
+
+func defaultDataDirectory(home string) (string, error) {
+	location, err := paths.LoadFor(home)
+	return location.Data, err
 }
 
 func defaultConfigDirectory(home string) (string, error) {
-	return filepath.Join(home, ".config/agent-heavy"), nil
+	location, err := paths.LoadFor(home)
+	return location.Config, err
+}
+
+// readPrivateFile reads a private file through the shared reader.
+func readPrivateFile(path string, limit int64) ([]byte, error) {
+	return paths.ReadPrivateFile(path, limit)
 }
 
 // platformEnvironment adds nothing on Unix; the allowlist names the variables to copy.
