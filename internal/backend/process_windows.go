@@ -61,6 +61,22 @@ var heldGroups = struct {
 	byPID map[int]*workerGroup
 }{byPID: map[int]*workerGroup{}}
 
+// leaderBirths remembers the creation time a worker group's leader was recorded with, so a group that cannot be
+// reopened can still be searched for survivors by their creation times (see winproc.Descendants).
+var leaderBirths sync.Map
+
+// noteGroupLeader records the leader's birth from a record's members, the way the ownership checks have it.
+func noteGroupLeader(pgid int, members any) {
+	for _, raw := range list(members) {
+		member := obj(raw)
+		if pid, ok := integer(member["pid"]); ok && pid == pgid {
+			if birth := text(member["birth"]); birth != "" {
+				leaderBirths.Store(pgid, census.NormalizeBirth(birth))
+			}
+		}
+	}
+}
+
 // errNotJoined says a running leader is not in the Job Object its identity names: a worker that has not
 // assigned itself yet, or a process that reuses a leader's PID.
 var errNotJoined = errors.New("the process is not in the Job Object its identity names")
@@ -247,6 +263,9 @@ func trackWorkerGroup(cmd *exec.Cmd) {
 	if err != nil {
 		return
 	}
+	if birth, birthErr := pin.Birth(); birthErr == nil {
+		leaderBirths.Store(cmd.Process.Pid, birth)
+	}
 	go func() {
 		defer pin.Close()
 		for pin.Running() {
@@ -351,10 +370,20 @@ func signalProcess(pid int, signal syscall.Signal) error {
 func signalProcessGroup(pgid int, signal syscall.Signal) error {
 	group, err := acquireGroup(pgid)
 	if errors.Is(err, syscall.ESRCH) {
-		// Descendants of a leader that is gone keep the group alive, as on Unix; refuse to call it empty.
-		if survivors, scanErr := winproc.Descendants(pgid); scanErr != nil || len(survivors) > 0 {
-			return errOrphans
+		// Descendants of a leader that is gone keep the group alive, as on Unix; refuse to call it empty. Without a
+		// recorded birth there is no leader to follow, and the group is empty.
+		recorded, known := leaderBirths.Load(pgid)
+		if !known {
+			return syscall.ESRCH
 		}
+		survivors, scanErr := winproc.Descendants(pgid, recorded.(string))
+		if scanErr != nil {
+			return fmt.Errorf("%w: %v", errOrphans, scanErr)
+		}
+		if len(survivors) > 0 {
+			return fmt.Errorf("%w (processes %v)", errOrphans, survivors)
+		}
+		leaderBirths.Delete(pgid)
 		return syscall.ESRCH
 	}
 	if err != nil {

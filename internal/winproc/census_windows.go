@@ -75,40 +75,102 @@ func owner(process *Process, me *windows.SID) bool {
 	return err == nil && windows.EqualSid(user.User.Sid, me)
 }
 
-// Descendants returns the running processes whose parent chain reaches pid, from the process table. The
-// parent PID is recorded when a process starts, so a process whose parent has exited still names it, which is
-// how a group whose leader is gone is found to have survivors.
-func Descendants(pid int) ([]int, error) {
+// Descendants returns the processes that descend from the worker pid with the recorded birth, found through the
+// parent PIDs the process table keeps. A parent PID goes stale when its process exits, and its number can then
+// name an unrelated process, so a child counts only if it was created after its parent was (starting from the
+// recorded birth): a long-running process whose stale parent PID happens to equal the worker's is older than the
+// worker and is left out. If a live process now holds the PID with another birth, it is not the worker, and
+// processes created after that impostor are its children, not the worker's. A process that cannot be opened is counted,
+// because nothing says it is gone.
+//
+// shortcut: a survivor whose parent chain is broken (its parent exited) is not reachable through live parents; replace with a
+// held Job Object handle that outlives the daemon when that gap matters.
+func Descendants(pid int, birth string) ([]int, error) {
+	recorded, err := BirthNanos(birth)
+	if err != nil {
+		return nil, err
+	}
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer windows.CloseHandle(snapshot)
-	children := map[int][]int{}
+	table := map[int][]int{}
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
 		parent := int(entry.ParentProcessID)
-		children[parent] = append(children[parent], int(entry.ProcessID))
+		table[parent] = append(table[parent], int(entry.ProcessID))
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 		return nil, err
 	}
+	var impostor uint64
+	if holder, openErr := OpenProcess(pid, 0); openErr == nil {
+		if holder.Running() {
+			if value, birthErr := holder.Birth(); birthErr == nil {
+				if nanos, parseErr := BirthNanos(value); parseErr == nil && nanos != recorded {
+					impostor = nanos
+				}
+			}
+		}
+		holder.Close()
+	}
+	return survivors(table, pid, recorded, impostor, processBirth), nil
+}
+
+// processBirth is a process's creation time in nanoseconds: gone when it has exited, unknown when it cannot be read.
+func processBirth(pid int) (nanos uint64, gone, unknown bool) {
+	process, err := OpenProcess(pid, 0)
+	if errors.Is(err, ErrExited) {
+		return 0, true, false
+	}
+	if err != nil {
+		return 0, false, true
+	}
+	defer process.Close()
+	if !process.Running() {
+		return 0, true, false
+	}
+	value, err := process.Birth()
+	if err != nil {
+		return 0, false, true
+	}
+	nanos, err = BirthNanos(value)
+	return nanos, false, err != nil
+}
+
+// survivors walks children by parent PID from root with its recorded birth. A child must be created no earlier than
+// its parent, and, when an impostor holds root's PID, before the impostor was created.
+func survivors(children map[int][]int, root int, recorded, impostor uint64, birthOf func(int) (uint64, bool, bool)) []int {
+	type step struct {
+		pid   int
+		birth uint64
+	}
 	var found []int
-	seen := map[int]bool{pid: true}
-	for queue := []int{pid}; len(queue) > 0; queue = queue[1:] {
-		for _, child := range children[queue[0]] {
+	seen := map[int]bool{root: true}
+	for queue := []step{{root, recorded}}; len(queue) > 0; queue = queue[1:] {
+		for _, child := range children[queue[0].pid] {
 			if seen[child] {
 				continue
 			}
 			seen[child] = true
-			queue = append(queue, child)
-			if process, openErr := OpenProcess(child, 0); openErr == nil {
-				if process.Running() {
-					found = append(found, child)
-				}
-				process.Close()
+			born, gone, unknown := birthOf(child)
+			if gone {
+				continue
 			}
+			if !unknown {
+				if born < queue[0].birth || (queue[0].pid == root && impostor != 0 && born >= impostor) {
+					continue
+				}
+			}
+			found = append(found, child)
+			// An unreadable creation time keeps the parent's bound for its own children.
+			next := born
+			if unknown {
+				next = queue[0].birth
+			}
+			queue = append(queue, step{child, next})
 		}
 	}
-	return found, nil
+	return found
 }

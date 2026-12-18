@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -535,6 +536,7 @@ func TestWindowsWorkerThatCannotJoinItsGroupRefusesTheQueueJob(t *testing.T) {
 
 // A recorded identity is a PID with its creation time: a PID that now has another creation time is refused.
 func TestWindowsGroupIdentityRefusesAReusedProcessId(t *testing.T) {
+	clearHeldGroups(t)
 	worker := exec.Command(os.Args[0], "fixture-worker")
 	stdin, err := worker.StdinPipe()
 	if err != nil {
@@ -598,7 +600,7 @@ func TestWindowsWorkerSurvivesABreakAfterItsCommandEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := exec.Command(exe, "fixture-after-command")
-	child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE | windows.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
+	child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}
 	stdin, err := child.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -611,14 +613,18 @@ func TestWindowsWorkerSurvivesABreakAfterItsCommandEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = child.Process.Kill() }()
-	var line [16]byte
-	if n, err := out.Read(line[:]); err != nil || strings.TrimSpace(string(line[:n])) != "ready" {
-		t.Fatalf("the worker said %q, %v", line[:n], err)
+	lines := bufio.NewReader(out)
+	if line, err := lines.ReadString('\n'); err != nil || strings.TrimSpace(line) != "ready" {
+		t.Fatalf("the worker said %q, %v", line, err)
 	}
 	if err = sendCtrlBreak(child.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
-	// Only a worker that survived the break exits cleanly when its stdin closes.
+	// The break is delivered after the helper returns, so wait until the worker reports having seen it, and only then
+	// close its stdin: a worker the break ended would not report, and could not exit cleanly.
+	if line, err := lines.ReadString('\n'); err != nil || strings.TrimSpace(line) != "interrupted" {
+		t.Fatalf("the worker did not survive the break: %q, %v", line, err)
+	}
 	_ = stdin.Close()
 	if err = child.Wait(); err != nil {
 		t.Fatalf("the break ended the worker: %v", err)
@@ -819,10 +825,24 @@ func TestWindowsOrphanedGroupKeepsItsSlotWhileADescendantRuns(t *testing.T) {
 		t.Fatalf("the leader said %q", line[:n])
 	}
 	defer killPid(descendantPID)
+	// The daemon records the leader's birth when it starts the worker.
+	birth, err := winproc.Birth(leaderPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaderBirths.Store(leaderPID, birth)
+	t.Cleanup(func() { leaderBirths.Delete(leaderPID) })
 	_ = stdin.Close()
 	if err = leader.Wait(); err != nil {
 		t.Fatal(err)
 	}
+	// A recorded birth later than the descendant's makes it an older process with a stale parent PID, not a survivor.
+	nanos, _ := winproc.BirthNanos(birth)
+	leaderBirths.Store(leaderPID, time.Unix(0, int64(nanos)).UTC().Add(time.Hour).Format(winproc.BirthLayout))
+	if err = signalProcessGroup(leaderPID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("a process older than the recorded leader kept the slot: %v", err)
+	}
+	leaderBirths.Store(leaderPID, birth)
 	if err = signalProcessGroup(leaderPID, 0); err == nil || errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("a group with a live descendant probed as %v", err)
 	}

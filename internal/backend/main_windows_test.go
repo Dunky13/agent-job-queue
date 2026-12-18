@@ -221,6 +221,8 @@ func fixtureAfterCommand() int {
 	signal.Notify(interrupts, syscall.SIGINT)
 	ignoreInterruptsAfterCommand()
 	fmt.Println("ready")
+	<-interrupts
+	fmt.Println("interrupted")
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	return 0
 }

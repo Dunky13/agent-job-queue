@@ -231,8 +231,11 @@ func ignoreInterruptsAfterCommand() { signal.Ignore(syscall.SIGINT) }
 func platformExitCode(code int) int { return code }
 
 // workerExitCode is the status a worker that ended early recorded: its own exit status.
-func workerExitCode(_ bool, exit, _ int) int { return exit }
+func workerExitCode(_ bool, exit int) int { return exit }
 
 // workerExited and sweepWorkerGroups have nothing to do on Unix, where a process group is the kernel's.
 func workerExited(int)   {}
 func sweepWorkerGroups() {}
+
+// noteGroupLeader has nothing to record on Unix, where the kernel keeps a group's members.
+func noteGroupLeader(int, any) {}

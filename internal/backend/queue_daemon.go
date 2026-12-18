@@ -937,7 +937,7 @@ func (d *queueDaemon) launch(j queueJob) error {
 			}
 			if e != nil {
 				if exit, ok := e.(*exec.ExitError); ok && exit.ExitCode() > 0 {
-					code = workerExitCode(boolean(current.task["cancelled"]), exit.ExitCode(), code)
+					code = workerExitCode(boolean(current.task["cancelled"]), exit.ExitCode())
 				}
 			}
 			_ = d.finish(current, code)

@@ -209,7 +209,7 @@ func platformExitCode(code int) int {
 
 // workerExitCode is the status recorded for a worker that ended before it wrote its outcome. A cancelled job
 // whose worker the Job Object terminated (137) or the break ended (0xC000013A) is 130, as on Unix.
-func workerExitCode(cancelled bool, exit, current int) int {
+func workerExitCode(cancelled bool, exit int) int {
 	if cancelled && (exit == winproc.TerminatedCode || exit == consoleBreakExit) {
 		return 130
 	}

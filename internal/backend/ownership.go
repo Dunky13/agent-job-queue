@@ -171,6 +171,10 @@ func groupExistsWith(pgid int, probe func(int, syscall.Signal) error, snapshot f
 			}
 		}
 	}
+	if !errors.Is(err, syscall.EPERM) {
+		// Keep the reason: on Windows it says descendants of an unreachable group may still run.
+		return false, fmt.Errorf("Cannot verify the owned process group; retaining its lock: %w", err)
+	}
 	return false, errors.New("Cannot verify the owned process group; retaining its lock")
 }
 
@@ -457,6 +461,7 @@ func verifyGroupIdentityBoot(marker Object, bootIdentity func() (string, error))
 	if !ok || pgid <= 1 || pgid == processGroup() {
 		return false, errors.New("Unsafe process group; shared slot retained")
 	}
+	noteGroupLeader(pgid, marker["members"])
 	exists, err := GroupExists(pgid)
 	if err != nil || !exists {
 		return false, err
