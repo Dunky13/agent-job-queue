@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
+	"time"
 )
 
 const (
@@ -244,9 +245,11 @@ func (e environment) ensure() (Paths, error) {
 		return fixed(e.home), nil
 	}
 	path := RecordPath(e.home)
-	repairRecordDirectory(path)
+	if err := repairRecordDirectory(path, e.uid); err != nil {
+		return Paths{}, err
+	}
 	if _, err := os.Lstat(path); err == nil {
-		return readRecord(path, e.uid)
+		return e.settledRecord(path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Paths{}, err
 	}
@@ -259,9 +262,9 @@ func (e environment) ensure() (Paths, error) {
 	if err != nil {
 		return Paths{}, err
 	}
-	if err := writeExclusive(path, data); errors.Is(err, os.ErrExist) {
+	if err := writeExclusive(path, data, e.uid); errors.Is(err, os.ErrExist) {
 		// Another first setup won the race; its record stands.
-		return readRecord(path, e.uid)
+		return e.settledRecord(path)
 	} else if err != nil {
 		return Paths{}, err
 	}
@@ -277,6 +280,25 @@ func runtimeRoot() string {
 		}
 	}
 	return "/run/user"
+}
+
+// settledRecord reads a record that another first setup may still be publishing.
+// On filesystems without a no-replace rename the winner's record has a second
+// name for an instant, which the one-link rule refuses, so a refused read is
+// repaired and retried a few times before it counts.
+func (e environment) settledRecord(path string) (Paths, error) {
+	var p Paths
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if p, err = readRecord(path, e.uid); err == nil {
+			return p, nil
+		}
+		if repairErr := repairRecordDirectory(path, e.uid); repairErr != nil {
+			return Paths{}, repairErr
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return Paths{}, err
 }
 
 // RuntimeDirectory is the fixed per-user socket directory on Linux:
@@ -315,8 +337,13 @@ func DataFor(home string) (string, error) {
 // <state>/run.
 func SocketDirectory(state string) string {
 	if directory := RuntimeDirectory(); directory != "" {
-		if location, err := Load(); err == nil && sameDirectory(location.State, state) {
-			return directory
+		if location, err := Load(); err == nil {
+			// Both must exist for the comparison to see through symlinks on a first run.
+			_ = os.MkdirAll(location.State, 0o700)
+			_ = os.MkdirAll(state, 0o700)
+			if sameDirectory(location.State, state) {
+				return directory
+			}
 		}
 	}
 	return filepath.Join(state, "run")

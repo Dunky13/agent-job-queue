@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -215,7 +216,7 @@ func TestFirstSetupSurvivesACrashAndARace(t *testing.T) {
 		t.Fatalf("setup after a crashed one: %v", err)
 	}
 	// Losing the race to another first setup keeps its record.
-	if err := writeExclusive(path, []byte("{}")); !errors.Is(err, os.ErrExist) {
+	if err := writeExclusive(path, []byte("{}"), os.Getuid()); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("a second writer replaced the record: %v", err)
 	}
 	if p, err := e.load(); err != nil || p.State == "" {
@@ -260,6 +261,16 @@ func TestSocketDirectoryBelongsToTheRecordedState(t *testing.T) {
 // process and in others. Every one must return the same record, and the record
 // must end with a single link.
 func TestConcurrentFirstSetupsAllSucceed(t *testing.T) {
+	for _, link := range []bool{false, true} {
+		t.Run(map[bool]string{false: "rename", true: "link fallback"}[link], func(t *testing.T) {
+			forceLink = link
+			t.Cleanup(func() { forceLink = false })
+			concurrentSetups(t)
+		})
+	}
+}
+
+func concurrentSetups(t *testing.T) {
 	for round := 0; round < 100; round++ {
 		e := linuxEnvironment(t, map[string]string{"XDG_STATE_HOME": "/xdg/state"})
 		var wait sync.WaitGroup
@@ -353,5 +364,61 @@ func TestStateOverrideMustBeAbsoluteAndClean(t *testing.T) {
 		if _, err := State(); err == nil {
 			t.Errorf("AGENT_HEAVY_STATE=%q was accepted", value)
 		}
+	}
+}
+
+// A file replaced by rename while it is being read is not unsafe: the reader
+// holds a complete older version (link count 0) and must return it or the new one.
+func TestReadPrivateFileSurvivesAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"a":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stop atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for !stop.Load() {
+			file, err := os.CreateTemp(dir, ".settings.*.tmp")
+			if err != nil {
+				return
+			}
+			file.WriteString(`{"a":2}`)
+			file.Close()
+			os.Rename(file.Name(), path)
+		}
+	}()
+	var good int
+	for end := time.Now().Add(time.Second); time.Now().Before(end); {
+		data, err := ReadPrivateFile(path, 1024)
+		if err != nil {
+			stop.Store(true)
+			<-done
+			t.Fatalf("a concurrent replacement made a read fail: %v", err)
+		}
+		if string(data) != `{"a":1}` && string(data) != `{"a":2}` {
+			t.Fatalf("a torn read: %q", data)
+		}
+		good++
+	}
+	stop.Store(true)
+	<-done
+	if good == 0 {
+		t.Fatal("no read completed")
+	}
+}
+
+func TestRecordDirectoryMustBePrivate(t *testing.T) {
+	e := linuxEnvironment(t, nil)
+	directory := filepath.Dir(RecordPath(e.home))
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ensure(); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("setup used a record directory others can enter: %v", err)
 	}
 }

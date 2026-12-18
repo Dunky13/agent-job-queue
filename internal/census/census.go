@@ -50,6 +50,9 @@ func (w Wording) Of(err error) error {
 		return errors.New(w.Ambiguous)
 	case errors.Is(err, ErrIncomplete):
 		return errors.New(w.Incomplete)
+	case errors.Is(err, ErrUnreadable) && w.Unreadable != "" && strings.Contains(err.Error(), "hidepid"):
+		// The remedy is the point of this error, so it follows the caller's words.
+		return errors.New(w.Unreadable + ": " + err.Error())
 	case errors.Is(err, ErrUnreadable) && w.Unreadable != "":
 		return errors.New(w.Unreadable)
 	}

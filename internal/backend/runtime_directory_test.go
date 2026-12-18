@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRuntimeParentChecksOwnerAndMode(t *testing.T) {
@@ -35,6 +36,34 @@ func TestRuntimeParentChecksOwnerAndMode(t *testing.T) {
 	for name, path := range map[string]string{"group and other access": open, "symlink": link} {
 		if err := requireRuntimeParent(path); err == nil || !strings.Contains(err.Error(), "Unsafe") {
 			t.Errorf("%s was accepted: %v", name, err)
+		}
+	}
+}
+
+// WritePrivate replaces by rename, so ReadPrivate must never refuse a file just
+// because it was replaced while being read.
+func TestReadPrivateSurvivesAConcurrentWritePrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := WritePrivate(path, Object{"n": 1}); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for n := 2; ; n++ {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = WritePrivate(path, Object{"n": n})
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
+		if _, err := ReadPrivate(path); err != nil {
+			t.Fatalf("a concurrent replacement made a read fail: %v", err)
 		}
 	}
 }

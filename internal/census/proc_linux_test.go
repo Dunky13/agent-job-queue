@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -217,15 +216,34 @@ func TestRealProcShowsThisProcess(t *testing.T) {
 	}
 }
 
-func TestOnlyOtherUsersRefusalsAreSkipped(t *testing.T) {
-	refusal := &denied{owner: 1000, err: syscall.EACCES}
-	if !hiddenFromUs(refusal, 1001) {
-		t.Error("another user's refused process must be skipped")
+func TestHidepidMountsFailClosedUnlessExempt(t *testing.T) {
+	mount := func(options string) string {
+		return "26 25 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:5 - proc proc " + options + "\n27 25 0:24 / /sys rw - sysfs sysfs rw\n"
 	}
-	if hiddenFromUs(refusal, 1000) {
-		t.Error("a refused process of ours must reject the listing")
+	for name, test := range map[string]struct {
+		info   string
+		groups []int
+		hidden bool
+	}{
+		"no hidepid":           {mount("rw"), []int{1000}, false},
+		"hidepid zero":         {mount("rw,hidepid=0"), []int{1000}, false},
+		"hidepid off":          {mount("rw,hidepid=off"), []int{1000}, false},
+		"noaccess":             {mount("rw,hidepid=1"), []int{1000}, true},
+		"invisible":            {mount("rw,hidepid=invisible"), []int{1000}, true},
+		"ptraceable":           {mount("rw,hidepid=4"), []int{1000}, true},
+		"exempt group":         {mount("rw,hidepid=2,gid=1000"), []int{50, 1000}, false},
+		"someone else's gid":   {mount("rw,hidepid=2,gid=999"), []int{1000}, true},
+		"no proc mount":        {"27 25 0:24 / /sys rw - sysfs sysfs rw\n", []int{1000}, false},
+		"a proc-like mount":    {"26 25 0:23 / /mnt/proc rw - proc proc rw,hidepid=2\n", []int{1000}, false},
+		"remounted over /proc": {mount("rw,hidepid=2") + "40 25 0:30 / /proc rw - proc proc rw\n", []int{1000}, false},
+	} {
+		err := CheckProcMount(test.info, test.groups)
+		if (err != nil) != test.hidden || test.hidden && (!errors.Is(err, ErrHidepid) || !errors.Is(err, ErrUnreadable) || !strings.Contains(err.Error(), "without hidepid")) {
+			t.Errorf("%s: %v, hidden=%v", name, err, test.hidden)
+		}
 	}
-	if hiddenFromUs(errors.New("other"), 1001) || hiddenFromUs(nil, 1001) {
-		t.Error("only permission refusals are skippable")
+	wording := Wording{Unreadable: "Cannot establish process identity"}
+	if got := wording.Of(CheckProcMount(mount("rw,hidepid=2"), nil)).Error(); !strings.HasPrefix(got, "Cannot establish process identity: ") || !strings.Contains(got, "without hidepid") {
+		t.Errorf("wording lost the remedy: %q", got)
 	}
 }

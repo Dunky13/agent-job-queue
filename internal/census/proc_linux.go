@@ -76,16 +76,6 @@ func ReadStat(root string, pid int) (Stat, error) {
 	return ParseStat(data)
 }
 
-// denied is a permission refusal reading a process, with the owner of its /proc
-// entry, which a hidepid mount or a non-dumpable process causes.
-type denied struct {
-	owner int
-	err   error
-}
-
-func (d *denied) Error() string { return d.err.Error() }
-func (d *denied) Unwrap() error { return d.err }
-
 // processOf reads one process through a directory descriptor of its /proc entry,
 // opened with O_PATH, so the owner and stat always describe the same process
 // even if the PID is reused while the listing runs.
@@ -101,9 +91,6 @@ func processOf(root string, pid int) (Process, error) {
 		return Process{}, err
 	}
 	data, err := readIn(directory, "stat")
-	if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
-		return Process{}, &denied{int(info.Uid), err}
-	}
 	if err != nil {
 		return Process{}, err
 	}
@@ -134,6 +121,11 @@ func vanished(err error) bool {
 // listing runs is left out, which is what it is; any other unreadable or
 // malformed entry rejects the whole listing, like a rejected ps listing.
 func ReadTable(root string, observer Observer) (Table, error) {
+	if root == ProcRoot {
+		if err := requireVisibleProc(); err != nil {
+			return nil, err
+		}
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, ErrUnreadable
@@ -145,7 +137,7 @@ func ReadTable(root string, observer Observer) (Table, error) {
 			continue
 		}
 		process, err := processOf(root, pid)
-		if vanished(err) || hiddenFromUs(err, os.Getuid()) {
+		if vanished(err) {
 			continue
 		}
 		if err != nil {
@@ -163,19 +155,13 @@ func ReadTable(root string, observer Observer) (Table, error) {
 	return table, nil
 }
 
-// hiddenFromUs is a permission refusal for another user's process, which a
-// hidepid=1 mount causes for every such process; hidepid=2 omits them from the
-// listing altogether. The daemon identifies its own user's processes, so those
-// are left out. A refusal for one of our own processes, such as a non-dumpable
-// ssh-agent under hidepid=1, still rejects the listing: it could be a member of
-// a job's group, and an incomplete census must never read as an exited process.
-func hiddenFromUs(err error, own int) bool {
-	var refused *denied
-	return errors.As(err, &refused) && refused.owner != own
-}
-
 // Lookup reads one process. present is false once it has exited or is a zombie.
 func Lookup(root string, pid int) (process Process, present bool, err error) {
+	if root == ProcRoot {
+		if err := requireVisibleProc(); err != nil {
+			return Process{}, false, err
+		}
+	}
 	process, err = processOf(root, pid)
 	if vanished(err) {
 		return Process{}, false, nil
