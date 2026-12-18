@@ -94,7 +94,9 @@ func refine(name *uint16, err error) error {
 		windows.CloseHandle(probe)
 		return err
 	}
-	if errors.Is(probeErr, windows.ERROR_ACCESS_DENIED) {
+	// Access denied again means a pending deletion; a name that vanished since the first
+	// attempt means the deletion just finished.
+	if errors.Is(probeErr, windows.ERROR_ACCESS_DENIED) || errors.Is(probeErr, os.ErrNotExist) {
 		return windows.ERROR_FILE_NOT_FOUND
 	}
 	return err

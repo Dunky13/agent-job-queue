@@ -31,7 +31,6 @@ func TestQueuePrivateFilesDuringJournalRetirement(t *testing.T) {
 		default:
 			if err := queuePrivateFiles(store.path); err != nil && observed == nil {
 				observed = err
-				diagnose(t, store.path+"-journal")
 			}
 			runtime.Gosched()
 		}
