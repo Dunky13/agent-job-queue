@@ -13,17 +13,22 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/selfexec"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"golang.org/x/sys/windows"
 )
 
 // A Windows process has no process group the kernel can signal as one. A queue worker's group is its named
 // Job Object, named by the worker's PID and creation time, and a process that leads only itself, such as the
-// daemon, has a group of one.
+// daemon, has a group of one. The Job Object's name is per logon session (Local\), which is the session the app
+// that supervises the daemon runs in; a daemon in another session would not see it.
 
 // cancelGrace is how long a worker's processes have to leave after CTRL_BREAK before their Job Object
-// is terminated.
-const cancelGrace = 5 * time.Second
+// is terminated. breakDeadline bounds the console helper that sends the break.
+const (
+	cancelGrace   = 5 * time.Second
+	breakDeadline = 5 * time.Second
+)
 
 func processGroup() int { return os.Getpid() }
 
@@ -31,6 +36,7 @@ func processGroup() int { return os.Getpid() }
 func platformCensus(observer census.Observer) (census.Table, error) {
 	listing, err := winproc.Listing()
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy: process listing failed:", err)
 		return nil, errors.New("Cannot establish process identity; shared slot retained")
 	}
 	return census.Parse(listing, observer)
@@ -38,11 +44,16 @@ func platformCensus(observer census.Observer) (census.Table, error) {
 
 // workerGroup is a worker's group, held open: the leader's process handle pins its PID, and the Job Object
 // handle keeps the Job Object's name, which a named Job Object loses when its last handle closes even while
-// members live. The daemon keeps both from the moment it first sees the group until the group is empty.
+// members live. The handles close when the last reference goes. The registry holds one (base) from the
+// daemon's first sight of the group until the group is empty or forgotten; every caller that uses the group
+// holds another while it does, so no handle value is used after it closed.
 type workerGroup struct {
-	process *winproc.Process
-	job     *winproc.Job
-	pending int // escalations still using the handles
+	pgid       int
+	process    *winproc.Process
+	job        *winproc.Job
+	refs       int
+	base       bool
+	escalating bool
 }
 
 var heldGroups = struct {
@@ -50,12 +61,22 @@ var heldGroups = struct {
 	byPID map[int]*workerGroup
 }{byPID: map[int]*workerGroup{}}
 
-// holdGroup returns the held group led by pgid, opening and keeping it on first use. It reports ESRCH when
-// the group does not exist: no such process, or a process that leads no Job Object.
-func holdGroup(pgid int) (*workerGroup, error) {
+// errNotJoined says a running leader is not in the Job Object its identity names: a worker that has not
+// assigned itself yet, or a process that reuses a leader's PID.
+var errNotJoined = errors.New("the process is not in the Job Object its identity names")
+
+// errOrphans says a group cannot be reopened but processes that descend from its leader still run, so its
+// slot must be kept: the same answer kill(-pgid, 0) gives on Unix while any member lives.
+var errOrphans = errors.New("Processes started by a worker whose group cannot be reopened may still run")
+
+// acquireGroup returns the group led by pgid with a reference the caller must put, opening and holding it on
+// first use. It reports ESRCH when the group is not there: no such process, or no Job Object under the name
+// the process's PID and creation time give.
+func acquireGroup(pgid int) (*workerGroup, error) {
 	heldGroups.Lock()
 	defer heldGroups.Unlock()
 	if group := heldGroups.byPID[pgid]; group != nil {
+		group.refs++
 		return group, nil
 	}
 	process, err := winproc.OpenProcess(pgid, 0)
@@ -65,71 +86,134 @@ func holdGroup(pgid int) (*workerGroup, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !process.Running() {
-		process.Close()
-		return nil, syscall.ESRCH
-	}
+	// An exited leader that another handle pins still has a creation time, which names its group.
 	birth, err := process.Birth()
+	var name string
 	if err == nil {
-		var name string
-		if name, err = winproc.WorkerJobName(pgid, birth); err == nil {
-			var job *winproc.Job
-			if job, err = winproc.OpenWorkerJob(name); err == nil {
-				group := &workerGroup{process: process, job: job}
-				heldGroups.byPID[pgid] = group
-				return group, nil
-			}
+		name, err = winproc.WorkerJobName(pgid, birth)
+	}
+	var job *winproc.Job
+	if err == nil {
+		job, err = winproc.OpenWorkerJob(name)
+	}
+	if err != nil {
+		process.Close()
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return nil, syscall.ESRCH
+		}
+		return nil, err
+	}
+	if process.Running() {
+		if member, memberErr := process.InJob(job); memberErr != nil || !member {
+			job.Close()
+			process.Close()
+			return nil, errNotJoined
 		}
 	}
-	process.Close()
-	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
-		return nil, syscall.ESRCH
-	}
-	return nil, err
+	group := &workerGroup{pgid: pgid, process: process, job: job, refs: 2, base: true}
+	heldGroups.byPID[pgid] = group
+	return group, nil
 }
 
-// releaseGroup lets go of a group once it is empty and nothing is escalating against it.
-func releaseGroup(pgid int, group *workerGroup) {
-	heldGroups.Lock()
-	defer heldGroups.Unlock()
-	if heldGroups.byPID[pgid] != group || group.pending > 0 {
+// closeIfDone closes the handles when nothing holds the group. The registry lock is held.
+func (g *workerGroup) closeIfDone() {
+	if g.refs > 0 {
 		return
 	}
-	delete(heldGroups.byPID, pgid)
-	group.job.Close()
-	group.process.Close()
+	if heldGroups.byPID[g.pgid] == g {
+		delete(heldGroups.byPID, g.pgid)
+	}
+	g.job.Close()
+	g.process.Close()
 }
 
-// forgetGroup lets go of a group the scheduler no longer samples, unless an escalation is still using it.
+func (g *workerGroup) put() {
+	heldGroups.Lock()
+	defer heldGroups.Unlock()
+	g.refs--
+	g.closeIfDone()
+}
+
+// releaseBase lets go of the registry's hold; the group lives on while a caller still uses it.
+func (g *workerGroup) releaseBase() {
+	heldGroups.Lock()
+	defer heldGroups.Unlock()
+	if g.base {
+		g.base = false
+		g.refs--
+		g.closeIfDone()
+	}
+}
+
+// settled is true for a group with no member and a leader that has exited: nothing is left to cancel or
+// monitor. A running leader that has not joined yet leaves the Job Object empty, which is not settled.
+func (g *workerGroup) settled() bool {
+	pids, err := g.job.PIDs()
+	return err == nil && len(pids) == 0 && !g.process.Running()
+}
+
+// forgetGroup lets go of a group the scheduler no longer samples. Callers still using it keep it open.
 func forgetGroup(pgid int) {
 	heldGroups.Lock()
 	group := heldGroups.byPID[pgid]
+	if group != nil {
+		group.refs++
+	}
 	heldGroups.Unlock()
 	if group != nil {
-		releaseGroup(pgid, group)
+		group.releaseBase()
+		group.put()
 	}
 }
 
-// groupPIDs lists the group's members, and lets the group go when it is empty.
-func groupPIDs(pgid int, group *workerGroup) ([]int, error) {
-	pids, err := group.job.PIDs()
-	if err == nil && len(pids) == 0 {
-		releaseGroup(pgid, group)
+// sweepWorkerGroups lets go of every held group that has settled: the daemon calls it each tick, so a group
+// is dropped soon after its last descendant exits, whether or not anyone asked about it again.
+func sweepWorkerGroups() {
+	heldGroups.Lock()
+	var held []*workerGroup
+	for _, group := range heldGroups.byPID {
+		if group.base && !group.escalating {
+			group.refs++
+			held = append(held, group)
+		}
 	}
-	return pids, err
+	heldGroups.Unlock()
+	for _, group := range held {
+		if group.settled() {
+			group.releaseBase()
+		}
+		group.put()
+	}
+}
+
+// workerExited is called when a worker's Wait returns, so its group is dropped at once if nothing is left.
+func workerExited(pid int) {
+	heldGroups.Lock()
+	group := heldGroups.byPID[pid]
+	if group != nil {
+		group.refs++
+	}
+	heldGroups.Unlock()
+	if group != nil {
+		if group.settled() {
+			group.releaseBase()
+		}
+		group.put()
+	}
 }
 
 // groupProcesses returns a worker's Job Object members. A process that leads no Job Object has the group the
 // census gives it, which on Windows is itself.
 func groupProcesses(table census.Table, pgid int) []census.Process {
-	group, err := holdGroup(pgid)
+	group, err := acquireGroup(pgid)
 	if errors.Is(err, syscall.ESRCH) {
 		return table.Group(pgid)
 	}
 	if err != nil {
 		return nil
 	}
-	pids, err := groupPIDs(pgid, group)
+	defer group.put()
+	pids, err := group.job.PIDs()
 	if err != nil {
 		return nil
 	}
@@ -142,8 +226,9 @@ func groupProcesses(table census.Table, pgid int) []census.Process {
 	return members
 }
 
-// ownWorkerGroup starts a queue worker with a hidden console and a process group of its own, so
-// CTRL_BREAK reaches it and its command alone. The worker leaves the helpers' Job Object only when
+// ownWorkerGroup starts a queue worker with a console of its own that has no window, and a process group of
+// its own, so CTRL_BREAK reaches it and its command alone. A new visible console can be handed to Windows Terminal
+// when that is the default terminal; a console with no window cannot. The worker leaves the helpers' Job Object only when
 // that Job Object allows it: CREATE_BREAKAWAY_FROM_JOB against one that forbids it fails the start.
 func ownWorkerGroup(cmd *exec.Cmd) {
 	breakaway, err := winproc.BreakawayFlag()
@@ -151,26 +236,27 @@ func ownWorkerGroup(cmd *exec.Cmd) {
 		cmd.Err = err
 		return
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE | windows.CREATE_NEW_PROCESS_GROUP | breakaway, HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP | breakaway}
 }
 
-// trackWorkerGroup keeps the worker's group open from the moment its Job Object exists, so the daemon can
-// still cancel the queue job if the worker exits and leaves descendants behind. The started command's own
-// handle pins the PID until the group is held.
+// trackWorkerGroup holds the worker's group from the moment its Job Object has the worker in it, so the daemon
+// can still cancel the queue job if the worker exits and leaves descendants behind. A handle opened right
+// after the start pins the PID, so the loop never polls an unrelated process that reuses it.
 func trackWorkerGroup(cmd *exec.Cmd) {
-	pid := cmd.Process.Pid
+	pin, err := winproc.OpenProcess(cmd.Process.Pid, 0)
+	if err != nil {
+		return
+	}
 	go func() {
-		for {
-			if _, err := holdGroup(pid); err == nil {
+		defer pin.Close()
+		for pin.Running() {
+			group, err := acquireGroup(cmd.Process.Pid)
+			if err == nil {
+				group.put()
 				return
 			}
-			if process, err := winproc.OpenProcess(pid, 0); err != nil || !process.Running() {
-				if process != nil {
-					process.Close()
-				}
+			if !errors.Is(err, syscall.ESRCH) && !errors.Is(err, errNotJoined) {
 				return
-			} else {
-				process.Close()
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -186,7 +272,9 @@ var workerJob *winproc.Job
 var joinWorkerGroup = func() error {
 	job, _, err := winproc.CreateWorkerJob()
 	if err == nil {
-		err = job.AssignSelf()
+		if err = job.AssignSelf(); err != nil {
+			job.Close()
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("The queue job was refused: %w", err)
@@ -211,16 +299,27 @@ func ctrlBreakMain(args []string) int {
 	return 0
 }
 
-// sendCtrlBreak runs the console helper: a console is per process, and the daemon must keep its own. The
-// caller holds the group's leader handle, so the PID cannot name another process meanwhile.
+// sendCtrlBreak runs the console helper, which has a deadline: a console is per process, and the daemon must keep
+// its own. The caller holds the group, whose leader handle keeps the PID from naming another process meanwhile.
 func sendCtrlBreak(pgid int) error {
-	executable, err := os.Executable()
+	cmd, err := selfexec.Command("ctrl-break", strconv.Itoa(pgid))
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(executable, "ctrl-break", strconv.Itoa(pgid))
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS}
-	return cmd.Run()
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err = <-done:
+		return err
+	case <-time.After(breakDeadline):
+		_ = cmd.Process.Kill()
+		<-done
+		return errors.New("the console helper did not finish in time")
+	}
 }
 
 // signalProcess probes a group (a negative pid, signal 0) or a single process.
@@ -245,48 +344,65 @@ func signalProcess(pid int, signal syscall.Signal) error {
 	return nil
 }
 
-// signalProcessGroup maps the Unix signals the queue sends onto Windows. Signal 0 probes. SIGKILL
-// terminates the Job Object. The interrupting signals send CTRL_BREAK and then terminate whatever is
-// left after cancelGrace. Stop and continue have no Windows form yet, so pausing a running job fails.
+// signalProcessGroup maps the Unix signals the queue sends onto Windows. Signal 0 probes. SIGKILL terminates the
+// Job Object. The interrupting signals start one escalation per group, in the background: CTRL_BREAK, then
+// termination of whatever is left after cancelGrace, or at once if the break cannot be sent. Stop and continue
+// have no Windows form yet, so pausing a running job fails.
 func signalProcessGroup(pgid int, signal syscall.Signal) error {
-	group, err := holdGroup(pgid)
+	group, err := acquireGroup(pgid)
+	if errors.Is(err, syscall.ESRCH) {
+		// Descendants of a leader that is gone keep the group alive, as on Unix; refuse to call it empty.
+		if survivors, scanErr := winproc.Descendants(pgid); scanErr != nil || len(survivors) > 0 {
+			return errOrphans
+		}
+		return syscall.ESRCH
+	}
 	if err != nil {
 		return err
 	}
 	switch signal {
 	case 0:
-		pids, err := groupPIDs(pgid, group)
+		defer group.put()
+		pids, err := group.job.PIDs()
 		if err != nil {
 			return err
 		}
-		if len(pids) == 0 {
+		if len(pids) == 0 && !group.process.Running() {
 			return syscall.ESRCH
 		}
 		return nil
 	case syscall.SIGKILL:
+		defer group.put()
 		return group.job.Terminate()
 	case syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT:
-		if err = sendCtrlBreak(pgid); err != nil {
-			return err
-		}
 		heldGroups.Lock()
-		group.pending++
+		if group.escalating {
+			heldGroups.Unlock()
+			group.put()
+			return nil
+		}
+		group.escalating = true
 		heldGroups.Unlock()
+		// The escalation keeps the reference it was given: the caller's own put is the escalation's to make.
 		go func() {
-			if !group.job.WaitEmpty(cancelGrace) {
+			defer func() {
+				heldGroups.Lock()
+				group.escalating = false
+				heldGroups.Unlock()
+				group.put()
+			}()
+			if err := sendCtrlBreak(pgid); err != nil || !group.job.WaitEmpty(cancelGrace) {
 				_ = group.job.Terminate()
 			}
-			heldGroups.Lock()
-			group.pending--
-			heldGroups.Unlock()
-			_, _ = groupPIDs(pgid, group)
 		}()
 		return nil
 	}
+	group.put()
 	return errors.New("Pausing a running job is not supported on Windows yet")
 }
 
 // readApps has no Windows form yet, so the hog list reports its failure and stays empty.
+// shortcut: no app listing on Windows, replace with a Toolhelp scan in a later WP when the hog list reaches Windows.
 func readApps() ([]census.AppProcess, error) {
 	return nil, errors.New("The app listing is not available on Windows yet")
 }

@@ -3,6 +3,7 @@
 package winproc
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unsafe"
@@ -53,7 +54,7 @@ func Listing() (string, error) {
 			if !running {
 				continue
 			}
-		case openErr == ErrExited:
+		case errors.Is(openErr, ErrExited):
 			continue
 		}
 		fmt.Fprintf(&out, "%d %d %d R %s\n", pid, pid, user, birth)
@@ -72,4 +73,42 @@ func owner(process *Process, me *windows.SID) bool {
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	return err == nil && windows.EqualSid(user.User.Sid, me)
+}
+
+// Descendants returns the running processes whose parent chain reaches pid, from the process table. The
+// parent PID is recorded when a process starts, so a process whose parent has exited still names it, which is
+// how a group whose leader is gone is found to have survivors.
+func Descendants(pid int) ([]int, error) {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(snapshot)
+	children := map[int][]int{}
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		parent := int(entry.ParentProcessID)
+		children[parent] = append(children[parent], int(entry.ProcessID))
+	}
+	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+		return nil, err
+	}
+	var found []int
+	seen := map[int]bool{pid: true}
+	for queue := []int{pid}; len(queue) > 0; queue = queue[1:] {
+		for _, child := range children[queue[0]] {
+			if seen[child] {
+				continue
+			}
+			seen[child] = true
+			queue = append(queue, child)
+			if process, openErr := OpenProcess(child, 0); openErr == nil {
+				if process.Running() {
+					found = append(found, child)
+				}
+				process.Close()
+			}
+		}
+	}
+	return found, nil
 }

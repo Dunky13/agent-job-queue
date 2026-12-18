@@ -925,6 +925,7 @@ func (d *queueDaemon) launch(j queueJob) error {
 	d.emitTask("job.started", j.id, j.task, nil)
 	go func() {
 		e := cmd.Wait()
+		workerExited(cmd.Process.Pid)
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.children, j.id)
@@ -936,7 +937,7 @@ func (d *queueDaemon) launch(j queueJob) error {
 			}
 			if e != nil {
 				if exit, ok := e.(*exec.ExitError); ok && exit.ExitCode() > 0 {
-					code = exit.ExitCode()
+					code = workerExitCode(boolean(current.task["cancelled"]), exit.ExitCode(), code)
 				}
 			}
 			_ = d.finish(current, code)
@@ -976,6 +977,7 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	return e
 }
 func (d *queueDaemon) tick() error {
+	sweepWorkerGroups()
 	if !d.restartUntil.IsZero() && !d.clock().Before(d.restartUntil) {
 		if e := d.cancelRestart(); e != nil {
 			return e

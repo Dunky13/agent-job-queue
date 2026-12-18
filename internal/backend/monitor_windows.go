@@ -80,10 +80,11 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 func (b *windowsResourceBackend) ForgetGroup(pgid int) { forgetGroup(pgid) }
 
 func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
-	group, err := holdGroup(pgid)
+	group, err := acquireGroup(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
+	defer group.put()
 	pids, err := group.job.PIDs()
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
@@ -138,10 +139,11 @@ func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
 	if !process.Running() {
 		return nil, errResourceProcessExited
 	}
-	group, err := holdGroup(pgid)
+	group, err := acquireGroup(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("A process resource identity is unavailable")
 	}
+	defer group.put()
 	member, err := process.InJob(group.job)
 	if err != nil || !member {
 		return nil, fmt.Errorf("A process resource identity changed")

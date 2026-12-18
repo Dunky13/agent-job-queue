@@ -623,6 +623,37 @@ func TestWindowsWorkerJoinsItsJobObjectAndIsCancelledAsStandardUser(t *testing.T
 	}
 }
 
+// A console with no window (CREATE_NO_WINDOW) still receives CTRL_BREAK, and unlike a new visible console it cannot be handed
+// to Windows Terminal when that is the default terminal. The queue starts its workers this way.
+func TestWindowsBreakReachesAWorkerStartedWithoutAWindow(t *testing.T) {
+	cmd := exec.Command(selfExe(t))
+	cmd.Env = environment("worker")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "worker ") || strings.HasPrefix(line, "worker 0") {
+		t.Fatalf("the worker said %q, %v", line, err)
+	}
+	worker, err := Verify(identityOf(t, cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	if err = worker.Cancel(breakFunc(selfExe(t)), 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitCode(t, cmd); code != 77 {
+		t.Fatalf("exit code %d: the break did not reach a worker with a windowless console", code)
+	}
+}
+
 func TestWindowsWorkerJobObjectAllowsABuildToolToBreakAway(t *testing.T) {
 	cmd, pid, result, err := startReporting(selfExe(t), "worker", 0)
 	if err != nil {

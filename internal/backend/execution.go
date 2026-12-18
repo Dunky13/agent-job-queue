@@ -937,7 +937,7 @@ func commandExitCode(err error) (int, error) {
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			return 128 + int(status.Signal()), nil
 		}
-		return exit.ExitCode(), nil
+		return platformExitCode(exit.ExitCode()), nil
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(os.Stderr, "agent-heavy: command executable or working directory does not exist")

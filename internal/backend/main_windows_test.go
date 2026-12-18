@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -39,6 +40,8 @@ func TestMain(m *testing.M) {
 		case "fixture-idle":
 			time.Sleep(90 * time.Second)
 			os.Exit(0)
+		case "fixture-plain":
+			os.Exit(fixturePlain(os.Args[2]))
 		case "fixture-after-command":
 			os.Exit(fixtureAfterCommand())
 		case "fixture-hold":
@@ -52,7 +55,15 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		case "fixture-app":
 			os.Exit(fixtureApp(os.Args[2]))
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "ctrl-break":
+		case "execute-attempt":
+			// The worker of a test that makes joining its group fail, which no environment variable can reach.
+			if state := os.Getenv("AGENT_HEAVY_STATE"); state != "" {
+				if _, err := os.Stat(filepath.Join(state, "test-refuse-join")); err == nil {
+					joinWorkerGroup = func() error { return errors.New("The queue job was refused: injected join failure") }
+				}
+			}
+			os.Exit(Main(os.Args[1:]))
+		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "ctrl-break":
 			os.Exit(Main(os.Args[1:]))
 		}
 	}
@@ -211,5 +222,15 @@ func fixtureAfterCommand() int {
 	ignoreInterruptsAfterCommand()
 	fmt.Println("ready")
 	_, _ = io.Copy(io.Discard, os.Stdin)
+	return 0
+}
+
+// fixturePlain is a queued command with no break handler, like a console tool: CTRL_BREAK ends it with the
+// status 0xC000013A, which the queue must read as an interrupt.
+func fixturePlain(dir string) int {
+	if err := os.WriteFile(filepath.Join(dir, "started"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		return 3
+	}
+	time.Sleep(60 * time.Second)
 	return 0
 }

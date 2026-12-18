@@ -226,3 +226,13 @@ func ctrlBreakMain([]string) int {
 // cancel's group SIGINT in that gap would otherwise kill it. The job's command has
 // already ended, so it cannot inherit this.
 func ignoreInterruptsAfterCommand() { signal.Ignore(syscall.SIGINT) }
+
+// platformExitCode is the exit status as the command gave it.
+func platformExitCode(code int) int { return code }
+
+// workerExitCode is the status a worker that ended early recorded: its own exit status.
+func workerExitCode(_ bool, exit, _ int) int { return exit }
+
+// workerExited and sweepWorkerGroups have nothing to do on Unix, where a process group is the kernel's.
+func workerExited(int)   {}
+func sweepWorkerGroups() {}

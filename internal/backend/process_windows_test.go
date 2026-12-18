@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -257,6 +258,29 @@ func (q *winQueue) run(argv ...string) *winClient {
 	return client
 }
 
+// plain runs the command that has no break handler.
+func (q *winQueue) plain() *winClient {
+	return q.run(q.exe, "fixture-plain", q.marks)
+}
+
+// resultCode is the exit status the finished job's row records.
+func (q *winQueue) resultCode(id int) int {
+	q.t.Helper()
+	task, err := q.gate.Task(id)
+	if err != nil || task == nil {
+		q.t.Fatalf("no task %d: %v", id, err)
+	}
+	_, details, err := TaskStatus(task)
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	code, err := ResultCode(details["result"])
+	if err != nil {
+		q.t.Fatalf("the job row holds a result no client can read: %v (%v)", err, details["result"])
+	}
+	return code
+}
+
 func (q *winQueue) hold(mode ...string) *winClient {
 	return q.run(append([]string{q.exe, "fixture-hold", q.marks}, mode...)...)
 }
@@ -343,6 +367,10 @@ func queueCancelTerminatesAStubbornCommand(t *testing.T, standard bool) {
 		t.Fatal("a command that swallows the break exited in order")
 	}
 	q.waitDone(id)
+	// Terminating the Job Object ends the worker with 137, which a cancelled job records as an interrupt.
+	if code := q.resultCode(id); code != 130 {
+		t.Fatalf("a terminated cancelled job recorded %d, want 130", code)
+	}
 }
 
 // A restarted daemon re-adopts a running queue job from its record (PID, creation time, named Job Object)
@@ -594,5 +622,256 @@ func TestWindowsWorkerSurvivesABreakAfterItsCommandEnded(t *testing.T) {
 	_ = stdin.Close()
 	if err = child.Wait(); err != nil {
 		t.Fatalf("the break ended the worker: %v", err)
+	}
+}
+
+// A command with no break handler (a console tool) exits 0xC000013A on CTRL_BREAK. That is more than the 255 a job
+// row holds, and must read as an interrupt for cancel and wait clients.
+func TestWindowsQueueCancelOfACommandWithoutABreakHandlerRecordsAnInterrupt(t *testing.T) {
+	q := newWinQueue(t, false)
+	q.startDaemon(q.exe)
+	q.plain()
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	q.cancel(id)
+	q.waitDone(id)
+	winUntil(t, 10*time.Second, "the command exiting", func() bool { return !pidRunning(pid) })
+	if code := q.resultCode(id); code != 130 {
+		t.Fatalf("a cancelled console tool recorded %d, want 130", code)
+	}
+}
+
+// The daemon ends a group that ignores the break by itself: one cancel request, no client escalating to a kill.
+func TestWindowsDaemonTerminatesAGroupThatIgnoresTheBreakWithoutTheClient(t *testing.T) {
+	q := newWinQueue(t, false)
+	q.startDaemon(q.exe)
+	q.hold("stubborn")
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	if _, err := q.gate.QueueControl("cancel", Object{"id": id}); err != nil {
+		t.Fatal(err)
+	}
+	winUntil(t, 3*time.Second+cancelGrace+10*time.Second, "the daemon's own termination", func() bool { return !pidRunning(pid) })
+	q.waitDone(id)
+	if code := q.resultCode(id); code != 130 {
+		t.Fatalf("recorded %d, want 130", code)
+	}
+}
+
+// A worker that cannot join its group is refused for real: the row ends 125 with the reason in the job log, and
+// the command never starts.
+func TestWindowsRefusedJoinNeverStartsTheCommand(t *testing.T) {
+	q := newWinQueue(t, false)
+	q.startDaemon(q.exe)
+	if err := os.WriteFile(filepath.Join(q.gate.State, "test-refuse-join"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := q.hold()
+	id := q.onlyTask()
+	q.waitDone(id)
+	if q.mark("started") {
+		t.Fatal("the command ran although its worker could not join a group")
+	}
+	if code := q.resultCode(id); code != 125 {
+		t.Fatalf("a refused job recorded %d, want 125", code)
+	}
+	select {
+	case <-client.done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the caller was not told")
+	}
+	log, _ := os.ReadFile(q.gate.LogPath(id))
+	if !strings.Contains(string(log), "The queue job was refused") {
+		t.Fatalf("the job log does not say why: %q", log)
+	}
+}
+
+// clearHeldGroups drops what a test left in the process-wide registry.
+func clearHeldGroups(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		heldGroups.Lock()
+		defer heldGroups.Unlock()
+		for pgid, group := range heldGroups.byPID {
+			group.refs = 0
+			group.closeIfDone()
+			delete(heldGroups.byPID, pgid)
+		}
+	})
+}
+
+// startFixtureWorker starts a child that joins its own Job Object, as a worker does.
+func startFixtureWorker(t *testing.T) (pid int, stop func()) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(exe, "fixture-worker")
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var line [32]byte
+	n, err := out.Read(line[:])
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(line[:n])))
+	if err != nil || convErr != nil {
+		_ = child.Process.Kill()
+		t.Fatalf("the worker said %q", line[:n])
+	}
+	stopped := false
+	stop = func() {
+		if !stopped {
+			stopped = true
+			_ = stdin.Close()
+			_ = child.Wait()
+		}
+	}
+	t.Cleanup(stop)
+	return pid, stop
+}
+
+// A group stays usable for as long as any caller holds it: forgetting it, or sweeping it, never closes the handles
+// a signal in progress is using, which could otherwise be reused for an unrelated Job Object.
+func TestWindowsHeldGroupHandlesStayOpenWhileInUse(t *testing.T) {
+	clearHeldGroups(t)
+	pid, stop := startFixtureWorker(t)
+	group, err := acquireGroup(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetGroup(pid)
+	if _, err = group.job.PIDs(); err != nil {
+		t.Fatalf("the Job Object handle was closed under a caller that still held it: %v", err)
+	}
+	stop()
+	sweepWorkerGroups()
+	if _, err = group.job.PIDs(); err != nil {
+		t.Fatalf("a sweep closed a group a caller still held: %v", err)
+	}
+	group.put()
+	heldGroups.Lock()
+	_, held := heldGroups.byPID[pid]
+	heldGroups.Unlock()
+	if held {
+		t.Fatal("the group stayed held after its last reference went")
+	}
+}
+
+// A group whose leader has exited and that has no member is dropped by the daemon's sweep, so held groups do not accumulate.
+func TestWindowsSweepDropsASettledGroup(t *testing.T) {
+	clearHeldGroups(t)
+	pid, stop := startFixtureWorker(t)
+	group, err := acquireGroup(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group.put()
+	sweepWorkerGroups()
+	heldGroups.Lock()
+	_, held := heldGroups.byPID[pid]
+	heldGroups.Unlock()
+	if !held {
+		t.Fatal("a group with a running leader was dropped")
+	}
+	stop()
+	winUntil(t, 10*time.Second, "the settled group being dropped", func() bool {
+		sweepWorkerGroups()
+		heldGroups.Lock()
+		defer heldGroups.Unlock()
+		_, still := heldGroups.byPID[pid]
+		return !still
+	})
+}
+
+// A group nobody held, whose leader is gone while a descendant still runs, is not empty: its slot stays retained
+// until the descendant is gone, as kill(-pgid, 0) keeps it on Unix.
+func TestWindowsOrphanedGroupKeepsItsSlotWhileADescendantRuns(t *testing.T) {
+	clearHeldGroups(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader := exec.Command(exe, "fixture-leader")
+	stdin, err := leader.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := leader.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var line [64]byte
+	n, err := out.Read(line[:])
+	var leaderPID, descendantPID int
+	if _, scanErr := fmt.Sscanf(string(line[:n]), "leader %d %d", &leaderPID, &descendantPID); err != nil || scanErr != nil {
+		_ = leader.Process.Kill()
+		t.Fatalf("the leader said %q", line[:n])
+	}
+	defer killPid(descendantPID)
+	_ = stdin.Close()
+	if err = leader.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err = signalProcessGroup(leaderPID, 0); err == nil || errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("a group with a live descendant probed as %v", err)
+	}
+	if exists, err := GroupExists(leaderPID); exists || err == nil {
+		t.Fatalf("GroupExists freed the slot of a group with a live descendant: %v %v", exists, err)
+	}
+	killPid(descendantPID)
+	winUntil(t, 10*time.Second, "the descendant exiting", func() bool { return !pidRunning(descendantPID) })
+	if err = signalProcessGroup(leaderPID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("an empty orphaned group probed as %v", err)
+	}
+}
+
+// A live PID whose Job Object carries another creation time is not that worker: the name follows the process's own
+// creation time, so a stale Job Object under an older birth is never opened for a reused PID.
+func TestWindowsGroupOfAReusedPIDIsNotTheStaleJobObject(t *testing.T) {
+	clearHeldGroups(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(exe, "fixture-idle")
+	if err = child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	stale, err := winproc.WorkerJobName(child.Process.Pid, "Mon Jan 2 15:04:05.0000000 2006")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := windows.CreateJobObject(nil, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(job)
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(child.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	if err = windows.AssignProcessToJobObject(job, process); err != nil {
+		t.Fatal(err)
+	}
+	if group, err := acquireGroup(child.Process.Pid); err == nil {
+		group.put()
+		t.Fatal("a PID whose Job Object carries another creation time was taken for its group")
 	}
 }
