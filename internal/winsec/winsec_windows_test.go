@@ -563,3 +563,18 @@ func init() {
 		panic(err)
 	}
 }
+
+func TestNameSurrogateTags(t *testing.T) {
+	for tag, want := range map[uint32]bool{
+		0xA000000C: true,  // IO_REPARSE_TAG_SYMLINK
+		0xA0000003: true,  // IO_REPARSE_TAG_MOUNT_POINT
+		0x80000023: false, // IO_REPARSE_TAG_AF_UNIX, a socket file
+		0x80000017: false, // IO_REPARSE_TAG_WOF, a compressed file
+		0x80000013: false, // IO_REPARSE_TAG_DEDUP
+		0x9000001A: false, // IO_REPARSE_TAG_CLOUD, a placeholder
+	} {
+		if got := isNameSurrogate(tag); got != want {
+			t.Errorf("isNameSurrogate(%#x) = %v, want %v", tag, got, want)
+		}
+	}
+}

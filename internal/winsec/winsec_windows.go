@@ -62,6 +62,10 @@ func (i *Info) ModTime() time.Time { return i.mtime }
 func (i *Info) IsDir() bool        { return i.mode.IsDir() }
 func (i *Info) Sys() any           { return i }
 
+// isNameSurrogate reports the reparse tag bit that marks a point which stands for another name:
+// IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_MOUNT_POINT and their kin.
+func isNameSurrogate(tag uint32) bool { return tag&0x20000000 != 0 }
+
 // Lstat inspects path without following a final reparse point.
 func Lstat(path string) (os.FileInfo, error) {
 	name, err := windows.UTF16PtrFromString(path)
@@ -131,20 +135,24 @@ func inspect(handle windows.Handle, name string) (*Info, error) {
 		return nil, fmt.Errorf("file information: %w", err)
 	}
 	info := &Info{name: name, size: int64(data.FileSizeHigh)<<32 | int64(data.FileSizeLow), mtime: time.Unix(0, data.LastWriteTime.Nanoseconds()), Links: data.NumberOfLinks, Volume: data.VolumeSerialNumber, Index: uint64(data.FileIndexHigh)<<32 | uint64(data.FileIndexLow)}
-	// A directory symlink or junction is a link, not a directory, as os.Lstat reports it on Unix.
-	if data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 && data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-		info.mode |= fs.ModeDir
-	}
+	// A name surrogate (symlink, junction, mount point) is a link, not what it points at, as os.Lstat
+	// reports it on Unix. Other reparse points (compression, deduplication, cloud placeholders) are
+	// ordinary files and directories whose data sits elsewhere, so they keep their kind.
+	surrogate, afUnix := false, false
 	if data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		var tag struct{ Attributes, ReparseTag uint32 }
 		if err := windows.GetFileInformationByHandleEx(handle, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&tag)), uint32(unsafe.Sizeof(tag))); err != nil {
 			return nil, err
 		}
-		if tag.ReparseTag == reparseAFUnix {
-			info.mode |= fs.ModeSocket
-		} else {
-			info.mode |= fs.ModeSymlink
-		}
+		surrogate, afUnix = isNameSurrogate(tag.ReparseTag), tag.ReparseTag == reparseAFUnix
+	}
+	switch {
+	case afUnix:
+		info.mode |= fs.ModeSocket
+	case surrogate:
+		info.mode |= fs.ModeSymlink
+	case data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
+		info.mode |= fs.ModeDir
 	}
 	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -321,101 +329,133 @@ func privateAttributes(inherit bool, rights string) (*windows.SecurityAttributes
 	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
 }
 
-// ProtectDirectory gives a directory the user owns an inheritable owner-only DACL, the
-// umask equivalent: new children inherit it. Setting a DACL rewrites every child, so a
-// directory that is already private, protected and inheriting is left alone. The directory
-// is opened once without following a reparse point, so a junction swapped in after the check
-// cannot redirect the change to its target.
+// protectAccess is what the walk needs from a handle: the descriptor, and the right to rewrite its DACL.
+const protectAccess = windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_READ_ATTRIBUTES
+
+// ProtectDirectory gives a directory the user owns an inheritable owner-only DACL, the umask
+// equivalent: new children inherit it. A directory that is already private, protected and
+// inheriting is left alone, so the calls on every start are cheap.
+//
+// Otherwise it makes the whole tree owner-only. It does not rely on the OS propagating the
+// DACL, which never touches a child with its own protected DACL, and it walks every existing
+// descendant, files, sockets and subdirectories, setting the same protected owner-only DACL
+// this package gives what it creates. Each entry is opened once without following a reparse
+// point, and the walk holds a directory's handle, without delete sharing, while it lists that
+// directory, so no name can be swapped for a link between check and change. It refuses a name
+// surrogate (symlink or junction), a file with a second link, and anything not owned by the
+// user, because the owner of a foreign entry keeps the right to widen it again.
+//
+// The root is written in two steps so a failed walk is retried rather than skipped: first an
+// owner-only DACL that does not inherit, then the walk, then the inheritable one. After a
+// failure the root is owner-only and its tree partly done, and the next call walks again.
 func ProtectDirectory(path string) error {
-	name, err := windows.UTF16PtrFromString(path)
+	handle, err := openForProtect(path)
 	if err != nil {
-		return &fs.PathError{Op: "protect", Path: path, Err: err}
-	}
-	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		return &fs.PathError{Op: "protect", Path: path, Err: err}
+		return err
 	}
 	defer windows.CloseHandle(handle)
 	inspected, err := inspect(handle, filepath.Base(path))
 	if err != nil {
 		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	if !inspected.mode.IsDir() {
-		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("not a directory")}
+	if err = checkProtectable(path, inspected, true); err != nil {
+		return err
 	}
-	if inspected.Owned && inspected.Protected && inspected.mode.Perm()&0o077 == 0 && inspected.Inherits {
+	if inspected.Protected && inspected.mode.Perm()&0o077 == 0 && inspected.Inherits {
 		return nil
 	}
-	sd, err := descriptor(true, "FA")
-	if err != nil {
+	if err = setOwnerOnly(handle, path, false); err != nil {
 		return err
+	}
+	if err = protectChildren(path); err != nil {
+		return err
+	}
+	return setOwnerOnly(handle, path, true)
+}
+
+// openForProtect opens an entry for the walk without following a reparse point, and without
+// FILE_SHARE_DELETE so it cannot be renamed or removed while the walk holds it.
+func openForProtect(path string) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	handle, err := windows.CreateFile(name, protectAccess, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	return handle, nil
+}
+
+// checkProtectable refuses what the walk must not rewrite.
+func checkProtectable(path string, info *Info, root bool) error {
+	switch {
+	case info.mode&fs.ModeSymlink != 0:
+		return &fs.PathError{Op: "protect", Path: path, Err: errReparse}
+	case root && !info.mode.IsDir():
+		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("not a directory")}
+	case !info.Owned:
+		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("owned by another principal")}
+	case !info.mode.IsDir() && info.Links != 1:
+		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("has another hard link")}
+	}
+	return nil
+}
+
+// setOwnerOnly replaces the DACL through the handle with the protected owner-only one;
+// inheriting is for directories whose children should take it.
+func setOwnerOnly(handle windows.Handle, path string, inheriting bool) error {
+	sd, err := descriptor(inheriting, "FA")
+	if err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return err
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
 	if err = windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
 		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	// SetSecurityInfo does not rewrite children that already inherited a wide ACE, so make them
-	// owner-only too, the way this package creates them: files and directories with a protected
-	// owner-only DACL, directories inheritable.
-	return protectChildren(path)
+	return nil
 }
 
-// protectChildren makes every descendant of directory owner-only, each through its own handle
-// opened without following a reparse point, so no name can be swapped for a link between the
-// check and the change. A reparse point anywhere in the tree is refused.
+// protectChildren makes every descendant of directory owner-only. The caller holds directory's
+// handle open, so the name stays the directory while it is listed.
 func protectChildren(directory string) error {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return &fs.PathError{Op: "protect", Path: directory, Err: err}
 	}
 	for _, entry := range entries {
-		child := filepath.Join(directory, entry.Name())
-		isDirectory, err := protectChild(child)
-		if err != nil {
+		if err = protectChild(filepath.Join(directory, entry.Name())); err != nil {
 			return err
-		}
-		if isDirectory {
-			if err = protectChildren(child); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
 }
 
-func protectChild(path string) (isDirectory bool, err error) {
-	name, err := windows.UTF16PtrFromString(path)
+func protectChild(path string) error {
+	handle, err := openForProtect(path)
 	if err != nil {
-		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
-	}
-	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
+		return err
 	}
 	defer windows.CloseHandle(handle)
 	inspected, err := inspect(handle, filepath.Base(path))
 	if err != nil {
-		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	if inspected.mode&(fs.ModeSymlink|fs.ModeSocket|fs.ModeIrregular) != 0 {
-		return false, &fs.PathError{Op: "protect", Path: path, Err: errReparse}
+	if err = checkProtectable(path, inspected, false); err != nil {
+		return err
 	}
-	isDirectory = inspected.mode.IsDir()
-	sd, err := descriptor(isDirectory, "FA")
-	if err != nil {
-		return false, err
+	// A socket is a file with a reparse point of its own kind: owner-only, but never inheriting.
+	isDirectory := inspected.mode.IsDir()
+	if err = setOwnerOnly(handle, path, isDirectory); err != nil {
+		return err
 	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return false, err
+	if isDirectory {
+		return protectChildren(path)
 	}
-	if err = windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
-		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
-	}
-	return isDirectory, nil
+	return nil
 }
 
 // lockOffset puts the lock far beyond any real end of file, so a holder never blocks
