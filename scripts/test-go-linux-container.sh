@@ -15,9 +15,10 @@ case "$scope" in core-1|core-2|core-3|https) ;; *) printf 'Unsupported scope: %s
 
 mkdir -p "$(go env GOMODCACHE)" "$(go env GOCACHE)"
 
+# --init keeps the test process off PID 1, whose process-group identity the daemon refuses.
 # The container installs gcc for the race detector, git and procps (ps, pgrep) for the tests, then
 # drops to the checkout's owner. A package manager needs root, the tests must not run as root.
-docker run --rm \
+docker run --rm --init \
   -v "$PWD":/src \
   -v "$(go env GOROOT)":/goroot:ro \
   -v "$(go env GOMODCACHE)":/gomod \
@@ -28,7 +29,7 @@ docker run --rm \
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev git procps ca-certificates
     else
-      dnf install -y -q gcc glibc-devel git procps-ng
+      dnf install -y -q gcc glibc-devel git procps-ng util-linux shadow-utils
     fi
     groupadd -g "$HOST_GID" runner
     useradd -u "$HOST_UID" -g "$HOST_GID" -m -d /home/runner runner
