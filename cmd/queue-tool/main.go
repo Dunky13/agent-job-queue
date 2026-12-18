@@ -11,7 +11,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("Expected check-source, check-commits, render-manifest, verify-app, or verify-build-artifact")
+		return errors.New("Expected tokens, check-source, check-commits, render-manifest, verify-app, or verify-build-artifact")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -51,6 +51,13 @@ func run(args []string) error {
 			return errors.New("Output directory is required")
 		}
 		return tooling.WriteLicenses(*output)
+	case "tokens":
+		root := flags.String("root", ".", "repository root")
+		check := flags.Bool("check", false, "fail when a generated file differs from the committed one")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		return tooling.Tokens(*root, *check)
 	case "check-source":
 		root := flags.String("root", ".", "repository root")
 		if err := flags.Parse(args[1:]); err != nil {

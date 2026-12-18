@@ -1,0 +1,19 @@
+/* Generated from design/tokens.json by `go run ./cmd/queue-tool tokens`. Do not edit. Load with GtkCssProvider; skip in high contrast. */
+@define-color aq_positive_light #006B21;
+@define-color aq_caution_light #8F4300;
+@define-color aq_critical_light #B81212;
+@define-color aq_secondary_text_light #525258;
+@define-color aq_link_light #0058B0;
+@define-color aq_primary_fill_light #0058B0;
+@define-color aq_primary_text_on_light #FFFFFF;
+@define-color aq_destructive_fill_light #B81212;
+@define-color aq_destructive_text_on_light #FFFFFF;
+@define-color aq_positive_dark #66E07A;
+@define-color aq_caution_dark #FFB34D;
+@define-color aq_critical_dark #FFA29B;
+@define-color aq_secondary_text_dark #BDBDC4;
+@define-color aq_link_dark #8CC2FF;
+@define-color aq_primary_fill_dark #1466C0;
+@define-color aq_primary_text_on_dark #FFFFFF;
+@define-color aq_destructive_fill_dark #B81212;
+@define-color aq_destructive_text_on_dark #FFFFFF;

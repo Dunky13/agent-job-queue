@@ -1,16 +1,7 @@
-/* The layout tokens match Theme in the Mac app. Text colours keep 4.5:1 on every surface and tint they sit on. */
+/* The tokens come from tokens.css, generated from design/tokens.json. Text colours keep 4.5:1 on every surface and tint they sit on. */
 :root {
-  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --radius-s: 6px; --radius-m: 10px;
-  --bg: #f5f5f7; --surface: #fff; --control: #ececf0; --line: #d9d9de; --edge: #6e6e76; --text: #1d1d1f; --secondary: #525258;
-  --blue: #0058b0; --blue-tint: #e6f1ff; --green: #006b21; --orange: #8f4300; --red: #b81212; --red-tint: #fdeceb; --orange-tint: #fbf0e0; --fill: #0058b0; --danger-fill: #b81212;
   color-scheme: light dark;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #161618; --surface: #232325; --control: #333337; --line: #3f3f45; --edge: #8d8d95; --text: #f4f4f6; --secondary: #bdbdc4;
-    --blue: #8cc2ff; --blue-tint: #22364f; --green: #66e07a; --orange: #ffb34d; --red: #ffa29b; --red-tint: #452a2a; --orange-tint: #3d3020; --fill: #1466c0; --danger-fill: #b81212;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -25,7 +16,7 @@ h3 { font-size: 16px; }
 h4 { font-size: 15px; }
 p, h2, h3, h4, dd, li, button { overflow-wrap: anywhere; }
 
-.shell { max-width: 720px; margin: auto; padding: var(--space-4) var(--space-4) max(var(--space-5), env(safe-area-inset-bottom)); }
+.shell { max-width: var(--content-width); margin: auto; padding: var(--space-4) var(--space-4) max(var(--space-5), env(safe-area-inset-bottom)); }
 .app-header, .brand { display: flex; align-items: center; gap: var(--space-3); }
 .app-header { justify-content: space-between; margin-bottom: var(--space-3); }
 .app-symbol { flex: none; }
@@ -44,9 +35,9 @@ input[aria-invalid="true"] { border: 2px solid var(--red); }
 button:disabled, select:disabled, input:disabled { cursor: default; opacity: .45; }
 button:hover:enabled { filter: brightness(.95); }
 :is(button, select, input, summary, a, pre, ul, [tabindex]):focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
-.primary { background: var(--fill); color: #fff; }
+.primary { background: var(--fill); color: var(--on-fill); }
 .destructive { background: var(--red-tint); color: var(--red); }
-.destructive-fill { background: var(--danger-fill); color: #fff; }
+.destructive-fill { background: var(--danger-fill); color: var(--on-danger-fill); }
 .link { background: none; padding-inline: 0; align-self: flex-start; }
 .button-row, .controls, .search-row, .pager, .tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .controls { align-items: flex-end; }
