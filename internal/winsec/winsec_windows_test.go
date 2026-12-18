@@ -5,6 +5,7 @@ package winsec
 import (
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -372,10 +373,193 @@ func TestProtectDirectoryRefusesALinkInsideTheTree(t *testing.T) {
 		t.Fatalf("mklink /J: %v %s", err, output)
 	}
 	before := changeTime(t, outside)
-	if err := ProtectDirectory(directory); err == nil {
-		t.Fatal("a junction inside the tree must be refused")
+	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
+		t.Fatalf("a junction inside the tree must be refused as a reparse point, got %v", err)
 	}
 	if changeTime(t, outside) != before {
 		t.Fatal("the junction target was rewritten")
+	}
+	// A refusal leaves the root owner-only but not yet inheriting, so the next call retries.
+	info, err := Lstat(directory)
+	if err != nil || info.(*Info).Inherits || info.Mode().Perm() != 0o700 {
+		t.Fatalf("a refused walk must leave the root owner-only and not inheriting: %v %v", info, err)
+	}
+}
+
+func wideDACL(t *testing.T, path string) {
+	t.Helper()
+	me, _ := CurrentSID()
+	// Explicit and protected, so it never takes ACEs from the parent and only a walk can fix it.
+	setDACL(t, path, "D:P(A;;FA;;;WD)(A;;FA;;;"+me.String()+")", true)
+	if info, err := Lstat(path); err != nil || info.Mode().Perm()&0o077 == 0 {
+		t.Fatalf("%s must be wide: %v %v", path, info, err)
+	}
+}
+
+func TestProtectDirectoryRetriesAfterAPartialFailure(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	directory := filepath.Join(root, "state")
+	for _, path := range []string{outside, directory, filepath.Join(directory, "sub")} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, nested := filepath.Join(directory, "a"), filepath.Join(directory, "sub", "b")
+	for _, path := range []string{file, nested} {
+		if err := os.WriteFile(path, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wideDACL(t, path)
+	}
+	junction := filepath.Join(directory, "link")
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", junction, outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, output)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := ProtectDirectory(directory); err == nil {
+			t.Fatalf("attempt %d: the walk must still refuse the junction, not skip as already protected", attempt)
+		}
+	}
+	if err := os.Remove(junction); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]fs.FileMode{directory: 0o700, file: 0o600, filepath.Join(directory, "sub"): 0o700, nested: 0o600} {
+		if info, err := Lstat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s is not owner-only after the retry: %v %v", path, info, err)
+		}
+	}
+	if info, err := Lstat(directory); err != nil || !info.(*Info).Inherits {
+		t.Fatalf("a finished walk must leave the root inheriting: %v %v", info, err)
+	}
+}
+
+func TestProtectDirectoryHandlesSocketsInTheTree(t *testing.T) {
+	root, err := os.MkdirTemp("", "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	if err = os.Mkdir(filepath.Join(root, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(root, "run", "s.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	listener.Close() // The socket file outlives its listener, as the daemon's does.
+	wideDACL(t, socket)
+	if err = ProtectDirectory(root); err != nil {
+		t.Fatalf("a socket file in the tree must be protected like a file: %v", err)
+	}
+	if info, err := Lstat(socket); err != nil || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the socket must stay a socket and become owner-only: %v %v", info, err)
+	}
+}
+
+func TestProtectDirectoryRefusesAHardLinkedFile(t *testing.T) {
+	root := t.TempDir()
+	directory := filepath.Join(root, "state")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.WriteFile(outside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(directory, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProtectDirectory(directory); err == nil {
+		t.Fatal("a file with a second link must be refused, not rewritten for the other name")
+	}
+}
+
+func TestProtectDirectoryFixesChildrenWithAnExplicitDACL(t *testing.T) {
+	directory := t.TempDir()
+	child := filepath.Join(directory, "child")
+	if err := os.WriteFile(child, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wideDACL(t, child)
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := Lstat(child); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("a child with its own wide DACL is only fixed by the walk: %v %v", info, err)
+	}
+}
+
+func TestProtectDirectorySkipLeavesDescendantsAlone(t *testing.T) {
+	directory := t.TempDir()
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(directory, "child")
+	if err := os.WriteFile(child, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wideDACL(t, child)
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := Lstat(child); err != nil || info.Mode().Perm()&0o077 == 0 {
+		t.Fatalf("the skip path must not walk the tree: %v %v", info, err)
+	}
+}
+
+// enablePrivilege turns on a privilege the elevated hosted runner token holds disabled.
+func enablePrivilege(t *testing.T, name string) bool {
+	t.Helper()
+	var luid windows.LUID
+	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr(name), &luid); err != nil {
+		t.Logf("looking up %s: %v", name, err)
+		return false
+	}
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
+		t.Logf("opening the token: %v", err)
+		return false
+	}
+	defer token.Close()
+	privileges := windows.Tokenprivileges{PrivilegeCount: 1}
+	privileges.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: windows.SE_PRIVILEGE_ENABLED}
+	if err := windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil); err != nil || windows.GetLastError() != nil {
+		t.Logf("enabling %s: %v %v", name, err, windows.GetLastError())
+		return false
+	}
+	return true
+}
+
+func TestProtectDirectoryRefusesForeignOwners(t *testing.T) {
+	if !enablePrivilege(t, "SeRestorePrivilege") {
+		t.Skip("this token cannot assign another owner, so a foreign-owned entry cannot be made")
+	}
+	system, err := windows.StringToSid("S-1-5-18")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	child := filepath.Join(directory, "child")
+	if err = os.WriteFile(child, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = windows.SetNamedSecurityInfo(child, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, system, nil, nil, nil); err != nil {
+		t.Skipf("this token cannot assign another owner: %v", err)
+	}
+	if err = ProtectDirectory(directory); err == nil {
+		t.Fatal("an entry owned by another principal must be refused, not rewritten")
+	}
+}
+
+// An elevated administrator would otherwise own new test files as the Administrators group.
+func init() {
+	if err := PrivateDefaults(); err != nil {
+		panic(err)
 	}
 }
