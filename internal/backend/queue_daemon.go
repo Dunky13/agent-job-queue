@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 )
 
 type queueRequest struct {
@@ -340,6 +342,7 @@ func ServeQueue(g *Gate) error {
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	lifeline.Notify(stop)
 	defer signal.Stop(stop)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -891,12 +894,13 @@ func (d *queueDaemon) launch(j queueJob) error {
 	}
 	cmd := exec.Command(executable, "execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	cmd.Env = envList(d.g.ControlEnv)
-	ownProcessGroup(cmd)
+	ownWorkerGroup(cmd)
 	cmd.Stdout = log
 	cmd.Stderr = log
 	if e = cmd.Start(); e != nil {
 		return d.finish(j, 125)
 	}
+	trackWorkerGroup(cmd)
 	d.children[j.id] = cmd
 	d.emitTask("job.started", j.id, j.task, nil)
 	go func() {
@@ -1204,6 +1208,10 @@ func ExecuteAttempt(g *Gate, id int, value, attempt string) (code int, err error
 		return 125, e
 	}
 	defer s.close()
+	// Before the worker starts anything, so its command is born inside the group.
+	if e = joinWorkerGroup(); e != nil {
+		return 125, e
+	}
 	pgid := processGroup()
 	if pgid != os.Getpid() || pgid <= 1 {
 		return 125, errors.New("Worker requires its own process group")

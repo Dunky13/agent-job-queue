@@ -135,20 +135,11 @@ func defaultConfigDirectory(string) (string, error) {
 // platformEnvironment is the allowlisted helper environment; see winsec.Environment.
 func platformEnvironment() (map[string]string, error) { return winsec.Environment() }
 
-// shortcut: windows has no stop and continue signals, replace with job suspension in the Windows port
+// shortcut: Windows has no stop and continue signals, replace with job suspension when pausing a running job is supported
 const (
 	sigStop = syscall.Signal(0x13)
 	sigCont = syscall.Signal(0x12)
 )
-
-// shortcut: fail-closed stub, replace with Job Object membership in the Windows port
-func processGroup() int { return -1 }
-
-// shortcut: fail-closed stub, replace with TerminateProcess in the Windows port
-func signalProcess(pid int, signal syscall.Signal) error { return errWindows }
-
-// shortcut: fail-closed stub, replace with TerminateJobObject in the Windows port
-func signalProcessGroup(pgid int, signal syscall.Signal) error { return errWindows }
 
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
 func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }

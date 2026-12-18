@@ -75,45 +75,18 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 	return Object{"totalMemoryBytes": b.total, "availableMemoryBytes": min(b.total, memory.AvailPhys), "cpuCores": b.cores, "cpuTicks": []any{times.User, system, times.Idle, uint64(0)}, "memoryPressure": level, "swapUsedBytes": swap, "swapInBytes": pagesIn * pageSize, "swapOutBytes": pagesOut * pageSize, "diskFreeBytes": free, "machine": b.machine}, nil
 }
 
-// groupJob opens a worker's Job Object by the name its leader's PID and creation time give. The leader's
-// process handle stays open until the caller is done, so the PID cannot be reused meanwhile.
-func groupJob(pgid int) (*winproc.Job, *winproc.Process, error) {
-	leader, err := winproc.OpenProcess(pgid, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	birth, err := leader.Birth()
-	if err != nil {
-		leader.Close()
-		return nil, nil, err
-	}
-	name, err := winproc.WorkerJobName(pgid, birth)
-	if err != nil {
-		leader.Close()
-		return nil, nil, err
-	}
-	job, err := winproc.OpenWorkerJob(name)
-	if err != nil {
-		leader.Close()
-		return nil, nil, err
-	}
-	return job, leader, nil
-}
-
 func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
-	job, leader, err := groupJob(pgid)
+	group, err := holdGroup(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
-	defer leader.Close()
-	defer job.Close()
-	pids, err := job.PIDs()
+	pids, err := groupPIDs(pgid, group)
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
 	members := []Object{}
 	for _, pid := range pids {
-		member, ok, err := jobMember(job, pid)
+		member, ok, err := jobMember(group.job, pid)
 		if err != nil {
 			return nil, fmt.Errorf("Process resource identities are unavailable")
 		}
@@ -161,13 +134,11 @@ func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
 	if !process.Running() {
 		return nil, errResourceProcessExited
 	}
-	job, leader, err := groupJob(pgid)
+	group, err := holdGroup(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("A process resource identity is unavailable")
 	}
-	defer leader.Close()
-	defer job.Close()
-	member, err := process.InJob(job)
+	member, err := process.InJob(group.job)
 	if err != nil || !member {
 		return nil, fmt.Errorf("A process resource identity changed")
 	}

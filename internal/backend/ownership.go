@@ -68,7 +68,7 @@ func identityCensus(wording census.Wording) (census.Table, error) {
 }
 func groupMemberObjects(table census.Table, pgid int) []Object {
 	members := []Object{}
-	for _, process := range table.Group(pgid) {
+	for _, process := range groupProcesses(table, pgid) {
 		members = append(members, Object{"pid": process.PID, "birth": process.Birth})
 	}
 	return members
@@ -109,7 +109,7 @@ func processGroupStates(pgid int) ([]groupState, error) {
 		return nil, err
 	}
 	members := []groupState{}
-	for _, process := range table.Group(pgid) {
+	for _, process := range groupProcesses(table, pgid) {
 		members = append(members, groupState{process.PID, process.Birth, process.State})
 	}
 	return members, nil

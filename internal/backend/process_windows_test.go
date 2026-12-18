@@ -1,0 +1,487 @@
+//go:build windows
+
+package backend
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"golang.org/x/sys/windows"
+)
+
+func winUntil(t *testing.T, timeout time.Duration, what string, predicate func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if predicate() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s did not happen within %v", what, timeout)
+}
+
+func pidRunning(pid int) bool {
+	process, err := winproc.OpenProcess(pid, 0)
+	if err != nil {
+		return false
+	}
+	defer process.Close()
+	return process.Running()
+}
+
+func killPid(pid int) {
+	if process, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid)); err == nil {
+		_ = windows.TerminateProcess(process, 1)
+		_ = windows.CloseHandle(process)
+	}
+}
+
+// winQueue is a private daemon and its callers, with the test binary as agent-heavy.
+type winQueue struct {
+	t           *testing.T
+	root, exe   string
+	marks       string
+	environment []string
+	gate        *Gate
+	log         *os.File
+	mu          sync.Mutex
+	processes   []*exec.Cmd
+}
+
+// copyExecutable makes a copy of the test binary the daemon can run from and the test can rename.
+func copyExecutable(t *testing.T, dir, name string) string {
+	t.Helper()
+	source, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err = os.WriteFile(path, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func newWinQueue(t *testing.T) *winQueue {
+	t.Helper()
+	// A short path keeps the socket under the 108-byte AF_UNIX limit.
+	root, err := os.MkdirTemp("", "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testGate(t)
+	g.State = filepath.Join(root, "state")
+	g.Config = filepath.Join(root, "config.yml")
+	g.Slot = filepath.Join(root, "slot")
+	g.Jobs = filepath.Join(g.State, "jobs")
+	g.Receipts = filepath.Join(g.State, "receipts")
+	g.Metadata = filepath.Join(g.State, "metadata")
+	g.Cancelled = filepath.Join(g.State, "cancelled")
+	if err = g.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{}
+	for key, value := range envMap() {
+		if !strings.HasPrefix(key, "AGENT_HEAVY_") && !strings.HasPrefix(key, "PUEUE_") {
+			environment[key] = value
+		}
+	}
+	environment["AGENT_HEAVY_CONFIG"] = g.Config
+	environment["AGENT_HEAVY_STATE"] = g.State
+	environment["AGENT_HEAVY_LEGACY_SLOT"] = g.Slot
+	g.ControlEnv = environment
+	log, err := os.Create(filepath.Join(root, "daemon.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &winQueue{t: t, root: root, exe: exe, marks: filepath.Join(root, "marks"), environment: envList(environment), gate: g, log: log}
+	if err = os.MkdirAll(q.marks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(q.close)
+	return q
+}
+
+func (q *winQueue) close() {
+	snapshot, _ := q.gate.Snapshot()
+	for key, raw := range obj(snapshot["tasks"]) {
+		if id, err := strconv.Atoi(key); err == nil {
+			if name, _, _ := TaskStatus(obj(raw)); name != "Done" {
+				_ = Cancel(q.gate, id)
+			}
+		}
+	}
+	if pid := readPid(filepath.Join(q.marks, "started")); pid > 0 {
+		killPid(pid)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, cmd := range q.processes {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}
+	if q.t.Failed() {
+		body, _ := os.ReadFile(filepath.Join(q.root, "daemon.log"))
+		q.t.Logf("daemon log:\n%s", body)
+		entries, _ := os.ReadDir(q.gate.Jobs)
+		for _, entry := range entries {
+			body, _ = os.ReadFile(filepath.Join(q.gate.Jobs, entry.Name()))
+			q.t.Logf("job log %s:\n%s", entry.Name(), body)
+		}
+	}
+	_ = q.log.Close()
+	_ = os.RemoveAll(q.root)
+}
+
+func readPid(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	return pid
+}
+
+func (q *winQueue) track(cmd *exec.Cmd) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.processes = append(q.processes, cmd)
+}
+
+// startDaemon starts the daemon from exe and waits until it answers.
+func (q *winQueue) startDaemon(exe string, attributes *syscall.SysProcAttr) *exec.Cmd {
+	q.t.Helper()
+	cmd := exec.Command(exe, "daemon")
+	cmd.Env = q.environment
+	cmd.Stdout, cmd.Stderr = q.log, q.log
+	cmd.SysProcAttr = attributes
+	if err := cmd.Start(); err != nil {
+		q.t.Fatal(err)
+	}
+	q.track(cmd)
+	q.waitDaemon()
+	return cmd
+}
+
+func (q *winQueue) waitDaemon() {
+	q.t.Helper()
+	winUntil(q.t, 15*time.Second, "the daemon answering", func() bool { _, err := q.gate.Snapshot(); return err == nil })
+}
+
+type winClient struct {
+	cmd  *exec.Cmd
+	out  bytes.Buffer
+	done chan error
+}
+
+// run submits a queued command, as `agent-heavy run -- argv`.
+func (q *winQueue) run(argv ...string) *winClient {
+	q.t.Helper()
+	client := &winClient{done: make(chan error, 1)}
+	client.cmd = exec.Command(q.exe, append([]string{"run", "--"}, argv...)...)
+	client.cmd.Env = q.environment
+	client.cmd.Dir = q.root
+	client.cmd.Stdout, client.cmd.Stderr = &client.out, &client.out
+	if err := client.cmd.Start(); err != nil {
+		q.t.Fatal(err)
+	}
+	q.track(client.cmd)
+	go func() { client.done <- client.cmd.Wait() }()
+	return client
+}
+
+func (q *winQueue) hold(mode ...string) *winClient {
+	return q.run(append([]string{q.exe, "fixture-hold", q.marks}, mode...)...)
+}
+
+func (q *winQueue) waitStarted() int {
+	q.t.Helper()
+	var pid int
+	winUntil(q.t, 30*time.Second, "the queued command starting", func() bool { pid = readPid(filepath.Join(q.marks, "started")); return pid > 0 })
+	return pid
+}
+
+func (q *winQueue) onlyTask() int {
+	q.t.Helper()
+	id := -1
+	winUntil(q.t, 15*time.Second, "the queue job", func() bool {
+		snapshot, err := q.gate.Snapshot()
+		if err != nil || len(obj(snapshot["tasks"])) != 1 {
+			return false
+		}
+		for key := range obj(snapshot["tasks"]) {
+			id, _ = strconv.Atoi(key)
+		}
+		return true
+	})
+	return id
+}
+
+func (q *winQueue) waitDone(id int) {
+	q.t.Helper()
+	winUntil(q.t, 40*time.Second, "the queue job finishing", func() bool {
+		task, err := q.gate.Task(id)
+		if err != nil || task == nil {
+			return false
+		}
+		name, _, _ := TaskStatus(task)
+		return name == "Done"
+	})
+}
+
+func (q *winQueue) cancel(id int) {
+	q.t.Helper()
+	if err := Cancel(q.gate, id); err != nil {
+		q.t.Fatal(err)
+	}
+}
+
+func (q *winQueue) mark(name string) bool {
+	_, err := os.Stat(filepath.Join(q.marks, name))
+	return err == nil
+}
+
+// CTRL_BREAK reaches the running command through the worker's hidden console, so a command that handles
+// it ends in order.
+func TestWindowsQueueCancelDeliversTheBreakToTheRunningCommand(t *testing.T) {
+	q := newWinQueue(t)
+	q.startDaemon(q.exe, nil)
+	q.hold()
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	q.cancel(id)
+	winUntil(t, 20*time.Second, "the command receiving CTRL_BREAK", func() bool { return q.mark("interrupted") })
+	q.waitDone(id)
+	winUntil(t, 10*time.Second, "the command exiting", func() bool { return !pidRunning(pid) })
+}
+
+// A command that ignores the break is ended by terminating the worker's Job Object after the grace period.
+func TestWindowsQueueCancelTerminatesACommandThatIgnoresTheBreak(t *testing.T) {
+	q := newWinQueue(t)
+	q.startDaemon(q.exe, nil)
+	q.hold("stubborn")
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	q.cancel(id)
+	winUntil(t, 40*time.Second, "the Job Object termination", func() bool { return !pidRunning(pid) })
+	if q.mark("interrupted") {
+		t.Fatal("a command that swallows the break exited in order")
+	}
+	q.waitDone(id)
+}
+
+// A restarted daemon re-adopts a running queue job from its record (PID, creation time, named Job Object)
+// and cancels it, though the daemon's image was renamed meanwhile, as the installer does.
+func TestWindowsQueueReadoptedJobIsCancelledAfterRestartAndImageRename(t *testing.T) {
+	q := newWinQueue(t)
+	old := copyExecutable(t, q.root, "queue-old.exe")
+	q.exe = old
+	first := q.startDaemon(old, nil)
+	q.hold()
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	renamed := filepath.Join(q.root, "queue-new.exe")
+	if err := os.Rename(old, renamed); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = first.Process.Wait()
+	if !pidRunning(pid) {
+		t.Fatal("the queue job did not survive its daemon")
+	}
+	q.startDaemon(renamed, nil)
+	q.cancel(id)
+	winUntil(t, 20*time.Second, "the re-adopted command receiving CTRL_BREAK", func() bool { return q.mark("interrupted") })
+	q.waitDone(id)
+	winUntil(t, 10*time.Second, "the command exiting", func() bool { return !pidRunning(pid) })
+}
+
+// A daemon inside a Job Object that forbids breakaway (a terminal or IDE) starts, tracks and cancels a worker.
+func TestWindowsQueueDaemonInAJobWithoutBreakawayStartsTracksAndCancelsAWorker(t *testing.T) {
+	q := newWinQueue(t)
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = windows.CloseHandle(job) })
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		t.Fatal(err)
+	}
+	daemon := q.startDaemon(q.exe, nil)
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(daemon.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	// The daemon starts nothing until a job arrives, so it is inside before it spawns a worker.
+	if err = windows.AssignProcessToJobObject(job, process); err != nil {
+		t.Fatal(err)
+	}
+	q.hold()
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	q.cancel(id)
+	winUntil(t, 20*time.Second, "the command receiving CTRL_BREAK", func() bool { return q.mark("interrupted") })
+	q.waitDone(id)
+	winUntil(t, 10*time.Second, "the command exiting", func() bool { return !pidRunning(pid) })
+}
+
+// The queue job keeps running after the test parent standing in for the app, which holds the lifeline and
+// the helpers' Job Object, is killed, and the daemon, its helper, ends.
+func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
+	q := newWinQueue(t)
+	app := exec.Command(q.exe, "fixture-app", q.exe)
+	app.Env = q.environment
+	out, err := app.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.Start(); err != nil {
+		t.Fatal(err)
+	}
+	q.track(app)
+	var line [64]byte
+	n, err := out.Read(line[:])
+	if err != nil {
+		t.Fatalf("the app said nothing: %v", err)
+	}
+	daemonPID, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(string(line[:n]), "daemon")))
+	if err != nil {
+		t.Fatalf("the app said %q", line[:n])
+	}
+	q.waitDaemon()
+	q.hold()
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	if err = app.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	winUntil(t, 20*time.Second, "the helper ending with the app", func() bool { return !pidRunning(daemonPID) })
+	if !pidRunning(pid) {
+		t.Fatal("the queue job died with the app")
+	}
+	q.startDaemon(q.exe, nil)
+	q.cancel(id)
+	winUntil(t, 20*time.Second, "the command receiving CTRL_BREAK", func() bool { return q.mark("interrupted") })
+	q.waitDone(id)
+}
+
+// A helper whose lifeline closes shuts down through its ordinary path, so its exit status is 0 and not an abrupt end.
+func TestWindowsQueueDaemonShutsDownInOrderWhenItsLifelineCloses(t *testing.T) {
+	q := newWinQueue(t)
+	daemon := exec.Command(q.exe, "daemon")
+	daemon.Env = q.environment
+	daemon.Stdout, daemon.Stderr = q.log, q.log
+	parent, err := lifeline.Attach(daemon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = daemon.Start(); err != nil {
+		t.Fatal(err)
+	}
+	parent.Started()
+	q.track(daemon)
+	q.waitDaemon()
+	parent.Close()
+	done := make(chan error, 1)
+	go func() { done <- daemon.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the daemon ended abruptly: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the daemon did not end when its lifeline closed")
+	}
+}
+
+// A command a queued job runs may create a process with CREATE_BREAKAWAY_FROM_JOB.
+func TestWindowsQueueRunsACommandThatBreaksAwayFromItsJob(t *testing.T) {
+	q := newWinQueue(t)
+	q.startDaemon(q.exe, nil)
+	client := q.run(q.exe, "fixture-breakaway")
+	select {
+	case err := <-client.done:
+		if err != nil || !strings.Contains(client.out.String(), "breakaway-ok") {
+			t.Fatalf("the command did not run: %v %q", err, client.out.String())
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("the command did not finish")
+	}
+}
+
+// A worker that cannot join its own group does not run the command; the error says why.
+func TestWindowsWorkerThatCannotJoinItsGroupRefusesTheQueueJob(t *testing.T) {
+	g, _ := edgeQueueStore(t)
+	original := joinWorkerGroup
+	defer func() { joinWorkerGroup = original }()
+	joinWorkerGroup = func() error { return errors.New("The queue job was refused: cannot join the worker Job Object") }
+	code, err := ExecuteAttempt(g, 1, strings.Repeat("a", 32), strings.Repeat("b", 32))
+	if code != 125 || err == nil || !strings.Contains(err.Error(), "cannot join the worker Job Object") {
+		t.Fatalf("code %d, %v", code, err)
+	}
+}
+
+// A recorded identity is a PID with its creation time: a PID that now has another creation time is refused.
+func TestWindowsGroupIdentityRefusesAReusedProcessId(t *testing.T) {
+	worker := exec.Command(os.Args[0], "fixture-worker")
+	stdin, err := worker.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := worker.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = worker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close(); _ = worker.Wait() }()
+	var line [32]byte
+	n, err := out.Read(line[:])
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(line[:n])))
+	if err != nil || convErr != nil {
+		t.Fatalf("the worker said %q", line[:n])
+	}
+	boot, err := BootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	birth, err := winproc.Birth(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := func(recorded string) Object {
+		return Object{"pgid": pid, "pid": pid, "boot_uuid": boot, "members": []Object{{"pid": pid, "birth": recorded}}}
+	}
+	if owned, err := VerifyGroupIdentity(marker(birth)); err != nil || !owned {
+		t.Fatalf("the recorded process was not recognised: %v %v", owned, err)
+	}
+	if owned, err := VerifyGroupIdentity(marker("Mon Jan 2 15:04:05.0000000 2006")); owned || err == nil {
+		t.Fatalf("a PID with another creation time was accepted: %v %v", owned, err)
+	}
+}

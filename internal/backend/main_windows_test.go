@@ -4,18 +4,116 @@ package backend
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"golang.org/x/sys/windows"
 )
 
-// TestMain turns the test binary into the helper processes the Windows tests start.
+// TestMain makes the test binary the agent-heavy program and the commands queued jobs run, as the Unix
+// harness does: the daemon starts its workers from os.Executable, which is this binary.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "fixture-monitor" {
-		os.Exit(fixtureMonitor())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "fixture-monitor":
+			os.Exit(fixtureMonitor())
+		case "fixture-hold":
+			os.Exit(fixtureHold(os.Args[2], len(os.Args) > 3 && os.Args[3] == "stubborn"))
+		case "fixture-breakaway":
+			os.Exit(fixtureBreakaway())
+		case "fixture-worker":
+			os.Exit(fixtureWorker())
+		case "fixture-wait":
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
+		case "fixture-app":
+			os.Exit(fixtureApp(os.Args[2]))
+		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "ctrl-break":
+			os.Exit(Main(os.Args[1:]))
+		}
 	}
 	os.Exit(m.Run())
+}
+
+// fixtureHold is a queued command: it records that it started, then waits for a break. A cooperative one
+// records the break and exits; a stubborn one swallows it, so only termination ends it.
+func fixtureHold(dir string, stubborn bool) int {
+	interrupts := make(chan os.Signal, 8)
+	signal.Notify(interrupts, os.Interrupt)
+	if err := os.WriteFile(filepath.Join(dir, "started"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		return 3
+	}
+	<-interrupts
+	for stubborn {
+		<-interrupts
+	}
+	_ = os.WriteFile(filepath.Join(dir, "interrupted"), nil, 0o600)
+	return 0
+}
+
+// fixtureBreakaway is a build tool that creates a process with CREATE_BREAKAWAY_FROM_JOB.
+func fixtureBreakaway() int {
+	exe, err := os.Executable()
+	if err != nil {
+		return 3
+	}
+	child := exec.Command(exe, "fixture-wait")
+	holds, err := child.StdinPipe()
+	if err != nil {
+		return 3
+	}
+	child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_BREAKAWAY_FROM_JOB}
+	if err = child.Start(); err != nil {
+		fmt.Println("breakaway-failed", err)
+		return 4
+	}
+	_ = holds.Close()
+	_ = child.Wait()
+	fmt.Println("breakaway-ok")
+	return 0
+}
+
+// fixtureApp stands in for the menu bar app: it joins a kill-on-close Job Object that allows breakaway,
+// holds the lifeline, and starts the daemon as its helper.
+func fixtureApp(exe string) int {
+	if _, err := winproc.JoinKillOnClose(); err != nil {
+		fmt.Println("app error", err)
+		return 1
+	}
+	daemon := exec.Command(exe, "daemon")
+	parent, err := lifeline.Attach(daemon)
+	if err != nil {
+		fmt.Println("app error", err)
+		return 1
+	}
+	if err = daemon.Start(); err != nil {
+		fmt.Println("app error", err)
+		return 1
+	}
+	parent.Started()
+	fmt.Println("daemon", daemon.Process.Pid)
+	time.Sleep(10 * time.Minute)
+	return 0
+}
+
+// fixtureWorker is a queue worker's group membership alone: it joins its Job Object and waits to be told to end.
+func fixtureWorker() int {
+	if err := joinWorkerGroup(); err != nil {
+		fmt.Println("error", err)
+		return 3
+	}
+	fmt.Println(os.Getpid())
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return 0
 }
 
 // fixtureMonitor joins its own worker Job Object, as a worker does, and samples its resource group.

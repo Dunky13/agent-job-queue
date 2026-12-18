@@ -7,11 +7,14 @@ package backend
 
 import (
 	"errors"
-	"github.com/Dunky13/agent-job-queue/internal/paths"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"syscall"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 type openKind int
@@ -195,4 +198,23 @@ func setPrivateUmask() { syscall.Umask(0o077) }
 func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {
 	cpu := float64(usage.Utime.Sec) + float64(usage.Utime.Usec)/1e6 + float64(usage.Stime.Sec) + float64(usage.Stime.Usec)/1e6
 	return cpu, maxrssBytes(int64(usage.Maxrss), runtime.GOOS), nil
+}
+
+// groupProcesses returns a process group's members from a census.
+func groupProcesses(table census.Table, pgid int) []census.Process { return table.Group(pgid) }
+
+// ownWorkerGroup starts a queue worker in a process group of its own.
+func ownWorkerGroup(cmd *exec.Cmd) { ownProcessGroup(cmd) }
+
+// trackWorkerGroup has nothing to hold on Unix: a process group is the kernel's.
+func trackWorkerGroup(*exec.Cmd) {}
+
+// joinWorkerGroup is the worker's own group on Windows, where a Job Object is not inherited from a
+// process group. A Unix worker already leads its group from birth.
+func joinWorkerGroup() error { return nil }
+
+// ctrlBreakMain is the Windows console helper; it has no Unix form.
+func ctrlBreakMain([]string) int {
+	fmt.Fprintln(os.Stderr, "agent-heavy: ctrl-break is only available on Windows")
+	return exitUsage
 }
