@@ -13,9 +13,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 // Object retains the versioned JSON shape shared with existing installations.
@@ -27,6 +30,17 @@ const ToolPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 const MaxParallel = 8
 
 var overrides = []string{"AGENT_HEAVY_CONFIG", "AGENT_HEAVY_STATE", "AGENT_HEAVY_LEGACY_SLOT"}
+
+// controlEnvironmentNames is the per-platform allowlist of variables the queue
+// passes to the commands it starts itself. A desktop session does not inherit a
+// terminal's profile, so Linux also keeps the session variables tools there need.
+func controlEnvironmentNames() []string {
+	names := []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"}
+	if runtime.GOOS == "linux" {
+		names = append(names, "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS")
+	}
+	return names
+}
 
 func obj(value any) Object { result, _ := value.(map[string]any); return result }
 func list(value any) []any {
@@ -274,18 +288,20 @@ type Gate struct {
 }
 
 func NewGate() (*Gate, error) {
-	home, err := os.UserHomeDir()
+	state, err := paths.State()
 	if err != nil {
 		return nil, err
 	}
-	state := envDefault("AGENT_HEAVY_STATE", filepath.Join(home, ".local/state/agent-heavy"))
-	g := &Gate{Config: envDefault("AGENT_HEAVY_CONFIG", filepath.Join(home, ".config/agent-heavy/pueue.yml")), State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
+	config, err := paths.ConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	g := &Gate{Config: config, State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
 	g.Jobs = filepath.Join(state, "jobs")
 	g.Receipts = filepath.Join(state, "receipts")
 	g.Cancelled = filepath.Join(state, "cancelled")
 	g.Metadata = filepath.Join(state, "metadata")
-	names := append([]string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"}, overrides...)
-	for _, name := range names {
+	for _, name := range append(controlEnvironmentNames(), overrides...) {
 		if value, ok := os.LookupEnv(name); ok {
 			g.ControlEnv[name] = value
 		}
@@ -317,10 +333,38 @@ func LeaseSlot(state string) (string, error) {
 	return value, nil
 }
 func (g *Gate) Prepare() error {
-	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "resource-usage"), filepath.Join(g.State, "run"), filepath.Join(g.State, "logs")} {
+	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "resource-usage"), filepath.Join(g.State, "logs")} {
 		if err := privateDirectory(path); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// prepareSocketDirectory makes the socket's directory. On Linux that is
+// /run/user/<uid>/agent-heavy, and /run/user/<uid> must already exist: the
+// login manager owns it, so without it the daemon fails visibly instead of
+// binding somewhere clients would not look.
+func prepareSocketDirectory(state string) error {
+	directory := paths.SocketDirectory(state)
+	if paths.UsesRuntimeDirectory(state) {
+		if err := requireRuntimeParent(filepath.Dir(directory)); err != nil {
+			return err
+		}
+	}
+	return privateDirectory(directory)
+}
+
+func requireRuntimeParent(parent string) error {
+	info, err := os.Lstat(parent)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("The per-user runtime directory %s does not exist; start Agent Queue from a login session of this user", parent)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("Unsafe per-user runtime directory: %s", parent)
 	}
 	return nil
 }

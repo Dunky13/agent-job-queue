@@ -29,6 +29,7 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
 	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -58,13 +59,18 @@ type remotePaths struct {
 }
 
 func newPaths() (remotePaths, error) {
-	home, err := os.UserHomeDir()
+	home, err := paths.Home()
 	if err != nil {
 		return remotePaths{}, err
 	}
 	p := remotePaths{testing: os.Getenv("AGENT_REMOTE_TEST_MODE") == "1", installTesting: os.Getenv("AGENT_QUEUE_INSTALL_TEST_MODE") == "1", home: home}
-	p.state = filepath.Join(home, ".local/state/agent-heavy/remote")
-	p.config = filepath.Join(home, ".config/agent-heavy/remote.json")
+	location, err := paths.Load()
+	if err != nil && !p.testing {
+		return remotePaths{}, err
+	}
+	// Test mode names its own directories and needs no record.
+	p.state = filepath.Join(location.State, "remote")
+	p.config = filepath.Join(location.Config, "remote.json")
 	p.plist = filepath.Join(home, "Library/LaunchAgents", label+".plist")
 	if p.testing {
 		if value := os.Getenv("AGENT_REMOTE_STATE"); value != "" {
@@ -281,7 +287,7 @@ func newController(p remotePaths, ctx context.Context) *controller {
 }
 
 func controlEnvironment(testing bool) []string {
-	home, _ := os.UserHomeDir()
+	home, _ := paths.Home()
 	path := toolPath
 	if testing {
 		path = fixtureToolPath
@@ -398,6 +404,14 @@ func (c *controller) processBirth(pid int) (string, error) {
 	if pid <= 1 {
 		return "", nil
 	}
+	if runtime.GOOS == "linux" {
+		return procBirth(pid)
+	}
+	return c.psBirth(pid)
+}
+
+// psBirth reads one process's birth from ps's text, for platforms without /proc.
+func (c *controller) psBirth(pid int) (string, error) {
 	// macOS ps refuses the whole command for a PID it could never assign, so a
 	// corrupt record must read as exited rather than as a failed listing.
 	if runtime.GOOS == "darwin" && pid > darwinMaxPID {
@@ -794,7 +808,11 @@ func (c *controller) enable() error {
 	}
 	if c.p.managedApp != "" {
 		if !c.installMigration {
-			pending := filepath.Join(c.p.home, ".local/share/agent-heavy/install-in-progress.json")
+			data, err := paths.DataFor(c.p.home)
+			if err != nil {
+				return fmt.Errorf("Cannot verify completed installation before enabling phone access: %w", err)
+			}
+			pending := filepath.Join(data, "install-in-progress.json")
 			if _, err := appservices.ReadFile(c.p.home, pending, 16384, false); err == nil {
 				return errors.New("Installation is incomplete; finish the installer before enabling phone access")
 			} else if !errors.Is(err, os.ErrNotExist) {

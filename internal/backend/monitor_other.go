@@ -1,4 +1,4 @@
-//go:build !darwin || !cgo
+//go:build (!darwin || !cgo) && !linux
 
 package backend
 
@@ -13,3 +13,5 @@ func processFootprint(int) (int64, bool) { return 0, false }
 func processPath(int) string { return "" }
 
 func responsiblePID(int) int { return 0 }
+
+func processApp(int) string { return "" }

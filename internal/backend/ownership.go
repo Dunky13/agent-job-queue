@@ -60,11 +60,7 @@ func BootIdentity() (string, error) {
 // identityCensus is the backend's complete process table. A rejected listing is
 // an error in the caller's words, so no caller can read it as an exited process.
 func identityCensus(wording census.Wording) (census.Table, error) {
-	output, err := identityCommand("/bin/ps", "-axo", census.Columns)
-	if err != nil {
-		return nil, err
-	}
-	table, err := census.Parse(output, census.Self())
+	table, err := platformCensus(census.Self())
 	if err != nil {
 		return nil, wording.Of(err)
 	}

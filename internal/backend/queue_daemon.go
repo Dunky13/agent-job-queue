@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 type queueRequest struct {
@@ -33,7 +35,7 @@ type queueResponse struct {
 	ErrorCode string `json:"errorCode,omitempty"`
 }
 
-func queueSocket(g *Gate) string { return filepath.Join(g.State, "run", "queue.sock") }
+func queueSocket(g *Gate) string { return filepath.Join(paths.SocketDirectory(g.State), "queue.sock") }
 func safeQueueSocket(path string) error {
 	for _, directory := range []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
 		info, e := os.Lstat(directory)
@@ -249,6 +251,9 @@ func newQueueDaemon(g *Gate, store *queueStore) *queueDaemon {
 
 func ServeQueue(g *Gate) error {
 	if e := g.Prepare(); e != nil {
+		return e
+	}
+	if e := prepareSocketDirectory(g.State); e != nil {
 		return e
 	}
 	unlock, e := LockPrivate(g, "queue-daemon.lock")

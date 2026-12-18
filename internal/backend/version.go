@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"howett.net/plist"
 )
 
@@ -75,7 +76,10 @@ func isPrintableValue(value any) bool {
 
 func installedVersionReport(root, app string) (Object, error) {
 	if root == "" {
-		root = filepath.Join(integrationHome(), ".local/share/agent-heavy")
+		var err error
+		if root, err = paths.DataFor(integrationHome()); err != nil {
+			return nil, err
+		}
 	}
 	if app == "" {
 		var err error
@@ -102,7 +106,11 @@ func registeredAppPath() (string, error) {
 	if managed, err := appservices.Load(home); err != nil {
 		return "", err
 	} else if managed != nil {
-		if err := requireCompleteInstallation(filepath.Join(home, ".local/share/agent-heavy")); err != nil {
+		data, err := paths.DataFor(home)
+		if err != nil {
+			return "", err
+		}
+		if err := requireCompleteInstallation(data); err != nil {
 			return "", err
 		}
 		if err := appservices.ValidateApp(home, managed.App); err != nil {

@@ -26,7 +26,7 @@ func TestMain(m *testing.M) {
 			os.Exit(fixtureSuperviseHelpers(os.Args[2], os.Args[3:]...))
 		case fixturePhoneService:
 			os.Exit(fixtureHoldPhoneService(os.Args[2]))
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install":
+		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "setup":
 			os.Exit(Main(os.Args[1:]))
 		}
 	}

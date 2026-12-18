@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 // An update restart keeps running jobs: the app drains intake, the daemon
@@ -34,11 +35,11 @@ func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-r
 // installedBuild is this daemon's own build number from the completed installation's
 // identity, or 0 when it is unknown (an untracked build or unreadable metadata).
 func installedBuild() int {
-	home, err := os.UserHomeDir()
+	data, err := paths.Data()
 	if err != nil {
 		return 0
 	}
-	info, err := installReadInfo(filepath.Join(home, ".local/share/agent-heavy/build-info.json"))
+	info, err := installReadInfo(filepath.Join(data, "build-info.json"))
 	if err != nil || info.Build == nil {
 		return 0
 	}
