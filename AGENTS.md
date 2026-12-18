@@ -1,6 +1,6 @@
 # Agent guide
 
-Keep the app, CLI, installer, and dashboard portable across Apple Silicon and Intel Macs. Do not commit local state, certificates, credentials, private logs, or machine-specific checkout paths. The menu bar app owns the queue processes: it starts and supervises the queue daemon, resource scheduler and phone-access service as its own children and stops them when the app exits for any reason (quit, crash or force quit). Preserve fail-closed process ownership checks, including the daemon's own lifetime locks, which still refuse a duplicate instance. Tests use temporary private daemons and simulated dashboard jobs.
+Keep the app, CLI, installer, and dashboard portable across Apple Silicon and Intel Macs. Do not commit local state, certificates, credentials, private logs, or machine-specific checkout paths. The menu bar app owns the queue processes through one helper, `agent-heavy supervise`, which it starts with a lifeline: `supervise` starts and supervises the queue daemon, resource scheduler and phone-access service and stops them when the app exits for any reason (quit, crash or force quit); queue jobs keep running. The app and `supervise` refuse to launch a binary whose build on disk changed (the update gate runs first). Preserve fail-closed process ownership checks, including the daemon's own lifetime locks, which still refuse a duplicate instance. Tests use temporary private daemons and simulated dashboard jobs.
 
 Run the applicable commands documented in CONTRIBUTING.md. Resource-intensive local validation follows the operator's shared queue policy. CI runs on separate hosted machines.
 
@@ -28,12 +28,12 @@ The code keeps older names where the product vocabulary in [GLOSSARY.md](GLOSSAR
 ## Where code lives
 
 - `cmd/`: the entry points: `agent-heavy` (CLI and queue daemon), `agent-remote` (phone access server), `queue-preview` (fixture dashboard) and release tools.
-- `internal/backend`: queue daemon, scheduler, learning store and CLI.
+- `internal/backend`: queue daemon, scheduler, learning store and CLI, including `supervise`, the update gate (`update-gate`) and `setup next`.
 - `internal/wire`: the typed JSON of the status and learning APIs.
 - `internal/remote`: phone access server. `remote/static`: its dashboard, including `schema.mjs`.
 - `internal/preview`: a fake queue that serves the dashboard with simulated data.
 - `internal/queueorder`: the lane reorder planner shared by the queue daemon and the preview.
-- `native/`: the menu bar app in Swift, one directory per area: `Shell` (app delegate, main window, supervisor), `Components` (shared tokens and views), `Client`, `Queue`, `Learning`, `System`, `Settings`, `MenuBar`, `Setup`, `Updates`, `Assist` and `Reporting` (crash and problem reports). `native/tests/fixtures`: Go-generated API fixtures, plus the hand-made `crash-report.ips` with a fake identity.
+- `native/`: the menu bar app in Swift, one directory per area: `Shell` (app delegate, main window, the client of `supervise`), `Components` (shared tokens and views), `Client`, `Queue`, `Learning`, `System`, `Settings`, `MenuBar`, `Setup`, `Updates`, `Assist` and `Reporting` (crash and problem reports). `native/tests/fixtures`: Go-generated API fixtures, plus the hand-made `crash-report.ips` with a fake identity.
 - `internal/paths`: where state, data and configuration live (the Linux `paths.json` record, the daemon socket directory) and the one private-file reader.
 - `internal/census`, `internal/lifeline`: process identity and lifetime checks that keep fail-closed ownership. `internal/winproc`: the Windows process model (creation-time identity, Job Objects, the breakaway query, console cancellation, boot identity, host counters).
 - `internal/buildinfo`, `internal/selfexec`: the build linked into each binary, and self-spawns that run the running image on Linux (ADR 0014, decision 9).
