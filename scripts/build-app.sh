@@ -30,7 +30,7 @@ for architecture in arm64 x86_64; do
     (cd "$root" && GOOS=darwin GOARCH="$goarch" CGO_ENABLED=1 CC="$(xcrun --find clang)" SDKROOT="$sdk" \
       CGO_CFLAGS="-arch $architecture -isysroot \"$sdk\" -mmacosx-version-min=15.0" \
       CGO_LDFLAGS="-arch $architecture -isysroot \"$sdk\" -mmacosx-version-min=15.0" \
-      go build -p 2 -trimpath -ldflags='-s -w' -o "$work/$command-$architecture" "./cmd/$command")
+      go build -p 2 -trimpath -ldflags="-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$bundle_build" -o "$work/$command-$architecture" "./cmd/$command")
   done
 done
 # Helpers run from the bundle itself: launchd starts them through BundleProgram

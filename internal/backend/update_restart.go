@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
@@ -31,9 +33,14 @@ const minimumAdoptableBuild = 390
 
 func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-restart.json") }
 
-// installedBuild is this daemon's own build number from the completed installation's
+// installedBuild is this daemon's own build number: the image's on Linux, else from the completed installation's
 // identity, or 0 when it is unknown (an untracked build or unreadable metadata).
 func installedBuild(g *Gate) int {
+	// A package upgrade replaces build-info.json under a running Linux daemon, so the
+	// build linked into its own image is what it runs (ADR 0014, decision 9). An untracked build has none.
+	if own := buildinfo.Number(); runtime.GOOS == "linux" && own > 0 {
+		return own
+	}
 	if g.Data == "" {
 		return 0
 	}
