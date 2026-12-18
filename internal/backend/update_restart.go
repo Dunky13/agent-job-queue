@@ -111,7 +111,7 @@ func (d *queueDaemon) prepareRestart(session string) (Object, error) {
 		// Without a known build nothing could adopt: the restart takes today's paused path.
 		return Object{"ready": true, "adoptable": false}, nil
 	}
-	identity, e := queueDaemonIdentity()
+	identity, e := d.lockedDaemonIdentity()
 	if e != nil {
 		return nil, e
 	}

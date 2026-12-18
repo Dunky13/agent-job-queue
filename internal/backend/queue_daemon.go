@@ -183,10 +183,21 @@ type queueDaemon struct {
 	hooks      *hookRunner
 	ownerAlive map[int]bool
 	finished   map[int]bool
+	bootMu     sync.Mutex
+	bootFlight sync.Mutex // serialises resolveBoot; never held with d.mu
 	boot       string
-	now        func() time.Time
-	reported   map[int]bool
-	logOutput  io.Writer
+	bootFn     func() (string, error) // nil means BootIdentity
+	identity   queueProcessIdentity   // guarded by bootMu; zero until known
+	// serving is set once the daemon answers requests. From then on nothing under
+	// mu runs a command: requests gather first (queue_preflight.go).
+	serving     bool
+	pre         *queuePre // the running request's gathered results, under mu
+	rowVerdicts map[verdictKey]groupVerdict
+	// afterGather runs between a request's gather and its lock; tests land a change there.
+	afterGather func()
+	now         func() time.Time
+	reported    map[int]bool
+	logOutput   io.Writer
 	// restartUntil is set from prepare-restart until cancel or timeout; dispatch is paused meanwhile.
 	restartUntil time.Time
 	// restartSession names the prepare call that armed the restart; cancelledSession the one a cancel ended,
@@ -307,6 +318,7 @@ func ServeQueue(g *Gate) error {
 	defer os.Remove(path)
 	d := newQueueDaemon(g, store)
 	defer d.hooks.wait()
+	d.serving = true
 	if e = d.recover(); e != nil {
 		return e
 	}
@@ -344,9 +356,7 @@ func ServeQueue(g *Gate) error {
 					e = errors.New("Unsupported queue protocol")
 				}
 				if e == nil {
-					d.mu.Lock()
-					result, e = d.control(req.Operation, req.Payload)
-					d.mu.Unlock()
+					result, e = d.serveControl(req.Operation, req.Payload)
 				}
 				response := queueResponse{Version: 1, Result: result}
 				if e != nil {
@@ -363,15 +373,19 @@ func ServeQueue(g *Gate) error {
 		owners := time.NewTicker(leaseOwnerCheckInterval)
 		defer owners.Stop()
 		reported := time.Time{}
+		report := func(e error) {
+			if e != nil && time.Since(reported) > time.Minute {
+				fmt.Fprintln(os.Stderr, "agent-heavy daemon:", e)
+				reported = time.Now()
+			}
+		}
+		report(d.ownerCheck()) // resolves boot identity at once, off the serving path
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-owners.C:
-				if e := d.checkLeaseOwners(); e != nil && time.Since(reported) > time.Minute {
-					fmt.Fprintln(os.Stderr, "agent-heavy daemon:", e)
-					reported = time.Now()
-				}
+				report(d.ownerCheck())
 			}
 		}
 	}()
@@ -399,7 +413,9 @@ func ServeQueue(g *Gate) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			verdicts := d.verifyRows() // before d.mu: ps for rows adopted after a restart
 			d.mu.Lock()
+			d.rowVerdicts = verdicts
 			e = d.tick()
 			if e == nil && resuming {
 				resuming = false
@@ -491,6 +507,9 @@ func (d *queueDaemon) markCancelled(j queueJob) error {
 }
 
 func (d *queueDaemon) control(op string, p Object) (Object, error) {
+	if d.serving {
+		return d.controlOnce(op, p) // serveControl retries, gathering again each time
+	}
 	for range 8 {
 		value, e := d.controlOnce(op, p)
 		if !errors.Is(e, errQueueChanged) {
@@ -894,7 +913,7 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	if j.worker == nil {
 		return nil
 	}
-	owned, e := VerifyGroupIdentity(j.worker)
+	owned, e := d.workerVerdict(j)
 	if errors.Is(e, errGroupOwnershipUnverified) {
 		// j can be stale: the worker may have finished and exited since it was read,
 		// leaving a descendant its record does not name. Nothing is signalled either way.
@@ -987,7 +1006,13 @@ func (d *queueDaemon) tick() error {
 			corrupted := queueJobAgreement(j) != nil
 			owned, unverified := false, error(nil)
 			if !corrupted || j.worker != nil {
-				owned, unverified = VerifyGroupIdentity(j.worker)
+				verdict, known := d.rowVerdict(j)
+				if !known {
+					// Verified outside the lock for the next tick; nothing is decided yet.
+					occupy(j)
+					continue
+				}
+				owned, unverified = verdict.owned, verdict.err
 			}
 			if errors.Is(unverified, errGroupOwnershipUnverified) && !corrupted {
 				// The snapshot can be older than the worker's exit; the next tick sees its outcome.
