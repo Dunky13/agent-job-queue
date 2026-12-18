@@ -52,7 +52,7 @@ test("accepts optional scheduler telemetry and typed job resources without inven
   assert.equal(snapshotSchema.parse(snapshot).scheduler, undefined);
   assert.equal(snapshotSchema.parse(snapshot).jobs[0].resources, undefined);
   const value = { ...snapshot, scheduler: { mode: "fixed", available: true, reason: "Learning",
-    updatedAt: snapshot.updatedAt, host, notes: [], brakeState, summary: "Fixed · Resource monitoring active" }, jobs: [{ ...job, resources }] };
+    updatedAt: snapshot.updatedAt, host, pressure: { tone: "positive", word: "Pressure normal" }, notes: [], brakeState, summary: "Fixed · Resource monitoring active" }, jobs: [{ ...job, resources }] };
   assert.deepEqual(snapshotSchema.parse(value), value);
   assert.equal(snapshotSchema.safeParse({ ...value, scheduler: { ...value.scheduler, mode: "auto" } }).success, false);
   assert.equal(snapshotSchema.safeParse({ ...value, scheduler: { ...value.scheduler, host: { ...host, availableMemoryBytes: -1 } } }).success, false);
@@ -91,7 +91,7 @@ test("every job and queue fixture carries the controller's words, tones and acti
       for (const [name, action] of Object.entries(item.actions)) {
         assert.equal(!action.visible || action.enabled, true, `${item.id} ${name}`);
         assert.equal(action.enabled, action.reason === undefined, `${item.id} ${name}`);
-        if (name === "start" || name === "cancel") assert.ok(action.confirm, `${item.id} ${name}`);
+        if (name === "start" || name === "cancel") assert.equal(Boolean(action.confirm), item.list !== "finished", `${item.id} ${name}`);
       }
     }
   }
@@ -109,7 +109,7 @@ test("learning schemas accept bounded numeric evidence and reject malformed prof
   const { profileCatalogSchema, profileDetailSchema } = await import("./schema.mjs");
   const profile = { id: "a".repeat(64), label: "Browser tests", memberCount: 1, variantCount: 1,
     successCount: 5, incompleteCount: 1, peakMemoryBytes: 1610612736, peakCpuCores: 1.5,
-    lastRunAt: 1792404000, memoryFloorBytes: null, cpuFloorCores: 2 };
+    lastRunAt: 1792404000, memoryFloorBytes: null, cpuFloorCores: 2, confidenceText: "Unknown confidence", confidenceTone: "neutral" };
   const { rules } = fixture("learning-catalog.json");
   const controller = { revision: 4, controllerAppliedRevision: null, controllerStatus: "Pending next fresh pass", controllerText: "Waiting for the controller to apply these corrections. Active jobs continue." };
   const catalog = { ...controller, profiles: [profile], total: 1, offset: 0, limit: 100, rules };
@@ -154,7 +154,7 @@ test("learning schemas accept project grouping and still read older daemons", as
   const { rules } = fixture("learning-catalog.json");
   const controller = { controllerAppliedRevision: 3, controllerStatus: "Current", controllerText: "Controller has applied these corrections.", rules };
   const profile = { id: "a".repeat(64), label: "Browser tests", memberCount: 1, variantCount: 1, successCount: 1, incompleteCount: 0,
-    peakMemoryBytes: 1, peakCpuCores: 1, lastRunAt: 1, memoryFloorBytes: null, cpuFloorCores: null };
+    peakMemoryBytes: 1, peakCpuCores: 1, lastRunAt: 1, memoryFloorBytes: null, cpuFloorCores: null, confidenceText: "Unknown confidence", confidenceTone: "neutral" };
   const catalog = { ...controller, revision: 3, total: 2, offset: 0, limit: 100, profiles: [profile, { ...profile, project: "agent-queue", operation: "browser-tests" }] };
   assert.deepEqual(profileCatalogSchema.parse(catalog), catalog);
   for (const invalid of [{ project: "" }, { operation: "" }, { operation: 5 }]) {
@@ -219,4 +219,18 @@ test("the generated over-headroom notice fills completely", () => {
   }
   const { scheduler } = golden;
   assert.equal(snapshotSchema.safeParse({ ...golden, scheduler: { ...scheduler, overHeadroomValues: undefined } }).success, !scheduler.overHeadroomText);
+});
+
+// A measured host always comes with its pressure word, and an unfinished job with its confirmations.
+test("the dashboard refuses a host without its pressure and an unfinished job without its confirmations", () => {
+  const withHost = golden.scheduler;
+  assert.ok(withHost.host && withHost.pressure);
+  assert.equal(snapshotSchema.safeParse({ ...golden, scheduler: omit(withHost, "pressure") }).success, false);
+  assert.equal(snapshotSchema.safeParse({ ...golden, scheduler: { ...omit(withHost, "pressure"), host: null } }).success, true);
+  const [first, ...rest] = golden.jobs;
+  const bare = { ...first.actions, start: omit(first.actions.start, "confirm") };
+  assert.notEqual(first.list, "finished");
+  assert.equal(snapshotSchema.safeParse({ ...golden, jobs: [{ ...first, actions: bare }, ...rest] }).success, false);
+  const done = golden.jobs.find((candidate) => candidate.list === "finished");
+  if (done) assert.equal(done.actions.start.confirm, undefined);
 });

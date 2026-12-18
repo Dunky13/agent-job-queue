@@ -123,7 +123,7 @@ struct HostMeters: View {
             }
             .font(.caption.monospacedDigit()).foregroundStyle(Theme.secondary).lineLimit(1)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([host.summary, scheduler.hogs?.first.map(topAppText), scheduler.reason]
+            .accessibilityLabel([host.summary(pressure: scheduler.pressure?.word), scheduler.hogs?.first.map(topAppText), scheduler.reason]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
         }
     }

@@ -182,6 +182,11 @@ func withoutAddedTags(t *testing.T, data []byte) []byte {
 		// Only the confident and pending captures have runs on the controller's Mac.
 		drop(entry, "confidence", `"unknown"`, `"low"`)
 		drop(entry, "significantFeatures", `[]`)
+		// The policy words added after the capture; policy's tests hold them.
+		if object, ok := entry.(map[string]any); ok {
+			delete(object, "confidenceText")
+			delete(object, "confidenceTone")
+		}
 	}
 	rows := func(key string) []any { list, _ := value[key].([]any); return list }
 	drop(value, "significance", `[]`)

@@ -19,6 +19,9 @@ struct LearningProfile: Codable, Identifiable, Equatable, Sendable {
     var operation: String? = nil
     var tool: String? = nil
     var confidence: String? = nil
+    /// The confidence as a word in its tone, as the controller words it.
+    var confidenceText: String? = nil
+    var confidenceTone: QueueTone? = nil
     var significantFeatures: [String]? = nil
 }
 

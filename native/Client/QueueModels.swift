@@ -96,22 +96,6 @@ struct JobActions: Codable, Sendable, Equatable {
     let last: ActionState
     let next: ActionState
     let start: ActionState
-
-    init(cancel: ActionState, last: ActionState, next: ActionState, start: ActionState) {
-        self.cancel = cancel; self.last = last; self.next = next; self.start = start
-    }
-
-    /// Start and Cancel always carry their confirmation, so one opened before the job changed keeps its words.
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        cancel = try values.decode(ActionState.self, forKey: .cancel)
-        last = try values.decode(ActionState.self, forKey: .last)
-        next = try values.decode(ActionState.self, forKey: .next)
-        start = try values.decode(ActionState.self, forKey: .start)
-        guard cancel.confirm != nil, start.confirm != nil else {
-            throw DecodingError.dataCorruptedError(forKey: .start, in: values, debugDescription: "Start and Cancel carry their confirmation")
-        }
-    }
 }
 
 struct ActionChoice<Value: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
@@ -125,6 +109,23 @@ struct ChoiceActionState<Value: Codable & Sendable & Equatable>: Codable, Sendab
     let enabled: Bool
     let visible: Bool
     var reason: String? = nil
+
+    init(choices: [ActionChoice<Value>], enabled: Bool, visible: Bool, reason: String? = nil) {
+        self.choices = choices; self.enabled = enabled; self.visible = visible; self.reason = reason
+    }
+
+    /// A refused action always says why, as for any other control.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        choices = try values.decode([ActionChoice<Value>].self, forKey: .choices)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        visible = try values.decode(Bool.self, forKey: .visible)
+        reason = try values.decodeIfPresent(String.self, forKey: .reason)
+        guard enabled || reason?.isEmpty == false else {
+            throw DecodingError.dataCorruptedError(forKey: .reason, in: values, debugDescription: "A refused action carries its reason")
+        }
+    }
+
     /// Whether `value` may be chosen now.
     func allows(_ value: Value) -> Bool { enabled && choices.contains { $0.value == value && $0.enabled } }
 }
@@ -194,7 +195,7 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     /// What the capacity meters mark as kept free; nil while the host is unmeasured.
     var headroom: SchedulerHeadroom? = nil
     /// The swap brake in words, and the memory pressure as a word in its tone.
-    var brakeState: SchedulerBrakeState? = nil
+    var brakeState = SchedulerBrakeState(detail: "", tone: .neutral, word: "")
     var pressure: SchedulerPressure? = nil
     /// The mode and whether the resource monitoring is active.
     var summary: String = ""
@@ -221,14 +222,17 @@ struct QueueScheduler: Codable, Sendable, Equatable {
             throw DecodingError.dataCorruptedError(forKey: .overHeadroomValues, in: values, debugDescription: "The over-headroom notice and its numbers come together")
         }
         headroom = try values.decodeIfPresent(SchedulerHeadroom.self, forKey: .headroom)
-        brakeState = try values.decodeIfPresent(SchedulerBrakeState.self, forKey: .brakeState)
+        brakeState = try values.decode(SchedulerBrakeState.self, forKey: .brakeState)
         pressure = try values.decodeIfPresent(SchedulerPressure.self, forKey: .pressure)
+        guard host == nil || pressure != nil else {
+            throw DecodingError.dataCorruptedError(forKey: .pressure, in: values, debugDescription: "A measured host comes with its pressure word")
+        }
         summary = try values.decode(String.self, forKey: .summary)
     }
     init(mode: SchedulingMode, available: Bool, reason: String, updatedAt: String?, host: HostResources?, hogs: [ResourceHog]? = nil,
          brake: QueueBrake? = nil, floorOverHeadroom: Bool? = nil, overHeadroom: OverHeadroom? = nil, notes: [SchedulerNote] = [],
          overHeadroomText: String? = nil, overHeadroomValues: OverHeadroomValues? = nil, headroom: SchedulerHeadroom? = nil,
-         brakeState: SchedulerBrakeState? = nil, pressure: SchedulerPressure? = nil, summary: String = "") {
+         brakeState: SchedulerBrakeState = SchedulerBrakeState(detail: "", tone: .neutral, word: ""), pressure: SchedulerPressure? = nil, summary: String = "") {
         self.mode = mode; self.available = available; self.reason = reason; self.updatedAt = updatedAt; self.host = host; self.hogs = hogs
         self.brake = brake; self.floorOverHeadroom = floorOverHeadroom; self.overHeadroom = overHeadroom; self.notes = notes
         self.overHeadroomText = overHeadroomText; self.overHeadroomValues = overHeadroomValues; self.headroom = headroom
@@ -356,8 +360,9 @@ struct HostResources: Codable, Sendable, Equatable {
         lhs.swapOutBytesPerSecond == rhs.swapOutBytesPerSecond && lhs.diskFreeBytes == rhs.diskFreeBytes &&
         lhs.machine == rhs.machine && lhs.complete == rhs.complete
     }
-    var summary: String {
-        "Memory pressure \(memoryPressure) · \(resourceBytes(availableMemoryBytes)) available · CPU \(cpuLoad(cpuBusyCores, of: cpuCores))\(complete == false ? " · Collecting rates" : "")"
+    /// The meters in words for VoiceOver; `pressure` is the controller's memory pressure word.
+    func summary(pressure: String?) -> String {
+        "\(pressure ?? "Pressure unknown") · \(resourceBytes(availableMemoryBytes)) available · CPU \(cpuLoad(cpuBusyCores, of: cpuCores))\(complete == false ? " · Collecting rates" : "")"
     }
 }
 
@@ -481,4 +486,20 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
 /// A duration such as "4m 35s".
 func durationText(_ seconds: TimeInterval) -> String {
     Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+}
+
+extension QueueSnapshot {
+    /// Start and Cancel carry their confirmation on every unfinished job, so a panel opened on it keeps its words.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        updatedAt = try values.decode(String.self, forKey: .updatedAt)
+        queue = try values.decode(QueueSummary.self, forKey: .queue)
+        jobs = try values.decode([QueueJob].self, forKey: .jobs)
+        scheduler = try values.decodeIfPresent(QueueScheduler.self, forKey: .scheduler)
+        lanes = try values.decodeIfPresent([QueueLane].self, forKey: .lanes)
+        plugins = try values.decodeIfPresent([QueuePlugin].self, forKey: .plugins)
+        for job in jobs where job.list != .finished && (job.actions.start.confirm == nil || job.actions.cancel.confirm == nil) {
+            throw DecodingError.dataCorruptedError(forKey: .jobs, in: values, debugDescription: "Job \(job.id) carries its start and cancel confirmations")
+        }
+    }
 }

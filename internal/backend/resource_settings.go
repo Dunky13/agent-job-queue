@@ -50,7 +50,11 @@ func LoadResourceSettings(g *Gate) (ResourceSettings, error) {
 		return settings, nil
 	}
 	if err != nil {
-		return settings, err
+		// The message reaches the dashboard and agents: no path, no home directory.
+		if strings.HasPrefix(err.Error(), "Unsafe private job file") {
+			return settings, errors.New("The headroom settings file is not private")
+		}
+		return settings, errors.New("The headroom settings file cannot be read")
 	}
 	for key, raw := range value {
 		percent, ok := integer(raw)

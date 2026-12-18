@@ -581,5 +581,11 @@ func SystemMain(g *Gate, args []string, stdout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	return json.NewEncoder(stdout).Encode(wire.System{Advice: nameHogs(advice, hogs), Queue: snapshot.Queue, Scheduler: snapshot.Scheduler, Settings: settings.wire()})
+	return json.NewEncoder(stdout).Encode(wire.System{Advice: nameHogs(advice, hogs), Queue: withoutActions(snapshot.Queue), Scheduler: snapshot.Scheduler, Settings: settings.wire()})
+}
+
+// withoutActions leaves the dashboard's controls out of what an agent reads.
+func withoutActions(queue wire.Queue) wire.Queue {
+	queue.Actions = wire.QueueActions{}
+	return queue
 }

@@ -283,7 +283,8 @@ final class QueueFixture {
             variantCount: old.variantCount, successCount: old.successCount, incompleteCount: old.incompleteCount,
             peakMemoryBytes: old.peakMemoryBytes, peakCpuCores: old.peakCpuCores, lastRunAt: old.lastRunAt,
             memoryFloorBytes: old.memoryFloorBytes, cpuFloorCores: old.cpuFloorCores, project: old.project,
-            operation: old.operation, tool: old.tool, confidence: old.confidence, significantFeatures: old.significantFeatures)
+            operation: old.operation, tool: old.tool, confidence: old.confidence, confidenceText: old.confidenceText,
+            confidenceTone: old.confidenceTone, significantFeatures: old.significantFeatures)
         return LearningDetail(revision: sample.revision, profile: profile, members: members ?? sample.members,
             variants: sample.variants, runs: sample.runs,
             prediction: sample.prediction, predictionMachine: sample.predictionMachine, truncated: sample.truncated,
@@ -298,7 +299,8 @@ final class QueueFixture {
             LearningProfile(id: String(repeating: digit, count: 64), label: label, memberCount: 2, variantCount: 3,
                 successCount: runs, incompleteCount: 1, peakMemoryBytes: memory, peakCpuCores: cpu, lastRunAt: 1_790_000_000,
                 memoryFloorBytes: nil, cpuFloorCores: nil, project: project, operation: operation, tool: tool,
-                confidence: confidence, significantFeatures: significant)
+                confidence: confidence, confidenceText: "\(confidence.capitalized) confidence",
+                confidenceTone: confidence == "high" ? .positive : confidence == "low" ? .caution : .neutral, significantFeatures: significant)
         }
         return [previewDetail().profile,
             group("1", "Go race tests", project: "Sample service", operation: "race-tests", tool: "go", confidence: "medium",
@@ -349,7 +351,7 @@ final class QueueFixture {
         let profile = LearningProfile(id: String(repeating: "a", count: 64), label: "Web test suite", memberCount: 1,
             variantCount: 3, successCount: 18, incompleteCount: 2, peakMemoryBytes: 1_342_177_280,
             peakCpuCores: 1.6, lastRunAt: 1_790_000_000, memoryFloorBytes: 2_147_483_648, cpuFloorCores: nil,
-            project: "Sample project", operation: "tests", tool: "javascript", confidence: "low", significantFeatures: ["scope:all"])
+            project: "Sample project", operation: "tests", tool: "javascript", confidence: "low", confidenceText: "Low confidence", confidenceTone: .caution, significantFeatures: ["scope:all"])
         return LearningDetail(revision: 4, profile: profile,
             members: [LearningMember(family: family, label: "Web tests", project: "Sample project", executable: "npm",
                 measurements: LearningMeasurements(variantCount: 3, successCount: 18, incompleteCount: 2,

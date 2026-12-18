@@ -27,6 +27,8 @@ func ProfileConfidences() []string { return slices.Clone(profileConfidences) }
 // across.
 type Profile struct {
 	Confidence          string   `json:"confidence"`
+	ConfidenceText      string   `json:"confidenceText"`
+	ConfidenceTone      string   `json:"confidenceTone"`
 	CPUFloorCores       *float64 `json:"cpuFloorCores"`
 	ID                  string   `json:"id"`
 	IncompleteCount     int      `json:"incompleteCount"`

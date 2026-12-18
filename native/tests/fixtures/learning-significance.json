@@ -41,6 +41,8 @@
   "predictionMachine": "18c5bf43bbfc405bdc39c7816ec28f58d924e4572c150a99a1928be67db929d1",
   "profile": {
     "confidence": "low",
+    "confidenceText": "Low confidence",
+    "confidenceTone": "caution",
     "cpuFloorCores": null,
     "id": "11186adb5849555f168b8fe74f688d3e276c592f2943f2d51f90b897d4c87c38",
     "incompleteCount": 0,

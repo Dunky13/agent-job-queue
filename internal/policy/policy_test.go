@@ -101,8 +101,8 @@ func TestJobActionsAlwaysConfirmStartAndCancel(t *testing.T) {
 	if a := JobActions(running, jobs); a.Start.Enabled || a.Start.Reason != startUnavailable || a.Start.Confirm == nil || a.Cancel.Confirm.Body == "" || a.Next.Enabled {
 		t.Errorf("running: %+v", a)
 	}
-	// A job that finished while its confirmation was open: the words stay, the reason says why not.
-	if a := JobActions(finished, jobs); a.Cancel.Enabled || a.Cancel.Visible || a.Cancel.Reason != cancelUnavailable || a.Cancel.Confirm == nil || a.Start.Confirm == nil {
+	// A finished job has no confirmation to open.
+	if a := JobActions(finished, jobs); a.Cancel.Enabled || a.Cancel.Visible || a.Cancel.Reason != cancelUnavailable || a.Cancel.Confirm != nil || a.Start.Confirm != nil {
 		t.Errorf("finished: %+v", a)
 	}
 	if a := JobActions(job(4, "held", lease), jobs); a.Cancel.Confirm.Body != "This ends the lease or its request. No process is stopped." {
@@ -498,5 +498,22 @@ func TestOverHeadroomTemplateUsesKnownNames(t *testing.T) {
 		if strings.ContainsAny(rest, "{}") {
 			t.Errorf("%s: %q names something the values do not fill", over, template)
 		}
+	}
+}
+
+func TestConfidenceWordsAndUnicodePhase(t *testing.T) {
+	for confidence, want := range map[string][2]string{"high": {"High confidence", wire.TonePositive}, "low": {"Low confidence", wire.ToneCaution},
+		"medium": {"Medium confidence", wire.ToneNeutral}, "unknown": {"Unknown confidence", wire.ToneNeutral}} {
+		got := confidenceWords(wire.Profile{Confidence: confidence})
+		if got.ConfidenceText != want[0] || got.ConfidenceTone != want[1] {
+			t.Errorf("%s: %+v", confidence, got)
+		}
+	}
+	catalog := Catalog(wire.Catalog{Profiles: []wire.Profile{{Confidence: "high"}}})
+	if catalog.Profiles[0].ConfidenceText != "High confidence" || Detail(wire.Detail{Profile: wire.Profile{Confidence: "low"}}).Profile.ConfidenceTone != wire.ToneCaution {
+		t.Error("catalog and detail carry the confidence words")
+	}
+	if got := PhaseText(job(1, "queued", func(j *wire.Job) { j.Phase = "écoute des_ressources" })); got != "Écoute des ressources" {
+		t.Errorf("%q", got)
 	}
 }

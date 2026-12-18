@@ -172,10 +172,25 @@ func Rules() wire.LearningRules {
 	}
 }
 
+// confidenceWords is a profile's confidence as a word in its tone: "High confidence".
+func confidenceWords(profile wire.Profile) wire.Profile {
+	profile.ConfidenceText, profile.ConfidenceTone = capitalized(profile.Confidence)+" confidence", wire.ToneNeutral
+	switch profile.Confidence {
+	case "high":
+		profile.ConfidenceTone = wire.TonePositive
+	case "low":
+		profile.ConfidenceTone = wire.ToneCaution
+	}
+	return profile
+}
+
 // Catalog fills the policy fields of a catalog page.
 func Catalog(catalog wire.Catalog) wire.Catalog {
 	catalog.ControllerText = ControllerText(catalog.Revision, catalog.ControllerAppliedRevision, catalog.ControllerStatus)
 	catalog.Rules = Rules()
+	for index, profile := range catalog.Profiles {
+		catalog.Profiles[index] = confidenceWords(profile)
+	}
 	return catalog
 }
 
@@ -183,5 +198,6 @@ func Catalog(catalog wire.Catalog) wire.Catalog {
 func Detail(detail wire.Detail) wire.Detail {
 	detail.ControllerText = ControllerText(detail.Revision, detail.ControllerAppliedRevision, detail.ControllerStatus)
 	detail.Rules = Rules()
+	detail.Profile = confidenceWords(detail.Profile)
 	return detail
 }

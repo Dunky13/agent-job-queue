@@ -33,7 +33,7 @@ actor StatusFixture {
               let scheduler = snapshot.scheduler else { throw ClientError.message("Invalid fixture command") }
         if mode == .adaptive && !scheduler.available { throw ClientError.message("Resource sampler unavailable") }
         snapshot.scheduler = QueueScheduler(mode: mode, available: scheduler.available,
-            reason: scheduler.reason, updatedAt: scheduler.updatedAt, host: scheduler.host)
+            reason: scheduler.reason, updatedAt: scheduler.updatedAt, host: scheduler.host, brakeState: scheduler.brakeState, pressure: scheduler.pressure)
         // The controller reports what may be chosen next: the other mode, as its own fixtures do.
         snapshot.queue.actions.scheduling = try Golden.queue(mode == .adaptive ? "olderController" : "empty").actions.scheduling
         data = try JSONEncoder().encode(snapshot)
@@ -429,17 +429,18 @@ struct RefreshTests {
             host: HostResources(sampledAt: 1792404000, totalMemoryBytes: 17_179_869_184,
                 availableMemoryBytes: 4_294_967_296, cpuCores: 8, cpuBusyCores: 2.5,
                 memoryPressure: "warning", swapUsedBytes: 1_073_741_824, swapInBytesPerSecond: 0,
-                swapOutBytesPerSecond: 0, diskFreeBytes: 21_474_836_480, machine: "arm64", complete: false))
+                swapOutBytesPerSecond: 0, diskFreeBytes: 21_474_836_480, machine: "arm64", complete: false),
+            pressure: SchedulerPressure(tone: .caution, word: "Pressure high"))
         let schedulingFixture = StatusFixture(try JSONEncoder().encode(telemetry))
         let scheduling = QueueStore(statusLoader: { try await schedulingFixture.load() },
             command: { try await schedulingFixture.command($0.arguments) })
         await scheduling.refresh()
-        try check(scheduling.snapshot?.scheduler?.host?.summary.contains("Collecting rates") == true,
+        try check(scheduling.snapshot?.scheduler?.host?.summary(pressure: nil).contains("Collecting rates") == true,
                   "Cold telemetry explicitly collects rates")
         var telemetryPublishes = 0
         let telemetrySubscription = scheduling.objectWillChange.sink { telemetryPublishes += 1 }
         telemetry.scheduler = QueueScheduler(mode: .fixed, available: true, reason: "Learning",
-            updatedAt: "2026-10-19T10:00:01Z", host: telemetry.scheduler?.host)
+            updatedAt: "2026-10-19T10:00:01Z", host: telemetry.scheduler?.host, pressure: telemetry.scheduler?.pressure)
         await schedulingFixture.set(try JSONEncoder().encode(telemetry))
         await scheduling.refresh()
         try check(telemetryPublishes == 0, "Scheduler acquisition timestamp alone does not republish unchanged data")

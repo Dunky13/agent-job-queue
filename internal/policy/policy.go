@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
@@ -173,9 +175,10 @@ func reorder(job wire.Job, jobs []wire.Job, front bool) wire.Action {
 }
 
 // JobActions computes what the operator may do with job among jobs, the
-// snapshot's whole list, which a lane's order needs. Start and Cancel always
-// carry their confirmation, so a surface that opened it before the job changed
-// still has its words; Enabled and Reason say whether it can proceed.
+// snapshot's whole list, which a lane's order needs. Start and Cancel carry their
+// confirmation on every unfinished job, whether or not the action is allowed
+// now, so a surface that opened it keeps its words; Enabled and Reason say
+// whether it can proceed.
 func JobActions(job wire.Job, jobs []wire.Job) wire.JobActions {
 	canStart := isWaiting(job.State) && job.CanStart
 	cancel := wire.Action{Enabled: job.CanCancel, Visible: job.CanCancel, Confirm: &wire.Confirm{
@@ -195,6 +198,10 @@ func JobActions(job wire.Job, jobs []wire.Job) wire.JobActions {
 		Body: "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order."}}
 	if !start.Enabled {
 		start.Reason = startUnavailable
+	}
+	// A finished job has no confirmation to open; one opened before it finished keeps its own words.
+	if List(job) == "finished" {
+		cancel.Confirm, start.Confirm = nil, nil
 	}
 	return wire.JobActions{Cancel: cancel, Last: reorder(job, jobs, false), Next: reorder(job, jobs, true), Start: start}
 }
@@ -301,7 +308,8 @@ func PhaseText(job wire.Job) string {
 	if phase == "" || strings.EqualFold(phase, strings.TrimSpace(strings.ReplaceAll(job.State, "_", " "))) {
 		return ""
 	}
-	return strings.ToUpper(phase[:1]) + phase[1:]
+	first, size := utf8.DecodeRuneInString(phase)
+	return string(unicode.ToUpper(first)) + phase[size:]
 }
 
 // waitDetail is why a waiting job has not started, in the admission's words.
@@ -510,7 +518,7 @@ func brakeState(scheduler wire.Scheduler) *wire.BrakeState {
 	case scheduler.Brake.Engaged:
 		return &wire.BrakeState{Word: "Holding extra jobs", Detail: scheduler.Brake.Reason, Tone: wire.ToneCaution}
 	}
-	return &wire.BrakeState{Word: "Not needed", Detail: "The Mac is not swapping, so Adaptive may add jobs.", Tone: wire.TonePositive}
+	return &wire.BrakeState{Word: "Not needed", Detail: "This computer is not swapping, so Adaptive may add jobs.", Tone: wire.TonePositive}
 }
 
 // pressure is the memory pressure as a word in its tone.

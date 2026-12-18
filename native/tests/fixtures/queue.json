@@ -287,12 +287,6 @@
     {
       "actions": {
         "cancel": {
-          "confirm": {
-            "action": "Cancel job",
-            "body": "This removes the waiting command before it starts.",
-            "decline": "Keep job",
-            "title": "Cancel this job?"
-          },
           "enabled": false,
           "reason": "This job is no longer available to cancel.",
           "visible": false
@@ -308,12 +302,6 @@
           "visible": false
         },
         "start": {
-          "confirm": {
-            "action": "Start now",
-            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
-            "decline": "Keep waiting",
-            "title": "Start this job now?"
-          },
           "enabled": false,
           "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
           "visible": false

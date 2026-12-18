@@ -47,9 +47,7 @@ const actionBase = z.object({
 // A refused action always says why.
 const refused = (action) => action.enabled || Boolean(action.reason);
 const actionSchema = actionBase.refine(refused);
-// Start and Cancel always carry their confirmation, so a sheet opened before the job changed keeps its words.
-const jobActionsSchema = z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, start: actionSchema })
-  .refine((actions) => Boolean(actions.cancel.confirm && actions.start.confirm));
+const jobActionsSchema = z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, start: actionSchema });
 const choicesSchema = (value) => z.array(z.object({ enabled: z.boolean(), label: z.string().min(1), value })).min(1).max(16);
 const choiceActionSchema = (value) => actionBase.extend({ choices: choicesSchema(value) }).refine(refused);
 // Lane and lease fields are optional: daemons that predate plugin lanes omit them.
@@ -73,7 +71,8 @@ export const jobSchema = z.object({
   position: integer.positive().nullable().optional(), queuedAt: timestamp.nullable().optional(),
   grantedAt: timestamp.nullable().optional(), renewedAt: timestamp.nullable().optional(),
   expiresAt: timestamp.nullable().optional(), reason: z.string().max(64).nullable().optional(),
-});
+// Start and Cancel carry their confirmation on every unfinished job, so a sheet opened on it keeps its words.
+}).refine((job) => job.list === "finished" || Boolean(job.actions.cancel.confirm && job.actions.start.confirm));
 export const laneSchema = z.object({
   name: laneNameSchema, label: z.string().min(1).max(40), plugin: laneNameSchema.nullable(),
   concurrency: integer.min(1), priority: integer.min(-100).max(100), sharesLimit: z.boolean(),
@@ -120,7 +119,8 @@ export const snapshotSchema = z.object({
     notes: z.array(z.object({ detail: z.string(), text: z.string().min(1) })).max(8),
     overHeadroomText: z.string().max(4096).optional(),
     overHeadroomValues: z.object({ cpuIdleShare: z.number(), memoryFreeBytes: integer.nonnegative(), memoryFreeShare: z.number() }).optional(), summary: z.string().min(1).max(256),
-  }).refine((scheduler) => (scheduler.overHeadroomText === undefined) === (scheduler.overHeadroomValues === undefined)).optional(),
+  // The over-headroom template and its numbers come together; a measured host has its pressure word.
+  }).refine((scheduler) => (scheduler.overHeadroomText === undefined) === (scheduler.overHeadroomValues === undefined) && (!scheduler.host || Boolean(scheduler.pressure))).optional(),
   lanes: z.array(laneSchema).max(512).optional(),
   plugins: z.array(pluginSchema).max(64).optional(),
 }).refine((snapshot) => new Set(snapshot.jobs.map((job) => job.id)).size === snapshot.jobs.length);
@@ -144,7 +144,7 @@ const profileSchema = z.object({
   cpuFloorCores: z.number().positive().nullable(),
   // Absent from daemons that predate project grouping.
   project: z.string().min(1).optional(), operation: operationSchema.optional(), tool: z.string().max(32).optional(),
-  confidence: z.literal(["unknown", "low", "medium", "high"]).optional(), significantFeatures: z.array(featureSchema).max(256).optional(),
+  confidence: z.literal(["unknown", "low", "medium", "high"]).optional(), confidenceText: z.string().min(1), confidenceTone: toneSchema, significantFeatures: z.array(featureSchema).max(256).optional(),
 });
 const controllerFields = {
   controllerAppliedRevision: integer.nonnegative().nullable(), controllerStatus: z.string().max(4096), controllerText: z.string().min(1).max(4096),

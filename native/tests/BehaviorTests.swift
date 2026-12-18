@@ -664,6 +664,15 @@ func checkPolicyDecoding(_ check: (Bool, String) throws -> Void) throws {
         queue["actions"] = actions
         object["queue"] = queue
     }, "A scheduling mode the app does not know is refused, not dropped")
+    try check(try refused { object in
+        var scheduler = object["scheduler"] as? [String: Any] ?? [:]
+        scheduler["pressure"] = nil
+        object["scheduler"] = scheduler
+    }, "A measured host without its pressure word is refused")
+    if let scheduler = snapshot.scheduler, let host = scheduler.host {
+        try check(host.summary(pressure: scheduler.pressure?.word).hasPrefix(scheduler.pressure?.word ?? "?"),
+                  "VoiceOver reads the controller's pressure word")
+    }
     let range = #"{"cpuError":"c","max":5,"memoryError":"m","min":50,"text":"t"}"#
     try check((try? JSONDecoder().decode(ResourceSettings.Range.self, from: Data(range.utf8))) == nil, "A headroom range that runs backwards is refused")
 }

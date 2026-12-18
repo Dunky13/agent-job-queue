@@ -1,5 +1,5 @@
 import { profileCatalogSchema, profileDetailSchema } from "./schema.mjs";
-import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet, estimateBasis } from "./ui.js";
+import { byId, el, toneClass, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet, estimateBasis } from "./ui.js";
 
 const gib = 1073741824;
 const PAGE = 100;
@@ -8,8 +8,8 @@ const when = (value) => dateTime(value * 1000);
 
 const message = (error) => error instanceof Error ? error.message : "The learning request could not be completed.";
 
-function confidenceWord(value = "unknown") {
-  return el("span", { class: value === "high" ? "green" : value === "low" ? "orange" : "secondary", text: `${capitalized(value)} confidence` });
+function confidenceWord(profile) {
+  return el("span", { class: toneClass(profile.confidenceTone) || "secondary", text: profile.confidenceText });
 }
 
 // Project, tool and operation, then each parameter that changes the cost.
@@ -95,7 +95,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
   function groupRow(profile) {
     const open = button(profile.label, () => navigate(`#learning/${profile.id}`), { class: "row-open" });
     return el("li", { class: "row" },
-      el("div", { class: "row-main" }, el("h3", {}, open), el("p", { class: "row-detail" }, confidenceWord(profile.confidence)), tags(profile),
+      el("div", { class: "row-main" }, el("h3", {}, open), el("p", { class: "row-detail" }, confidenceWord(profile)), tags(profile),
         el("p", { class: "row-detail", text: `${plural(profile.successCount, "run")} · ${profile.incompleteCount} incomplete · peak ${bytes(profile.peakMemoryBytes)} · ${cores(profile.peakCpuCores)}${profile.lastRunAt === null ? "" : ` · last run ${day(profile.lastRunAt * 1000)}`}` })),
       el("div", { class: "row-actions" }, mergeToggle({ kind: "group", id: profile.id, label: profile.label, group: profile.id }, state.catalog.revision)));
   }
@@ -243,7 +243,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       el("div", { class: "button-row" }, button("‹ Learning", () => navigate("#learning"), { class: "link" }),
         group && group.id !== profile.id && button(`Back to ${group.label}`, () => navigate(`#learning/${group.id}`), { class: "link" })),
       heading,
-      el("p", {}, confidenceWord(profile.confidence), ` · ${plural(profile.memberCount, "workload")} · ${plural(profile.variantCount, "variant")}`),
+      el("p", {}, confidenceWord(profile), ` · ${plural(profile.memberCount, "workload")} · ${plural(profile.variantCount, "variant")}`),
       tags(profile),
       el("p", { id: "profiles-controller", class: "secondary", role: "status", text: data.controllerText }),
       card("Estimate on this Mac", "",

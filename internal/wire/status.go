@@ -32,7 +32,7 @@ type Snapshot struct {
 // Mark the icon state, and PausedText the banner sentence while the queue is
 // paused.
 type Queue struct {
-	Actions         QueueActions `json:"actions"`
+	Actions         QueueActions `json:"actions,omitzero"`
 	ActiveText      string       `json:"activeText"`
 	DrainError      string       `json:"drainError,omitempty"`
 	DrainUntil      string       `json:"drainUntil,omitempty"`

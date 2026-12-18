@@ -61,15 +61,14 @@ struct SystemSection: View {
     }
 
     /// The swap brake's state in plain words.
-    @ViewBuilder private func swap(_ scheduler: QueueScheduler) -> some View {
-        if let state = scheduler.brakeState {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
-                Text("Swap brake").font(.callout.weight(.medium))
-                Text(state.word).font(.callout.weight(.medium)).foregroundStyle(state.tone.color)
-                Text(state.detail).font(.callout).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
+    private func swap(_ scheduler: QueueScheduler) -> some View {
+        let state = scheduler.brakeState
+        return HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
+            Text("Swap brake").font(.callout.weight(.medium))
+            Text(state.word).font(.callout.weight(.medium)).foregroundStyle(state.tone.color)
+            Text(state.detail).font(.callout).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var advice: some View {
