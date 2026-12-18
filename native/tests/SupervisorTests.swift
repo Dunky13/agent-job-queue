@@ -403,6 +403,7 @@ struct SupervisorTests {
             supervisor.start(.remote)
             _ = await eventually { spawner.count(.remote) == 1 }
             spawner.finish(.remote, .code(0))
+            try check(await eventually { supervisor.state(.remote).phase == .stopped }, "remote exit 0 stops it")
             await sleep(0.8)
             try check(spawner.count(.remote) == 1 && supervisor.state(.remote).phase == .stopped, "remote exit 0 means disabled; no restart")
             supervisor.start(.remote)
@@ -500,12 +501,13 @@ struct SupervisorTests {
             for _ in 0..<3 {
                 let before = serving.calls
                 try check(await eventually { clock.pending == 1 }, "adoption waits out the throttle before re-probing")
-                try check(serving.calls == before, "no probe happens before the throttle interval elapses")
+                try check(serving.calls == before && clock.requests.last == f.throttle,
+                          "the re-probe is scheduled exactly one throttle interval out")
                 clock.advance(f.throttle)
                 try check(await eventually { serving.calls == before + 1 }, "adoption is re-probed every throttle interval")
             }
             try check(spawner.count(.queue) == 0, "re-probing an adopted daemon never spawns another")
-            _ = await eventually { clock.pending == 1 }
+            try check(await eventually { clock.pending == 1 }, "adoption keeps a re-probe pending")
             serving.value = false
             clock.advance(f.throttle)
             _ = await eventually { spawner.count(.queue) == 1 }
@@ -744,8 +746,9 @@ struct SupervisorTests {
             try "older output\n".write(to: small, atomically: true, encoding: .utf8)
             let supervisor = f.real()
             supervisor.start()
-            _ = await eventually { f.runs("daemon").count == 1 && f.runs("scheduler").count == 1 && size(big) > 0 }
-            await sleep(0.2)
+            _ = await eventually { f.runs("daemon").count == 1 && f.runs("scheduler").count == 1 }
+            try check(await eventually { text(big).hasSuffix("hello from daemon\n") && text(small).hasSuffix("hello from scheduler\n") },
+                      "both helpers write their greeting")
             try check(size(big) < 1 << 20 && text(big).hasSuffix("hello from daemon\n") && mode(big) == 0o600, "an oversized log is truncated and made private")
             try check(text(small) == "older output\nhello from scheduler\n", "a small log is appended to")
             await supervisor.stopAll(grace: .seconds(2))
