@@ -352,6 +352,9 @@ jobs:
       - name: Go files, locks, sockets and paths on Windows
         shell: bash
         run: bash scripts/test-go-windows.sh '${{ matrix.scope }}'
+      - name: Boot identity when the clock is stepped, alone
+        shell: bash
+        run: bash scripts/test-go-windows-clock.sh '${{ matrix.scope }}'
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
