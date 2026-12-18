@@ -15,7 +15,7 @@ struct JobConfirmationPanel: View {
 
     private var starts: Bool { kind == .start }
     /// The controller's words for this confirmation.
-    private var confirm: ActionConfirm? { kind.confirm(for: job) }
+    private var confirm: ActionConfirm { kind.confirm(for: job) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,13 +24,13 @@ struct JobConfirmationPanel: View {
                     Image(systemName: starts ? "play.circle" : "stop.circle")
                         .font(.system(size: 34, weight: .regular)).foregroundStyle(starts ? Theme.orange : Theme.red)
                         .accessibilityHidden(true)
-                    Text(confirm?.title ?? "").font(.title2.weight(.semibold))
+                    Text(confirm.title).font(.title2.weight(.semibold))
                     VStack(alignment: .leading, spacing: 7) {
                         Text(job.name).font(.headline).textSelection(.enabled)
                         if !job.context.isEmpty { Text(job.context).font(.callout).foregroundStyle(Theme.secondary) }
                         Text("Job #\(job.id) · \(job.statusWord)").font(.caption).foregroundStyle(job.color)
                     }
-                    Text(confirm?.body ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text(confirm.body).font(.callout).fixedSize(horizontal: false, vertical: true)
                     if let unavailable {
                         Label(unavailable, systemImage: "info.circle").font(.callout).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -44,9 +44,9 @@ struct JobConfirmationPanel: View {
             Divider()
             HStack(spacing: 10) {
                 Spacer()
-                Button(confirm?.decline ?? "", action: onDecline).keyboardShortcut(.cancelAction)
+                Button(confirm.decline, action: onDecline).keyboardShortcut(.cancelAction)
                 // The destructive role does not colour a prominent button on macOS, so the tint does.
-                Button(confirm?.action ?? "", role: starts ? nil : .destructive, action: onConfirm).buttonStyle(.borderedProminent)
+                Button(confirm.action, role: starts ? nil : .destructive, action: onConfirm).buttonStyle(.borderedProminent)
                     .tint(starts ? Color.accentColor : Theme.destructiveFill)
                     .disabled(disabled || unavailable != nil)
                     .accessibilityIdentifier("confirm-\(kind.rawValue)-job")

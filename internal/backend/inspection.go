@@ -558,7 +558,11 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 		queue.DrainUntil = until.UTC().Format(time.RFC3339)
 	}
 	result := wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: queue, Jobs: all, Scheduler: &scheduler, Lanes: statusLaneList, Plugins: plugins}
-	policy.Apply(&result)
+	headroom, err := LoadResourceSettings(g)
+	if err != nil {
+		return wire.Snapshot{}, err
+	}
+	policy.Apply(&result, headroom.wire(), time.Now())
 	return result, nil
 }
 

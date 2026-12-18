@@ -52,6 +52,10 @@ enum QueueTone: String, Codable, Sendable {
     }
 }
 
+/// The glyph the controller names for a job, and the list it belongs to.
+enum JobIcon: String, Codable, CaseIterable, Sendable { case running, paused, waiting, failed, succeeded, stopped }
+enum JobList: String, Codable, Sendable { case running, waiting, finished }
+
 /// The queue's icon state the controller reports; `QueueBrand.Mark` draws it.
 enum QueueMarkName: String, Codable, Sendable { case idle, running, paused, draining, attention }
 
@@ -69,6 +73,22 @@ struct ActionState: Codable, Sendable, Equatable {
     let enabled: Bool
     var reason: String? = nil
     var confirm: ActionConfirm? = nil
+
+    init(visible: Bool, enabled: Bool, reason: String? = nil, confirm: ActionConfirm? = nil) {
+        self.visible = visible; self.enabled = enabled; self.reason = reason; self.confirm = confirm
+    }
+
+    /// A refused action always says why; a controller that does not is not understood.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        visible = try values.decode(Bool.self, forKey: .visible)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        reason = try values.decodeIfPresent(String.self, forKey: .reason)
+        confirm = try values.decodeIfPresent(ActionConfirm.self, forKey: .confirm)
+        guard enabled || reason?.isEmpty == false else {
+            throw DecodingError.dataCorruptedError(forKey: .reason, in: values, debugDescription: "A refused action carries its reason")
+        }
+    }
 }
 
 struct JobActions: Codable, Sendable, Equatable {
@@ -76,6 +96,22 @@ struct JobActions: Codable, Sendable, Equatable {
     let last: ActionState
     let next: ActionState
     let start: ActionState
+
+    init(cancel: ActionState, last: ActionState, next: ActionState, start: ActionState) {
+        self.cancel = cancel; self.last = last; self.next = next; self.start = start
+    }
+
+    /// Start and Cancel always carry their confirmation, so one opened before the job changed keeps its words.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        cancel = try values.decode(ActionState.self, forKey: .cancel)
+        last = try values.decode(ActionState.self, forKey: .last)
+        next = try values.decode(ActionState.self, forKey: .next)
+        start = try values.decode(ActionState.self, forKey: .start)
+        guard cancel.confirm != nil, start.confirm != nil else {
+            throw DecodingError.dataCorruptedError(forKey: .start, in: values, debugDescription: "Start and Cancel carry their confirmation")
+        }
+    }
 }
 
 struct ActionChoice<Value: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
@@ -105,7 +141,7 @@ struct QueueActionStates: Codable, Sendable, Equatable {
     let drain: DrainActionState
     let limit: ChoiceActionState<Int>
     let resume: ActionState
-    var scheduling: ChoiceActionState<String>
+    var scheduling: ChoiceActionState<SchedulingMode>
     let undrain: ActionState
 }
 
@@ -121,6 +157,8 @@ struct QueueSummary: Codable, Sendable, Equatable {
     let mark: QueueMarkName
     let activeText: String
     var pausedText: String? = nil
+    /// The jobs that failed in the last hour, leaving out the kills and stops a cancel causes.
+    let recentFailures: Int
     var actions: QueueActionStates
     // Absent from older daemons: the daemon paused the queue itself after an unclean restart.
     var pausedByRestart: Bool? = nil
@@ -147,24 +185,17 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     /// The resource the floor runs over while it does.
     enum OverHeadroom: String, Codable, Sendable { case memory, cpu, both }
     var overHeadroom: OverHeadroom? = nil
-    /// What the Queue header and the panel add to the status pill: the floor running over the headroom,
-    /// and, in adaptive mode, the swap brake holding back extra jobs.
-    var notes: [SchedulerNote] {
-        var result: [SchedulerNote] = []
-        if floorOverHeadroom == true {
-            result.append(SchedulerNote(text: "Over headroom", detail: "The jobs your parallel limit guarantees leave less than your headroom free. They keep running."))
-        }
-        if mode == .adaptive, let brake, brake.engaged {
-            result.append(SchedulerNote(text: "Swap brake", detail: brake.reason))
-        }
-        return result
-    }
-    var summary: String { "\(mode.rawValue.capitalized) · Resource monitoring \(available ? "active" : "unavailable")" }
+    /// What the Queue header and the panel add to the status pill, as the controller words them.
+    var notes: [SchedulerNote] = []
+    /// The over-headroom notice in numbers; nil while the floor leaves the headroom free.
+    var overHeadroomText: String? = nil
+    /// The mode and whether the resource monitoring is active.
+    var summary: String = ""
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
         // Acquisition timestamps do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
             && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom && lhs.overHeadroom == rhs.overHeadroom
-            && lhs.hogs == rhs.hogs
+            && lhs.hogs == rhs.hogs && lhs.notes == rhs.notes && lhs.overHeadroomText == rhs.overHeadroomText && lhs.summary == rhs.summary
     }
 }
 
@@ -173,10 +204,27 @@ struct ResourceSettings: Codable, Sendable, Equatable {
     enum Key: String, Sendable { case memory = "headroom.memory", cpu = "headroom.cpu" }
     /// The whole percents the backend accepts, with the sentences that name and refuse them.
     struct Range: Codable, Sendable, Equatable {
-        let error: String
+        let cpuError: String
         let max: Int
+        let memoryError: String
         let min: Int
         let text: String
+
+        init(cpuError: String, max: Int, memoryError: String, min: Int, text: String) {
+            self.cpuError = cpuError; self.max = max; self.memoryError = memoryError; self.min = min; self.text = text
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            cpuError = try values.decode(String.self, forKey: .cpuError)
+            max = try values.decode(Int.self, forKey: .max)
+            memoryError = try values.decode(String.self, forKey: .memoryError)
+            min = try values.decode(Int.self, forKey: .min)
+            text = try values.decode(String.self, forKey: .text)
+            guard min <= max else {
+                throw DecodingError.dataCorruptedError(forKey: .min, in: values, debugDescription: "The headroom range runs backwards")
+            }
+        }
     }
     var memory: Int
     var cpu: Int
@@ -192,7 +240,7 @@ struct QueueBrake: Codable, Sendable, Equatable {
     let reason: String
 }
 
-struct SchedulerNote: Sendable, Equatable {
+struct SchedulerNote: Codable, Sendable, Equatable {
     let text: String
     let detail: String
 }
@@ -296,6 +344,8 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     // The controller's word for the job, its color, and what the operator may do with it.
     let statusWord: String
     let tone: QueueTone
+    let icon: JobIcon
+    let list: JobList
     var actions: JobActions
     var resources: JobResources? = nil
     var lane: String? = nil
@@ -314,9 +364,9 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
 
     var isLease: Bool { kind == "lease" }
     var name: String { title.isEmpty ? executable : title }
-    var isWaiting: Bool { ["queued", "waiting", "stashed"].contains(state) }
+    var isWaiting: Bool { list == .waiting }
     // The daemon counts paused commands and held leases as active.
-    var isRunning: Bool { ["running", "starting", "cancelling", "paused", "held"].contains(state) }
+    var isRunning: Bool { list == .running }
     var isFailed: Bool { tone == .critical }
     var distinctPhase: String? {
         let display = phase.replacingOccurrences(of: "_", with: " ")
@@ -361,11 +411,14 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
         return tags
     }
     var symbol: String {
-        if state == "paused" { return "pause.fill" }
-        if isRunning { return "play.fill" }
-        if isFailed { return "exclamationmark.circle" }
-        if isWaiting { return "clock" }
-        return statusWord == "Succeeded" || statusWord == "Released" ? "checkmark.circle" : "xmark.circle"
+        switch icon {
+        case .paused: "pause.fill"
+        case .running: "play.fill"
+        case .failed: "exclamationmark.circle"
+        case .waiting: "clock"
+        case .succeeded: "checkmark.circle"
+        case .stopped: "xmark.circle"
+        }
     }
     var color: Color { tone.color }
 }

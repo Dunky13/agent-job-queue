@@ -4,15 +4,17 @@ package wire
 // should change. It only suggests; nothing applies it. Limit is the limit the
 // advice is about, null before any queue history exists. OtherAppsPressure is
 // true when pressure or kills came from outside the queue.
-// Word and Tone are what the System screens show for Action.
+// Word and Tone are what the System screens show for Action, and Hint the few
+// words beside the Parallel menu while the advice says to change the limit.
 type Advice struct {
 	Action            string        `json:"action"`
 	Limit             *int          `json:"limit"`
+	Hint              string        `json:"hint"`
 	OtherAppsPressure bool          `json:"otherAppsPressure"`
 	Reason            string        `json:"reason"`
 	Signals           AdviceSignals `json:"signals"`
-	Tone              string        `json:"tone,omitempty"`
-	Word              string        `json:"word,omitempty"`
+	Tone              string        `json:"tone"`
+	Word              string        `json:"word"`
 }
 
 // AdviceSignals are the measurements behind Advice, over the last 7 days at the

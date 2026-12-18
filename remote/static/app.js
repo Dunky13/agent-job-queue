@@ -1,6 +1,6 @@
 import { setupProfiles } from "./profiles.js";
-import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, waiting, running } from "./schema.mjs";
-import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, toneClass, adviceHint, overHeadroomText, moreWaitingText, topAppText, memoryHeadroomShare, memoryHeadroomLabel, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, queueActionsSchema, waiting, running } from "./schema.mjs";
+import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, toneClass, moreWaitingText, topAppText, memoryHeadroomShare, memoryHeadroomLabel, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
 
 const POLL_MS = 5000;
 const STALE_MS = 20000;
@@ -104,17 +104,24 @@ function route({ initial = false } = {}) {
 }
 
 // The controls show what the queue reports, never a choice it has not taken.
-function syncControls() {
-  const { limit, scheduling, drain } = state.snapshot.queue.actions;
-  const options = (choices) => choices.map((choice) => el("option", { value: String(choice.value), text: choice.label }));
-  // The lists are the controller's; they are rebuilt only when they change, so an open menu is left alone.
-  const fill = (select, choices, first = []) => {
-    const key = JSON.stringify([choices.map((choice) => [choice.value, choice.label]), first]);
-    if (select.dataset.options !== key) { select.replaceChildren(...first, ...options(choices)); select.dataset.options = key; }
+// The lists are the controller's; they are rebuilt only when they change, so an open menu is left alone.
+function fillControls({ limit, scheduling, drain }) {
+  const fill = (select, choices, placeholder) => {
+    const key = JSON.stringify([choices.map((choice) => [choice.value, choice.label]), placeholder ?? null]);
+    if (select.dataset.options === key) return;
+    select.replaceChildren(...placeholder === undefined ? [] : [el("option", { value: "", text: placeholder })],
+      ...choices.map((choice) => el("option", { value: String(choice.value), text: choice.label })));
+    select.dataset.options = key;
   };
-  for (const select of document.querySelectorAll("select.limit")) { fill(select, limit.choices); select.value = String(state.snapshot.queue.limit); }
-  for (const select of document.querySelectorAll("select.mode")) { fill(select, scheduling.choices); select.value = state.snapshot.scheduler?.mode ?? ""; }
-  fill(byId("drain"), drain.choices, [el("option", { value: "", text: "Drain" })]);
+  for (const select of document.querySelectorAll("select.limit")) fill(select, limit.choices);
+  for (const select of document.querySelectorAll("select.mode")) fill(select, scheduling.choices);
+  fill(byId("drain"), drain.choices, "Drain");
+}
+
+function syncControls() {
+  fillControls(state.snapshot.queue.actions);
+  for (const select of document.querySelectorAll("select.limit")) select.value = String(state.snapshot.queue.limit);
+  for (const select of document.querySelectorAll("select.mode")) select.value = state.snapshot.scheduler?.mode ?? "";
 }
 
 function remember(snapshot) {
@@ -233,7 +240,7 @@ function detailLine(job) {
   const word = el("span", { class: statusTone(job), text: job.statusWord });
   const prediction = job.resources?.prediction;
   // Under Running, beside its green mark, a running job need not say Running again; screen readers still hear it.
-  const parts = [job.statusWord === "Running" ? el("span", { class: "visually-hidden", text: "Running, " }) : word];
+  const parts = [job.state === "running" ? el("span", { class: "visually-hidden", text: "Running, " }) : word];
   if (running(job)) {
     if (job.startedAt) {
       const elapsed = el("span", { "data-start": String(Date.parse(job.startedAt)), "data-expected": prediction?.durationSeconds?.toString() });
@@ -259,11 +266,13 @@ function detailLine(job) {
   return el("p", { class: "row-detail" }, ...separated);
 }
 
+const glyphs = { paused: "❚❚", running: "▶", waiting: "◷", failed: "!", succeeded: "✓", stopped: "✕" };
+
 function renderJob(job) {
   const positioned = waiting(job) && job.queuePosition;
   const lead = el("span", { class: `lead ${statusTone(job)}` }, ...positioned
     ? [el("span", { class: "visually-hidden", text: "Position " }), String(job.queuePosition)]
-    : [el("span", { "aria-hidden": "true", text: job.state === "paused" ? "❚❚" : running(job) ? "▶" : waiting(job) ? "◷" : job.tone === "critical" ? "!" : job.statusWord === "Succeeded" || job.statusWord === "Released" ? "✓" : "✕" })]);
+    : [el("span", { "aria-hidden": "true", text: glyphs[job.icon] })]);
   const openButton = button(jobName(job), () => go(`#job/${job.id}`), { class: "row-open" });
   openButton.dataset.focusKey = `${job.id}-details`;
   const learning = job.resources?.learning;
@@ -287,7 +296,7 @@ function renderList(name, jobs, empty, more) {
 function renderLists(jobs, paused) {
   const active = jobs.filter(running);
   const queued = jobs.filter(waiting).sort((a, b) => (a.queuePosition ?? Number.MAX_SAFE_INTEGER) - (b.queuePosition ?? Number.MAX_SAFE_INTEGER) || a.id - b.id);
-  const finished = jobs.filter((job) => !waiting(job) && !running(job)).sort((a, b) => (Date.parse(b.finishedAt ?? "") || 0) - (Date.parse(a.finishedAt ?? "") || 0) || b.id - a.id);
+  const finished = jobs.filter((job) => job.list === "finished").sort((a, b) => (Date.parse(b.finishedAt ?? "") || 0) - (Date.parse(a.finishedAt ?? "") || 0) || b.id - a.id);
   renderList("running", active, emptyState(paused ? "Queue paused" : "Nothing running",
     paused ? "Resume the queue to start waiting jobs." : queued.length ? "Waiting jobs start when the queue has room." : "Agents add heavy commands by running them through the queue:",
     !paused && !queued.length && el("code", { text: "agent-heavy run -- <command>" })));
@@ -330,7 +339,7 @@ function renderBanners(queue) {
 function renderPill(queue, scheduler) {
   // Running needs no word: the green dot and "3 running" say it.
   const [word, tone] = stale() ? ["Unavailable", "red"] : [queue.mark === "running" ? "" : queue.statusWord, toneClass(queue.tone)];
-  const notes = stale() ? [] : [scheduler?.floorOverHeadroom && "Over headroom", scheduler?.mode === "adaptive" && scheduler.brake?.engaged && "Swap brake"].filter(Boolean);
+  const notes = stale() ? [] : (scheduler?.notes ?? []).map((note) => note.text);
   byId("status-pill").replaceChildren(el("span", { class: `pill-word ${tone}`, text: word }),
     ...(queue && !state.error ? [el("span", { class: "secondary", text: queue.activeText })] : []),
     // One link to System, which explains both.
@@ -400,7 +409,7 @@ function resourcesCard(scheduler, jobs) {
   // Labelled, so the controller's word on this moment is not read as the 7-day advice.
   // Only while the controller is unavailable or still collecting: otherwise the brake and the notice say it.
   if (scheduler.reason && !scheduler.available) content.push(el("p", {}, el("strong", { text: "Scheduler now" }), " ", el("span", { class: scheduler.available ? "secondary" : "orange", text: scheduler.reason })));
-  return card("Resources", `${capitalized(scheduler.mode)} · Resource monitoring ${scheduler.available ? "active" : "unavailable"}`, ...content);
+  return card("Resources", scheduler.summary, ...content);
 }
 
 const hogCategories = { containers: "Containers", simulators: "Simulators", agents: "Agents", browsers: "Browsers", ides: "Editors", queue: "Queue jobs", other: "App" };
@@ -426,7 +435,7 @@ function adviceCard() {
 
 function renderSystem() {
   const scheduler = state.snapshot?.scheduler;
-  const over = overHeadroomText(state.snapshot, state.settings);
+  const over = state.snapshot?.scheduler?.overHeadroomText ?? "";
   byId("system-error").textContent = state.extrasError;
   byId("system-error").hidden = !state.extrasError;
   byId("system-content").replaceChildren(...(scheduler ? [
@@ -449,7 +458,7 @@ function renderSettings(disabled) {
   for (const key of ["memory", "cpu"]) { byId(`headroom-${key}`).min = String(range?.min ?? ""); byId(`headroom-${key}`).max = String(range?.max ?? ""); }
   byId("headroom-range").textContent = range?.text ?? "";
   byId("headroom-save").disabled = disabled || !state.settings;
-  const over = overHeadroomText(state.snapshot, state.settings);
+  const over = state.snapshot?.scheduler?.overHeadroomText ?? "";
   byId("settings-over").hidden = !over;
   byId("settings-over").textContent = over;
 }
@@ -476,7 +485,7 @@ async function saveHeadroom() {
     const invalid = !input.checkValidity();
     input.setAttribute("aria-invalid", String(invalid));
     if (invalid) {
-      byId("headroom-error").textContent = state.settings.headroomRange.error;
+      byId("headroom-error").textContent = state.settings.headroomRange[`${key}Error`];
       byId("headroom-error").hidden = false;
       input.focus();
       return;
@@ -520,7 +529,8 @@ function render() {
   const { queue, jobs } = state.snapshot;
   renderPill(queue, scheduler);
   renderHostMeters(scheduler);
-  const hint = adviceHint(state.advice, queue.limit);
+  // The hint is about the limit the advice was read at, so it shows only while that is still the limit.
+  const hint = state.advice?.limit === queue.limit ? state.advice.hint : "";
   byId("advice-hint").hidden = !hint;
   byId("advice-hint").textContent = hint;
   byId("advice-hint").title = hint ? state.advice.reason : "";
@@ -665,5 +675,9 @@ document.addEventListener("visibilitychange", () => {
     byId("refresh").textContent = "Refresh";
   } else { render(); void refresh(); }
 });
+// Before the first status, the controls hold the controller's own lists (the server puts them in the page),
+// so the page does not change shape when the queue arrives.
+const initialPolicy = queueActionsSchema.safeParse(JSON.parse(byId("initial-policy").textContent));
+if (initialPolicy.success) fillControls(initialPolicy.data);
 route({ initial: true });
 void refresh();

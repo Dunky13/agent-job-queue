@@ -59,6 +59,7 @@ struct BehaviorTests {
         try checkMenuBarBehavior(check)
         try checkLaneStatusDecoding(check)
         try checkJobStates(check)
+        try checkPolicyDecoding(check)
         try checkFlowLayout(check)
         let fixture = QueueFixture(arguments: CommandLine.arguments)
         let coordinator = fixture.coordinator()
@@ -104,7 +105,7 @@ struct BehaviorTests {
         try check(navigation.unavailability(in: store) != nil && navigation.confirm(in: store) == nil, "A stale job cannot be confirmed")
         store.snapshot = original
         var measured = queued
-        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, start: .fixture(false))
+        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, start: .fixture(false, confirm: JobActions.fixtureConfirm))
         measured.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 2_147_483_648,
             cpuCores: 2, durationSeconds: nil, samples: 3, confidence: "low", source: "family"),
             observed: ResourceObservation(memoryBytes: 1_073_741_824, peakMemoryBytes: 1_610_612_736,
@@ -157,8 +158,7 @@ struct BehaviorTests {
         try check(!QueueAction.limit(0).isAllowed(in: original) && !QueueAction.limit(9).isAllowed(in: original), "A limit the controller does not list is refused")
         try check(!QueueAction.limit(3).isAllowed(in: nil), "Limit is refused without a snapshot")
         for choice in original.queue.actions.scheduling.choices {
-            let mode = SchedulingMode(rawValue: choice.value)
-            try check(mode.map { QueueAction.scheduling($0).isAllowed(in: original) == choice.enabled } == true, "Scheduling \(choice.value) follows the controller's choices")
+            try check(QueueAction.scheduling(choice.value).isAllowed(in: original) == choice.enabled, "Scheduling \(choice.value) follows the controller's choices")
         }
         for choice in original.queue.actions.drain.choices {
             try check(QueueAction.drain(minutes: choice.value).isAllowed(in: activeQueue), "Drain for \(choice.label) is offered")
@@ -455,35 +455,24 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
 }
 
 /// A job as the controller reports it, with the word and tone the test says it gave.
-private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil, word: String = "Word", tone: QueueTone = .neutral) -> QueueJob {
+private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil, word: String = "Word", tone: QueueTone = .neutral,
+                      icon: JobIcon = .stopped, list: JobList = .finished) -> QueueJob {
     QueueJob(id: id, state: state, title: "Job \(id)", project: "Fixture", branch: "main", directory: "/fixture",
         executable: "test", priority: 0, queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil,
-        exitCode: exitCode, logPath: "", phase: state.capitalized, statusWord: word, tone: tone, actions: .fixture())
+        exitCode: exitCode, logPath: "", phase: state.capitalized, statusWord: word, tone: tone, icon: icon, list: list, actions: .fixture())
 }
 
 func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
-    func finished(_ id: Int, exitCode: Int, minutesAgo: Double) -> QueueJob {
-        QueueJob(id: id, state: "done", title: "Job \(id)", project: "", branch: "", directory: "", executable: "test", priority: 0,
-            queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: Date().addingTimeInterval(-minutesAgo * 60).ISO8601Format(),
-            exitCode: exitCode, logPath: "", phase: "Done", statusWord: exitCode == 0 ? "Succeeded" : "Failed", tone: exitCode == 0 ? .neutral : .critical,
-            actions: .fixture())
-    }
-    try check(MenuBarPanelView.recentFailures([finished(1, exitCode: 137, minutesAgo: 5), finished(2, exitCode: 0, minutesAgo: 5),
-                                               finished(3, exitCode: 7, minutesAgo: 90), finished(4, exitCode: 143, minutesAgo: 59),
-                                               finished(5, exitCode: 1, minutesAgo: 10), finished(6, exitCode: 125, minutesAgo: 59)]) == 2,
-              "The panel counts failures of the last hour, not successes, older failures or the kills and stops a Cancel leaves")
-    var tagged = stateJob(1, "running")
+    var tagged = stateJob(1, "running", icon: .running, list: .running)
     tagged.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0, confidence: "low", source: "family"),
         observed: nil, decision: nil, learning: JobLearningReference(id: "a", label: "Go build", reason: "", operation: "tests", features: ["flag:--race"]))
     try check(tagged.tags == ["Go build", "tests", "flag:--race", "Fixture", "main"], "A row shows its learned operation and parameters: \(tagged.tags)")
-    try check(["running", "paused", "held"].allSatisfy { stateJob(1, $0).isRunning }, "The daemon's active states are active jobs")
-    let symbols: [QueueJob] = [stateJob(1, "running", word: "Running", tone: .positive), stateJob(1, "held", word: "Leased", tone: .positive),
-        stateJob(1, "paused", word: "Paused", tone: .caution), stateJob(1, "done", word: "Succeeded"), stateJob(1, "released", word: "Released"),
-        stateJob(1, "cancelled", word: "Cancelled"), stateJob(1, "expired", word: "Expired"), stateJob(1, "dropped", word: "Dropped")]
-    try check(symbols.map(\.symbol) == ["play.fill", "play.fill", "pause.fill", "checkmark.circle", "checkmark.circle", "xmark.circle", "xmark.circle", "xmark.circle"]
-              && stateJob(1, "done", exitCode: 1, word: "Failed (exit 1)", tone: .critical).symbol == "exclamationmark.circle", "Only successful jobs get a check mark")
-    let lease = stateJob(1, "released", word: "Cancelled")
-    let released = stateJob(1, "released", word: "Released")
+    // The glyph is the controller's icon; the app maps it to a symbol and decides nothing else.
+    let symbols = JobIcon.allCases.map { stateJob(1, "x", icon: $0).symbol }
+    try check(symbols == ["play.fill", "pause.fill", "clock", "exclamationmark.circle", "checkmark.circle", "xmark.circle"],
+              "Each controller icon has one symbol: \(symbols)")
+    try check(stateJob(1, "stashed", icon: .waiting, list: .waiting).isWaiting && stateJob(1, "held", icon: .running, list: .running).isRunning
+              && !stateJob(1, "done").isWaiting && !stateJob(1, "done").isRunning, "A job is in the list the controller names")
     let running = RunningQueueVersion(version: "1.2.0", bundleBuild: "120")
     func installed(_ version: String, _ build: Int) -> InstalledQueueVersion {
         InstalledQueueVersion(version: version, build: build, bundleBuild: String(build), commit: nil, tracked: true, displayVersion: "\(version) (\(build))")
@@ -493,7 +482,6 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
               && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.3.0", 130)).map(\.0) == ["Running app", "Installed controller"]
               && QueueUpdatesSettings.versionRows(running: running, installed: installed("1.2.0", 121)).count == 2,
               "About shows one version when app and controller agree and both when they differ")
-    try check(lease.symbol == "xmark.circle" && released.symbol == "checkmark.circle" && stateJob(1, "stashed").isWaiting, "A cancelled lease gets a cross and a stashed job waits")
 }
 
 // The policy switch alone neither activates the app nor shows the window; the coordinator does all three.
@@ -560,7 +548,7 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     await loginDuringSave?.value
     let before = fixture.changes.count
     try check(settings.setHeadroom(.cpu, percent: 51) == nil && settings.setHeadroom(.memory, percent: 4) == nil
-              && fixture.changes.count == before && settings.error == QueueFixture.previewSettings.range.error,
+              && fixture.changes.count == before && settings.error == QueueFixture.previewSettings.range.memoryError,
               "Headroom outside 5 to 50 percent is refused before the backend")
     await settings.setHeadroom(.memory, percent: 25)?.value
     await settings.setHeadroom(.cpu, percent: 5)?.value
@@ -594,7 +582,8 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
 @MainActor func checkFinishedRowsRedraw(_ routes: QueueAppRoutes, _ original: QueueSnapshot,
                                         _ check: (Bool, String) throws -> Void) async throws {
     func snapshot(_ state: String) -> QueueSnapshot {
-        QueueSnapshot(updatedAt: state, queue: original.queue, jobs: (1...4).map { stateJob($0, state) })
+        QueueSnapshot(updatedAt: state, queue: original.queue, jobs: (1...4).map { stateJob($0, state, word: state == "running" ? "Running" : "Succeeded", tone: state == "running" ? .positive : .neutral,
+            icon: state == "running" ? .running : .succeeded, list: state == "running" ? .running : .finished) })
     }
     func draw(_ snapshots: [QueueSnapshot]) async throws -> Data {
         let store = QueueStore(statusLoader: { throw CancellationError() }, command: { _ in Data() })
@@ -622,4 +611,63 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
     try check(running != done, "Running and finished rows are drawn differently")
     try check(try await draw([snapshot("running"), snapshot("done")]) == done, "Finished rows stop showing as running")
     try check(try await draw([snapshot("queued"), snapshot("running")]) == running, "Started rows stop showing as queued")
+}
+
+/// What the app refuses to understand from the controller, and what a confirmation keeps when the job moves on.
+func checkPolicyDecoding(_ check: (Bool, String) throws -> Void) throws {
+    let snapshot = try JSONDecoder().decode(QueueSnapshot.self, from: Golden.data("queue"))
+    guard let running = snapshot.jobs.first(where: { $0.state == "running" }), let waiting = snapshot.jobs.first(where: { $0.actions.start.enabled }) else {
+        throw ClientError.message("The fixture needs a running and a waiting job.")
+    }
+    // A confirmation opened on a waiting job keeps its words after the job started: the panel still has a title, a body and buttons.
+    for kind in [QueueConfirmationKind.start, .cancel] {
+        let confirm = kind.confirm(for: running)
+        try check(!confirm.title.isEmpty && !confirm.body.isEmpty && !confirm.action.isEmpty && !confirm.decline.isEmpty,
+                  "\(kind.rawValue): a job that moved on still carries the confirmation's words")
+    }
+    try check(QueueConfirmationKind.start.reason(for: running)?.isEmpty == false && !QueueConfirmationKind.start.action(for: running).isAllowed(in: snapshot)
+              && QueueConfirmationKind.start.confirm(for: waiting) == waiting.actions.start.confirm,
+              "A confirmation that can no longer proceed says why, in the controller's words")
+    func mutated(_ edit: (inout [String: Any]) -> Void) throws -> Data {
+        var object = try JSONSerialization.jsonObject(with: Golden.data("queue")) as? [String: Any] ?? [:]
+        edit(&object)
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+    func refused(_ edit: @escaping (inout [String: Any]) -> Void) throws -> Bool {
+        (try? JSONDecoder().decode(QueueSnapshot.self, from: mutated(edit))) == nil
+    }
+    func editJobs(_ edit: @escaping (inout [String: Any]) -> Void) -> (inout [String: Any]) -> Void {
+        { object in
+            var jobs = object["jobs"] as? [[String: Any]] ?? []
+            var first = jobs.removeFirst()
+            edit(&first)
+            object["jobs"] = [first] + jobs
+        }
+    }
+    try check(try refused(editJobs { job in
+        var actions = job["actions"] as? [String: Any] ?? [:]
+        var start = actions["start"] as? [String: Any] ?? [:]
+        start["confirm"] = nil
+        actions["start"] = start
+        job["actions"] = actions
+    }), "A job without its start confirmation is refused")
+    try check(try refused(editJobs { job in
+        var actions = job["actions"] as? [String: Any] ?? [:]
+        var next = actions["next"] as? [String: Any] ?? [:]
+        next["enabled"] = false
+        next["reason"] = nil
+        actions["next"] = next
+        job["actions"] = actions
+    }), "A refused action without its reason is refused")
+    try check(try refused { object in
+        var queue = object["queue"] as? [String: Any] ?? [:]
+        var actions = queue["actions"] as? [String: Any] ?? [:]
+        var scheduling = actions["scheduling"] as? [String: Any] ?? [:]
+        scheduling["choices"] = [["enabled": true, "label": "Turbo", "value": "turbo"]]
+        actions["scheduling"] = scheduling
+        queue["actions"] = actions
+        object["queue"] = queue
+    }, "A scheduling mode the app does not know is refused, not dropped")
+    let range = #"{"cpuError":"c","max":5,"memoryError":"m","min":50,"text":"t"}"#
+    try check((try? JSONDecoder().decode(ResourceSettings.Range.self, from: Data(range.utf8))) == nil, "A headroom range that runs backwards is refused")
 }

@@ -48,7 +48,7 @@ final class QueueSettingsStore: ObservableObject {
         guard !isBusy else { return nil }
         guard let range = settings?.range else { return nil }
         guard (range.min...range.max).contains(percent) else {
-            error = range.error
+            error = key == .memory ? range.memoryError : range.cpuError
             return nil
         }
         isBusy = true
@@ -158,8 +158,7 @@ struct SchedulingSettings: View {
                 }
                 caption("Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. \(store.settings?.range.text ?? "")".trimmingCharacters(in: .whitespaces))
             }
-            if let scheduler = queue.snapshot?.scheduler,
-               let text = overHeadroomText(scheduler, settings: store.settings, running: queue.snapshot?.queue.running ?? 0) {
+            if let text = queue.snapshot?.scheduler?.overHeadroomText {
                 NoticeLine(text: text)
             }
             if let error = store.error { NoticeLine(text: error) }
@@ -191,31 +190,6 @@ struct SchedulingSettings: View {
     }
 }
 
-/// The over-headroom notice in numbers, for the resource the controller says is over, or nil while the floor
-/// leaves the headroom free.
-func overHeadroomText(_ scheduler: QueueScheduler, settings: ResourceSettings?, running: Int) -> String? {
-    guard scheduler.floorOverHeadroom == true, let host = scheduler.host else { return nil }
-    let total = Double(max(host.totalMemoryBytes, 1))
-    let free = Double(host.availableMemoryBytes) / total
-    let idle = 1 - host.cpuBusyCores / Double(max(host.cpuCores, 1))
-    let percent = { (share: Double) in share.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .toNearestOrAwayFromZero)) }
-    let jobs = running == 1 ? "1 queue job is" : "\(running) queue jobs are"
-    var memory = "\(resourceBytes(host.availableMemoryBytes)) of memory is free (\(percent(free)))"
-    if let settings {
-        // The controller keeps at least 1 GiB free, more than a small headroom on a small Mac.
-        memory += total * Double(settings.memory) / 100 < 1_073_741_824 ? ", less than the 1 GiB minimum headroom" : ", less than your \(settings.memory)% headroom"
-    }
-    let cpu = "\(percent(idle)) of the CPU is idle\(settings.map { ", less than your \($0.cpu)% headroom" } ?? "")"
-    let state = switch scheduler.overHeadroom {
-    case .memory: memory
-    case .cpu: cpu
-    case .both: "\(memory), and \(cpu)"
-    // A controller that does not say which resource is over: claim neither.
-    case nil: "less than your headroom is free"
-    }
-    return "Over headroom: \(jobs) running and \(state). The jobs your limit guarantees keep running; no extra job starts until it clears."
-}
-
 /// The share of memory the controller keeps free: the operator's headroom, at least 1 GiB.
 func memoryHeadroomShare(percent: Int, total: Int64) -> Double {
     max(Double(percent) / 100, 1_073_741_824 / Double(max(total, 1)))
@@ -223,14 +197,4 @@ func memoryHeadroomShare(percent: Int, total: Int64) -> Double {
 /// The memory headroom's label, naming the 1 GiB minimum while it is the larger.
 func memoryHeadroomLabel(percent: Int, total: Int64) -> String {
     memoryHeadroomShare(percent: percent, total: total) > Double(percent) / 100 ? "Headroom \(percent)%, at least 1 GiB" : "Headroom \(percent)%"
-}
-
-/// The queue advice in a few words beside the Parallel menu, while it says to change the current limit.
-func adviceHint(_ advice: QueueAdvice?, limit: Int?) -> String? {
-    guard let advice, let current = advice.limit, current == limit else { return nil }
-    switch advice.action {
-    case .raise: return "Advice: raise to \(current + 1)"
-    case .lower: return current > 1 ? "Advice: lower to \(current - 1)" : nil
-    case .keep: return nil
-    }
 }

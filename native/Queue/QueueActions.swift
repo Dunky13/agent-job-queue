@@ -56,7 +56,7 @@ enum QueueAction: Equatable {
         case .drain(let minutes): return actions.map { $0.drain.enabled && $0.drain.choices.contains { $0.value == minutes && $0.enabled } } ?? false
         case .undrain: return actions?.undrain.enabled ?? false
         case .limit(let limit): return actions?.limit.allows(limit) ?? false
-        case .scheduling(let mode): return actions?.scheduling.allows(mode.rawValue) ?? false
+        case .scheduling(let mode): return actions?.scheduling.allows(mode) ?? false
         }
     }
 
@@ -84,12 +84,13 @@ enum QueueConfirmationKind: String {
         }
     }
 
-    /// The confirmation the controller words for `job`; nil once it no longer allows the action.
-    func confirm(for job: QueueJob) -> ActionConfirm? {
-        switch self {
-        case .start: job.actions.start.confirm
-        case .cancel: job.actions.cancel.confirm
+    /// The confirmation the controller words for `job`. It is there whether or not the action is still allowed
+    /// (decoding refuses a job without it), so a panel opened before the job changed keeps its words.
+    func confirm(for job: QueueJob) -> ActionConfirm {
+        guard let confirm = switch self { case .start: job.actions.start.confirm; case .cancel: job.actions.cancel.confirm } else {
+            preconditionFailure("A decoded job carries its start and cancel confirmations")
         }
+        return confirm
     }
 
     /// Why the confirmation can no longer proceed, in the controller's words.

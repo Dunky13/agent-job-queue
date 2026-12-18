@@ -4,34 +4,47 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
-// Limits and durations the queue offers.
-var (
-	LimitChoices = []int{1, 2, 3, 4, 5, 6, 7, 8}
-	DrainChoices = []int{30, 60, 120, 240}
-	Modes        = []string{"fixed", "adaptive"}
-)
-
+// The numbers every shell and validator shares. The sentences below are built
+// from them, so a limit changes in one place.
 const (
-	// DrainEffect says what a drain does, wherever a shell mentions one.
-	DrainEffect = "New jobs are not accepted; queued and running jobs are unaffected."
 	// HeadroomMin and HeadroomMax bound the whole percents of a headroom.
 	HeadroomMin = 5
 	HeadroomMax = 50
+	// MaxParallel is the highest parallel limit.
+	MaxParallel = 8
+	// MaxSelection is how many groups and workloads one merge takes.
+	MaxSelection = 32
+	// MaxLabelLength is a group name's length in characters.
+	MaxLabelLength = 120
+	// MaxCPUFloorCores and MaxMemoryFloorBytes bound an operator's minimums.
+	MaxCPUFloorCores    = 1024
+	MaxMemoryFloorBytes = 1 << 50
 )
 
-// IsWaiting and IsRunning classify a state as the queue's lists do: the daemon
+// Choices the queue offers.
+var (
+	// DrainChoices are the drain lengths, in minutes.
+	DrainChoices = []int{30, 60, 120, 240}
+	modes        = []string{"fixed", "adaptive"}
+)
+
+// isWaiting and isRunning classify a state as the queue's lists do: the daemon
 // counts paused commands and held leases as active.
-func IsWaiting(state string) bool {
+func isWaiting(state string) bool {
 	return slices.Contains([]string{"queued", "waiting", "stashed"}, state)
 }
-func IsRunning(state string) bool {
+func isRunning(state string) bool {
 	return slices.Contains([]string{"running", "starting", "cancelling", "paused", "held"}, state)
 }
 
@@ -64,11 +77,11 @@ func exitWord(code int) string {
 func StatusWord(job wire.Job) string {
 	lease := job.Kind == "lease"
 	switch {
-	case lease && IsRunning(job.State):
+	case lease && isRunning(job.State):
 		return "Leased"
 	case job.State == "paused":
 		return "Paused"
-	case IsRunning(job.State):
+	case isRunning(job.State):
 		if job.State == "running" {
 			return "Running"
 		}
@@ -76,7 +89,7 @@ func StatusWord(job wire.Job) string {
 			return exitWord(*job.ExitCode)
 		}
 		return capitalized(job.State)
-	case IsWaiting(job.State):
+	case isWaiting(job.State):
 		return "Waiting"
 	case job.ExitCode != nil && *job.ExitCode != 0:
 		return exitWord(*job.ExitCode)
@@ -102,9 +115,9 @@ func Tone(job wire.Job) string {
 		return wire.ToneCritical
 	case job.State == "cancelled" || job.State == "canceled":
 		return wire.ToneNeutral
-	case job.State == "paused" || IsWaiting(job.State):
+	case job.State == "paused" || isWaiting(job.State):
 		return wire.ToneCaution
-	case IsRunning(job.State):
+	case isRunning(job.State):
 		return wire.TonePositive
 	}
 	return wire.ToneNeutral
@@ -129,7 +142,7 @@ func laneOf(job wire.Job) string {
 func atLaneEnd(job wire.Job, jobs []wire.Job, front bool) bool {
 	ahead := func(a, b wire.Job) bool { return a.Priority > b.Priority || a.Priority == b.Priority && a.ID < b.ID }
 	return !slices.ContainsFunc(jobs, func(other wire.Job) bool {
-		if other.ID == job.ID || !IsWaiting(other.State) || laneOf(other) != laneOf(job) {
+		if other.ID == job.ID || !isWaiting(other.State) || laneOf(other) != laneOf(job) {
 			return false
 		}
 		if front {
@@ -140,7 +153,7 @@ func atLaneEnd(job wire.Job, jobs []wire.Job, front bool) bool {
 }
 
 func reorder(job wire.Job, jobs []wire.Job, front bool) wire.Action {
-	allowed := IsWaiting(job.State) && job.CanReorder
+	allowed := isWaiting(job.State) && job.CanReorder
 	action := wire.Action{Enabled: allowed}
 	if !allowed {
 		action.Reason = moveUnavailable
@@ -150,28 +163,61 @@ func reorder(job wire.Job, jobs []wire.Job, front bool) wire.Action {
 }
 
 // JobActions computes what the operator may do with job among jobs, the
-// snapshot's whole list, which a lane's order needs.
+// snapshot's whole list, which a lane's order needs. Start and Cancel always
+// carry their confirmation, so a surface that opened it before the job changed
+// still has its words; Enabled and Reason say whether it can proceed.
 func JobActions(job wire.Job, jobs []wire.Job) wire.JobActions {
-	canStart := IsWaiting(job.State) && job.CanStart
+	canStart := isWaiting(job.State) && job.CanStart
 	cancel := wire.Action{Enabled: job.CanCancel, Visible: job.CanCancel, Confirm: &wire.Confirm{
 		Action: "Cancel job", Decline: "Keep job", Title: "Cancel this job?",
 		Body: "This removes the waiting command before it starts."}}
 	switch {
 	case job.Kind == "lease":
 		cancel.Confirm.Body = "This ends the lease or its request. No process is stopped."
-	case IsRunning(job.State):
+	case isRunning(job.State):
 		cancel.Confirm.Body = "This stops the running command and its managed child processes. Work already written to disk remains."
 	}
 	if !cancel.Enabled {
-		cancel.Reason, cancel.Confirm = cancelUnavailable, nil
+		cancel.Reason = cancelUnavailable
 	}
 	start := wire.Action{Enabled: canStart, Visible: canStart, Confirm: &wire.Confirm{
 		Action: "Start now", Decline: "Keep waiting", Title: "Start this job now?",
 		Body: "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order."}}
 	if !start.Enabled {
-		start.Reason, start.Confirm = startUnavailable, nil
+		start.Reason = startUnavailable
 	}
 	return wire.JobActions{Cancel: cancel, Last: reorder(job, jobs, false), Next: reorder(job, jobs, true), Start: start}
+}
+
+// List names the list a job belongs to: running, waiting or finished.
+func List(job wire.Job) string {
+	switch {
+	case isRunning(job.State):
+		return "running"
+	case isWaiting(job.State):
+		return "waiting"
+	}
+	return "finished"
+}
+
+// Icon names the glyph a surface draws for a job: running, paused, waiting,
+// failed, succeeded (also a released lease) or stopped.
+func Icon(job wire.Job) string {
+	switch {
+	case job.State == "paused":
+		return "paused"
+	case isRunning(job.State):
+		return "running"
+	case failed(job):
+		return "failed"
+	case isWaiting(job.State):
+		return "waiting"
+	}
+	switch StatusWord(job) {
+	case "Succeeded", "Released":
+		return "succeeded"
+	}
+	return "stopped"
 }
 
 // QueueMark is the queue's icon state. A pause outranks a drain, because
@@ -211,14 +257,14 @@ func ActiveText(jobs []wire.Job) string {
 	active, leases, paused, waiting := 0, 0, 0, 0
 	for _, job := range jobs {
 		switch {
-		case IsRunning(job.State):
+		case isRunning(job.State):
 			active++
 			if job.Kind == "lease" {
 				leases++
 			} else if job.State == "paused" {
 				paused++
 			}
-		case IsWaiting(job.State):
+		case isWaiting(job.State):
 			waiting++
 		}
 	}
@@ -239,15 +285,50 @@ func plural(count int, word string) string {
 	return fmt.Sprintf("%d %ss", count, word)
 }
 
-// DrainLabel is a drain's length in words.
-func DrainLabel(minutes int) string {
-	switch {
-	case minutes < 60:
-		return fmt.Sprintf("%d minutes", minutes)
-	case minutes == 60:
-		return "1 hour"
+// RecentFailures counts the jobs that failed within the hour before now. A kill
+// or a stop (exit 137 or 143) is what a cancel leaves, not the command's own
+// failure.
+func RecentFailures(jobs []wire.Job, now time.Time) int {
+	count := 0
+	for _, job := range jobs {
+		if !failed(job) || job.ExitCode != nil && (*job.ExitCode == 137 || *job.ExitCode == 143) || job.FinishedAt == nil {
+			continue
+		}
+		if finished, err := time.Parse(time.RFC3339, *job.FinishedAt); err == nil && now.Sub(finished) < time.Hour {
+			count++
+		}
 	}
-	return fmt.Sprintf("%d hours", minutes/60)
+	return count
+}
+
+// DrainLabel is a drain's length in words: "30 minutes", "1 hour", "1 hour 30 minutes".
+func DrainLabel(length time.Duration) string {
+	length = length.Round(time.Second)
+	hours, minutes, seconds := int(length/time.Hour), int(length/time.Minute)%60, int(length/time.Second)%60
+	parts := []string{}
+	for _, part := range []struct {
+		count int
+		word  string
+	}{{hours, "hour"}, {minutes, "minute"}, {seconds, "second"}} {
+		if part.count > 0 {
+			parts = append(parts, plural(part.count, part.word))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// DrainEffect says what a drain does. Cancelling queued or running jobs, which
+// a drain can do besides closing intake, changes the sentence.
+func DrainEffect(cancelQueued, cancelRunning bool) string {
+	switch {
+	case cancelQueued && cancelRunning:
+		return "New jobs are not accepted; queued and running jobs are cancelled."
+	case cancelQueued:
+		return "New jobs are not accepted; queued jobs are cancelled and running jobs are unaffected."
+	case cancelRunning:
+		return "New jobs are not accepted; running jobs are cancelled and queued jobs are unaffected."
+	}
+	return "New jobs are not accepted; queued and running jobs are unaffected."
 }
 
 // ModeLabel is a scheduling mode's name.
@@ -268,12 +349,12 @@ func QueueActions(queue wire.Queue, scheduler *wire.Scheduler) wire.QueueActions
 		actions.Undrain.Reason = "The queue is not draining."
 	}
 	// A new drain replaces the end time of one already active.
-	actions.Drain = wire.DrainAction{Effect: DrainEffect, Action: wire.Action{Enabled: true, Visible: true}}
+	actions.Drain = wire.DrainAction{Effect: DrainEffect(false, false), Action: wire.Action{Enabled: true, Visible: true}}
 	for _, minutes := range DrainChoices {
-		actions.Drain.Choices = append(actions.Drain.Choices, wire.Choice[int]{Enabled: true, Label: DrainLabel(minutes), Value: minutes})
+		actions.Drain.Choices = append(actions.Drain.Choices, wire.Choice[int]{Enabled: true, Label: DrainLabel(time.Duration(minutes) * time.Minute), Value: minutes})
 	}
 	actions.Limit = wire.ChoiceAction[int]{Action: wire.Action{Enabled: true, Visible: true}}
-	for _, limit := range LimitChoices {
+	for limit := 1; limit <= MaxParallel; limit++ {
 		actions.Limit.Choices = append(actions.Limit.Choices, wire.Choice[int]{
 			Enabled: queue.Limit == nil || *queue.Limit != limit, Label: fmt.Sprint(limit), Value: limit})
 	}
@@ -281,7 +362,7 @@ func QueueActions(queue wire.Queue, scheduler *wire.Scheduler) wire.QueueActions
 	if scheduler == nil {
 		actions.Scheduling.Reason = "Resource monitoring is unavailable."
 	}
-	for _, mode := range Modes {
+	for _, mode := range modes {
 		actions.Scheduling.Choices = append(actions.Scheduling.Choices, wire.Choice[string]{
 			Enabled: scheduler != nil && scheduler.Mode != mode, Label: ModeLabel(mode), Value: mode})
 	}
@@ -291,20 +372,79 @@ func QueueActions(queue wire.Queue, scheduler *wire.Scheduler) wire.QueueActions
 const (
 	pausedByRestartText = "Paused after a restart; resume to run queued jobs."
 	pausedText          = "Queue paused. Waiting jobs will not start automatically."
+	gib                 = 1 << 30
 )
 
-// Apply fills the policy fields of a status reading: every job's word, tone
-// and actions, and the queue's word, tone, mark, count line and actions.
-func Apply(snapshot *wire.Snapshot) {
+func gibText(bytes int64) string {
+	return strconvFloat(math.Round(float64(bytes)/gib*100)/100) + " GiB"
+}
+
+func percentText(share float64) string { return fmt.Sprintf("%d%%", int(math.Round(share*100))) }
+
+// notes are what the status pill adds: the floor running over the headroom,
+// and, in adaptive mode, the swap brake holding back extra jobs.
+func notes(scheduler wire.Scheduler) []wire.Note {
+	result := []wire.Note{}
+	if scheduler.FloorOverHeadroom {
+		result = append(result, wire.Note{Text: "Over headroom", Detail: "The jobs your parallel limit guarantees leave less than your headroom free. They keep running."})
+	}
+	if scheduler.Mode == "adaptive" && scheduler.Brake != nil && scheduler.Brake.Engaged {
+		result = append(result, wire.Note{Text: "Swap brake", Detail: scheduler.Brake.Reason})
+	}
+	return result
+}
+
+// OverHeadroomText is the over-headroom notice in numbers, for the resource the
+// controller says is over; empty while the floor leaves the headroom free.
+func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Settings) string {
+	host := scheduler.Host
+	if !scheduler.FloorOverHeadroom || host == nil {
+		return ""
+	}
+	number := func(value json.Number) float64 { result, _ := value.Float64(); return result }
+	total, available := math.Max(number(host.TotalMemoryBytes), 1), number(host.AvailableMemoryBytes)
+	cores := math.Max(number(host.CPUCores), 1)
+	idle := 1 - number(host.CPUBusyCores)/cores
+	jobs := fmt.Sprintf("%d queue jobs are", running)
+	if running == 1 {
+		jobs = "1 queue job is"
+	}
+	memory := fmt.Sprintf("%s of memory is free (%s)", gibText(int64(available)), percentText(available/total))
+	// The controller keeps at least 1 GiB free, more than a small headroom on a small Mac.
+	if total*float64(settings.HeadroomMemory)/100 < gib {
+		memory += ", less than the 1 GiB minimum headroom"
+	} else {
+		memory += fmt.Sprintf(", less than your %d%% headroom", settings.HeadroomMemory)
+	}
+	cpu := fmt.Sprintf("%s of the CPU is idle, less than your %d%% headroom", percentText(idle), settings.HeadroomCPU)
+	state := "less than your headroom is free"
+	switch scheduler.OverHeadroom {
+	case "memory":
+		state = memory
+	case "cpu":
+		state = cpu
+	case "both":
+		state = memory + ", and " + cpu
+	}
+	return fmt.Sprintf("Over headroom: %s running and %s. The jobs your limit guarantees keep running; no extra job starts until it clears.", jobs, state)
+}
+
+// Apply fills the policy fields of a status reading: every job's word, tone,
+// icon, list and actions, and the queue's word, tone, mark, count line,
+// failures and actions, and the scheduler's notes. settings are the operator's
+// headroom, which the over-headroom notice names; now dates the recent failures.
+func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 	for index := range snapshot.Jobs {
 		job := &snapshot.Jobs[index]
 		job.StatusWord, job.Tone = StatusWord(*job), Tone(*job)
+		job.Icon, job.List = Icon(*job), List(*job)
 		job.Actions = JobActions(*job, snapshot.Jobs)
 	}
 	queue := &snapshot.Queue
 	queue.Mark = QueueMark(*queue)
 	queue.StatusWord, queue.Tone = queueWord(queue.Mark)
 	queue.ActiveText = ActiveText(snapshot.Jobs)
+	queue.RecentFailures = RecentFailures(snapshot.Jobs, now)
 	queue.PausedText = ""
 	if strings.EqualFold(queue.Status, "paused") {
 		queue.PausedText = pausedText
@@ -313,4 +453,15 @@ func Apply(snapshot *wire.Snapshot) {
 		}
 	}
 	queue.Actions = QueueActions(*queue, snapshot.Scheduler)
+	if scheduler := snapshot.Scheduler; scheduler != nil {
+		scheduler.Notes = notes(*scheduler)
+		scheduler.OverHeadroomText = OverHeadroomText(*scheduler, queue.Running, settings)
+		state := "unavailable"
+		if scheduler.Available {
+			state = "active"
+		}
+		scheduler.Summary = fmt.Sprintf("%s · Resource monitoring %s", ModeLabel(scheduler.Mode), state)
+	}
 }
+
+func strconvFloat(value float64) string { return strconv.FormatFloat(value, 'f', -1, 64) }

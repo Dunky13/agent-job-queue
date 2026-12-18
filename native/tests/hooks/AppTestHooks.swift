@@ -262,7 +262,7 @@ extension AppDelegate {
         let paused = QueueJob(id: -100, state: "paused", title: "Paused cancellation regression",
             project: "Fixture", branch: "", directory: "", executable: "", priority: 0, queuePosition: nil,
             submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: nil, logPath: "",
-            phase: "Paused", statusWord: "Paused", tone: .caution, actions: .fixture(cancel: true))
+            phase: "Paused", statusWord: "Paused", tone: .caution, icon: .paused, list: .running, actions: .fixture(cancel: true))
         // The store refreshes from the fixture after each change, so both must hold the same queue.
         func replaceQueue(_ snapshot: QueueSnapshot) {
             fixture.snapshot = snapshot
@@ -325,7 +325,7 @@ extension AppDelegate {
             branch: queued.branch, directory: queued.directory, executable: queued.executable, priority: queued.priority,
             queuePosition: nil, submittedAt: queued.submittedAt, startedAt: queued.startedAt,
             finishedAt: nil, exitCode: nil, logPath: queued.logPath, phase: "Paused",
-            statusWord: "Paused", tone: .caution, actions: .fixture(cancel: true))
+            statusWord: "Paused", tone: .caution, icon: .paused, list: .running, actions: .fixture(cancel: true))
         replaceQueue(QueueSnapshot(updatedAt: original.updatedAt, queue: original.queue,
             jobs: original.jobs.map { $0.id == queued.id ? transitioned : $0 }))
         let staleJobExplained = navigation.unavailability(in: store) != nil

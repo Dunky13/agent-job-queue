@@ -198,7 +198,7 @@ final class QueueNavigation: ObservableObject {
             return "This job is no longer in the current queue. Return to the queue to see its latest status."
         }
         if !confirmation.kind.action(for: current).isAllowed(in: store.snapshot) {
-            return confirmation.kind.reason(for: current) ?? "Return to the queue to see its latest status."
+            return confirmation.kind.reason(for: current) ?? ""
         }
         return nil
     }

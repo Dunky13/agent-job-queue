@@ -41,20 +41,20 @@ func ValidateLearningRequest(operation string, value Object) (Object, error) {
 	if operation == "edit" {
 		label, ok := value["label"].(string)
 		label = strings.TrimSpace(label)
-		if !ok || len([]rune(label)) < 1 || len([]rune(label)) > 120 || !profilePrintable(label) {
-			return nil, fmt.Errorf("A profile name must contain 1 to 120 printable characters")
+		if !ok || len([]rune(label)) < 1 || len([]rune(label)) > policy.MaxLabelLength || !profilePrintable(label) {
+			return nil, fmt.Errorf("A profile name must contain 1 to %d printable characters", policy.MaxLabelLength)
 		}
 		result["label"] = label
 		if value["memoryFloorBytes"] != nil {
 			n, ok := schedulingInteger(value["memoryFloorBytes"])
-			if !ok || n <= 0 || n > 1<<50 {
-				return nil, fmt.Errorf("Minimum memory must be a positive integer no greater than 2^50 bytes")
+			if !ok || n <= 0 || n > policy.MaxMemoryFloorBytes {
+				return nil, fmt.Errorf("Minimum memory must be a positive integer no greater than %d bytes", int64(policy.MaxMemoryFloorBytes))
 			}
 		}
 		if value["cpuFloorCores"] != nil {
 			n, ok := number(value["cpuFloorCores"])
-			if !ok || n <= 0 || n > 1024 {
-				return nil, fmt.Errorf("Minimum CPU must be greater than zero and no greater than 1024 cores")
+			if !ok || n <= 0 || n > policy.MaxCPUFloorCores {
+				return nil, fmt.Errorf("Minimum CPU must be greater than zero and no greater than %d cores", policy.MaxCPUFloorCores)
 			}
 		}
 	} else if operation == "significance" {

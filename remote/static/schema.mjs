@@ -55,7 +55,8 @@ export const jobSchema = z.object({
   finishedAt: timestamp.nullable(), exitCode: integer.nullable(),
   logPath: z.string(), canReorder: z.boolean(), canStart: z.boolean(),
   canCancel: z.boolean(), phase: z.string(),
-  statusWord: z.string().min(1), tone: toneSchema,
+  statusWord: z.string().min(1), tone: toneSchema, icon: z.literal(["running", "paused", "waiting", "failed", "succeeded", "stopped"]),
+  list: z.literal(["running", "waiting", "finished"]),
   actions: z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, start: actionSchema }),
   resources: resourcesSchema.optional(),
   lane: laneNameSchema.optional(), kind: z.literal(["command", "lease"]).optional(),
@@ -81,16 +82,17 @@ const hogSchema = z.object({
   cpuCores: nonnegative, memoryBytes: integer.nonnegative(), name: z.string().min(1).max(255),
   processes: integer.positive(), suggestion: z.string().max(256).optional(),
 });
+export const queueActionsSchema = z.object({
+  drain: choiceActionSchema(integer).extend({ effect: z.string().min(1) }), limit: choiceActionSchema(integer),
+  resume: actionSchema, scheduling: choiceActionSchema(schedulingModeSchema), undrain: actionSchema,
+});
 export const snapshotSchema = z.object({
   updatedAt: timestamp,
   queue: z.object({
     status: z.string().min(1), limit: integer.min(1).max(8),
     statusWord: z.string().min(1), tone: toneSchema, mark: z.literal(["idle", "running", "paused", "draining", "attention"]),
-    activeText: z.string().min(1), pausedText: z.string().optional(),
-    actions: z.object({
-      drain: choiceActionSchema(integer).extend({ effect: z.string().min(1) }), limit: choiceActionSchema(integer),
-      resume: actionSchema, scheduling: choiceActionSchema(schedulingModeSchema), undrain: actionSchema,
-    }),
+    activeText: z.string().min(1), pausedText: z.string().optional(), recentFailures: integer.nonnegative(),
+    actions: queueActionsSchema,
     running: integer.nonnegative(), waiting: integer.nonnegative(), legacyOccupied: z.boolean(),
     // Absent from older daemons: a pause the daemon took after an unclean restart.
     pausedByRestart: z.boolean().optional(),
@@ -105,6 +107,8 @@ export const snapshotSchema = z.object({
     brake: z.object({ engaged: z.boolean(), reason: z.string() }).nullable().optional(),
     floorOverHeadroom: z.boolean().optional(),
     overHeadroom: z.literal(["memory", "cpu", "both"]).optional(),
+    notes: z.array(z.object({ detail: z.string(), text: z.string().min(1) })).max(8),
+    overHeadroomText: z.string().max(4096).optional(), summary: z.string().min(1).max(256),
   }).optional(),
   lanes: z.array(laneSchema).max(512).optional(),
   plugins: z.array(pluginSchema).max(64).optional(),
@@ -114,8 +118,9 @@ export const csrfSchema = z.object({ token: z.string().min(1).max(4096) });
 export const resultSchema = z.object({ message: z.string().min(1).max(4096) });
 export const errorSchema = z.object({ error: z.string().min(1).max(4096) });
 export const logSchema = z.object({ output: z.string().max(262144), truncated: z.boolean() });
-export const waiting = (job) => ["queued", "waiting", "stashed"].includes(job.state);
-export const running = (job) => ["running", "starting", "cancelling", "paused", "held"].includes(job.state);
+// The lists are the controller's: each job names the one it belongs to.
+export const waiting = (job) => job.list === "waiting";
+export const running = (job) => job.list === "running";
 const significanceSchema = z.object({
   feature: featureSchema, significant: z.boolean(), oneWorkload: z.boolean(), pinned: z.literal(["significant", "ignored"]).nullable(),
   differences: z.array(z.object({ metric: z.literal(["memory", "cpu", "duration"]), ratio: z.number().positive(),
@@ -134,10 +139,12 @@ const controllerFields = {
   controllerAppliedRevision: integer.nonnegative().nullable(), controllerStatus: z.string().max(4096), controllerText: z.string().min(1).max(4096),
 };
 // The limits and refusals the controller publishes for the learning screens.
+const ruleText = z.string().min(1).max(4096);
 const learningRulesSchema = z.object({
-  maxSelection: integer.positive(), cpuInvalid: z.string(), cpuNumberInvalid: z.string(), draftUnsaved: z.string(), labelInvalid: z.string(),
-  memoryInvalid: z.string(), memoryNumberInvalid: z.string(), needDestination: z.string(), needOther: z.string(),
-  selectionChanged: z.string(), selectionStale: z.string(), tooMany: z.string(), workloadChanged: z.string(),
+  maxSelection: integer.positive(), maxCpuCores: integer.positive(), maxLabelLength: integer.positive(), maxMemoryBytes: integer.positive(),
+  cpuInvalid: ruleText, cpuNumberInvalid: ruleText, draftUnsaved: ruleText, labelInvalid: ruleText,
+  memoryInvalid: ruleText, memoryNumberInvalid: ruleText, needDestination: ruleText, needOther: ruleText,
+  selectionChanged: ruleText, selectionStale: ruleText, tooMany: ruleText, workloadChanged: ruleText,
 });
 export const profileCatalogSchema = z.object({
   revision: integer.nonnegative(), profiles: z.array(profileSchema).max(100), total: integer.nonnegative(),
@@ -165,12 +172,13 @@ export const profileDetailSchema = z.object({
 // `agent-heavy settings get`: the headroom, in percent, and the range the controller accepts.
 export const settingsSchema = z.object({
   "headroom.cpu": integer.min(1).max(100), "headroom.memory": integer.min(1).max(100),
-  headroomRange: z.object({ error: z.string().min(1), max: integer.positive(), min: integer.positive(), text: z.string().min(1) }),
-});
+  headroomRange: z.object({ cpuError: z.string().min(1), max: integer.positive(), memoryError: z.string().min(1), min: integer.positive(), text: z.string().min(1) }),
+}).refine((settings) => settings.headroomRange.min <= settings.headroomRange.max
+  && ["headroom.cpu", "headroom.memory"].every((key) => settings[key] >= settings.headroomRange.min && settings[key] <= settings.headroomRange.max));
 // `agent-heavy advice --json`.
 export const adviceSchema = z.object({
   action: z.literal(["raise", "lower", "keep"]), limit: integer.min(1).max(8).nullable(),
-  otherAppsPressure: z.boolean(), reason: z.string().max(4096), tone: toneSchema, word: z.string().min(1),
+  otherAppsPressure: z.boolean(), reason: z.string().max(4096), tone: toneSchema, word: z.string().min(1), hint: z.string().max(256),
   signals: z.object({
     finishedJobs: integer.nonnegative(), fullShare: nonnegative.max(1), kills: integer.nonnegative(),
     minutesAtLimit: integer.nonnegative(), otherPressureShare: nonnegative.max(1),

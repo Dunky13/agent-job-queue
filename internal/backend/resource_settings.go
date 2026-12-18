@@ -17,8 +17,8 @@ import (
 // Headroom is the share of memory and CPU that admission above the parallel
 // limit keeps free, in percent. It never limits the floor.
 const (
-	headroomMin     = 5
-	headroomMax     = 50
+	headroomMin     = policy.HeadroomMin
+	headroomMax     = policy.HeadroomMax
 	headroomDefault = 10
 )
 

@@ -101,7 +101,7 @@ test("Settings saves only changed headroom and refuses values outside 5 to 50", 
   for (const value of ["4", "51", "10.5", ""]) {
     await memory.fill(value);
     await save.click();
-    await expect(page.locator("#headroom-error")).toHaveText("Headroom is a whole percent from 5 to 50.");
+    await expect(page.locator("#headroom-error")).toHaveText("Memory headroom is a whole percent from 5 to 50.");
     await expect(memory).toHaveAttribute("aria-invalid", "true");
     await expect(memory).toBeFocused();
   }

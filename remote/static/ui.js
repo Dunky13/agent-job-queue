@@ -51,30 +51,6 @@ export const memoryHeadroomShare = (percent, total) => Math.max(percent / 100, g
 /** The memory headroom's label, naming the 1 GiB minimum while it is the larger. */
 export const memoryHeadroomLabel = (percent, total) => memoryHeadroomShare(percent, total) > percent / 100 ? `Headroom ${percent}%, at least 1 GiB` : `Headroom ${percent}%`;
 
-/** The queue advice in a few words beside the Parallel menu, while it says to change the current limit. */
-export function adviceHint(advice, limit) {
-  if (!advice || advice.limit === null || advice.limit !== limit) return "";
-  if (advice.action === "raise") return `Advice: raise to ${advice.limit + 1}`;
-  return advice.action === "lower" && advice.limit > 1 ? `Advice: lower to ${advice.limit - 1}` : "";
-}
-
-/** The over-headroom notice in numbers for the resource the controller says is over; empty while it is not. */
-export function overHeadroomText(snapshot, settings) {
-  const scheduler = snapshot?.scheduler;
-  const host = scheduler?.host;
-  if (!scheduler?.floorOverHeadroom || !host) return "";
-  const free = host.availableMemoryBytes / host.totalMemoryBytes;
-  const percent = (share) => `${Math.round(share * 100)}%`;
-  const jobs = snapshot.queue.running === 1 ? "1 queue job is" : `${snapshot.queue.running} queue jobs are`;
-  // The controller keeps at least 1 GiB free, more than a small headroom on a small Mac.
-  const memoryLimit = !settings ? "" : host.totalMemoryBytes * settings["headroom.memory"] / 100 < gib ? ", less than the 1 GiB minimum headroom" : `, less than your ${settings["headroom.memory"]}% headroom`;
-  const memory = `${bytes(host.availableMemoryBytes)} of memory is free (${percent(free)})${memoryLimit}`;
-  const cpu = `${percent(1 - host.cpuBusyCores / host.cpuCores)} of the CPU is idle${settings ? `, less than your ${settings["headroom.cpu"]}% headroom` : ""}`;
-  // A controller that does not say which resource is over: claim neither.
-  const state = { memory, cpu, both: `${memory}, and ${cpu}` }[scheduler.overHeadroom] ?? "less than your headroom is free";
-  return `Over headroom: ${jobs} running and ${state}. The jobs your limit guarantees keep running; no extra job starts until it clears.`;
-}
-
 // What a group's estimate rests on: its successful runs on this Mac in the last 30 days.
 export function estimateBasis({ confidence, familySamples }) {
   const runs = familySamples === undefined ? "" : `, from ${plural(familySamples, "successful run")} on this Mac in the last 30 days`;

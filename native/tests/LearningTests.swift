@@ -180,15 +180,6 @@ private struct SharedCopy: Decodable {
         }
     }
     struct Estimate: Decodable { let confidence: String; let familySamples: Int?; let text: String }
-    struct Advice: Decodable { let action: QueueAdvice.Action; let limit: Int; let current: Int; let text: String }
-    struct OverHeadroom: Decodable {
-        struct Host: Decodable { let totalMemoryBytes: Int64; let availableMemoryBytes: Int64; let cpuCores: Int; let cpuBusyCores: Double }
-        struct Percents: Decodable {
-            let memory: Int; let cpu: Int
-            enum CodingKeys: String, CodingKey { case memory = "headroom.memory", cpu = "headroom.cpu" }
-        }
-        let over: String?; let running: Int; let settings: Percents?; let host: Host; let text: String
-    }
     struct TopApp: Decodable { let name: String; let memoryBytes: Int64; let text: String }
     struct MemoryHeadroom: Decodable { let percent: Int; let total: Int64; let share: Double; let text: String }
     let cpuLoads: [[Example]]
@@ -196,8 +187,6 @@ private struct SharedCopy: Decodable {
     let topApp: [TopApp]
     let memoryHeadroom: [MemoryHeadroom]
     let queue: [String]
-    let advice: [Advice]
-    let overHeadroom: [OverHeadroom]
     let estimates: [Estimate]
     let durations: [[Example]]
     let cores: [[Example]]
@@ -232,20 +221,14 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
             && memoryHeadroomLabel(percent: example.percent, total: example.total) == example.text,
                   "Shared memory headroom: \(memoryHeadroomLabel(percent: example.percent, total: example.total)) is \(example.text)")
     }
-    for example in copy.advice {
-        let advice = QueueAdvice(action: example.action, limit: example.limit, otherAppsPressure: false, reason: "",
-            signals: .init(finishedJobs: 0, fullShare: 0, kills: 0, minutesAtLimit: 0, otherPressureShare: 0, queueKills: 0, queuePressureShare: 0, waitSeconds: 0), tone: .neutral, word: "")
-        try check((adviceHint(advice, limit: example.current) ?? "") == example.text, "Shared advice hint: \(adviceHint(advice, limit: example.current) ?? "none") is \(example.text)")
+    // The hint is the controller's; the app shows it only while it is about the limit the queue has now.
+    func advised(_ hint: String, limit: Int?) -> QueueAdvice {
+        QueueAdvice(action: .raise, limit: limit, otherAppsPressure: false, reason: "",
+            signals: .init(finishedJobs: 0, fullShare: 0, kills: 0, minutesAtLimit: 0, otherPressureShare: 0, queueKills: 0, queuePressureShare: 0, waitSeconds: 0),
+            tone: .caution, word: "Raise", hint: hint)
     }
-    for example in copy.overHeadroom {
-        let host = HostResources(sampledAt: 0, totalMemoryBytes: example.host.totalMemoryBytes, availableMemoryBytes: example.host.availableMemoryBytes,
-            cpuCores: example.host.cpuCores, cpuBusyCores: example.host.cpuBusyCores, memoryPressure: "warning", swapUsedBytes: 0,
-            swapInBytesPerSecond: 0, swapOutBytesPerSecond: 0, diskFreeBytes: 0, machine: "arm64")
-        let scheduler = QueueScheduler(mode: .adaptive, available: true, reason: "", updatedAt: nil, host: host, floorOverHeadroom: true,
-                                       overHeadroom: example.over.flatMap(QueueScheduler.OverHeadroom.init))
-        let text = overHeadroomText(scheduler, settings: example.settings.map { ResourceSettings(memory: $0.memory, cpu: $0.cpu, range: QueueFixture.previewSettings.range) }, running: example.running).map(pointed)
-        try check(text == example.text, "Shared over-headroom notice: \(text ?? "none") is \(example.text)")
-    }
+    try check(advised("Advice: raise to 3", limit: 2).hint(for: 2) == "Advice: raise to 3" && advised("Advice: raise to 3", limit: 2).hint(for: 3) == nil
+        && advised("", limit: 2).hint(for: 2) == nil && advised("Advice: raise to 3", limit: nil).hint(for: nil) == nil, "The advice hint follows the current limit")
     for (examples, format) in [(copy.durations, durationText as (Double) -> String), (copy.cores, resourceCores)] {
         for example in examples {
             guard example.count == 2, case .number(let value) = example[0], case .text(let text) = example[1] else { throw ClientError.message("Malformed shared example") }
@@ -275,12 +258,12 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
 // status fixtures' policy fields (TestStatusContractGolden), so a surface can render them as they are.
 private func checkStatusFixtures(_ check: (Bool, String) throws -> Void) throws {
     let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures")
-    let policy = ["statusWord", "tone", "mark", "activeText", "pausedText", "actions"]
+    let policy = ["statusWord", "tone", "mark", "activeText", "pausedText", "recentFailures", "actions", "icon", "list", "notes", "overHeadroomText", "summary"]
     func policyPaths(_ data: Data) throws -> Set<String> {
         let snapshot = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         return keyPaths(snapshot).filter { path in
             let parts = path.split(separator: ".")
-            return parts.count > 1 && ["queue", "jobs"].contains(String(parts[0])) && policy.contains(String(parts[1]))
+            return parts.count > 1 && ["queue", "jobs", "scheduler"].contains(String(parts[0])) && policy.contains(String(parts[1]))
         }
     }
     var snapshots = [try Data(contentsOf: directory.appendingPathComponent("queue.json"))]

@@ -23,6 +23,12 @@
           "visible": false
         },
         "start": {
+          "confirm": {
+            "action": "Start now",
+            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+            "decline": "Keep waiting",
+            "title": "Start this job now?"
+          },
           "enabled": false,
           "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
           "visible": false
@@ -36,7 +42,9 @@
       "executable": "go",
       "exitCode": null,
       "finishedAt": null,
+      "icon": "running",
       "id": 101,
+      "list": "running",
       "logPath": "",
       "phase": "Running",
       "priority": 0,
@@ -88,7 +96,9 @@
       "executable": "npm",
       "exitCode": null,
       "finishedAt": null,
+      "icon": "waiting",
       "id": 102,
+      "list": "waiting",
       "logPath": "",
       "phase": "Queued",
       "priority": 0,
@@ -140,7 +150,9 @@
       "executable": "npm",
       "exitCode": null,
       "finishedAt": null,
+      "icon": "waiting",
       "id": 103,
+      "list": "waiting",
       "logPath": "",
       "phase": "Queued",
       "priority": 0,
@@ -262,6 +274,7 @@
     "limit": 1,
     "mark": "running",
     "pausedByRestart": false,
+    "recentFailures": 0,
     "running": 1,
     "status": "running",
     "statusWord": "Running",

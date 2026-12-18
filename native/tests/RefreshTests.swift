@@ -505,7 +505,8 @@ struct RefreshTests {
                 title: "Fixture \(id)", project: "Fixture", branch: "test", directory: "/fixture",
                 executable: "test", priority: 0, queuePosition: id % 3 == 0 ? nil : 1000 - id,
                 submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: nil, logPath: "/fixture/log",
-                phase: "fixture", statusWord: "Fixture", tone: .neutral, actions: .fixture(next: true, cancel: true))
+                phase: "fixture", statusWord: "Fixture", tone: .neutral, icon: id < 2 ? .running : id < 970 ? .waiting : .succeeded,
+                list: id < 2 ? .running : id < 970 ? .waiting : .finished, actions: .fixture(next: true, cancel: true))
         }
         let large = QueueSnapshot(updatedAt: "large", queue: telemetry.queue, jobs: jobs)
         let largeData = try JSONEncoder().encode(large)

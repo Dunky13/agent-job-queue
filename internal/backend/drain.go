@@ -185,7 +185,7 @@ type drainOptions struct {
 	wait, cancelQueued, cancelRunning bool
 }
 
-const drainUsage = "Usage: agent-heavy drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running]"
+const drainUsage = "Usage: agent-heavy drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running] [--json]"
 
 func parseDrainArguments(args []string) (drainOptions, error) {
 	options := drainOptions{duration: drainDefault}
@@ -423,7 +423,7 @@ func waitDrained(g *Gate) (int, error) {
 	}
 }
 
-const undrainUsage = "Usage: agent-heavy undrain [--force | --keep-paused]"
+const undrainUsage = "Usage: agent-heavy undrain [--force | --keep-paused] [--json]"
 
 // UndrainMain reopens intake. With an active drain it resumes the queue first
 // and removes the drain only afterwards, so waiting callers are never released

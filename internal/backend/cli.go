@@ -20,19 +20,21 @@ const usage = `Usage: agent-heavy <command>
   status [--json]
   lane list|acquire|wait|status|renew|release [--json]
   plugins list|validate|reload [--json]
-  pause|resume
-  drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running]
-  undrain [--force | --keep-paused]
+  pause
+  resume [--json]
+  drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running] [--json]
+  undrain [--force | --keep-paused] [--json]
   idle --json
   update-restart prepare --json | cancel
   daemon
   wait JOB_ID
-  cancel|logs|start|next|last JOB_ID
+  logs JOB_ID
+  cancel|start|next|last JOB_ID [--json]
   move JOB_ID --before|--after TARGET_ID
   priority JOB_ID PRIORITY
-  limit COUNT
-  scheduling fixed|adaptive
-  settings get | set headroom.memory|headroom.cpu PERCENT
+  limit COUNT [--json]
+  scheduling fixed|adaptive [--json]
+  settings get | set headroom.memory|headroom.cpu PERCENT [--json]
   scheduler [--once]
   advice [--json]
   system --json
@@ -233,7 +235,7 @@ func actionMessage(args []string) string {
 		return policy.Undrained()
 	case "drain":
 		if options, err := parseDrainArguments(rest); err == nil {
-			return policy.Drained(int(options.duration.Minutes()))
+			return policy.Drained(options.duration, options.forGiven, options.cancelQueued, options.cancelRunning)
 		}
 	}
 	return ""
@@ -255,9 +257,12 @@ func dispatch(g *Gate, args []string) (int, error) {
 	defer os.Remove(held.Name())
 	defer held.Close()
 	stdout, stderr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = held, held
-	code, err := dispatchCommand(g, args)
-	os.Stdout, os.Stderr = stdout, stderr
+	code, err := func() (int, error) {
+		// The streams come back even if the command panics.
+		defer func() { os.Stdout, os.Stderr = stdout, stderr }()
+		os.Stdout, os.Stderr = held, held
+		return dispatchCommand(g, args)
+	}()
 	if code != 0 || err != nil {
 		if _, seekErr := held.Seek(0, io.SeekStart); seekErr == nil {
 			_, _ = io.Copy(os.Stderr, held)

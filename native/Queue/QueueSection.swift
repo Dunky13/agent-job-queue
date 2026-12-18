@@ -172,7 +172,7 @@ struct QueueControls: View {
                 .help("Hold new jobs back for a while, for example before an update or a restart. Queued and running jobs continue, and intake reopens on its own when the time is up.")
                 .accessibilityLabel("Drain queue").accessibilityIdentifier("queue.drain")
                 // The 7-day advice, in sight where the limit is changed; System has its reasons.
-                if let hint = adviceHint(settings.advice, limit: store.snapshot?.queue.limit) {
+                if let hint = settings.advice?.hint(for: store.snapshot?.queue.limit) {
                     Text(hint).foregroundStyle(Theme.orange).help(settings.advice?.reason ?? "").fixedSize()
                         .accessibilityLabel("\(hint). \(settings.advice?.reason ?? "")")
                 }
@@ -204,7 +204,8 @@ struct QueueSchedulingPickers: View {
         Group {
             if showsLimit {
                 Picker("Parallel", selection: limitSelection) {
-                    ForEach(store.snapshot?.queue.actions.limit.choices ?? [], id: \.value) { Text($0.label).tag($0.value) }
+                    // Before the first status the menu shows the limit it falls back to, so it never opens blank.
+                    ForEach(store.snapshot?.queue.actions.limit.choices.map { ($0.value, $0.label) } ?? [(1, "1")], id: \.0) { Text($0.1).tag($0.0) }
                 }
                 .fixedSize()
                 .help("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.")
@@ -212,7 +213,7 @@ struct QueueSchedulingPickers: View {
             }
             if showsMode, store.snapshot?.scheduler != nil {
                 Picker("Scheduling", selection: modeSelection) {
-                    ForEach(modeChoices, id: \.mode) { choice in Text(choice.label).tag(choice.mode) }
+                    ForEach(store.snapshot?.queue.actions.scheduling.choices ?? [], id: \.value) { Text($0.label).tag($0.value) }
                 }
                 .fixedSize()
                 .help("Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.")
@@ -220,12 +221,6 @@ struct QueueSchedulingPickers: View {
         }
         .pickerStyle(.menu).controlSize(compact ? .small : .regular).font(compact ? .caption : .body)
         .disabled(store.snapshot == nil || store.actionsDisabled)
-    }
-
-    private var modeChoices: [(mode: SchedulingMode, label: String)] {
-        (store.snapshot?.queue.actions.scheduling.choices ?? []).compactMap { choice in
-            SchedulingMode(rawValue: choice.value).map { ($0, choice.label) }
-        }
     }
 
     private var limitSelection: Binding<Int> {

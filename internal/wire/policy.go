@@ -86,12 +86,13 @@ type Result struct {
 }
 
 // HeadroomRange is the whole percents the headroom accepts, with the sentence
-// that names them and the one that refuses anything else.
+// that names them and the ones that refuse anything else, one per resource.
 type HeadroomRange struct {
-	Error string `json:"error"`
-	Max   int    `json:"max"`
-	Min   int    `json:"min"`
-	Text  string `json:"text"`
+	CPUError    string `json:"cpuError"`
+	Max         int    `json:"max"`
+	MemoryError string `json:"memoryError"`
+	Min         int    `json:"min"`
+	Text        string `json:"text"`
 }
 
 // LearningRules are the limits and refusals the learning screens apply before
@@ -101,6 +102,9 @@ type LearningRules struct {
 	CPUNumberInvalid    string `json:"cpuNumberInvalid"`
 	DraftUnsaved        string `json:"draftUnsaved"`
 	LabelInvalid        string `json:"labelInvalid"`
+	MaxCPUCores         int    `json:"maxCpuCores"`
+	MaxLabelLength      int    `json:"maxLabelLength"`
+	MaxMemoryBytes      int64  `json:"maxMemoryBytes"`
 	MaxSelection        int    `json:"maxSelection"`
 	MemoryInvalid       string `json:"memoryInvalid"`
 	MemoryNumberInvalid string `json:"memoryNumberInvalid"`

@@ -28,6 +28,9 @@ struct LearningRules: Codable, Sendable, Equatable {
     let cpuNumberInvalid: String
     let draftUnsaved: String
     let labelInvalid: String
+    let maxCpuCores: Int
+    let maxLabelLength: Int
+    let maxMemoryBytes: Int64
     let maxSelection: Int
     let memoryInvalid: String
     let memoryNumberInvalid: String
@@ -99,6 +102,11 @@ struct QueueAdvice: Codable, Equatable, Sendable {
     /// The word and color the controller gives the action.
     let tone: QueueTone
     let word: String
+    /// A few words beside the Parallel menu while the advice says to change the limit; empty otherwise.
+    let hint: String
+
+    /// The hint, while it is about the limit the queue has now.
+    func hint(for current: Int?) -> String? { limit != nil && limit == current && !hint.isEmpty ? hint : nil }
 }
 
 /// The preview or result of regrouping workloads. The CLI prints it; no window shows it yet.
@@ -582,14 +590,14 @@ final class LearningStore: ObservableObject {
         guard let detail else { throw ClientError.message("Choose a workload first.") }
         let rules = detail.rules
         let label = draftLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty, label.count <= 120, !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+        guard !label.isEmpty, label.count <= rules.maxLabelLength, !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             throw ClientError.message(rules.labelInvalid)
         }
         let memory = try parseNumber(draftMemory, invalid: rules.memoryNumberInvalid)
         let cpu = try parseNumber(draftCPU, invalid: rules.cpuNumberInvalid)
         let memoryBytes = memory.map { $0 * memoryUnit.bytes }
-        if let memoryBytes, memoryBytes < 1 || memoryBytes > 1_125_899_906_842_624 { throw ClientError.message(rules.memoryInvalid) }
-        if let cpu, cpu > 1024 { throw ClientError.message(rules.cpuInvalid) }
+        if let memoryBytes, memoryBytes < 1 || memoryBytes > Double(rules.maxMemoryBytes) { throw ClientError.message(rules.memoryInvalid) }
+        if let cpu, cpu > Double(rules.maxCpuCores) { throw ClientError.message(rules.cpuInvalid) }
         let memoryUnchanged = detail.profile.memoryFloorBytes.map {
             draftMemory.trimmingCharacters(in: .whitespacesAndNewlines) == Self.number(Double($0) / memoryUnit.bytes)
         } ?? false

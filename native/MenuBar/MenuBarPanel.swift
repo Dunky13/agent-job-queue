@@ -123,20 +123,12 @@ struct MenuBarPanelView: View {
                 countRow(symbol: "clock", color: Theme.orange, text: store.waiting.count == 1 ? "1 job waiting" : "\(store.waiting.count) jobs waiting")
             }
         }
-        let failed = Self.recentFailures(store.finished)
+        let failed = store.snapshot?.queue.recentFailures ?? 0
         if failed > 0 {
             ClickableRow(help: "Show the finished jobs in Agent Queue", action: app.openFinished) {
                 countRow(symbol: "exclamationmark.circle", color: Theme.red, text: "\(failed) failed recently")
             }
         }
-    }
-
-    /// Failures that finished in the last hour; older ones stay in Finished without calling for a glance.
-    /// A Cancel ends a running job as killed (137) or stopped (143), so those are not the command failing.
-    nonisolated static func recentFailures(_ finished: [QueueJob], now: Date = Date()) -> Int {
-        finished.filter { job in
-            job.isFailed && ![137, 143].contains(job.exitCode) && job.finishedAt.flatMap(parseDate).map { now.timeIntervalSince($0) < 3600 } == true
-        }.count
     }
 
     private func countRow(symbol: String, color: Color, text: String) -> some View {

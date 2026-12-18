@@ -27,6 +27,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	assets "github.com/Dunky13/agent-job-queue/remote/static"
 	"github.com/gorilla/csrf"
@@ -224,7 +225,8 @@ func (api *queueAPI) mutate(w http.ResponseWriter, r *http.Request, arguments []
 		jsonError(w, 502, err.Error())
 		return
 	}
-	jsonResponse(w, 200, result)
+	// "ok" stays for one release, so a dashboard tab that predates the message keeps working.
+	jsonResponse(w, 200, map[string]any{"ok": true, "message": result["message"]})
 }
 
 func readObject(w http.ResponseWriter, r *http.Request, optional bool) (map[string]json.RawMessage, bool) {
@@ -407,8 +409,22 @@ func (api *queueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	jsonError(w, 404, "Not Found")
 }
 
-// drainDurations are the choices the Mac app offers.
-var drainDurations = map[int64]string{30: "30m", 60: "60m", 120: "120m", 240: "240m"}
+// drainDuration is the --for value of a drain length the policy offers.
+func drainDuration(minutes int64) (string, bool) {
+	if !slices.Contains(policy.DrainChoices, int(minutes)) {
+		return "", false
+	}
+	return fmt.Sprintf("%dm", minutes), true
+}
+
+// drainSentence names the offered drain lengths: "30, 60, 120 or 240".
+func drainSentence() string {
+	words := make([]string, len(policy.DrainChoices))
+	for index, minutes := range policy.DrainChoices {
+		words[index] = strconv.Itoa(minutes)
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " or " + words[len(words)-1]
+}
 
 // queueAction handles the changes to the queue as a whole.
 func (api *queueAPI) queueAction(w http.ResponseWriter, r *http.Request) {
@@ -426,9 +442,9 @@ func (api *queueAPI) queueAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/api/limit":
-		limit, valid := integer(value["limit"], 1, 8)
+		limit, valid := integer(value["limit"], 1, policy.MaxParallel)
 		if !valid || !keysAre(value, "limit") {
-			jsonError(w, 400, "Limit must be an integer from 1 to 8")
+			jsonError(w, 400, fmt.Sprintf("Limit must be an integer from 1 to %d", policy.MaxParallel))
 			return
 		}
 		api.mutate(w, r, []string{"limit", strconv.FormatInt(limit, 10)})
@@ -441,17 +457,17 @@ func (api *queueAPI) queueAction(w http.ResponseWriter, r *http.Request) {
 		api.mutate(w, r, []string{"scheduling", mode})
 	case "/api/settings":
 		key, named := text(value["key"])
-		percent, valid := integer(value["percent"], 5, 50)
+		percent, valid := integer(value["percent"], policy.HeadroomMin, policy.HeadroomMax)
 		if !named || !valid || !keysAre(value, "key", "percent") || key != "headroom.memory" && key != "headroom.cpu" {
-			jsonError(w, 400, "Headroom must be a whole percent from 5 to 50")
+			jsonError(w, 400, fmt.Sprintf("Headroom must be a whole percent from %d to %d", policy.HeadroomMin, policy.HeadroomMax))
 			return
 		}
 		api.mutate(w, r, []string{"settings", "set", key, strconv.FormatInt(percent, 10)})
 	case "/api/drain":
-		minutes, valid := integer(value["minutes"], 30, 240)
-		duration, offered := drainDurations[minutes]
+		minutes, valid := integer(value["minutes"], int64(policy.DrainChoices[0]), int64(policy.DrainChoices[len(policy.DrainChoices)-1]))
+		duration, offered := drainDuration(minutes)
 		if !valid || !offered || !keysAre(value, "minutes") {
-			jsonError(w, 400, "Drain for 30, 60, 120 or 240 minutes")
+			jsonError(w, 400, "Drain for "+drainSentence()+" minutes")
 			return
 		}
 		api.mutate(w, r, []string{"drain", "--for", duration})
@@ -735,6 +751,15 @@ func (api *queueAPI) asset(w http.ResponseWriter, r *http.Request, name string) 
 	if err != nil {
 		jsonError(w, 404, "Not Found")
 		return
+	}
+	if name == "index.html" {
+		// The controls start with the controller's own lists, as the first status will name them.
+		initial, err := json.Marshal(policy.QueueActions(wire.Queue{Status: "running"}, &wire.Scheduler{Mode: "fixed"}))
+		if err != nil {
+			jsonError(w, 500, "Internal Server Error")
+			return
+		}
+		data = bytes.Replace(data, []byte(`id="initial-policy">{}</script>`), append(append([]byte(`id="initial-policy">`), initial...), "</script>"...), 1)
 	}
 	contentType := mime.TypeByExtension(path.Ext(name))
 	if strings.HasSuffix(name, ".mjs") {

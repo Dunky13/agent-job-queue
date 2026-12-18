@@ -1,6 +1,7 @@
 {
   "action": "keep",
   "limit": null,
+  "hint": "",
   "otherAppsPressure": false,
   "reason": "No queue history yet. It is recorded while Agent Queue runs.",
   "signals": {

@@ -49,9 +49,11 @@ enum Theme {
     }
 }
 
-/// The one word the shell says itself: the controller cannot report a read that failed.
+/// The words the shell says itself: the controller cannot report a read that failed or has not answered yet.
 enum StatusWord {
     static let unavailable = "Unavailable"
+    /// Before the first status there is no controller to ask; the pill reads as it always has.
+    static let idle = "Idle"
 }
 
 extension View {

@@ -41,17 +41,22 @@ type Queue struct {
 	Mark            string       `json:"mark"`
 	PausedByRestart bool         `json:"pausedByRestart"`
 	PausedText      string       `json:"pausedText,omitempty"`
-	Running         int          `json:"running"`
-	Status          string       `json:"status"`
-	StatusWord      string       `json:"statusWord"`
-	Tone            string       `json:"tone"`
-	Waiting         int          `json:"waiting"`
+	// RecentFailures counts the jobs that failed in the last hour, leaving out
+	// the kills and stops a cancel causes.
+	RecentFailures int    `json:"recentFailures"`
+	Running        int    `json:"running"`
+	Status         string `json:"status"`
+	StatusWord     string `json:"statusWord"`
+	Tone           string `json:"tone"`
+	Waiting        int    `json:"waiting"`
 }
 
 // Job is a queued, running or finished command or lease. Lease is set only for
 // leases; a command has none of its keys, while a lease has all of them.
 // StatusWord is the one word every surface shows for the job, Tone how it is
-// colored, and Actions what the operator may do with it.
+// colored, and Actions what the operator may do with it. Icon names the glyph a
+// surface draws (running, paused, waiting, failed, succeeded or stopped), and
+// List the list the job belongs to (running, waiting or finished).
 type Job struct {
 	Actions       JobActions `json:"actions"`
 	Branch        string     `json:"branch"`
@@ -62,9 +67,11 @@ type Job struct {
 	Executable    string     `json:"executable"`
 	ExitCode      *int       `json:"exitCode"`
 	FinishedAt    *string    `json:"finishedAt"`
+	Icon          string     `json:"icon"`
 	ID            int        `json:"id"`
 	Kind          string     `json:"kind,omitempty"`
 	Lane          string     `json:"lane,omitempty"`
+	List          string     `json:"list"`
 	LogPath       string     `json:"logPath"`
 	Phase         string     `json:"phase"`
 	Priority      int        `json:"priority"`
@@ -165,12 +172,24 @@ type Scheduler struct {
 	FloorOverHeadroom bool   `json:"floorOverHeadroom"`
 	// Hogs is omitted unless the Mac is short of resources; an empty list then
 	// means no app is large enough to name.
-	Hogs         []Hog   `json:"hogs,omitzero"`
-	Host         *Host   `json:"host"`
-	Mode         string  `json:"mode"`
-	OverHeadroom string  `json:"overHeadroom,omitempty"`
-	Reason       string  `json:"reason"`
-	UpdatedAt    *string `json:"updatedAt"`
+	Hogs []Hog  `json:"hogs,omitzero"`
+	Host *Host  `json:"host"`
+	Mode string `json:"mode"`
+	// Notes are what the status pill adds: the floor over the headroom and the
+	// swap brake. OverHeadroomText says it in numbers; Summary is the mode and
+	// whether the resource monitoring is active.
+	Notes            []Note  `json:"notes"`
+	OverHeadroom     string  `json:"overHeadroom,omitempty"`
+	OverHeadroomText string  `json:"overHeadroomText,omitempty"`
+	Reason           string  `json:"reason"`
+	Summary          string  `json:"summary"`
+	UpdatedAt        *string `json:"updatedAt"`
+}
+
+// Note is one word beside the status pill, with the sentence that explains it.
+type Note struct {
+	Detail string `json:"detail"`
+	Text   string `json:"text"`
 }
 
 // Brake is the swap brake. While Engaged, no job starts above the parallel

@@ -24,6 +24,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -37,9 +43,11 @@
         "executable": "python3",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "running",
         "id": 1,
         "kind": "command",
         "lane": "default",
+        "list": "running",
         "logPath": "/example/state/logs/1.log",
         "phase": "Running",
         "priority": 0,
@@ -91,9 +99,11 @@
         "executable": "python3",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "waiting",
         "id": 2,
         "kind": "command",
         "lane": "default",
+        "list": "waiting",
         "logPath": "/example/state/logs/2.log",
         "phase": "Queued",
         "priority": 5,
@@ -145,9 +155,11 @@
         "executable": "",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "waiting",
         "id": 3,
         "kind": "command",
         "lane": "default",
+        "list": "waiting",
         "logPath": "/example/state/logs/3.log",
         "phase": "Queued",
         "priority": 2,
@@ -282,6 +294,7 @@
       "limit": 1,
       "mark": "running",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 1,
       "status": "running",
       "statusWord": "Running",
@@ -294,7 +307,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -324,6 +339,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -337,9 +358,11 @@
         "executable": "",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "paused",
         "id": 4,
         "kind": "command",
         "lane": "default",
+        "list": "running",
         "logPath": "/example/state/logs/4.log",
         "phase": "Paused",
         "priority": -3,
@@ -375,6 +398,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -388,9 +417,11 @@
         "executable": "",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "waiting",
         "id": 5,
         "kind": "command",
         "lane": "default",
+        "list": "waiting",
         "logPath": "/example/state/logs/5.log",
         "phase": "Stashed",
         "priority": 0,
@@ -406,6 +437,12 @@
       {
         "actions": {
           "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
             "enabled": false,
             "reason": "This job is no longer available to cancel.",
             "visible": false
@@ -421,6 +458,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -434,9 +477,11 @@
         "executable": "",
         "exitCode": 125,
         "finishedAt": "2026-10-18T21:09:00Z",
+        "icon": "failed",
         "id": 2,
         "kind": "command",
         "lane": "default",
+        "list": "finished",
         "logPath": "/example/state/logs/2.log",
         "phase": "Done",
         "priority": 0,
@@ -452,6 +497,12 @@
       {
         "actions": {
           "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
             "enabled": false,
             "reason": "This job is no longer available to cancel.",
             "visible": false
@@ -467,6 +518,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -480,9 +537,11 @@
         "executable": "",
         "exitCode": 137,
         "finishedAt": "2026-10-18T21:09:00Z",
+        "icon": "failed",
         "id": 1,
         "kind": "command",
         "lane": "default",
+        "list": "finished",
         "logPath": "/example/state/logs/1.log",
         "phase": "Done",
         "priority": 0,
@@ -498,6 +557,12 @@
       {
         "actions": {
           "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
             "enabled": false,
             "reason": "This job is no longer available to cancel.",
             "visible": false
@@ -513,6 +578,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -526,9 +597,11 @@
         "executable": "",
         "exitCode": 0,
         "finishedAt": null,
+        "icon": "succeeded",
         "id": 3,
         "kind": "command",
         "lane": "default",
+        "list": "finished",
         "logPath": "/example/state/logs/3.log",
         "phase": "Done",
         "priority": 0,
@@ -663,6 +736,7 @@
       "limit": 1,
       "mark": "running",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 1,
       "status": "running",
       "statusWord": "Running",
@@ -675,7 +749,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -705,6 +781,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -718,9 +800,11 @@
         "executable": "python3",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "running",
         "id": 1,
         "kind": "command",
         "lane": "default",
+        "list": "running",
         "logPath": "/example/state/logs/1.log",
         "phase": "Running",
         "priority": 0,
@@ -855,6 +939,7 @@
       "limit": 1,
       "mark": "draining",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 1,
       "status": "running",
       "statusWord": "Draining",
@@ -867,7 +952,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -995,6 +1082,7 @@
       "limit": 1,
       "mark": "idle",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 0,
       "status": "running",
       "statusWord": "Idle",
@@ -1007,7 +1095,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -1053,9 +1143,11 @@
         "executable": "python3",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "waiting",
         "id": 2,
         "kind": "command",
         "lane": "default",
+        "list": "waiting",
         "logPath": "/example/state/logs/2.log",
         "phase": "Queued",
         "priority": 0,
@@ -1206,6 +1298,7 @@
       "limit": 1,
       "mark": "idle",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 0,
       "status": "running",
       "statusWord": "Idle",
@@ -1234,7 +1327,9 @@
         "totalMemoryBytes": 17179869184
       },
       "mode": "fixed",
+      "notes": [],
       "reason": "Fixture resource controller",
+      "summary": "Fixed · Resource monitoring active",
       "updatedAt": "2026-10-19T10:00:00Z"
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -1362,6 +1457,7 @@
       "limit": 1,
       "mark": "attention",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 0,
       "status": "running",
       "statusWord": "Drain needs attention",
@@ -1374,7 +1470,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -1404,6 +1502,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -1419,10 +1523,12 @@
         "expiresAt": "2026-10-29T10:15:00Z",
         "finishedAt": null,
         "grantedAt": "2026-10-29T09:59:01Z",
+        "icon": "running",
         "id": 5,
         "kind": "lease",
         "label": "QA session",
         "lane": "qa",
+        "list": "running",
         "logPath": "",
         "meta": {},
         "ownerAlive": true,
@@ -1483,10 +1589,12 @@
         "expiresAt": null,
         "finishedAt": null,
         "grantedAt": null,
+        "icon": "waiting",
         "id": 6,
         "kind": "lease",
         "label": "QA session",
         "lane": "qa",
+        "list": "waiting",
         "logPath": "",
         "meta": {
           "ticket": "WM-123"
@@ -1549,10 +1657,12 @@
         "expiresAt": null,
         "finishedAt": null,
         "grantedAt": null,
+        "icon": "waiting",
         "id": 7,
         "kind": "lease",
         "label": "QA session",
         "lane": "qa",
+        "list": "waiting",
         "logPath": "",
         "meta": {
           "ticket": "WM-123"
@@ -1577,6 +1687,12 @@
       {
         "actions": {
           "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This ends the lease or its request. No process is stopped.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
             "enabled": false,
             "reason": "This job is no longer available to cancel.",
             "visible": false
@@ -1592,6 +1708,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -1607,10 +1729,12 @@
         "expiresAt": null,
         "finishedAt": "2026-10-29T10:03:00Z",
         "grantedAt": null,
+        "icon": "succeeded",
         "id": 8,
         "kind": "lease",
         "label": "QA session",
         "lane": "qa",
+        "list": "finished",
         "logPath": "",
         "meta": {
           "ticket": "WM-123"
@@ -1635,6 +1759,12 @@
       {
         "actions": {
           "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This ends the lease or its request. No process is stopped.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
             "enabled": false,
             "reason": "This job is no longer available to cancel.",
             "visible": false
@@ -1650,6 +1780,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -1665,10 +1801,12 @@
         "expiresAt": null,
         "finishedAt": "2026-10-29T10:02:00Z",
         "grantedAt": null,
+        "icon": "stopped",
         "id": 10,
         "kind": "lease",
         "label": "QA session",
         "lane": "qa",
+        "list": "finished",
         "logPath": "",
         "meta": {
           "ticket": "WM-123"
@@ -1693,6 +1831,12 @@
       {
         "actions": {
           "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This ends the lease or its request. No process is stopped.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
             "enabled": false,
             "reason": "This job is no longer available to cancel.",
             "visible": false
@@ -1708,6 +1852,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -1723,10 +1873,12 @@
         "expiresAt": null,
         "finishedAt": "2026-10-29T10:02:00Z",
         "grantedAt": null,
+        "icon": "stopped",
         "id": 9,
         "kind": "lease",
         "label": "QA session",
         "lane": "qa",
+        "list": "finished",
         "logPath": "",
         "meta": {
           "ticket": "WM-123"
@@ -1903,6 +2055,7 @@
       "limit": 1,
       "mark": "running",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 1,
       "status": "running",
       "statusWord": "Running",
@@ -1931,8 +2084,20 @@
         "totalMemoryBytes": 17179869184
       },
       "mode": "adaptive",
+      "notes": [
+        {
+          "detail": "The jobs your parallel limit guarantees leave less than your headroom free. They keep running.",
+          "text": "Over headroom"
+        },
+        {
+          "detail": "Paused extra jobs: the Mac is swapping",
+          "text": "Swap brake"
+        }
+      ],
       "overHeadroom": "memory",
+      "overHeadroomText": "Over headroom: 1 queue job is running and 4 GiB of memory is free (25%), less than your 10% headroom. The jobs your limit guarantees keep running; no extra job starts until it clears.",
       "reason": "Fixture resource controller",
+      "summary": "Adaptive · Resource monitoring active",
       "updatedAt": "2026-10-19T10:00:00Z"
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -1978,9 +2143,11 @@
         "executable": "python3",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "waiting",
         "id": 2,
         "kind": "command",
         "lane": "default",
+        "list": "waiting",
         "logPath": "/example/state/logs/2.log",
         "phase": "Waiting for resource admission",
         "priority": 0,
@@ -2127,6 +2294,7 @@
       "limit": 1,
       "mark": "idle",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 0,
       "status": "running",
       "statusWord": "Idle",
@@ -2152,7 +2320,9 @@
         "totalMemoryBytes": 17179869184
       },
       "mode": "adaptive",
+      "notes": [],
       "reason": "Fixture resource controller",
+      "summary": "Adaptive · Resource monitoring active",
       "updatedAt": "2026-10-19T10:00:00Z"
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -2280,6 +2450,7 @@
       "mark": "paused",
       "pausedByRestart": true,
       "pausedText": "Paused after a restart; resume to run queued jobs.",
+      "recentFailures": 0,
       "running": 0,
       "status": "paused",
       "statusWord": "Paused",
@@ -2292,7 +2463,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -2420,6 +2593,7 @@
       "mark": "paused",
       "pausedByRestart": false,
       "pausedText": "Queue paused. Waiting jobs will not start automatically.",
+      "recentFailures": 0,
       "running": 0,
       "status": "paused",
       "statusWord": "Paused",
@@ -2432,7 +2606,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"
@@ -2462,6 +2638,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -2475,9 +2657,11 @@
         "executable": "python3",
         "exitCode": null,
         "finishedAt": null,
+        "icon": "running",
         "id": 1,
         "kind": "command",
         "lane": "default",
+        "list": "running",
         "logPath": "/example/state/logs/1.log",
         "phase": "Starting, waiting for its slot",
         "priority": 0,
@@ -2493,6 +2677,12 @@
       {
         "actions": {
           "cancel": {
+            "confirm": {
+              "action": "Cancel job",
+              "body": "This removes the waiting command before it starts.",
+              "decline": "Keep job",
+              "title": "Cancel this job?"
+            },
             "enabled": false,
             "reason": "This job is no longer available to cancel.",
             "visible": false
@@ -2508,6 +2698,12 @@
             "visible": false
           },
           "start": {
+            "confirm": {
+              "action": "Start now",
+              "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+              "decline": "Keep waiting",
+              "title": "Start this job now?"
+            },
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
             "visible": false
@@ -2521,9 +2717,11 @@
         "executable": "python3",
         "exitCode": 0,
         "finishedAt": "2026-10-18T21:09:00Z",
+        "icon": "succeeded",
         "id": 3,
         "kind": "command",
         "lane": "default",
+        "list": "finished",
         "logPath": "/example/state/logs/3.log",
         "phase": "Finishing cleanup",
         "priority": 0,
@@ -2658,6 +2856,7 @@
       "limit": 1,
       "mark": "running",
       "pausedByRestart": false,
+      "recentFailures": 0,
       "running": 1,
       "status": "running",
       "statusWord": "Running",
@@ -2670,7 +2869,9 @@
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
+      "notes": [],
       "reason": "Resource controller is unavailable; adaptive scheduling runs as fixed",
+      "summary": "Fixed · Resource monitoring unavailable",
       "updatedAt": null
     },
     "updatedAt": "2026-10-18T19:44:39.127731+00:00"

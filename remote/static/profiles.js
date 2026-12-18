@@ -203,9 +203,9 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       const input = el("input", { id, ...props, value });
       return [input, el("div", { class: "field" }, el("label", { htmlFor: id, text: label }), input)];
     };
-    const [name, nameField] = field("Name", "profile-label", profile.label, { required: true, maxLength: 120, autocomplete: "off" });
-    const [memory, memoryField] = field("Minimum RAM (GiB)", "profile-memory", memoryText, { type: "number", min: "0", max: String(2 ** 50 / gib), step: "any", inputMode: "decimal", placeholder: "Automatic" });
-    const [cpu, cpuField] = field("Minimum CPU (cores)", "profile-cpu", cpuText, { type: "number", min: "0", max: "1024", step: "any", inputMode: "decimal", placeholder: "Automatic" });
+    const [name, nameField] = field("Name", "profile-label", profile.label, { required: true, maxLength: data.rules.maxLabelLength, autocomplete: "off" });
+    const [memory, memoryField] = field("Minimum RAM (GiB)", "profile-memory", memoryText, { type: "number", min: "0", max: String(data.rules.maxMemoryBytes / gib), step: "any", inputMode: "decimal", placeholder: "Automatic" });
+    const [cpu, cpuField] = field("Minimum CPU (cores)", "profile-cpu", cpuText, { type: "number", min: "0", max: String(data.rules.maxCpuCores), step: "any", inputMode: "decimal", placeholder: "Automatic" });
     name.addEventListener("input", () => name.setCustomValidity(""));
     const submit = (event) => {
       event.preventDefault();
@@ -215,11 +215,11 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       // An untouched field sends the stored minimum exactly, without a round trip through its text.
       const memoryFloorBytes = memory.value === memoryText ? profile.memoryFloorBytes : memory.value === "" ? null : Math.ceil(Number(memory.value) * gib);
       const cpuFloorCores = cpu.value === cpuText ? profile.cpuFloorCores : cpu.value === "" ? null : Number(cpu.value);
-      // The controller's own limits are 1 byte to 1 PiB and up to 1024 cores; its sentences say which one failed.
+      // The controller's sentences say which limit failed.
       const invalid = memoryFloorBytes !== null && !(memoryFloorBytes > 0) ? rules.memoryNumberInvalid
-        : memoryFloorBytes !== null && !(memoryFloorBytes <= 2 ** 50) ? rules.memoryInvalid
+        : memoryFloorBytes !== null && !(memoryFloorBytes <= rules.maxMemoryBytes) ? rules.memoryInvalid
           : cpuFloorCores !== null && !(cpuFloorCores > 0) ? rules.cpuNumberInvalid
-            : cpuFloorCores !== null && !(cpuFloorCores <= 1024) ? rules.cpuInvalid : "";
+            : cpuFloorCores !== null && !(cpuFloorCores <= rules.maxCpuCores) ? rules.cpuInvalid : "";
       if (invalid) { fail(invalid); return; }
       void mutate("edit", { label, memoryFloorBytes, cpuFloorCores });
     };

@@ -168,7 +168,7 @@ struct StatusPill: View {
         // Running needs no word: the green dot and "3 running" say it. A read that failed has no controller to say it.
         let (word, color): (String?, Color) = if error != nil { (StatusWord.unavailable, Theme.red) }
             else if let queue = snapshot?.queue { (queue.mark == .running ? nil : queue.statusWord, queue.tone.color) }
-            else { (nil, Theme.secondary) }
+            else { (StatusWord.idle, Theme.secondary) }
         let notes = error == nil ? snapshot?.scheduler?.notes ?? [] : []
         // The notes sit beside the capsule where they fit, as in the window, and under it in the panel.
         ViewThatFits(in: .horizontal) {

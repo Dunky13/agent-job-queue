@@ -90,7 +90,7 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 	}
 	if slices.Equal(arguments, []string{"status", "--json"}) {
 		if q.snapshot != nil {
-			return statusObject(*q.snapshot)
+			return statusObject(*q.snapshot, q.settings)
 		}
 		running, waiting := 0, 0
 		for _, job := range q.jobs {
@@ -101,7 +101,7 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 				waiting++
 			}
 		}
-		return statusObject(wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: wire.Queue{Status: "running", Limit: &q.limit, Running: running, Waiting: waiting, DrainUntil: q.drainUntil}, Jobs: q.jobs, Scheduler: q.scheduler})
+		return statusObject(wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: wire.Queue{Status: "running", Limit: &q.limit, Running: running, Waiting: waiting, DrainUntil: q.drainUntil}, Jobs: q.jobs, Scheduler: q.scheduler}, q.settings)
 	}
 	// Actions are asked with --json and answer with their message.
 	arguments = slices.DeleteFunc(slices.Clone(arguments), func(argument string) bool { return argument == "--json" })
@@ -137,7 +137,7 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			return nil, err
 		}
 		q.drainUntil = time.Now().Add(duration).UTC().Format(time.RFC3339)
-		message = policy.Drained(int(duration.Minutes()))
+		message = policy.Drained(duration, true, false, false)
 	case "undrain":
 		q.drainUntil = ""
 		message = policy.Undrained()
@@ -228,9 +228,9 @@ func (q *fakeQueue) reorder(id int, front bool) error {
 // statusObject gives the controller interface the same plain JSON values a real
 // controller's output decodes into.
 // The policy is computed here as the daemon's status reading does.
-func statusObject(snapshot wire.Snapshot) (map[string]any, error) {
+func statusObject(snapshot wire.Snapshot, settings wire.Settings) (map[string]any, error) {
 	snapshot.Jobs = slices.Clone(snapshot.Jobs)
-	policy.Apply(&snapshot)
+	policy.Apply(&snapshot, settings, time.Now())
 	return plainObject(snapshot)
 }
 

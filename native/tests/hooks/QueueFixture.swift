@@ -39,14 +39,14 @@ extension QueueSummary {
     func counting(limit: Int? = nil, running: Int? = nil, waiting: Int? = nil) -> QueueSummary {
         QueueSummary(status: status, limit: limit ?? self.limit, running: running ?? self.running, waiting: waiting ?? self.waiting,
             legacyOccupied: legacyOccupied, statusWord: statusWord, tone: tone, mark: mark, activeText: activeText,
-            pausedText: pausedText, actions: actions, pausedByRestart: pausedByRestart, drainUntil: drainUntil, drainError: drainError)
+            pausedText: pausedText, recentFailures: recentFailures, actions: actions, pausedByRestart: pausedByRestart, drainUntil: drainUntil, drainError: drainError)
     }
 }
 
 extension ActionState {
     /// A control the controller allowed (or refused) in a hand-built queue; the reason is the test's own.
     static func fixture(_ allowed: Bool, confirm: ActionConfirm? = nil) -> ActionState {
-        ActionState(visible: allowed, enabled: allowed, reason: allowed ? nil : "Refused by the fixture controller.", confirm: allowed ? confirm : nil)
+        ActionState(visible: allowed, enabled: allowed, reason: allowed ? nil : "Refused by the fixture controller.", confirm: confirm)
     }
 }
 
@@ -171,7 +171,7 @@ final class QueueFixture {
             return try read(command, resourceSettings)
         case (.heavy, "settings") where arguments.count == 5 && arguments[1] == "set":
             guard let percent = Int(arguments[3]), (resourceSettings.range.min...resourceSettings.range.max).contains(percent) else {
-                throw ClientError.message(resourceSettings.range.error)
+                throw ClientError.message(arguments[2] == ResourceSettings.Key.memory.rawValue ? resourceSettings.range.memoryError : resourceSettings.range.cpuError)
             }
             if arguments[2] == ResourceSettings.Key.memory.rawValue { resourceSettings.memory = percent }
             else if arguments[2] == ResourceSettings.Key.cpu.rawValue { resourceSettings.cpu = percent }
