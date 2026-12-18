@@ -56,7 +56,7 @@ func readCAAsset(path string, private bool) ([]byte, bool, error) {
 		return nil, false, errors.New("Existing remote certificate material could not be verified")
 	}
 	defer file.Close()
-	info, err := file.Stat()
+	info, err := fstat(file)
 	var links uint64
 	if err == nil {
 		links = linkCount(info)
@@ -93,7 +93,7 @@ func loadAuthority(p remotePaths, hosts []string) (*authority, error) {
 		a.hosts = append(a.hosts, strings.ToLower(host))
 	}
 	for current := a.directory; current != p.state && current != filepath.Dir(current); current = filepath.Dir(current) {
-		info, err := os.Lstat(current)
+		info, err := lstat(current)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -186,7 +186,7 @@ func (a *authority) persist(name string, certificate *x509.Certificate, key *ecd
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(a.directory, 0700); err != nil {
+	if err := mkdirPrivate(a.directory); err != nil {
 		return err
 	}
 	if err := writePrivate(filepath.Join(a.directory, name+".key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})); err != nil {

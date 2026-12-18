@@ -69,7 +69,7 @@ func TestAuthorityFreshIssuanceCoversHostsAndVerifies(t *testing.T) {
 	directory := filepath.Dir(c.p.certificate)
 	for name, kind := range map[string]string{"root.crt": "CERTIFICATE", "root.key": "EC PRIVATE KEY", "intermediate.crt": "CERTIFICATE", "intermediate.key": "EC PRIVATE KEY"} {
 		path := filepath.Join(directory, name)
-		info, err := os.Stat(path)
+		info, err := lstat(path)
 		if err != nil || info.Mode().Perm() != 0600 {
 			t.Fatal("fresh CA file is not private", name, err)
 		}
@@ -78,7 +78,7 @@ func TestAuthorityFreshIssuanceCoversHostsAndVerifies(t *testing.T) {
 			t.Fatal("fresh CA file does not use the Caddy storage format", name)
 		}
 	}
-	if info, err := os.Stat(directory); err != nil || info.Mode().Perm() != 0700 {
+	if info, err := lstat(directory); err != nil || info.Mode().Perm() != 0700 {
 		t.Fatal("fresh CA directory is not private", err)
 	}
 	rootPEM, _ := os.ReadFile(c.p.certificate)
@@ -420,10 +420,12 @@ func TestAuthorityKeepsCurrentIntermediateWhenRenewalFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := filepath.Dir(c.p.certificate)
-	if err := os.Chmod(directory, 0500); err != nil {
-		t.Fatal(err)
+	setMode(t, directory, 0500)
+	t.Cleanup(func() { setMode(t, directory, 0700) })
+	if err := os.WriteFile(filepath.Join(directory, "probe"), nil, 0600); err == nil {
+		_ = os.Remove(filepath.Join(directory, "probe"))
+		t.Skip("the read-only directory fixture does not apply to this process token")
 	}
-	t.Cleanup(func() { _ = os.Chmod(directory, 0700) })
 	*clock = clock.Add(5 * 24 * time.Hour)
 	current, err := a.certificate()
 	if err != nil || !bytes.Equal(current.Certificate[1], first.Certificate[1]) || current == first {
@@ -431,11 +433,11 @@ func TestAuthorityKeepsCurrentIntermediateWhenRenewalFails(t *testing.T) {
 	}
 	rootPEM, _ := os.ReadFile(c.p.certificate)
 	verifyLeaf(t, current, rootPEM, "queue.local", *clock)
-	if !strings.Contains(logged.String(), "intermediate renewal failed: ") || !strings.Contains(logged.String(), "permission denied") {
+	if !strings.Contains(logged.String(), "intermediate renewal failed: ") || !strings.Contains(logged.String(), accessDeniedText) {
 		t.Fatal("failed renewal was not logged")
 	}
 	*clock = a.inter.NotAfter.Add(time.Minute)
-	if _, err := a.certificate(); err == nil || !strings.Contains(err.Error(), "permission denied") {
+	if _, err := a.certificate(); err == nil || !strings.Contains(err.Error(), accessDeniedText) {
 		t.Fatal("expired intermediate kept signing after renewal failed")
 	}
 }
@@ -611,7 +613,7 @@ func TestGatewayLogRotatesWithBoundedBackups(t *testing.T) {
 	}
 	expect := map[string]int64{path: 1, path + ".1": gatewayLogLimit, path + ".2": 2}
 	for name, size := range expect {
-		info, err := os.Lstat(name)
+		info, err := lstat(name)
 		if err != nil || info.Size() != size || info.Mode().Perm() != 0600 {
 			t.Fatal("rotation produced an unexpected log", name, err)
 		}

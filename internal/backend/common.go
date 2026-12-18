@@ -185,7 +185,7 @@ func ReadPrivate(path string) (Object, error) {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +213,7 @@ func readPresent(path string) (value Object, ok bool, err error) {
 }
 
 func WritePrivate(path string, value Object) error {
-	if info, err := os.Lstat(path); err == nil {
+	if info, err := lstat(path); err == nil {
 		if !fileOwned(info, true) {
 			return fmt.Errorf("Unsafe private job file: %s", path)
 		}
@@ -225,7 +225,7 @@ func WritePrivate(path string, value Object) error {
 		return err
 	}
 	temporary := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+token()+".tmp")
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := createTemporary(temporary)
 	if err != nil {
 		return err
 	}
@@ -241,29 +241,24 @@ func WritePrivate(path string, value Object) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(temporary, path); err != nil {
+	if err = replaceFile(temporary, path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return syncDirectory(filepath.Dir(path))
 }
 
 func privateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) {
 		return fmt.Errorf("Unsafe private directory: %s", path)
 	}
-	return os.Chmod(path, 0o700)
+	return protectDirectory(path)
 }
 
 type Gate struct {
@@ -276,12 +271,20 @@ type Gate struct {
 }
 
 func NewGate() (*Gate, error) {
-	home, err := os.UserHomeDir()
+	home, err := homeDirectory()
 	if err != nil {
 		return nil, err
 	}
-	state := envDefault("AGENT_HEAVY_STATE", filepath.Join(home, ".local/state/agent-heavy"))
-	g := &Gate{Config: envDefault("AGENT_HEAVY_CONFIG", filepath.Join(home, ".config/agent-heavy/pueue.yml")), State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
+	stateDirectory, err := defaultStateDirectory(home)
+	if err != nil {
+		return nil, err
+	}
+	configDirectory, err := defaultConfigDirectory(home)
+	if err != nil {
+		return nil, err
+	}
+	state := envDefault("AGENT_HEAVY_STATE", stateDirectory)
+	g := &Gate{Config: envDefault("AGENT_HEAVY_CONFIG", filepath.Join(configDirectory, "pueue.yml")), State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
 	g.Jobs = filepath.Join(state, "jobs")
 	g.Receipts = filepath.Join(state, "receipts")
 	g.Cancelled = filepath.Join(state, "cancelled")
@@ -291,6 +294,13 @@ func NewGate() (*Gate, error) {
 		if value, ok := os.LookupEnv(name); ok {
 			g.ControlEnv[name] = value
 		}
+	}
+	platform, err := platformEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range platform {
+		g.ControlEnv[name] = value
 	}
 	if _, ok := g.ControlEnv["PATH"]; !ok {
 		g.ControlEnv["PATH"] = ToolPath
@@ -436,7 +446,7 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil {
 		file.Close()
 		return nil, err

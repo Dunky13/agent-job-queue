@@ -682,7 +682,7 @@ func (api *queueAPI) log(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if !api.testing {
-		home, err := os.UserHomeDir()
+		home, err := homeDirectory()
 		if err != nil {
 			jsonError(w, 502, "Controller supplied an invalid log path")
 			return
@@ -702,7 +702,7 @@ func (api *queueAPI) log(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	defer f.Close()
-	info, err := f.Stat()
+	info, err := fstat(f)
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
 		jsonError(w, 502, "Job log ownership could not be verified")
 		return
@@ -788,7 +788,7 @@ func coreExecutable() (string, error) {
 	if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
 		return sibling, nil
 	}
-	home, err := os.UserHomeDir()
+	home, err := homeDirectory()
 	if err != nil {
 		return "", err
 	}

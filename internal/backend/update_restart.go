@@ -34,7 +34,7 @@ func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-r
 // installedBuild is this daemon's own build number from the completed installation's
 // identity, or 0 when it is unknown (an untracked build or unreadable metadata).
 func installedBuild() int {
-	home, err := os.UserHomeDir()
+	home, err := homeDirectory()
 	if err != nil {
 		return 0
 	}
