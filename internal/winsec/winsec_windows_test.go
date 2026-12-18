@@ -359,6 +359,19 @@ func TestProtectDirectoryMakesExistingDescendantsOwnerOnly(t *testing.T) {
 	if info, err := Lstat(later); err != nil || info.Mode().Perm()&0o077 != 0 {
 		t.Errorf("a file created later must inherit owner-only: %v %v", info, err)
 	}
+	newDirectory := filepath.Join(directory, "newdir")
+	if err := os.Mkdir(newDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	newFile := filepath.Join(newDirectory, "inside")
+	if err := os.WriteFile(newFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]fs.FileMode{newDirectory: 0o700, newFile: 0o600} {
+		if info, err := Lstat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s created after protecting must inherit owner-only: %v %v", path, info, err)
+		}
+	}
 }
 
 func TestProtectDirectoryRefusesALinkInsideTheTree(t *testing.T) {
@@ -640,12 +653,11 @@ func hasAllowACE(t *testing.T, path string, sid *windows.SID) bool {
 	return false
 }
 
-// Setting a DACL on a directory handle propagates to the children that inherit from it. A child
-// that lost its inherited access would be unreadable to an unprivileged daemon, and the walk
-// refused before reaching it never repairs it, so the first write must keep an inheritable ACE.
-// (Reading z is no proof here: the hosted runner token holds the backup privilege, which os.ReadFile
-// uses through backup semantics, so the test inspects the DACL itself.)
-func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.T) {
+// Nothing propagates (SetSecurityInfo would strip an inheriting child's access, and rewrite a hard
+// link's other name outside the tree), so a child the refused walk never reached keeps exactly the
+// access it had, wide or not, until a later call walks the whole tree. The test inspects the DACL:
+// reading z proves nothing, because the hosted runner token holds the backup privilege.
+func TestProtectDirectoryRefusedWalkLeavesUnreachedChildrenUntouched(t *testing.T) {
 	me, _ := CurrentSID()
 	root := t.TempDir()
 	outside := filepath.Join(root, "outside")
@@ -667,7 +679,7 @@ func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.
 	if info, err := Lstat(z); err != nil || info.(*Info).Protected || !hasAllowACE(t, z, me) {
 		t.Fatalf("z must take an allow ACE for the user from the root: %v %v", info, err)
 	}
-	outsideBefore := daclText(t, outside)
+	outsideBefore, zBefore := daclText(t, outside), daclText(t, z)
 	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
 		t.Fatalf("the walk must be refused at the junction, got %v", err)
 	}
@@ -675,8 +687,8 @@ func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.
 	if after := daclText(t, outside); after != outsideBefore {
 		t.Fatalf("the junction target, outside the tree, was rewritten:\nbefore %s\nafter  %s", outsideBefore, after)
 	}
-	if !hasAllowACE(t, z, me) {
-		t.Fatal("a refused walk stripped the inherited access from a child the walk never reached")
+	if after := daclText(t, z); after != zBefore || !hasAllowACE(t, z, me) {
+		t.Fatalf("a refused walk changed a child it never reached:\nbefore %s\nafter  %s", zBefore, after)
 	}
 	// The root must not look finished, so the next call walks again.
 	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
@@ -741,10 +753,42 @@ func TestProtectDirectoryDoesNotBlockADaemonRemovingAFile(t *testing.T) {
 	}
 }
 
+// withoutPrivileges runs the rest of the test on a locked thread that impersonates the process
+// token with every privilege disabled, which is what an unprivileged daemon has. The hosted
+// runner's token enables the backup privilege, which would list and rewrite anything.
+func withoutPrivileges(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+	var process windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &process); err != nil {
+		runtime.UnlockOSThread()
+		t.Fatalf("opening the process token: %v", err)
+	}
+	defer process.Close()
+	var impersonation windows.Token
+	if err := windows.DuplicateTokenEx(process, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenImpersonation, &impersonation); err != nil {
+		runtime.UnlockOSThread()
+		t.Fatalf("duplicating the token: %v", err)
+	}
+	if err := windows.AdjustTokenPrivileges(impersonation, true, nil, 0, nil, nil); err != nil {
+		impersonation.Close()
+		runtime.UnlockOSThread()
+		t.Fatalf("disabling every privilege: %v", err)
+	}
+	if err := windows.SetThreadToken(nil, impersonation); err != nil {
+		impersonation.Close()
+		runtime.UnlockOSThread()
+		t.Fatalf("impersonating the unprivileged token: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = windows.RevertToSelf()
+		impersonation.Close()
+		runtime.UnlockOSThread()
+	})
+}
+
 // A directory whose DACL denies its owner the right to list it must still be repaired by an
 // unprivileged daemon: the walk asks only for READ_CONTROL and WRITE_DAC, which an owner keeps.
-// The hosted runner token holds the backup privilege, which lists anything, so the test skips
-// itself there and says so; it runs on a standard user's token.
 func TestProtectDirectoryRepairsADirectoryTheOwnerCannotList(t *testing.T) {
 	me, _ := CurrentSID()
 	directory := t.TempDir()
@@ -754,14 +798,80 @@ func TestProtectDirectoryRepairsADirectoryTheOwnerCannotList(t *testing.T) {
 	}
 	// Every right except FILE_LIST_DIRECTORY (0x1).
 	setDACL(t, locked, "D:P(A;;0x1F01FE;;;"+me.String()+")", true)
+	withoutPrivileges(t)
 	if _, err := os.ReadDir(locked); err == nil {
-		t.Skip("this token holds the backup privilege, which lists a directory its DACL denies, so the case cannot be made here")
+		t.Fatal("the unprivileged thread must not be able to list the locked directory; the privilege drop did not work")
 	}
 	if err := ProtectDirectory(directory); err != nil {
 		t.Fatalf("an unlistable directory the user owns must be repaired: %v", err)
 	}
 	if _, err := os.ReadDir(locked); err != nil {
 		t.Fatalf("the repaired directory must be listable again: %v", err)
+	}
+}
+
+func TestProtectDirectoryToleratesADirectoryThatVanishesBeforeItIsPinned(t *testing.T) {
+	directory := t.TempDir()
+	vanishing := filepath.Join(directory, "d")
+	if err := os.Mkdir(vanishing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(directory, "keep")
+	if err := os.WriteFile(keep, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wideDACL(t, keep)
+	beforePin = func(path string) {
+		if path == vanishing {
+			if err := os.Remove(path); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	defer func() { beforePin = nil }()
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatalf("a directory removed between open and pin must not stop the walk: %v", err)
+	}
+	if info, err := Lstat(keep); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the rest of the tree must still be protected: %v %v", info, err)
+	}
+}
+
+func TestProtectDirectoryRefusesARootSwappedForAJunction(t *testing.T) {
+	parent := t.TempDir()
+	outside := filepath.Join(parent, "outside")
+	root := filepath.Join(parent, "state")
+	for _, path := range []string{outside, root} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	victim := filepath.Join(outside, "victim")
+	if err := os.WriteFile(victim, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wideDACL(t, victim)
+	before := daclText(t, victim)
+	// Between the first open and the pin, the root is renamed away and a junction to outside
+	// takes its name: listing by name would walk outside.
+	beforePin = func(path string) {
+		if path != root {
+			return
+		}
+		if err := os.Rename(root, root+".moved"); err != nil {
+			t.Error(err)
+			return
+		}
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", root, outside).CombinedOutput(); err != nil {
+			t.Errorf("mklink /J: %v %s", err, output)
+		}
+	}
+	defer func() { beforePin = nil }()
+	if err := ProtectDirectory(root); !errors.Is(err, errChanged) {
+		t.Fatalf("a root swapped for a junction must be refused as changed, got %v", err)
+	}
+	if after := daclText(t, victim); after != before {
+		t.Fatalf("the walk followed the junction and rewrote an entry outside:\nbefore %s\nafter  %s", before, after)
 	}
 }
 

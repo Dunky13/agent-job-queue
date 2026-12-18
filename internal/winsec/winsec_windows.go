@@ -35,8 +35,12 @@ const (
 	pendingRights = "0x1F01BF"
 )
 
-// beforeOpen is a test hook called before the walk opens an entry.
-var beforeOpen func(path string)
+// errChanged says a name stopped being the object the walk opened.
+var errChanged = errors.New("changed while being protected")
+
+// beforeOpen and beforePin are test hooks: before the walk opens an entry, and between opening a
+// directory and pinning it.
+var beforeOpen, beforePin func(path string)
 
 var (
 	sidOnce sync.Once
@@ -362,8 +366,8 @@ const protectAccess = windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_RE
 // existing descendant, files, sockets and subdirectories, setting the same protected
 // owner-only DACL this package gives what it creates, including children with a DACL of
 // their own. Each entry is opened once without following a reparse point and a directory is
-// pinned (data access, no delete sharing) while it is listed, so no name can be swapped for a
-// link between check and change. It refuses a name surrogate (symlink or junction), a file with
+// pinned (data access, no delete sharing) while it is listed, and its name is compared with the
+// pinned object, so a name swapped for a link between open and pin is refused, not followed. It refuses a name surrogate (symlink or junction), a file with
 // a second link, and anything not owned by the user, because the owner of a foreign entry keeps
 // the right to widen it again.
 //
@@ -373,7 +377,9 @@ const protectAccess = windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_RE
 // The root is written in two steps so a failed walk is retried rather than skipped: first an
 // owner-only DACL whose ACE inherits but lacks FILE_DELETE_CHILD (the pending shape, so files
 // created meanwhile are usable), then the walk, then the finished one. After a failure the
-// root is owner-only, its tree partly done, and the next call walks again.
+// root is owner-only, its tree partly done, and the next call walks again. Nothing propagates,
+// so entries a refused walk never reached keep whatever access they had, wide ones included,
+// until a later call walks the whole tree successfully.
 func ProtectDirectory(path string) error {
 	handle, err := openForProtect(path, true)
 	if err != nil {
@@ -407,8 +413,14 @@ func ProtectDirectory(path string) error {
 
 // pinDirectory reopens the same directory with data access and no delete sharing, which is
 // what stops it being renamed or removed: share modes bind only handles with data access. The
-// reopen is relative to the handle with an empty name, so it cannot land on a swapped name.
+// reopen is relative to the handle with an empty name, so it lands on the object that was
+// checked and repaired. The walk lists by name, so the name is then compared with the pinned
+// object: a directory renamed away and replaced by a junction between open and pin shows as a
+// different object and is refused instead of followed.
 func pinDirectory(handle windows.Handle, path string) (windows.Handle, error) {
+	if beforePin != nil {
+		beforePin(path)
+	}
 	empty := &windows.NTUnicodeString{}
 	attributes := &windows.OBJECT_ATTRIBUTES{RootDirectory: handle, ObjectName: empty}
 	attributes.Length = uint32(unsafe.Sizeof(*attributes))
@@ -418,7 +430,49 @@ func pinDirectory(handle windows.Handle, path string) (windows.Handle, error) {
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
+	if err = sameObject(pinned, path); err != nil {
+		windows.CloseHandle(pinned)
+		return 0, err
+	}
 	return pinned, nil
+}
+
+// sameObject checks that path, opened afresh without following a reparse point, is the object
+// handle refers to.
+func sameObject(handle windows.Handle, path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	byName, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	defer windows.CloseHandle(byName)
+	var pinned, named windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(handle, &pinned); err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	if err = windows.GetFileInformationByHandle(byName, &named); err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	if pinned.VolumeSerialNumber != named.VolumeSerialNumber || pinned.FileIndexHigh != named.FileIndexHigh || pinned.FileIndexLow != named.FileIndexLow {
+		return &fs.PathError{Op: "protect", Path: path, Err: errChanged}
+	}
+	return nil
+}
+
+// vanished reports that a directory was deleted, or its deletion is pending, which the kernel
+// reports as an NT status that Win32 never sees.
+func vanished(err error) bool {
+	var status windows.NTStatus
+	if errors.As(err, &status) {
+		switch status {
+		case windows.STATUS_DELETE_PENDING, windows.STATUS_FILE_DELETED, windows.STATUS_OBJECT_NAME_NOT_FOUND, windows.STATUS_OBJECT_PATH_NOT_FOUND:
+			return true
+		}
+	}
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // openForProtect opens an entry for the walk without following a reparse point, asking only for
@@ -513,7 +567,7 @@ func protectChild(path string, isDirectory bool) error {
 			// Replaced by the other kind since the listing: reopen with the right sharing, once.
 			windows.CloseHandle(handle)
 			if attempt > 0 {
-				return &fs.PathError{Op: "protect", Path: path, Err: errors.New("changed while being protected")}
+				return &fs.PathError{Op: "protect", Path: path, Err: errChanged}
 			}
 			isDirectory = !isDirectory
 			continue
@@ -530,6 +584,9 @@ func protectChild(path string, isDirectory bool) error {
 // protectPinned walks a directory whose DACL was just repaired, holding it pinned meanwhile.
 func protectPinned(handle windows.Handle, path string) error {
 	pinned, err := pinDirectory(handle, path)
+	if vanished(err) {
+		return nil // A daemon removed the directory since it was opened.
+	}
 	if err != nil {
 		return err
 	}
