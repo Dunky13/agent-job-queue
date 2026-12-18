@@ -265,12 +265,12 @@ struct UpdateTests {
         try """
         #!/bin/sh
         [ "$1 $2 $3" = "update-gate run --json" ] || exit 64
+        trap 'echo terminated > "$(dirname "$0")/gate.end"; exit 143' TERM
         if ( : <&3 ) 2>/dev/null; then echo open > "$(dirname "$0")/lifeline"; fi
         echo '{"phase":"draining"}'
         echo '{"phase":"waiting","message":"Update ready: waiting for starting jobs before it restarts"}'
         echo $$ > "$(dirname "$0")/gate.pid"
         if [ -e "$(dirname "$0")/finish" ]; then echo '{"phase":"ready","adoptable":true}'; exit 0; fi
-        trap 'echo terminated > "$(dirname "$0")/gate.end"; exit 143' TERM
         while :; do /bin/sleep 0.05; done
         """.write(to: stand, atomically: true, encoding: .utf8)
         chmod(stand.path, 0o755)
@@ -285,6 +285,8 @@ struct UpdateTests {
         await waitingRun.value
         try check(seen == ["draining", "waiting"] && (try? String(contentsOf: gateApp.appendingPathComponent("lifeline"), encoding: .utf8)) == "open\n",
             "The real gate's lines arrive in order, and it runs on a lifeline of the app's")
+        try await until("the first gate to be terminated") { FileManager.default.fileExists(atPath: gateApp.appendingPathComponent("gate.end").path) }
+        try FileManager.default.removeItem(at: gateApp.appendingPathComponent("gate.end"))
         let terminatedRun = Task { for await _ in runner() { break } }
         await terminatedRun.value
         try await until("the abandoned gate to be terminated") { FileManager.default.fileExists(atPath: gateApp.appendingPathComponent("gate.end").path) }

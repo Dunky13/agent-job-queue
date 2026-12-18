@@ -406,6 +406,7 @@ final class BootstrapFakeSpawner: @unchecked Sendable {
     private let lock = NSLock()
     private var records: [Record] = []
     private var holdsExits = true
+    private var received = Data()
 
     var spawner: QueueHelper.Spawner {
         { launch, onExit in
@@ -427,22 +428,19 @@ final class BootstrapFakeSpawner: @unchecked Sendable {
     var launchCount: Int { lock.withLock { records.count } }
     var signals: [Int32] { lock.withLock { records.flatMap(\.signals) } }
 
-    /// Every command the app has written to its `supervise`, one string per line.
+    /// Every command the app has written to its `supervise` so far, one string per line, across reads.
     var commands: [String] {
         let inputs = lock.withLock { records.map(\.input) }
-        var lines: [String] = []
         for input in inputs {
-            var data = Data()
             var bytes = [UInt8](repeating: 0, count: 4096)
             _ = fcntl(input, F_SETFL, fcntl(input, F_GETFL) | O_NONBLOCK)
             while true {
                 let count = read(input, &bytes, bytes.count)
                 if count <= 0 { break }
-                data.append(contentsOf: bytes[0..<count])
+                lock.withLock { received.append(contentsOf: bytes[0..<count]) }
             }
-            lines += String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
         }
-        return lines
+        return lock.withLock { String(decoding: received, as: UTF8.self).split(separator: "\n").map(String.init) }
     }
 
     func releaseExits() {
