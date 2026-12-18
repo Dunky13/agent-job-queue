@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 status=0
-for package in $(grep -v '^#' scripts/linux-required-tests.txt | cut -f1 | sort -u); do
+while read -r package; do
   # Captured first: grep -q would close the pipe early and pipefail would report a failure.
   listed=$(go test -p 2 -list '^Test' "$package")
   while IFS=$'\t' read -r wanted name; do
@@ -16,5 +16,5 @@ for package in $(grep -v '^#' scripts/linux-required-tests.txt | cut -f1 | sort 
       status=1
     fi
   done < <(grep -v '^#' scripts/linux-required-tests.txt)
-done
+done < <(grep -v '^#' scripts/linux-required-tests.txt | cut -f1 | sort -u)
 exit "$status"
