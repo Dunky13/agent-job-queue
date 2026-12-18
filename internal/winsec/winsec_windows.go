@@ -236,7 +236,7 @@ func permissions(dacl *windows.ACL, me *windows.SID, directory, present bool) (m
 		if sid.Equals(me) || sid.IsWellKnown(windows.WinCreatorOwnerSid) {
 			// Only the finished shape counts: full access, passed to files and directories. The
 			// pending shape of an unfinished walk (pendingRights) is deliberately not it.
-			inherits = inherits || flags&windows.OBJECT_INHERIT_ACE != 0 && flags&windows.CONTAINER_INHERIT_ACE != 0 && mask == fullAccess
+			inherits = inherits || flags&(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE|windows.INHERIT_ONLY_ACE|windows.NO_PROPAGATE_INHERIT_ACE) == windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE && mask == fullAccess
 			continue
 		}
 		// What a directory's foreign ACE passes to new children counts as access even when it is
@@ -355,24 +355,25 @@ const protectAccess = windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_RE
 // equivalent: new children inherit it. A directory that is already private, protected and
 // inheriting is left alone, so the calls on every start are cheap.
 //
-// Otherwise it makes the whole tree owner-only. It does not rely on the OS propagating the
-// DACL, which never touches a child with its own protected DACL, and it walks every existing
-// descendant, files, sockets and subdirectories, setting the same protected owner-only DACL
-// this package gives what it creates. Each entry is opened once without following a reparse
-// point, and the walk holds a directory's handle, without delete sharing, while it lists that
-// directory, so no name can be swapped for a link between check and change. It refuses a name
-// surrogate (symlink or junction), a file with a second link, and anything not owned by the
-// user, because the owner of a foreign entry keeps the right to widen it again.
+// Otherwise it makes the whole tree owner-only. Every DACL here is set with
+// SetKernelObjectSecurity, which does not propagate: SetSecurityInfo on a directory handle
+// rewrites everything that inherits from it, including a hard link's other name outside the
+// tree (CI showed that), so the walk does the work explicitly instead. It visits every
+// existing descendant, files, sockets and subdirectories, setting the same protected
+// owner-only DACL this package gives what it creates, including children with a DACL of
+// their own. Each entry is opened once without following a reparse point and a directory is
+// pinned (data access, no delete sharing) while it is listed, so no name can be swapped for a
+// link between check and change. It refuses a name surrogate (symlink or junction), a file with
+// a second link, and anything not owned by the user, because the owner of a foreign entry keeps
+// the right to widen it again.
 //
 // One refused entry stops the walk and fails every later call until a person removes or re-owns
 // it: the error names the path. The queue cannot guess whether such an entry is safe to touch.
 //
 // The root is written in two steps so a failed walk is retried rather than skipped: first an
-// owner-only DACL whose ACE inherits but lacks FILE_DELETE_CHILD (the pending shape), then the
-// walk, then the finished one. The first write keeps an inheritable ACE because setting a DACL
-// propagates to the children that inherit from it, and a child stripped of its access and never
-// reached by a refused walk would stay unusable. After a failure the root is owner-only, its
-// tree partly done, and the next call walks again.
+// owner-only DACL whose ACE inherits but lacks FILE_DELETE_CHILD (the pending shape, so files
+// created meanwhile are usable), then the walk, then the finished one. After a failure the
+// root is owner-only, its tree partly done, and the next call walks again.
 func ProtectDirectory(path string) error {
 	handle, err := openForProtect(path, true)
 	if err != nil {
@@ -392,28 +393,48 @@ func ProtectDirectory(path string) error {
 	if err = setOwnerOnly(handle, path, true, pendingRights); err != nil {
 		return err
 	}
+	// Listing needs a right the owner may have lost, so the pin comes after the first write.
+	pinned, err := pinDirectory(handle, path)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(pinned)
 	if err = protectChildren(path); err != nil {
 		return err
 	}
 	return setOwnerOnly(handle, path, true, "FA")
 }
 
-// openForProtect opens an entry for the walk without following a reparse point. A directory is
-// pinned, opened without FILE_SHARE_DELETE, so it cannot be renamed or removed while the walk
-// lists it; a file allows delete sharing, so a daemon that removes or replaces it is not blocked.
-func openForProtect(path string, pinned bool) (windows.Handle, error) {
+// pinDirectory reopens the same directory with data access and no delete sharing, which is
+// what stops it being renamed or removed: share modes bind only handles with data access. The
+// reopen is relative to the handle with an empty name, so it cannot land on a swapped name.
+func pinDirectory(handle windows.Handle, path string) (windows.Handle, error) {
+	empty := &windows.NTUnicodeString{}
+	attributes := &windows.OBJECT_ATTRIBUTES{RootDirectory: handle, ObjectName: empty}
+	attributes.Length = uint32(unsafe.Sizeof(*attributes))
+	var pinned windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	err := windows.NtCreateFile(&pinned, windows.FILE_LIST_DIRECTORY|windows.SYNCHRONIZE, attributes, &status, nil, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if err != nil {
+		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	return pinned, nil
+}
+
+// openForProtect opens an entry for the walk without following a reparse point, asking only for
+// what the owner always holds (the descriptor, rewriting the DACL, attributes). A file allows
+// delete sharing, so a daemon that removes or replaces it is not blocked; a directory is pinned
+// separately, once its DACL is repaired.
+func openForProtect(path string, directory bool) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	share, access := uint32(windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE), uint32(protectAccess)
-	if pinned {
-		// Share modes bind only handles with data access, so a pin needs one: FILE_LIST_DIRECTORY.
-		access |= windows.FILE_LIST_DIRECTORY
-	} else {
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
+	if !directory {
 		share |= windows.FILE_SHARE_DELETE
 	}
-	handle, err := windows.CreateFile(name, access, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	handle, err := windows.CreateFile(name, protectAccess, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
@@ -423,18 +444,18 @@ func openForProtect(path string, pinned bool) (windows.Handle, error) {
 // checkProtectable refuses what the walk must not rewrite. The error says how to clear it, since
 // the refusal repeats until someone does.
 func checkProtectable(path string, info *Info, root bool) error {
-	refuse := func(reason error) error {
-		return &fs.PathError{Op: "protect", Path: path, Err: fmt.Errorf("%w; remove or re-own %s", reason, path)}
+	refuse := func(reason error, remedy string) error {
+		return &fs.PathError{Op: "protect", Path: path, Err: fmt.Errorf("%w; %s", reason, remedy)}
 	}
 	switch {
 	case info.mode&fs.ModeSymlink != 0:
-		return refuse(errReparse)
+		return refuse(errReparse, "remove it")
 	case root && !info.mode.IsDir():
-		return refuse(errNotDirectory)
+		return refuse(errNotDirectory, "remove it")
 	case !info.Owned:
-		return refuse(errForeignOwner)
+		return refuse(errForeignOwner, "remove or re-own it")
 	case !info.mode.IsDir() && info.Links != 1:
-		return refuse(errHardLinked)
+		return refuse(errHardLinked, "remove or re-own it")
 	}
 	return nil
 }
@@ -446,11 +467,8 @@ func setOwnerOnly(handle windows.Handle, path string, inheriting bool, rights st
 	if err != nil {
 		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return &fs.PathError{Op: "protect", Path: path, Err: err}
-	}
-	if err = windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+	// SetKernelObjectSecurity, unlike SetSecurityInfo, does not propagate to what inherits.
+	if err = windows.SetKernelObjectSecurity(handle, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd); err != nil {
 		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
 	return nil
@@ -502,11 +520,21 @@ func protectChild(path string, isDirectory bool) error {
 		}
 		err = protectOpened(handle, path, inspected, isDirectory)
 		if err == nil && isDirectory {
-			err = protectChildren(path) // The directory's handle stays open while it is listed.
+			err = protectPinned(handle, path)
 		}
 		windows.CloseHandle(handle)
 		return err
 	}
+}
+
+// protectPinned walks a directory whose DACL was just repaired, holding it pinned meanwhile.
+func protectPinned(handle windows.Handle, path string) error {
+	pinned, err := pinDirectory(handle, path)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(pinned)
+	return protectChildren(path)
 }
 
 func protectOpened(handle windows.Handle, path string, inspected *Info, isDirectory bool) error {

@@ -632,7 +632,8 @@ func hasAllowACE(t *testing.T, path string, sid *windows.SID) bool {
 		if err = windows.GetAce(dacl, uint32(index), &ace); err != nil {
 			t.Fatal(err)
 		}
-		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && (*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(sid) {
+		const needed = windows.FILE_READ_DATA | windows.FILE_WRITE_DATA | windows.DELETE
+		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && (*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(sid) && uint32(ace.Mask)&needed == needed {
 			return true
 		}
 	}
@@ -725,12 +726,83 @@ func TestProtectDirectoryDoesNotBlockADaemonRemovingAFile(t *testing.T) {
 	if removed != nil {
 		t.Fatalf("a file held by the walk must still be removable: %v", removed)
 	}
-	pinned, err := openForProtect(directory, true)
+	held, err := openForProtect(directory, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(held)
+	pinned, err := pinDirectory(held, directory)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(pinned)
 	if err = os.Remove(directory); err == nil {
 		t.Fatal("a directory held by the walk must be pinned against removal")
+	}
+}
+
+// A directory whose DACL denies its owner the right to list it must still be repaired by an
+// unprivileged daemon: the walk asks only for READ_CONTROL and WRITE_DAC, which an owner keeps.
+// The hosted runner token holds the backup privilege, which lists anything, so the test skips
+// itself there and says so; it runs on a standard user's token.
+func TestProtectDirectoryRepairsADirectoryTheOwnerCannotList(t *testing.T) {
+	me, _ := CurrentSID()
+	directory := t.TempDir()
+	locked := filepath.Join(directory, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Every right except FILE_LIST_DIRECTORY (0x1).
+	setDACL(t, locked, "D:P(A;;0x1F01FE;;;"+me.String()+")", true)
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("this token holds the backup privilege, which lists a directory its DACL denies, so the case cannot be made here")
+	}
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatalf("an unlistable directory the user owns must be repaired: %v", err)
+	}
+	if _, err := os.ReadDir(locked); err != nil {
+		t.Fatalf("the repaired directory must be listable again: %v", err)
+	}
+}
+
+func TestProtectDirectorySkipsAnEntryWithAPendingDeletion(t *testing.T) {
+	directory := t.TempDir()
+	for _, name := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(directory, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wideDACL(t, filepath.Join(directory, name))
+	}
+	var holder windows.Handle
+	// A daemon deleted b with the legacy disposition and still holds it open: it cannot be opened.
+	beforeOpen = func(path string) {
+		if filepath.Base(path) != "b" || holder != 0 {
+			return
+		}
+		name, _ := windows.UTF16PtrFromString(path)
+		var err error
+		holder, err = windows.CreateFile(name, windows.GENERIC_READ|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		disposition := struct{ DeleteFile uint32 }{1}
+		if err = windows.SetFileInformationByHandle(holder, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&disposition)), uint32(unsafe.Sizeof(disposition))); err != nil {
+			t.Error(err)
+		}
+	}
+	defer func() {
+		beforeOpen = nil
+		if holder != 0 {
+			windows.CloseHandle(holder)
+		}
+	}()
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatalf("an entry with a pending deletion must not stop the walk: %v", err)
+	}
+	for _, name := range []string{"a", "c"} {
+		if info, err := Lstat(filepath.Join(directory, name)); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s must still be protected: %v %v", name, info, err)
+		}
 	}
 }
