@@ -55,7 +55,19 @@ func ownedByCurrentUser(info os.FileInfo) bool {
 func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
 
-func protectFile(f *os.File) error { return f.Chmod(0o600) }
+// createTemporary is os.CreateTemp, which creates the file 0600.
+func createTemporary(directory, pattern string) (*os.File, error) {
+	f, err := os.CreateTemp(directory, pattern)
+	if err != nil {
+		return nil, err
+	}
+	if err = f.Chmod(0o600); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return nil, err
+	}
+	return f, nil
+}
 
 func mkdirPrivate(path string) error { return os.MkdirAll(path, 0o700) }
 

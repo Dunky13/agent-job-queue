@@ -300,9 +300,7 @@ func TestAPILogsBoundedAndFailClosed(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("public fixture"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(logPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	setMode(t, logPath, 0o644)
 	if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
 		t.Fatal("opened public log")
 	}

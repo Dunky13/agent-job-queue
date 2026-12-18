@@ -420,10 +420,8 @@ func TestAuthorityKeepsCurrentIntermediateWhenRenewalFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := filepath.Dir(c.p.certificate)
-	if err := os.Chmod(directory, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(directory, 0700) })
+	setMode(t, directory, 0500)
+	t.Cleanup(func() { setMode(t, directory, 0700) })
 	*clock = clock.Add(5 * 24 * time.Hour)
 	current, err := a.certificate()
 	if err != nil || !bytes.Equal(current.Certificate[1], first.Certificate[1]) || current == first {

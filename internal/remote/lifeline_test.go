@@ -129,7 +129,7 @@ func TestRemoteServeEndsWhenItsLifelineCloses(t *testing.T) {
 func TestRemoteControlEnvironmentNeverForwardsTheLifeline(t *testing.T) {
 	t.Setenv(lifeline.Env, "3")
 	for _, testing := range []bool{false, true} {
-		for _, entry := range controlEnvironment(testing) {
+		for _, entry := range testEnvironment(t, testing) {
 			if strings.HasPrefix(entry, lifeline.Env+"=") {
 				t.Fatal("a child environment carries the lifeline", testing)
 			}

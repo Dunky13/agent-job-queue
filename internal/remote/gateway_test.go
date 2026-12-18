@@ -166,9 +166,9 @@ func TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust(t *testing.T) {
 				files["root.key"] = files["intermediate.key"]
 				_ = os.WriteFile(filepath.Join(directory, "root.key"), files["root.key"], 0600)
 			case "public-key":
-				_ = os.Chmod(filepath.Join(directory, "root.key"), 0644)
+				setMode(t, filepath.Join(directory, "root.key"), 0644)
 			case "writable-cert":
-				_ = os.Chmod(filepath.Join(directory, "root.crt"), 0622)
+				setMode(t, filepath.Join(directory, "root.crt"), 0622)
 			case "symlink-cert":
 				target := filepath.Join(c.p.state, "fixture-root.crt")
 				_ = os.Rename(filepath.Join(directory, "root.crt"), target)
@@ -176,7 +176,7 @@ func TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust(t *testing.T) {
 			case "hardlinked-key":
 				_ = os.Link(filepath.Join(directory, "root.key"), filepath.Join(c.p.state, "fixture-hardlink"))
 			case "writable-directory":
-				_ = os.Chmod(directory, 0777)
+				setMode(t, directory, 0777)
 				t.Cleanup(func() { _ = os.Chmod(directory, 0700) })
 			}
 			if _, err := loadAuthority(c.p, nil); err == nil {
@@ -239,7 +239,7 @@ func TestGatewayLogRefusesUnsafeExistingTargets(t *testing.T) {
 				_ = os.Link(target, path)
 			case "public":
 				_ = os.WriteFile(path, nil, 0644)
-				_ = os.Chmod(path, 0644)
+				setMode(t, path, 0644)
 			case "directory":
 				_ = os.Mkdir(path, 0700)
 			}
@@ -338,12 +338,12 @@ func TestRemoteMigrateUsesLatestEnabledChoiceAndRetainsCredentials(t *testing.T)
 
 func TestRemoteFixtureChildrenUseSystemOnlyToolPath(t *testing.T) {
 	var childPath, productionPath string
-	for _, entry := range controlEnvironment(true) {
+	for _, entry := range testEnvironment(t, true) {
 		if strings.HasPrefix(entry, "PATH=") {
 			childPath = strings.TrimPrefix(entry, "PATH=")
 		}
 	}
-	for _, entry := range controlEnvironment(false) {
+	for _, entry := range testEnvironment(t, false) {
 		if strings.HasPrefix(entry, "PATH=") {
 			productionPath = strings.TrimPrefix(entry, "PATH=")
 		}

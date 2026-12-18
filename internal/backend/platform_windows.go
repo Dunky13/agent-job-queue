@@ -24,7 +24,7 @@ const (
 	openAppendNoFollow
 )
 
-var errWindows = errors.New("private files, locks and process control are not supported on windows yet")
+var errWindows = errors.New("process control is not supported on windows yet")
 
 // openPrivate opens path without following a reparse point; files it creates get an owner-only DACL.
 func openPrivate(path string, kind openKind) (*os.File, error) {
@@ -71,17 +71,29 @@ func fileIdentity(info os.FileInfo) (uint64, uint64) {
 
 func tryLock(f *os.File) (unlock func(), busy bool, err error) { return winsec.TryLock(f) }
 
-// lstat and fstat return the handle-based info the ownership checks need.
 func sameFile(a, b os.FileInfo) bool {
 	first, ok := a.(*winsec.Info)
 	second, other := b.(*winsec.Info)
 	return ok && other && first.Volume == second.Volume && first.Index == second.Index
 }
+
+// lstat and fstat return the handle-based info the ownership checks need.
 func lstat(path string) (os.FileInfo, error) { return winsec.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
 
-// protectFile gives a file the user owns a protected owner-only DACL.
-func protectFile(f *os.File) error { return winsec.ProtectFile(f.Name()) }
+// createTemporary creates a new file with the owner-only DACL in one step, failing if the path exists.
+func createTemporary(path string) (*os.File, error) { return winsec.CreateNew(path) }
+
+// connectionRefused reports that nothing listens on the socket. Winsock errors do not
+// match the syscall package's invented errno values.
+func connectionRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, windows.WSAECONNREFUSED)
+}
+
+// connectionLost reports that the peer closed or reset the connection.
+func connectionLost(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, windows.WSAECONNRESET) || errors.Is(err, windows.WSAECONNABORTED) || errors.Is(err, windows.ERROR_BROKEN_PIPE)
+}
 
 // protectDirectory is chmod 0700: an inheritable owner-only DACL.
 func protectDirectory(path string) error { return winsec.ProtectDirectory(path) }
@@ -90,12 +102,18 @@ func homeDirectory() (string, error) { return winsec.Home() }
 
 func defaultStateDirectory(string) (string, error) {
 	folder, err := winsec.LocalAppData()
-	return filepath.Join(folder, "agent-heavy", "state"), err
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(folder, "agent-heavy", "state"), nil
 }
 
 func defaultConfigDirectory(string) (string, error) {
 	folder, err := winsec.LocalAppData()
-	return filepath.Join(folder, "agent-heavy", "config"), err
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(folder, "agent-heavy", "config"), nil
 }
 
 // platformEnvironment is the allowlisted helper environment; see winsec.Environment.

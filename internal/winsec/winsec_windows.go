@@ -48,6 +48,8 @@ type Info struct {
 	Links  uint32
 	Volume uint32
 	Index  uint64
+	// Inherits is true when the owner's ACE passes to new children, as ProtectDirectory sets it.
+	Inherits bool
 }
 
 func (i *Info) Name() string       { return i.name }
@@ -90,7 +92,8 @@ func inspect(handle windows.Handle, name string) (*Info, error) {
 		return nil, err
 	}
 	info := &Info{name: name, size: int64(data.FileSizeHigh)<<32 | int64(data.FileSizeLow), mtime: time.Unix(0, data.LastWriteTime.Nanoseconds()), Links: data.NumberOfLinks, Volume: data.VolumeSerialNumber, Index: uint64(data.FileIndexHigh)<<32 | uint64(data.FileIndexLow)}
-	if data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+	// A directory symlink or junction is a link, not a directory, as os.Lstat reports it on Unix.
+	if data.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 && data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
 		info.mode |= fs.ModeDir
 	}
 	if data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -121,59 +124,69 @@ func inspect(handle windows.Handle, name string) (*Info, error) {
 	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
 		return nil, err
 	}
-	info.mode |= permissions(dacl, me, info.mode.IsDir(), err == nil)
+	var perm fs.FileMode
+	perm, info.Inherits = permissions(dacl, me, info.mode.IsDir(), err == nil)
+	info.mode |= perm
 	return info, nil
 }
 
 // permissions maps a DACL onto Unix mode bits: group and other bits carry what any
 // principal besides the owner may do, except that SYSTEM and Administrators count only
 // as readers, so a default inherited DACL is not private but is not writable by others.
-func permissions(dacl *windows.ACL, me *windows.SID, directory, present bool) fs.FileMode {
+// Any right outside plain reads and execute, such as FILE_DELETE_CHILD, counts as write.
+// Inherit-only ACEs do not apply to the object itself. inherits reports whether the
+// owner's ACE passes to new files and subdirectories.
+func permissions(dacl *windows.ACL, me *windows.SID, directory, present bool) (mode fs.FileMode, inherits bool) {
 	owner := fs.FileMode(0o600)
 	if directory {
 		owner = 0o700
 	}
 	if !present || dacl == nil {
-		return owner | 0o077 // No DACL or a null DACL grants everyone access.
+		return owner | 0o077, false // No DACL or a null DACL grants everyone access.
 	}
+	const (
+		read   = windows.FILE_READ_DATA | windows.FILE_READ_EA | windows.GENERIC_READ
+		exec   = windows.FILE_EXECUTE | windows.GENERIC_EXECUTE
+		benign = read | exec | windows.FILE_READ_ATTRIBUTES | windows.READ_CONTROL | windows.SYNCHRONIZE
+	)
 	var wide fs.FileMode
 	for index := uint16(0); index < dacl.AceCount; index++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, uint32(index), &ace); err != nil {
-			return owner | 0o077
+			return owner | 0o077, false
 		}
 		switch ace.Header.AceType {
 		case windows.ACCESS_DENIED_ACE_TYPE:
 			continue
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
 		default:
-			return owner | 0o077
+			return owner | 0o077, false
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		flags := ace.Header.AceFlags
 		if sid.Equals(me) {
+			inherits = inherits || flags&windows.OBJECT_INHERIT_ACE != 0 && flags&windows.CONTAINER_INHERIT_ACE != 0
 			continue
 		}
-		const (
-			read    = windows.FILE_READ_DATA | windows.GENERIC_READ | windows.GENERIC_ALL | windows.GENERIC_EXECUTE
-			write   = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.GENERIC_WRITE | windows.GENERIC_ALL | windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER
-			execute = windows.FILE_EXECUTE | windows.GENERIC_EXECUTE | windows.GENERIC_ALL
-		)
+		if flags&windows.INHERIT_ONLY_ACE != 0 {
+			continue
+		}
 		trusted := sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
 		mask := uint32(ace.Mask)
-		if mask&(read|write|execute) == 0 {
+		if mask&^uint32(windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.SYNCHRONIZE) == 0 {
 			continue
 		}
 		wide |= 0o044
 		if !trusted {
-			if mask&write != 0 {
+			if mask&^benign != 0 {
 				wide |= 0o022
 			}
-			if mask&execute != 0 {
+			if mask&exec != 0 {
 				wide |= 0o011
 			}
 		}
 	}
-	return owner | wide
+	return owner | wide, inherits
 }
 
 // Open opens an existing file, or creates it with an owner-only DACL, without following
@@ -186,7 +199,7 @@ func Open(path string, access uint32, create bool) (*os.File, error) {
 	var attributes *windows.SecurityAttributes
 	disposition := uint32(windows.OPEN_EXISTING)
 	if create {
-		if attributes, err = privateAttributes(false); err != nil {
+		if attributes, err = privateAttributes(false, "FA"); err != nil {
 			return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 		}
 		disposition = windows.OPEN_ALWAYS
@@ -206,27 +219,40 @@ func Open(path string, access uint32, create bool) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
-// CreateExclusive creates path as a new file with an owner-only DACL and closes it.
-func CreateExclusive(path string) error {
+// CreateNew creates path as a new file with an owner-only DACL in one step and opens it
+// for writing; it fails if the path exists, even as a link.
+func CreateNew(path string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return &fs.PathError{Op: "create", Path: path, Err: err}
+		return nil, &fs.PathError{Op: "create", Path: path, Err: err}
 	}
-	attributes, err := privateAttributes(false)
+	attributes, err := privateAttributes(false, "FA")
 	if err != nil {
-		return &fs.PathError{Op: "create", Path: path, Err: err}
+		return nil, &fs.PathError{Op: "create", Path: path, Err: err}
 	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, attributes, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, attributes, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return &fs.PathError{Op: "create", Path: path, Err: err}
+		return nil, &fs.PathError{Op: "create", Path: path, Err: err}
 	}
-	return windows.CloseHandle(handle)
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+// CreateExclusive creates path as a new private file and closes it again.
+func CreateExclusive(path string) error {
+	file, err := CreateNew(path)
+	if err != nil {
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return &fs.PathError{Op: "close", Path: path, Err: err}
+	}
+	return nil
 }
 
 // descriptor is an owner-only security descriptor: the current user owns the object and
 // holds its only allowed ACE, and the DACL is protected from inheritance. Directories
 // pass inherit so children created inside get the same owner-only DACL.
-func descriptor(inherit bool) (*windows.SECURITY_DESCRIPTOR, error) {
+func descriptor(inherit bool, rights string) (*windows.SECURITY_DESCRIPTOR, error) {
 	me, err := CurrentSID()
 	if err != nil {
 		return nil, err
@@ -235,21 +261,27 @@ func descriptor(inherit bool) (*windows.SECURITY_DESCRIPTOR, error) {
 	if inherit {
 		flags = "OICI"
 	}
-	return windows.SecurityDescriptorFromString("O:" + me.String() + "D:P(A;" + flags + ";FA;;;" + me.String() + ")")
+	return windows.SecurityDescriptorFromString("O:" + me.String() + "D:P(A;" + flags + ";" + rights + ";;;" + me.String() + ")")
 }
 
-func privateAttributes(inherit bool) (*windows.SecurityAttributes, error) {
-	sd, err := descriptor(inherit)
+func privateAttributes(inherit bool, rights string) (*windows.SecurityAttributes, error) {
+	sd, err := descriptor(inherit, rights)
 	if err != nil {
 		return nil, err
 	}
 	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
 }
 
-// ProtectDirectory replaces the DACL of a directory the user owns with an inheritable
-// owner-only one. It is the umask equivalent: new children inherit it.
+// ProtectDirectory gives a directory the user owns an inheritable owner-only DACL, the
+// umask equivalent: new children inherit it. SetNamedSecurityInfo rewrites every child,
+// so a directory that is already private and inheriting is left alone.
 func ProtectDirectory(path string) error {
-	sd, err := descriptor(true)
+	if info, err := Lstat(path); err == nil {
+		if inspected := info.(*Info); inspected.Owned && inspected.mode.IsDir() && inspected.mode.Perm()&0o077 == 0 && inspected.Inherits {
+			return nil
+		}
+	}
+	sd, err := descriptor(true, "FA")
 	if err != nil {
 		return err
 	}
@@ -265,7 +297,9 @@ func ProtectDirectory(path string) error {
 const lockOffset = 0x7fffffff
 
 // TryLock takes a non-blocking exclusive lock for the life of the handle. busy reports
-// another holder, in this process or another.
+// another holder, in this process or another. After a crash Windows releases the lock when
+// it closes the dead process's handles, which can take a moment, so a caller that does not
+// wait may briefly see busy.
 func TryLock(f *os.File) (unlock func(), busy bool, err error) {
 	handle := windows.Handle(f.Fd())
 	region := func() *windows.Overlapped { return &windows.Overlapped{OffsetHigh: lockOffset} }
@@ -287,8 +321,9 @@ func Home() (string, error) { return KnownFolder(windows.FOLDERID_Profile) }
 // LocalAppData is the per-machine application data folder of the user.
 func LocalAppData() (string, error) { return KnownFolder(windows.FOLDERID_LocalAppData) }
 
-// Environment is the allowlisted environment helpers and queue jobs need to run: the
-// folders come from known folders and the system directory, not the inherited environment.
+// Environment is the allowlisted environment helpers and queue jobs need to run. Folders
+// come from known folders and the system directories, never the inherited environment;
+// PATHEXT alone is inherited (with a system default), because it is a setting, not a path.
 func Environment() (map[string]string, error) {
 	home, err := Home()
 	if err != nil {
@@ -310,8 +345,9 @@ func Environment() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	temp := os.TempDir()
-	pathext := os.Getenv("PATHEXT") // No API reports PATHEXT; it is a per-machine setting.
+	temp := filepath.Join(local, "Temp") // The per-user default of TEMP and TMP.
+	// PATHEXT is the one inherited value: it is a per-machine setting, not a path, and no API reports it.
+	pathext := os.Getenv("PATHEXT")
 	if pathext == "" {
 		pathext = ".COM;.EXE;.BAT;.CMD"
 	}
@@ -329,7 +365,8 @@ func PrivateDefaults() error {
 	if err != nil {
 		return err
 	}
-	sd, err := descriptor(false)
+	// Generic all, because the default also covers process, thread and job objects.
+	sd, err := descriptor(false, "GA")
 	if err != nil {
 		return err
 	}
@@ -350,17 +387,4 @@ func PrivateDefaults() error {
 	err = windows.SetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&defaults)), uint32(unsafe.Sizeof(defaults)))
 	runtime.KeepAlive(sd)
 	return err
-}
-
-// ProtectFile replaces the DACL of a file the user owns with a protected owner-only one.
-func ProtectFile(path string) error {
-	sd, err := descriptor(false)
-	if err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }

@@ -3,11 +3,14 @@
 package remote
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/Dunky13/agent-job-queue/internal/winsec"
@@ -23,7 +26,7 @@ const (
 	openAppendLog
 )
 
-var errWindows = errors.New("private files and process control are not supported on windows yet")
+var errWindows = errors.New("process control is not supported on windows yet")
 
 // openPrivate opens path without following a reparse point; files it creates get an owner-only DACL.
 func openPrivate(path string, kind openKind) (*os.File, error) {
@@ -57,8 +60,21 @@ func tryLock(f *os.File) (unlock func(), busy bool, err error) { return winsec.T
 func lstat(path string) (os.FileInfo, error) { return winsec.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
 
-// protectFile gives a file the user owns a protected owner-only DACL.
-func protectFile(f *os.File) error { return winsec.ProtectFile(f.Name()) }
+// createTemporary creates a uniquely named file with the owner-only DACL in one step.
+func createTemporary(directory, pattern string) (*os.File, error) {
+	prefix, suffix, _ := strings.Cut(pattern, "*")
+	for attempt := 0; attempt < 10; attempt++ {
+		var random [8]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return nil, err
+		}
+		f, err := winsec.CreateNew(filepath.Join(directory, prefix+hex.EncodeToString(random[:])+suffix))
+		if !errors.Is(err, os.ErrExist) {
+			return f, err
+		}
+	}
+	return nil, errors.New("Cannot create a unique private temporary file")
+}
 
 // mkdirPrivate creates the directory and gives it an owner-only DACL, since MkdirAll's mode is ignored.
 func mkdirPrivate(path string) error {
@@ -75,12 +91,18 @@ func homeDirectory() (string, error) { return winsec.Home() }
 
 func defaultStateDirectory(string) (string, error) {
 	folder, err := winsec.LocalAppData()
-	return filepath.Join(folder, "agent-heavy", "state"), err
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(folder, "agent-heavy", "state"), nil
 }
 
 func defaultConfigDirectory(string) (string, error) {
 	folder, err := winsec.LocalAppData()
-	return filepath.Join(folder, "agent-heavy", "config"), err
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(folder, "agent-heavy", "config"), nil
 }
 
 // platformEnvironment is the allowlisted helper environment; see winsec.Environment.

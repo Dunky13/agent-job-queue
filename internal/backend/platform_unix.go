@@ -6,6 +6,7 @@ package backend
 // helpers exist only there, so other Unix systems are unsupported.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,15 +62,26 @@ func createExclusive(path string, closeOnExec bool) error {
 	return nil
 }
 
+func sameFile(a, b os.FileInfo) bool { return os.SameFile(a, b) }
+
 // lstat and fstat are the plain os calls: the Unix mode and Sys carry everything the checks need.
-func sameFile(a, b os.FileInfo) bool         { return os.SameFile(a, b) }
 func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
 
-// protectDirectory makes an existing directory private to its owner.
-// protectFile has nothing to do: the file was created 0600 under umask 077.
-func protectFile(*os.File) error { return nil }
+// createTemporary creates a new private file, failing if the path exists.
+func createTemporary(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
 
+// connectionRefused reports that nothing listens on the socket.
+func connectionRefused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }
+
+// connectionLost reports that the peer closed or reset the connection.
+func connectionLost(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+// protectDirectory makes an existing directory private to its owner.
 func protectDirectory(path string) error { return os.Chmod(path, 0o700) }
 
 func homeDirectory() (string, error) { return os.UserHomeDir() }

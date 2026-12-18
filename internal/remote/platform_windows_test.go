@@ -4,6 +4,7 @@ package remote
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -41,5 +42,33 @@ func TestWindowsPrivateFilesAndLocks(t *testing.T) {
 	linked, err := lstat(path)
 	if err != nil || linkCount(linked) != 2 {
 		t.Fatalf("two links must show: %v %v", linked, err)
+	}
+}
+
+func TestWindowsPrepareRefusesJunction(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(root, "junction")
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", junction, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, output)
+	}
+	linked := remotePaths{state: junction, config: filepath.Join(junction, "config.json"), children: filepath.Join(junction, "children")}
+	if err := linked.prepare(); err == nil {
+		t.Fatal("a junction must not pass as a private remote state directory")
+	}
+	if info, err := lstat(target); err != nil || info.Mode().Perm()&0o077 == 0 {
+		t.Fatalf("the junction target must not be re-protected: %v %v", info, err)
+	}
+	real := filepath.Join(root, "state")
+	ok := remotePaths{state: real, config: filepath.Join(real, "config.json"), children: filepath.Join(real, "children")}
+	if err := ok.prepare(); err != nil {
+		t.Fatalf("a real directory must pass: %v", err)
+	}
+	info, err := lstat(real)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("prepared directory is not private: %v %v", info, err)
 	}
 }

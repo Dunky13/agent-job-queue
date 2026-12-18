@@ -70,7 +70,7 @@ func TestRemoteDependencyAndPrivateSettings(t *testing.T) {
 		}
 	}
 	_ = writePrivate(c.p.config, settings)
-	_ = os.Chmod(c.p.config, 0644)
+	setMode(t, c.p.config, 0644)
 	if _, err := loadSettings(c.p); err == nil {
 		t.Fatal("accepted public settings")
 	}
@@ -362,7 +362,7 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	hashCommand := exec.CommandContext(ctx, executable, "hash-password", "--algorithm", "bcrypt", "--bcrypt-cost", "14")
-	hashCommand.Env = controlEnvironment(false)
+	hashCommand.Env = testEnvironment(t, false)
 	hashCommand.Stdin = strings.NewReader(password + "\n")
 	hash, err := hashCommand.Output()
 	if err != nil {
@@ -389,7 +389,7 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 		t.Fatal(err)
 	}
 	process := exec.Command(executable, "run", "--config", configPath, "--adapter", "caddyfile")
-	process.Env = controlEnvironment(false)
+	process.Env = testEnvironment(t, false)
 	process.Stdout = log
 	process.Stderr = log
 	ownProcessGroup(process)
@@ -916,4 +916,13 @@ func runRemoteLifecycleAcceptance(t *testing.T, legacyExecutable string) {
 			t.Fatal(status)
 		}
 	})
+}
+
+func testEnvironment(t *testing.T, testing bool) []string {
+	t.Helper()
+	environment, err := controlEnvironment(testing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return environment
 }

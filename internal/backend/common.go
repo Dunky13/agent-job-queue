@@ -211,7 +211,7 @@ func readPresent(path string) (value Object, ok bool, err error) {
 }
 
 func WritePrivate(path string, value Object) error {
-	if info, err := os.Lstat(path); err == nil {
+	if info, err := lstat(path); err == nil {
 		if !fileOwned(info, true) {
 			return fmt.Errorf("Unsafe private job file: %s", path)
 		}
@@ -223,15 +223,12 @@ func WritePrivate(path string, value Object) error {
 		return err
 	}
 	temporary := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+token()+".tmp")
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := createTemporary(temporary)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(temporary)
-	err = protectFile(file)
-	if err == nil {
-		_, err = file.Write(data)
-	}
+	_, err = file.Write(data)
 	if err == nil {
 		err = file.Sync()
 	}

@@ -144,15 +144,13 @@ func writePrivate(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	f, err := createTemporary(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if err = protectFile(f); err == nil {
-		_, err = f.Write(data)
-	}
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -288,14 +286,20 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	return c
 }
 
-func controlEnvironment(testing bool) []string {
-	home, _ := homeDirectory()
+func controlEnvironment(testing bool) ([]string, error) {
+	home, err := homeDirectory()
+	if err != nil {
+		return nil, err
+	}
 	path := toolPath
 	if testing {
 		path = fixtureToolPath
 	}
 	env := []string{"HOME=" + home, "PATH=" + path, "GOMAXPROCS=2"}
-	platform, _ := platformEnvironment()
+	platform, err := platformEnvironment()
+	if err != nil {
+		return nil, err
+	}
 	for name, value := range platform {
 		if name != "HOME" {
 			env = append(env, name+"="+value)
@@ -308,7 +312,7 @@ func controlEnvironment(testing bool) []string {
 			}
 		}
 	}
-	return env
+	return env, nil
 }
 
 func (c *controller) command(arguments []string, input []byte, timeout time.Duration, check bool) ([]byte, error) {
@@ -320,14 +324,18 @@ func (c *controller) command(arguments []string, input []byte, timeout time.Dura
 	}
 	cmd := newCommand(ctx, arguments[0], arguments[1:]...)
 	cmd.WaitDelay = time.Second
-	cmd.Env = controlEnvironment(false)
+	environment, err := controlEnvironment(false)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = environment
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
 	output := &boundedBuffer{limit: 1 << 20}
 	cmd.Stdout = output
 	cmd.Stderr = io.Discard
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return nil, errors.New("A required remote-access tool is unavailable or exceeded its deadline")
 	}
@@ -735,7 +743,11 @@ func (c *controller) launchAgent() error {
 		return err
 	}
 	var environment strings.Builder
-	for _, entry := range controlEnvironment(false) {
+	entries, err := controlEnvironment(false)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
 		parts := strings.SplitN(entry, "=", 2)
 		environment.WriteString("<key>" + xmlText(parts[0]) + "</key><string>" + xmlText(parts[1]) + "</string>")
 	}
@@ -1500,7 +1512,9 @@ func (c *controller) supervisor() (result error) {
 			return nil, err
 		}
 		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Env = controlEnvironment(c.p.testing)
+		if cmd.Env, err = controlEnvironment(c.p.testing); err != nil {
+			return nil, err
+		}
 		cmd.Stderr = log
 		cmd.Stdout = log
 		ownProcessGroup(cmd)

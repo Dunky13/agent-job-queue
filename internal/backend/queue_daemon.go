@@ -304,7 +304,7 @@ func ServeQueue(g *Gate) error {
 			probe.Close()
 			return errors.New("Queue socket already has a listener")
 		}
-		if !errors.Is(e, syscall.ECONNREFUSED) {
+		if !connectionRefused(e) {
 			return fmt.Errorf("Cannot safely replace queue socket: %w", e)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {

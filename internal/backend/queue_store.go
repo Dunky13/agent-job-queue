@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -150,7 +149,7 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	}
 	path := QueueDatabasePath(state)
 	if create {
-		if e := createExclusive(path, true); e != nil && !errors.Is(e, syscall.EEXIST) {
+		if e := createExclusive(path, true); e != nil && !errors.Is(e, os.ErrExist) {
 			return nil, e
 		}
 	}

@@ -3,10 +3,13 @@
 package backend
 
 import (
+	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -95,13 +98,112 @@ func TestWindowsRefusesReparsePoint(t *testing.T) {
 }
 
 func TestWindowsRefusesTwoLinks(t *testing.T) {
-	path, _ := privateTestFile(t)
-	if err := os.Link(path, path+".second"); err != nil {
+	g := &Gate{State: t.TempDir()}
+	release, err := LockPrivate(g, "second.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	path := filepath.Join(g.State, "second.lock")
+	if err = os.Link(path, path+".other"); err != nil {
 		t.Fatal(err)
 	}
 	if linkCount(mustLstat(t, path)) != 2 {
 		t.Fatal("a second link must show in the link count")
 	}
+	if release, err = LockPrivate(g, "second.lock"); err == nil {
+		release()
+		t.Fatal("a lock file with two links must be refused")
+	}
+}
+
+func TestWindowsWritePrivateOverwrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "job.json")
+	for _, value := range []string{"first", "second"} {
+		if err := WritePrivate(path, Object{"value": value}); err != nil {
+			t.Fatalf("writing %s: %v", value, err)
+		}
+	}
+	read, err := ReadPrivate(path)
+	if err != nil || read["value"] != "second" {
+		t.Fatalf("read back %v %v", read, err)
+	}
+	if err = os.Link(path, path+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if WritePrivate(path, Object{"value": "third"}) == nil && linkCount(mustLstat(t, path)) != 1 {
+		t.Log("an overwrite replaces the name, so the other link keeps the old file")
+	}
+	if file, err := createTemporary(path); err == nil {
+		file.Close()
+		t.Fatal("a temporary file must not replace an existing path")
+	}
+}
+
+func makeJunction(t *testing.T, link, target string) {
+	t.Helper()
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, output)
+	}
+}
+
+func TestWindowsJunctionIsNotADirectory(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := privateDirectory(target); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(root, "junction")
+	makeJunction(t, junction, target)
+	info := mustLstat(t, junction)
+	if info.IsDir() || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("a junction must report as a link, not a directory: %v", info.Mode())
+	}
+	if err := privateDirectory(junction); err == nil {
+		t.Fatal("a junction must not pass as a private directory")
+	}
+	directorySymlink := filepath.Join(root, "symlink")
+	if err := os.Symlink(target, directorySymlink); err != nil {
+		t.Fatalf("symbolic links are unavailable: %v", err)
+	}
+	if info = mustLstat(t, directorySymlink); info.IsDir() {
+		t.Fatal("a directory symlink must not report as a directory")
+	}
+	if err := privateDirectory(directorySymlink); err == nil {
+		t.Fatal("a directory symlink must not pass as a private directory")
+	}
+}
+
+func TestWindowsRestartAfterCrash(t *testing.T) {
+	root, err := os.MkdirTemp("", "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	if err = privateDirectory(filepath.Join(root, "run")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "run", "queue.sock")
+	crashed, err := listenQueueSocket(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crashed.Close() // The socket file stays, as after a crash.
+	if err = safeQueueSocket(path); err != nil {
+		t.Fatalf("a stale socket in a private directory must pass: %v", err)
+	}
+	_, err = net.DialTimeout("unix", path, 100*time.Millisecond)
+	if err == nil || !connectionRefused(err) {
+		t.Fatalf("a stale socket must read as refused so the daemon can replace it: %v", err)
+	}
+	if !errors.Is(queueTransportError(err), errQueueTransportUnavailable) {
+		t.Fatal("a refused connection must read as the daemon being unavailable")
+	}
+	restarted, err := listenQueueSocket(path)
+	if err != nil {
+		t.Fatalf("restart over a stale socket: %v", err)
+	}
+	restarted.Close()
 }
 
 func TestWindowsLockRefusesSecondHolder(t *testing.T) {
@@ -173,15 +275,26 @@ func TestWindowsQueueSocketInPrivateDirectory(t *testing.T) {
 }
 
 func TestWindowsFoldersComeFromKnownFolders(t *testing.T) {
-	t.Setenv("LOCALAPPDATA", `C:\wrong\local`)
 	home, err := homeDirectory()
 	if err != nil {
-		t.Fatalf("home must not come from the environment: %q %v", home, err)
+		t.Fatal(err)
 	}
 	state, err := defaultStateDirectory(home)
-	if err != nil || filepath.VolumeName(state) == "" || state == `C:\wrong\local\agent-heavy\state` {
-		t.Fatalf("state must come from the known folder: %q %v", state, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Run("profile ignores USERPROFILE", func(t *testing.T) {
+		t.Setenv("USERPROFILE", `C:\wrong`)
+		if got, err := homeDirectory(); err != nil || got != home {
+			t.Fatalf("home %q %v, want %q", got, err, home)
+		}
+	})
+	t.Run("local app data ignores LOCALAPPDATA", func(t *testing.T) {
+		t.Setenv("LOCALAPPDATA", `C:\wrong\local`)
+		if got, err := defaultStateDirectory(home); err != nil || got != state {
+			t.Fatalf("state %q %v, want %q", got, err, state)
+		}
+	})
 	environment, err := platformEnvironment()
 	if err != nil {
 		t.Fatal(err)
@@ -191,10 +304,11 @@ func TestWindowsFoldersComeFromKnownFolders(t *testing.T) {
 			t.Errorf("helper environment lacks %s", name)
 		}
 	}
-	if environment["USERPROFILE"] != home {
-		t.Errorf("USERPROFILE %q must be the known folder %q", environment["USERPROFILE"], home)
-	}
-	if _, err = windows.GetSystemDirectory(); err != nil {
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
 		t.Fatal(err)
+	}
+	if environment["USERPROFILE"] != home || environment["ComSpec"] != filepath.Join(system, "cmd.exe") {
+		t.Errorf("USERPROFILE %q and ComSpec %q must come from the known folder and the system directory", environment["USERPROFILE"], environment["ComSpec"])
 	}
 }

@@ -1,33 +1,16 @@
+# Go tests the Windows jobs skip, by name, with the reason. scripts/test-go-windows.sh passes
+# every name to `go test -skip` and fails when a name no longer exists. Tests with no Windows
+# form at all sit behind a unix build tag instead of here.
+# Format: the test name, a tab, then the reason.
+# Fixtures that need a POSIX shell:
+TestWorkloadIdentityIgnoresAgentInvocationMetadata	its fixtures are POSIX sh scripts on a POSIX PATH
+TestWorkloadIdentityLinkedCheckoutPathsAndToolReplacement	its fixtures are POSIX sh scripts on a POSIX PATH
+TestWorkloadIdentityOptionalProvenanceAndExplicitGrouping	its fixtures are POSIX sh scripts on a POSIX PATH
+TestControllerRunnerPrivateStdinAndBoundedFailures	its controller fixture runs /bin/sh
+TestSignerReceivesKeyOnStdinNeverArgumentsOrEnvironment	its sign_update fixture is a POSIX sh script
 # shortcut: needs the Windows process model, remove when WP4b lands
-# One skipped test per line: the test name, a tab, then why it cannot run on Windows yet.
-# scripts/test-go-windows.sh passes every name to `go test -skip`.
-TestWorkloadIdentityIgnoresAgentInvocationMetadata	fixtures are POSIX sh scripts and a POSIX PATH
-TestWorkloadIdentityLinkedCheckoutPathsAndToolReplacement	fixtures are POSIX sh scripts and a POSIX PATH
-TestWorkloadIdentityOptionalProvenanceAndExplicitGrouping	fixtures are POSIX sh scripts and a POSIX PATH
-TestAPILogsBoundedAndFailClosed	fixtures make files unsafe through POSIX mode bits, which Windows does not have
-TestControllerRunnerPrivateStdinAndBoundedFailures	fixtures make files unsafe through POSIX mode bits, which Windows does not have
-TestGatewayLogRefusesUnsafeExistingTargets	fixtures make files unsafe through POSIX mode bits, which Windows does not have
-TestGatewayRefusesIncompleteOrUnsafeCAWithoutReplacingTrust	fixtures make files unsafe through POSIX mode bits, which Windows does not have
 TestRemoteGatewayLifecycleAcceptance	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
 TestRemoteMigrateReadsChoiceAfterAcquiringControlLock	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
 TestRemoteMigrateUsesLatestEnabledChoiceAndRetainsCredentials	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
 TestRemoteConfigureCredentialPreparationDoesNotConsumeLifecycleDeadline	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
 TestRemoteServeEndsWhenItsLifelineCloses	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
-TestInstallerTestModeControllerNeverRunsAgentQueue	needs the macOS launchd service metadata reader, which has no Windows form
-TestInstallerTestModeLeavesSettingsAndProcesses	needs the macOS launchd service metadata reader, which has no Windows form
-TestInstallerTestModeRefusesServiceControl	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneConfiguredEnableAfterLookupMissNeverRegisters	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneDeadlinesReachActualCommand	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneEnableExplainsThatTheAppStartsIt	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneEnableIgnoresApprovalAndReturnsWithoutWaiting	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneEnableNotFoundStillRequiresCredentials	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhonePendingInstallBlocksOrdinaryEnableBeforeMutation	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneServiceFailsClosedOnNativeErrors	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneServiceUsesOwningBundleAndNoUserPlist	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneStopRetiresRegistrationAwaitingApproval	needs the macOS launchd service metadata reader, which has no Windows form
-TestManagedPhoneUnfinishedRemovalIsNotSuccess	needs the macOS launchd service metadata reader, which has no Windows form
-TestAppcastMatchesGoldenFile	macOS Sparkle release tooling goldens and signer, which have no Windows form
-TestLatestMatchesGoldenFileAndRejectsInvalidShapes	macOS Sparkle release tooling goldens and signer, which have no Windows form
-TestSignerReceivesKeyOnStdinNeverArgumentsOrEnvironment	macOS Sparkle release tooling goldens and signer, which have no Windows form
-TestAuthorityKeepsCurrentIntermediateWhenRenewalFails	fixtures make files unsafe through POSIX mode bits, which Windows does not have
-TestRemoteDependencyAndPrivateSettings	fixtures make files unsafe through POSIX mode bits, which Windows does not have
