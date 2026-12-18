@@ -29,6 +29,7 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
 	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -64,13 +65,14 @@ func newPaths() (remotePaths, error) {
 	}
 	p := remotePaths{testing: os.Getenv("AGENT_REMOTE_TEST_MODE") == "1", installTesting: os.Getenv("AGENT_QUEUE_INSTALL_TEST_MODE") == "1", home: home}
 	stateDirectory, err := defaultStateDirectory(home)
-	if err != nil {
+	if err != nil && !p.testing {
 		return remotePaths{}, err
 	}
 	configDirectory, err := defaultConfigDirectory(home)
-	if err != nil {
+	if err != nil && !p.testing {
 		return remotePaths{}, err
 	}
+	// Test mode names its own directories and needs no record.
 	p.state = filepath.Join(stateDirectory, "remote")
 	p.config = filepath.Join(configDirectory, "remote.json")
 	p.plist = filepath.Join(home, "Library/LaunchAgents", label+".plist")
@@ -165,27 +167,14 @@ func writePrivate(path string, value any) error {
 }
 
 func readPrivate(path string, target any) error {
-	f, err := openPrivate(path, openRead)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := fstat(f)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
+	data, err := readPrivateFile(path, 1<<20)
+	switch {
+	case errors.Is(err, paths.ErrUnsafe):
 		return errors.New("Unsafe remote settings ownership or permissions")
-	}
-	if info.Size() > 1<<20 {
+	case errors.Is(err, paths.ErrTooLarge):
 		return errors.New("Remote settings are too large")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err != nil {
+	case err != nil:
 		return err
-	}
-	if len(data) > 1<<20 {
-		return errors.New("Remote settings are too large")
 	}
 	if _, err := decodeObject(data); err != nil {
 		return errors.New("Invalid remote settings")
@@ -420,6 +409,11 @@ func (c *controller) processBirth(pid int) (string, error) {
 	if pid <= 1 {
 		return "", nil
 	}
+	return c.platformBirth(pid)
+}
+
+// psBirth reads one process's birth from ps's text, for platforms without /proc.
+func (c *controller) psBirth(pid int) (string, error) {
 	// macOS ps refuses the whole command for a PID it could never assign, so a
 	// corrupt record must read as exited rather than as a failed listing.
 	if runtime.GOOS == "darwin" && pid > darwinMaxPID {
@@ -820,7 +814,11 @@ func (c *controller) enable() error {
 	}
 	if c.p.managedApp != "" {
 		if !c.installMigration {
-			pending := filepath.Join(c.p.home, ".local/share/agent-heavy/install-in-progress.json")
+			data, err := defaultDataDirectory(c.p.home)
+			if err != nil {
+				return fmt.Errorf("Cannot verify completed installation before enabling phone access: %w", err)
+			}
+			pending := filepath.Join(data, "install-in-progress.json")
 			if _, err := appservices.ReadFile(c.p.home, pending, 16384, false); err == nil {
 				return errors.New("Installation is incomplete; finish the installer before enabling phone access")
 			} else if !errors.Is(err, os.ErrNotExist) {

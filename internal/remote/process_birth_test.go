@@ -47,7 +47,7 @@ func TestProcessBirthFailsClosedOnUntrustedListings(t *testing.T) {
 			c.newCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 				return exec.CommandContext(ctx, "/bin/sh", "-c", `printf '%s' "$1"; exit "$2"`, "fixture", test.output, strconv.Itoa(test.status))
 			}
-			birth, err := c.processBirth(target)
+			birth, err := c.psBirth(target)
 			if (err != nil) != test.fails || birth != test.want {
 				t.Fatalf("processBirth = %q, %v", birth, err)
 			}
@@ -79,6 +79,9 @@ func TestProcessBirthMatchesRecordsFromTheSinglePidListing(t *testing.T) {
 	birth, err := c.processBirth(os.Getpid())
 	if err != nil || birth == "" {
 		t.Fatalf("own birth = %q, %v", birth, err)
+	}
+	if runtime.GOOS == "linux" {
+		t.Skip("Linux births are /proc start ticks, not ps text; birth_linux_test.go covers them")
 	}
 	// Records written before the census used this listing, in this environment.
 	legacy, err := c.command([]string{"/bin/ps", "-p", strconv.Itoa(os.Getpid()), "-o", "lstart=,stat="}, nil, 5*time.Second, true)

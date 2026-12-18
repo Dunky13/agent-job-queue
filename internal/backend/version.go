@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"howett.net/plist"
 )
 
@@ -75,7 +76,10 @@ func isPrintableValue(value any) bool {
 
 func installedVersionReport(root, app string) (Object, error) {
 	if root == "" {
-		root = filepath.Join(integrationHome(), ".local/share/agent-heavy")
+		var err error
+		if root, err = defaultDataDirectory(integrationHome()); err != nil {
+			return nil, err
+		}
 	}
 	if app == "" {
 		var err error
@@ -102,7 +106,11 @@ func registeredAppPath() (string, error) {
 	if managed, err := appservices.Load(home); err != nil {
 		return "", err
 	} else if managed != nil {
-		if err := requireCompleteInstallation(filepath.Join(home, ".local/share/agent-heavy")); err != nil {
+		data, err := defaultDataDirectory(home)
+		if err != nil {
+			return "", err
+		}
+		if err := requireCompleteInstallation(data); err != nil {
 			return "", err
 		}
 		if err := appservices.ValidateApp(home, managed.App); err != nil {
@@ -261,6 +269,10 @@ func VersionMain(args []string) int {
 		jsonOutput = true
 	}
 	result, err := installedVersionReport("", "")
+	if errors.Is(err, os.ErrNotExist) && errors.Is(err, paths.ErrNoRecord) {
+		// Version runs without a record; the data directory is simply unknown. A record that exists but is unsafe or malformed is still an error.
+		result, err = Object{"version": nil, "build": nil, "bundleBuild": nil, "commit": nil, "tracked": false, "displayVersion": "Agent Queue is not set up yet: no paths record (run agent-heavy setup or open Agent Queue)"}, nil
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-heavy: %v\n", err)
 		return 125

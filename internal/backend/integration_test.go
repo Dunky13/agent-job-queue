@@ -83,7 +83,7 @@ func TestIntegrationStatusAndRemovalAreReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(output) != filepath.Join(f.home, ".local/bin/agent-heavy") {
+	if string(output) != installedCLIPath() {
 		t.Fatalf("unsafe quoting: %q", output)
 	}
 	for _, text := range []string{"stdin receives EOF", "do not nest", "Do not change the operator's parallel job limit"} {

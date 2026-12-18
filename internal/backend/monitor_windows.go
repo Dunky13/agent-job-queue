@@ -189,3 +189,6 @@ func processFootprint(pid int) (int64, bool) {
 func processPath(int) string { return "" }
 
 func responsiblePID(int) int { return 0 }
+
+// processApp is "" on Windows: the hog list has no app attribution there yet.
+func processApp(int) string { return "" }

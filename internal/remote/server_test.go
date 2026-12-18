@@ -331,15 +331,28 @@ func TestProductionQueueLogLocations(t *testing.T) {
 		{filepath.Join(home, "4.log"), false},
 		{filepath.Join(state, "missing/4.log"), false},
 	} {
-		if got := validQueueLogPath(home, test.path, 4); got != test.want {
+		if got := validQueueLogPath(state, test.path, 4); got != test.want {
 			t.Errorf("log path %s: got %v, want %v", test.path, got, test.want)
 		}
 	}
 }
 
+func TestQueueLogLocationsFollowACustomState(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "xdg-state/agent-heavy")
+	if err := os.MkdirAll(filepath.Join(state, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !validQueueLogPath(state, filepath.Join(state, "logs/4.log"), 4) {
+		t.Error("a log under the record's state directory was refused")
+	}
+	if validQueueLogPath(filepath.Join(t.TempDir(), "other"), filepath.Join(state, "logs/4.log"), 4) {
+		t.Error("a log outside the state directory was accepted")
+	}
+}
+
 func TestAPIStaticAndProductionSecurity(t *testing.T) {
 	f := newAPIFixture(t)
-	for _, item := range []struct{ path, mime string }{{"/static/app-icon.png", "image/png"}, {"/static/favicon.png", "image/png"}, {"/static/apple-touch-icon.png", "image/png"}, {"/", "text/html"}, {"/static/app.css", "text/css"}, {"/static/app.js", "javascript"}, {"/static/profiles.js", "javascript"}, {"/static/ui.js", "javascript"}, {"/static/schema.mjs", "javascript"}, {"/static/vendor/zod.mjs", "javascript"}} {
+	for _, item := range []struct{ path, mime string }{{"/static/app-icon.png", "image/png"}, {"/static/favicon.png", "image/png"}, {"/static/apple-touch-icon.png", "image/png"}, {"/", "text/html"}, {"/static/tokens.css", "text/css"}, {"/static/app.css", "text/css"}, {"/static/app.js", "javascript"}, {"/static/profiles.js", "javascript"}, {"/static/ui.js", "javascript"}, {"/static/schema.mjs", "javascript"}, {"/static/vendor/zod.mjs", "javascript"}} {
 		w := f.request("GET", item.path, "", nil)
 		if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Type"), item.mime) {
 			t.Fatal(item.path, w.Code, w.Header())

@@ -78,10 +78,13 @@ agent-heavy run --label "Menu-bar startup UI checks" -- bash native/tests/run-bo
 
 This runner uses temporary app and home directories and an injected setup executor. It writes verification results, screenshots, and a self-contained HTML view into the output directory without installing or changing the real queue.
 
+## Design tokens
+
+`design/tokens.json` is the one source for spacing, radii, status colors, motion and the mark. Edit it, then run `go run ./cmd/queue-tool tokens` to rewrite the generated Swift, dashboard CSS, Windows XAML, GTK CSS and mark SVG files. The generator rejects unknown keys and any text or fill color below the file's contrast minimum. `go run ./cmd/queue-tool tokens --check` fails when a committed generated file is stale; `scripts/validate.sh` and the required `tokens` CI job run it.
+
 ## Preview and screenshots
 
-The app, dashboard and homepage share the stacked-layers mark drawn in
-`native/Components/QueueBrand.swift`. Native surfaces use it as a template image so macOS can
+The app, dashboard and homepage share the stacked-layers mark. Its geometry lives in `design/tokens.json`, and `native/Components/QueueBrand.swift` draws it from the generated `Tokens.generated.swift`. Native surfaces use it as a template image so macOS can
 adapt its color. The app bundle uses `native/Resources/AppIcon.icns`;
 the dashboard header, browser favicon, and phone home-screen icon use the PNGs in
 `remote/static`, and the homepage uses `site/img/icon.png` and `site/favicon.png`. These generated files are committed, so ordinary builds require
