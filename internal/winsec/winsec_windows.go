@@ -430,7 +430,7 @@ func pinDirectory(handle windows.Handle, path string) (windows.Handle, error) {
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	if err = sameObject(pinned, path); err != nil {
+	if err = sameObject(handle, path); err != nil { // The pin itself holds no attribute access.
 		windows.CloseHandle(pinned)
 		return 0, err
 	}
