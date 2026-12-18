@@ -328,6 +328,10 @@ func AcquireLease(g *Gate, marker Object, capacity int) (bool, error) {
 		return false, err
 	}
 	if err = os.Mkdir(g.Slot, 0o700); err == nil {
+		// Windows ignores the mode, so the directory is made owner-only before anything is created in it.
+		if err = protectDirectory(g.Slot); err != nil {
+			return false, err
+		}
 		manifest = Object{"version": 1, "lease_id": token(), "uid": os.Getuid(), "boot_uuid": marker["boot_uuid"]}
 		if err = os.Mkdir(filepath.Join(g.Slot, "agent-heavy-jobs"), 0o700); err != nil {
 			return false, err
