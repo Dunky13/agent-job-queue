@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -46,6 +48,8 @@ func TestRecordIsReadStrictly(t *testing.T) {
 		"relative path":    `{"version":1,"state":"s","data":"/d","config":"/c"}`,
 		"unclean path":     `{"version":1,"state":"/s/../x","data":"/d","config":"/c"}`,
 		"trailing data":    validRecord + `{}`,
+		"duplicate key":    `{"version":1,"state":"/s","state":"/t","data":"/d","config":"/c"}`,
+		"other spelling":   `{"version":1,"State":"/s","data":"/d","config":"/c"}`,
 		"not an object":    `[]`,
 		"malformed":        `{"version":1,`,
 		"oversized record": `{"version":1,"state":"/` + strings.Repeat("a", recordLimit) + `","data":"/d","config":"/c"}`,
@@ -154,5 +158,86 @@ func TestRuntimeDirectoryComesFromTheUserID(t *testing.T) {
 	}
 	if runtimeDirectory("/run/user", -1) != "" {
 		t.Fatal("a negative user ID must give no directory")
+	}
+}
+
+func TestRecordRefusesAHardLink(t *testing.T) {
+	e := linuxEnvironment(t, nil)
+	path := writeRecord(t, e, validRecord, 0o600)
+	if err := os.Link(path, filepath.Join(e.home, "second-name")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.load(); !errors.Is(err, ErrNoRecord) {
+		t.Fatalf("a record with two links was accepted: %v", err)
+	}
+}
+
+func TestReadPrivateFileChecks(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string, mode os.FileMode) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	if data, err := ReadPrivateFile(write("ok", "abc", 0o600), 3); err != nil || string(data) != "abc" {
+		t.Fatalf("private file: %q %v", data, err)
+	}
+	if _, err := ReadPrivateFile(write("big", "abcd", 0o600), 3); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if _, err := ReadPrivateFile(write("open", "a", 0o640), 3); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("group readable: %v", err)
+	}
+	if _, err := ReadPrivateFile(dir, 3); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("a directory: %v", err)
+	}
+}
+
+func TestFirstSetupSurvivesACrashAndARace(t *testing.T) {
+	e := linuxEnvironment(t, nil)
+	path := RecordPath(e.home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A crash before the link leaves only a temporary file, which blocks nothing.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), ".paths.json.dead.tmp"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ensure(); err != nil {
+		t.Fatalf("setup after a crashed one: %v", err)
+	}
+	// Losing the race to another first setup keeps its record.
+	if err := writeExclusive(path, []byte("{}")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("a second writer replaced the record: %v", err)
+	}
+	if p, err := e.load(); err != nil || p.State == "" {
+		t.Fatalf("the first record must stand: %v %v", p, err)
+	}
+}
+
+func TestSocketDirectoryBelongsToTheRecordedState(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the runtime directory exists on Linux only")
+	}
+	home := t.TempDir()
+	root := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AGENT_HEAVY_TEST_RUNTIME_ROOT", root)
+	t.Setenv("AGENT_HEAVY_TEST_REQUIRE_RECORD", "1")
+	recorded := filepath.Join(home, "state/agent-heavy")
+	writeRecord(t, environment{home: home}, `{"version":1,"state":"`+recorded+`","data":"`+home+`/d","config":"`+home+`/c"}`, 0o600)
+	want := filepath.Join(root, strconv.Itoa(os.Getuid()), "agent-heavy")
+	if got := SocketDirectory(recorded); got != want || !UsesRuntimeDirectory(recorded) {
+		t.Fatalf("recorded state: %q", got)
+	}
+	// AGENT_HEAVY_STATE elsewhere is its own queue, with its own socket.
+	other := filepath.Join(home, "other")
+	if got := SocketDirectory(other); got != filepath.Join(other, "run") || UsesRuntimeDirectory(other) {
+		t.Fatalf("overridden state: %q", got)
 	}
 }

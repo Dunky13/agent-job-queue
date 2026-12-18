@@ -8,6 +8,9 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
+// platformBirth is the build-selected birth: /proc on Linux.
+func (c *controller) platformBirth(pid int) (string, error) { return procBirth(pid) }
+
 // procBirth is the start time in /proc/<pid>/stat, exact to a clock tick. A
 // process that is gone or a zombie has no birth. An unreadable entry is an
 // error, never "exited".

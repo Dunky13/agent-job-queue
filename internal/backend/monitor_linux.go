@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -25,9 +26,9 @@ import (
 // and falls back to MemAvailable on kernels without it; an app is a systemd
 // app-*.scope cgroup, so processes outside one (a terminal's children, a
 // session started without systemd) have no app, where macOS names each
-// process's "responsible" app.
-
-const clockTicksPerSecond = 100
+// process's "responsible" app. Host memory and pressure are the machine's, not a
+// container's or cgroup's: inside a container with a memory limit the sampler
+// sees the host, so the limit is not a headroom it knows about.
 
 type linuxResourceBackend struct {
 	proc, diskPath, machine string
@@ -160,7 +161,8 @@ var pressureLine = regexp.MustCompile(`^(some|full) avg10=([0-9.]+) `)
 // available memory: critical below 5% of the total, warning below 10%.
 func memoryPressureLevel(proc string, available, total uint64) (string, error) {
 	data, err := os.ReadFile(filepath.Join(proc, "pressure", "memory"))
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EOPNOTSUPP) {
+		// A kernel without PSI, or booted with psi=0, has no file or refuses the read.
 		switch {
 		case available*20 < total:
 			return "critical", nil
@@ -231,6 +233,9 @@ func (b *linuxResourceBackend) Members(pgid int) ([]Object, error) {
 	return resourceProcessListing(pgid)
 }
 
+// Process reports start as the start time plus one: the kernel allows a start
+// time of 0 (some container kernels report it for early processes), and the
+// sampler reads 0 as "unknown".
 func (b *linuxResourceBackend) Process(pid, pgid int) (Object, error) {
 	before, err := census.ReadStat(b.proc, pid)
 	if errors.Is(err, os.ErrNotExist) || err == nil && census.IsZombie(before.State) {
@@ -252,7 +257,7 @@ func (b *linuxResourceBackend) Process(pid, pgid int) (Object, error) {
 	if memoryErr != nil || ioErr != nil {
 		return nil, fmt.Errorf("A process resource counter is unavailable")
 	}
-	return Object{"start": after.StartTicks, "memoryBytes": memory, "cpuNanoseconds": (after.UserTicks + after.SystemTicks) * (1e9 / clockTicksPerSecond), "readBytes": read, "writeBytes": write}, nil
+	return Object{"start": after.StartTicks + 1, "memoryBytes": memory, "cpuNanoseconds": (after.UserTicks + after.SystemTicks) * (1e9 / census.ClockTicks), "readBytes": read, "writeBytes": write}, nil
 }
 
 // proportionalSetSize is smaps_rollup's Pss: shared pages count in proportion,

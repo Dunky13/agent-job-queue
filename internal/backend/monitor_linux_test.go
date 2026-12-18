@@ -4,11 +4,10 @@ package backend
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
-
-	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
 func TestLinuxMonitorReadsTheRealProc(t *testing.T) {
@@ -56,18 +55,30 @@ func TestLinuxMonitorReadsTheRealProc(t *testing.T) {
 }
 
 func TestLinuxSamplerCompletesAGroupSample(t *testing.T) {
+	// A child in its own group, so the group is never the test's (which is 1 in a container).
+	child := exec.Command("sleep", "30")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	pgid := child.Process.Pid
 	sampler := NewResourceSampler(t.TempDir(), nil)
 	for range 2 {
 		if _, err := sampler.Host(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	members, err := resourceProcessListing(syscall.Getpgrp())
+	members, err := resourceProcessListing(pgid)
+	if err != nil || len(members) != 1 {
+		t.Fatalf("members: %v %v", members, err)
+	}
+	sample, err := sampler.Group(pgid, members)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sampler.Group(syscall.Getpgrp(), members); err != nil {
-		t.Fatal(err)
+	if count, _ := metricUint(sample["processCount"]); count != 1 {
+		t.Fatalf("sample: %v", sample)
 	}
 }
 
@@ -157,7 +168,4 @@ func TestAppFromCgroup(t *testing.T) {
 			t.Errorf("%q -> %q, want %q", cgroup, got, want)
 		}
 	}
-	// A real process outside any app scope has no app, and the call never fails.
-	_ = processApp(os.Getpid())
-	_ = census.ProcRoot
 }

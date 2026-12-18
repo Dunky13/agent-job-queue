@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -42,6 +44,12 @@ func TestDaemonAndCLIShareThePathsInDifferentEnvironments(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
 	t.Setenv("HOME", home)
+	// A stand-in for /run/user, so the production socket branch runs for real on Linux.
+	runtimeRoot := filepath.Join(home, "rt")
+	if err := os.MkdirAll(filepath.Join(runtimeRoot, strconv.Itoa(os.Getuid())), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_HEAVY_TEST_RUNTIME_ROOT", runtimeRoot)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "xdg-first"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "xdg-data"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg-config"))
@@ -49,7 +57,7 @@ func TestDaemonAndCLIShareThePathsInDifferentEnvironments(t *testing.T) {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
-	base := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "XDG_STATE_HOME=" + os.Getenv("XDG_STATE_HOME"), "XDG_DATA_HOME=" + os.Getenv("XDG_DATA_HOME"), "XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")}
+	base := []string{"AGENT_HEAVY_TEST_RUNTIME_ROOT=" + runtimeRoot, "HOME=" + home, "PATH=" + os.Getenv("PATH"), "XDG_STATE_HOME=" + os.Getenv("XDG_STATE_HOME"), "XDG_DATA_HOME=" + os.Getenv("XDG_DATA_HOME"), "XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME")}
 	if _, stderr, err := runTestCLI(t, base, "setup"); err != nil {
 		t.Fatalf("setup: %v %s", err, stderr)
 	}
@@ -84,7 +92,7 @@ func TestDaemonAndCLIShareThePathsInDifferentEnvironments(t *testing.T) {
 		}
 	})
 	// Another login's environment: its own XDG_STATE_HOME and no XDG_RUNTIME_DIR.
-	other := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "XDG_STATE_HOME=" + filepath.Join(home, "xdg-second")}
+	other := []string{"AGENT_HEAVY_TEST_RUNTIME_ROOT=" + runtimeRoot, "HOME=" + home, "PATH=" + os.Getenv("PATH"), "XDG_STATE_HOME=" + filepath.Join(home, "xdg-second")}
 	var lastStatus string
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -115,8 +123,18 @@ func TestDaemonAndCLIShareThePathsInDifferentEnvironments(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(location.State, "drain.json")); !os.IsNotExist(err) {
 		t.Fatalf("undrain did not clear the recorded drain: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(paths.SocketDirectory(location.State), "queue.sock")); err != nil {
+	socket := filepath.Join(paths.SocketDirectory(location.State), "queue.sock")
+	if _, err := os.Stat(socket); err != nil {
 		t.Fatalf("the daemon socket is not at the shared location: %v", err)
+	}
+	if runtime.GOOS == "linux" && socket != filepath.Join(runtimeRoot, strconv.Itoa(os.Getuid()), "agent-heavy", "queue.sock") {
+		t.Fatalf("the Linux socket is not in the per-user runtime directory: %s", socket)
+	}
+	// A process pointed at another state directory is another queue: it neither
+	// reaches this daemon nor shares its socket.
+	elsewhere := append(slices.Clone(other), "AGENT_HEAVY_STATE="+filepath.Join(home, "elsewhere"))
+	if _, stderr, err := runTestCLI(t, elsewhere, "status"); err == nil || !strings.Contains(stderr, "daemon unavailable") {
+		t.Fatalf("AGENT_HEAVY_STATE elsewhere reached the recorded daemon: %v %s", err, stderr)
 	}
 }
 
@@ -138,7 +156,7 @@ func TestCommandsFailClosedWithoutARecord(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "xdg")); err == nil {
 		t.Error("a command created the XDG state directory without a record")
 	}
-	for _, args := range [][]string{{"--help"}, {"version", "--help"}} {
+	for _, args := range [][]string{{"--help"}, {"version", "--help"}, {"version"}} {
 		if _, stderr, err := runTestCLI(t, environment, args...); err != nil {
 			t.Errorf("%v failed without a record: %v %q", args, err, stderr)
 		}

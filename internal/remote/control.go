@@ -165,27 +165,14 @@ func writePrivate(path string, value any) error {
 }
 
 func readPrivate(path string, target any) error {
-	f, err := openPrivate(path, openRead)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
+	data, err := paths.ReadPrivateFile(path, 1<<20)
+	switch {
+	case errors.Is(err, paths.ErrUnsafe):
 		return errors.New("Unsafe remote settings ownership or permissions")
-	}
-	if info.Size() > 1<<20 {
+	case errors.Is(err, paths.ErrTooLarge):
 		return errors.New("Remote settings are too large")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err != nil {
+	case err != nil:
 		return err
-	}
-	if len(data) > 1<<20 {
-		return errors.New("Remote settings are too large")
 	}
 	if _, err := decodeObject(data); err != nil {
 		return errors.New("Invalid remote settings")
@@ -404,10 +391,7 @@ func (c *controller) processBirth(pid int) (string, error) {
 	if pid <= 1 {
 		return "", nil
 	}
-	if runtime.GOOS == "linux" {
-		return procBirth(pid)
-	}
-	return c.psBirth(pid)
+	return c.platformBirth(pid)
 }
 
 // psBirth reads one process's birth from ps's text, for platforms without /proc.

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -240,7 +241,10 @@ Report:
 // must name an existing executable file.
 func assistCommandOf(runner integrationRunner) ([]string, bool, error) {
 	if runner.assistPreset != nil {
-		directories := []string{filepath.Join(integrationHome(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"}
+		directories := []string{filepath.Join(integrationHome(), ".local/bin"), "/usr/local/bin"}
+		if runtime.GOOS == "darwin" {
+			directories = []string{filepath.Join(integrationHome(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"}
+		}
 		directories = append(directories, filepath.SplitList(os.Getenv("PATH"))...)
 		for _, directory := range directories {
 			candidate := filepath.Join(directory, runner.ID)

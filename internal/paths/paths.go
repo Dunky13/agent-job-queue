@@ -31,6 +31,12 @@ const (
 // operator what to do, because commands never fall back to the XDG variables.
 var ErrNoRecord = errors.New("Agent Queue has no valid paths record; open Agent Queue to finish setup")
 
+// ErrUnsafe and ErrTooLarge are what ReadPrivateFile reports; callers word them.
+var (
+	ErrUnsafe   = errors.New("unsafe private file")
+	ErrTooLarge = errors.New("private file exceeds the size limit")
+)
+
 // Paths are the directories the backend uses.
 type Paths struct{ State, Data, Config string }
 
@@ -145,21 +151,16 @@ func ConfigFile() (string, error) {
 // readRecord reads and strictly decodes the record. A missing file wraps
 // os.ErrNotExist and also ErrNoRecord; anything else unusable is ErrNoRecord.
 func readRecord(path string, uid int) (Paths, error) {
-	data, err := readPrivate(path, uid)
+	data, err := readPrivate(path, uid, recordLimit)
 	if errors.Is(err, os.ErrNotExist) {
 		return Paths{}, fmt.Errorf("%w: %w", ErrNoRecord, os.ErrNotExist)
 	}
 	if err != nil {
 		return Paths{}, fmt.Errorf("%w: %v", ErrNoRecord, err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	var r record
-	if err := decoder.Decode(&r); err != nil {
+	r, err := decodeRecord(data)
+	if err != nil {
 		return Paths{}, fmt.Errorf("%w: %v", ErrNoRecord, err)
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return Paths{}, fmt.Errorf("%w: trailing data", ErrNoRecord)
 	}
 	if r.Version != recordVersion {
 		return Paths{}, fmt.Errorf("%w: unknown version", ErrNoRecord)
@@ -170,6 +171,48 @@ func readRecord(path string, uid int) (Paths, error) {
 		}
 	}
 	return Paths{State: r.State, Data: r.Data, Config: r.Config}, nil
+}
+
+// decodeRecord accepts exactly the four known keys, spelled exactly, once each.
+// encoding/json alone would also take a duplicate key or "State" for "state".
+func decodeRecord(data []byte) (record, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if first, err := decoder.Token(); err != nil || first != json.Delim('{') {
+		return record{}, errors.New("not an object")
+	}
+	fields := map[string]json.RawMessage{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, isString := key.(string)
+		if err != nil || !isString {
+			return record{}, errors.New("malformed")
+		}
+		if _, seen := fields[name]; seen {
+			return record{}, errors.New("duplicate key " + name)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return record{}, err
+		}
+		fields[name] = value
+	}
+	if _, err := decoder.Token(); err != nil {
+		return record{}, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return record{}, errors.New("trailing data")
+	}
+	var r record
+	for name, target := range map[string]any{"version": &r.Version, "state": &r.State, "data": &r.Data, "config": &r.Config} {
+		raw, present := fields[name]
+		if !present || json.Unmarshal(raw, target) != nil {
+			return record{}, errors.New("missing or invalid " + name)
+		}
+	}
+	if len(fields) != 4 {
+		return record{}, errors.New("unknown key")
+	}
+	return r, nil
 }
 
 // xdgDirectory applies the specification: a relative value is invalid and ignored.
@@ -220,14 +263,25 @@ func (e environment) ensure() (Paths, error) {
 	return p, nil
 }
 
+// runtimeRoot is /run/user. Test binaries can point it at a temporary root with
+// AGENT_HEAVY_TEST_RUNTIME_ROOT so the production socket path runs end to end.
+func runtimeRoot() string {
+	if testing.Testing() {
+		if root := os.Getenv("AGENT_HEAVY_TEST_RUNTIME_ROOT"); root != "" {
+			return root
+		}
+	}
+	return "/run/user"
+}
+
 // RuntimeDirectory is the fixed per-user socket directory on Linux:
-// /run/user/<uid>/agent-heavy, found from the user ID and never from
+// <runtime root>/<uid>/agent-heavy, found from the user ID and never from
 // $XDG_RUNTIME_DIR. It is empty on other platforms.
 func RuntimeDirectory() string {
 	if runtime.GOOS != "linux" {
 		return ""
 	}
-	return runtimeDirectory("/run/user", os.Getuid())
+	return runtimeDirectory(runtimeRoot(), os.Getuid())
 }
 
 func runtimeDirectory(root string, uid int) string {
@@ -249,15 +303,22 @@ func DataFor(home string) (string, error) {
 	return p.Data, err
 }
 
-// SocketDirectory is where the daemon socket lives. On Linux it is the fixed
-// per-user runtime directory; test binaries and macOS keep it under the state
-// directory, because tests start many daemons that cannot share one path.
+// SocketDirectory is where the daemon for this state directory listens. The
+// fixed Linux runtime directory belongs to the recorded state directory alone.
+// A process pointed elsewhere with AGENT_HEAVY_STATE gets its own <state>/run,
+// so it neither talks to the recorded daemon nor collides with it. macOS keeps
+// <state>/run.
 func SocketDirectory(state string) string {
-	if directory := RuntimeDirectory(); directory != "" && !testing.Testing() {
-		return directory
+	if directory := RuntimeDirectory(); directory != "" {
+		if location, err := Load(); err == nil && location.State == state {
+			return directory
+		}
 	}
 	return filepath.Join(state, "run")
 }
 
 // UsesRuntimeDirectory reports whether SocketDirectory is the fixed Linux one.
-func UsesRuntimeDirectory(state string) bool { return SocketDirectory(state) == RuntimeDirectory() }
+func UsesRuntimeDirectory(state string) bool {
+	directory := RuntimeDirectory()
+	return directory != "" && SocketDirectory(state) == directory
+}

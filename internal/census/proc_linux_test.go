@@ -3,6 +3,7 @@
 package census
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,10 +69,37 @@ func TestParseStatHandlesAwkwardCommandNames(t *testing.T) {
 			t.Errorf("comm %q: %+v %v", comm, stat, err)
 		}
 	}
-	for name, input := range map[string]string{"no name": "7 S 1 1", "truncated": "7 (x) S 1 1 0 0", "bad number": strings.Replace(statLine(7, "x", "S", 3, 4, 1, 2, 3), "S 3 4", "S three 4", 1), "zero start": statLine(7, "x", "S", 3, 4, 1, 2, 0)} {
+	for name, input := range map[string]string{"no name": "7 S 1 1", "truncated": "7 (x) S 1 1 0 0", "bad number": strings.Replace(statLine(7, "x", "S", 3, 4, 1, 2, 3), "S 3 4", "S three 4", 1)} {
 		if _, err := ParseStat([]byte(input)); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+func TestAStartTimeOfZeroIsValid(t *testing.T) {
+	// Some container kernels report 0 for their first processes.
+	root := t.TempDir()
+	writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "init", state: "S", start: 0})
+	table, err := ReadTable(root, Observer{PID: 1, PGID: 1})
+	if err != nil || table[1].Birth != "0" {
+		t.Fatalf("start 0: %v %v", table, err)
+	}
+	if _, liveness := table.Identify(1, "0"); liveness != Alive {
+		t.Fatalf("liveness %v", liveness)
+	}
+}
+
+func TestAnUnreadableProcessOfOursRejectsTheListing(t *testing.T) {
+	root := t.TempDir()
+	writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "S", start: 1}, fakeProcess{pid: 2, pgrp: 2, comm: "y", state: "S", start: 1})
+	if err := os.Chmod(filepath.Join(root, "2", "stat"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	if _, err := ReadTable(root, Observer{PID: 1, PGID: 1}); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("an unreadable process of ours: %v", err)
 	}
 }
 

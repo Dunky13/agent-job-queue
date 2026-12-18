@@ -19,8 +19,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 type queueRequest struct {
@@ -35,7 +33,15 @@ type queueResponse struct {
 	ErrorCode string `json:"errorCode,omitempty"`
 }
 
-func queueSocket(g *Gate) string { return filepath.Join(paths.SocketDirectory(g.State), "queue.sock") }
+func queueSocket(g *Gate) string { return filepath.Join(socketDirectory(g), "queue.sock") }
+
+// socketDirectory is the directory NewGate chose for this state directory, or <state>/run for a Gate built by hand or moved to another state.
+func socketDirectory(g *Gate) string {
+	if g.SocketDir != "" && g.socketFor == g.State {
+		return g.SocketDir
+	}
+	return filepath.Join(g.State, "run")
+}
 func safeQueueSocket(path string) error {
 	for _, directory := range []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
 		info, e := os.Lstat(directory)
@@ -253,7 +259,7 @@ func ServeQueue(g *Gate) error {
 	if e := g.Prepare(); e != nil {
 		return e
 	}
-	if e := prepareSocketDirectory(g.State); e != nil {
+	if e := prepareSocketDirectory(g); e != nil {
 		return e
 	}
 	unlock, e := LockPrivate(g, "queue-daemon.lock")
@@ -275,7 +281,7 @@ func ServeQueue(g *Gate) error {
 	}
 	dirty, _ := integer(settings["dirty"])
 	resuming := false
-	switch err := updateRestartAdoptable(g, time.Now(), installedBuild()); {
+	switch err := updateRestartAdoptable(g, time.Now(), installedBuild(g)); {
 	case err == nil:
 		resuming = true
 	case !errors.Is(err, os.ErrNotExist):

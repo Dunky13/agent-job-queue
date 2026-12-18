@@ -32,10 +32,12 @@ var (
 	ErrInvalid    = errors.New("process listing row is invalid")
 	ErrAmbiguous  = errors.New("process listing repeats a process")
 	ErrIncomplete = errors.New("process listing does not show its observer as running")
+	// ErrUnreadable is a listing that could not be read at all, as opposed to one that was read and rejected.
+	ErrUnreadable = errors.New("process listing cannot be read")
 )
 
 // Wording lets a caller keep its established message for each rejection.
-type Wording struct{ Truncated, Invalid, Ambiguous, Incomplete string }
+type Wording struct{ Truncated, Invalid, Ambiguous, Incomplete, Unreadable string }
 
 // Of returns the caller's error for a Parse failure.
 func (w Wording) Of(err error) error {
@@ -48,6 +50,8 @@ func (w Wording) Of(err error) error {
 		return errors.New(w.Ambiguous)
 	case errors.Is(err, ErrIncomplete):
 		return errors.New(w.Incomplete)
+	case errors.Is(err, ErrUnreadable) && w.Unreadable != "":
+		return errors.New(w.Unreadable)
 	}
 	return err
 }

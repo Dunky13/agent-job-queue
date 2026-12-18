@@ -68,6 +68,7 @@ var queueProcessCensusWording = census.Wording{
 	Invalid:    "Invalid daemon process snapshot",
 	Ambiguous:  "Ambiguous daemon process snapshot",
 	Incomplete: "Incomplete daemon process snapshot",
+	Unreadable: "Cannot establish process identity; shared slot retained",
 }
 
 func queueProcessSnapshot() (queueProcesses, error) {

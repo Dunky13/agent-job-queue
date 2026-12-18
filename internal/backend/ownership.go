@@ -79,6 +79,7 @@ var processIdentityWording = census.Wording{
 	Invalid:    "Invalid process identity listing; shared slot retained",
 	Ambiguous:  "Ambiguous process identity listing; shared slot retained",
 	Incomplete: "Incomplete process identity listing; shared slot retained",
+	Unreadable: "Cannot establish process identity; shared slot retained",
 }
 
 func ProcessGroupMembers(pgid int) ([]Object, error) {
@@ -99,6 +100,7 @@ var processStateWording = census.Wording{
 	Invalid:    "Invalid process state listing; shared slot retained",
 	Ambiguous:  "Ambiguous process state listing; shared slot retained",
 	Incomplete: "Incomplete process state listing; shared slot retained",
+	Unreadable: "Cannot establish process identity; shared slot retained",
 }
 
 func processGroupStates(pgid int) ([]groupState, error) {

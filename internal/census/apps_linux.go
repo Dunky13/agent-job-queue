@@ -11,10 +11,6 @@ import (
 	"syscall"
 )
 
-// clockTicks is USER_HZ, the unit of /proc's CPU and start times. The kernel
-// fixes it at 100 for user space on every Linux architecture.
-const clockTicks = 100
-
 // LinuxApps lists every process's memory and CPU use from /proc, the Linux
 // counterpart of Apps. It reads no argument beyond the first one and never
 // publishes it: Command is the kernel's executable path (/proc/<pid>/exe), which
@@ -89,8 +85,8 @@ func appOf(directory string, pid int, uptime float64, pageSize int64) (AppProces
 			}
 		}
 	}
-	if running := uptime - float64(stat.StartTicks)/clockTicks; running > 0 {
-		process.CPUPercent = float64(stat.UserTicks+stat.SystemTicks) / clockTicks / running * 100
+	if running := uptime - float64(stat.StartTicks)/ClockTicks; running > 0 {
+		process.CPUPercent = float64(stat.UserTicks+stat.SystemTicks) / ClockTicks / running * 100
 	}
 	process.Command, process.Name = linuxNames(directory)
 	return process, nil

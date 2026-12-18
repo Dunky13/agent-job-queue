@@ -269,6 +269,10 @@ func VersionMain(args []string) int {
 		jsonOutput = true
 	}
 	result, err := installedVersionReport("", "")
+	if errors.Is(err, paths.ErrNoRecord) {
+		// Version runs without a record; the data directory is simply unknown.
+		result, err = Object{"version": nil, "build": nil, "bundleBuild": nil, "commit": nil, "tracked": false, "displayVersion": "Agent Queue is not set up yet: no paths record (run agent-heavy setup or open Agent Queue)"}, nil
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-heavy: %v\n", err)
 		return 125

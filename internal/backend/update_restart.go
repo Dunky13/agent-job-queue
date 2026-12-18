@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
-	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 // An update restart keeps running jobs: the app drains intake, the daemon
@@ -34,12 +33,11 @@ func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-r
 
 // installedBuild is this daemon's own build number from the completed installation's
 // identity, or 0 when it is unknown (an untracked build or unreadable metadata).
-func installedBuild() int {
-	data, err := paths.Data()
-	if err != nil {
+func installedBuild(g *Gate) int {
+	if g.Data == "" {
 		return 0
 	}
-	info, err := installReadInfo(filepath.Join(data, "build-info.json"))
+	info, err := installReadInfo(filepath.Join(g.Data, "build-info.json"))
 	if err != nil || info.Build == nil {
 		return 0
 	}
@@ -107,7 +105,7 @@ func (d *queueDaemon) prepareRestart(session string) (Object, error) {
 			return Object{"ready": false}, nil
 		}
 	}
-	build := installedBuild()
+	build := installedBuild(d.g)
 	if build == 0 {
 		// Without a known build nothing could adopt: the restart takes today's paused path.
 		return Object{"ready": true, "adoptable": false}, nil

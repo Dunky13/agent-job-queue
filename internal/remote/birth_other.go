@@ -2,6 +2,5 @@
 
 package remote
 
-import "errors"
-
-func procBirth(int) (string, error) { return "", errors.New("Could not establish process identity") }
+// platformBirth is the build-selected birth: ps's text where there is no /proc.
+func (c *controller) platformBirth(pid int) (string, error) { return c.psBirth(pid) }

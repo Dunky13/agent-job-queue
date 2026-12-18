@@ -341,6 +341,7 @@ var resourceCensusWording = census.Wording{
 	Invalid:    "Process resource identity listing is invalid",
 	Ambiguous:  "Process resource identity listing is inconsistent",
 	Incomplete: "Process resource identity listing is incomplete",
+	Unreadable: "Process resource identities are unavailable",
 }
 
 func parseResourceProcessListing(output string, pgid int, observer census.Observer) ([]Object, error) {
