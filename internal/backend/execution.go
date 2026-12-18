@@ -1075,6 +1075,8 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	}
 	// Never stopped: a queue worker publishes its outcome after this returns, and Cancel
 	// resends SIGINT until the job is done, so a resend must not kill the worker then.
+	// Once the command has ended, ignoreInterruptsAfterCommand also keeps the worker's
+	// own ps and sysctl children from dying to a resend before they leave its group.
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, syscall.SIGINT)
 	for {
@@ -1119,6 +1121,7 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	if err != nil {
 		return 125, err
 	}
+	ignoreInterruptsAfterCommand()
 	// Best effort: the exit status stands even if this measurement cannot be kept.
 	if usageError := writeResourceUsage(g, value, usage); usageError != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy: could not record the job's exit usage:", usageError)
@@ -1153,3 +1156,10 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	}
 	return code, nil
 }
+
+// ignoreInterruptsAfterCommand makes SIGINT ignored for this process and, because
+// an ignored disposition survives exec, for the ps and sysctl listings it starts
+// next. Setpgid moves such a child out of the worker's group only after fork, so a
+// cancel's group SIGINT in that gap would otherwise kill it. The job's command has
+// already ended, so it cannot inherit this.
+func ignoreInterruptsAfterCommand() { signal.Ignore(syscall.SIGINT) }
