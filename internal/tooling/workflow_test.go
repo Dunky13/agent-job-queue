@@ -183,7 +183,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		"tokens":             {"go run -p 2 ./cmd/queue-tool tokens --check"},
 		"macos-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
 		"linux-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
-		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'"},
+		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'", "bash scripts/test-go-windows-clock.sh '${{ matrix.scope }}'"},
 		"tooling-tests":      {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"native-tests":       {"bash scripts/test-native.sh"},
 		"native-ui":          {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},

@@ -30,6 +30,9 @@ func Adopt(watch bool) bool {
 	return adopt(watch, terminateSelf)
 }
 
+// Notify does nothing here: a closed lifeline already sends SIGTERM, which the caller handles.
+func Notify(chan<- os.Signal) {}
+
 func terminateSelf() {
 	_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 }
