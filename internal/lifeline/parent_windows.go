@@ -39,7 +39,8 @@ func Attach(cmd *exec.Cmd) (*Parent, error) {
 	return &Parent{read, write}, nil
 }
 
-// Started closes the parent's copy of the read end once the helper has started, so the helper's copy is the last.
+// Started closes the parent's copy of the read end once the helper has started, so it does not leak. The helper
+// reads EOF when the write end closes, whatever happens to the read end.
 func (p *Parent) Started() {
 	_ = windows.CloseHandle(p.read)
 	p.read = 0

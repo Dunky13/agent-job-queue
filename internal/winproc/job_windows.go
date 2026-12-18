@@ -154,8 +154,10 @@ func ImmediateLimits() (Limits, error) {
 
 // AssignSelf puts the calling process in the job, so the command it starts next is born inside.
 // Go exposes no thread handle for a suspended start, so the worker joins before it starts anything.
-// A failure reports the limits of the Job Object the process is in, without guessing a cause: the worker's
-// Job Object sets no UI limits, and nesting it under a parent with UI limits succeeded on every hosted runner.
+// A failure reports the limits of the Job Object the process is in, without guessing a cause. Microsoft's
+// documentation says a nested Job Object with UI limits can block nesting; windows-2022 and windows-2025
+// allowed a limit-free worker Job Object under a parent with UI limits, and other builds may refuse. A refusal
+// ends the queue job rather than running its command outside a group that can be cancelled.
 func (j *Job) AssignSelf() error {
 	err := windows.AssignProcessToJobObject(j.handle, windows.CurrentProcess())
 	if err == nil {

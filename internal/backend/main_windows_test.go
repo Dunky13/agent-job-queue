@@ -16,6 +16,7 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
 
@@ -25,7 +26,12 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "fixture-monitor":
-			os.Exit(fixtureMonitor())
+			os.Exit(fixtureMonitor(len(os.Args) > 2 && os.Args[2] == "standard"))
+		case "fixture-leader":
+			os.Exit(fixtureLeader())
+		case "fixture-idle":
+			time.Sleep(90 * time.Second)
+			os.Exit(0)
 		case "fixture-hold":
 			os.Exit(fixtureHold(os.Args[2], len(os.Args) > 3 && os.Args[3] == "stubborn"))
 		case "fixture-breakaway":
@@ -117,7 +123,14 @@ func fixtureWorker() int {
 }
 
 // fixtureMonitor joins its own worker Job Object, as a worker does, and samples its resource group.
-func fixtureMonitor() int {
+func fixtureMonitor(standard bool) int {
+	if standard {
+		// The whole child was started restricted, so its own processes carry a standard user's DACL.
+		if err := wintest.CheckProcessIsStandard(); err != nil {
+			fmt.Println("error", err)
+			return 1
+		}
+	}
 	job, identity, err := winproc.CreateWorkerJob()
 	if err == nil {
 		err = job.AssignSelf()
@@ -156,5 +169,27 @@ func fixtureMonitor() int {
 		return 1
 	}
 	fmt.Println("ok")
+	return 0
+}
+
+// fixtureLeader is a worker group's leader that starts a descendant, tells its PIDs, and exits when its stdin closes,
+// leaving the descendant in the group.
+func fixtureLeader() int {
+	job, _, err := winproc.CreateWorkerJob()
+	if err == nil {
+		err = job.AssignSelf()
+	}
+	if err != nil {
+		fmt.Println("error", err)
+		return 1
+	}
+	exe, _ := os.Executable()
+	descendant := exec.Command(exe, "fixture-idle")
+	if err = descendant.Start(); err != nil {
+		fmt.Println("error", err)
+		return 1
+	}
+	fmt.Printf("leader %d %d\n", os.Getpid(), descendant.Process.Pid)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	return 0
 }

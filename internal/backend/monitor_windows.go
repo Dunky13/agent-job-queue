@@ -35,7 +35,7 @@ func newPlatformResourceBackend(path string) (ResourceBackend, error) {
 	}
 	cores := uint64(runtime.NumCPU())
 	hash := sha256.Sum256([]byte("windows\x00" + strconv.FormatUint(memory.TotalPhys, 10) + "\x00" + strconv.FormatUint(cores, 10)))
-	return &windowsResourceBackend{path, hex.EncodeToString(hash[:])[:24], memory.TotalPhys, cores}, nil
+	return &windowsResourceBackend{diskPath: path, machine: hex.EncodeToString(hash[:])[:24], total: memory.TotalPhys, cores: cores}, nil
 }
 
 func (b *windowsResourceBackend) HostCounters() (Object, error) {
@@ -68,19 +68,23 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 	}
 	// Kernel time includes idle time. Windows keeps no nice time.
 	system := times.Kernel - times.Idle
-	pagesIn, pagesOut, err := winproc.Paging()
-	if err != nil {
-		return nil, fmt.Errorf("Host paging counters are unavailable")
+	host := Object{"totalMemoryBytes": b.total, "availableMemoryBytes": min(b.total, memory.AvailPhys), "cpuCores": b.cores, "cpuTicks": []any{times.User, system, times.Idle, uint64(0)}, "memoryPressure": level, "swapUsedBytes": swap, "diskFreeBytes": free, "machine": b.machine}
+	// Without the paging counters only the swap rates are unknown: the sample is incomplete, the host still reads.
+	if pagesIn, pagesOut, err := winproc.Paging(); err == nil {
+		host["swapInBytes"], host["swapOutBytes"] = pagesIn*pageSize, pagesOut*pageSize
 	}
-	return Object{"totalMemoryBytes": b.total, "availableMemoryBytes": min(b.total, memory.AvailPhys), "cpuCores": b.cores, "cpuTicks": []any{times.User, system, times.Idle, uint64(0)}, "memoryPressure": level, "swapUsedBytes": swap, "swapInBytes": pagesIn * pageSize, "swapOutBytes": pagesOut * pageSize, "diskFreeBytes": free, "machine": b.machine}, nil
+	return host, nil
 }
+
+// ForgetGroup lets go of the handles held for a group the scheduler no longer samples, so they do not pin its PIDs.
+func (b *windowsResourceBackend) ForgetGroup(pgid int) { forgetGroup(pgid) }
 
 func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
 	group, err := holdGroup(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
-	pids, err := groupPIDs(pgid, group)
+	pids, err := group.job.PIDs()
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}

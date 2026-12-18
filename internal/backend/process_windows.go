@@ -100,6 +100,16 @@ func releaseGroup(pgid int, group *workerGroup) {
 	group.process.Close()
 }
 
+// forgetGroup lets go of a group the scheduler no longer samples, unless an escalation is still using it.
+func forgetGroup(pgid int) {
+	heldGroups.Lock()
+	group := heldGroups.byPID[pgid]
+	heldGroups.Unlock()
+	if group != nil {
+		releaseGroup(pgid, group)
+	}
+}
+
 // groupPIDs lists the group's members, and lets the group go when it is empty.
 func groupPIDs(pgid int, group *workerGroup) ([]int, error) {
 	pids, err := group.job.PIDs()

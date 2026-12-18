@@ -31,7 +31,8 @@ func SendCtrlBreak(pid int) error {
 
 // Cancel asks the worker's processes to stop with sendBreak, waits up to grace for them to leave, then
 // terminates whatever remains. It returns once the Job Object is empty. The worker's process handle
-// stays open until then, so the PID sendBreak receives cannot have been reused by another process.
+// stays open until then, so the PID sendBreak receives cannot have been reused by another process. That holds
+// only if sendBreak returns after its helper has finished with the PID, which it must.
 func (w *Worker) Cancel(sendBreak func(pid int) error, grace time.Duration) error {
 	if sendBreak != nil && sendBreak(w.ID.PID) == nil && w.Job.WaitEmpty(grace) {
 		return nil
