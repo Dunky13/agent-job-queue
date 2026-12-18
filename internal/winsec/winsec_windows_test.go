@@ -637,9 +637,11 @@ func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.
 	if info, err := Lstat(z); err != nil || info.(*Info).Protected {
 		t.Fatalf("z must take its access from the root: %v %v", info, err)
 	}
+	before := daclText(t, z)
 	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
 		t.Fatalf("the walk must be refused at the junction, got %v", err)
 	}
+	t.Logf("z DACL before: %s\nz DACL after:  %s", before, daclText(t, z))
 	if _, err := os.ReadFile(z); err != nil {
 		t.Fatalf("a refused walk left an inheriting child unreadable: %v", err)
 	}
