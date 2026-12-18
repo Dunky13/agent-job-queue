@@ -3,7 +3,9 @@
 package lifeline
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"strconv"
 	"syscall"
 	"testing"
@@ -129,4 +131,40 @@ func TestWindowsLifelineAdoptsAndEndsAsStandardUser(t *testing.T) {
 			t.Fatal("the helper did not end when its parent closed the lifeline")
 		}
 	})
+}
+
+const exitModeEnv = "AGENT_QUEUE_LIFELINE_TEST_MODE"
+
+// TestMain lets the test run a helper with no Notify listener in a child process, because that branch ends the process.
+func TestMain(m *testing.M) {
+	if os.Getenv(exitModeEnv) == "unwatched-exit" {
+		read, write := windows.Handle(0), windows.Handle(0)
+		inheritable := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), InheritHandle: 1}
+		if err := windows.CreatePipe(&read, &write, &inheritable, 0); err != nil {
+			os.Exit(1)
+		}
+		_ = os.Setenv(Env, strconv.FormatUint(uint64(read), 10))
+		if !Adopt(true) {
+			os.Exit(2)
+		}
+		_ = windows.CloseHandle(write)
+		time.Sleep(30 * time.Second)
+		os.Exit(3)
+	}
+	os.Exit(m.Run())
+}
+
+// A helper nobody told (no Notify listener) is ended outright when its lifeline closes, so it never runs unsupervised.
+func TestWindowsLifelineEndsAHelperThatRegisteredNoListener(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe)
+	cmd.Env = append(os.Environ(), exitModeEnv+"=unwatched-exit")
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 143 {
+		t.Fatalf("the helper ended with %v, want exit code 143", err)
+	}
 }

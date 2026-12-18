@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -20,6 +21,27 @@ const systemProcess = 4
 // to the System process: a standard user cannot open that process, so a handle would fail the whole queue.
 // A creation time is stored when the process starts, so setting the clock afterwards does not change it.
 func BootTime() (time.Time, error) {
+	bootTime.Lock()
+	defer bootTime.Unlock()
+	if bootTime.known {
+		return bootTime.at, nil
+	}
+	at, err := readBootTime()
+	if err == nil {
+		bootTime.at, bootTime.known = at, true
+	}
+	return at, err
+}
+
+// bootTime caches a successful read: the boot time cannot change while the process runs, and each read
+// takes a snapshot of the whole process table.
+var bootTime struct {
+	sync.Mutex
+	at    time.Time
+	known bool
+}
+
+func readBootTime() (time.Time, error) {
 	size := uint32(1 << 20)
 	for {
 		buffer := make([]byte, size)
@@ -51,7 +73,8 @@ const windowsToUnixEpoch = 116444736000000000
 // time with the machine GUID, so two machines never share one. The kernel's boot time and the tick count
 // move with the clock or with sleep, and a change mid-boot would wedge shared slots and scheduler status.
 // Like the Linux boot id it survives sleep and hibernation, and so Fast Startup, which keeps the kernel
-// session: the processes of the previous session are gone either way, which the identity checks see.
+// session: the processes of the previous session are gone either way, which the identity checks see. A machine
+// whose clock starts at the same value every boot (no battery clock) can repeat it, as a cloned image can.
 func BootIdentity() (string, error) {
 	booted, err := BootTime()
 	if err != nil {

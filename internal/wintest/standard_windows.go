@@ -33,9 +33,12 @@ func Impersonate() (restore func(), err error) {
 		return nil, err
 	}
 	restore = func() {
-		_ = windows.SetThreadToken(nil, 0)
 		restricted.Close()
-		runtime.UnlockOSThread()
+		// A thread that still impersonates must never serve another goroutine: if the revert fails, it stays
+		// locked, and Go destroys it when this goroutine ends.
+		if windows.SetThreadToken(nil, 0) == nil {
+			runtime.UnlockOSThread()
+		}
 	}
 	if err = windows.SetThreadToken(nil, restricted); err != nil {
 		restore()
@@ -70,14 +73,31 @@ func restrictedToken() (windows.Token, error) {
 		return 0, err
 	}
 	defer impersonation.Close()
+	return restrictedFrom(impersonation)
+}
+
+// restrictedFrom is a restricted copy of token: Administrators deny-only, every privilege but the bypass of
+// traverse checking removed. A primary token gives a primary token, an impersonation token an impersonation token.
+func restrictedFrom(token windows.Token) (windows.Token, error) {
 	administrators, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
 	if err != nil {
 		return 0, err
 	}
 	deny := windows.SIDAndAttributes{Sid: administrators}
 	var restricted windows.Token
-	if r, _, err := procCreateRestrictedToken.Call(uintptr(impersonation), disableMaxPrivilege, 1, uintptr(unsafe.Pointer(&deny)), 0, 0, 0, 0, uintptr(unsafe.Pointer(&restricted))); r == 0 {
+	if r, _, err := procCreateRestrictedToken.Call(uintptr(token), disableMaxPrivilege, 1, uintptr(unsafe.Pointer(&deny)), 0, 0, 0, 0, uintptr(unsafe.Pointer(&restricted))); r == 0 {
 		return 0, err
+	}
+	// A normal non-elevated session runs at Medium integrity, so the restricted token does too.
+	medium, err := windows.StringToSid("S-1-16-8192")
+	if err != nil {
+		restricted.Close()
+		return 0, err
+	}
+	label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY}}
+	if err = windows.SetTokenInformation(restricted, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), uint32(unsafe.Sizeof(label))+windows.GetLengthSid(medium)); err != nil {
+		restricted.Close()
+		return 0, fmt.Errorf("lowering the integrity level: %w", err)
 	}
 	return restricted, nil
 }
@@ -90,6 +110,21 @@ func assertStandard() error {
 		return fmt.Errorf("the thread is not impersonating: %w", err)
 	}
 	defer token.Close()
+	return checkStandard(token)
+}
+
+// CheckProcessIsStandard fails if the calling process could still act as an administrator, which a child started
+// with Start checks first thing so a launcher that stopped restricting cannot make its tests pass for the wrong reason.
+func CheckProcessIsStandard() error {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	return checkStandard(token)
+}
+
+func checkStandard(token windows.Token) error {
 	groups, err := token.GetTokenGroups()
 	if err != nil {
 		return err
@@ -100,6 +135,9 @@ func assertStandard() error {
 			return errors.New("the restricted token can still act as an administrator")
 		}
 	}
+	if err = checkMedium(token); err != nil {
+		return err
+	}
 	var size uint32
 	_ = windows.GetTokenInformation(token, windows.TokenPrivileges, nil, 0, &size)
 	buffer := make([]byte, size)
@@ -109,15 +147,28 @@ func assertStandard() error {
 	// TOKEN_PRIVILEGES: a count, then that many LUID_AND_ATTRIBUTES entries.
 	count := *(*uint32)(unsafe.Pointer(&buffer[0]))
 	for _, privilege := range unsafe.Slice((*windows.LUIDAndAttributes)(unsafe.Pointer(&buffer[4])), count) {
-		if privilege.Attributes&windows.SE_PRIVILEGE_ENABLED == 0 {
-			continue
-		}
 		var name [128]uint16
 		length := uint32(len(name))
 		_, _, _ = procLookupPrivilegeName.Call(0, uintptr(unsafe.Pointer(&privilege.Luid)), uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&length)))
+		// Present counts, enabled or not: a disabled privilege can be switched on.
 		if windows.UTF16ToString(name[:]) != "SeChangeNotifyPrivilege" {
 			return fmt.Errorf("the restricted token still holds %s", windows.UTF16ToString(name[:]))
 		}
+	}
+	return nil
+}
+
+// checkMedium fails if the token's integrity level is above Medium (0x2000).
+func checkMedium(token windows.Token) error {
+	var size uint32
+	_ = windows.GetTokenInformation(token, windows.TokenIntegrityLevel, nil, 0, &size)
+	buffer := make([]byte, size)
+	if err := windows.GetTokenInformation(token, windows.TokenIntegrityLevel, &buffer[0], size, &size); err != nil {
+		return err
+	}
+	label := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&buffer[0]))
+	if level := label.Label.Sid.SubAuthority(uint32(label.Label.Sid.SubAuthorityCount() - 1)); level > 0x2000 {
+		return fmt.Errorf("the restricted token runs at integrity 0x%x, above Medium", level)
 	}
 	return nil
 }

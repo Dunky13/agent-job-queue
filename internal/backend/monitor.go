@@ -167,7 +167,13 @@ func (s *ResourceSampler) Host() (Object, error) {
 	result["complete"] = complete
 	return result, nil
 }
-func (s *ResourceSampler) ForgetGroup(pgid int) { delete(s.groups, pgid) }
+func (s *ResourceSampler) ForgetGroup(pgid int) {
+	delete(s.groups, pgid)
+	// A backend that holds handles for a group (Windows) lets them go with it.
+	if forgetter, ok := s.backend.(interface{ ForgetGroup(int) }); ok {
+		forgetter.ForgetGroup(pgid)
+	}
+}
 func memberKey(member Object) string {
 	return fmt.Sprintf("%v\x00%s", member["pid"], census.NormalizeBirth(text(member["birth"])))
 }

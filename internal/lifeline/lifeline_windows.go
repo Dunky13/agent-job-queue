@@ -51,6 +51,8 @@ func terminateSelf() {
 		case c <- syscall.SIGTERM:
 			sent = true
 		default:
+			// A full buffer already holds a wakeup the helper has not read yet.
+			sent = sent || (cap(c) > 0 && len(c) == cap(c))
 		}
 	}
 	// A helper nobody could tell would otherwise run on unsupervised.

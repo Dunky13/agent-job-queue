@@ -118,7 +118,8 @@ func (b *windowsResourceBackend) group(pgid int) (*winproc.Job, error) {
 	return job, nil
 }
 
-func (b *windowsResourceBackend) release(pgid int) {
+// ForgetGroup lets go of the handles held for a group the scheduler no longer samples, so they do not pin its PIDs.
+func (b *windowsResourceBackend) ForgetGroup(pgid int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if group := b.held[pgid]; group != nil {
@@ -136,9 +137,6 @@ func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
 	pids, err := job.PIDs()
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
-	}
-	if len(pids) == 0 {
-		b.release(pgid)
 	}
 	members := []Object{}
 	for _, pid := range pids {

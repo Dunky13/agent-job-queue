@@ -103,11 +103,10 @@ type systemPerformance struct {
 	Reserved              [64]byte
 }
 
-// Paging returns the cumulative pages written to the page file and an upper bound on the pages read back from
-// it, since boot. Pages written come from DirtyPagesWriteCount, which leaves out mapped-file write-back, so a
-// linker writing a large output does not look like swapping. Windows keeps no page-file-only read count
-// (PageReadCount includes mapped files), but a page cannot be read back from the page file more often than it
-// was written to it, so reads are capped by those writes. Both only grow, which the scheduler differences into rates.
+// Paging returns the cumulative pages written to the page file since boot, for both swap directions. Windows
+// keeps no page-file-only read count (PageReadCount includes mapped files), so swap-in mirrors the page-file writes.
+// The counters only grow, which the scheduler differences into rates. Pages written come from DirtyPagesWriteCount,
+// which leaves out mapped-file write-back, so a linker writing a large output does not look like swapping.
 func Paging() (in, out uint64, err error) {
 	// The kernel refuses a buffer shorter than the whole structure, which grows with the Windows version.
 	buffer := make([]byte, 1024)
@@ -115,7 +114,6 @@ func Paging() (in, out uint64, err error) {
 	if err = windows.NtQuerySystemInformation(windows.SystemPerformanceInformation, unsafe.Pointer(&buffer[0]), uint32(len(buffer)), &returned); err != nil {
 		return 0, 0, fmt.Errorf("cannot read the paging counters: %w", err)
 	}
-	info := (*systemPerformance)(unsafe.Pointer(&buffer[0]))
-	out = uint64(info.DirtyPagesWriteCount)
-	return min(uint64(info.PageReadCount), out), out, nil
+	out = uint64((*systemPerformance)(unsafe.Pointer(&buffer[0])).DirtyPagesWriteCount)
+	return out, out, nil
 }
