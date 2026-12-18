@@ -186,7 +186,7 @@ func (a *authority) persist(name string, certificate *x509.Certificate, key *ecd
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(a.directory, 0700); err != nil {
+	if err := mkdirPrivate(a.directory); err != nil {
 		return err
 	}
 	if err := writePrivate(filepath.Join(a.directory, name+".key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})); err != nil {

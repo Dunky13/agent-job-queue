@@ -30,3 +30,4 @@ TestAppcastMatchesGoldenFile	macOS Sparkle release tooling goldens and signer, w
 TestLatestMatchesGoldenFileAndRejectsInvalidShapes	macOS Sparkle release tooling goldens and signer, which have no Windows form
 TestSignerReceivesKeyOnStdinNeverArgumentsOrEnvironment	macOS Sparkle release tooling goldens and signer, which have no Windows form
 TestAuthorityKeepsCurrentIntermediateWhenRenewalFails	fixtures make files unsafe through POSIX mode bits, which Windows does not have
+TestRemoteDependencyAndPrivateSettings	fixtures make files unsafe through POSIX mode bits, which Windows does not have

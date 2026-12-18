@@ -78,7 +78,7 @@ func TestAuthorityFreshIssuanceCoversHostsAndVerifies(t *testing.T) {
 			t.Fatal("fresh CA file does not use the Caddy storage format", name)
 		}
 	}
-	if info, err := os.Stat(directory); err != nil || info.Mode().Perm() != 0700 {
+	if info, err := lstat(directory); err != nil || info.Mode().Perm() != 0700 {
 		t.Fatal("fresh CA directory is not private", err)
 	}
 	rootPEM, _ := os.ReadFile(c.p.certificate)

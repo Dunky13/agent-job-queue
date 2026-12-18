@@ -60,6 +60,14 @@ func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
 // protectFile gives a file the user owns a protected owner-only DACL.
 func protectFile(f *os.File) error { return winsec.ProtectFile(f.Name()) }
 
+// mkdirPrivate creates the directory and gives it an owner-only DACL, since MkdirAll's mode is ignored.
+func mkdirPrivate(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	return winsec.ProtectDirectory(path)
+}
+
 // protectDirectory is chmod 0700: an inheritable owner-only DACL.
 func protectDirectory(path string) error { return winsec.ProtectDirectory(path) }
 
