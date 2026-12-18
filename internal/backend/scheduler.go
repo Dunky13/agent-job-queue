@@ -136,7 +136,11 @@ func EnsureSchedulingIdentity(g *Gate, value string, id int) (Object, error) {
 	}
 	return v, nil
 }
-func SchedulingView(g *Gate) (Object, error) {
+func SchedulingView(g *Gate) (Object, error) { return schedulingViewBoot(g, BootIdentity) }
+
+// schedulingViewBoot is SchedulingView with the boot identity supplied, so the
+// daemon can pass its cache and never run sysctl under its lock.
+func schedulingViewBoot(g *Gate, bootIdentity func() (string, error)) (Object, error) {
 	configuration, e := SchedulingSettings(g)
 	if e != nil {
 		return nil, e
@@ -162,7 +166,7 @@ func SchedulingView(g *Gate) (Object, error) {
 	if host != nil {
 		hostAge = now - metric(host["sampledAt"])
 	}
-	boot, e := BootIdentity()
+	boot, e := bootIdentity()
 	if e != nil {
 		return nil, e
 	}
