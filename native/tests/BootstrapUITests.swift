@@ -617,7 +617,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         let executor = BootstrapAutomaticSetupFixture(fixture)
         let fake = BootstrapFakeSpawner()
         let helpers = QueueHelperSupervisor(app: fixture.environment.app, stateDirectory: temporary.appendingPathComponent("state"),
-            environment: [:], probe: { false }, settingsDirectory: temporary.appendingPathComponent("settings"), spawner: fake.spawner)
+            environment: [:], probe: { false }, build: 0, buildOnDisk: { _, _ in 0 }, spawner: fake.spawner)
         var replies = 0
         let delegate = AppDelegate(environment: fixture.environment, terminationReply: { replies += 1 }, supervisor: helpers) { request, _ in
             try await executor.execute(request)
@@ -626,24 +626,24 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         delegate.applicationDidFinishLaunching(notification)
         _ = try checkStartup(delegate)
         try await waitUntil { delegate.bootstrap?.phase == .complete }
-        try await waitUntil { Set(fake.launched) == [.queue, .resources, .remote] }
-        try check(delegate.supervisor === helpers && delegate.coordinator?.remoteStore.supervisor === helpers && fake.launched.count == 3,
-            "A completed managed launch starts the queue, resources and phone helpers without consulting any status")
+        try await waitUntil { fake.launchCount == 1 }
+        try check(delegate.supervisor === helpers && delegate.coordinator?.remoteStore.supervisor === helpers && fake.launchCount == 1
+            && fake.commands.isEmpty,
+            "A completed managed launch starts one `supervise` for the queue, resources and phone helpers without consulting any status")
         try check(delegate.applicationShouldTerminate(NSApp) == .terminateLater && replies == 0,
-            "Quit with supervised children defers termination")
-        try await waitUntil { fake.signals(.queue) == [SIGTERM] && fake.signals(.resources) == [SIGTERM] && fake.signals(.remote) == [SIGTERM] }
+            "Quit with a supervised helper defers termination")
+        try await waitUntil { fake.commands == [#"{"command":"stop"}"#] }
         try check(delegate.applicationShouldTerminate(NSApp) == .terminateLater && replies == 0 && delegate.setupWindow == nil,
-            "Repeated Quit waits for the same children and replies once")
+            "Repeated Quit waits for the same helper and replies once")
         fake.releaseExits()
         try await waitUntil { replies == 1 }
-        try check(replies == 1 && fake.launched.count == 3 && fake.signals(.queue) == [SIGTERM] && fake.signals(.resources) == [SIGTERM]
-            && fake.signals(.remote) == [SIGTERM] &&
+        try check(replies == 1 && fake.launchCount == 1 && fake.commands == [#"{"command":"stop"}"#] && fake.signals.isEmpty &&
             QueueHelper.Name.allCases.allSatisfy { helpers.state($0).phase == .stopped },
-            "Termination replies only after every child stopped, without SIGKILL or restarts")
+            "Termination replies only after `supervise` stopped, on the graceful stop alone: no signal and no restart")
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-        try check(fake.signals(.queue) == [SIGTERM] && fake.signals(.resources) == [SIGTERM] && fake.signals(.remote) == [SIGTERM]
+        try check(fake.signals.isEmpty && fake.launchCount == 1
             && delegate.coordinator != nil && delegate.coordinator?.menuBarController == nil,
-            "The final exit hook adds no signals once the children are gone")
+            "The final exit hook adds no signals once the helper is gone")
         production = nil
     }
 

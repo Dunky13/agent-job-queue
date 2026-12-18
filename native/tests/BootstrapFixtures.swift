@@ -394,11 +394,11 @@ actor BootstrapQuitMutationFixture {
     func release() { held?.resume(); held = nil }
 }
 
-/// A supervisor spawner that starts no process. A fake child ends on SIGTERM only after
-/// `releaseExits()`, so a test can observe termination waiting for its children.
+/// A supervisor spawner that starts no process. The fake `supervise` ends only after `releaseExits()` (or SIGKILL), so
+/// a test can observe the app's graceful stop waiting for it, through the commands it wrote on the fake's standard input.
 final class BootstrapFakeSpawner: @unchecked Sendable {
     private struct Record {
-        let name: QueueHelper.Name
+        let input: Int32
         var signals: [Int32] = []
         var onExit: (@Sendable (QueueHelper.Exit) -> Void)?
     }
@@ -410,7 +410,8 @@ final class BootstrapFakeSpawner: @unchecked Sendable {
     var spawner: QueueHelper.Spawner {
         { launch, onExit in
             let index = self.lock.withLock { () -> Int in
-                self.records.append(Record(name: launch.name, onExit: onExit))
+                // The app closes its copy of the child's end once this returns, so the fake keeps its own.
+                self.records.append(Record(input: dup(launch.input ?? -1), onExit: onExit))
                 return self.records.count - 1
             }
             return QueueHelper.Child(pid: 90_000 + Int32(index), signal: { signal in
@@ -423,13 +424,31 @@ final class BootstrapFakeSpawner: @unchecked Sendable {
         }
     }
 
-    var launched: [QueueHelper.Name] { lock.withLock { records.map(\.name) } }
-    func signals(_ name: QueueHelper.Name) -> [Int32] { lock.withLock { records.filter { $0.name == name }.flatMap(\.signals) } }
+    var launchCount: Int { lock.withLock { records.count } }
+    var signals: [Int32] { lock.withLock { records.flatMap(\.signals) } }
+
+    /// Every command the app has written to its `supervise`, one string per line.
+    var commands: [String] {
+        let inputs = lock.withLock { records.map(\.input) }
+        var lines: [String] = []
+        for input in inputs {
+            var data = Data()
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            _ = fcntl(input, F_SETFL, fcntl(input, F_GETFL) | O_NONBLOCK)
+            while true {
+                let count = read(input, &bytes, bytes.count)
+                if count <= 0 { break }
+                data.append(contentsOf: bytes[0..<count])
+            }
+            lines += String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+        }
+        return lines
+    }
 
     func releaseExits() {
         let pending = lock.withLock { () -> [Int] in
             holdsExits = false
-            return records.indices.filter { records[$0].onExit != nil && records[$0].signals.contains(SIGTERM) }
+            return records.indices.filter { records[$0].onExit != nil }
         }
         pending.forEach(finish)
     }
@@ -439,6 +458,6 @@ final class BootstrapFakeSpawner: @unchecked Sendable {
             defer { records[index].onExit = nil }
             return records[index].onExit
         }
-        callback?(.signal(SIGTERM))
+        callback?(.code(0))
     }
 }

@@ -2,48 +2,15 @@
 import Foundation
 import Sparkle
 
-/// Records controller calls and answers the status, drain and undrain commands.
+/// Records controller calls and answers the commands the update flow still sends the controller.
 actor DrainFixture {
     var calls: [[String]] = []
-    var drainUntil: String?
-    var paused = false
-    var failDrain = false
-    var failUndrain = false
-    var status: String?
-    /// Answers to `update-restart prepare --json`: "ok" or "fail". The last one repeats.
-    var prepareScript = ["ok"]
 
-    func reset() { calls = []; drainUntil = nil; paused = false; failDrain = false; failUndrain = false; status = nil; prepareScript = ["ok"] }
-    func setPrepare(_ script: [String]) { prepareScript = script }
-    var liveDrain: String? { drainUntil }
-    func setStatus(_ value: String) { status = value }
-    func setOperatorDrain(_ until: String = "2099-01-01T00:00:00Z") { drainUntil = until }
-    func setPaused() { paused = true }
-    func setFailures(drain: Bool = false, undrain: Bool = false) { failDrain = drain; failUndrain = undrain }
+    func reset() { calls = [] }
     func load(_ arguments: [String]) throws -> Data {
         calls.append(arguments)
         switch arguments {
-        case ["status", "--json"]:
-            let until = drainUntil.map { "\"\($0)\"" } ?? "null"
-            return Data("{\"queue\":{\"drainUntil\":\(until),\"status\":\"\(status ?? (paused ? "paused" : "running"))\"}}".utf8)
-        case ["drain", "--for", "4h"]:
-            if failDrain { throw ClientError.message("Queue daemon is not running") }
-            drainUntil = ISO8601DateFormatter().string(from: Date().addingTimeInterval(4 * 3600))
-            return Data()
-        case ["undrain"]:
-            if failUndrain { throw ClientError.message("Queue daemon is not running") }
-            drainUntil = nil
-            paused = false
-            return Data()
-        case ["undrain", "--keep-paused"]:
-            if failUndrain { throw ClientError.message("Queue daemon is not running") }
-            drainUntil = nil
-            return Data()
-        case ["update-restart", "prepare", "--json"]:
-            let answer = prepareScript.count > 1 ? prepareScript.removeFirst() : prepareScript[0]
-            if answer == "fail" { throw ClientError.message("Jobs are still starting; dispatch resumed, try again shortly") }
-            return Data("{\"ready\":true,\"adoptable\":true}".utf8)
-        case ["update-restart", "cancel"]:
+        case ["update-gate", "cancel"], ["update-gate", "release"]:
             return Data()
         case ["version", "--json"]:
             return try JSONEncoder().encode(InstalledQueueVersion(version: "1.0.0", build: 100, bundleBuild: "100",
@@ -52,15 +19,6 @@ actor DrainFixture {
             throw ClientError.message("Unexpected update command")
         }
     }
-}
-
-
-/// A step the test ends by hand, regardless of cancellation: a retry sleep whose timer already fired, or a prepare
-/// call still in flight.
-actor SleepGate {
-    private var opened = false
-    func wait() async { while !opened { try? await Task.sleep(for: .milliseconds(1)) } }
-    func open() { opened = true }
 }
 
 @main
@@ -144,9 +102,9 @@ struct UpdateTests {
         try check(refused, "Updates are refused while the incomplete-installation marker exists")
         try QueueUpdatePolicy.requireCompleteInstallation(incomplete: false)
         let sparkleHost = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
-        let drain = QueueUpdateDrain(marker: environment.updateDrainMarker, command: command)
-        let delegate = QueueUpdaterDelegate(gate: QueueUpdateGate(drain: drain, command: command),
-            installationIncomplete: { environment.installIncomplete })
+        let (idleLines, idle) = AsyncStream<QueueUpdateGateLine>.makeStream()
+        let gate = QueueUpdateGateClient(run: { idleLines }, command: command)
+        let delegate = QueueUpdaterDelegate(gate: gate, installationIncomplete: { environment.installIncomplete })
         var delegateRefused = false
         do { try delegate.updater(sparkleHost.updater, mayPerform: .updates) } catch { delegateRefused = true }
         try check(delegateRefused, "The updater delegate refuses a check while the marker exists")
@@ -171,18 +129,8 @@ struct UpdateTests {
         announcing.announce(nil)
         try check(announcing.availableUpdate == nil, "A cleared announcement removes the offer")
 
-        // The gate drains, prepares the daemon and installs, without waiting for the queue to empty.
-        try? FileManager.default.removeItem(at: environment.updateDrainMarker)
-        await drainFixture.reset()
-        nonisolated(unsafe) var installed = false
-        let postponed = delegate.updater(sparkleHost.updater, shouldPostponeRelaunchForUpdate: .empty(), untilInvokingBlock: { installed = true })
-        try check(postponed, "The relaunch path holds Sparkle's install block")
-        try await until("the delegate's install") { installed }
-        try check(await drainFixture.calls == [["status", "--json"], ["drain", "--for", "4h"], ["status", "--json"], ["update-restart", "prepare", "--json"]]
-            && drain.hasMarker,
-            "The gate drains, prepares the restart and then installs, and records its drain")
-
-        func fresh() async { try? FileManager.default.removeItem(at: environment.updateDrainMarker); await drainFixture.reset() }
+        // The gate's rules (drain, prepare, retry, keep closed, release) are Go's and tested there. The client holds the
+        // session: it starts the gate when Sparkle postpones the relaunch, shows its wait and installs once it is ready.
         final class Journal: @unchecked Sendable {
             private let lock = NSLock()
             private var entries: [String] = []
@@ -196,258 +144,156 @@ struct UpdateTests {
             func add(_ value: QueueUpdateWait?) { lock.lock(); values.append(value); lock.unlock() }
             var all: [QueueUpdateWait?] { lock.lock(); defer { lock.unlock() }; return values }
         }
-        struct Run {
-            let gate: QueueUpdateGate
-            let drain: QueueUpdateDrain
-            let journal: Journal
-            let waits: WaitLog
-        }
-        func makeGate(_ script: [String], hold: (@Sendable () async -> Void)? = nil, holdPrepare: (@Sendable () async -> Void)? = nil) async -> Run {
-            await fresh()
-            await drainFixture.setPrepare(script)
-            let journal = Journal(), waits = WaitLog()
-            let journaled: @Sendable (QueueClient.Command) async throws -> Data = { command in
-                journal.add(command.arguments.first == "status" ? "status" : command.arguments.joined(separator: " "))
-                if command.arguments.first == "update-restart", command.arguments.dropFirst().first == "prepare", let holdPrepare { await holdPrepare() }
-                return try await drainFixture.load(command.arguments)
+        /// A gate the test drives: each run is a stream whose lines the test says, and whose end it observes.
+        final class Runs: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuations: [AsyncStream<QueueUpdateGateLine>.Continuation] = []
+            private var terminated = 0
+            var started: Int { lock.withLock { continuations.count } }
+            var cancelled: Int { lock.withLock { terminated } }
+            var runner: QueueUpdateGateClient.Runner {
+                {
+                    let (lines, continuation) = AsyncStream<QueueUpdateGateLine>.makeStream()
+                    self.lock.withLock { self.continuations.append(continuation) }
+                    continuation.onTermination = { _ in self.lock.withLock { self.terminated += 1 } }
+                    return lines
+                }
             }
-            let drain = QueueUpdateDrain(marker: environment.updateDrainMarker, command: journaled)
-            let gate = QueueUpdateGate(drain: drain, command: journaled, sleep: { _ in
-                journal.add("sleep")
-                if let hold { await hold() } else { try await Task.sleep(for: .milliseconds(1)) }
-            })
+            func say(_ phase: String, run: Int? = nil) {
+                let continuation = lock.withLock { run.map { continuations[$0] } ?? continuations.last }
+                continuation?.yield(QueueUpdateGateLine(phase: phase))
+            }
+        }
+        func makeGate() -> (gate: QueueUpdateGateClient, runs: Runs, journal: Journal, waits: WaitLog) {
+            let runs = Runs(), journal = Journal(), waits = WaitLog()
+            let journaled: @Sendable (QueueClient.Command) async throws -> Data = { journal.add($0.arguments.joined(separator: " ")); return Data() }
+            let gate = QueueUpdateGateClient(run: runs.runner, command: journaled)
             gate.changed = { waits.add($0) }
-            return Run(gate: gate, drain: drain, journal: journal, waits: waits)
+            return (gate, runs, journal, waits)
         }
-        func finished(_ run: Run) async throws { try await until("the gate to settle") { run.gate.task == nil } }
+        let cancelCall = "update-gate cancel"
         nonisolated(unsafe) var installs = 0
-        let drainCall = "drain --for 4h", prepareCall = "update-restart prepare --json", cancelCall = "update-restart cancel"
-        func postponeGate(_ run: Run) {
-            let journal = run.journal
-            run.gate.postpone { journal.add("install"); installs += 1 }
-        }
 
-        var run = await makeGate(["ok"])
+        var run = makeGate()
         installs = 0
         run.gate.postpone { installs += 100 }
-        postponeGate(run)
-        try await finished(run)
-        try check(run.journal.all.last == "install" && run.journal.count("install") == 1 && run.journal.count(drainCall) == 1
-            && run.journal.count(prepareCall) >= 1 && installs == 1 && run.gate.wait == nil && run.waits.all.isEmpty,
-            "The newest postponed relaunch replaces an earlier one and installs once after the drain and a prepare, with no idle check")
+        run.gate.postpone { installs += 1 }
+        try await until("the newest session's gate") { run.runs.started == 2 }
+        try await until("the earlier session's gate to end") { run.runs.cancelled == 1 }
+        try check(run.runs.cancelled == 1, "A newer postponed relaunch ends the earlier session's gate")
+        run.runs.say("draining")
+        run.runs.say("ready")
+        try await until("the install") { installs > 0 }
+        try check(installs == 1 && run.gate.wait == nil && run.waits.all.isEmpty,
+            "The newest postponed relaunch installs once, when the gate is ready, and the earlier block never runs")
+        run.runs.say("ready")
+        try await Task.sleep(for: .milliseconds(50))
+        try check(installs == 1, "A second ready line cannot install twice")
         run.gate.sessionEnded(failed: false)
         try await Task.sleep(for: .milliseconds(50))
-        try check(run.journal.count("install") == 1 && run.journal.count(cancelCall) == 0,
-            "The app quitting for the install neither cancels the prepare nor installs twice")
+        try check(run.journal.count(cancelCall) == 0, "The app quitting for the install does not cancel the restart")
 
-        run = await makeGate(["fail", "fail", "ok"])
+        // A refused prepare shows the wait until the gate is ready.
+        run = makeGate()
         installs = 0
-        postponeGate(run)
-        try await finished(run)
-        try check(run.journal.count(prepareCall) == 3 && run.journal.count("sleep") == 2 && run.journal.count(drainCall) == 1
-            && run.journal.all.last == "install" && installs == 1 && run.waits.all == [.refused, nil],
-            "A refused prepare is retried, keeps the drain, and installs once it succeeds")
+        run.gate.postpone { installs += 1 }
+        try await until("the gate") { run.runs.started == 1 }
+        run.runs.say("draining")
+        run.runs.say("waiting")
+        try await until("the wait") { run.gate.wait == .refused }
+        try check(installs == 0 && QueueUpdateWait.refused.menuTitle == "Update ready: waiting for starting jobs before it restarts",
+            "A refused prepare shows its wait and installs nothing")
+        run.runs.say("waiting")
+        run.runs.say("ready")
+        try await until("the install") { installs == 1 }
+        try check(run.gate.wait == nil && run.waits.all == [.refused, nil], "The wait clears when the gate is ready")
 
-        // A session that ends while the gate holds its block cancels the marker and releases the flow's drain.
-        run = await makeGate(["fail"])
+        // A session that ends while the gate holds the block cancels the restart; Go releases the flow's drain.
+        run = makeGate()
         installs = 0
-        postponeGate(run)
-        try await until("the first retry") { run.journal.count("sleep") >= 1 }
-        try check(run.drain.hasMarker, "The gate records its drain while it retries")
+        run.gate.postpone { installs += 1 }
+        try await until("the gate") { run.runs.started == 1 }
+        run.runs.say("waiting")
+        try await until("the wait") { run.gate.wait == .refused }
         run.gate.sessionEnded(failed: true)
-        try await until("the drain release") { run.journal.all.contains { $0.hasPrefix("undrain") } }
-        let endedDrain = await drainFixture.liveDrain
-        try check(run.journal.count(cancelCall) == 1 && run.gate.wait == nil && run.gate.task == nil && endedDrain == nil && !run.drain.hasMarker && installs == 0,
-            "A failed session cancels the restart marker, releases its drain and never installs")
-
-        // A retry sleep that already ended when the session fails must not take the drain again behind its release.
-        let sleepGate = SleepGate()
-        run = await makeGate(["fail"], hold: { await sleepGate.wait() })
-        installs = 0
-        postponeGate(run)
-        try await until("the retry sleep") { run.journal.count("sleep") >= 1 }
-        run.gate.sessionEnded(failed: true)
-        try await until("the drain release") { run.journal.all.contains { $0.hasPrefix("undrain") } }
-        await sleepGate.open()
-        try await Task.sleep(for: .milliseconds(50))
-        let lateDrain = await drainFixture.liveDrain
-        try check(run.journal.count(drainCall) == 1 && lateDrain == nil && !run.drain.hasMarker && installs == 0,
-            "A retry that wakes after a failed session's release leaves the drain released")
-
-        // A refused prepare that returns after the session ended shows no refusal: the session cleared it.
-        let prepareGate = SleepGate()
-        run = await makeGate(["fail"], holdPrepare: { await prepareGate.wait() })
-        installs = 0
-        postponeGate(run)
-        try await until("the prepare call") { run.journal.count(prepareCall) >= 1 }
-        run.gate.sessionEnded(failed: true)
-        await prepareGate.open()
-        try await until("the drain release") { run.journal.all.contains { $0.hasPrefix("undrain") } }
-        try await Task.sleep(for: .milliseconds(50))
-        try check(run.gate.wait == nil && run.journal.count("sleep") == 0 && installs == 0,
-            "A prepare refused after a failed session leaves no refusal and no retry")
+        try await until("the cancel") { run.journal.count(cancelCall) == 1 }
+        try await until("the gate to be stopped") { run.runs.cancelled == 1 }
+        try check(run.gate.wait == nil && run.gate.task == nil && installs == 0, "A failed session stops the gate, clears the wait and installs nothing")
 
         // A failed install after the block ran takes the same way back.
-        run = await makeGate(["ok"])
+        run = makeGate()
         installs = 0
-        postponeGate(run)
-        try await finished(run)
+        run.gate.postpone { installs += 1 }
+        try await until("the gate") { run.runs.started == 1 }
+        run.runs.say("ready")
+        try await until("the install") { installs == 1 }
         run.gate.sessionEnded(failed: true)
-        try await until("the drain release") { run.journal.all.contains { $0.hasPrefix("undrain") } }
-        try check(run.journal.count(cancelCall) == 1 && installs == 1, "A session that fails after the install block ran cancels the restart too")
+        try await until("the cancel") { run.journal.count(cancelCall) == 1 }
+        try check(installs == 1, "A session that fails after the install block ran cancels the restart too")
 
-        // An operator's drain is kept and never marked; the restart still prepares.
-        run = await makeGate(["ok"])
+        // A gate that ends without being ready, such as one that could not start, installs nothing.
+        run = makeGate()
         installs = 0
-        await drainFixture.setOperatorDrain()
-        postponeGate(run)
-        try await finished(run)
-        try check(installs == 1 && run.journal.count(drainCall) == 0 && !run.drain.hasMarker, "An operator's drain is kept and never marked")
+        run.gate.postpone { installs += 1 }
+        try await until("the gate") { run.runs.started == 1 }
+        run.runs.say("cancelled")
+        try await Task.sleep(for: .milliseconds(50))
+        try check(installs == 0, "A cancelled gate never installs")
 
-        // A failed drain is logged and the update proceeds: the drain only protects callers.
-        run = await makeGate(["ok"])
-        installs = 0
-        await drainFixture.setFailures(drain: true)
-        postponeGate(run)
-        try await finished(run)
-        try check(installs == 1 && run.journal.count(prepareCall) == 1, "A failed drain does not stop the prepare or the install")
-
-        // Installing on quit never restarts the app mid-session and never drains.
+        // Installing on quit never restarts the app mid-session and never starts the gate.
         await drainFixture.reset()
         nonisolated(unsafe) var quitBlockRan = false
         let quitHandled = delegate.updater(sparkleHost.updater, willInstallUpdateOnQuit: .empty(), immediateInstallationBlock: { quitBlockRan = true })
         try await Task.sleep(for: .milliseconds(100))
         let quitCalls = await drainFixture.calls
         try check(!quitHandled && !quitBlockRan && quitCalls.isEmpty,
-            "The install-on-quit path returns false, never runs the immediate block and never drains")
+            "The install-on-quit path returns false, never runs the immediate block and never touches the queue")
+        idle.finish()
 
-        // Only a drain this flow started is ever released.
-        await fresh()
-        await drain.release()
-        try check(await drainFixture.calls.isEmpty, "Undrain does not run without the flow's marker")
-        await drainFixture.setOperatorDrain()
-        await drain.begin()
-        try check(await drainFixture.calls == [["status", "--json"]] && !drain.hasMarker,
-            "An operator's drain is left alone and never marked")
-        await drain.release()
-        try check(await drainFixture.calls == [["status", "--json"]], "An operator's drain is never undrained")
+        // The progress lines are the ones Go prints.
+        let decoded = try ["{\"phase\":\"draining\"}", "{\"phase\":\"waiting\",\"message\":\"Update ready: waiting for starting jobs before it restarts\"}",
+                           "{\"phase\":\"ready\",\"adoptable\":true}", "{\"phase\":\"ready\",\"message\":\"No queue daemon is running.\",\"adoptable\":false}"]
+            .map { try JSONDecoder().decode(QueueUpdateGateLine.self, from: Data($0.utf8)) }
+        try check(decoded.map(\.phase) == ["draining", "waiting", "ready", "ready"] && decoded[2].adoptable == true && decoded[3].adoptable == false,
+            "The gate's progress lines decode")
 
-        await fresh()
-        await drain.begin()
-        let recorded = drain.record
-        try check(recorded != nil && recorded?.wasPaused == false, "The flow's own drain is marked with its exact expiry")
-        var stat1 = stat()
-        var dirStat = stat()
-        try check(lstat(environment.updateDrainMarker.path, &stat1) == 0 && stat1.st_mode & 0o777 == 0o600 &&
-            lstat(environment.updateDrainMarker.deletingLastPathComponent().path, &dirStat) == 0 && dirStat.st_mode & 0o777 == 0o700,
-            "The marker is private: 0600 in a 0700 directory")
-        await drain.begin()
-        try check(drain.record == recorded, "A repeated call keeps the flow's marker and drains no second time")
-        await drain.release()
-        let tail = await drainFixture.calls.suffix(2)
-        try check(Array(tail) == [["status", "--json"], ["undrain"]] && !drain.hasMarker,
-            "Normal release undrains once and consumes the marker")
-        await drainFixture.reset()
-        await drain.release()
-        try check(await drainFixture.calls.isEmpty, "A consumed marker never undrains again")
-
-        // The operator paused before the update: the drain goes, the pause stays.
-        await fresh()
-        await drainFixture.setPaused()
-        await drain.begin()
-        try check(drain.record?.wasPaused == true, "A queue paused before the flow is recorded as paused")
-        await fresh()
-        await drainFixture.setStatus("unknown")
-        await drain.begin()
-        try check(drain.record?.wasPaused == true, "An unknown queue status is kept paused on release, never resumed")
-        await fresh()
-        await drainFixture.setPaused()
-        await drain.begin()
-        await drain.release()
-        let stillPaused = await drainFixture.paused
-        let lastCall = await drainFixture.calls.last
-        try check(lastCall == ["undrain", "--keep-paused"] && stillPaused,
-            "Release ends only the drain and never resumes an operator's pause")
-
-        // The operator extended our drain, or replaced it after ours lapsed: not ours any more.
-        await fresh()
-        await drain.begin()
-        await drainFixture.setOperatorDrain("2099-01-01T00:00:00Z")
-        await drain.release()
-        let extendedLast = await drainFixture.calls.last
-        try check(extendedLast == ["status", "--json"] && !drain.hasMarker,
-            "An operator who extended the drain keeps it, and the marker is dropped")
-        await fresh()
-        await drain.begin()
-        let lapsed = QueueUpdateDrain(marker: environment.updateDrainMarker, command: command,
-            now: { Date().addingTimeInterval(5 * 3600) })
-        try check(!lapsed.hasMarker, "A marker whose drain lapsed is ignored")
-        drain.discardIfStale()
-        try check(drain.hasMarker, "A live marker survives the stale-marker sweep")
-        lapsed.discardIfStale()
-        try check(!FileManager.default.fileExists(atPath: environment.updateDrainMarker.path),
-            "A lapsed marker is removed at launch even though nothing is released")
-        await drainFixture.setOperatorDrain()
-        let calls = await drainFixture.calls.count
-        await lapsed.release()
-        let afterLapsed = await drainFixture.calls.count
-        try check(afterLapsed == calls && !FileManager.default.fileExists(atPath: environment.updateDrainMarker.path),
-            "A lapsed marker is removed without undraining an operator's later drain")
-        await fresh()
-        await drain.begin()
-        await drainFixture.setOperatorDrain()
-        await drain.begin()
-        try check(!drain.hasMarker, "A mismatched marker is dropped when an operator drain is live")
-        await fresh()
-        await drain.begin()
-        await drainFixture.setOperatorDrain("2000-01-01T00:00:00Z")
-        let staleBegin = QueueUpdateDrain(marker: environment.updateDrainMarker, command: command,
-            now: { Date().addingTimeInterval(5 * 3600) })
-        await drainFixture.reset()
-        await staleBegin.begin()
-        try check(await drainFixture.calls.contains(["drain", "--for", "4h"]), "A stale marker does not stop the flow from draining")
-
-        // Failures and hostile markers.
-        await fresh()
-        await drainFixture.setFailures(drain: true)
-        await drain.begin()
-        try check(!drain.hasMarker, "A failed drain is logged, leaves no marker and does not stop the update")
-        await fresh()
-        await drain.begin()
-        await drainFixture.setFailures(undrain: true)
-        await drain.release()
-        try check(!drain.hasMarker, "A failed undrain still consumes the marker so a later launch cannot release an operator's drain")
-        await fresh()
-        await drain.begin()
-        let good = try Data(contentsOf: environment.updateDrainMarker)
-        let until = drain.record?.drainUntil ?? ""
-        for (name, text) in [("an unknown key", "{\"drainUntil\":\"\(until)\",\"wasPaused\":false,\"extra\":1}"),
-                             ("a duplicate key", "{\"drainUntil\":\"\(until)\",\"wasPaused\":false,\"wasPaused\":true}"),
-                             ("garbage", "not json")] {
-            try Data(text.utf8).write(to: environment.updateDrainMarker)
-            chmod(environment.updateDrainMarker.path, 0o600)
-            try check(!drain.hasMarker, "A marker with \(name) is rejected")
+        // The real gate process: a stand-in `agent-heavy update-gate run --json` whose lines reach the client in order,
+        // and which is ended with its session.
+        let gateApp = scratch.appendingPathComponent("Gate.app/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: gateApp, withIntermediateDirectories: true)
+        let stand = gateApp.appendingPathComponent("agent-heavy")
+        try """
+        #!/bin/sh
+        [ "$1 $2 $3" = "update-gate run --json" ] || exit 64
+        if ( : <&3 ) 2>/dev/null; then echo open > "$(dirname "$0")/lifeline"; fi
+        echo '{"phase":"draining"}'
+        echo '{"phase":"waiting","message":"Update ready: waiting for starting jobs before it restarts"}'
+        echo $$ > "$(dirname "$0")/gate.pid"
+        if [ -e "$(dirname "$0")/finish" ]; then echo '{"phase":"ready","adoptable":true}'; exit 0; fi
+        trap 'echo terminated > "$(dirname "$0")/gate.end"; exit 143' TERM
+        while :; do /bin/sleep 0.05; done
+        """.write(to: stand, atomically: true, encoding: .utf8)
+        chmod(stand.path, 0o755)
+        let runner = QueueUpdateGateClient.process(app: scratch.appendingPathComponent("Gate.app"), environment: ["HOME": scratch.path, "FOO": "bar"])
+        var seen: [String] = []
+        let waitingRun = Task {
+            for await line in runner() {
+                seen.append(line.phase)
+                if seen.count == 2 { return }
+            }
         }
-        try good.write(to: environment.updateDrainMarker)
-        chmod(environment.updateDrainMarker.path, 0o644)
-        try check(!drain.hasMarker, "A marker readable by others is rejected")
-        chmod(environment.updateDrainMarker.path, 0o600)
-        try check(drain.hasMarker, "The same marker with private permissions is accepted")
-        let markerDirectory = environment.updateDrainMarker.deletingLastPathComponent().path
-        chmod(markerDirectory, 0o755)
-        try check(!drain.hasMarker, "A marker in a directory others can read is rejected")
-        chmod(markerDirectory, 0o700)
-        let target = scratch.appendingPathComponent("elsewhere.json")
-        try good.write(to: target)
-        try FileManager.default.removeItem(at: environment.updateDrainMarker)
-        try FileManager.default.createSymbolicLink(at: environment.updateDrainMarker, withDestinationURL: target)
-        try check(!drain.hasMarker, "A marker that is a symbolic link is never followed")
-        await fresh()
-        await drain.begin()
-        var linkStat = stat()
-        try check(drain.hasMarker && lstat(environment.updateDrainMarker.path, &linkStat) == 0 && linkStat.st_mode & S_IFMT == S_IFREG,
-            "Writing replaces a planted link instead of following it")
-        try? FileManager.default.removeItem(at: environment.updateDrainMarker)
+        await waitingRun.value
+        try check(seen == ["draining", "waiting"] && (try? String(contentsOf: gateApp.appendingPathComponent("lifeline"), encoding: .utf8)) == "open\n",
+            "The real gate's lines arrive in order, and it runs on a lifeline of the app's")
+        let terminatedRun = Task { for await _ in runner() { break } }
+        await terminatedRun.value
+        try await until("the abandoned gate to be terminated") { FileManager.default.fileExists(atPath: gateApp.appendingPathComponent("gate.end").path) }
+        try check(true, "Ending the session ends the gate process")
+        try "".write(to: gateApp.appendingPathComponent("finish"), atomically: true, encoding: .utf8)
+        var finished: [String] = []
+        for await line in runner() { finished.append(line.phase) }
+        try check(finished == ["draining", "waiting", "ready"], "A gate that finishes ends its stream after ready")
+
         try Data(metadata.replacingOccurrences(of: "\"build\":205", with: "\"extra\":1,\"build\":205").utf8)
             .write(to: publishedBundleURL.appendingPathComponent("Contents/Resources/build-info.json"))
         try check(RunningQueueVersion.current(bundle: publishedBundle).metadataError != nil,
@@ -472,12 +318,23 @@ struct UpdateTests {
             && recorder.reads == [.version] && recorder.changes.isEmpty && fixtureUpdates.installed != nil,
             "A fixture update store creates no updater and reads only from the fixture")
         let fixtureHome = recorder.home
-        await fixtureUpdates.releaseDrainAfterRelaunch()
-        fixtureUpdates.discardStaleDrainMarker()
         try check(!fixtureUpdates.hasPendingDrain && recorder.reads == [.version] && recorder.changes.isEmpty
             && fixtureHome != FileManager.default.homeDirectoryForCurrentUser
             && !FileManager.default.fileExists(atPath: fixtureHome.path),
-            "A fixture update store finds no drain and sends no drain command, outside the user's home")
+            "A fixture update store finds no drain marker, outside the user's home")
+        // The store looks for the gate's marker at the one place Go writes it, and releases through the gate.
+        let storeHome = scratch.appendingPathComponent("store", isDirectory: true)
+        let storeEnvironment = QueueBootstrapEnvironment(app: storeHome.appendingPathComponent("Agent Queue.app"),
+            resources: storeHome.appendingPathComponent("Resources"), home: storeHome)
+        let releasing = QueueUpdateStore(running: tracked, testHooks: true, environment: { storeEnvironment }, command: command)
+        try check(!releasing.hasPendingDrain, "Without a marker no drain is pending")
+        try FileManager.default.createDirectory(at: storeEnvironment.updateDrainMarker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: storeEnvironment.updateDrainMarker)
+        try check(releasing.hasPendingDrain && storeEnvironment.updateDrainMarker.lastPathComponent == "update-drain.json",
+            "The gate's marker means a drain is pending")
+        await drainFixture.reset()
+        await releasing.releaseDrainAfterRelaunch()
+        try check(await drainFixture.calls == [["update-gate", "release"]], "The relaunched app releases through the gate and never judges the marker itself")
         for service in QueueServiceManagement.Service.allCases {
             try check(QueueClient.Command.serviceStatus(service).timeout == 5,
                 "Exact native status for \(service.rawValue) has a five-second read budget")
@@ -487,13 +344,12 @@ struct UpdateTests {
                 let command = QueueClient.Command.setup($0)
                 return command.timeout == 330 && command.cancellation == .retain
             }, "Native mutation and malformed arguments cannot inherit discardable read budgets")
-        try check(QueueClient.Command.status.timeout == 8 && QueueClient.Command.prepareUpdateRestart.arguments == ["update-restart", "prepare", "--json"] &&
-            QueueClient.Command.prepareUpdateRestart.timeout == 45 && QueueClient.Command.cancelUpdateRestart.arguments == ["update-restart", "cancel"] &&
+        try check(QueueClient.Command.status.timeout == 8 && QueueClient.Command.updateGateCancel.arguments == ["update-gate", "cancel"] &&
+            QueueClient.Command.updateGateRelease.arguments == ["update-gate", "release"] &&
             QueueClient.Command.jobAction("cancel", id: 1).timeout == 25 &&
             QueueClient.Command.remoteStatus.timeout == 8 &&
             QueueClient.Command.remoteConfigure(Data()).timeout == 125 &&
-            QueueClient.Command.drain.arguments == ["drain", "--for", "4h"] && QueueClient.Command.undrain.arguments == ["undrain"] &&
             QueueClient.Command.version.timeout == 25,
-            "The update drain commands leave normal queue and remote deadlines unchanged")
+            "The update gate commands leave normal queue and remote deadlines unchanged")
     }
 }
