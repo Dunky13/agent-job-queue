@@ -13,9 +13,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 // Object retains the versioned JSON shape shared with existing installations.
@@ -27,6 +30,17 @@ const ToolPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 const MaxParallel = 8
 
 var overrides = []string{"AGENT_HEAVY_CONFIG", "AGENT_HEAVY_STATE", "AGENT_HEAVY_LEGACY_SLOT"}
+
+// controlEnvironmentNames is the per-platform allowlist of variables the queue
+// passes to the commands it starts itself. A desktop session does not inherit a
+// terminal's profile, so Linux also keeps the session variables tools there need.
+func controlEnvironmentNames() []string {
+	names := []string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"}
+	if runtime.GOOS == "linux" {
+		names = append(names, "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS")
+	}
+	return names
+}
 
 func obj(value any) Object { result, _ := value.(map[string]any); return result }
 func list(value any) []any {
@@ -126,12 +140,6 @@ func envList(values map[string]string) []string {
 	}
 	return result
 }
-func envDefault(name, fallback string) string {
-	if value, ok := os.LookupEnv(name); ok {
-		return value
-	}
-	return fallback
-}
 func stringsFrom(value any) ([]string, error) {
 	values := list(value)
 	if values == nil {
@@ -176,26 +184,17 @@ func fileOwned(info os.FileInfo, private bool) bool {
 	return info.Mode().Perm()&mask == 0
 }
 
-// ReadPrivate refuses symlinks and files readable or writable by other users.
+// ReadPrivate refuses symlinks, anything but a regular file, other users' files,
+// files other users can read or write, and files with more than one link.
 func ReadPrivate(path string) (Object, error) {
-	file, err := openPrivate(path, openReadNoFollow)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	info, err := fstat(file)
-	if err != nil {
-		return nil, err
-	}
-	if !fileOwned(info, true) {
+	data, err := readPrivateFile(path, 32*1024*1024)
+	switch {
+	case errors.Is(err, paths.ErrUnsafe):
 		return nil, fmt.Errorf("Unsafe private job file: %s", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(file, 32*1024*1024+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > 32*1024*1024 {
+	case errors.Is(err, paths.ErrTooLarge):
 		return nil, errors.New("Private job file exceeds the size limit")
+	case err != nil:
+		return nil, err
 	}
 	return decodeObject(data)
 }
@@ -262,10 +261,13 @@ func privateDirectory(path string) error {
 type Gate struct {
 	Config, State, Slot, Jobs, Receipts, Cancelled, Metadata string
 	ControlEnv                                               map[string]string
-	ControlDeadline                                          time.Time
-	controlContext                                           context.Context
-	queueControl                                             func(string, Object) (Object, error)
-	DescriptionCache, ProjectCache                           map[string]Object
+	// Data is the data directory and SocketDir the daemon socket's directory,
+	// both resolved once in NewGate. Empty means unknown: no build, <State>/run.
+	Data, SocketDir, socketFor     string
+	ControlDeadline                time.Time
+	controlContext                 context.Context
+	queueControl                   func(string, Object) (Object, error)
+	DescriptionCache, ProjectCache map[string]Object
 }
 
 func NewGate() (*Gate, error) {
@@ -281,14 +283,20 @@ func NewGate() (*Gate, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := envDefault("AGENT_HEAVY_STATE", stateDirectory)
-	g := &Gate{Config: envDefault("AGENT_HEAVY_CONFIG", filepath.Join(configDirectory, "pueue.yml")), State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
+	state, err := paths.StateOr(stateDirectory)
+	if err != nil {
+		return nil, err
+	}
+	config, err := paths.ConfigFileOr(filepath.Join(configDirectory, "pueue.yml"))
+	if err != nil {
+		return nil, err
+	}
+	g := &Gate{Config: config, State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
 	g.Jobs = filepath.Join(state, "jobs")
 	g.Receipts = filepath.Join(state, "receipts")
 	g.Cancelled = filepath.Join(state, "cancelled")
 	g.Metadata = filepath.Join(state, "metadata")
-	names := append([]string{"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"}, overrides...)
-	for _, name := range names {
+	for _, name := range append(controlEnvironmentNames(), overrides...) {
 		if value, ok := os.LookupEnv(name); ok {
 			g.ControlEnv[name] = value
 		}
@@ -303,6 +311,9 @@ func NewGate() (*Gate, error) {
 	if _, ok := g.ControlEnv["PATH"]; !ok {
 		g.ControlEnv["PATH"] = ToolPath
 	}
+	g.SocketDir, g.socketFor = paths.SocketDirectory(state), state
+	// The build number is advisory, so a missing record only leaves it unknown here.
+	g.Data, _ = defaultDataDirectory(home)
 	g.Slot, err = LeaseSlot(state)
 	return g, err
 }
@@ -327,10 +338,38 @@ func LeaseSlot(state string) (string, error) {
 	return value, nil
 }
 func (g *Gate) Prepare() error {
-	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "resource-usage"), filepath.Join(g.State, "run"), filepath.Join(g.State, "logs")} {
+	for _, path := range []string{g.State, g.Jobs, g.Receipts, g.Cancelled, g.Metadata, filepath.Join(g.State, "workloads"), filepath.Join(g.State, "resource-runs"), filepath.Join(g.State, "resource-usage"), filepath.Join(g.State, "logs")} {
 		if err := privateDirectory(path); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// prepareSocketDirectory makes the socket's directory. On Linux that is
+// /run/user/<uid>/agent-heavy, and /run/user/<uid> must already exist: the
+// login manager owns it, so without it the daemon fails visibly instead of
+// binding somewhere clients would not look.
+func prepareSocketDirectory(g *Gate) error {
+	directory := socketDirectory(g)
+	if directory == paths.RuntimeDirectory() {
+		if err := requireRuntimeParent(filepath.Dir(directory)); err != nil {
+			return err
+		}
+	}
+	return privateDirectory(directory)
+}
+
+func requireRuntimeParent(parent string) error {
+	info, err := os.Lstat(parent)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("The per-user runtime directory %s does not exist; start Agent Queue from a login session of this user", parent)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("Unsafe per-user runtime directory: %s", parent)
 	}
 	return nil
 }

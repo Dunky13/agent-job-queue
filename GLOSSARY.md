@@ -96,6 +96,10 @@ _Avoid_: Mock, sample data
 A background program registered with the user's login session so macOS keeps it running. Older versions registered the queue, the resource controller and phone access as services; current setup retires those and registers only the app's login item.
 _Avoid_: Daemon (for every service), agent (unqualified)
 
+**Paths record**:
+On Linux, the `paths.json` file the first setup writes once. It holds the state, data and configuration directories that every later command, the daemon and the helpers read, so no path depends on the environment a process happens to see.
+_Avoid_: Paths file, path config
+
 **Drain**:
 An operator-declared window, started with `agent-heavy drain`, during which new runs wait so a restart cannot strand their callers.
 _Avoid_: Pause, freeze
