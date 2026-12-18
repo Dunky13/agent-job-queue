@@ -3,9 +3,11 @@ package backend
 import (
 	"fmt"
 	"sort"
+
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 )
 
-const maxLearningSelection = 32
+const maxLearningSelection = policy.MaxSelection
 
 func learningSelectionIDs(value any) ([]string, error) {
 	switch value.(type) {
@@ -28,7 +30,7 @@ func learningSelectionIDs(value any) ([]string, error) {
 
 func validateLearningSelection(profiles, families []string) error {
 	if len(profiles)+len(families) < 1 || len(profiles)+len(families) > maxLearningSelection {
-		return fmt.Errorf("Choose between 1 and 32 groups or workloads to merge")
+		return fmt.Errorf("Choose between 1 and %d groups or workloads to merge", maxLearningSelection)
 	}
 	for _, ids := range [][]string{profiles, families} {
 		if _, err := learningSelectionIDs(ids); err != nil {

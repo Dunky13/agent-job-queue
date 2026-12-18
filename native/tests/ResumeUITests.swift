@@ -9,14 +9,13 @@ private actor ResumeUIBackend {
     init(_ snapshot: QueueSnapshot) { self.snapshot = snapshot }
     func load() throws -> Data { try JSONEncoder().encode(snapshot) }
     func command(_ arguments: [String]) throws -> Data {
-        guard arguments == ["resume"] else { throw ClientError.message("Unexpected fixture command") }
+        guard arguments == ["resume", "--json"] else { throw ClientError.message("Unexpected fixture command") }
         commands.append(arguments)
         let queue = snapshot.queue
         snapshot = QueueSnapshot(updatedAt: snapshot.updatedAt,
-            queue: QueueSummary(status: "running", limit: queue.limit, running: queue.running,
-                                waiting: queue.waiting, legacyOccupied: queue.legacyOccupied), jobs: snapshot.jobs,
+            queue: try Golden.queue("daemonWithoutLanes").counting(limit: queue.limit, running: queue.running, waiting: queue.waiting), jobs: snapshot.jobs,
             scheduler: snapshot.scheduler, lanes: snapshot.lanes, plugins: snapshot.plugins)
-        return Data("{}".utf8)
+        return Data(#"{"message":"Resumed by the fixture."}"#.utf8)
     }
 }
 
@@ -100,7 +99,7 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
             let name = fullWindow ? "window-waiting" : "menu-empty"
             let jobs = fullWindow ? [queued] : []
             let snapshot = QueueSnapshot(updatedAt: original.updatedAt,
-                queue: QueueSummary(status: "paused", limit: 3, running: 0, waiting: jobs.count, legacyOccupied: false),
+                queue: try Golden.queue("pausedByRestart", limit: 3, running: 0, waiting: jobs.count),
                 jobs: jobs, scheduler: original.scheduler)
             let backend = ResumeUIBackend(snapshot)
             // Only this store drives the resumable backend. The coordinator's stores belong to the
@@ -136,7 +135,7 @@ private final class ResumeUIDelegate: NSObject, NSApplicationDelegate {
             }
             try check(store.snapshot?.queue.status == "running" && store.waiting.count == jobs.count,
                       "\(name): Resume refreshes state and preserves jobs")
-            try check(await backend.commands == [["resume"]], "\(name): one exact resume command")
+            try check(await backend.commands == [["resume", "--json"]], "\(name): one exact resume command")
             let renderDeadline = ContinuousClock.now + .seconds(5)
             while list.bounds.height == pausedHeight && ContinuousClock.now < renderDeadline {
                 try await Task.sleep(for: .milliseconds(10))

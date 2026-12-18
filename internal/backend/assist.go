@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
@@ -49,7 +50,7 @@ var assistOperation = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
 // its short ids and feature pseudonyms to real ones. Only fields named here are copied, so arguments,
 // paths, environment, executables and hog names cannot reach it.
 func assistReportOf(store *ProfileStore, machine string, snapshot wire.Snapshot, settings wire.Settings, advice wire.Advice, names bool) (wire.AssistReport, map[string]wire.AssistTarget, map[string]wire.AssistWorkItem, map[string]string, error) {
-	report := wire.AssistReport{Version: 1, Names: names, Advice: advice, Groups: []wire.AssistGroup{}, Hogs: []wire.AssistHog{}}
+	report := wire.AssistReport{Version: 1, Names: names, Advice: wire.AssistAdvice{Action: advice.Action, Limit: advice.Limit, OtherAppsPressure: advice.OtherAppsPressure, Reason: advice.Reason, Signals: advice.Signals}, Groups: []wire.AssistGroup{}, Hogs: []wire.AssistHog{}}
 	report.Machine = wire.AssistMachine{HeadroomCPU: settings.HeadroomCPU, HeadroomMemory: settings.HeadroomMemory, Limit: snapshot.Queue.Limit, Mode: "fixed",
 		Running: snapshot.Queue.Running, Waiting: snapshot.Queue.Waiting}
 	if scheduler := snapshot.Scheduler; scheduler != nil {
@@ -224,7 +225,7 @@ Answer with exactly one JSON object and nothing else:
 Each kind adds exactly these fields:
 - merge: "groups": [from, into]. Two groups whose workloads behave alike share learning.
 - split: "groups": [group], "workload": a workload id of that group. Separates a workload that behaves differently.
-- label: "groups": [group], "label": a clearer name of 1 to 120 characters.
+- label: "groups": [group], "label": a clearer name of 1 to %d characters.
 - limit: "limit": the parallel limit, 1 to %d.
 - headroom: "memoryPercent", "cpuPercent" or both, each %d to %d.
 - pin: "groups": [group], "feature": a feature the report lists for that group or its workloads, "pin": "significant" to estimate runs with it apart, or "ignored" to let them share an estimate.
@@ -233,7 +234,7 @@ A title has at most %d characters, a rationale %d and the summary %d.
 
 Report:
 %s
-`, assistSuggestions, MaxParallel, headroomMin, headroomMax, assistTitleLength, assistReasonLength, assistSummaryLength, data), nil
+`, assistSuggestions, policy.MaxLabelLength, MaxParallel, headroomMin, headroomMax, assistTitleLength, assistReasonLength, assistSummaryLength, data), nil
 }
 
 // assistCommandOf resolves a runner's assist argv. A built-in preset finds its
@@ -580,5 +581,11 @@ func SystemMain(g *Gate, args []string, stdout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	return json.NewEncoder(stdout).Encode(wire.System{Advice: nameHogs(advice, hogs), Queue: snapshot.Queue, Scheduler: snapshot.Scheduler, Settings: settings.wire()})
+	return json.NewEncoder(stdout).Encode(wire.System{Advice: nameHogs(advice, hogs), Queue: withoutActions(snapshot.Queue), Scheduler: snapshot.Scheduler, Settings: settings.wire()})
+}
+
+// withoutActions leaves the dashboard's controls out of what an agent reads.
+func withoutActions(queue wire.Queue) wire.Queue {
+	queue.Actions = wire.QueueActions{}
+	return queue
 }

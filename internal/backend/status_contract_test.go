@@ -71,7 +71,7 @@ func statusPrediction() Object {
 }
 
 func statusResources(mode string, jobs, leases Object) Object {
-	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "overHeadroom": "memory", "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 4294967296, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
+	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "overHeadroom": "memory", "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 1288490188, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
 }
 
 func statusScenarios() []statusScenario {

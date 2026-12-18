@@ -108,7 +108,7 @@ test("Settings saves only changed headroom and refuses values outside 5 to 50", 
   expect(await queueFixture.events()).toEqual([]);
   await memory.fill("20");
   await save.click();
-  await expect(page.locator("#announcement")).toHaveText("Headroom saved. The next admission decision uses it.");
+  await expect(page.locator("#announcement")).toHaveText("Memory headroom saved. The next admission decision uses it.");
   await expect(memory).toHaveValue("20");
   await expect(cpu).toHaveValue("10");
   expect(await queueFixture.events()).toEqual([["settings", "set", "headroom.memory", "20"]]);
@@ -129,7 +129,7 @@ test("Settings holds the limit and mode, and no assist or agent controls", async
   await openSection(page, "Settings");
   const settings = page.locator("#settings");
   await settings.getByLabel("Parallel job limit").selectOption("3");
-  await expect(page.locator("#announcement")).toHaveText("Parallel limit set to 3.");
+  await expect(page.locator("#announcement")).toHaveText("Parallel job limit changed to 3.");
   await expect(page.locator("#queue select.limit")).toHaveValue("3");
   await expect(settings.locator("input, select")).toHaveCount(4);
   await expect(settings).not.toContainText("Agents");

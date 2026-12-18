@@ -61,7 +61,15 @@ private func testDetail(id: String = sourceID, revision: Int = 7, label: String 
         members: members, variants: preview.variants, runs: preview.runs, prediction: prediction,
         predictionMachine: prediction == nil ? nil : "fixture-machine", truncated: preview.truncated,
         controllerAppliedRevision: revision - 1, controllerStatus: "pending",
+        controllerText: "Controller: pending. Corrections take effect on its next fresh pass. Active jobs continue.", rules: QueueFixture.previewRules,
         significance: [LearningSignificance(feature: "flag:-race", significant: true, oneWorkload: false, pinned: nil, differences: [])])
+}
+
+/// A change's result carries the controller's sentence; this fake controller's is its own.
+private func answered(_ detail: LearningDetail, _ operation: String) -> LearningDetail {
+    var result = detail
+    result.message = "The test controller applied \(operation)."
+    return result
 }
 
 /// Lists the groups with no filter, which selects the first.
@@ -108,7 +116,8 @@ private actor LearningFixture {
             let page = offset < catalogTotal ? [testDetail(revision: revision).profile, testDetail(id: targetID, revision: revision, label: "Build tests").profile] : []
             return try encoder.encode(LearningCatalog(revision: revision,
                 profiles: page,
-                total: catalogTotal, offset: offset, limit: 50, projects: ["Sample app"], controllerAppliedRevision: revision - 1, controllerStatus: "pending"))
+                total: catalogTotal, offset: offset, limit: 50, projects: ["Sample app"], controllerAppliedRevision: revision - 1, controllerStatus: "pending",
+                controllerText: "Controller: pending. Corrections take effect on its next fresh pass. Active jobs continue.", rules: QueueFixture.previewRules))
         }
         if operation == "show" {
             if shouldFailRead { throw ClientError.message("Profile no longer available") }
@@ -121,6 +130,7 @@ private actor LearningFixture {
                     members: detail.members.filter { query.isEmpty || $0.label.localizedCaseInsensitiveContains(query) },
                     variants: detail.variants, runs: detail.runs, prediction: detail.prediction,
                     predictionMachine: detail.predictionMachine, truncated: detail.truncated,
+                    controllerText: detail.controllerText, rules: detail.rules,
                     memberPage: LearningMemberPage(total: 1, offset: offset, limit: 256, query: query)))
             }
             return try encoder.encode(detail)
@@ -131,11 +141,11 @@ private actor LearningFixture {
         switch operation {
         case "edit":
             let edit = try JSONDecoder().decode(EditInput.self, from: input)
-            return try encoder.encode(testDetail(revision: revision, label: edit.label, memory: edit.memoryFloorBytes, cpu: edit.cpuFloorCores))
-        case "combine": return try encoder.encode(testDetail(id: arguments[2], revision: revision, label: "Combined destination"))
-        case "significance": return try encoder.encode(testDetail(revision: revision))
-        case "split": return try encoder.encode(testDetail(id: splitID, revision: revision, label: "Separated web tests"))
-        case "reset": return try encoder.encode(testDetail(revision: revision))
+            return try encoder.encode(answered(testDetail(revision: revision, label: edit.label, memory: edit.memoryFloorBytes, cpu: edit.cpuFloorCores), operation))
+        case "combine": return try encoder.encode(answered(testDetail(id: arguments[2], revision: revision, label: "Combined destination"), operation))
+        case "significance": return try encoder.encode(answered(testDetail(revision: revision), operation))
+        case "split": return try encoder.encode(answered(testDetail(id: splitID, revision: revision, label: "Separated web tests"), operation))
+        case "reset": return try encoder.encode(answered(testDetail(revision: revision), operation))
         default: throw ClientError.message("Unexpected mutation")
         }
     }
@@ -162,11 +172,6 @@ private func keyPaths(_ value: Any, _ prefix: String = "", nulls: Bool = false) 
 // The words the phone dashboard shares with the app; its tests read the same file, so neither side
 // can change one alone.
 private struct SharedCopy: Decodable {
-    struct Case: Decodable {
-        struct Job: Decodable { let state: String; let kind: String?; let exitCode: Int?; let reason: String? }
-        let job: Job
-        let word: String
-    }
     enum Example: Decodable {
         case number(Double), text(String)
         init(from decoder: Decoder) throws {
@@ -175,27 +180,14 @@ private struct SharedCopy: Decodable {
         }
     }
     struct Estimate: Decodable { let confidence: String; let familySamples: Int?; let text: String }
-    struct Active: Decodable { let jobs: [Case.Job]; let text: String }
-    struct Advice: Decodable { let action: QueueAdvice.Action; let limit: Int; let current: Int; let text: String }
-    struct OverHeadroom: Decodable {
-        struct Host: Decodable { let totalMemoryBytes: Int64; let availableMemoryBytes: Int64; let cpuCores: Int; let cpuBusyCores: Double }
-        let over: String?; let running: Int; let settings: ResourceSettings?; let host: Host; let text: String
-    }
     struct TopApp: Decodable { let name: String; let memoryBytes: Int64; let text: String }
-    struct MemoryHeadroom: Decodable { let percent: Int; let total: Int64; let share: Double; let text: String }
-    let jobs: [Case]
     let cpuLoads: [[Example]]
     let moreWaiting: [[Example]]
     let topApp: [TopApp]
-    let memoryHeadroom: [MemoryHeadroom]
     let queue: [String]
-    let active: [Active]
-    let advice: [Advice]
-    let overHeadroom: [OverHeadroom]
     let estimates: [Estimate]
     let durations: [[Example]]
     let cores: [[Example]]
-    let paused: [String]
     let learning: [String]
     let system: [String]
 }
@@ -203,15 +195,6 @@ private struct SharedCopy: Decodable {
 private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     let copy = try JSONDecoder().decode(SharedCopy.self, from: Data(contentsOf: tests.appendingPathComponent("fixtures/ui-copy.json")))
-    func job(_ example: SharedCopy.Case.Job) -> QueueJob {
-        QueueJob(id: 1, state: example.state, title: "", project: "", branch: "", directory: "", executable: "", priority: 0,
-            queuePosition: nil, submittedAt: nil, startedAt: nil, finishedAt: nil, exitCode: example.exitCode, logPath: "",
-            canReorder: false, canCancel: false, phase: "", kind: example.kind, reason: example.reason)
-    }
-    for example in copy.jobs {
-        let label = job(example.job).statusLabel
-        try check(label == example.word, "Shared status word for \(example.job.state): \(label) is \(example.word)")
-    }
     // The app follows the Mac's decimal separator; the examples are written with a point.
     // Only between digits, so a sentence's own commas stay.
     func pointed(_ text: String) -> String {
@@ -223,9 +206,6 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
         }
         try check(pointed(cpuLoad(busy, of: Int(total))) == text, "Shared CPU load of \(busy): \(cpuLoad(busy, of: Int(total))) is \(text)")
     }
-    for example in copy.active {
-        try check(activeText(example.jobs.map(job)) == example.text, "Shared active count: \(activeText(example.jobs.map(job))) is \(example.text)")
-    }
     for example in copy.moreWaiting {
         guard example.count == 2, case .number(let hidden) = example[0], case .text(let text) = example[1] else { throw ClientError.message("Malformed fold example") }
         try check(moreWaitingText(Int(hidden)) == text, "Shared fold label: \(moreWaitingText(Int(hidden))) is \(text)")
@@ -234,25 +214,32 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
         let shown = pointed(topAppText(ResourceHog(category: "other", cpuCores: 0, memoryBytes: example.memoryBytes, name: example.name, processes: 1)))
         try check(shown == example.text, "Shared top app caption: \(shown) is \(example.text)")
     }
-    for example in copy.memoryHeadroom {
-        try check(memoryHeadroomShare(percent: example.percent, total: example.total) == example.share
-            && memoryHeadroomLabel(percent: example.percent, total: example.total) == example.text,
-                  "Shared memory headroom: \(memoryHeadroomLabel(percent: example.percent, total: example.total)) is \(example.text)")
+    // The controller words the notice and publishes its numbers raw; the app formats them with the locale it formats job rows with.
+    let template = "Over headroom: 2 queue jobs are running and {memoryFree} of memory is free ({memoryFreeShare}), and {cpuIdleShare} of the CPU is idle."
+    let over = QueueScheduler(mode: .adaptive, available: true, reason: "", updatedAt: nil, host: nil, overHeadroomText: template,
+        overHeadroomValues: OverHeadroomValues(cpuIdleShare: 0.25, memoryFreeBytes: 1_610_612_736, memoryFreeShare: 0.09375))
+    try check(over.overHeadroomNotice(locale: Locale(identifier: "en_US")) == "Over headroom: 2 queue jobs are running and 1.5 GiB of memory is free (9%), and 25% of the CPU is idle."
+        && over.overHeadroomNotice(locale: Locale(identifier: "nl_NL")) == "Over headroom: 2 queue jobs are running and 1,5 GiB of memory is free (9%), and 25% of the CPU is idle.",
+        "The over-headroom notice formats its numbers in the viewer's locale")
+    // The template and its numbers come from one fixture; filling it leaves no placeholder behind.
+    let generated = try JSONDecoder().decode(QueueSnapshot.self, from: Golden.data("queue"))
+    guard let notice = generated.scheduler?.overHeadroomNotice(locale: Locale(identifier: "nl_NL")) else { throw ClientError.message("The fixture has no over-headroom notice.") }
+    try check(!notice.contains("{") && !notice.contains("}"), "The generated over-headroom notice fills completely: \(notice)")
+    let loose = try JSONSerialization.jsonObject(with: Golden.data("queue")) as? [String: Any] ?? [:]
+    var broken = loose
+    var scheduler = broken["scheduler"] as? [String: Any] ?? [:]
+    scheduler["overHeadroomValues"] = nil
+    broken["scheduler"] = scheduler
+    try check((try? JSONDecoder().decode(QueueSnapshot.self, from: JSONSerialization.data(withJSONObject: broken))) == nil,
+              "A template without its numbers is refused")
+    // The hint is the controller's; the app shows it only while it is about the limit the queue has now.
+    func advised(_ hint: String, limit: Int?) -> QueueAdvice {
+        QueueAdvice(action: .raise, limit: limit, otherAppsPressure: false, reason: "",
+            signals: .init(finishedJobs: 0, fullShare: 0, kills: 0, minutesAtLimit: 0, otherPressureShare: 0, queueKills: 0, queuePressureShare: 0, waitSeconds: 0),
+            tone: .caution, word: "Raise", hint: hint)
     }
-    for example in copy.advice {
-        let advice = QueueAdvice(action: example.action, limit: example.limit, otherAppsPressure: false, reason: "",
-            signals: .init(finishedJobs: 0, fullShare: 0, kills: 0, minutesAtLimit: 0, otherPressureShare: 0, queueKills: 0, queuePressureShare: 0, waitSeconds: 0))
-        try check((adviceHint(advice, limit: example.current) ?? "") == example.text, "Shared advice hint: \(adviceHint(advice, limit: example.current) ?? "none") is \(example.text)")
-    }
-    for example in copy.overHeadroom {
-        let host = HostResources(sampledAt: 0, totalMemoryBytes: example.host.totalMemoryBytes, availableMemoryBytes: example.host.availableMemoryBytes,
-            cpuCores: example.host.cpuCores, cpuBusyCores: example.host.cpuBusyCores, memoryPressure: "warning", swapUsedBytes: 0,
-            swapInBytesPerSecond: 0, swapOutBytesPerSecond: 0, diskFreeBytes: 0, machine: "arm64")
-        let scheduler = QueueScheduler(mode: .adaptive, available: true, reason: "", updatedAt: nil, host: host, floorOverHeadroom: true,
-                                       overHeadroom: example.over.flatMap(QueueScheduler.OverHeadroom.init))
-        let text = overHeadroomText(scheduler, settings: example.settings, running: example.running).map(pointed)
-        try check(text == example.text, "Shared over-headroom notice: \(text ?? "none") is \(example.text)")
-    }
+    try check(advised("Advice: raise to 3", limit: 2).hint(for: 2) == "Advice: raise to 3" && advised("Advice: raise to 3", limit: 2).hint(for: 3) == nil
+        && advised("", limit: 2).hint(for: 2) == nil && advised("Advice: raise to 3", limit: nil).hint(for: nil) == nil, "The advice hint follows the current limit")
     for (examples, format) in [(copy.durations, durationText as (Double) -> String), (copy.cores, resourceCores)] {
         for example in examples {
             guard example.count == 2, case .number(let value) = example[0], case .text(let text) = example[1] else { throw ClientError.message("Malformed shared example") }
@@ -268,12 +255,39 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     // Most labels sit inline in views, so the check is that each still appears as a literal in its area.
     let native = tests.deletingLastPathComponent()
     for (area, directories, labels) in [("Learning", ["Learning"], copy.learning), ("System and Settings", ["System", "Settings"], copy.system),
-                                        ("Queue", ["Queue", "MenuBar"], copy.queue), ("Paused banner", ["Queue"], copy.paused)] {
+                                        ("Queue", ["Queue", "MenuBar"], copy.queue)] {
         let sources = try directories.flatMap { try FileManager.default.contentsOfDirectory(at: native.appendingPathComponent($0), includingPropertiesForKeys: nil) }
             .map { try String(contentsOf: $0, encoding: .utf8) }.joined()
         for label in labels {
             // A disclosure title carries its count, so it opens a literal without closing it.
             try check(sources.contains("\"\(label)\"") || sources.contains("\"\(label) ("), "Shared \(area) label \(label)")
+        }
+    }
+}
+
+// The words, tones and action states are the controller's: the Swift types must keep every one of the
+// status fixtures' policy fields (TestStatusContractGolden), so a surface can render them as they are.
+private func checkStatusFixtures(_ check: (Bool, String) throws -> Void) throws {
+    let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures")
+    let policy = ["statusWord", "tone", "mark", "activeText", "pausedText", "recentFailures", "actions", "icon", "list", "notes", "overHeadroomText", "summary"]
+    func policyPaths(_ data: Data) throws -> Set<String> {
+        let snapshot = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        return keyPaths(snapshot).filter { path in
+            let parts = path.split(separator: ".")
+            return parts.count > 1 && ["queue", "jobs", "scheduler"].contains(String(parts[0])) && policy.contains(String(parts[1]))
+        }
+    }
+    var snapshots = [try Data(contentsOf: directory.appendingPathComponent("queue.json"))]
+    let variants = try JSONSerialization.jsonObject(with: Data(contentsOf: directory.appendingPathComponent("status-variants.json"))) as? [String: Any] ?? [:]
+    snapshots += try variants.values.map { try JSONSerialization.data(withJSONObject: $0) }
+    for data in snapshots {
+        let decoded = try JSONDecoder().decode(QueueSnapshot.self, from: data)
+        let kept = try policyPaths(JSONEncoder().encode(decoded))
+        let expected = try policyPaths(data)
+        try check(expected.isSubset(of: kept), "The status policy fields survive the Swift types (missing: \(expected.subtracting(kept).sorted()))")
+        for job in decoded.jobs {
+            try check(!job.statusWord.isEmpty && (!job.actions.cancel.enabled || job.actions.cancel.confirm != nil),
+                "Job \(job.id) carries its word and its confirmation")
         }
     }
 }
@@ -300,7 +314,8 @@ private func checkLearningFixtures(_ check: (Bool, String) throws -> Void) throw
     try verify("members", as: LearningDetail.self)
     try verify("regroup", as: LearningRegroup.self)
     let crowded = LearningCatalog(revision: 1, profiles: [], total: 0, offset: 0, limit: 50,
-        projects: Array(repeating: "Sample app", count: LearningCatalog.maxProjects + 1))
+        projects: Array(repeating: "Sample app", count: LearningCatalog.maxProjects + 1),
+        controllerText: "", rules: QueueFixture.previewRules)
     try check((try? JSONDecoder().decode(LearningCatalog.self, from: JSONEncoder().encode(crowded))) == nil,
         "A catalog past the project bound is refused")
     try verify("family", as: LearningDetail.self)
@@ -321,6 +336,7 @@ struct LearningTests {
     @MainActor static func main() async throws {
         try checkLearningFixtures(check)
         try checkSharedCopy(check)
+        try checkStatusFixtures(check)
         guard let transparent = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0) else { throw ClientError.message("Could not create transparent capture fixture") }
@@ -596,7 +612,7 @@ struct LearningTests {
         try check(editCall.arguments == ["profiles", "edit", sourceID, "--json"] && edit.revision == 7 &&
             edit.label == "Renamed tests" && edit.memoryFloorBytes == 3_221_225_472 && edit.cpuFloorCores == 2.5,
             "Rename and numeric floors use reviewed revision and private JSON rather than argv")
-        try check(store.detail?.revision == 8 && store.notice?.contains("saved") == true && !store.isMutating,
+        try check(store.detail?.revision == 8 && store.notice == "The test controller applied edit." && !store.isMutating,
             "Successful correction refreshes detail and revision before reporting success")
 
         store.draftMemory = ""
@@ -651,7 +667,7 @@ struct LearningTests {
         let resetCalls = await fixture.calls
         let resetData = resetCalls.last(where: { $0.arguments[1] == "reset" })?.input ?? Data()
         let reset = try JSONDecoder().decode(ResetInput.self, from: resetData)
-        try check(reset.confirm && reset.revision == 10 && store.notice?.contains("preserved") == true,
+        try check(reset.confirm && reset.revision == 10 && store.notice == "The test controller applied reset.",
             "Confirmed reset carries the reviewed revision and preserves correction meaning")
 
         await fixture.holdNextCall()

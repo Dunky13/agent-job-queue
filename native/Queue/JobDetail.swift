@@ -14,18 +14,8 @@ struct JobConfirmationPanel: View {
     let onConfirm: () -> Void
 
     private var starts: Bool { kind == .start }
-    private var title: String { starts ? "Start this job now?" : "Cancel this job?" }
-    private var confirmLabel: String { starts ? "Start now" : "Cancel job" }
-    private var declineLabel: String { starts ? "Keep waiting" : "Keep job" }
-    private var explanation: String {
-        if starts {
-            return "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order."
-        }
-        if job.isLease { return "This ends the lease or its request. No process is stopped." }
-        return job.isRunning
-            ? "This stops the running command and its managed child processes. Work already written to disk remains."
-            : "This removes the waiting command before it starts."
-    }
+    /// The controller's words for this confirmation.
+    private var confirm: ActionConfirm { kind.confirm(for: job) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,13 +24,13 @@ struct JobConfirmationPanel: View {
                     Image(systemName: starts ? "play.circle" : "stop.circle")
                         .font(.system(size: 34, weight: .regular)).foregroundStyle(starts ? Theme.orange : Theme.red)
                         .accessibilityHidden(true)
-                    Text(title).font(.title2.weight(.semibold))
+                    Text(confirm.title).font(.title2.weight(.semibold))
                     VStack(alignment: .leading, spacing: 7) {
                         Text(job.name).font(.headline).textSelection(.enabled)
                         if !job.context.isEmpty { Text(job.context).font(.callout).foregroundStyle(Theme.secondary) }
-                        Text("Job #\(job.id) · \(job.statusLabel)").font(.caption).foregroundStyle(job.color)
+                        Text("Job #\(job.id) · \(job.statusWord)").font(.caption).foregroundStyle(job.color)
                     }
-                    Text(explanation).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text(confirm.body).font(.callout).fixedSize(horizontal: false, vertical: true)
                     if let unavailable {
                         Label(unavailable, systemImage: "info.circle").font(.callout).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -54,9 +44,9 @@ struct JobConfirmationPanel: View {
             Divider()
             HStack(spacing: 10) {
                 Spacer()
-                Button(declineLabel, action: onDecline).keyboardShortcut(.cancelAction)
+                Button(confirm.decline, action: onDecline).keyboardShortcut(.cancelAction)
                 // The destructive role does not colour a prominent button on macOS, so the tint does.
-                Button(confirmLabel, role: starts ? nil : .destructive, action: onConfirm).buttonStyle(.borderedProminent)
+                Button(confirm.action, role: starts ? nil : .destructive, action: onConfirm).buttonStyle(.borderedProminent)
                     .tint(starts ? Color.accentColor : Theme.destructiveFill)
                     .disabled(disabled || unavailable != nil)
                     .accessibilityIdentifier("confirm-\(kind.rawValue)-job")
@@ -68,7 +58,7 @@ struct JobConfirmationPanel: View {
 /// The drain banner text: when intake reopens, or why the drain cannot be trusted.
 func drainBanner(_ queue: QueueSummary, now: Date = Date()) -> String {
     if let problem = queue.drainError { return problem }
-    guard let text = queue.drainUntil, let until = parseDate(text) else { return "Draining until \(queue.drainUntil ?? "an unknown time"). \(QueueAction.drainEffect)" }
+    guard let text = queue.drainUntil, let until = parseDate(text) else { return "Draining until \(queue.drainUntil ?? "an unknown time"). \(queue.actions.drain.effect)" }
     let calendar = Calendar.current
     let time = until.formatted(date: .omitted, time: .shortened)
     let end: String
@@ -79,7 +69,7 @@ func drainBanner(_ queue: QueueSummary, now: Date = Date()) -> String {
     } else {
         end = until.formatted(date: .abbreviated, time: .shortened)
     }
-    return "Draining until \(end). \(QueueAction.drainEffect)"
+    return "Draining until \(end). \(queue.actions.drain.effect)"
 }
 
 func parseDate(_ value: String) -> Date? {
@@ -104,7 +94,7 @@ struct JobDetail: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(job.name).font(.title3.weight(.semibold)).textSelection(.enabled).lineLimit(3)
-                    Text("Job #\(job.id) · \(job.statusLabel)").font(.caption).foregroundStyle(job.color)
+                    Text("Job #\(job.id) · \(job.statusWord)").font(.caption).foregroundStyle(job.color)
                 }
                 Spacer()
                 Button("Done", action: onClose).keyboardShortcut(.defaultAction)
@@ -117,7 +107,7 @@ struct JobDetail: View {
                 detail("Directory", job.directory)
                 detail("Executable", job.executable)
                 // The phase only when it says more than the status above.
-                if let phase = job.distinctPhase { detail("Phase", phase) }
+                if !job.phaseText.isEmpty { detail("Phase", job.phaseText) }
                 if let value = job.submittedAt { detail("Submitted", formatted(value)) }
                 if let value = job.startedAt { detail("Started", formatted(value)) }
                 if let value = job.finishedAt { detail("Finished", formatted(value)) }

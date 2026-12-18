@@ -48,6 +48,8 @@ agent-heavy start 17
 agent-heavy cancel 17
 ```
 
+Every action command (`next`, `last`, `start`, `cancel`, `limit`, `scheduling`, `resume`, `drain`, `undrain` and `settings set`) accepts a trailing `--json`: it then prints only `{"message": "..."}`, the sentence an app shows once the action succeeded, and a refusal still fails with its reason.
+
 Replace `17` and `12` with real job IDs. `move` places a waiting job or lease directly before or after another waiting item in the same lane and prints the moved job's new priority, as `next` and `last` do. Both must be waiting (queued or stashed) in one lane and differ; otherwise it exits 125 with the reason, and an unparseable command line exits 2. Other waiting items keep their order. The moved job takes a priority strictly between its new neighbours when one exists; otherwise the fewest neighbours shift by one, and all changes commit together. Items with equal priority run in job ID order. `next` and `last` use the same placement, so they change nothing when the job is already first or last in its lane and never fail because another item sits at the priority limit. Running jobs, held leases and other lanes are never touched, but changing priorities within a lane can change how it interleaves with other lanes of equal lane priority, as `next` and `last` can. The default parallel limit is one, adjustable from one through eight. Lowering the limit lets active jobs finish and holds future jobs. **Start now** starts one selected job alongside active work without changing the limit. Cancellation targets that job's positively identified owned processes.
 
 <details>

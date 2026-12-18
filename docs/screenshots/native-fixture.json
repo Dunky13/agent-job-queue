@@ -1,69 +1,324 @@
 {
-  "updatedAt": "2026-10-19T08:00:34+00:00",
-  "queue": {
-    "status": "running",
-    "limit": 1,
-    "running": 1,
-    "waiting": 2,
-    "legacyOccupied": false
-  },
   "jobs": [
     {
-      "id": 101,
-      "state": "running",
-      "title": "Build API and run unit tests",
-      "project": "example-api",
+      "actions": {
+        "cancel": {
+          "confirm": {
+            "action": "Cancel job",
+            "body": "This stops the running command and its managed child processes. Work already written to disk remains.",
+            "decline": "Keep job",
+            "title": "Cancel this job?"
+          },
+          "enabled": true,
+          "visible": true
+        },
+        "last": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "next": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "start": {
+          "confirm": {
+            "action": "Start now",
+            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+            "decline": "Keep waiting",
+            "title": "Start this job now?"
+          },
+          "enabled": false,
+          "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+          "visible": false
+        }
+      },
       "branch": "feature/search",
+      "canCancel": true,
+      "canReorder": false,
+      "canStart": false,
       "directory": "/example/example-api",
       "executable": "go",
-      "priority": 0,
-      "queuePosition": null,
-      "submittedAt": "2026-10-19T07:58:04+00:00",
-      "startedAt": "2026-10-19T07:59:00+00:00",
-      "finishedAt": null,
       "exitCode": null,
+      "finishedAt": null,
+      "icon": "running",
+      "id": 101,
+      "list": "running",
       "logPath": "",
-      "canReorder": false,
-      "canCancel": true,
-      "phase": "Running"
+      "phase": "Running",
+      "phaseText": "",
+      "priority": 0,
+      "project": "example-api",
+      "queuePosition": null,
+      "startedAt": "2026-10-19T07:59:00+00:00",
+      "state": "running",
+      "statusWord": "Running",
+      "submittedAt": "2026-10-19T07:58:04+00:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "example-api"
+        },
+        {
+          "accent": false,
+          "text": "feature/search"
+        }
+      ],
+      "title": "Build API and run unit tests",
+      "tone": "positive",
+      "waitDetail": "",
+      "waitInline": false
     },
     {
-      "id": 102,
-      "state": "queued",
-      "title": "Run browser tests",
-      "project": "example-web",
+      "actions": {
+        "cancel": {
+          "confirm": {
+            "action": "Cancel job",
+            "body": "This removes the waiting command before it starts.",
+            "decline": "Keep job",
+            "title": "Cancel this job?"
+          },
+          "enabled": true,
+          "visible": true
+        },
+        "last": {
+          "enabled": true,
+          "visible": true
+        },
+        "next": {
+          "enabled": true,
+          "visible": false
+        },
+        "start": {
+          "confirm": {
+            "action": "Start now",
+            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+            "decline": "Keep waiting",
+            "title": "Start this job now?"
+          },
+          "enabled": true,
+          "visible": true
+        }
+      },
       "branch": "fix/login",
+      "canCancel": true,
+      "canReorder": true,
+      "canStart": true,
       "directory": "/example/example-web",
       "executable": "npm",
-      "priority": 0,
-      "queuePosition": 1,
-      "submittedAt": "2026-10-19T07:58:04+00:00",
-      "startedAt": null,
-      "finishedAt": null,
       "exitCode": null,
+      "finishedAt": null,
+      "icon": "waiting",
+      "id": 102,
+      "list": "waiting",
       "logPath": "",
-      "canReorder": true,
-      "canCancel": true,
-      "phase": "Queued"
+      "phase": "Queued",
+      "phaseText": "",
+      "priority": 0,
+      "project": "example-web",
+      "queuePosition": 1,
+      "startedAt": null,
+      "state": "queued",
+      "statusWord": "Waiting",
+      "submittedAt": "2026-10-19T07:58:04+00:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "example-web"
+        },
+        {
+          "accent": false,
+          "text": "fix/login"
+        }
+      ],
+      "title": "Run browser tests",
+      "tone": "caution",
+      "waitDetail": "for a free slot",
+      "waitInline": true
     },
     {
-      "id": 103,
-      "state": "queued",
-      "title": "Typecheck client",
-      "project": "example-client",
+      "actions": {
+        "cancel": {
+          "confirm": {
+            "action": "Cancel job",
+            "body": "This removes the waiting command before it starts.",
+            "decline": "Keep job",
+            "title": "Cancel this job?"
+          },
+          "enabled": true,
+          "visible": true
+        },
+        "last": {
+          "enabled": true,
+          "visible": false
+        },
+        "next": {
+          "enabled": true,
+          "visible": true
+        },
+        "start": {
+          "confirm": {
+            "action": "Start now",
+            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+            "decline": "Keep waiting",
+            "title": "Start this job now?"
+          },
+          "enabled": true,
+          "visible": true
+        }
+      },
       "branch": "feature/dashboard",
+      "canCancel": true,
+      "canReorder": true,
+      "canStart": true,
       "directory": "/example/example-client",
       "executable": "npm",
-      "priority": 0,
-      "queuePosition": 2,
-      "submittedAt": "2026-10-19T07:58:04+00:00",
-      "startedAt": null,
-      "finishedAt": null,
       "exitCode": null,
+      "finishedAt": null,
+      "icon": "waiting",
+      "id": 103,
+      "list": "waiting",
       "logPath": "",
-      "canReorder": true,
-      "canCancel": true,
-      "phase": "Queued"
+      "phase": "Queued",
+      "phaseText": "",
+      "priority": 0,
+      "project": "example-client",
+      "queuePosition": 2,
+      "startedAt": null,
+      "state": "queued",
+      "statusWord": "Waiting",
+      "submittedAt": "2026-10-19T07:58:04+00:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "example-client"
+        },
+        {
+          "accent": false,
+          "text": "feature/dashboard"
+        }
+      ],
+      "title": "Typecheck client",
+      "tone": "caution",
+      "waitDetail": "for a free slot",
+      "waitInline": true
     }
-  ]
+  ],
+  "queue": {
+    "actions": {
+      "drain": {
+        "choices": [
+          {
+            "enabled": true,
+            "label": "30 minutes",
+            "value": 30
+          },
+          {
+            "enabled": true,
+            "label": "1 hour",
+            "value": 60
+          },
+          {
+            "enabled": true,
+            "label": "2 hours",
+            "value": 120
+          },
+          {
+            "enabled": true,
+            "label": "4 hours",
+            "value": 240
+          }
+        ],
+        "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+        "enabled": true,
+        "visible": true
+      },
+      "limit": {
+        "choices": [
+          {
+            "enabled": false,
+            "label": "1",
+            "value": 1
+          },
+          {
+            "enabled": true,
+            "label": "2",
+            "value": 2
+          },
+          {
+            "enabled": true,
+            "label": "3",
+            "value": 3
+          },
+          {
+            "enabled": true,
+            "label": "4",
+            "value": 4
+          },
+          {
+            "enabled": true,
+            "label": "5",
+            "value": 5
+          },
+          {
+            "enabled": true,
+            "label": "6",
+            "value": 6
+          },
+          {
+            "enabled": true,
+            "label": "7",
+            "value": 7
+          },
+          {
+            "enabled": true,
+            "label": "8",
+            "value": 8
+          }
+        ],
+        "enabled": true,
+        "visible": true
+      },
+      "resume": {
+        "enabled": false,
+        "reason": "The queue is not paused.",
+        "visible": false
+      },
+      "scheduling": {
+        "choices": [
+          {
+            "enabled": false,
+            "label": "Fixed",
+            "value": "fixed"
+          },
+          {
+            "enabled": false,
+            "label": "Adaptive",
+            "value": "adaptive"
+          }
+        ],
+        "enabled": false,
+        "reason": "Resource monitoring is unavailable.",
+        "visible": false
+      },
+      "undrain": {
+        "enabled": false,
+        "reason": "The queue is not draining.",
+        "visible": false
+      }
+    },
+    "activeText": "1 running · 2 waiting",
+    "legacyOccupied": false,
+    "limit": 1,
+    "mark": "running",
+    "pausedByRestart": false,
+    "recentFailures": 0,
+    "running": 1,
+    "status": "running",
+    "statusWord": "Running",
+    "tone": "positive",
+    "waiting": 2
+  },
+  "updatedAt": "2026-10-19T08:00:34+00:00"
 }

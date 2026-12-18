@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"github.com/Dunky13/agent-job-queue/native/tests/fixtures"
 )
@@ -118,7 +119,7 @@ func (l *fakeLearning) list(filters map[string]string) wire.Catalog {
 	result.Total = len(matching)
 	start := min(result.Offset, len(matching))
 	result.Profiles = matching[start:min(start+result.Limit, len(matching))]
-	return result
+	return policy.Catalog(result)
 }
 
 func differs(wanted, value string) bool { return wanted != "" && wanted != value }
@@ -138,7 +139,7 @@ func (l *fakeLearning) show(id string, filters map[string]string) (wire.Detail, 
 	result.Members = matching[start:min(start+256, len(matching))]
 	result.MemberPage = wire.MemberPage{Limit: 256, Offset: offset, Query: query, Total: len(matching)}
 	result.Revision = l.catalog.Revision
-	return result, nil
+	return policy.Detail(result), nil
 }
 
 // take moves the named workloads out of a group, with their variants and runs.
@@ -237,5 +238,9 @@ func (l *fakeLearning) correct(action, id string, input []byte) (wire.Detail, er
 		return wire.Detail{}, errors.New("Unknown fixture profile action")
 	}
 	l.catalog.Revision++
-	return l.show(id, nil)
+	result, err := l.show(id, nil)
+	if err == nil {
+		result.Message = policy.LearningMessage(action, "")
+	}
+	return result, err
 }

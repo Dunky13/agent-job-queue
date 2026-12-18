@@ -219,7 +219,7 @@ func TestAdviceWithoutHistory(t *testing.T) {
 		}
 		return out.String()
 	}
-	const none = `{"action":"keep","limit":null,"otherAppsPressure":false,`
+	const none = `{"action":"keep","limit":null,"hint":"","otherAppsPressure":false,`
 	g, _ := schedulerFixtureGate(t)
 	if got := run(g); !strings.HasPrefix(got, none) || !strings.Contains(got, "memory size is not known") {
 		t.Fatal(got)

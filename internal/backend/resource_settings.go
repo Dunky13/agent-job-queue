@@ -10,14 +10,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
 // Headroom is the share of memory and CPU that admission above the parallel
 // limit keeps free, in percent. It never limits the floor.
 const (
-	headroomMin     = 5
-	headroomMax     = 50
+	headroomMin     = policy.HeadroomMin
+	headroomMax     = policy.HeadroomMax
 	headroomDefault = 10
 )
 
@@ -49,7 +50,11 @@ func LoadResourceSettings(g *Gate) (ResourceSettings, error) {
 		return settings, nil
 	}
 	if err != nil {
-		return settings, err
+		// The message reaches the dashboard and agents: no path, no home directory.
+		if strings.HasPrefix(err.Error(), "Unsafe private job file") {
+			return settings, errors.New("The headroom settings file is not private")
+		}
+		return settings, errors.New("The headroom settings file cannot be read")
 	}
 	for key, raw := range value {
 		percent, ok := integer(raw)
@@ -67,7 +72,7 @@ func LoadResourceSettings(g *Gate) (ResourceSettings, error) {
 
 // wire is the settings as `agent-heavy settings get` prints them.
 func (s ResourceSettings) wire() wire.Settings {
-	return wire.Settings{HeadroomCPU: s.CPUHeadroom, HeadroomMemory: s.MemoryHeadroom}
+	return policy.Settings(wire.Settings{HeadroomCPU: s.CPUHeadroom, HeadroomMemory: s.MemoryHeadroom})
 }
 
 // SetResourceSetting changes one setting. The next admission decision reads it.
@@ -108,12 +113,15 @@ func SettingsMain(g *Gate, args []string, stdout io.Writer) error {
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(current.wire())
-	case len(args) == 3 && args[0] == "set":
+	case (len(args) == 3 || len(args) == 4 && args[3] == "--json") && args[0] == "set":
 		if err := SetResourceSetting(g, args[1], args[2]); err != nil {
 			return err
+		}
+		if len(args) == 4 {
+			return json.NewEncoder(stdout).Encode(wire.Result{Message: policy.HeadroomSaved(args[1])})
 		}
 		_, err := fmt.Fprintf(stdout, "agent-heavy: %s %s saved\n", args[1], strings.TrimSpace(args[2]))
 		return err
 	}
-	return usageError("Usage: agent-heavy settings get | set headroom.memory|headroom.cpu PERCENT")
+	return usageError("Usage: agent-heavy settings get | set headroom.memory|headroom.cpu PERCENT [--json]")
 }

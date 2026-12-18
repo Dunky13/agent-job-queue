@@ -170,7 +170,7 @@ test("corrections save exact minimums, refuse invalid ones and survive polls unt
   const save = page.getByRole("button", { name: "Save Corrections", exact: true });
   await cpu.fill("0");
   await save.click();
-  await expect(page.locator("#profiles-error")).toContainText("positive minimums");
+  await expect(page.locator("#profiles-error")).toContainText("Minimum CPU must be a positive number, or blank for automatic.");
   await cpu.fill("3.5");
   // An unparsable number reads as blank; it must not clear the stored minimum.
   await ram.fill("");

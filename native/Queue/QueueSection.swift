@@ -163,8 +163,8 @@ struct QueueControls: View {
                 Menu("Drain") {
                     // Durations count from now, so a new choice replaces the current end time.
                     Section(store.snapshot?.queue.drainUntil == nil ? "Close intake for" : "Restart the drain for") {
-                        ForEach(QueueAction.drainMinutes, id: \.self) { minutes in
-                            Button(QueueAction.drainLabel(minutes)) { store.dispatch(.drain(minutes: minutes)) }
+                        ForEach(store.snapshot?.queue.actions.drain.choices ?? [], id: \.value) { choice in
+                            Button(choice.label) { store.dispatch(.drain(minutes: choice.value)) }
                         }
                     }
                 }
@@ -172,7 +172,7 @@ struct QueueControls: View {
                 .help("Hold new jobs back for a while, for example before an update or a restart. Queued and running jobs continue, and intake reopens on its own when the time is up.")
                 .accessibilityLabel("Drain queue").accessibilityIdentifier("queue.drain")
                 // The 7-day advice, in sight where the limit is changed; System has its reasons.
-                if let hint = adviceHint(settings.advice, limit: store.snapshot?.queue.limit) {
+                if let hint = settings.advice?.hint(for: store.snapshot?.queue.limit) {
                     Text(hint).foregroundStyle(Theme.orange).help(settings.advice?.reason ?? "").fixedSize()
                         .accessibilityLabel("\(hint). \(settings.advice?.reason ?? "")")
                 }
@@ -204,15 +204,16 @@ struct QueueSchedulingPickers: View {
         Group {
             if showsLimit {
                 Picker("Parallel", selection: limitSelection) {
-                    ForEach(QueueAction.limits, id: \.self) { Text(String($0)).tag($0) }
+                    // Before the first status the menu shows the limit it falls back to, so it never opens blank.
+                    ForEach(store.snapshot?.queue.actions.limit.choices.map { ($0.value, $0.label) } ?? [(1, "1")], id: \.0) { Text($0.1).tag($0.0) }
                 }
                 .fixedSize()
-                .help("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.")
+                .help("How many jobs run at a time\(limitRange). Lowering the limit lets active jobs finish.")
                 .accessibilityLabel("Parallel job limit")
             }
             if showsMode, store.snapshot?.scheduler != nil {
                 Picker("Scheduling", selection: modeSelection) {
-                    ForEach(SchedulingMode.allCases, id: \.self) { mode in Text(mode.label).tag(mode) }
+                    ForEach(store.snapshot?.queue.actions.scheduling.choices ?? [], id: \.value) { Text($0.label).tag($0.value) }
                 }
                 .fixedSize()
                 .help("Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.")
@@ -220,6 +221,12 @@ struct QueueSchedulingPickers: View {
         }
         .pickerStyle(.menu).controlSize(compact ? .small : .regular).font(compact ? .caption : .body)
         .disabled(store.snapshot == nil || store.actionsDisabled)
+    }
+
+    /// ", 1 to 8", from the limits the controller offers; empty before the first status.
+    private var limitRange: String {
+        guard let choices = store.snapshot?.queue.actions.limit.choices, let first = choices.first, let last = choices.last else { return "" }
+        return ", \(first.value) to \(last.value)"
     }
 
     private var limitSelection: Binding<Int> {

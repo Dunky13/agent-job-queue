@@ -54,3 +54,16 @@ enum QueueBrand {
         }
     }
 }
+
+extension QueueBrand.Mark {
+    /// The state the controller reports.
+    init(_ name: QueueMarkName) {
+        switch name {
+        case .idle: self = .idle
+        case .running: self = .running
+        case .paused: self = .paused
+        case .draining: self = .draining
+        case .attention: self = .attention
+        }
+    }
+}

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"github.com/gorilla/csrf"
 )
 
@@ -519,12 +521,12 @@ func TestAPISettingsAdviceAndQueueActions(t *testing.T) {
 		path, body string
 		want       []string
 	}{
-		{"/api/settings", `{"key":"headroom.memory","percent":5}`, []string{"settings", "set", "headroom.memory", "5"}},
-		{"/api/settings", `{"key":"headroom.cpu","percent":50}`, []string{"settings", "set", "headroom.cpu", "50"}},
-		{"/api/drain", `{"minutes":30}`, []string{"drain", "--for", "30m"}},
-		{"/api/drain", `{"minutes":240}`, []string{"drain", "--for", "240m"}},
-		{"/api/undrain", `{}`, []string{"undrain", "--keep-paused"}},
-		{"/api/resume", `{}`, []string{"resume"}},
+		{"/api/settings", `{"key":"headroom.memory","percent":5}`, []string{"settings", "set", "headroom.memory", "5", "--json"}},
+		{"/api/settings", `{"key":"headroom.cpu","percent":50}`, []string{"settings", "set", "headroom.cpu", "50", "--json"}},
+		{"/api/drain", `{"minutes":30}`, []string{"drain", "--for", "30m", "--json"}},
+		{"/api/drain", `{"minutes":240}`, []string{"drain", "--for", "240m", "--json"}},
+		{"/api/undrain", `{}`, []string{"undrain", "--keep-paused", "--json"}},
+		{"/api/resume", `{}`, []string{"resume", "--json"}},
 	} {
 		before := len(f.calls)
 		if w := f.request("POST", valid.path, valid.body, nil); w.Code != 200 || len(f.calls) != before+1 || !reflect.DeepEqual(f.calls[before].args, valid.want) {
@@ -555,5 +557,31 @@ func TestAPISettingsAdviceAndQueueActions(t *testing.T) {
 	}
 	if len(f.calls) != calls {
 		t.Fatal("invalid request invoked backend")
+	}
+}
+
+// The page starts with the controller's own menus, so it does not change shape when the first status arrives.
+func TestDashboardPageCarriesTheControllersMenus(t *testing.T) {
+	f := newAPIFixture(t)
+	page := f.request(http.MethodGet, "/", "", nil)
+	if page.Code != 200 {
+		t.Fatal(page.Code)
+	}
+	body := page.Body.String()
+	start := strings.Index(body, `id="initial-policy">`)
+	if start < 0 {
+		t.Fatal("the page has no initial policy")
+	}
+	end := strings.Index(body[start:], "</script>")
+	if end < 0 {
+		t.Fatal("the initial policy is not closed")
+	}
+	var actions wire.QueueActions
+	if err := json.Unmarshal([]byte(body[start+len(`id="initial-policy">`):start+end]), &actions); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions.Limit.Choices) != policy.MaxParallel || len(actions.Scheduling.Choices) != 2 || actions.Scheduling.Choices[1].Value != "adaptive" ||
+		len(actions.Drain.Choices) != len(policy.DrainChoices) || actions.Drain.Choices[1].Label != "1 hour" {
+		t.Fatalf("%+v", actions)
 	}
 }

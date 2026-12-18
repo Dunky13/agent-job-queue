@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -231,7 +232,7 @@ func (s *ProfileStore) CatalogFiltered(offset, limit int, query string, filter P
 	if offset < 0 || limit < 1 || limit > 100 {
 		return wire.Catalog{}, fmt.Errorf("Invalid workload profile page")
 	}
-	if len([]rune(query)) > 120 || !profilePrintable(query) {
+	if len([]rune(query)) > policy.MaxSearchLength || !profilePrintable(query) {
 		return wire.Catalog{}, fmt.Errorf("Invalid workload profile search")
 	}
 	if e := filter.validate(); e != nil {
@@ -345,7 +346,7 @@ func (s *ProfileStore) Inspect(id, machine string, options ProfileDetailOptions)
 			return wire.Detail{}, fmt.Errorf("Choose a workload or search group members separately")
 		}
 	}
-	if options.MemberOffset < 0 || options.MemberLimit < 1 || options.MemberLimit > 256 || len([]rune(options.MemberQuery)) > 120 || !profilePrintable(options.MemberQuery) {
+	if options.MemberOffset < 0 || options.MemberLimit < 1 || options.MemberLimit > 256 || len([]rune(options.MemberQuery)) > policy.MaxSearchLength || !profilePrintable(options.MemberQuery) {
 		return wire.Detail{}, fmt.Errorf("Invalid group member page or search")
 	}
 	if s.empty {
@@ -588,20 +589,20 @@ func profileEditable(c profileSQL, id string) (Object, *profileGroup, error) {
 	return profile, group, nil
 }
 func (s *ProfileStore) Edit(id string, revision int, label string, memoryFloor, cpuFloor any) error {
-	if _, e := profileText(label, "profile label", false, 120, false); e != nil {
+	if _, e := profileText(label, "profile label", false, policy.MaxLabelLength, false); e != nil {
 		return e
 	}
 	if memoryFloor != nil {
 		n, ok := integer(memoryFloor)
-		if !ok || n <= 0 || n > 1<<50 {
-			return fmt.Errorf("Minimum memory must be a positive integer no greater than 2^50 bytes")
+		if !ok || n <= 0 || n > policy.MaxMemoryFloorBytes {
+			return fmt.Errorf("Minimum memory must be a positive integer no greater than %s", policy.MemoryWords(policy.MaxMemoryFloorBytes))
 		}
 		memoryFloor = n
 	}
 	if cpuFloor != nil {
 		n, e := profileNumber(cpuFloor, "minimumCpuCores")
-		if e != nil || n <= 0 || n > 1024 {
-			return fmt.Errorf("Minimum CPU must be greater than zero and no greater than 1024 cores")
+		if e != nil || n <= 0 || n > policy.MaxCPUFloorCores {
+			return fmt.Errorf("Minimum CPU must be greater than zero and no greater than %d cores", policy.MaxCPUFloorCores)
 		}
 		cpuFloor = n
 	}

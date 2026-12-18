@@ -1,21 +1,15 @@
 import { profileCatalogSchema, profileDetailSchema } from "./schema.mjs";
-import { byId, el, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet, estimateBasis } from "./ui.js";
+import { byId, el, toneClass, button, bytes, cores, memoryMinimum, cpuMinimum, plural, capitalized, dateTime, day, durationText, chip, featureChip, card, emptyState, facts, confirmSheet, estimateBasis } from "./ui.js";
 
 const gib = 1073741824;
 const PAGE = 100;
 const toolNames = { javascript: "JavaScript", gmake: "GNU make" };
 const when = (value) => dateTime(value * 1000);
 
-// The Mac app's line about whether the resource controller has these corrections.
-function controllerMessage({ controllerAppliedRevision: applied, controllerStatus: status, revision }) {
-  if (applied !== null && applied >= revision) return "Controller has applied these corrections.";
-  if (status && status !== "applied") return `Controller: ${status}. Corrections take effect on its next fresh pass. Active jobs continue.`;
-  return "Waiting for the controller to apply these corrections. Active jobs continue.";
-}
 const message = (error) => error instanceof Error ? error.message : "The learning request could not be completed.";
 
-function confidenceWord(value = "unknown") {
-  return el("span", { class: value === "high" ? "green" : value === "low" ? "orange" : "secondary", text: `${capitalized(value)} confidence` });
+function confidenceWord(profile) {
+  return el("span", { class: toneClass(profile.confidenceTone) || "secondary", text: profile.confidenceText });
 }
 
 // Project, tool and operation, then each parameter that changes the cost.
@@ -80,8 +74,9 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     const key = `${item.kind}:${item.id}`;
     if (picked.has(key)) picked.delete(key);
     else {
-      if (picked.size >= 32) { fail("Select at most 32 groups or workloads per merge."); return; }
-      if (pickedRevision !== null && pickedRevision !== revision) { fail("Learning changed. Clear the selection, reload and review the items again."); return; }
+      const rules = (state.catalog ?? state.detail).rules;
+      if (picked.size >= rules.maxSelection) { fail(rules.tooMany); return; }
+      if (pickedRevision !== null && pickedRevision !== revision) { fail(rules.selectionStale); return; }
       picked.set(key, item);
       pickedRevision = revision;
     }
@@ -100,7 +95,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
   function groupRow(profile) {
     const open = button(profile.label, () => navigate(`#learning/${profile.id}`), { class: "row-open" });
     return el("li", { class: "row" },
-      el("div", { class: "row-main" }, el("h3", {}, open), el("p", { class: "row-detail" }, confidenceWord(profile.confidence)), tags(profile),
+      el("div", { class: "row-main" }, el("h3", {}, open), el("p", { class: "row-detail" }, confidenceWord(profile)), tags(profile),
         el("p", { class: "row-detail", text: `${plural(profile.successCount, "run")} · ${profile.incompleteCount} incomplete · peak ${bytes(profile.peakMemoryBytes)} · ${cores(profile.peakCpuCores)}${profile.lastRunAt === null ? "" : ` · last run ${day(profile.lastRunAt * 1000)}`}` })),
       el("div", { class: "row-actions" }, mergeToggle({ kind: "group", id: profile.id, label: profile.label, group: profile.id }, state.catalog.revision)));
   }
@@ -130,6 +125,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       }
       state.catalog = data;
       showProjects(data.projects ?? []);
+      byId("profiles-query").maxLength = data.rules.maxSearchLength;
       byId("profiles-count").textContent = data.profiles.length ? `${data.offset + 1}–${data.offset + data.profiles.length} of ${data.total}` : "No learned workloads";
       byId("profiles-list").replaceChildren(...(data.profiles.length ? data.profiles.map(groupRow) : [el("li", {}, filtered()
         ? emptyState("No matching groups", "Clear a filter or the search to see more groups.")
@@ -170,7 +166,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     const result = card("Workloads", plural(page?.total ?? data.members.length, "workload"),
       search && el("form", { id: "member-search", onsubmit: (event) => { event.preventDefault(); void loadMembers(byId("member-query").value.trim().normalize("NFC"), 0); } },
         el("label", { htmlFor: "member-query", text: "Find a workload in this group" }),
-        el("div", { class: "search-row" }, el("input", { id: "member-query", type: "search", maxLength: 120, value: page.query, autocomplete: "off" }), el("button", { type: "submit", text: "Search" }))),
+        el("div", { class: "search-row" }, el("input", { id: "member-query", type: "search", maxLength: data.rules.maxSearchLength, value: page.query, autocomplete: "off" }), el("button", { type: "submit", text: "Search" }))),
       el("ul", { class: "rows", role: "list" }, ...rows),
       !data.members.length && el("p", { class: "secondary", text: "No workload matches this search." }),
       search && el("div", { class: "pager" },
@@ -208,21 +204,25 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       const input = el("input", { id, ...props, value });
       return [input, el("div", { class: "field" }, el("label", { htmlFor: id, text: label }), input)];
     };
-    const [name, nameField] = field("Name", "profile-label", profile.label, { required: true, maxLength: 120, autocomplete: "off" });
-    const [memory, memoryField] = field("Minimum RAM (GiB)", "profile-memory", memoryText, { type: "number", min: "0", max: String(2 ** 50 / gib), step: "any", inputMode: "decimal", placeholder: "Automatic" });
-    const [cpu, cpuField] = field("Minimum CPU (cores)", "profile-cpu", cpuText, { type: "number", min: "0", max: "1024", step: "any", inputMode: "decimal", placeholder: "Automatic" });
+    const [name, nameField] = field("Name", "profile-label", profile.label, { required: true, maxLength: data.rules.maxLabelLength, autocomplete: "off" });
+    const [memory, memoryField] = field("Minimum RAM (GiB)", "profile-memory", memoryText, { type: "number", min: "0", max: String(data.rules.maxMemoryBytes / gib), step: "any", inputMode: "decimal", placeholder: "Automatic" });
+    const [cpu, cpuField] = field("Minimum CPU (cores)", "profile-cpu", cpuText, { type: "number", min: "0", max: String(data.rules.maxCpuCores), step: "any", inputMode: "decimal", placeholder: "Automatic" });
     name.addEventListener("input", () => name.setCustomValidity(""));
     const submit = (event) => {
       event.preventDefault();
       const label = name.value.trim();
-      if (!label) { name.setCustomValidity("Enter a group name."); name.reportValidity(); return; }
+      const rules = data.rules;
+      if (!label) { name.setCustomValidity(rules.labelInvalid); name.reportValidity(); return; }
       // An untouched field sends the stored minimum exactly, without a round trip through its text.
       const memoryFloorBytes = memory.value === memoryText ? profile.memoryFloorBytes : memory.value === "" ? null : Math.ceil(Number(memory.value) * gib);
       const cpuFloorCores = cpu.value === cpuText ? profile.cpuFloorCores : cpu.value === "" ? null : Number(cpu.value);
-      if (memoryFloorBytes !== null && (!Number.isSafeInteger(memoryFloorBytes) || memoryFloorBytes <= 0 || memoryFloorBytes > 2 ** 50) || cpuFloorCores !== null && (!Number.isFinite(cpuFloorCores) || cpuFloorCores <= 0 || cpuFloorCores > 1024)) {
-        fail("Enter positive minimums within the shown limits, or leave them blank for automatic."); return;
-      }
-      void mutate("edit", { label, memoryFloorBytes, cpuFloorCores }, "Workload corrections saved.");
+      // The controller's sentences say which limit failed.
+      const invalid = memoryFloorBytes !== null && !(memoryFloorBytes > 0) ? rules.memoryNumberInvalid
+        : memoryFloorBytes !== null && !(memoryFloorBytes <= rules.maxMemoryBytes) ? rules.memoryInvalid
+          : cpuFloorCores !== null && !(cpuFloorCores > 0) ? rules.cpuNumberInvalid
+            : cpuFloorCores !== null && !(cpuFloorCores <= rules.maxCpuCores) ? rules.cpuInvalid : "";
+      if (invalid) { fail(invalid); return; }
+      void mutate("edit", { label, memoryFloorBytes, cpuFloorCores });
     };
     return card("Corrections", "", el("form", { id: "profile-edit-form", onsubmit: submit, oninput: () => { state.dirty = true; fail(); } },
       nameField, memoryField, cpuField,
@@ -243,9 +243,9 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       el("div", { class: "button-row" }, button("‹ Learning", () => navigate("#learning"), { class: "link" }),
         group && group.id !== profile.id && button(`Back to ${group.label}`, () => navigate(`#learning/${group.id}`), { class: "link" })),
       heading,
-      el("p", {}, confidenceWord(profile.confidence), ` · ${plural(profile.memberCount, "workload")} · ${plural(profile.variantCount, "variant")}`),
+      el("p", {}, confidenceWord(profile), ` · ${plural(profile.memberCount, "workload")} · ${plural(profile.variantCount, "variant")}`),
       tags(profile),
-      el("p", { id: "profiles-controller", class: "secondary", role: "status", text: controllerMessage(data) }),
+      el("p", { id: "profiles-controller", class: "secondary", role: "status", text: data.controllerText }),
       card("Estimate on this Mac", "",
         prediction ? el("p", { text: `${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)}${prediction.durationSeconds === null ? "" : ` · about ${durationText(prediction.durationSeconds)}`}` }) : el("p", { class: "secondary", text: "No estimate until this Mac is identified. Nothing is invented meanwhile." }),
         prediction && el("p", { class: "secondary", text: estimateBasis(prediction) }),
@@ -297,7 +297,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     return state.dirty;
   }
 
-  async function mutate(action, payload, done, id = state.detail?.profile.id, revision = state.detail?.revision) {
+  async function mutate(action, payload, id = state.detail?.profile.id, revision = state.detail?.revision) {
     if (blocked()) return;
     state.busy = true; fail(); controls();
     try {
@@ -311,7 +311,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
       byId("profile-detail").hidden = false;
       renderDetail(data);
       moved(`#learning/${data.profile.id}`);
-      announce(done);
+      announce(data.message);
       byId("profile-name").focus();
     } catch (failure) {
       fail(`Could not confirm the correction. ${message(failure)} Reload to check whether it was applied before retrying. Your edits are preserved.`);
@@ -323,7 +323,7 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     const { profile: { id }, revision } = state.detail;
     if (await confirmSheet({ title: "Split this workload out?", action: "Split",
       copy: `Move ‘${member.label}’ to its own group with all of its variants and runs. It stays out of automatic grouping, and active jobs continue.` })) {
-      void mutate("split", { family: member.family }, "Workload ungrouped. Its measurements are preserved and it stays out of automatic grouping.", id, revision);
+      void mutate("split", { family: member.family }, id, revision);
     }
   }
 
@@ -332,12 +332,12 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     const { profile: { id }, revision } = state.detail;
     if (await confirmSheet({ title: "Reset measured runs?", action: "Reset", destructive: true,
       copy: "Remove this group's measured runs and return it to cautious first-run estimates. Its name, grouping and minimums stay, and active jobs continue." })) {
-      void mutate("reset", { confirm: true }, "Measurements reset. Naming, grouping and minimum reservations are preserved.", id, revision);
+      void mutate("reset", { confirm: true }, id, revision);
     }
   }
 
   async function merge() {
-    if (blocked() || draftBlocks("Save your correction draft before merging the selection.")) return;
+    if (blocked() || draftBlocks((state.catalog ?? state.detail).rules.draftUnsaved)) return;
     const items = Array.from(picked.values());
     const revision = pickedRevision;
     const targets = items.filter((item) => item.kind === "group");
@@ -352,14 +352,14 @@ export function setupProfiles({ request, post, announce, show, queueBusy, naviga
     describe();
     const moving = items.filter((item) => !movesWithItsGroup(item));
     const accepted = await confirmSheet({ title: `Merge ${plural(moving.length, "item")}?`, action: "Merge", ready: targets.length > 0,
-      copy: targets.length ? "" : "Add the group to keep to the selection first.",
+      copy: targets.length ? "" : (state.catalog ?? state.detail).rules.needDestination,
       body: targets.length ? [el("label", { htmlFor: "merge-keep", text: "Keep" }), keep, effect, list] : [] });
     if (!accepted) return;
     const id = keep.value;
     const profileIds = items.filter((item) => item.kind === "group" && item.id !== id).map((item) => item.id);
     const families = moving.filter((item) => item.kind === "workload").map((item) => item.id);
-    if (!profileIds.length && !families.length) { fail("Select another group or workload for this destination."); return; }
-    void mutate("combine", { profileIds, families }, "Selected groups and workloads merged. History and minimum reservations are preserved.", id, revision);
+    if (!profileIds.length && !families.length) { fail((state.catalog ?? state.detail).rules.needOther); return; }
+    void mutate("combine", { profileIds, families }, id, revision);
   }
 
   // As in the Mac app, Reload Group discards an unsaved correction without asking.
