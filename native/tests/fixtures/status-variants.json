@@ -50,6 +50,7 @@
         "list": "running",
         "logPath": "/example/state/logs/1.log",
         "phase": "Running",
+        "phaseText": "",
         "priority": 0,
         "project": "Example",
         "queuePosition": null,
@@ -57,8 +58,20 @@
         "state": "running",
         "statusWord": "Running",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "Example"
+          },
+          {
+            "accent": false,
+            "text": "main"
+          }
+        ],
         "title": "Fixture validation",
-        "tone": "positive"
+        "tone": "positive",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -106,6 +119,7 @@
         "list": "waiting",
         "logPath": "/example/state/logs/2.log",
         "phase": "Queued",
+        "phaseText": "",
         "priority": 5,
         "project": "Example",
         "queuePosition": 1,
@@ -113,8 +127,20 @@
         "state": "queued",
         "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "Example"
+          },
+          {
+            "accent": false,
+            "text": "main"
+          }
+        ],
         "title": "Fixture validation",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "for a free slot",
+        "waitInline": true
       },
       {
         "actions": {
@@ -162,6 +188,7 @@
         "list": "waiting",
         "logPath": "/example/state/logs/3.log",
         "phase": "Queued",
+        "phaseText": "",
         "priority": 2,
         "project": "project",
         "queuePosition": 2,
@@ -169,8 +196,16 @@
         "state": "queued",
         "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "project"
+          }
+        ],
         "title": "Validation batch",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "for a free slot",
+        "waitInline": true
       }
     ],
     "lanes": [
@@ -304,6 +339,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
@@ -365,6 +405,7 @@
         "list": "running",
         "logPath": "/example/state/logs/4.log",
         "phase": "Paused",
+        "phaseText": "",
         "priority": -3,
         "project": "project",
         "queuePosition": null,
@@ -372,8 +413,16 @@
         "state": "paused",
         "statusWord": "Paused",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "project"
+          }
+        ],
         "title": "Validation batch",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -424,6 +473,7 @@
         "list": "waiting",
         "logPath": "/example/state/logs/5.log",
         "phase": "Stashed",
+        "phaseText": "",
         "priority": 0,
         "project": "project",
         "queuePosition": null,
@@ -431,8 +481,16 @@
         "state": "stashed",
         "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "project"
+          }
+        ],
         "title": "Validation batch",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "for a free slot",
+        "waitInline": true
       },
       {
         "actions": {
@@ -484,6 +542,7 @@
         "list": "finished",
         "logPath": "/example/state/logs/2.log",
         "phase": "Done",
+        "phaseText": "",
         "priority": 0,
         "project": "project",
         "queuePosition": null,
@@ -491,8 +550,16 @@
         "state": "done",
         "statusWord": "Failed (exit 125)",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "project"
+          }
+        ],
         "title": "Validation batch",
-        "tone": "critical"
+        "tone": "critical",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -544,6 +611,7 @@
         "list": "finished",
         "logPath": "/example/state/logs/1.log",
         "phase": "Done",
+        "phaseText": "",
         "priority": 0,
         "project": "project",
         "queuePosition": null,
@@ -551,8 +619,16 @@
         "state": "done",
         "statusWord": "Killed (exit 137)",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "project"
+          }
+        ],
         "title": "Validation batch",
-        "tone": "critical"
+        "tone": "critical",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -604,6 +680,7 @@
         "list": "finished",
         "logPath": "/example/state/logs/3.log",
         "phase": "Done",
+        "phaseText": "",
         "priority": 0,
         "project": "project",
         "queuePosition": null,
@@ -611,8 +688,16 @@
         "state": "done",
         "statusWord": "Succeeded",
         "submittedAt": null,
+        "tags": [
+          {
+            "accent": false,
+            "text": "project"
+          }
+        ],
         "title": "Line break \u003cb\u003e\u0026\u003c/b\u003e",
-        "tone": "neutral"
+        "tone": "neutral",
+        "waitDetail": "",
+        "waitInline": false
       }
     ],
     "lanes": [
@@ -746,6 +831,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
@@ -807,6 +897,7 @@
         "list": "running",
         "logPath": "/example/state/logs/1.log",
         "phase": "Running",
+        "phaseText": "",
         "priority": 0,
         "project": "Example",
         "queuePosition": null,
@@ -814,8 +905,20 @@
         "state": "running",
         "statusWord": "Running",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "Example"
+          },
+          {
+            "accent": false,
+            "text": "main"
+          }
+        ],
         "title": "Fixture validation",
-        "tone": "positive"
+        "tone": "positive",
+        "waitDetail": "",
+        "waitInline": false
       }
     ],
     "lanes": [
@@ -949,6 +1052,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
@@ -1092,6 +1200,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
@@ -1150,6 +1263,7 @@
         "list": "waiting",
         "logPath": "/example/state/logs/2.log",
         "phase": "Queued",
+        "phaseText": "",
         "priority": 0,
         "project": "Example",
         "queuePosition": 1,
@@ -1173,8 +1287,20 @@
         "state": "queued",
         "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "Example"
+          },
+          {
+            "accent": false,
+            "text": "main"
+          }
+        ],
         "title": "Fixture validation",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "Within the parallel job limit",
+        "waitInline": false
       }
     ],
     "lanes": [
@@ -1311,6 +1437,11 @@
         "engaged": false,
         "reason": "Swap is calm"
       },
+      "brakeState": {
+        "detail": "The swap brake only holds back the extra jobs Adaptive adds.",
+        "tone": "neutral",
+        "word": "Off in Fixed"
+      },
       "floorOverHeadroom": false,
       "headroom": {
         "cpuLabel": "Headroom 10%",
@@ -1334,6 +1465,10 @@
       },
       "mode": "fixed",
       "notes": [],
+      "pressure": {
+        "tone": "caution",
+        "word": "Pressure high"
+      },
       "reason": "Fixture resource controller",
       "summary": "Fixed · Resource monitoring active",
       "updatedAt": "2026-10-19T10:00:00Z"
@@ -1473,6 +1608,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
@@ -1540,6 +1680,7 @@
         "ownerAlive": true,
         "ownerPid": 4242,
         "phase": "Held",
+        "phaseText": "",
         "position": null,
         "priority": 0,
         "project": "",
@@ -1551,8 +1692,20 @@
         "state": "held",
         "statusWord": "Leased",
         "submittedAt": "2026-10-29T09:59:00Z",
+        "tags": [
+          {
+            "accent": false,
+            "text": "qa"
+          },
+          {
+            "accent": false,
+            "text": "Lease"
+          }
+        ],
         "title": "QA session",
-        "tone": "positive"
+        "tone": "positive",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -1608,6 +1761,7 @@
         "ownerAlive": false,
         "ownerPid": 4242,
         "phase": "Lane reservation exceeds this machine's budget",
+        "phaseText": "Lane reservation exceeds this machine's budget",
         "position": 1,
         "priority": 0,
         "project": "",
@@ -1619,8 +1773,20 @@
         "state": "queued",
         "statusWord": "Waiting",
         "submittedAt": "2026-10-29T09:59:00Z",
+        "tags": [
+          {
+            "accent": false,
+            "text": "qa"
+          },
+          {
+            "accent": false,
+            "text": "Lease"
+          }
+        ],
         "title": "QA session",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "Lane reservation exceeds this machine's budget",
+        "waitInline": false
       },
       {
         "actions": {
@@ -1676,6 +1842,7 @@
         "ownerAlive": null,
         "ownerPid": null,
         "phase": "Waiting for lane capacity",
+        "phaseText": "Waiting for lane capacity",
         "position": 2,
         "priority": 0,
         "project": "",
@@ -1687,8 +1854,20 @@
         "state": "queued",
         "statusWord": "Waiting",
         "submittedAt": "2026-10-29T09:59:00Z",
+        "tags": [
+          {
+            "accent": false,
+            "text": "qa"
+          },
+          {
+            "accent": false,
+            "text": "Lease"
+          }
+        ],
         "title": "QA session",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "for lane capacity",
+        "waitInline": true
       },
       {
         "actions": {
@@ -1748,6 +1927,7 @@
         "ownerAlive": true,
         "ownerPid": 4242,
         "phase": "Released (released)",
+        "phaseText": "Released (released)",
         "position": null,
         "priority": 0,
         "project": "",
@@ -1759,8 +1939,20 @@
         "state": "released",
         "statusWord": "Released",
         "submittedAt": "2026-10-29T09:59:00Z",
+        "tags": [
+          {
+            "accent": false,
+            "text": "qa"
+          },
+          {
+            "accent": false,
+            "text": "Lease"
+          }
+        ],
         "title": "QA session",
-        "tone": "neutral"
+        "tone": "neutral",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -1820,6 +2012,7 @@
         "ownerAlive": true,
         "ownerPid": 4242,
         "phase": "Dropped (owner exited)",
+        "phaseText": "Dropped (owner exited)",
         "position": null,
         "priority": 0,
         "project": "",
@@ -1831,8 +2024,20 @@
         "state": "dropped",
         "statusWord": "Dropped",
         "submittedAt": "2026-10-29T09:59:00Z",
+        "tags": [
+          {
+            "accent": false,
+            "text": "qa"
+          },
+          {
+            "accent": false,
+            "text": "Lease"
+          }
+        ],
         "title": "QA session",
-        "tone": "neutral"
+        "tone": "neutral",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -1892,6 +2097,7 @@
         "ownerAlive": true,
         "ownerPid": 4242,
         "phase": "Expired (ttl expired)",
+        "phaseText": "Expired (ttl expired)",
         "position": null,
         "priority": 0,
         "project": "",
@@ -1903,8 +2109,20 @@
         "state": "expired",
         "statusWord": "Expired",
         "submittedAt": "2026-10-29T09:59:00Z",
+        "tags": [
+          {
+            "accent": false,
+            "text": "qa"
+          },
+          {
+            "accent": false,
+            "text": "Lease"
+          }
+        ],
         "title": "QA session",
-        "tone": "neutral"
+        "tone": "neutral",
+        "waitDetail": "",
+        "waitInline": false
       }
     ],
     "lanes": [
@@ -2074,6 +2292,11 @@
         "engaged": true,
         "reason": "Paused extra jobs: the Mac is swapping"
       },
+      "brakeState": {
+        "detail": "Paused extra jobs: the Mac is swapping",
+        "tone": "caution",
+        "word": "Holding extra jobs"
+      },
       "floorOverHeadroom": true,
       "headroom": {
         "cpuLabel": "Headroom 10%",
@@ -2112,6 +2335,10 @@
         "cpuIdleShare": 0.6875,
         "memoryFreeBytes": 4294967296,
         "memoryFreeShare": 0.25
+      },
+      "pressure": {
+        "tone": "caution",
+        "word": "Pressure high"
       },
       "reason": "Fixture resource controller",
       "summary": "Adaptive · Resource monitoring active",
@@ -2167,6 +2394,7 @@
         "list": "waiting",
         "logPath": "/example/state/logs/2.log",
         "phase": "Waiting for resource admission",
+        "phaseText": "Waiting for resource admission",
         "priority": 0,
         "project": "Example",
         "queuePosition": 1,
@@ -2186,8 +2414,20 @@
         "state": "queued",
         "statusWord": "Waiting",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "Example"
+          },
+          {
+            "accent": false,
+            "text": "main"
+          }
+        ],
         "title": "Fixture validation",
-        "tone": "caution"
+        "tone": "caution",
+        "waitDetail": "for resource admission",
+        "waitInline": true
       }
     ],
     "lanes": [
@@ -2321,6 +2561,11 @@
     "scheduler": {
       "available": true,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "headroom": {
         "cpuLabel": "Headroom 10%",
@@ -2344,6 +2589,10 @@
       },
       "mode": "adaptive",
       "notes": [],
+      "pressure": {
+        "tone": "caution",
+        "word": "Pressure high"
+      },
       "reason": "Fixture resource controller",
       "summary": "Adaptive · Resource monitoring active",
       "updatedAt": "2026-10-19T10:00:00Z"
@@ -2483,6 +2732,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
@@ -2626,6 +2880,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",
@@ -2687,6 +2946,7 @@
         "list": "running",
         "logPath": "/example/state/logs/1.log",
         "phase": "Starting, waiting for its slot",
+        "phaseText": "Starting, waiting for its slot",
         "priority": 0,
         "project": "Example",
         "queuePosition": null,
@@ -2694,8 +2954,20 @@
         "state": "running",
         "statusWord": "Running",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "Example"
+          },
+          {
+            "accent": false,
+            "text": "main"
+          }
+        ],
         "title": "Fixture validation",
-        "tone": "positive"
+        "tone": "positive",
+        "waitDetail": "",
+        "waitInline": false
       },
       {
         "actions": {
@@ -2747,6 +3019,7 @@
         "list": "finished",
         "logPath": "/example/state/logs/3.log",
         "phase": "Finishing cleanup",
+        "phaseText": "Finishing cleanup",
         "priority": 0,
         "project": "Example",
         "queuePosition": null,
@@ -2754,8 +3027,20 @@
         "state": "done",
         "statusWord": "Succeeded",
         "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+        "tags": [
+          {
+            "accent": false,
+            "text": "Example"
+          },
+          {
+            "accent": false,
+            "text": "main"
+          }
+        ],
         "title": "Fixture validation",
-        "tone": "neutral"
+        "tone": "neutral",
+        "waitDetail": "",
+        "waitInline": false
       }
     ],
     "lanes": [
@@ -2889,6 +3174,11 @@
     "scheduler": {
       "available": false,
       "brake": null,
+      "brakeState": {
+        "detail": "The resource controller has not reported the swap brake.",
+        "tone": "neutral",
+        "word": "Unknown"
+      },
       "floorOverHeadroom": false,
       "host": null,
       "mode": "fixed",

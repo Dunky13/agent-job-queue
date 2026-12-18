@@ -55,7 +55,7 @@ struct JobRowContent: View {
         } else if job.isWaiting {
             HStack(spacing: Theme.space1) {
                 Text(job.statusWord).foregroundStyle(job.color)
-                Text(job.waitDetail)
+                Text(job.waitInline ? job.waitDetail : "· \(job.waitDetail)")
                 if let prediction { Text("· est. \(resourceBytes(prediction.memoryBytes))") }
             }
         } else {

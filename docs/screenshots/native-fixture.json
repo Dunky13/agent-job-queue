@@ -47,6 +47,7 @@
       "list": "running",
       "logPath": "",
       "phase": "Running",
+      "phaseText": "",
       "priority": 0,
       "project": "example-api",
       "queuePosition": null,
@@ -54,8 +55,20 @@
       "state": "running",
       "statusWord": "Running",
       "submittedAt": "2026-10-19T07:58:04+00:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "example-api"
+        },
+        {
+          "accent": false,
+          "text": "feature/search"
+        }
+      ],
       "title": "Build API and run unit tests",
-      "tone": "positive"
+      "tone": "positive",
+      "waitDetail": "",
+      "waitInline": false
     },
     {
       "actions": {
@@ -101,6 +114,7 @@
       "list": "waiting",
       "logPath": "",
       "phase": "Queued",
+      "phaseText": "",
       "priority": 0,
       "project": "example-web",
       "queuePosition": 1,
@@ -108,8 +122,20 @@
       "state": "queued",
       "statusWord": "Waiting",
       "submittedAt": "2026-10-19T07:58:04+00:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "example-web"
+        },
+        {
+          "accent": false,
+          "text": "fix/login"
+        }
+      ],
       "title": "Run browser tests",
-      "tone": "caution"
+      "tone": "caution",
+      "waitDetail": "for a free slot",
+      "waitInline": true
     },
     {
       "actions": {
@@ -155,6 +181,7 @@
       "list": "waiting",
       "logPath": "",
       "phase": "Queued",
+      "phaseText": "",
       "priority": 0,
       "project": "example-client",
       "queuePosition": 2,
@@ -162,8 +189,20 @@
       "state": "queued",
       "statusWord": "Waiting",
       "submittedAt": "2026-10-19T07:58:04+00:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "example-client"
+        },
+        {
+          "accent": false,
+          "text": "feature/dashboard"
+        }
+      ],
       "title": "Typecheck client",
-      "tone": "caution"
+      "tone": "caution",
+      "waitDetail": "for a free slot",
+      "waitInline": true
     }
   ],
   "queue": {

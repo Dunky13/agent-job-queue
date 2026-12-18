@@ -595,7 +595,7 @@ func (s *ProfileStore) Edit(id string, revision int, label string, memoryFloor, 
 	if memoryFloor != nil {
 		n, ok := integer(memoryFloor)
 		if !ok || n <= 0 || n > policy.MaxMemoryFloorBytes {
-			return fmt.Errorf("Minimum memory must be a positive integer no greater than %d bytes", int64(policy.MaxMemoryFloorBytes))
+			return fmt.Errorf("Minimum memory must be a positive integer no greater than %s", policy.MemoryWords(policy.MaxMemoryFloorBytes))
 		}
 		memoryFloor = n
 	}

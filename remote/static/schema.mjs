@@ -40,12 +40,18 @@ const leaseMetaSchema = z.object({}).catchall(z.string().max(512)).refine((meta)
   Object.keys(meta).length <= 8 && Object.keys(meta).every((key) => /^[a-z][a-z0-9_]{0,31}$/.test(key)));
 // The words, tones and action states the controller computes; the dashboard renders them as they are.
 const toneSchema = z.literal(["neutral", "positive", "caution", "critical"]);
-const actionSchema = z.object({
+const actionBase = z.object({
   visible: z.boolean(), enabled: z.boolean(), reason: z.string().max(4096).optional(),
   confirm: z.object({ action: z.string().min(1), body: z.string().min(1), decline: z.string().min(1), title: z.string().min(1) }).optional(),
 });
+// A refused action always says why.
+const refused = (action) => action.enabled || Boolean(action.reason);
+const actionSchema = actionBase.refine(refused);
+// Start and Cancel always carry their confirmation, so a sheet opened before the job changed keeps its words.
+const jobActionsSchema = z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, start: actionSchema })
+  .refine((actions) => Boolean(actions.cancel.confirm && actions.start.confirm));
 const choicesSchema = (value) => z.array(z.object({ enabled: z.boolean(), label: z.string().min(1), value })).min(1).max(16);
-const choiceActionSchema = (value) => actionSchema.extend({ choices: choicesSchema(value) });
+const choiceActionSchema = (value) => actionBase.extend({ choices: choicesSchema(value) }).refine(refused);
 // Lane and lease fields are optional: daemons that predate plugin lanes omit them.
 export const jobSchema = z.object({
   id: integer.nonnegative(), state: z.string().min(1), title: z.string(),
@@ -53,11 +59,12 @@ export const jobSchema = z.object({
   executable: z.string(), priority: integer, queuePosition: integer.positive().nullable(),
   submittedAt: timestamp.nullable(), startedAt: timestamp.nullable(),
   finishedAt: timestamp.nullable(), exitCode: integer.nullable(),
-  logPath: z.string(), canReorder: z.boolean(), canStart: z.boolean(),
-  canCancel: z.boolean(), phase: z.string(),
+  logPath: z.string(), phase: z.string(), phaseText: z.string(),
+  tags: z.array(z.object({ accent: z.boolean(), text: z.string().min(1) })).max(64),
+  waitDetail: z.string(), waitInline: z.boolean(),
   statusWord: z.string().min(1), tone: toneSchema, icon: z.literal(["running", "paused", "waiting", "failed", "succeeded", "stopped"]),
   list: z.literal(["running", "waiting", "finished"]),
-  actions: z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, start: actionSchema }),
+  actions: jobActionsSchema,
   resources: resourcesSchema.optional(),
   lane: laneNameSchema.optional(), kind: z.literal(["command", "lease"]).optional(),
   label: z.string().optional(),
@@ -83,7 +90,7 @@ const hogSchema = z.object({
   processes: integer.positive(), suggestion: z.string().max(256).optional(),
 });
 export const queueActionsSchema = z.object({
-  drain: choiceActionSchema(integer).extend({ effect: z.string().min(1) }), limit: choiceActionSchema(integer),
+  drain: actionBase.extend({ choices: choicesSchema(integer), effect: z.string().min(1) }).refine(refused), limit: choiceActionSchema(integer),
   resume: actionSchema, scheduling: choiceActionSchema(schedulingModeSchema), undrain: actionSchema,
 });
 export const snapshotSchema = z.object({
@@ -108,10 +115,12 @@ export const snapshotSchema = z.object({
     floorOverHeadroom: z.boolean().optional(),
     overHeadroom: z.literal(["memory", "cpu", "both"]).optional(),
     headroom: z.object({ cpuLabel: z.string().min(1), cpuShare: nonnegative, memoryLabel: z.string().min(1), memoryShare: nonnegative }).optional(),
+    brakeState: z.object({ detail: z.string(), tone: toneSchema, word: z.string().min(1) }),
+    pressure: z.object({ tone: toneSchema, word: z.string().min(1) }).optional(),
     notes: z.array(z.object({ detail: z.string(), text: z.string().min(1) })).max(8),
     overHeadroomText: z.string().max(4096).optional(),
     overHeadroomValues: z.object({ cpuIdleShare: z.number(), memoryFreeBytes: integer.nonnegative(), memoryFreeShare: z.number() }).optional(), summary: z.string().min(1).max(256),
-  }).optional(),
+  }).refine((scheduler) => (scheduler.overHeadroomText === undefined) === (scheduler.overHeadroomValues === undefined)).optional(),
   lanes: z.array(laneSchema).max(512).optional(),
   plugins: z.array(pluginSchema).max(64).optional(),
 }).refine((snapshot) => new Set(snapshot.jobs.map((job) => job.id)).size === snapshot.jobs.length);

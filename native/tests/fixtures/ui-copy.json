@@ -29,7 +29,7 @@
   ],
   "queue": ["Run next", "Start now", "Cancel", "Show fewer"],
   "system": [
-    "Resources", "Scheduler now", "Swap brake", "Holding extra jobs", "Not needed", "Off in Fixed",
+    "Resources", "Scheduler now", "Swap brake",
     "Queue advice", "From the last 7 days at the current limit", "Advice only; nothing changes by itself.",
     "Using the most", "Listed while the Mac is short of memory or CPU", "Nothing to point at", "No single app stands out",
     "Parallel jobs", "Always allowed to run", "Limit", "That many jobs may always run, whatever the Mac has free. Lowering it lets active jobs finish.",

@@ -182,7 +182,7 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			return nil, errors.New("Unknown fixture queue action")
 		}
 	}
-	return map[string]any{"message": message}, nil
+	return plainObject(wire.Result{Message: message})
 }
 
 // reorder moves a waiting job to the front or end of the fixture's one lane

@@ -193,13 +193,52 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     var overHeadroomValues: OverHeadroomValues? = nil
     /// What the capacity meters mark as kept free; nil while the host is unmeasured.
     var headroom: SchedulerHeadroom? = nil
+    /// The swap brake in words, and the memory pressure as a word in its tone.
+    var brakeState: SchedulerBrakeState? = nil
+    var pressure: SchedulerPressure? = nil
     /// The mode and whether the resource monitoring is active.
     var summary: String = ""
+    enum CodingKeys: String, CodingKey {
+        case mode, available, reason, updatedAt, host, hogs, brake, floorOverHeadroom, overHeadroom, notes
+        case overHeadroomText, overHeadroomValues, headroom, brakeState, pressure, summary
+    }
+    /// The over-headroom template and its numbers come together; one without the other is not understood.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try values.decode(SchedulingMode.self, forKey: .mode)
+        available = try values.decode(Bool.self, forKey: .available)
+        reason = try values.decode(String.self, forKey: .reason)
+        updatedAt = try values.decodeIfPresent(String.self, forKey: .updatedAt)
+        host = try values.decodeIfPresent(HostResources.self, forKey: .host)
+        hogs = try values.decodeIfPresent([ResourceHog].self, forKey: .hogs)
+        brake = try values.decodeIfPresent(QueueBrake.self, forKey: .brake)
+        floorOverHeadroom = try values.decodeIfPresent(Bool.self, forKey: .floorOverHeadroom)
+        overHeadroom = try values.decodeIfPresent(OverHeadroom.self, forKey: .overHeadroom)
+        notes = try values.decode([SchedulerNote].self, forKey: .notes)
+        overHeadroomText = try values.decodeIfPresent(String.self, forKey: .overHeadroomText)
+        overHeadroomValues = try values.decodeIfPresent(OverHeadroomValues.self, forKey: .overHeadroomValues)
+        guard (overHeadroomText == nil) == (overHeadroomValues == nil) else {
+            throw DecodingError.dataCorruptedError(forKey: .overHeadroomValues, in: values, debugDescription: "The over-headroom notice and its numbers come together")
+        }
+        headroom = try values.decodeIfPresent(SchedulerHeadroom.self, forKey: .headroom)
+        brakeState = try values.decodeIfPresent(SchedulerBrakeState.self, forKey: .brakeState)
+        pressure = try values.decodeIfPresent(SchedulerPressure.self, forKey: .pressure)
+        summary = try values.decode(String.self, forKey: .summary)
+    }
+    init(mode: SchedulingMode, available: Bool, reason: String, updatedAt: String?, host: HostResources?, hogs: [ResourceHog]? = nil,
+         brake: QueueBrake? = nil, floorOverHeadroom: Bool? = nil, overHeadroom: OverHeadroom? = nil, notes: [SchedulerNote] = [],
+         overHeadroomText: String? = nil, overHeadroomValues: OverHeadroomValues? = nil, headroom: SchedulerHeadroom? = nil,
+         brakeState: SchedulerBrakeState? = nil, pressure: SchedulerPressure? = nil, summary: String = "") {
+        self.mode = mode; self.available = available; self.reason = reason; self.updatedAt = updatedAt; self.host = host; self.hogs = hogs
+        self.brake = brake; self.floorOverHeadroom = floorOverHeadroom; self.overHeadroom = overHeadroom; self.notes = notes
+        self.overHeadroomText = overHeadroomText; self.overHeadroomValues = overHeadroomValues; self.headroom = headroom
+        self.brakeState = brakeState; self.pressure = pressure; self.summary = summary
+    }
     static func == (lhs: QueueScheduler, rhs: QueueScheduler) -> Bool {
         // Acquisition timestamps do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
             && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom && lhs.overHeadroom == rhs.overHeadroom
-            && lhs.hogs == rhs.hogs && lhs.notes == rhs.notes && lhs.headroom == rhs.headroom && lhs.overHeadroomText == rhs.overHeadroomText && lhs.overHeadroomValues == rhs.overHeadroomValues && lhs.summary == rhs.summary
+            && lhs.hogs == rhs.hogs && lhs.notes == rhs.notes && lhs.headroom == rhs.headroom && lhs.brakeState == rhs.brakeState && lhs.pressure == rhs.pressure && lhs.overHeadroomText == rhs.overHeadroomText && lhs.overHeadroomValues == rhs.overHeadroomValues && lhs.summary == rhs.summary
     }
 }
 
@@ -263,6 +302,17 @@ extension QueueScheduler {
             .replacingOccurrences(of: "{memoryFreeShare}", with: percent(values.memoryFreeShare))
             .replacingOccurrences(of: "{cpuIdleShare}", with: percent(values.cpuIdleShare))
     }
+}
+
+struct SchedulerBrakeState: Codable, Sendable, Equatable {
+    let detail: String
+    let tone: QueueTone
+    let word: String
+}
+
+struct SchedulerPressure: Codable, Sendable, Equatable {
+    let tone: QueueTone
+    let word: String
 }
 
 struct SchedulerHeadroom: Codable, Sendable, Equatable {
@@ -357,6 +407,11 @@ func resourceCores(_ value: Double) -> String {
 func cpuLoad(_ busy: Double, of cores: Int) -> String {
     "\(busy.formatted(.number.precision(.fractionLength(1)).rounded(rule: .toNearestOrAwayFromZero)))/\(cores) cores"
 }
+struct JobTag: Codable, Sendable, Equatable {
+    let accent: Bool
+    let text: String
+}
+
 struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     let id: Int
     let state: String
@@ -373,6 +428,11 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     let exitCode: Int?
     let logPath: String
     let phase: String
+    /// The phase when it says more than the state; why a waiting job waits, and how the row is labelled.
+    var phaseText: String = ""
+    var tags: [JobTag] = []
+    var waitDetail: String = ""
+    var waitInline: Bool = false
     // The controller's word for the job, its color, and what the operator may do with it.
     let statusWord: String
     let tone: QueueTone
@@ -399,48 +459,11 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     var isWaiting: Bool { list == .waiting }
     // The daemon counts paused commands and held leases as active.
     var isRunning: Bool { list == .running }
-    var isFailed: Bool { tone == .critical }
-    var distinctPhase: String? {
-        let display = phase.replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedState = state.replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !display.isEmpty, display.caseInsensitiveCompare(normalizedState) != .orderedSame else { return nil }
-        // Sentence case: the phase is a sentence such as "waiting for memory headroom", not a title.
-        return display.prefix(1).uppercased() + display.dropFirst()
-    }
     var context: String { [project, branch].filter { !$0.isEmpty }.joined(separator: " / ") }
     /// How long the job ran, or has run so far.
     func elapsed(at now: Date = Date()) -> TimeInterval? {
         guard let start = startedAt.flatMap(parseDate) else { return nil }
         return max(0, (finishedAt.flatMap(parseDate) ?? now).timeIntervalSince(start))
-    }
-    /// Why a waiting job has not started, in the admission's words.
-    var waitReason: String? {
-        if let reason = resources?.decision?.reason, !reason.isEmpty { return reason }
-        return distinctPhase
-    }
-    /// The wait reason as it follows the word "Waiting": "for memory headroom", or "· queue paused".
-    var waitDetail: String {
-        let reason = waitReason ?? "Waiting for a free slot"
-        let lead = "waiting "
-        return reason.lowercased().hasPrefix(lead) ? String(reason.dropFirst(lead.count)) : "· \(reason)"
-    }
-    /// The labels a row shows: the learned workload group first, its operation and parameters, then where the job comes from.
-    var tags: [String] {
-        var tags: [String] = []
-        if let learning = resources?.learning {
-            tags.append(learning.label)
-            // "other" says nothing, and a label such as "Browser tests" already names its operation.
-            if let operation = learning.operation, operation != "other",
-               !learning.label.lowercased().contains(operation.replacingOccurrences(of: "-", with: " ")) { tags.append(operation) }
-            tags += learning.features ?? []
-        }
-        if !project.isEmpty { tags.append(project) }
-        if !branch.isEmpty { tags.append(branch) }
-        if let lane, lane != "default" { tags.append(lane) }
-        if isLease { tags.append("Lease") }
-        return tags
     }
     var symbol: String {
         switch icon {

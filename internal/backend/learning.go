@@ -48,7 +48,7 @@ func ValidateLearningRequest(operation string, value Object) (Object, error) {
 		if value["memoryFloorBytes"] != nil {
 			n, ok := schedulingInteger(value["memoryFloorBytes"])
 			if !ok || n <= 0 || n > policy.MaxMemoryFloorBytes {
-				return nil, fmt.Errorf("Minimum memory must be a positive integer no greater than %d bytes", int64(policy.MaxMemoryFloorBytes))
+				return nil, fmt.Errorf("Minimum memory must be a positive integer no greater than %s", policy.MemoryWords(policy.MaxMemoryFloorBytes))
 			}
 		}
 		if value["cpuFloorCores"] != nil {

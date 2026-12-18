@@ -284,7 +284,7 @@ func TestSettingsAdviceAndLearningCopy(t *testing.T) {
 		t.Errorf("%+v", detail)
 	}
 	for bytes, want := range map[int64]string{1 << 50: "1 PiB", 3 << 40: "3 TiB", 5 << 30: "5 GiB", 2 << 20: "2 MiB", 3 << 10: "3 KiB", 1: "1 byte", 1500: "1500 bytes"} {
-		if got := memoryWords(bytes); got != want {
+		if got := MemoryWords(bytes); got != want {
 			t.Errorf("%d: %q, want %q", bytes, got, want)
 		}
 	}
@@ -378,5 +378,125 @@ func TestOverHeadroomValuesStayRaw(t *testing.T) {
 	if values.MemoryFreeBytes != 1610612736 || values.MemoryFreeShare != 0.09375 || values.CPUIdleShare != 0.25 ||
 		strings.Count(template, "{memoryFree}") != 1 || strings.Count(template, "{memoryFreeShare}") != 1 || strings.Count(template, "{cpuIdleShare}") != 1 {
 		t.Errorf("%q %+v", template, values)
+	}
+}
+
+func TestBrakeStateAndPressureWords(t *testing.T) {
+	engaged := &wire.Brake{Engaged: true, Reason: "Swapping"}
+	for _, test := range []struct {
+		scheduler  wire.Scheduler
+		word, tone string
+	}{
+		{wire.Scheduler{Mode: "adaptive"}, "Unknown", wire.ToneNeutral},
+		{wire.Scheduler{Mode: "fixed", Brake: engaged}, "Off in Fixed", wire.ToneNeutral},
+		{wire.Scheduler{Mode: "adaptive", Brake: engaged}, "Holding extra jobs", wire.ToneCaution},
+		{wire.Scheduler{Mode: "adaptive", Brake: &wire.Brake{}}, "Not needed", wire.TonePositive},
+	} {
+		if got := brakeState(test.scheduler); got.Word != test.word || got.Tone != test.tone || got.Detail == "" {
+			t.Errorf("%+v: %+v", test.scheduler, got)
+		}
+	}
+	if brakeState(wire.Scheduler{Mode: "adaptive", Brake: engaged}).Detail != "Swapping" {
+		t.Error("an engaged brake says why")
+	}
+	for level, want := range map[string][2]string{"normal": {"Pressure normal", wire.TonePositive}, "warning": {"Pressure high", wire.ToneCaution},
+		"critical": {"Pressure critical", wire.ToneCritical}, "odd": {"Pressure odd", wire.ToneNeutral}} {
+		if got := pressure(level); got.Word != want[0] || got.Tone != want[1] {
+			t.Errorf("%s: %+v", level, got)
+		}
+	}
+	snapshot := wire.Snapshot{Queue: wire.Queue{Status: "running"}, Scheduler: &wire.Scheduler{Mode: "adaptive", Brake: &wire.Brake{}, Host: &wire.Host{MemoryPressure: "warning", TotalMemoryBytes: json.Number("1")}}}
+	Apply(&snapshot, wire.Settings{}, time.Now())
+	if snapshot.Scheduler.BrakeState.Word != "Not needed" || snapshot.Scheduler.Pressure.Word != "Pressure high" {
+		t.Errorf("%+v %+v", snapshot.Scheduler.BrakeState, snapshot.Scheduler.Pressure)
+	}
+	snapshot.Scheduler.Host = nil
+	Apply(&snapshot, wire.Settings{}, time.Now())
+	if snapshot.Scheduler.Pressure != nil {
+		t.Error("an unmeasured host has no pressure word")
+	}
+}
+
+func TestJobRowText(t *testing.T) {
+	decided := func(reason string) func(*wire.Job) {
+		return func(j *wire.Job) { j.Resources = &wire.Resources{Decision: &wire.Decision{Reason: reason}} }
+	}
+	phase := func(value string) func(*wire.Job) { return func(j *wire.Job) { j.Phase = value } }
+	for name, test := range map[string]struct {
+		job             wire.Job
+		phaseText, wait string
+		inline          bool
+	}{
+		"admission says waiting": {job(1, "queued", decided("Waiting for memory headroom")), "", "for memory headroom", true},
+		"admission says other":   {job(1, "queued", decided("Queue paused")), "", "Queue paused", false},
+		"phase when no decision": {job(1, "queued", phase("waiting_for_slot")), "Waiting for slot", "for slot", true},
+		"phase equal to state":   {job(1, "queued", phase("Queued")), "", "for a free slot", true},
+		"nothing says":           {job(1, "queued", nil), "", "for a free slot", true},
+		"phase with underscores": {job(1, "running", phase("starting_up")), "Starting up", "", false},
+	} {
+		got := PhaseText(test.job)
+		detail, inline := waitDetail(test.job)
+		if test.job.State != "queued" {
+			detail, inline = "", false
+		}
+		if got != test.phaseText || detail != test.wait || inline != test.inline {
+			t.Errorf("%s: %q %q %v", name, got, detail, inline)
+		}
+	}
+	snapshot := wire.Snapshot{Jobs: []wire.Job{job(1, "queued", decided("Queue paused")), job(2, "running", nil)}, Queue: wire.Queue{Status: "running"}}
+	Apply(&snapshot, wire.Settings{}, time.Now())
+	if snapshot.Jobs[0].WaitDetail != "Queue paused" || snapshot.Jobs[0].WaitInline || snapshot.Jobs[1].WaitDetail != "" {
+		t.Errorf("%+v", snapshot.Jobs)
+	}
+}
+
+func TestRowTags(t *testing.T) {
+	group := func(label, operation string, features ...string) func(*wire.Job) {
+		return func(j *wire.Job) {
+			j.Resources = &wire.Resources{Learning: &wire.Learning{Label: label, Operation: operation, Features: features}}
+		}
+	}
+	text := func(tags []wire.Tag) string {
+		out := []string{}
+		for _, tag := range tags {
+			if tag.Accent {
+				out = append(out, "*"+tag.Text)
+			} else {
+				out = append(out, tag.Text)
+			}
+		}
+		return strings.Join(out, "|")
+	}
+	withContext := func(j *wire.Job) { j.Project, j.Branch, j.Lane = "app", "main", "qa" }
+	for name, test := range map[string]struct {
+		edit func(*wire.Job)
+		want string
+	}{
+		"nothing":                         {nil, ""},
+		"context and a lane":              {withContext, "app|main|qa"},
+		"the default lane is not a tag":   {func(j *wire.Job) { j.Project, j.Lane = "app", "default" }, "app"},
+		"a learned group with parameters": {func(j *wire.Job) { group("Go build", "tests", "flag:-race")(j); j.Project = "app" }, "*Go build|tests|flag:-race|app"},
+		"an operation the label names":    {group("Browser tests", "browser-tests"), "*Browser tests"},
+		"the operation other":             {group("Mixed", "other"), "*Mixed"},
+		"a lease":                         {func(j *wire.Job) { j.Kind = "lease" }, "Lease"},
+	} {
+		if got := text(Tags(job(1, "queued", test.edit))); got != test.want {
+			t.Errorf("%s: %q, want %q", name, got, test.want)
+		}
+	}
+}
+
+// The over-headroom template names only the placeholders its values fill.
+func TestOverHeadroomTemplateUsesKnownNames(t *testing.T) {
+	host := &wire.Host{TotalMemoryBytes: json.Number("17179869184"), AvailableMemoryBytes: json.Number("1"), CPUCores: json.Number("8"), CPUBusyCores: json.Number("7")}
+	for _, over := range []string{"memory", "cpu", "both", ""} {
+		template, values := OverHeadroomText(wire.Scheduler{FloorOverHeadroom: true, OverHeadroom: over, Host: host}, 1, wire.Settings{HeadroomMemory: 10, HeadroomCPU: 10})
+		if values == nil {
+			t.Fatal("no values")
+		}
+		rest := strings.NewReplacer("{memoryFree}", "", "{memoryFreeShare}", "", "{cpuIdleShare}", "").Replace(template)
+		if strings.ContainsAny(rest, "{}") {
+			t.Errorf("%s: %q names something the values do not fill", over, template)
+		}
 	}
 }

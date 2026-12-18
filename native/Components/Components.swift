@@ -44,8 +44,8 @@ struct TagRow: View {
         let tags = job.tags
         if !tags.isEmpty {
             FlowLayout(spacing: Theme.space1) {
-                ForEach(Array(tags.enumerated()), id: \.offset) { index, tag in
-                    TagChip(text: tag, prominent: index == 0 && job.resources?.learning != nil)
+                ForEach(Array(tags.enumerated()), id: \.offset) { _, tag in
+                    TagChip(text: tag.text, prominent: tag.accent)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -100,16 +100,6 @@ struct Meter: View {
     }
 }
 
-/// The memory pressure as a word in its status colour.
-func pressureWords(_ pressure: String) -> (String, Color) {
-    switch pressure {
-    case "normal": ("Pressure normal", Theme.green)
-    case "warning": ("Pressure high", Theme.orange)
-    case "critical": ("Pressure critical", Theme.red)
-    default: ("Pressure \(pressure)", Theme.secondary)
-    }
-}
-
 /// The app using the most, as the meters' caption names it.
 func topAppText(_ hog: ResourceHog) -> String { "Using the most: \(hog.name) \(resourceBytes(hog.memoryBytes))" }
 
@@ -123,9 +113,9 @@ struct HostMeters: View {
             VStack(alignment: .leading, spacing: Theme.space1) {
                 // One row where it fits, as in the window; stacked in the panel, so nothing is cut off.
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Theme.space2) { memory(host); Spacer(minLength: Theme.space2); cpu(host) }
+                    HStack(spacing: Theme.space2) { memory(host, pressure: scheduler.pressure); Spacer(minLength: Theme.space2); cpu(host) }
                     Grid(alignment: .leading, horizontalSpacing: Theme.space2, verticalSpacing: Theme.space1) {
-                        GridRow { memory(host) }
+                        GridRow { memory(host, pressure: scheduler.pressure) }
                         GridRow { cpu(host) }
                     }
                 }
@@ -138,14 +128,14 @@ struct HostMeters: View {
         }
     }
 
-    @ViewBuilder private func memory(_ host: HostResources) -> some View {
-        let (word, color) = pressureWords(host.memoryPressure)
+    @ViewBuilder private func memory(_ host: HostResources, pressure: SchedulerPressure?) -> some View {
+        let color = pressure?.tone.color ?? Theme.secondary
         Text("Memory")
         Meter(fraction: 1 - Double(host.availableMemoryBytes) / Double(max(host.totalMemoryBytes, 1)),
               tint: color)
         HStack(spacing: 0) {
             Text("\(resourceBytes(host.availableMemoryBytes)) free")
-            if host.memoryPressure != "normal" { Text(" · \(word.lowercased())").foregroundStyle(color) }
+            if let pressure, pressure.tone != .positive { Text(" · \(pressure.word.lowercased())").foregroundStyle(color) }
         }
     }
 

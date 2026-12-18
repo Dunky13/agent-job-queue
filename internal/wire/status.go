@@ -56,7 +56,9 @@ type Queue struct {
 // StatusWord is the one word every surface shows for the job, Tone how it is
 // colored, and Actions what the operator may do with it. Icon names the glyph a
 // surface draws (running, paused, waiting, failed, succeeded or stopped), and
-// List the list the job belongs to (running, waiting or finished).
+// List the list the job belongs to (running, waiting or finished). PhaseText is the phase when it says more than the state, Tags the labels of its row, and
+// WaitDetail why a waiting job has not started: it continues the status word
+// ("for memory headroom") when WaitInline, and stands alone otherwise.
 type Job struct {
 	Actions       JobActions `json:"actions"`
 	Branch        string     `json:"branch"`
@@ -74,6 +76,7 @@ type Job struct {
 	List          string     `json:"list"`
 	LogPath       string     `json:"logPath"`
 	Phase         string     `json:"phase"`
+	PhaseText     string     `json:"phaseText"`
 	Priority      int        `json:"priority"`
 	Project       string     `json:"project"`
 	QueuePosition *int       `json:"queuePosition"`
@@ -82,8 +85,11 @@ type Job struct {
 	State         string     `json:"state"`
 	StatusWord    string     `json:"statusWord"`
 	SubmittedAt   *string    `json:"submittedAt"`
+	Tags          []Tag      `json:"tags"`
 	Title         string     `json:"title"`
 	Tone          string     `json:"tone"`
+	WaitDetail    string     `json:"waitDetail"`
+	WaitInline    bool       `json:"waitInline"`
 	*Lease
 }
 
@@ -167,9 +173,12 @@ type Prediction struct {
 // parallel limit guarantees leave less than the operator's headroom free;
 // OverHeadroom then names the resource: memory, cpu or both.
 type Scheduler struct {
-	Available         bool   `json:"available"`
-	Brake             *Brake `json:"brake"`
-	FloorOverHeadroom bool   `json:"floorOverHeadroom"`
+	Available bool   `json:"available"`
+	Brake     *Brake `json:"brake"`
+	// BrakeState is the swap brake in words; Pressure the memory pressure, as the
+	// System screens show them.
+	BrakeState        *BrakeState `json:"brakeState,omitempty"`
+	FloorOverHeadroom bool        `json:"floorOverHeadroom"`
 	// Headroom is what the capacity meters mark as kept free; it is absent while
 	// the host is unmeasured.
 	Headroom *Headroom `json:"headroom,omitempty"`
@@ -186,9 +195,29 @@ type Scheduler struct {
 	OverHeadroomText string `json:"overHeadroomText,omitempty"`
 	// OverHeadroomValues are the numbers the OverHeadroomText template names.
 	OverHeadroomValues *OverHeadroomValues `json:"overHeadroomValues,omitempty"`
+	Pressure           *Pressure           `json:"pressure,omitempty"`
 	Reason             string              `json:"reason"`
 	Summary            string              `json:"summary"`
 	UpdatedAt          *string             `json:"updatedAt"`
+}
+
+// BrakeState is the swap brake's state in plain words, with how to color it.
+type BrakeState struct {
+	Detail string `json:"detail"`
+	Tone   string `json:"tone"`
+	Word   string `json:"word"`
+}
+
+// Pressure is the memory pressure as a word in its tone.
+type Pressure struct {
+	Tone string `json:"tone"`
+	Word string `json:"word"`
+}
+
+// Tag is one label on a job row. Accent marks the learned group.
+type Tag struct {
+	Accent bool   `json:"accent"`
+	Text   string `json:"text"`
 }
 
 // OverHeadroomValues fills the placeholders of the over-headroom notice:

@@ -453,7 +453,7 @@ func (api *queueAPI) queueAction(w http.ResponseWriter, r *http.Request) {
 	case "/api/scheduling":
 		mode, valid := text(value["mode"])
 		if !valid || !keysAre(value, "mode") || !policy.ValidMode(mode) {
-			jsonError(w, 400, "Scheduling mode must be fixed or adaptive")
+			jsonError(w, 400, "Scheduling mode must be "+policy.ModeNames())
 			return
 		}
 		api.mutate(w, r, []string{"scheduling", mode})

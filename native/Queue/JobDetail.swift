@@ -107,7 +107,7 @@ struct JobDetail: View {
                 detail("Directory", job.directory)
                 detail("Executable", job.executable)
                 // The phase only when it says more than the status above.
-                if let phase = job.distinctPhase { detail("Phase", phase) }
+                if !job.phaseText.isEmpty { detail("Phase", job.phaseText) }
                 if let value = job.submittedAt { detail("Submitted", formatted(value)) }
                 if let value = job.startedAt { detail("Started", formatted(value)) }
                 if let value = job.finishedAt { detail("Finished", formatted(value)) }

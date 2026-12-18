@@ -134,8 +134,8 @@ func ControllerText(revision int, applied *int, status string) string {
 	return "Waiting for the controller to apply these corrections. Active jobs continue."
 }
 
-// memoryWords names a byte count in the largest unit that divides it.
-func memoryWords(bytes int64) string {
+// MemoryWords names a byte count in the largest unit that divides it.
+func MemoryWords(bytes int64) string {
 	for _, unit := range []struct {
 		size int64
 		name string
@@ -160,7 +160,7 @@ func Rules() wire.LearningRules {
 		MaxMemoryBytes:      MaxMemoryFloorBytes,
 		MaxSearchLength:     MaxSearchLength,
 		MaxSelection:        MaxSelection,
-		MemoryInvalid:       fmt.Sprintf("Minimum RAM must be between 1 byte and %s, or blank for automatic.", memoryWords(MaxMemoryFloorBytes)),
+		MemoryInvalid:       fmt.Sprintf("Minimum RAM must be between 1 byte and %s, or blank for automatic.", MemoryWords(MaxMemoryFloorBytes)),
 		MemoryNumberInvalid: "Minimum RAM must be a positive number, or blank for automatic.",
 		NeedDestination:     "Add the group to keep to the selection first.",
 		NeedOther:           "Select another group or workload for this destination.",

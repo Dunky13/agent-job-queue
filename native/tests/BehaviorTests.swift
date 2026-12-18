@@ -443,8 +443,8 @@ func checkLaneStatusDecoding(_ check: (Bool, String) throws -> Void) throws {
                   "Without pressure the status item keeps the queue's own mark")
     }
     if let learned = snapshot.jobs.first(where: { $0.resources?.learning != nil }) {
-        try check(learned.tags.prefix(3) == ["Browser tests", "flag:--headed", "scope:subset"],
-                  "A row shows its learned group, then its parameters; an operation its label already names is left out: \(learned.tags)")
+        try check(learned.tags.map(\.text).prefix(3) == ["Browser tests", "flag:--headed", "scope:subset"] && learned.tags.first?.accent == true,
+                  "A row shows the controller's tags, the learned group first and accented: \(learned.tags)")
         try check(snapshot.queue.activeText.hasPrefix("1 running · 1 lease"), "The pill shows the controller's count line: \(snapshot.queue.activeText)")
     }
     var older = snapshot
@@ -463,10 +463,6 @@ private func stateJob(_ id: Int, _ state: String, exitCode: Int? = nil, word: St
 }
 
 func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
-    var tagged = stateJob(1, "running", icon: .running, list: .running)
-    tagged.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 1, cpuCores: 1, durationSeconds: nil, samples: 0, confidence: "low", source: "family"),
-        observed: nil, decision: nil, learning: JobLearningReference(id: "a", label: "Go build", reason: "", operation: "tests", features: ["flag:--race"]))
-    try check(tagged.tags == ["Go build", "tests", "flag:--race", "Fixture", "main"], "A row shows its learned operation and parameters: \(tagged.tags)")
     // The glyph is the controller's icon; the app maps it to a symbol and decides nothing else.
     let symbols = JobIcon.allCases.map { stateJob(1, "x", icon: $0).symbol }
     try check(symbols == ["play.fill", "pause.fill", "clock", "exclamationmark.circle", "checkmark.circle", "xmark.circle"],

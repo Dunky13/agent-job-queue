@@ -569,9 +569,12 @@ func TestDashboardPageCarriesTheControllersMenus(t *testing.T) {
 	}
 	body := page.Body.String()
 	start := strings.Index(body, `id="initial-policy">`)
-	end := strings.Index(body[start:], "</script>")
-	if start < 0 || end < 0 {
+	if start < 0 {
 		t.Fatal("the page has no initial policy")
+	}
+	end := strings.Index(body[start:], "</script>")
+	if end < 0 {
+		t.Fatal("the initial policy is not closed")
 	}
 	var actions wire.QueueActions
 	if err := json.Unmarshal([]byte(body[start+len(`id="initial-policy">`):start+end]), &actions); err != nil {

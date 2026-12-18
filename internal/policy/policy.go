@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -295,6 +294,66 @@ func plural(count int, word string) string {
 	return fmt.Sprintf("%d %ss", count, word)
 }
 
+// PhaseText is the job's phase when it says more than its state, in sentence
+// case: "Waiting for memory headroom", not "waiting_for_memory_headroom".
+func PhaseText(job wire.Job) string {
+	phase := strings.TrimSpace(strings.ReplaceAll(job.Phase, "_", " "))
+	if phase == "" || strings.EqualFold(phase, strings.TrimSpace(strings.ReplaceAll(job.State, "_", " "))) {
+		return ""
+	}
+	return strings.ToUpper(phase[:1]) + phase[1:]
+}
+
+// waitDetail is why a waiting job has not started, in the admission's words.
+// It continues the status word ("for memory headroom") when the reason starts
+// "Waiting ", and stands alone otherwise; inline says which.
+func waitDetail(job wire.Job) (detail string, inline bool) {
+	reason := ""
+	if job.Resources != nil && job.Resources.Decision != nil {
+		reason = job.Resources.Decision.Reason
+	}
+	if reason == "" {
+		reason = PhaseText(job)
+	}
+	if reason == "" {
+		reason = "Waiting for a free slot"
+	}
+	const lead = "waiting "
+	if len(reason) > len(lead) && strings.EqualFold(reason[:len(lead)], lead) {
+		return reason[len(lead):], true
+	}
+	return reason, false
+}
+
+// Tags are the labels of a job's row: the learned group first, its operation
+// and parameters, then where the job comes from.
+func Tags(job wire.Job) []wire.Tag {
+	tags := []wire.Tag{}
+	if learning := job.Resources; learning != nil && learning.Learning != nil {
+		group := learning.Learning
+		tags = append(tags, wire.Tag{Text: group.Label, Accent: true})
+		// "other" says nothing, and a label such as "Browser tests" already names its operation.
+		if group.Operation != "" && group.Operation != "other" && !strings.Contains(strings.ToLower(group.Label), strings.ReplaceAll(group.Operation, "-", " ")) {
+			tags = append(tags, wire.Tag{Text: group.Operation})
+		}
+		for _, feature := range group.Features {
+			tags = append(tags, wire.Tag{Text: feature})
+		}
+	}
+	for _, text := range []string{job.Project, job.Branch} {
+		if text != "" {
+			tags = append(tags, wire.Tag{Text: text})
+		}
+	}
+	if job.Lane != "" && job.Lane != "default" {
+		tags = append(tags, wire.Tag{Text: job.Lane})
+	}
+	if job.Kind == "lease" {
+		tags = append(tags, wire.Tag{Text: "Lease"})
+	}
+	return tags
+}
+
 // RecentFailures counts the jobs that failed within the hour before now. A kill
 // or a stop (exit 137 or 143) is what a cancel leaves, not the command's own
 // failure.
@@ -340,6 +399,9 @@ func DrainEffect(cancelQueued, cancelRunning bool) string {
 	}
 	return "New jobs are not accepted; queued and running jobs are unaffected."
 }
+
+// ModeNames reads the modes aloud: "fixed or adaptive".
+func ModeNames() string { return strings.Join(modes, " or ") }
 
 // ValidMode reports whether mode is one the queue schedules by.
 func ValidMode(mode string) bool { return slices.Contains(modes, mode) }
@@ -420,7 +482,7 @@ func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Setti
 	memory := "{memoryFree} of memory is free ({memoryFreeShare})"
 	// The controller keeps at least 1 GiB free, more than a small headroom on a small Mac.
 	if total*float64(settings.HeadroomMemory)/100 < MinMemoryHeadroomBytes {
-		memory += ", less than the 1 GiB minimum headroom"
+		memory += ", less than the " + MemoryWords(MinMemoryHeadroomBytes) + " minimum headroom"
 	} else {
 		memory += fmt.Sprintf(", less than your %d%% headroom", settings.HeadroomMemory)
 	}
@@ -438,6 +500,32 @@ func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Setti
 	return text, &wire.OverHeadroomValues{CPUIdleShare: idle, MemoryFreeBytes: int64(available), MemoryFreeShare: available / total}
 }
 
+// brakeState is the swap brake in plain words.
+func brakeState(scheduler wire.Scheduler) *wire.BrakeState {
+	switch {
+	case scheduler.Brake == nil:
+		return &wire.BrakeState{Word: "Unknown", Detail: "The resource controller has not reported the swap brake.", Tone: wire.ToneNeutral}
+	case scheduler.Mode == "fixed":
+		return &wire.BrakeState{Word: "Off in Fixed", Detail: "The swap brake only holds back the extra jobs Adaptive adds.", Tone: wire.ToneNeutral}
+	case scheduler.Brake.Engaged:
+		return &wire.BrakeState{Word: "Holding extra jobs", Detail: scheduler.Brake.Reason, Tone: wire.ToneCaution}
+	}
+	return &wire.BrakeState{Word: "Not needed", Detail: "The Mac is not swapping, so Adaptive may add jobs.", Tone: wire.TonePositive}
+}
+
+// pressure is the memory pressure as a word in its tone.
+func pressure(level string) *wire.Pressure {
+	switch level {
+	case "normal":
+		return &wire.Pressure{Word: "Pressure normal", Tone: wire.TonePositive}
+	case "warning":
+		return &wire.Pressure{Word: "Pressure high", Tone: wire.ToneCaution}
+	case "critical":
+		return &wire.Pressure{Word: "Pressure critical", Tone: wire.ToneCritical}
+	}
+	return &wire.Pressure{Word: "Pressure " + level, Tone: wire.ToneNeutral}
+}
+
 // headroom is what the capacity meters mark as kept free.
 func headroom(host *wire.Host, settings wire.Settings) *wire.Headroom {
 	total, _ := host.TotalMemoryBytes.Float64()
@@ -445,7 +533,7 @@ func headroom(host *wire.Host, settings wire.Settings) *wire.Headroom {
 	result := &wire.Headroom{MemoryShare: share, MemoryLabel: fmt.Sprintf("Headroom %d%%", settings.HeadroomMemory),
 		CPUShare: float64(settings.HeadroomCPU) / 100, CPULabel: fmt.Sprintf("Headroom %d%%", settings.HeadroomCPU)}
 	if share > float64(settings.HeadroomMemory)/100 {
-		result.MemoryLabel += ", at least " + memoryWords(MinMemoryHeadroomBytes)
+		result.MemoryLabel += ", at least " + MemoryWords(MinMemoryHeadroomBytes)
 	}
 	return result
 }
@@ -459,6 +547,11 @@ func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 		job := &snapshot.Jobs[index]
 		job.StatusWord, job.Tone = StatusWord(*job), Tone(*job)
 		job.Icon, job.List = Icon(*job), List(*job)
+		job.PhaseText, job.Tags = PhaseText(*job), Tags(*job)
+		job.WaitDetail, job.WaitInline = "", false
+		if job.List == "waiting" {
+			job.WaitDetail, job.WaitInline = waitDetail(*job)
+		}
 		job.Actions = JobActions(*job, snapshot.Jobs)
 	}
 	queue := &snapshot.Queue
@@ -477,9 +570,11 @@ func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 	if scheduler := snapshot.Scheduler; scheduler != nil {
 		scheduler.Notes = notes(*scheduler)
 		scheduler.OverHeadroomText, scheduler.OverHeadroomValues = OverHeadroomText(*scheduler, queue.Running, settings)
-		scheduler.Headroom = nil
+		scheduler.BrakeState = brakeState(*scheduler)
+		scheduler.Headroom, scheduler.Pressure = nil, nil
 		if scheduler.Host != nil {
 			scheduler.Headroom = headroom(scheduler.Host, settings)
+			scheduler.Pressure = pressure(scheduler.Host.MemoryPressure)
 		}
 		state := "unavailable"
 		if scheduler.Available {
@@ -488,5 +583,3 @@ func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 		scheduler.Summary = fmt.Sprintf("%s · Resource monitoring %s", ModeLabel(scheduler.Mode), state)
 	}
 }
-
-func strconvFloat(value float64) string { return strconv.FormatFloat(value, 'f', -1, 64) }

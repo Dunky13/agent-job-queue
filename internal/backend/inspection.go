@@ -558,11 +558,16 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 		queue.DrainUntil = until.UTC().Format(time.RFC3339)
 	}
 	result := wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: queue, Jobs: all, Scheduler: &scheduler, Lanes: statusLaneList, Plugins: plugins}
-	headroom, err := LoadResourceSettings(g)
-	if err != nil {
-		return wire.Snapshot{}, err
+	// A settings file that cannot be read must not hide the queue: the words and actions use the default
+	// headroom, and the scheduler says what is wrong.
+	headroom, settingsErr := LoadResourceSettings(g)
+	if settingsErr != nil {
+		headroom = defaultResourceSettings()
 	}
 	policy.Apply(&result, headroom.wire(), time.Now())
+	if settingsErr != nil {
+		result.Scheduler.Notes = append(result.Scheduler.Notes, wire.Note{Text: "Headroom settings unreadable", Detail: settingsErr.Error() + ". The default headroom is used until it is fixed."})
+	}
 	return result, nil
 }
 

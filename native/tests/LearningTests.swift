@@ -221,6 +221,17 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
     try check(over.overHeadroomNotice(locale: Locale(identifier: "en_US")) == "Over headroom: 2 queue jobs are running and 1.5 GiB of memory is free (9%), and 25% of the CPU is idle."
         && over.overHeadroomNotice(locale: Locale(identifier: "nl_NL")) == "Over headroom: 2 queue jobs are running and 1,5 GiB of memory is free (9%), and 25% of the CPU is idle.",
         "The over-headroom notice formats its numbers in the viewer's locale")
+    // The template and its numbers come from one fixture; filling it leaves no placeholder behind.
+    let generated = try JSONDecoder().decode(QueueSnapshot.self, from: Golden.data("queue"))
+    guard let notice = generated.scheduler?.overHeadroomNotice(locale: Locale(identifier: "nl_NL")) else { throw ClientError.message("The fixture has no over-headroom notice.") }
+    try check(!notice.contains("{") && !notice.contains("}"), "The generated over-headroom notice fills completely: \(notice)")
+    let loose = try JSONSerialization.jsonObject(with: Golden.data("queue")) as? [String: Any] ?? [:]
+    var broken = loose
+    var scheduler = broken["scheduler"] as? [String: Any] ?? [:]
+    scheduler["overHeadroomValues"] = nil
+    broken["scheduler"] = scheduler
+    try check((try? JSONDecoder().decode(QueueSnapshot.self, from: JSONSerialization.data(withJSONObject: broken))) == nil,
+              "A template without its numbers is refused")
     // The hint is the controller's; the app shows it only while it is about the limit the queue has now.
     func advised(_ hint: String, limit: Int?) -> QueueAdvice {
         QueueAdvice(action: .raise, limit: limit, otherAppsPressure: false, reason: "",

@@ -49,6 +49,7 @@
       "list": "running",
       "logPath": "/example/state/logs/1.log",
       "phase": "Running",
+      "phaseText": "",
       "priority": 0,
       "project": "Example",
       "queuePosition": null,
@@ -87,8 +88,32 @@
       "state": "running",
       "statusWord": "Running",
       "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+      "tags": [
+        {
+          "accent": true,
+          "text": "Browser tests"
+        },
+        {
+          "accent": false,
+          "text": "flag:--headed"
+        },
+        {
+          "accent": false,
+          "text": "scope:subset"
+        },
+        {
+          "accent": false,
+          "text": "Example"
+        },
+        {
+          "accent": false,
+          "text": "main"
+        }
+      ],
       "title": "Fixture validation",
-      "tone": "positive"
+      "tone": "positive",
+      "waitDetail": "",
+      "waitInline": false
     },
     {
       "actions": {
@@ -147,6 +172,7 @@
       "ownerAlive": true,
       "ownerPid": 4242,
       "phase": "Held",
+      "phaseText": "",
       "position": null,
       "priority": 0,
       "project": "",
@@ -158,8 +184,20 @@
       "state": "held",
       "statusWord": "Leased",
       "submittedAt": "2026-10-29T09:59:00Z",
+      "tags": [
+        {
+          "accent": false,
+          "text": "qa"
+        },
+        {
+          "accent": false,
+          "text": "Lease"
+        }
+      ],
       "title": "QA session",
-      "tone": "positive"
+      "tone": "positive",
+      "waitDetail": "",
+      "waitInline": false
     },
     {
       "actions": {
@@ -207,6 +245,7 @@
       "list": "waiting",
       "logPath": "/example/state/logs/2.log",
       "phase": "Waiting for memory headroom",
+      "phaseText": "Waiting for memory headroom",
       "priority": 0,
       "project": "Example",
       "queuePosition": 1,
@@ -230,8 +269,20 @@
       "state": "queued",
       "statusWord": "Waiting",
       "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "Example"
+        },
+        {
+          "accent": false,
+          "text": "main"
+        }
+      ],
       "title": "Fixture validation",
-      "tone": "caution"
+      "tone": "caution",
+      "waitDetail": "for memory headroom",
+      "waitInline": true
     },
     {
       "actions": {
@@ -283,6 +334,7 @@
       "list": "finished",
       "logPath": "/example/state/logs/3.log",
       "phase": "Done",
+      "phaseText": "",
       "priority": 0,
       "project": "project",
       "queuePosition": null,
@@ -290,8 +342,16 @@
       "state": "done",
       "statusWord": "Failed (exit 7)",
       "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "project"
+        }
+      ],
       "title": "Validation batch",
-      "tone": "critical"
+      "tone": "critical",
+      "waitDetail": "",
+      "waitInline": false
     }
   ],
   "lanes": [
@@ -456,6 +516,11 @@
       "engaged": true,
       "reason": "Paused extra jobs: the Mac is swapping"
     },
+    "brakeState": {
+      "detail": "Paused extra jobs: the Mac is swapping",
+      "tone": "caution",
+      "word": "Holding extra jobs"
+    },
     "floorOverHeadroom": true,
     "headroom": {
       "cpuLabel": "Headroom 10%",
@@ -511,6 +576,10 @@
       "cpuIdleShare": 0.6875,
       "memoryFreeBytes": 1288490188,
       "memoryFreeShare": 0.07499999995343387
+    },
+    "pressure": {
+      "tone": "caution",
+      "word": "Pressure high"
     },
     "reason": "Fixture resource controller",
     "summary": "Adaptive · Resource monitoring active",

@@ -14,7 +14,6 @@ const stale = () => !state.snapshot || Boolean(state.error) || Date.now() - stat
 const actionsDisabled = () => state.busy || profiles.isBusy() || stale();
 const errorMessage = (error) => error instanceof Error ? error.message : "The request could not be completed.";
 const jobName = (job) => job.title || job.executable || `Job #${job.id}`;
-const distinctPhase = (job) => job.phase && job.phase.replaceAll("_", " ").toLowerCase() !== job.state.replaceAll("_", " ").toLowerCase() ? capitalized(job.phase) : "";
 const predictionText = (prediction) => `Estimate ${bytes(prediction.memoryBytes)} · ${cores(prediction.cpuCores)} · ${prediction.confidence} confidence (${prediction.samples} runs, ${prediction.source})`;
 const observedText = (observed) => `Memory ${bytes(observed.memoryBytes)} · peak ${bytes(observed.peakMemoryBytes)} · ${cores(observed.cpuCores)}${observed.complete ? "" : observed.samples ? " · partial sample coverage" : " · collecting"}`;
 
@@ -107,10 +106,10 @@ function route({ initial = false } = {}) {
 // The lists are the controller's; they are rebuilt only when they change, so an open menu is left alone.
 function fillControls({ limit, scheduling, drain }) {
   const fill = (select, choices, placeholder) => {
-    const key = JSON.stringify([choices.map((choice) => [choice.value, choice.label]), placeholder ?? null]);
+    const key = JSON.stringify([choices.map((choice) => [choice.value, choice.label, choice.enabled]), placeholder ?? null]);
     if (select.dataset.options === key) return;
     select.replaceChildren(...placeholder === undefined ? [] : [el("option", { value: "", text: placeholder })],
-      ...choices.map((choice) => el("option", { value: String(choice.value), text: choice.label })));
+      ...choices.map((choice) => el("option", { value: String(choice.value), text: choice.label, disabled: !choice.enabled })));
     select.dataset.options = key;
   };
   for (const select of document.querySelectorAll("select.limit")) fill(select, limit.choices);
@@ -250,9 +249,8 @@ function detailLine(job) {
     const observed = job.resources?.observed;
     if (observed) parts.push(`${bytes(observed.memoryBytes)}${prediction ? ` of est. ${bytes(prediction.memoryBytes)}` : ""}`);
   } else if (waiting(job)) {
-    const reason = job.resources?.decision?.reason || distinctPhase(job) || "Waiting for a free slot";
-    if (reason.toLowerCase().startsWith("waiting ")) parts.splice(0, 1, el("span", {}, word, ` ${reason.slice(8)}`));
-    else parts.push(reason);
+    if (job.waitInline) parts.splice(0, 1, el("span", {}, word, ` ${job.waitDetail}`));
+    else parts.push(job.waitDetail);
     if (prediction) parts.push(`est. ${bytes(prediction.memoryBytes)}`);
   } else {
     if (job.startedAt && job.finishedAt) parts.push(`ran ${durationText(Math.max(0, (Date.parse(job.finishedAt) - Date.parse(job.startedAt)) / 1000))}`);
@@ -275,10 +273,7 @@ function renderJob(job) {
     : [el("span", { "aria-hidden": "true", text: glyphs[job.icon] })]);
   const openButton = button(jobName(job), () => go(`#job/${job.id}`), { class: "row-open" });
   openButton.dataset.focusKey = `${job.id}-details`;
-  const learning = job.resources?.learning;
-  // "other" says nothing, and a label such as "Browser tests" already names its operation.
-  const operation = learning?.operation !== "other" && !learning?.label.toLowerCase().includes(learning?.operation?.replaceAll("-", " ")) && learning?.operation;
-  const tags = [learning && chip(learning.label, true), ...[operation, ...(learning?.features ?? []), job.project, job.branch, job.lane !== "default" && job.lane, job.kind === "lease" && "Lease"].filter(Boolean).map((tag) => chip(tag))].filter(Boolean);
+  const tags = job.tags.map((tag) => chip(tag.text, tag.accent));
   const actions = [];
   for (const [text, action] of [["Run next", "next"], ["Start now", "start"], ["Cancel", "cancel"]]) {
     if (job.actions[action].visible) actions.push(actionButton(text, job, action));
@@ -346,8 +341,6 @@ function renderPill(queue, scheduler) {
     ...(notes.length ? [el("a", { class: "orange pill-notes", href: "#system", text: `${notes.join(" · ")} ›`, "aria-label": `${notes.join(", ")}: open System` })] : []));
 }
 
-const pressureWords = { normal: ["Pressure normal", "green"], warning: ["Pressure high", "orange"], critical: ["Pressure critical", "red"] };
-
 // A bar is decoration: the text beside it says the same numbers. The mark sits where the kept-free share starts.
 function bar(headroom, ...segments) {
   const track = el("span", { class: "bar", "aria-hidden": "true" });
@@ -370,9 +363,9 @@ function renderHostMeters(scheduler) {
     byId("host-meters").textContent = scheduler ? "Host measurements unavailable." : "Resource monitoring unavailable. Update the queue controller to enable scheduling controls.";
     return;
   }
-  const [pressure, tone] = pressureWords[host.memoryPressure];
+  const tone = toneClass(scheduler.pressure.tone);
   byId("host-meters").replaceChildren(
-    el("span", {}, "Memory ", bar(undefined, [`fill ${tone}`, 1 - host.availableMemoryBytes / host.totalMemoryBytes]), ` ${bytes(host.availableMemoryBytes)} free`, host.memoryPressure !== "normal" && el("span", { class: tone, text: ` · ${pressure.toLowerCase()}` })),
+    el("span", {}, "Memory ", bar(undefined, [`fill ${tone}`, 1 - host.availableMemoryBytes / host.totalMemoryBytes]), ` ${bytes(host.availableMemoryBytes)} free`, scheduler.pressure.tone !== "positive" && el("span", { class: tone, text: ` · ${scheduler.pressure.word.toLowerCase()}` })),
     el("span", {}, "CPU ", bar(undefined, ["fill", host.cpuBusyCores / host.cpuCores]), ` ${cpuLoad(host.cpuBusyCores, host.cpuCores)}`),
     ...(scheduler.hogs?.length ? [el("span", { class: "hog", text: topAppText(scheduler.hogs[0]) })] : []));
 }
@@ -395,14 +388,12 @@ function resourcesCard(scheduler, jobs) {
     const queueCPU = observed.reduce((sum, sample) => sum + sample.cpuCores, 0);
     const otherCPU = Math.max(host.cpuBusyCores - queueCPU, 0);
     content.push(
-      capacity("Memory", pressureWords[host.memoryPressure], scheduler.headroom && { label: scheduler.headroom.memoryLabel, share: scheduler.headroom.memoryShare }, queueMemory / host.totalMemoryBytes, otherMemory / host.totalMemoryBytes,
+      capacity("Memory", [scheduler.pressure.word, toneClass(scheduler.pressure.tone)], scheduler.headroom && { label: scheduler.headroom.memoryLabel, share: scheduler.headroom.memoryShare }, queueMemory / host.totalMemoryBytes, otherMemory / host.totalMemoryBytes,
         `Queue jobs ${bytes(queueMemory)} · other apps ${bytes(otherMemory)} · ${bytes(host.availableMemoryBytes)} free of ${bytes(host.totalMemoryBytes)}`),
       capacity("CPU", null, scheduler.headroom && { label: scheduler.headroom.cpuLabel, share: scheduler.headroom.cpuShare }, queueCPU / host.cpuCores, otherCPU / host.cpuCores,
         `Queue jobs ${cores(queueCPU)} · other apps ${cores(otherCPU)} · ${host.cpuCores} cores`));
-    const brake = !scheduler.brake ? ["Unknown", "The resource controller has not reported the swap brake.", "secondary"]
-      : scheduler.mode === "fixed" ? ["Off in Fixed", "The swap brake only holds back the extra jobs Adaptive adds.", "secondary"]
-        : scheduler.brake.engaged ? ["Holding extra jobs", scheduler.brake.reason, "orange"] : ["Not needed", "The Mac is not swapping, so Adaptive may add jobs.", "green"];
-    content.push(el("p", {}, el("strong", { text: "Swap brake" }), " ", el("strong", { class: brake[2], text: brake[0] }), ` ${brake[1]}`),
+    const brake = scheduler.brakeState;
+    content.push(el("p", {}, el("strong", { text: "Swap brake" }), " ", el("strong", { class: brake.tone === "neutral" ? "secondary" : toneClass(brake.tone), text: brake.word }), ` ${brake.detail}`),
       el("p", { class: "secondary", text: `Swap ${bytes(host.swapUsedBytes)} used · disk ${bytes(host.diskFreeBytes)} free${host.complete === false ? " · collecting rates" : ""}` }));
   } else content.push(el("p", { class: "secondary", text: "Host measurements unavailable." }));
   // Labelled, so the controller's word on this moment is not read as the 7-day advice.
@@ -598,7 +589,7 @@ function renderJobDetail(disabled) {
   const resources = job.resources;
   const observed = resources?.observed;
   // A waiting job's phase is usually its admission reason, which is listed as such below.
-  const phase = distinctPhase(job);
+  const phase = job.phaseText;
   const repeated = phase.toLowerCase() === resources?.decision?.reason.toLowerCase();
   const rows = [["Project", job.project || "Not provided"], ["Branch", job.branch || "Not provided"], ["Directory", job.directory || "Not provided"], ["Executable", job.executable || "Not provided"],
     ["Phase", repeated ? "" : phase], ["Submitted", when(job.submittedAt)], ["Started", when(job.startedAt)], ["Finished", when(job.finishedAt)],
@@ -650,13 +641,13 @@ byId("refresh").addEventListener("click", () => {
 });
 for (const select of document.querySelectorAll("select.limit")) {
   // The choice is taken now: the status read before sending puts the control back to the current value.
-  select.addEventListener("change", () => { const limit = Number(select.value); void mutate(() => post("/api/limit", { limit })); });
+  select.addEventListener("change", () => { if (select.selectedOptions[0]?.disabled) return; const limit = Number(select.value); void mutate(() => post("/api/limit", { limit })); });
 }
 for (const select of document.querySelectorAll("select.mode")) {
-  select.addEventListener("change", () => { const mode = select.value; void mutate(() => post("/api/scheduling", { mode })); });
+  select.addEventListener("change", () => { if (select.selectedOptions[0]?.disabled) return; const mode = select.value; void mutate(() => post("/api/scheduling", { mode })); });
 }
 byId("drain").addEventListener("change", (event) => {
-  const minutes = Number(event.target.value);
+  const minutes = event.target.selectedOptions[0]?.disabled ? 0 : Number(event.target.value);
   event.target.value = "";
   if (minutes) void mutate(() => post("/api/drain", { minutes }));
 });

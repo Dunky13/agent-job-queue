@@ -644,8 +644,8 @@ func SetSchedulingMode(g *Gate, mode string) error {
 	if mode == "shadow" {
 		return fmt.Errorf("Learn only was retired; use fixed, which learns the same way")
 	}
-	if !containsString([]string{"fixed", "adaptive"}, mode) {
-		return fmt.Errorf("Scheduling mode must be fixed or adaptive")
+	if !policy.ValidMode(mode) {
+		return fmt.Errorf("Scheduling mode must be %s", policy.ModeNames())
 	}
 	if e := g.Prepare(); e != nil {
 		return e
