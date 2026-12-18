@@ -345,6 +345,9 @@ func TestDaemonlessCommandsFailClosedWhileALockHolderIsUnreachable(t *testing.T)
 	}
 	holder := exec.Command("flock", "-x", lock, "sleep", "300")
 	if err = holder.Start(); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("flock (util-linux) is needed to hold the lock: %v", err)
+		}
 		t.Skipf("flock (util-linux) is needed to hold the lock: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Process.Kill(); _ = holder.Wait() })
