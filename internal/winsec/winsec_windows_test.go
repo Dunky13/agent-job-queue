@@ -476,8 +476,12 @@ func TestProtectDirectoryRefusesAHardLinkedFile(t *testing.T) {
 	if err := os.Link(outside, filepath.Join(directory, "linked")); err != nil {
 		t.Fatal(err)
 	}
+	before := daclText(t, outside)
 	if err := ProtectDirectory(directory); !errors.Is(err, errHardLinked) {
 		t.Fatalf("a file with a second link must be refused, not rewritten for the other name, got %v", err)
+	}
+	if after := daclText(t, outside); after != before {
+		t.Fatalf("the hard link's other name, outside the tree, was rewritten:\nbefore %s\nafter  %s", before, after)
 	}
 }
 
@@ -662,10 +666,14 @@ func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.
 	if info, err := Lstat(z); err != nil || info.(*Info).Protected || !hasAllowACE(t, z, me) {
 		t.Fatalf("z must take an allow ACE for the user from the root: %v %v", info, err)
 	}
+	outsideBefore := daclText(t, outside)
 	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
 		t.Fatalf("the walk must be refused at the junction, got %v", err)
 	}
 	t.Logf("z DACL after the refused walk: %s", daclText(t, z))
+	if after := daclText(t, outside); after != outsideBefore {
+		t.Fatalf("the junction target, outside the tree, was rewritten:\nbefore %s\nafter  %s", outsideBefore, after)
+	}
 	if !hasAllowACE(t, z, me) {
 		t.Fatal("a refused walk stripped the inherited access from a child the walk never reached")
 	}
