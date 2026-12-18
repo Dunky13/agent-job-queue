@@ -75,7 +75,7 @@ func (t *designTokens) swift() string {
 	b.WriteString("\n    /// The queue mark on a 16-unit grid, y down. Open and closed paths are point lists.\n    enum Mark {\n")
 	b.WriteString("        enum Plate: Sendable { case outline, solid }\n        struct State: Sendable {\n            let plate: Plate\n            let dashed: Bool\n            let holes: [NSRect]\n        }\n\n")
 	fmt.Fprintf(&b, "        static let grid: CGFloat = %s\n        static let strokeWidth: CGFloat = %s\n        static let dash: [CGFloat] = [%s, %s]\n", num(m.Grid), num(m.StrokeWidth), num(m.Dash[0]), num(m.Dash[1]))
-	fmt.Fprintf(&b, "        static let lineCap = NSBezierPath.LineCapStyle.%s\n        static let dashedLineCap = NSBezierPath.LineCapStyle.%s\n        static let lineJoin = NSBezierPath.LineJoinStyle.%s\n", m.LineCap, m.DashedLineCap, m.LineJoin)
+	fmt.Fprintf(&b, "        static let lineCap = NSBezierPath.LineCapStyle.%s\n        static let dashedLineCap = NSBezierPath.LineCapStyle.%s\n        static let lineJoin = NSBezierPath.LineJoinStyle.%s\n        static let miterLimit: CGFloat = %s\n", m.LineCap, m.DashedLineCap, m.LineJoin, num(m.MiterLimit))
 	points := func(data string) string {
 		p, _ := parseMarkPath(data)
 		parts := make([]string, len(p.points))
@@ -96,7 +96,7 @@ func (t *designTokens) swift() string {
 		}
 		fmt.Fprintf(&b, "        static let %sHoles: [NSRect] = [%s]\n", key, strings.Join(rects, ", "))
 	}
-	b.WriteString("\n        /// A mark state; adding one in tokens.json adds a case, so every switch over it must handle it.\n        enum Kind: String, Sendable, CaseIterable {\n")
+	b.WriteString("\n        /// A mark state; the generator defines the state set, so every switch over it must handle each case.\n        enum Kind: String, Sendable, CaseIterable {\n")
 	for _, s := range t.states() {
 		fmt.Fprintf(&b, "            case %s\n", s.Name)
 	}
@@ -194,6 +194,7 @@ func (t *designTokens) xaml() string {
 	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqPanelWidth\">%s</x:Double>\n  <x:Double x:Key=\"AqContentWidth\">%s</x:Double>\n", num(t.Layout.PanelWidth), num(t.Layout.ContentWidth))
 	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqMotionDurationMs\">%d</x:Double>\n  <KeySpline x:Key=\"AqMotionKeySpline\" ControlPoint1=\"%s,%s\" ControlPoint2=\"%s,%s\" />\n",
 		t.Motion.DurationMs, num(e[0]), num(e[1]), num(e[2]), num(e[3]))
+	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqMarkMiterLimit\">%s</x:Double>\n", num(t.Mark.MiterLimit))
 	for i, layer := range t.Mark.Layers {
 		fmt.Fprintf(&b, "  <x:String x:Key=\"AqMarkLayer%d\">%s</x:String>\n", i+1, layer)
 	}
@@ -242,8 +243,8 @@ func (t *designTokens) gtkCSS() string {
 // ignores strokes, so every stroke of the mark is converted to a filled outline.
 func (t *designTokens) svg(state namedState) string {
 	m := t.Mark
-	line := strokeStyle{m.StrokeWidth / 2, m.LineCap, m.LineJoin}
-	dashed := strokeStyle{m.StrokeWidth / 2, m.DashedLineCap, m.LineJoin}
+	line := strokeStyle{m.StrokeWidth / 2, m.LineCap, m.LineJoin, m.MiterLimit}
+	dashed := strokeStyle{m.StrokeWidth / 2, m.DashedLineCap, m.LineJoin, m.MiterLimit}
 	var union []string
 	for _, layer := range m.Layers {
 		p, _ := parseMarkPath(layer)
@@ -282,12 +283,13 @@ func round4(v float64) string { return num(math.Round(v*1e4) / 1e4) }
 
 // strokeStyle is the mark's stroke: half width, cap and join keywords from tokens.json.
 type strokeStyle struct {
-	hw        float64
-	cap, join string
+	hw         float64
+	cap, join  string
+	miterLimit float64
 }
 
 // strokeRun converts a polyline into filled shapes: a rectangle per segment, the join of each corner
-// (round wedge, bevel triangle, or a miter up to the SVG default limit of 4) and, for an open run,
+// (round wedge, bevel triangle, or a miter up to miterLimit) and, for an open run,
 // the cap at each end. A closed run wraps its last corner to the first point and has no caps.
 // Every shape winds the same way (negative area), so the nonzero rule fills their union.
 func strokeRun(poly []point, closed bool, style strokeStyle) []string {
@@ -359,7 +361,7 @@ func strokeRun(poly []point, closed bool, style strokeStyle) []string {
 		case "miter":
 			if dot := ax*bx + ay*by; hw*hw+dot > 0 {
 				scale := hw * hw / (hw*hw + dot)
-				if tx, ty := (ax+bx)*scale, (ay+by)*scale; math.Hypot(tx, ty)/hw <= 4 {
+				if tx, ty := (ax+bx)*scale, (ay+by)*scale; math.Hypot(tx, ty)/hw <= style.miterLimit {
 					shapes = append(shapes, fmt.Sprintf("%s L%s %s L%s", start, round4(p[0]+tx), round4(p[1]+ty), end))
 					continue
 				}

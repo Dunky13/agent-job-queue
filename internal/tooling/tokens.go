@@ -130,9 +130,10 @@ type designTokens struct {
 			Draining  tokenState `json:"draining"`
 			Attention tokenState `json:"attention"`
 		} `json:"states"`
-		LineCap       string `json:"lineCap"`
-		DashedLineCap string `json:"dashedLineCap"`
-		LineJoin      string `json:"lineJoin"`
+		LineCap       string  `json:"lineCap"`
+		DashedLineCap string  `json:"dashedLineCap"`
+		LineJoin      string  `json:"lineJoin"`
+		MiterLimit    float64 `json:"miterLimit"`
 	} `json:"mark"`
 	Platform struct {
 		Macos struct {
@@ -415,6 +416,9 @@ func (t *designTokens) validate() error {
 	oneOf("mark.lineCap", t.Mark.LineCap, capStyles)
 	oneOf("mark.dashedLineCap", t.Mark.DashedLineCap, capStyles)
 	oneOf("mark.lineJoin", t.Mark.LineJoin, joinStyles)
+	if !(t.Mark.MiterLimit >= 1) {
+		fail("mark.miterLimit must be at least 1")
+	}
 	if len(t.Mark.Layers) == 0 {
 		fail("mark.layers is empty")
 	}
@@ -591,6 +595,14 @@ func parseMarkPath(data string) (path markPath, err error) {
 	for i := 1; i < len(path.points); i++ {
 		if path.points[i] == path.points[i-1] {
 			return markPath{}, errors.New("repeated consecutive point")
+		}
+	}
+	// A reversal doubles back on itself; its join is undefined across renderers.
+	for i := 2; i < len(path.points); i++ {
+		a, b, c := path.points[i-2], path.points[i-1], path.points[i]
+		d1x, d1y, d2x, d2y := b[0]-a[0], b[1]-a[1], c[0]-b[0], c[1]-b[1]
+		if d1x*d2y-d1y*d2x == 0 && d1x*d2x+d1y*d2y < 0 {
+			return markPath{}, errors.New("a segment reverses onto the previous one")
 		}
 	}
 	if path.closed && path.points[0] == path.points[len(path.points)-1] {

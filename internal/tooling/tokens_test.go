@@ -101,6 +101,9 @@ func TestTokensRequireExactlyTheKnownShape(t *testing.T) {
 		"explicitly empty holes name":         func(r map[string]any) { at(r, "mark", "states", "paused")["holes"] = "" },
 		"easing y out of range":               func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, -0.1, 0, 1} },
 		"easing y above one":                  func(r map[string]any) { at(r, "motion")["easing"] = []any{0.2, 0, 0, 1.2} },
+		"miterLimit removed":                  func(r map[string]any) { delete(at(r, "mark"), "miterLimit") },
+		"miterLimit below one":                func(r map[string]any) { at(r, "mark")["miterLimit"] = 0.5 },
+		"reversing layer":                     func(r map[string]any) { at(r, "mark")["layers"] = []any{"M2 8 L14 8 L2 8"} },
 		"unsupported version":                 func(r map[string]any) { r["version"] = 2 },
 		"layers emptied":                      func(r map[string]any) { at(r, "mark")["layers"] = []any{} },
 		"hole list as object":                 func(r map[string]any) { at(r, "mark", "holes")["paused"] = map[string]any{} },
@@ -305,5 +308,21 @@ func TestTokensSVGsHonourCapsAndJoins(t *testing.T) {
 	}
 	if round := render("round", "round", "round"); strings.Count(round["draining"], " a") <= strings.Count(base["draining"], " a") {
 		t.Error("round dashed caps draw no extra discs")
+	}
+}
+
+// A miter up to miterLimit is drawn as a spike; beyond it the join is a bevel, like NSBezierPath and SVG.
+func TestStrokeRunMiterLimit(t *testing.T) {
+	// The corner at (10, 0) closes to 20 degrees: 1/sin(10 degrees) is a miter ratio of about 5.76.
+	poly := []point{{0, 0}, {10, 0}, {0, 3.6397}}
+	join := func(limit float64) string {
+		shapes := strokeRun(poly, false, strokeStyle{hw: 0.75, cap: "butt", join: "miter", miterLimit: limit})
+		return shapes[len(shapes)-1] // the corner is the last shape
+	}
+	if miter := join(10); strings.Count(miter, " L") != 3 {
+		t.Errorf("limit 10 should keep the miter tip: %s", miter)
+	}
+	if bevel := join(4); strings.Count(bevel, " L") != 2 {
+		t.Errorf("limit 4 should bevel this corner: %s", bevel)
 	}
 }

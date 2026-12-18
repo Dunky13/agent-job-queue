@@ -48,13 +48,14 @@ enum Tokens {
         static let lineCap = NSBezierPath.LineCapStyle.round
         static let dashedLineCap = NSBezierPath.LineCapStyle.butt
         static let lineJoin = NSBezierPath.LineJoinStyle.round
+        static let miterLimit: CGFloat = 10
         static let layers: [[NSPoint]] = [[NSPoint(x: 2, y: 8), NSPoint(x: 8, y: 11), NSPoint(x: 14, y: 8)], [NSPoint(x: 2, y: 11), NSPoint(x: 8, y: 14), NSPoint(x: 14, y: 11)]]
         static let plateOutline: [NSPoint] = [NSPoint(x: 8, y: 2), NSPoint(x: 14, y: 5), NSPoint(x: 8, y: 8), NSPoint(x: 2, y: 5)]
         static let plateSolid: [NSPoint] = [NSPoint(x: 8, y: 1.6), NSPoint(x: 14.6, y: 5), NSPoint(x: 8, y: 8.4), NSPoint(x: 1.4, y: 5)]
         static let pausedHoles: [NSRect] = [NSRect(x: 6.2, y: 3.5, width: 1.2, height: 3), NSRect(x: 8.6, y: 3.5, width: 1.2, height: 3)]
         static let attentionHoles: [NSRect] = [NSRect(x: 7.4, y: 3.2, width: 1.2, height: 2.2), NSRect(x: 7.4, y: 6, width: 1.2, height: 1)]
 
-        /// A mark state; adding one in tokens.json adds a case, so every switch over it must handle it.
+        /// A mark state; the generator defines the state set, so every switch over it must handle each case.
         enum Kind: String, Sendable, CaseIterable {
             case idle
             case running

@@ -4,7 +4,7 @@ import AppKit
 enum QueueBrand {
     /// The queue's own mark: a plate on two stacked layers, drawn on a 16-point grid.
     /// The top plate carries the state, so the outline stays the same in every state.
-    /// The states come from design/tokens.json through `Tokens.Mark.Kind`, so a missing state cannot compile.
+    /// The state set is defined by the token generator (`Tokens.Mark.Kind`), so a state without a drawing rule cannot compile.
     typealias Mark = Tokens.Mark.Kind
 
     /// A one-colour template image, tinted by the menu bar or the view like an SF Symbol.
@@ -32,6 +32,7 @@ enum QueueBrand {
             // Round caps would close the gaps of a dash, so the dashed plate uses its own cap.
             path.lineCapStyle = dashed ? Tokens.Mark.dashedLineCap : Tokens.Mark.lineCap
             path.lineJoinStyle = Tokens.Mark.lineJoin
+            path.miterLimit = Tokens.Mark.miterLimit
             if dashed { path.setLineDash(Tokens.Mark.dash.map { $0 * scale }, count: Tokens.Mark.dash.count, phase: 0) }
             path.stroke()
         }

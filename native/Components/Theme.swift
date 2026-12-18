@@ -27,7 +27,7 @@ enum Theme {
     /// Link text: the system link blue measured 3.8:1 on light cards, so both appearances use the token blue.
     static let link = adaptive(light: Tokens.linkLight, dark: Tokens.linkDark)
     /// A prominent destructive button's fill. The system draws white label text on a prominent button, which
-    /// keeps 4.5:1 on this fill (the gate in tokens.json checks `destructiveTextOn` against it).
+    /// keeps 4.5:1 on this fill (the gate in internal/tooling/tokens.go checks `destructiveTextOn` against it).
     static let destructiveFill = adaptive(light: Tokens.destructiveFillLight, dark: Tokens.destructiveFillDark)
 
     private static func adaptive(light: NSColor, dark: NSColor) -> Color { Color(nsColor: adaptiveColor(light: light, dark: dark)) }

@@ -46,6 +46,7 @@
   <x:Double x:Key="AqContentWidth">720</x:Double>
   <x:Double x:Key="AqMotionDurationMs">250</x:Double>
   <KeySpline x:Key="AqMotionKeySpline" ControlPoint1="0.2,0" ControlPoint2="0,1" />
+  <x:Double x:Key="AqMarkMiterLimit">10</x:Double>
   <x:String x:Key="AqMarkLayer1">M2 8 L8 11 L14 8</x:String>
   <x:String x:Key="AqMarkLayer2">M2 11 L8 14 L14 11</x:String>
   <x:String x:Key="AqMarkPlateOutline">M8 2 L14 5 L8 8 L2 5 Z</x:String>
