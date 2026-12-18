@@ -576,6 +576,8 @@ func TestProtectDirectoryRefusesForeignOwners(t *testing.T) {
 	if err = os.WriteFile(child, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Protected, so setting the root's DACL cannot touch it: any change is the walk's doing.
+	setDACL(t, child, "D:P(A;;FA;;;S-1-5-18)", true)
 	if err = windows.SetNamedSecurityInfo(child, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, system, nil, nil, nil); err != nil {
 		t.Skipf("this token cannot assign another owner: %v", err)
 	}
@@ -610,8 +612,34 @@ func TestNameSurrogateTags(t *testing.T) {
 	}
 }
 
-// Pins what the first, non-inheriting write of ProtectDirectory does to children that took their
-// access from the root. If it propagates, a walk refused before reaching them leaves them unreadable.
+// hasAllowACE reports whether path's DACL has an allow ACE for sid, inherited or not.
+func hasAllowACE(t *testing.T, path string, sid *windows.SID) bool {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return false
+	}
+	for index := uint16(0); index < dacl.AceCount; index++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err = windows.GetAce(dacl, uint32(index), &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && (*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(sid) {
+			return true
+		}
+	}
+	return false
+}
+
+// Setting a DACL on a directory handle propagates to the children that inherit from it. A child
+// that lost its inherited access would be unreadable to an unprivileged daemon, and the walk
+// refused before reaching it never repairs it, so the first write must keep an inheritable ACE.
+// (Reading z is no proof here: the hosted runner token holds the backup privilege, which os.ReadFile
+// uses through backup semantics, so the test inspects the DACL itself.)
 func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.T) {
 	me, _ := CurrentSID()
 	root := t.TempDir()
@@ -631,19 +659,19 @@ func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.
 	if err := os.WriteFile(z, []byte("data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.ReadFile(z); err != nil {
-		t.Fatalf("z must be readable before: %v", err)
+	if info, err := Lstat(z); err != nil || info.(*Info).Protected || !hasAllowACE(t, z, me) {
+		t.Fatalf("z must take an allow ACE for the user from the root: %v %v", info, err)
 	}
-	if info, err := Lstat(z); err != nil || info.(*Info).Protected {
-		t.Fatalf("z must take its access from the root: %v %v", info, err)
-	}
-	before := daclText(t, z)
 	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
 		t.Fatalf("the walk must be refused at the junction, got %v", err)
 	}
-	t.Logf("z DACL before: %s\nz DACL after:  %s", before, daclText(t, z))
-	if _, err := os.ReadFile(z); err != nil {
-		t.Fatalf("a refused walk left an inheriting child unreadable: %v", err)
+	t.Logf("z DACL after the refused walk: %s", daclText(t, z))
+	if !hasAllowACE(t, z, me) {
+		t.Fatal("a refused walk stripped the inherited access from a child the walk never reached")
+	}
+	// The root must not look finished, so the next call walks again.
+	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
+		t.Fatalf("the retry must walk again, got %v", err)
 	}
 }
 
