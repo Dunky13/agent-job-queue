@@ -63,6 +63,9 @@ func TestMain(m *testing.M) {
 
 // workerMain is a queue worker: it joins its own named Job Object, then waits for a break.
 func workerMain(stubborn bool) {
+	if os.Getenv("WINPROC_FAIL_ASSIGN") != "" {
+		assignSelf = func(windows.Handle) error { return windows.ERROR_ACCESS_DENIED }
+	}
 	job, err := CreateWorkerJob(WorkerJobName(os.Getpid()))
 	if err == nil {
 		err = job.AssignSelf()
@@ -438,9 +441,11 @@ func TestWindowsWorkerJobObjectAllowsABuildToolToBreakAway(t *testing.T) {
 	}
 }
 
-// A terminal's Job Object with UI limits does not allow nesting, so the worker cannot join its own,
-// the queue job is refused, and the error says why.
+// Windows can refuse the assignment (the spec expects it where a terminal's Job Object sets UI
+// limits, though a Job Object that sets none nests fine, as the tests above show). The worker then
+// does not run the command, and the error names the UI limits it found.
 func TestWindowsSelfAssignmentUnderUILimitsRefusesWithAReason(t *testing.T) {
+	t.Setenv("WINPROC_FAIL_ASSIGN", "1")
 	report := restricted(t, 0, windows.JOB_OBJECT_UILIMIT_HANDLES)
 	message, _ := report["startError"].(string)
 	if !strings.Contains(message, "UI limits") || !strings.Contains(message, "Job Object") {
@@ -465,17 +470,22 @@ func TestWindowsKillingTheAppEndsTheHelpersButNotTheQueueJob(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var appStderr strings.Builder
+			app.Stderr = &appStderr
 			if err = app.Start(); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = app.Process.Kill() })
+			// A stuck app ends the test rather than the whole run.
+			stuck := time.AfterFunc(60*time.Second, func() { _ = app.Process.Kill() })
+			defer stuck.Stop()
 			reader := bufio.NewReader(out)
 			var helper, worker int
 			var helperProcess, workerProcess windows.Handle
 			for helper == 0 || worker == 0 {
 				line, err := reader.ReadString('\n')
 				if err != nil {
-					t.Fatalf("the app reported %d, %d then %v", helper, worker, err)
+					t.Fatalf("the app reported %d, %d then %v\n%s", helper, worker, err, appStderr.String())
 				}
 				if strings.HasPrefix(line, "app error") {
 					t.Fatal(line)
@@ -538,7 +548,7 @@ func appMain() {
 	_ = windows.SetHandleInformation(write, windows.HANDLE_FLAG_INHERIT, 0)
 	helper := exec.Command(exe)
 	helper.Env = append(environment("lifehelper"), lifeline.Env+"="+strconv.FormatUint(uint64(read), 10))
-	helper.Stdout = os.Stdout
+	helper.Stdout, helper.Stderr = os.Stdout, os.Stderr
 	helper.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(read)}}
 	if err := helper.Start(); err != nil {
 		fmt.Println("app error", err)
@@ -546,7 +556,7 @@ func appMain() {
 	}
 	queued := exec.Command(exe)
 	queued.Env = environment("worker")
-	queued.Stdout = os.Stdout
+	queued.Stdout, queued.Stderr = os.Stdout, os.Stderr
 	queued.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | flag, HideWindow: true}
 	if err := queued.Start(); err != nil {
 		fmt.Println("app error", err)

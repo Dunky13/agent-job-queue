@@ -110,17 +110,22 @@ func ImmediateLimits() (Limits, error) {
 	}, nil
 }
 
+// assignSelf is replaced only by tests, to make the refusal reproducible.
+var assignSelf = func(job windows.Handle) error {
+	return windows.AssignProcessToJobObject(job, windows.CurrentProcess())
+}
+
 // AssignSelf puts the calling process in the job, so the command it starts next is born inside.
 // Go exposes no thread handle for a suspended start, so the worker joins before it starts anything.
-// Nesting fails when either Job Object sets UI limits, and the error says so.
+// Windows refuses it when the Job Object this process is in cannot nest, and the error names UI limits when it sees them.
 func (j *Job) AssignSelf() error {
-	err := windows.AssignProcessToJobObject(j.handle, windows.CurrentProcess())
+	err := assignSelf(j.handle)
 	if err == nil {
 		return nil
 	}
 	limits, limitsErr := ImmediateLimits()
 	if limitsErr == nil && limits.UILimits != 0 {
-		return fmt.Errorf("cannot join the worker Job Object: the terminal or editor that started this command runs it inside a Job Object with UI limits (0x%x), which does not allow nesting. Start the queue from a regular terminal or the Agent Job Queue app: %w", limits.UILimits, err)
+		return fmt.Errorf("cannot join the worker Job Object: the terminal or editor that started this command runs it inside a Job Object with UI limits (0x%x), which can prevent nesting. Start the queue from a regular terminal or the Agent Job Queue app: %w", limits.UILimits, err)
 	}
 	return fmt.Errorf("cannot join the worker Job Object: %w", err)
 }
