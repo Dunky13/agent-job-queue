@@ -23,6 +23,13 @@ import (
 // TestMain makes the test binary the agent-heavy program and the commands queued jobs run, as the Unix
 // harness does: the daemon starts its workers from os.Executable, which is this binary.
 func TestMain(m *testing.M) {
+	if os.Getenv("QUEUE_TEST_REQUIRE_STANDARD") != "" {
+		// A daemon started as a standard user must really be one, or its tests would prove nothing.
+		if err := wintest.CheckProcessIsStandard(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(9)
+		}
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "fixture-monitor":

@@ -6,19 +6,20 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
 
@@ -60,6 +61,8 @@ type winQueue struct {
 	log         *os.File
 	mu          sync.Mutex
 	processes   []*exec.Cmd
+	children    []*wintest.Child
+	standard    bool
 }
 
 // copyExecutable makes a copy of the test binary the daemon can run from and the test can rename.
@@ -80,7 +83,7 @@ func copyExecutable(t *testing.T, dir, name string) string {
 	return path
 }
 
-func newWinQueue(t *testing.T) *winQueue {
+func newWinQueue(t *testing.T, standard bool) *winQueue {
 	t.Helper()
 	// A short path keeps the socket under the 108-byte AF_UNIX limit.
 	root, err := os.MkdirTemp("", "q")
@@ -95,8 +98,11 @@ func newWinQueue(t *testing.T) *winQueue {
 	g.Receipts = filepath.Join(g.State, "receipts")
 	g.Metadata = filepath.Join(g.State, "metadata")
 	g.Cancelled = filepath.Join(g.State, "cancelled")
-	if err = g.Prepare(); err != nil {
-		t.Fatal(err)
+	// A standard-user daemon prepares its own directories: ones the elevated test made belong to Administrators.
+	if !standard {
+		if err = g.Prepare(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	environment := map[string]string{}
 	for key, value := range envMap() {
@@ -116,7 +122,7 @@ func newWinQueue(t *testing.T) *winQueue {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := &winQueue{t: t, root: root, exe: exe, marks: filepath.Join(root, "marks"), environment: envList(environment), gate: g, log: log}
+	q := &winQueue{t: t, standard: standard, root: root, exe: exe, marks: filepath.Join(root, "marks"), environment: envList(environment), gate: g, log: log}
 	if err = os.MkdirAll(q.marks, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +147,9 @@ func (q *winQueue) close() {
 	for _, cmd := range q.processes {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
+	}
+	for _, child := range q.children {
+		child.Kill()
 	}
 	if q.t.Failed() {
 		if snapshot != nil {
@@ -185,19 +194,39 @@ func (q *winQueue) track(cmd *exec.Cmd) {
 	q.processes = append(q.processes, cmd)
 }
 
-// startDaemon starts the daemon from exe and waits until it answers.
-func (q *winQueue) startDaemon(exe string, attributes *syscall.SysProcAttr) *exec.Cmd {
+// winDaemon is a started daemon: a plain child, or one started under a restricted standard-user token.
+type winDaemon struct {
+	pid  int
+	kill func()
+}
+
+// startDaemon starts the daemon from exe and waits until it answers. A standard-user queue starts it under a
+// restricted token, so the daemon, the workers and their commands all run without administrator rights.
+func (q *winQueue) startDaemon(exe string) *winDaemon {
 	q.t.Helper()
-	cmd := exec.Command(exe, "daemon")
-	cmd.Env = q.environment
-	cmd.Stdout, cmd.Stderr = q.log, q.log
-	cmd.SysProcAttr = attributes
-	if err := cmd.Start(); err != nil {
-		q.t.Fatal(err)
+	var daemon *winDaemon
+	if q.standard {
+		child, err := wintest.Start(exe, []string{"daemon"}, append(append([]string{}, q.environment...), "QUEUE_TEST_REQUIRE_STANDARD=1"), 0)
+		if err != nil {
+			q.t.Fatal(err)
+		}
+		go func() { _, _ = io.Copy(q.log, child.Stdout) }()
+		q.mu.Lock()
+		q.children = append(q.children, child)
+		q.mu.Unlock()
+		daemon = &winDaemon{child.Pid, func() { _ = windows.TerminateProcess(child.Process, 1) }}
+	} else {
+		cmd := exec.Command(exe, "daemon")
+		cmd.Env = q.environment
+		cmd.Stdout, cmd.Stderr = q.log, q.log
+		if err := cmd.Start(); err != nil {
+			q.t.Fatal(err)
+		}
+		q.track(cmd)
+		daemon = &winDaemon{cmd.Process.Pid, func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() }}
 	}
-	q.track(cmd)
 	q.waitDaemon()
-	return cmd
+	return daemon
 }
 
 func (q *winQueue) waitDaemon() {
@@ -281,8 +310,12 @@ func (q *winQueue) mark(name string) bool {
 // CTRL_BREAK reaches the running command through the worker's hidden console, so a command that handles
 // it ends in order.
 func TestWindowsQueueCancelDeliversTheBreakToTheRunningCommand(t *testing.T) {
-	q := newWinQueue(t)
-	q.startDaemon(q.exe, nil)
+	queueCancelDeliversTheBreak(t, false)
+}
+
+func queueCancelDeliversTheBreak(t *testing.T, standard bool) {
+	q := newWinQueue(t, standard)
+	q.startDaemon(q.exe)
 	q.hold()
 	pid := q.waitStarted()
 	id := q.onlyTask()
@@ -294,8 +327,12 @@ func TestWindowsQueueCancelDeliversTheBreakToTheRunningCommand(t *testing.T) {
 
 // A command that ignores the break is ended by terminating the worker's Job Object after the grace period.
 func TestWindowsQueueCancelTerminatesACommandThatIgnoresTheBreak(t *testing.T) {
-	q := newWinQueue(t)
-	q.startDaemon(q.exe, nil)
+	queueCancelTerminatesAStubbornCommand(t, false)
+}
+
+func queueCancelTerminatesAStubbornCommand(t *testing.T, standard bool) {
+	q := newWinQueue(t, standard)
+	q.startDaemon(q.exe)
 	q.hold("stubborn")
 	pid := q.waitStarted()
 	id := q.onlyTask()
@@ -310,10 +347,14 @@ func TestWindowsQueueCancelTerminatesACommandThatIgnoresTheBreak(t *testing.T) {
 // A restarted daemon re-adopts a running queue job from its record (PID, creation time, named Job Object)
 // and cancels it, though the daemon's image was renamed meanwhile, as the installer does.
 func TestWindowsQueueReadoptedJobIsCancelledAfterRestartAndImageRename(t *testing.T) {
-	q := newWinQueue(t)
+	queueReadoptsAndCancelsAfterRename(t, false)
+}
+
+func queueReadoptsAndCancelsAfterRename(t *testing.T, standard bool) {
+	q := newWinQueue(t, standard)
 	old := copyExecutable(t, q.root, "queue-old.exe")
 	q.exe = old
-	first := q.startDaemon(old, nil)
+	first := q.startDaemon(old)
 	q.hold()
 	pid := q.waitStarted()
 	id := q.onlyTask()
@@ -321,14 +362,11 @@ func TestWindowsQueueReadoptedJobIsCancelledAfterRestartAndImageRename(t *testin
 	if err := os.Rename(old, renamed); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_, _ = first.Process.Wait()
+	first.kill()
 	if !pidRunning(pid) {
 		t.Fatal("the queue job did not survive its daemon")
 	}
-	q.startDaemon(renamed, nil)
+	q.startDaemon(renamed)
 	q.cancel(id)
 	winUntil(t, 20*time.Second, "the re-adopted command receiving CTRL_BREAK", func() bool { return q.mark("interrupted") })
 	q.waitDone(id)
@@ -337,7 +375,7 @@ func TestWindowsQueueReadoptedJobIsCancelledAfterRestartAndImageRename(t *testin
 
 // A daemon inside a Job Object that forbids breakaway (a terminal or IDE) starts, tracks and cancels a worker.
 func TestWindowsQueueDaemonInAJobWithoutBreakawayStartsTracksAndCancelsAWorker(t *testing.T) {
-	q := newWinQueue(t)
+	q := newWinQueue(t, false)
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -347,8 +385,8 @@ func TestWindowsQueueDaemonInAJobWithoutBreakawayStartsTracksAndCancelsAWorker(t
 	if _, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
 		t.Fatal(err)
 	}
-	daemon := q.startDaemon(q.exe, nil)
-	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(daemon.Process.Pid))
+	daemon := q.startDaemon(q.exe)
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(daemon.pid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +407,7 @@ func TestWindowsQueueDaemonInAJobWithoutBreakawayStartsTracksAndCancelsAWorker(t
 // The queue job keeps running after the test parent standing in for the app, which holds the lifeline and
 // the helpers' Job Object, is killed, and the daemon, its helper, ends.
 func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
-	q := newWinQueue(t)
+	q := newWinQueue(t, false)
 	app := exec.Command(q.exe, "fixture-app", q.exe)
 	app.Env = q.environment
 	out, err := app.StdoutPipe()
@@ -400,7 +438,7 @@ func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
 	if !pidRunning(pid) {
 		t.Fatal("the queue job died with the app")
 	}
-	q.startDaemon(q.exe, nil)
+	q.startDaemon(q.exe)
 	q.cancel(id)
 	winUntil(t, 20*time.Second, "the command receiving CTRL_BREAK", func() bool { return q.mark("interrupted") })
 	q.waitDone(id)
@@ -408,7 +446,7 @@ func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
 
 // A helper whose lifeline closes shuts down through its ordinary path, so its exit status is 0 and not an abrupt end.
 func TestWindowsQueueDaemonShutsDownInOrderWhenItsLifelineCloses(t *testing.T) {
-	q := newWinQueue(t)
+	q := newWinQueue(t, false)
 	daemon := exec.Command(q.exe, "daemon")
 	daemon.Env = q.environment
 	daemon.Stdout, daemon.Stderr = q.log, q.log
@@ -437,8 +475,12 @@ func TestWindowsQueueDaemonShutsDownInOrderWhenItsLifelineCloses(t *testing.T) {
 
 // A command a queued job runs may create a process with CREATE_BREAKAWAY_FROM_JOB.
 func TestWindowsQueueRunsACommandThatBreaksAwayFromItsJob(t *testing.T) {
-	q := newWinQueue(t)
-	q.startDaemon(q.exe, nil)
+	queueRunsABreakawayCommand(t, false)
+}
+
+func queueRunsABreakawayCommand(t *testing.T, standard bool) {
+	q := newWinQueue(t, standard)
+	q.startDaemon(q.exe)
 	client := q.run(q.exe, "fixture-breakaway")
 	select {
 	case err := <-client.done:
@@ -500,4 +542,21 @@ func TestWindowsGroupIdentityRefusesAReusedProcessId(t *testing.T) {
 	if owned, err := VerifyGroupIdentity(marker("Mon Jan 2 15:04:05.0000000 2006")); owned || err == nil {
 		t.Fatalf("a PID with another creation time was accepted: %v %v", owned, err)
 	}
+}
+
+// The same acceptance scenarios with the daemon, its workers and their commands running as a standard user.
+func TestWindowsQueueCancelDeliversTheBreakToTheRunningCommandAsStandardUser(t *testing.T) {
+	queueCancelDeliversTheBreak(t, true)
+}
+
+func TestWindowsQueueCancelTerminatesACommandThatIgnoresTheBreakAsStandardUser(t *testing.T) {
+	queueCancelTerminatesAStubbornCommand(t, true)
+}
+
+func TestWindowsQueueReadoptedJobIsCancelledAfterRestartAndImageRenameAsStandardUser(t *testing.T) {
+	queueReadoptsAndCancelsAfterRename(t, true)
+}
+
+func TestWindowsQueueRunsACommandThatBreaksAwayFromItsJobAsStandardUser(t *testing.T) {
+	queueRunsABreakawayCommand(t, true)
 }
