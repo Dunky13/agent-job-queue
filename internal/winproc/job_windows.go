@@ -154,8 +154,8 @@ func ImmediateLimits() (Limits, error) {
 
 // AssignSelf puts the calling process in the job, so the command it starts next is born inside.
 // Go exposes no thread handle for a suspended start, so the worker joins before it starts anything.
-// A failure reports the limits of the Job Object the process is in, without guessing a cause: only a
-// target Job Object with UI limits is known to block nesting, and this one sets none.
+// A failure reports the limits of the Job Object the process is in, without guessing a cause: the worker's
+// Job Object sets no UI limits, and nesting it under a parent with UI limits succeeded on every hosted runner.
 func (j *Job) AssignSelf() error {
 	err := windows.AssignProcessToJobObject(j.handle, windows.CurrentProcess())
 	if err == nil {
@@ -203,8 +203,7 @@ func (j *Job) Terminate() error { return windows.TerminateJobObject(j.handle, Te
 // the last handle closes, which is when this process dies. Members may still break away
 // (JOB_OBJECT_LIMIT_BREAKAWAY_OK), so a queue worker the daemon starts with CREATE_BREAKAWAY_FROM_JOB
 // outlives the app. The returned job stays open for the life of the process. An error means the
-// process stays outside it and the lifeline is the only guard. The target has no UI limits, which is
-// the only property known to block an assignment into a Job Object.
+// process stays outside it and the lifeline is the only guard.
 func JoinKillOnClose() (*Job, error) {
 	handle, err := windows.CreateJobObject(nil, nil)
 	if err != nil {

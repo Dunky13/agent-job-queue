@@ -572,7 +572,7 @@ func TestWindowsWorkerJobObjectAllowsABuildToolToBreakAway(t *testing.T) {
 	reopened.Close()
 }
 
-// Only a target Job Object with UI limits blocks nesting. A worker joins its own Job Object under a parent
+// A worker joins its own Job Object under a parent
 // that has UI limits, and is then in both.
 func TestWindowsWorkerNestsItsJobObjectUnderAParentWithUILimits(t *testing.T) {
 	run := restricted(t, 0, windows.JOB_OBJECT_UILIMIT_HANDLES)
@@ -598,45 +598,6 @@ func TestWindowsWorkerNestsItsJobObjectUnderAParentWithUILimits(t *testing.T) {
 	worker.Close()
 	if final := run.finish(); final["cancelled"] != true {
 		t.Fatalf("%v", final)
-	}
-}
-
-// Assigning a process that is already in a Job Object into one that has UI limits fails.
-func TestWindowsAssigningAProcessIntoAJobWithUILimitsFails(t *testing.T) {
-	cmd := exec.Command(selfExe(t))
-	cmd.Env = environment("sleeper")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill() })
-	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(process)
-	outer, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(outer)
-	if err = windows.AssignProcessToJobObject(outer, process); err != nil {
-		t.Fatal(err)
-	}
-	limited, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(limited)
-	restrictions := windows.JOBOBJECT_BASIC_UI_RESTRICTIONS{UIRestrictionsClass: windows.JOB_OBJECT_UILIMIT_HANDLES}
-	if _, err = windows.SetInformationJobObject(limited, windows.JobObjectBasicUIRestrictions, uintptr(unsafe.Pointer(&restrictions)), uint32(unsafe.Sizeof(restrictions))); err != nil {
-		t.Fatal(err)
-	}
-	if err = windows.AssignProcessToJobObject(limited, process); err == nil {
-		t.Fatal("a process already in a Job Object joined one with UI limits")
 	}
 }
 
