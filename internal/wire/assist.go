@@ -10,13 +10,23 @@ package wire
 // labels are pseudonyms (project-1, group-3, workload-7). Group and workload
 // ids are short ids (g1, w1) that only mean something within this report.
 type AssistReport struct {
-	Advice   Advice        `json:"advice"`
+	Advice   AssistAdvice  `json:"advice"`
 	Groups   []AssistGroup `json:"groups"`
 	Hogs     []AssistHog   `json:"hogs"`
 	Machine  AssistMachine `json:"machine"`
 	Names    bool          `json:"names"`
 	Revision int           `json:"revision"`
 	Version  int           `json:"version"`
+}
+
+// AssistAdvice is the queue advice as the harness sees it: what it measured and
+// suggests, without the words and tone the screens add.
+type AssistAdvice struct {
+	Action            string        `json:"action"`
+	Limit             *int          `json:"limit"`
+	OtherAppsPressure bool          `json:"otherAppsPressure"`
+	Reason            string        `json:"reason"`
+	Signals           AdviceSignals `json:"signals"`
 }
 
 // AssistMachine is the Mac and the settings that bound the queue. Limit is null

@@ -1,5 +1,3 @@
-import { running, waiting } from "./schema.mjs";
-
 // What every section shares: DOM building, the words and number formats the Mac app uses, and the
 // one confirmation sheet.
 
@@ -22,14 +20,21 @@ export function el(tag, props = {}, ...children) {
 export const button = (text, onclick, props = {}) => el("button", { type: "button", text, onclick, ...props });
 
 const gib = 1073741824;
-const decimals = (value, digits) => value.toLocaleString(undefined, { maximumFractionDigits: digits });
-// The paused banner tells a pause the restart took from one the operator chose.
-export const pausedBanner = (queue) => queue.pausedByRestart ? "Paused after a restart; resume to run queued jobs." : "Queue paused. Waiting jobs will not start automatically.";
-export const bytes = (value) => `${decimals(value / gib, 2)} GiB`;
+const decimals = (value, digits, locale) => value.toLocaleString(locale, { maximumFractionDigits: digits });
+export const bytes = (value, locale) => `${decimals(value / gib, 2, locale)} GiB`;
 export const cores = (value) => {
   const count = decimals(value, 1);
   return `${count} CPU ${count === "1" ? "core" : "cores"}`;
 };
+/** The over-headroom notice: the controller's template with its numbers formatted as the job rows format theirs. */
+export function overHeadroomText(scheduler, locale) {
+  const template = scheduler?.overHeadroomText ?? "";
+  const values = scheduler?.overHeadroomValues;
+  if (!values) return template;
+  const percent = (share) => share.toLocaleString(locale, { style: "percent", maximumFractionDigits: 0 });
+  const filled = { memoryFree: bytes(values.memoryFreeBytes, locale), memoryFreeShare: percent(values.memoryFreeShare), cpuIdleShare: percent(values.cpuIdleShare) };
+  return template.replace(/\{(memoryFree|memoryFreeShare|cpuIdleShare)\}/g, (_, name) => filled[name]);
+}
 // An operator's minimum is exact, so a tiny one is not rounded away.
 export const memoryMinimum = (value) => value === null ? "automatic" : value < 1048576 ? `${value.toLocaleString()} bytes` : value < gib ? `${decimals(value / 1048576, 2)} MiB` : bytes(value);
 export const cpuMinimum = (value) => value === null ? "automatic" : `${value} CPU ${value === 1 ? "core" : "cores"}`;
@@ -43,61 +48,13 @@ const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 export const day = (value) => dayFormat.format(new Date(value));
 export const capitalized = (value) => value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
 
-// The same word on a row, its detail and the Mac app: the state while running, Waiting while it
-// waits, the outcome once finished.
-export function statusWord(job) {
-  if (running(job)) return job.kind === "lease" ? "Leased" : capitalized(job.state);
-  if (waiting(job)) return "Waiting";
-  if ((job.exitCode ?? 0) !== 0) return exitWord(job.exitCode);
-  if (job.state === "done" || job.state === "succeeded") return "Succeeded";
-  if (job.state === "released") return (job.reason ?? "released") === "released" ? "Released" : "Cancelled";
-  return job.state === "canceled" ? "Cancelled" : capitalized(job.state);
-}
-
-// A kill and a stop are not the command's own failure.
-const exitWord = (code) => code === 137 ? "Killed (exit 137)" : code === 143 ? "Stopped (exit 143)" : `Failed (exit ${code})`;
-
-/** The active jobs by kind, so the pill and the Running count agree: "3 running · 1 lease · 1 paused". */
-export function activeText(jobs) {
-  const active = jobs.filter(running);
-  const leases = active.filter((job) => job.kind === "lease").length;
-  const paused = active.filter((job) => job.kind !== "lease" && job.state === "paused").length;
-  return [`${active.length - leases - paused} running`, leases && plural(leases, "lease"), paused && `${paused} paused`].filter(Boolean).join(" · ");
-}
+// The controller's tone as the dashboard's color class.
+export const toneClass = (tone) => ({ positive: "green", caution: "orange", critical: "red", neutral: "" })[tone];
 
 /** The fold's button while it hides waiting jobs. */
 export const moreWaitingText = (hidden) => `Show ${hidden} more waiting`;
 /** The app using the most, as the meters' caption names it. */
 export const topAppText = (hog) => `Using the most: ${hog.name} ${bytes(hog.memoryBytes)}`;
-/** The share of memory the controller keeps free: the operator's headroom, at least 1 GiB. */
-export const memoryHeadroomShare = (percent, total) => Math.max(percent / 100, gib / total);
-/** The memory headroom's label, naming the 1 GiB minimum while it is the larger. */
-export const memoryHeadroomLabel = (percent, total) => memoryHeadroomShare(percent, total) > percent / 100 ? `Headroom ${percent}%, at least 1 GiB` : `Headroom ${percent}%`;
-
-/** The queue advice in a few words beside the Parallel menu, while it says to change the current limit. */
-export function adviceHint(advice, limit) {
-  if (!advice || advice.limit === null || advice.limit !== limit) return "";
-  if (advice.action === "raise") return `Advice: raise to ${advice.limit + 1}`;
-  return advice.action === "lower" && advice.limit > 1 ? `Advice: lower to ${advice.limit - 1}` : "";
-}
-
-/** The over-headroom notice in numbers for the resource the controller says is over; empty while it is not. */
-export function overHeadroomText(snapshot, settings) {
-  const scheduler = snapshot?.scheduler;
-  const host = scheduler?.host;
-  if (!scheduler?.floorOverHeadroom || !host) return "";
-  const free = host.availableMemoryBytes / host.totalMemoryBytes;
-  const percent = (share) => `${Math.round(share * 100)}%`;
-  const jobs = snapshot.queue.running === 1 ? "1 queue job is" : `${snapshot.queue.running} queue jobs are`;
-  // The controller keeps at least 1 GiB free, more than a small headroom on a small Mac.
-  const memoryLimit = !settings ? "" : host.totalMemoryBytes * settings["headroom.memory"] / 100 < gib ? ", less than the 1 GiB minimum headroom" : `, less than your ${settings["headroom.memory"]}% headroom`;
-  const memory = `${bytes(host.availableMemoryBytes)} of memory is free (${percent(free)})${memoryLimit}`;
-  const cpu = `${percent(1 - host.cpuBusyCores / host.cpuCores)} of the CPU is idle${settings ? `, less than your ${settings["headroom.cpu"]}% headroom` : ""}`;
-  // A controller that does not say which resource is over: claim neither.
-  const state = { memory, cpu, both: `${memory}, and ${cpu}` }[scheduler.overHeadroom] ?? "less than your headroom is free";
-  return `Over headroom: ${jobs} running and ${state}. The jobs your limit guarantees keep running; no extra job starts until it clears.`;
-}
-
 // What a group's estimate rests on: its successful runs on this Mac in the last 30 days.
 export function estimateBasis({ confidence, familySamples }) {
   const runs = familySamples === undefined ? "" : `, from ${plural(familySamples, "successful run")} on this Mac in the last 30 days`;

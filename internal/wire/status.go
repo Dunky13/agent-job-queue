@@ -26,20 +26,41 @@ type Snapshot struct {
 // case intake is closed as well. PausedByRestart says a paused queue was paused
 // by the daemon after an unclean restart, not by the operator: its callers wait
 // in the queue instead of running outside it.
+//
+// Actions, ActiveText, Mark, PausedText, StatusWord and Tone are the policy the
+// shells render (ADR 0014): ActiveText is the count line "1 running · 2 waiting",
+// Mark the icon state, and PausedText the banner sentence while the queue is
+// paused.
 type Queue struct {
-	DrainError      string `json:"drainError,omitempty"`
-	DrainUntil      string `json:"drainUntil,omitempty"`
-	LegacyOccupied  bool   `json:"legacyOccupied"`
-	Limit           *int   `json:"limit"`
-	PausedByRestart bool   `json:"pausedByRestart"`
-	Running         int    `json:"running"`
-	Status          string `json:"status"`
-	Waiting         int    `json:"waiting"`
+	Actions         QueueActions `json:"actions,omitzero"`
+	ActiveText      string       `json:"activeText"`
+	DrainError      string       `json:"drainError,omitempty"`
+	DrainUntil      string       `json:"drainUntil,omitempty"`
+	LegacyOccupied  bool         `json:"legacyOccupied"`
+	Limit           *int         `json:"limit"`
+	Mark            string       `json:"mark"`
+	PausedByRestart bool         `json:"pausedByRestart"`
+	PausedText      string       `json:"pausedText,omitempty"`
+	// RecentFailures counts the jobs that failed in the last hour, leaving out
+	// the kills and stops a cancel causes.
+	RecentFailures int    `json:"recentFailures"`
+	Running        int    `json:"running"`
+	Status         string `json:"status"`
+	StatusWord     string `json:"statusWord"`
+	Tone           string `json:"tone"`
+	Waiting        int    `json:"waiting"`
 }
 
 // Job is a queued, running or finished command or lease. Lease is set only for
 // leases; a command has none of its keys, while a lease has all of them.
+// StatusWord is the one word every surface shows for the job, Tone how it is
+// colored, and Actions what the operator may do with it. Icon names the glyph a
+// surface draws (running, paused, waiting, failed, succeeded or stopped), and
+// List the list the job belongs to (running, waiting or finished). PhaseText is the phase when it says more than the state, Tags the labels of its row, and
+// WaitDetail why a waiting job has not started: it continues the status word
+// ("for memory headroom") when WaitInline, and stands alone otherwise.
 type Job struct {
+	Actions       JobActions `json:"actions"`
 	Branch        string     `json:"branch"`
 	CanCancel     bool       `json:"canCancel"`
 	CanReorder    bool       `json:"canReorder"`
@@ -48,19 +69,27 @@ type Job struct {
 	Executable    string     `json:"executable"`
 	ExitCode      *int       `json:"exitCode"`
 	FinishedAt    *string    `json:"finishedAt"`
+	Icon          string     `json:"icon"`
 	ID            int        `json:"id"`
 	Kind          string     `json:"kind,omitempty"`
 	Lane          string     `json:"lane,omitempty"`
+	List          string     `json:"list"`
 	LogPath       string     `json:"logPath"`
 	Phase         string     `json:"phase"`
+	PhaseText     string     `json:"phaseText"`
 	Priority      int        `json:"priority"`
 	Project       string     `json:"project"`
 	QueuePosition *int       `json:"queuePosition"`
 	Resources     *Resources `json:"resources,omitempty"`
 	StartedAt     *string    `json:"startedAt"`
 	State         string     `json:"state"`
+	StatusWord    string     `json:"statusWord"`
 	SubmittedAt   *string    `json:"submittedAt"`
+	Tags          []Tag      `json:"tags"`
 	Title         string     `json:"title"`
+	Tone          string     `json:"tone"`
+	WaitDetail    string     `json:"waitDetail"`
+	WaitInline    bool       `json:"waitInline"`
 	*Lease
 }
 
@@ -144,17 +173,75 @@ type Prediction struct {
 // parallel limit guarantees leave less than the operator's headroom free;
 // OverHeadroom then names the resource: memory, cpu or both.
 type Scheduler struct {
-	Available         bool   `json:"available"`
-	Brake             *Brake `json:"brake"`
-	FloorOverHeadroom bool   `json:"floorOverHeadroom"`
+	Available bool   `json:"available"`
+	Brake     *Brake `json:"brake"`
+	// BrakeState is the swap brake in words; Pressure the memory pressure, as the
+	// System screens show them.
+	BrakeState        *BrakeState `json:"brakeState,omitempty"`
+	FloorOverHeadroom bool        `json:"floorOverHeadroom"`
+	// Headroom is what the capacity meters mark as kept free; it is absent while
+	// the host is unmeasured.
+	Headroom *Headroom `json:"headroom,omitempty"`
 	// Hogs is omitted unless the Mac is short of resources; an empty list then
 	// means no app is large enough to name.
-	Hogs         []Hog   `json:"hogs,omitzero"`
-	Host         *Host   `json:"host"`
-	Mode         string  `json:"mode"`
-	OverHeadroom string  `json:"overHeadroom,omitempty"`
-	Reason       string  `json:"reason"`
-	UpdatedAt    *string `json:"updatedAt"`
+	Hogs []Hog  `json:"hogs,omitzero"`
+	Host *Host  `json:"host"`
+	Mode string `json:"mode"`
+	// Notes are what the status pill adds: the floor over the headroom and the
+	// swap brake. OverHeadroomText says it in numbers; Summary is the mode and
+	// whether the resource monitoring is active.
+	Notes            []Note `json:"notes"`
+	OverHeadroom     string `json:"overHeadroom,omitempty"`
+	OverHeadroomText string `json:"overHeadroomText,omitempty"`
+	// OverHeadroomValues are the numbers the OverHeadroomText template names.
+	OverHeadroomValues *OverHeadroomValues `json:"overHeadroomValues,omitempty"`
+	Pressure           *Pressure           `json:"pressure,omitempty"`
+	Reason             string              `json:"reason"`
+	Summary            string              `json:"summary"`
+	UpdatedAt          *string             `json:"updatedAt"`
+}
+
+// BrakeState is the swap brake's state in plain words, with how to color it.
+type BrakeState struct {
+	Detail string `json:"detail"`
+	Tone   string `json:"tone"`
+	Word   string `json:"word"`
+}
+
+// Pressure is the memory pressure as a word in its tone.
+type Pressure struct {
+	Tone string `json:"tone"`
+	Word string `json:"word"`
+}
+
+// Tag is one label on a job row. Accent marks the learned group.
+type Tag struct {
+	Accent bool   `json:"accent"`
+	Text   string `json:"text"`
+}
+
+// OverHeadroomValues fills the placeholders of the over-headroom notice:
+// {memoryFree} (bytes), {memoryFreeShare} and {cpuIdleShare} (0 to 1). A shell
+// formats them with the locale it formats its job rows with.
+type OverHeadroomValues struct {
+	CPUIdleShare    float64 `json:"cpuIdleShare"`
+	MemoryFreeBytes int64   `json:"memoryFreeBytes"`
+	MemoryFreeShare float64 `json:"memoryFreeShare"`
+}
+
+// Headroom is the share of memory and CPU kept free, as the meters mark it. The
+// memory share is the operator's, at least the controller's minimum.
+type Headroom struct {
+	CPULabel    string  `json:"cpuLabel"`
+	CPUShare    float64 `json:"cpuShare"`
+	MemoryLabel string  `json:"memoryLabel"`
+	MemoryShare float64 `json:"memoryShare"`
+}
+
+// Note is one word beside the status pill, with the sentence that explains it.
+type Note struct {
+	Detail string `json:"detail"`
+	Text   string `json:"text"`
 }
 
 // Brake is the swap brake. While Engaged, no job starts above the parallel

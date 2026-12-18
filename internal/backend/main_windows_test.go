@@ -39,6 +39,8 @@ func TestMain(m *testing.M) {
 		case "fixture-idle":
 			time.Sleep(90 * time.Second)
 			os.Exit(0)
+		case "fixture-after-command":
+			os.Exit(fixtureAfterCommand())
 		case "fixture-hold":
 			os.Exit(fixtureHold(os.Args[2], len(os.Args) > 3 && os.Args[3] == "stubborn"))
 		case "fixture-breakaway":
@@ -197,6 +199,17 @@ func fixtureLeader() int {
 		return 1
 	}
 	fmt.Printf("leader %d %d\n", os.Getpid(), descendant.Process.Pid)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return 0
+}
+
+// fixtureAfterCommand is a worker after its command has ended: it keeps the SIGINT registration the worker never
+// stops, applies ignoreInterruptsAfterCommand, and waits until its stdin closes.
+func fixtureAfterCommand() int {
+	interrupts := make(chan os.Signal, 2)
+	signal.Notify(interrupts, syscall.SIGINT)
+	ignoreInterruptsAfterCommand()
+	fmt.Println("ready")
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	return 0
 }

@@ -200,7 +200,7 @@ struct LearningGroupSummary: View {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
                     Text(profile.label).font(.callout.weight(.medium)).lineLimit(1)
                     Spacer(minLength: Theme.space2)
-                    LearningConfidence(confidence: profile.confidence)
+                    LearningConfidence(profile: profile)
                 }
             }
             LearningTags(profile: profile)
@@ -231,13 +231,14 @@ struct LearningTags: View {
 }
 
 struct LearningConfidence: View {
-    let confidence: String?
+    let profile: LearningProfile
 
     var body: some View {
-        let value = confidence ?? "unknown"
-        Text("\(value.capitalized) confidence")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(value == "high" ? Theme.green : value == "low" ? Theme.orange : Theme.secondary)
+        if let text = profile.confidenceText {
+            Text(text)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(profile.confidenceTone?.color ?? Theme.secondary)
+        }
     }
 }
 
@@ -326,7 +327,7 @@ struct LearningDetailView: View {
                     .linkStyle().disabled(store.isMutating)
             }
             HStack(spacing: Theme.space2) {
-                LearningConfidence(confidence: detail.profile.confidence)
+                LearningConfidence(profile: detail.profile)
                 Text("\(learningPlural(detail.profile.memberCount, "workload")) · \(learningPlural(detail.profile.variantCount, "variant"))")
                     .font(.caption).foregroundStyle(Theme.secondary)
             }

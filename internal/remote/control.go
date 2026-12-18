@@ -30,6 +30,7 @@ import (
 	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/paths"
+	"github.com/Dunky13/agent-job-queue/internal/selfexec"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -313,6 +314,8 @@ func (c *controller) command(arguments []string, input []byte, timeout time.Dura
 	}
 	cmd := newCommand(ctx, arguments[0], arguments[1:]...)
 	cmd.WaitDelay = time.Second
+	// Its own group, so a group SIGINT to this process cannot kill a ps or sysctl identity probe.
+	ownProcessGroup(cmd)
 	environment, err := controlEnvironment(false)
 	if err != nil {
 		return nil, err
@@ -1514,7 +1517,10 @@ func (c *controller) supervisor() (result error) {
 		if err != nil {
 			return nil, err
 		}
-		cmd := exec.Command(args[0], args[1:]...)
+		cmd, err := selfexec.Command(args[1:]...)
+		if err != nil {
+			return nil, err
+		}
 		if cmd.Env, err = controlEnvironment(c.p.testing); err != nil {
 			return nil, err
 		}

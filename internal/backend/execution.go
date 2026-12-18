@@ -687,6 +687,13 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 			return code, err
 		}
 	}
+	// No job exists yet: a probe skipped at entry runs now, whether the drain was waited out
+	// or ended before it was read, and may re-execute.
+	if g.lateProbe != nil {
+		if err = g.lateProbe(); err != nil {
+			return 125, err
+		}
+	}
 	// A paused queue passes a default-lane command through; a lane keeps its exclusion.
 	passThrough := func(err error) bool { return errors.Is(err, errQueuePaused) && lane == "" }
 	snapshot, code, err := submissionPrecheck(g, lane)
@@ -1068,6 +1075,8 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	}
 	// Never stopped: a queue worker publishes its outcome after this returns, and Cancel
 	// resends SIGINT until the job is done, so a resend must not kill the worker then.
+	// Once the command has ended, ignoreInterruptsAfterCommand also keeps the worker's
+	// own ps and sysctl children from dying to a resend before they leave its group.
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, syscall.SIGINT)
 	for {
@@ -1112,6 +1121,7 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	if err != nil {
 		return 125, err
 	}
+	ignoreInterruptsAfterCommand()
 	// Best effort: the exit status stands even if this measurement cannot be kept.
 	if usageError := writeResourceUsage(g, value, usage); usageError != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy: could not record the job's exit usage:", usageError)

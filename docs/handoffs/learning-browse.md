@@ -30,7 +30,7 @@ This builds on the repository grouping and catalog API from the learning groupin
 
 ## Evidence not covered
 
-- The flaky "Cannot establish process identity" failures described in the grouping handoff were not seen in this branch's runs and remain undiagnosed.
+- The flaky "Cannot establish process identity" failures described in the grouping handoff were not seen in this branch's runs. The cancel-path cause is fixed in #168; `identityCommand` now logs the underlying error for any other occurrence.
 
 ## Next steps
 

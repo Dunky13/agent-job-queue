@@ -287,15 +287,16 @@ struct TransportTests {
         }
         var table: [(name: String, command: Command, expected: Command)] = [
             ("status", .status, queue(["status", "--json"], timeout: 8, cancellation: .discard)),
-            ("resume", .resume, queue(["resume"])),
-            ("limit", .limit(3), queue(["limit", "3"])),
-            ("scheduling", .scheduling(.adaptive), queue(["scheduling", SchedulingMode.adaptive.rawValue])),
+            ("resume", .resume, queue(["resume", "--json"])),
+            ("limit", .limit(3), queue(["limit", "3", "--json"])),
+            ("scheduling", .scheduling(.adaptive), queue(["scheduling", SchedulingMode.adaptive.rawValue, "--json"])),
             ("version", .version, queue(["version", "--json"])),
             ("update prepare", .prepareUpdateRestart, queue(["update-restart", "prepare", "--json"], timeout: 45)),
             ("update cancel", .cancelUpdateRestart, queue(["update-restart", "cancel"])),
             ("update drain", .drain, queue(["drain", "--for", "4h"])),
             ("update undrain", .undrain, queue(["undrain"])),
             ("update undrain keep paused", .undrainKeepPaused, queue(["undrain", "--keep-paused"])),
+            ("stop draining", .undrainKeepPausedWithMessage, queue(["undrain", "--keep-paused", "--json"])),
             ("agents status", .agentsStatus, queue(["agents", "status", "--json"])),
             ("agents install", .agents("install", runner: "codex"), queue(["agents", "install", "--runner", "codex", "--json"])),
             ("agents remove", .agents("remove", runner: "claude"), queue(["agents", "remove", "--runner", "claude", "--json"])),
@@ -326,7 +327,7 @@ struct TransportTests {
              setup(["install", "--app-bundle", "relative", "--repair-and-continue"])),
         ]
         for action in ["next", "last", "cancel", "start"] {
-            table.append(("job \(action)", .jobAction(action, id: 9), queue([action, "9"])))
+            table.append(("job \(action)", .jobAction(action, id: 9), queue([action, "9", "--json"])))
         }
         for operation in ["edit", "merge", "split", "combine", "reset"] {
             table.append(("profiles \(operation)", .profilesChange(operation, "id", payload: payload),
@@ -631,7 +632,8 @@ struct TransportTests {
                         peakCpuCores: profile.peakCpuCores, lastRunAt: profile.lastRunAt,
                         memoryFloorBytes: profile.memoryFloorBytes, cpuFloorCores: profile.cpuFloorCores),
                     members: detail.members, variants: detail.variants, runs: detail.runs,
-                    prediction: detail.prediction, predictionMachine: detail.predictionMachine, truncated: detail.truncated)
+                    prediction: detail.prediction, predictionMachine: detail.predictionMachine, truncated: detail.truncated,
+                    controllerText: detail.controllerText, rules: detail.rules)
                 try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(detail))
                 return
             }

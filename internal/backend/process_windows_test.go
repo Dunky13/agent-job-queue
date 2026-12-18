@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -559,4 +560,39 @@ func TestWindowsQueueReadoptedJobIsCancelledAfterRestartAndImageRenameAsStandard
 
 func TestWindowsQueueRunsACommandThatBreaksAwayFromItsJobAsStandardUser(t *testing.T) {
 	queueRunsABreakawayCommand(t, true)
+}
+
+// A resent cancel can reach a worker after its command has ended and before it has published its outcome. The
+// worker must live through that break, as it does on Unix through ignoreInterruptsAfterCommand.
+func TestWindowsWorkerSurvivesABreakAfterItsCommandEnded(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(exe, "fixture-after-command")
+	child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE | windows.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Process.Kill() }()
+	var line [16]byte
+	if n, err := out.Read(line[:]); err != nil || strings.TrimSpace(string(line[:n])) != "ready" {
+		t.Fatalf("the worker said %q, %v", line[:n], err)
+	}
+	if err = sendCtrlBreak(child.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	// Only a worker that survived the break exits cleanly when its stdin closes.
+	_ = stdin.Close()
+	if err = child.Wait(); err != nil {
+		t.Fatalf("the break ended the worker: %v", err)
+	}
 }

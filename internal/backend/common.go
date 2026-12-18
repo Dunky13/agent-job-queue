@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/paths"
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 )
 
 // Object retains the versioned JSON shape shared with existing installations.
@@ -27,7 +28,7 @@ import (
 type Object = map[string]any
 
 const ToolPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-const MaxParallel = 8
+const MaxParallel = policy.MaxParallel
 
 var overrides = []string{"AGENT_HEAVY_CONFIG", "AGENT_HEAVY_STATE", "AGENT_HEAVY_LEGACY_SLOT"}
 
@@ -265,6 +266,7 @@ type Gate struct {
 	// both resolved once in NewGate. Empty means unknown: no build, <State>/run.
 	Data, SocketDir, socketFor     string
 	ControlDeadline                time.Time
+	lateProbe                      func() error // the entry probe a run skipped, for after its drain wait
 	controlContext                 context.Context
 	queueControl                   func(string, Object) (Object, error)
 	DescriptionCache, ProjectCache map[string]Object

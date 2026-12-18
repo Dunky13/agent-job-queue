@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"syscall"
 
@@ -218,3 +219,10 @@ func ctrlBreakMain([]string) int {
 	fmt.Fprintln(os.Stderr, "agent-heavy: ctrl-break is only available on Windows")
 	return exitUsage
 }
+
+// ignoreInterruptsAfterCommand makes SIGINT ignored for this process and, because
+// an ignored disposition survives exec, for the ps and sysctl listings it starts
+// next. Setpgid moves such a child out of the worker's group only after fork, so a
+// cancel's group SIGINT in that gap would otherwise kill it. The job's command has
+// already ended, so it cannot inherit this.
+func ignoreInterruptsAfterCommand() { signal.Ignore(syscall.SIGINT) }

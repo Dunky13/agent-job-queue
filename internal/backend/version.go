@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"howett.net/plist"
 )
@@ -260,10 +261,16 @@ func installedIdentity(root, app string) (Object, error) {
 
 // VersionMain prints the installed version. The app delivers updates through Sparkle.
 func VersionMain(args []string) int {
+	// The build linked into this binary, never read from disk: what the binary on disk
+	// prints is what a launcher compares with its own build (ADR 0014, decisions 8 and 9).
+	if len(args) == 2 && args[1] == "--build" {
+		fmt.Println(buildinfo.Number())
+		return 0
+	}
 	jsonOutput := false
 	for _, argument := range args[1:] {
 		if argument != "--json" {
-			fmt.Fprintln(os.Stderr, "agent-heavy: use version [--json]")
+			fmt.Fprintln(os.Stderr, "agent-heavy: use version [--json|--build]")
 			return 2
 		}
 		jsonOutput = true

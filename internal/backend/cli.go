@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/policy"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
 const usage = `Usage: agent-heavy <command>
@@ -17,26 +21,28 @@ const usage = `Usage: agent-heavy <command>
   status [--json]
   lane list|acquire|wait|status|renew|release [--json]
   plugins list|validate|reload [--json]
-  pause|resume
-  drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running]
-  undrain [--force | --keep-paused]
+  pause
+  resume [--json]
+  drain [--for DURATION] [--wait] [--cancel-queued] [--cancel-running] [--json]
+  undrain [--force | --keep-paused] [--json]
   idle --json
   update-restart prepare --json | cancel
   daemon
   wait JOB_ID
-  cancel|logs|start|next|last JOB_ID
+  logs JOB_ID
+  cancel|start|next|last JOB_ID [--json]
   move JOB_ID --before|--after TARGET_ID
   priority JOB_ID PRIORITY
-  limit COUNT
-  scheduling fixed|adaptive
-  settings get | set headroom.memory|headroom.cpu PERCENT
+  limit COUNT [--json]
+  scheduling fixed|adaptive [--json]
+  settings get | set headroom.memory|headroom.cpu PERCENT [--json]
   scheduler [--once]
   advice [--json]
   system --json
   assist report [--json] [--names] | prepare [--runner ID] [--names] --json | parse FILE --json
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner ID] [--json]
-  version [--json]
+  version [--json|--build]
   setup
 Commands receive stdin EOF. Supply input as argv or an explicit file.
 `
@@ -45,6 +51,12 @@ func Main(args []string) int {
 	// First, before anything can spawn a process: see internal/lifeline.
 	lifeline.Adopt(len(args) > 0 && (args[0] == "daemon" || args[0] == "scheduler"))
 	setPrivateUmask()
+	args, reexecBuild, reexecuted, markerErr := takeReexecMarker(args)
+	if markerErr != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy:", markerErr)
+		return exitUsage
+	}
+	original := args
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Print(usage)
 		if len(args) == 0 {
@@ -78,6 +90,10 @@ func Main(args []string) int {
 	}
 	g, err := NewGate()
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
+		return 125
+	}
+	if err := g.entryProbe(args[0], args[1:], buildinfo.Number(), reexecuted, reexecBuild, original); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
 		return 125
 	}
@@ -198,7 +214,81 @@ func runLaneArguments(rest []string, lanes bool) ([]string, string, string, stri
 	}
 	return rest, label, lane, onDrain, nil
 }
+
+// actionMessage is the sentence an action command prints with --json, empty
+// when args is not one of those actions. The ID or value is already validated
+// by the action itself, so a failure never reaches it.
+func actionMessage(args []string) string {
+	command, rest := args[0], args[1:]
+	number := func() int {
+		if len(rest) == 0 {
+			return -1
+		}
+		value, err := strconv.Atoi(rest[0])
+		if err != nil {
+			return -1
+		}
+		return value
+	}
+	switch command {
+	case "next":
+		return policy.MovedFirst(number())
+	case "last":
+		return policy.MovedLast(number())
+	case "start":
+		return policy.Started(number())
+	case "cancel":
+		return policy.Cancelled(number())
+	case "limit":
+		return policy.LimitChanged(number())
+	case "scheduling":
+		if len(rest) == 1 {
+			return policy.SchedulingChanged(rest[0])
+		}
+	case "resume":
+		return policy.Resumed()
+	case "undrain":
+		return policy.Undrained()
+	case "drain":
+		if options, err := parseDrainArguments(rest); err == nil {
+			return policy.Drained(options.duration, options.forGiven, options.cancelQueued, options.cancelRunning)
+		}
+	}
+	return ""
+}
+
+// dispatch runs one command. A trailing --json on an action command makes it
+// print only {"message": ...} once it succeeded, so a shell shows Go's sentence.
 func dispatch(g *Gate, args []string) (int, error) {
+	if len(args) < 2 || args[len(args)-1] != "--json" || actionMessage(args[:len(args)-1]) == "" {
+		return dispatchCommand(g, args)
+	}
+	args = args[:len(args)-1]
+	// The action's own notes are held back: on success only the message is printed,
+	// and on failure they reach stderr as they would without --json.
+	held, err := os.CreateTemp("", "agent-heavy-action-")
+	if err != nil {
+		return 125, err
+	}
+	defer os.Remove(held.Name())
+	defer held.Close()
+	stdout, stderr := os.Stdout, os.Stderr
+	code, err := func() (int, error) {
+		// The streams come back even if the command panics.
+		defer func() { os.Stdout, os.Stderr = stdout, stderr }()
+		os.Stdout, os.Stderr = held, held
+		return dispatchCommand(g, args)
+	}()
+	if code != 0 || err != nil {
+		if _, seekErr := held.Seek(0, io.SeekStart); seekErr == nil {
+			_, _ = io.Copy(os.Stderr, held)
+		}
+		return code, err
+	}
+	return 0, json.NewEncoder(os.Stdout).Encode(wire.Result{Message: actionMessage(args)})
+}
+
+func dispatchCommand(g *Gate, args []string) (int, error) {
 	command := args[0]
 	rest := args[1:]
 	switch command {

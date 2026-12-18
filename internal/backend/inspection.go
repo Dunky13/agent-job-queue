@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	"github.com/google/shlex"
 )
@@ -556,7 +557,18 @@ func StatusData(g *Gate) (wire.Snapshot, error) {
 	} else if draining {
 		queue.DrainUntil = until.UTC().Format(time.RFC3339)
 	}
-	return wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: queue, Jobs: all, Scheduler: &scheduler, Lanes: statusLaneList, Plugins: plugins}, nil
+	result := wire.Snapshot{UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), Queue: queue, Jobs: all, Scheduler: &scheduler, Lanes: statusLaneList, Plugins: plugins}
+	// A settings file that cannot be read must not hide the queue: the words and actions use the default
+	// headroom, and the scheduler says what is wrong.
+	headroom, settingsErr := LoadResourceSettings(g)
+	if settingsErr != nil {
+		headroom = defaultResourceSettings()
+	}
+	policy.Apply(&result, headroom.wire(), time.Now())
+	if settingsErr != nil {
+		result.Scheduler.Notes = append(result.Scheduler.Notes, wire.Note{Text: "Headroom settings unreadable", Detail: settingsErr.Error() + ". The default headroom is used until it is fixed."})
+	}
+	return result, nil
 }
 
 // decodeWire converts a value the daemon or resource controller owns into its

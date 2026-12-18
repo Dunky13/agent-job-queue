@@ -73,7 +73,7 @@ func (d *queueDaemon) gather(op string, p Object) *queuePre {
 				pre.verdicts = map[verdictKey]groupVerdict{verdictKeyOf(j): d.verifyOutside(j.worker)}
 			}
 		}
-	case "prepare-restart":
+	case "prepare-restart", "build":
 		identity, err := d.daemonIdentity()
 		pre.identity = &queueDaemonIdentityResult{identity, err}
 	}

@@ -183,3 +183,9 @@ func readPrivateFile(path string, limit int64) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// ignoreInterruptsAfterCommand does nothing on Windows, and must not ignore the signal: Go maps CTRL_BREAK to
+// SIGINT, and an ignored SIGINT leaves the runtime's handler to refuse the event, which ends the process by default.
+// The worker's own signal.Notify for SIGINT, which it never stops, already absorbs a cancel that resends the break.
+// Nor does the worker start a ps or sysctl child whose group a break could reach.
+func ignoreInterruptsAfterCommand() {}

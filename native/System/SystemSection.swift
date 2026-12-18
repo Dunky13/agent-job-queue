@@ -11,7 +11,7 @@ struct SystemSection: View {
         PageScroll {
             if let scheduler = store.snapshot?.scheduler {
                 resources(scheduler)
-                if let text = overHeadroomText(scheduler, settings: settings.settings, running: store.snapshot?.queue.running ?? 0) {
+                if let text = scheduler.overHeadroomNotice() {
                     NoticeLine(text: text, link: ("Lower the limit or the headroom in Scheduling", openScheduling))
                 }
                 hogs(scheduler.hogs)
@@ -32,14 +32,13 @@ struct SystemSection: View {
                 let queueMemory = Double(running.reduce(Int64(0)) { $0 + $1.memoryBytes })
                 let used = Double(host.totalMemoryBytes - host.availableMemoryBytes)
                 CapacityMeter(title: "Memory", queue: queueMemory / total, other: max(used - queueMemory, 0) / total,
-                    headroom: settings.settings.map { (memoryHeadroomLabel(percent: $0.memory, total: host.totalMemoryBytes),
-                                                       memoryHeadroomShare(percent: $0.memory, total: host.totalMemoryBytes)) },
+                    headroom: scheduler.headroom.map { ($0.memoryLabel, $0.memoryShare) },
                     legend: "Queue jobs \(resourceBytes(Int64(queueMemory))) · other apps \(resourceBytes(Int64(max(used - queueMemory, 0)))) · \(resourceBytes(host.availableMemoryBytes)) free of \(resourceBytes(host.totalMemoryBytes))",
-                    state: pressureWords(host.memoryPressure))
+                    state: scheduler.pressure.map { ($0.word, $0.tone.color) })
                 let cores = Double(max(host.cpuCores, 1))
                 let queueCPU = running.reduce(0) { $0 + $1.cpuCores }
                 CapacityMeter(title: "CPU", queue: queueCPU / cores, other: max(host.cpuBusyCores - queueCPU, 0) / cores,
-                    headroom: settings.settings.map { ("Headroom \($0.cpu)%", Double($0.cpu) / 100) },
+                    headroom: scheduler.headroom.map { ($0.cpuLabel, $0.cpuShare) },
                     legend: "Queue jobs \(resourceCores(queueCPU)) · other apps \(resourceCores(max(host.cpuBusyCores - queueCPU, 0))) · \(host.cpuCores) cores",
                     state: nil)
                 swap(scheduler)
@@ -63,18 +62,11 @@ struct SystemSection: View {
 
     /// The swap brake's state in plain words.
     private func swap(_ scheduler: QueueScheduler) -> some View {
-        let (word, detail, color): (String, String, Color) = {
-            guard let brake = scheduler.brake else {
-                return ("Unknown", "The resource controller has not reported the swap brake.", Theme.secondary)
-            }
-            if scheduler.mode == .fixed { return ("Off in Fixed", "The swap brake only holds back the extra jobs Adaptive adds.", Theme.secondary) }
-            if brake.engaged { return ("Holding extra jobs", brake.reason, Theme.orange) }
-            return ("Not needed", "The Mac is not swapping, so Adaptive may add jobs.", Theme.green)
-        }()
+        let state = scheduler.brakeState
         return HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
             Text("Swap brake").font(.callout.weight(.medium))
-            Text(word).font(.callout.weight(.medium)).foregroundStyle(color)
-            Text(detail).font(.callout).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(state.word).font(.callout.weight(.medium)).foregroundStyle(state.tone.color)
+            Text(state.detail).font(.callout).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }
@@ -83,8 +75,8 @@ struct SystemSection: View {
         Card(title: "Queue advice", subtitle: "From the last 7 days at the current limit") {
             if let advice = settings.advice {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.space2) {
-                    Text(adviceWord(advice.action)).font(.callout.weight(.medium))
-                        .foregroundStyle(advice.action == .keep ? Theme.green : Theme.orange)
+                    Text(advice.word).font(.callout.weight(.medium))
+                        .foregroundStyle(advice.tone.color)
                     Text(advice.reason).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
@@ -124,9 +116,6 @@ struct SystemSection: View {
         Button(title, action: openScheduling).linkStyle().font(.caption)
     }
 
-    private func adviceWord(_ action: QueueAdvice.Action) -> String {
-        switch action { case .raise: "Raise"; case .lower: "Lower"; case .keep: "Keep" }
-    }
     private func percent(_ share: Double) -> String { share.formatted(.percent.precision(.fractionLength(0))) }
 }
 
