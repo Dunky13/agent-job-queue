@@ -20,3 +20,12 @@ func setMode(t *testing.T, path string, mode os.FileMode) {
 
 // accessDeniedText is how the platform words a refused write.
 const accessDeniedText = "permission denied"
+
+// symlinkOrSkip makes a symbolic link and reports whether it exists.
+func symlinkOrSkip(t *testing.T, target, link string) bool {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return true
+}

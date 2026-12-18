@@ -64,6 +64,7 @@ func TestPermissionsOfOtherPrincipals(t *testing.T) {
 		"inheritable read counts as read":         {"(A;OICI;FR;;;WD)", 0o744},
 		"container inherit counts":                {"(A;CIIO;FW;;;WD)", 0o766},
 		"inheritable administrators stay readers": {"(A;OICI;FA;;;BA)", 0o744},
+		"creator owner is the owner":              {"(A;OICIIO;FA;;;CO)", 0o700},
 	} {
 		if got, _ := permissions(dacl(t, test.sddl), me, true, true); got != test.want {
 			t.Errorf("%s: mode %o, want %o", name, got, test.want)
@@ -235,15 +236,32 @@ func TestSQLitePath(t *testing.T) {
 
 func TestDeletePendingFileReadsAsMissing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal")
-	holder, err := Open(path, windows.GENERIC_READ|windows.GENERIC_WRITE, true)
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Close()
-	if err = os.Remove(path); err != nil {
+	// Force the legacy deletion: the holder asks for DELETE and sets the disposition itself, so the
+	// file stays on disk, marked, until the holder closes it. (os.Remove may use POSIX delete instead.)
+	holder, err := windows.CreateFile(name, windows.GENERIC_READ|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// The holder still has the file open, so its deletion is pending and new opens are denied.
+	defer windows.CloseHandle(holder)
+	disposition := struct{ DeleteFile uint32 }{1}
+	if err = windows.SetFileInformationByHandle(holder, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&disposition)), uint32(unsafe.Sizeof(disposition))); err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: Win32 itself reports the pending file as access denied, not as missing.
+	raw, rawErr := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if rawErr == nil {
+		windows.CloseHandle(raw)
+	}
+	if !errors.Is(rawErr, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("a delete-pending file must open with access denied, got %v", rawErr)
+	}
 	if _, err = Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a delete-pending file must read as missing, got %v", err)
 	}
@@ -257,10 +275,45 @@ func TestUnreadableFileStaysDenied(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// An empty DACL grants nothing, not even READ_CONTROL to a non-owner; the owner may still read the descriptor,
-	// so this checks the probe never turns a plain denial into missing.
+	// An empty DACL grants nothing. The owner keeps READ_CONTROL, so this runs as the owner and
+	// checks that a plain denial is never mistaken for a pending deletion.
 	setDACL(t, path, "D:P", true)
-	if _, err := Open(path, windows.GENERIC_READ, false); errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a denied file must not read as missing: %v", err)
+	if _, err := Open(path, windows.GENERIC_READ, false); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a denied file must stay denied, not read as missing: %v", err)
+	}
+	if _, err := Lstat(path); errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a denied file must not read as missing when inspected: %v", err)
+	}
+}
+
+func TestLegacyRenameFallbackMapping(t *testing.T) {
+	for err, want := range map[error]bool{
+		windows.ERROR_INVALID_PARAMETER: true,
+		windows.ERROR_NOT_SUPPORTED:     true,
+		windows.ERROR_ACCESS_DENIED:     false,
+		windows.ERROR_SHARING_VIOLATION: false,
+		windows.ERROR_FILE_NOT_FOUND:    false,
+		nil:                             false,
+	} {
+		if got := needsLegacyRename(err); got != want {
+			t.Errorf("needsLegacyRename(%v) = %v, want %v", err, got, want)
+		}
+	}
+}
+
+func TestLegacyReplaceReplacesAnUnheldTarget(t *testing.T) {
+	directory := t.TempDir()
+	target, next := filepath.Join(directory, "target"), filepath.Join(directory, "next")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacyReplace(next, target); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+		t.Fatalf("target after the legacy replace: %q %v", data, err)
 	}
 }

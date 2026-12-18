@@ -70,7 +70,7 @@ func Lstat(path string) (os.FileInfo, error) {
 	}
 	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		return nil, &fs.PathError{Op: "lstat", Path: path, Err: refine(name, err)}
+		return nil, &fs.PathError{Op: "lstat", Path: path, Err: refine(path, err)}
 	}
 	defer windows.CloseHandle(handle)
 	info, err := inspect(handle, filepath.Base(path))
@@ -81,23 +81,37 @@ func Lstat(path string) (os.FileInfo, error) {
 }
 
 // refine turns the access denied that Windows reports for a file whose deletion is pending
-// into file not found. DeleteFile on a file with open handles only marks it, and until the
-// last handle closes every new open fails with access denied; SQLite journals retire this
-// way. A file that is merely unreadable still opens for FILE_READ_ATTRIBUTES, which the
-// parent directory's list right grants, so only a pending deletion fails that probe too.
-func refine(name *uint16, err error) error {
+// into file not found. DeleteFile with the legacy disposition on a file with open handles
+// only marks it, and until the last handle closes every new open fails with
+// STATUS_DELETE_PENDING, which Win32 reports as plain access denied; SQLite journals retire
+// this way. Only that exact status, or a name that vanished since, reads as missing: asking
+// the kernel again with NtCreateFile tells it apart from a genuine denial.
+func refine(path string, err error) error {
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return err
 	}
-	probe, probeErr := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if probeErr == nil {
-		windows.CloseHandle(probe)
+	absolute, absErr := filepath.Abs(path)
+	if absErr != nil {
 		return err
 	}
-	// Access denied again means a pending deletion; a name that vanished since the first
-	// attempt means the deletion just finished.
-	if errors.Is(probeErr, windows.ERROR_ACCESS_DENIED) || errors.Is(probeErr, os.ErrNotExist) {
-		return windows.ERROR_FILE_NOT_FOUND
+	name, nameErr := windows.NewNTUnicodeString(`\??\` + absolute)
+	if nameErr != nil {
+		return err
+	}
+	attributes := &windows.OBJECT_ATTRIBUTES{ObjectName: name}
+	attributes.Length = uint32(unsafe.Sizeof(*attributes))
+	var handle windows.Handle
+	var status windows.IO_STATUS_BLOCK
+	ntErr := windows.NtCreateFile(&handle, windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, attributes, &status, nil, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN, windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if ntErr == nil {
+		windows.CloseHandle(handle)
+		return err
+	}
+	if code, ok := ntErr.(windows.NTStatus); ok {
+		switch code {
+		case windows.STATUS_DELETE_PENDING, windows.STATUS_OBJECT_NAME_NOT_FOUND, windows.STATUS_OBJECT_PATH_NOT_FOUND:
+			return windows.ERROR_FILE_NOT_FOUND
+		}
 	}
 	return err
 }
@@ -192,7 +206,8 @@ func permissions(dacl *windows.ACL, me *windows.SID, directory, present bool) (m
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		flags := ace.Header.AceFlags
-		if sid.Equals(me) {
+		// CREATOR OWNER names the owner of whatever inherits it, so it is the owner, not a foreigner.
+		if sid.Equals(me) || sid.IsWellKnown(windows.WinCreatorOwnerSid) {
 			inherits = inherits || flags&windows.OBJECT_INHERIT_ACE != 0 && flags&windows.CONTAINER_INHERIT_ACE != 0
 			continue
 		}
@@ -238,7 +253,7 @@ func Open(path string, access uint32, create bool) (*os.File, error) {
 	handle, err := windows.CreateFile(name, access|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, attributes, disposition, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		if !create {
-			err = refine(name, err)
+			err = refine(path, err)
 		}
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -307,16 +322,25 @@ func privateAttributes(inherit bool, rights string) (*windows.SecurityAttributes
 }
 
 // ProtectDirectory gives a directory the user owns an inheritable owner-only DACL, the
-// umask equivalent: new children inherit it. SetNamedSecurityInfo rewrites every child,
-// so a directory that is already private and inheriting is left alone.
+// umask equivalent: new children inherit it. Setting a DACL rewrites every child, so a
+// directory that is already private, protected and inheriting is left alone. The directory
+// is opened once without following a reparse point, so a junction swapped in after the check
+// cannot redirect the change to its target.
 func ProtectDirectory(path string) error {
-	info, err := Lstat(path)
+	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return err
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	inspected := info.(*Info)
+	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	defer windows.CloseHandle(handle)
+	inspected, err := inspect(handle, filepath.Base(path))
+	if err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
 	if !inspected.mode.IsDir() {
-		// SetNamedSecurityInfo follows a junction or directory symlink to its target.
 		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("not a directory")}
 	}
 	if inspected.Owned && inspected.Protected && inspected.mode.Perm()&0o077 == 0 && inspected.Inherits {
@@ -330,7 +354,7 @@ func ProtectDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	return windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
 // lockOffset puts the lock far beyond any real end of file, so a holder never blocks
@@ -442,7 +466,9 @@ type renameInfoEx struct {
 // MoveFileEx, which fails with access denied when the target has an open handle; a
 // rename by handle with POSIX semantics unlinks the old file by name and lets those
 // handles keep reading it. Every handle on the target must allow FILE_SHARE_DELETE, as
-// Open does. A brief sharing violation, for example from a virus scanner, is retried.
+// Open does. A brief sharing violation, or an access denied while the target's own deletion is
+// still pending (a scanner or indexer holding the old file), is retried, because both clear
+// once that handle closes; any other error ends the attempt.
 func Replace(from, to string) error {
 	name, err := windows.UTF16FromString(to)
 	if err != nil {
@@ -469,6 +495,9 @@ func Replace(from, to string) error {
 		if err == nil {
 			return nil
 		}
+		if needsLegacyRename(err) {
+			return legacyReplace(from, to)
+		}
 		if attempt == 40 || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 		}
@@ -476,8 +505,10 @@ func Replace(from, to string) error {
 	}
 }
 
-// SyncDirectory flushes a directory, making a rename in it durable. Flushing needs write
-// access, which os.Open does not ask for, and backup semantics to open a directory.
+// SyncDirectory flushes a directory handle. FlushFileBuffers documents files and volumes, not
+// directories, so this relies on observed NTFS behavior: the call succeeds on a handle with
+// write access and backup semantics (os.Open asks for neither), and the rename it follows
+// is journaled by NTFS regardless. Where the call fails the caller sees the error.
 func SyncDirectory(path string) error {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -506,4 +537,27 @@ func SQLitePath(path string) (string, error) {
 		return "", errors.New("The queue database must be on a drive-letter path, not a UNC or extended-length path: " + path)
 	}
 	return "/" + filepath.ToSlash(absolute), nil
+}
+
+// needsLegacyRename reports that the volume cannot rename by handle with POSIX semantics, as
+// FAT, exFAT and some network shares cannot, so the plain replace must be used instead.
+func needsLegacyRename(err error) bool {
+	return errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_NOT_SUPPORTED)
+}
+
+// legacyReplace is MoveFileEx with replace and write-through, which any volume supports but
+// which fails while a reader holds the target open.
+func legacyReplace(from, to string) error {
+	source, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return &fs.PathError{Op: "rename", Path: from, Err: err}
+	}
+	target, err := windows.UTF16PtrFromString(to)
+	if err != nil {
+		return &fs.PathError{Op: "rename", Path: to, Err: err}
+	}
+	if err = windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
 }

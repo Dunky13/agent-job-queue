@@ -277,11 +277,10 @@ func TestAPILogsBoundedAndFailClosed(t *testing.T) {
 	}
 	target := filepath.Join(directory, "private")
 	_ = os.WriteFile(target, []byte("private fixture"), 0600)
-	if err := os.Symlink(target, logPath); err != nil {
-		t.Fatal(err)
-	}
-	if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
-		t.Fatal("followed log symlink")
+	if symlinkOrSkip(t, target, logPath) {
+		if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
+			t.Fatal("followed log symlink")
+		}
 	}
 	_ = os.Remove(logPath)
 	if err := os.Link(target, logPath); err != nil {

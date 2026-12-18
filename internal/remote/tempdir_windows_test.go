@@ -3,6 +3,7 @@
 package remote
 
 import (
+	"errors"
 	"os"
 	"testing"
 
@@ -57,3 +58,19 @@ func setMode(t *testing.T, path string, mode os.FileMode) {
 
 // accessDeniedText is how the platform words a refused write.
 const accessDeniedText = "Access is denied"
+
+// symlinkOrSkip makes a symbolic link and reports whether it exists. Creating one needs a
+// privilege that a machine without Developer Mode withholds from a standard user; that
+// alone skips the step, and any other error fails.
+func symlinkOrSkip(t *testing.T, target, link string) bool {
+	t.Helper()
+	err := os.Symlink(target, link)
+	if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+		t.Logf("skipping the symlink step: creating symbolic links needs Developer Mode or elevation: %v", err)
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
