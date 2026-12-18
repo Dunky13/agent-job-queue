@@ -583,8 +583,8 @@ func TestProtectDirectoryRefusesForeignOwners(t *testing.T) {
 	if err = ProtectDirectory(directory); !errors.Is(err, errForeignOwner) {
 		t.Fatalf("an entry owned by another principal must be refused, not rewritten, got %v", err)
 	}
-	if daclText(t, child) != before {
-		t.Fatal("the foreign-owned entry's DACL was rewritten")
+	if after := daclText(t, child); after != before {
+		t.Fatalf("the foreign-owned entry's DACL was rewritten:\nbefore %s\nafter  %s", before, after)
 	}
 }
 

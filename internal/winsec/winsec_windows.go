@@ -392,11 +392,14 @@ func openForProtect(path string, pinned bool) (windows.Handle, error) {
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
-	if !pinned {
+	share, access := uint32(windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE), uint32(protectAccess)
+	if pinned {
+		// Share modes bind only handles with data access, so a pin needs one: FILE_LIST_DIRECTORY.
+		access |= windows.FILE_LIST_DIRECTORY
+	} else {
 		share |= windows.FILE_SHARE_DELETE
 	}
-	handle, err := windows.CreateFile(name, protectAccess, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	handle, err := windows.CreateFile(name, access, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
