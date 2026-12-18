@@ -4,6 +4,7 @@ package winsec
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -111,7 +112,7 @@ func Stat(f *os.File) (os.FileInfo, error) {
 func inspect(handle windows.Handle, name string) (*Info, error) {
 	var data windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &data); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("file information: %w", err)
 	}
 	info := &Info{name: name, size: int64(data.FileSizeHigh)<<32 | int64(data.FileSizeLow), mtime: time.Unix(0, data.LastWriteTime.Nanoseconds()), Links: data.NumberOfLinks, Volume: data.VolumeSerialNumber, Index: uint64(data.FileIndexHigh)<<32 | uint64(data.FileIndexLow)}
 	// A directory symlink or junction is a link, not a directory, as os.Lstat reports it on Unix.
@@ -131,7 +132,7 @@ func inspect(handle windows.Handle, name string) (*Info, error) {
 	}
 	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("security descriptor: %w", err)
 	}
 	me, err := CurrentSID()
 	if err != nil {
