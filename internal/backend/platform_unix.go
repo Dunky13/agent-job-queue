@@ -1,0 +1,183 @@
+//go:build unix
+
+package backend
+
+// In this package "unix" means darwin and linux: the terminal and process-identity
+// helpers exist only there, so other Unix systems are unsupported.
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"syscall"
+)
+
+type openKind int
+
+const (
+	openReadNoFollow openKind = iota
+	openReadNonblock
+	openLockFile
+	openAppendNonblock
+	openAppendNoFollow
+)
+
+// openPrivate opens path without following a final symlink.
+func openPrivate(path string, kind openKind) (*os.File, error) {
+	if kind == openAppendNoFollow {
+		return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	}
+	var flags int
+	var perm uint32
+	switch kind {
+	case openReadNoFollow:
+		flags = syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+	case openReadNonblock:
+		flags = syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK | syscall.O_CLOEXEC
+	case openLockFile:
+		flags, perm = syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600
+	case openAppendNonblock:
+		flags, perm = syscall.O_CREAT|syscall.O_APPEND|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600
+	}
+	fd, err := syscall.Open(path, flags, perm)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// createExclusive creates path as a new private file and closes it again.
+func createExclusive(path string, closeOnExec bool) error {
+	flags := syscall.O_CREAT | syscall.O_EXCL | syscall.O_WRONLY | syscall.O_NOFOLLOW
+	if closeOnExec {
+		flags |= syscall.O_CLOEXEC
+	}
+	fd, err := syscall.Open(path, flags, 0600)
+	if err != nil {
+		return err
+	}
+	syscall.Close(fd)
+	return nil
+}
+
+func sameFile(a, b os.FileInfo) bool { return os.SameFile(a, b) }
+
+// lstat and fstat are the plain os calls: the Unix mode and Sys carry everything the checks need.
+func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
+func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
+
+// createTemporary creates a new private file, failing if the path exists.
+func createTemporary(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+// replaceFile renames a finished temporary file over its target.
+func replaceFile(from, to string) error { return os.Rename(from, to) }
+
+// syncDirectory makes a rename in the directory durable.
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+// sqlitePath is the path part of the database URI.
+func sqlitePath(path string) (string, error) { return path, nil }
+
+// connectionRefused reports that nothing listens on the socket.
+func connectionRefused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }
+
+// connectionLost reports that the peer closed or reset the connection.
+func connectionLost(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+// protectDirectory makes an existing directory private to its owner.
+func protectDirectory(path string) error { return os.Chmod(path, 0o700) }
+
+func homeDirectory() (string, error) { return os.UserHomeDir() }
+
+func defaultStateDirectory(home string) (string, error) {
+	return filepath.Join(home, ".local/state/agent-heavy"), nil
+}
+
+func defaultConfigDirectory(home string) (string, error) {
+	return filepath.Join(home, ".config/agent-heavy"), nil
+}
+
+// platformEnvironment adds nothing on Unix; the allowlist names the variables to copy.
+func platformEnvironment() (map[string]string, error) { return nil, nil }
+
+// ownedByCurrentUser is false when the platform cannot report an owner.
+func ownedByCurrentUser(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Getuid()
+}
+
+func linkCountKnown(info os.FileInfo) (uint64, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(stat.Nlink), true
+}
+
+// linkCount is 0 when unknown, so a check for exactly one link fails closed.
+func linkCount(info os.FileInfo) uint64 {
+	n, _ := linkCountKnown(info)
+	return n
+}
+
+// fileIdentity returns the device and inode, or zeros when unknown.
+func fileIdentity(info os.FileInfo) (uint64, uint64) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0
+	}
+	return uint64(stat.Dev), stat.Ino
+}
+
+// tryLock takes a non-blocking exclusive lock. busy reports another holder.
+func tryLock(f *os.File) (unlock func(), busy bool, err error) {
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return nil, false, err
+	}
+	var fd int
+	if err = raw.Control(func(descriptor uintptr) { fd = int(descriptor) }); err != nil {
+		return nil, false, err
+	}
+	err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return nil, err == syscall.EWOULDBLOCK || err == syscall.EAGAIN, err
+	}
+	return func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }, false, nil
+}
+
+const (
+	sigStop = syscall.SIGSTOP
+	sigCont = syscall.SIGCONT
+)
+
+func processGroup() int { return syscall.Getpgrp() }
+
+func signalProcess(pid int, signal syscall.Signal) error { return syscall.Kill(pid, signal) }
+
+func signalProcessGroup(pgid int, signal syscall.Signal) error { return syscall.Kill(-pgid, signal) }
+
+func ownProcessGroup(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+
+func ownSession(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
+
+func setPrivateUmask() { syscall.Umask(0o077) }
+
+// resourceFigures returns CPU seconds and peak resident memory in bytes.
+func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {
+	cpu := float64(usage.Utime.Sec) + float64(usage.Utime.Usec)/1e6 + float64(usage.Stime.Sec) + float64(usage.Stime.Usec)/1e6
+	return cpu, maxrssBytes(int64(usage.Maxrss), runtime.GOOS), nil
+}

@@ -38,8 +38,15 @@ func identityCommand(args ...string) (string, error) {
 	}
 	return out.String(), nil
 }
+func linuxBootIdentity(read func() (string, error)) (string, error) {
+	id, err := read()
+	if errors.Is(err, census.ErrInvalidBootID) {
+		return "", errors.New("Invalid boot identity; shared slot retained")
+	}
+	return id, err
+}
 func BootIdentity() (string, error) {
-	value, err := identityCommand("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
+	value, err := bootIdentityText()
 	if err != nil {
 		return "", err
 	}
@@ -110,7 +117,7 @@ func processGroupStates(pgid int) ([]groupState, error) {
 	return members, nil
 }
 func GroupExists(pgid int) (bool, error) {
-	return groupExistsWith(pgid, syscall.Kill, processGroupStates)
+	return groupExistsWith(pgid, signalProcess, processGroupStates)
 }
 
 // groupExistsWith keeps the kernel probes and complete process snapshots in one
@@ -205,12 +212,11 @@ func SharedManifest(g *Gate) (Object, error) {
 		return nil, errors.New("Invalid shared lease ownership; retaining the validation slot")
 	}
 	for _, directory := range []string{g.Slot, filepath.Join(g.Slot, "agent-heavy-jobs")} {
-		info, err := os.Lstat(directory)
+		info, err := lstat(directory)
 		if err != nil {
 			return nil, err
 		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.IsDir() || int(stat.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
+		if !info.IsDir() || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
 			return nil, errors.New("Unsafe shared lease directory; retaining the validation slot")
 		}
 	}
@@ -417,7 +423,7 @@ func ValidateMarker(g *Gate, id int) (Object, error) {
 		return nil, errors.New("Shared slot belongs to another owner; refusing cleanup")
 	}
 	pgid, ok := integer(marker["pgid"])
-	if !ok || pgid <= 1 || pgid == syscall.Getpgrp() {
+	if !ok || pgid <= 1 || pgid == processGroup() {
 		return nil, errors.New("Unsafe cleanup process group; retaining the shared slot")
 	}
 	members := list(marker["members"])
@@ -434,15 +440,21 @@ func ValidateMarker(g *Gate, id int) (Object, error) {
 	return marker, nil
 }
 func VerifyGroupIdentity(marker Object) (bool, error) {
+	return verifyGroupIdentityBoot(marker, BootIdentity)
+}
+
+// verifyGroupIdentityBoot is VerifyGroupIdentity with the boot identity supplied,
+// so the daemon can use its cached value and never run sysctl under its lock.
+func verifyGroupIdentityBoot(marker Object, bootIdentity func() (string, error)) (bool, error) {
 	pgid, ok := integer(marker["pgid"])
-	if !ok || pgid <= 1 || pgid == syscall.Getpgrp() {
+	if !ok || pgid <= 1 || pgid == processGroup() {
 		return false, errors.New("Unsafe process group; shared slot retained")
 	}
 	exists, err := GroupExists(pgid)
 	if err != nil || !exists {
 		return false, err
 	}
-	boot, err := BootIdentity()
+	boot, err := bootIdentity()
 	if err != nil {
 		return false, err
 	}
@@ -538,7 +550,7 @@ func Cleanup(g *Gate, id int) error {
 		if !owned {
 			break
 		}
-		err = syscall.Kill(-pgid, step.sig)
+		err = signalProcessGroup(pgid, step.sig)
 		if errors.Is(err, syscall.ESRCH) {
 			break
 		}

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
@@ -35,7 +34,7 @@ func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-r
 // installedBuild is this daemon's own build number from the completed installation's
 // identity, or 0 when it is unknown (an untracked build or unreadable metadata).
 func installedBuild() int {
-	home, err := os.UserHomeDir()
+	home, err := homeDirectory()
 	if err != nil {
 		return 0
 	}
@@ -112,7 +111,7 @@ func (d *queueDaemon) prepareRestart(session string) (Object, error) {
 		// Without a known build nothing could adopt: the restart takes today's paused path.
 		return Object{"ready": true, "adoptable": false}, nil
 	}
-	identity, e := queueDaemonIdentity()
+	identity, e := d.lockedDaemonIdentity()
 	if e != nil {
 		return nil, e
 	}
@@ -183,7 +182,7 @@ func (d *queueDaemon) noteLostWorker(j queueJob) {
 	} else if settled {
 		return
 	}
-	file, e := os.OpenFile(d.g.LogPathFromTask(j.id, j.task), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	file, e := openPrivate(d.g.LogPathFromTask(j.id, j.task), openAppendNoFollow)
 	if e != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot note the lost worker in the job log:", e)
 		return

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"syscall"
 )
 
 // profileSession owns one connection for a finite collection. It never retains a
@@ -30,15 +29,14 @@ func (s *ProfileStore) openSession(write bool) (*profileSession, error) {
 	if e := s.checkFiles(); e != nil {
 		return nil, e
 	}
-	directory, e := os.Lstat(s.state)
+	directory, e := lstat(s.state)
 	if e != nil {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
-	st, ok := directory.Sys().(*syscall.Stat_t)
-	if !ok || !directory.IsDir() || directory.Mode().Perm()&0077 != 0 || int(st.Uid) != os.Getuid() {
+	if !directory.IsDir() || directory.Mode().Perm()&0077 != 0 || !ownedByCurrentUser(directory) {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
-	file, e := os.Lstat(s.path)
+	file, e := lstat(s.path)
 	if e != nil {
 		return nil, e
 	}
@@ -72,16 +70,15 @@ func (s *profileSession) check() error {
 	if e := s.store.checkFiles(); e != nil {
 		return e
 	}
-	file, e := os.Lstat(s.store.path)
-	if e != nil || !os.SameFile(s.file, file) {
+	file, e := lstat(s.store.path)
+	if e != nil || !sameFile(s.file, file) {
 		return fmt.Errorf("Resource history changed during collection")
 	}
-	directory, e := os.Lstat(s.store.state)
-	if e != nil || !os.SameFile(s.directory, directory) || !directory.IsDir() || directory.Mode().Perm()&0077 != 0 {
+	directory, e := lstat(s.store.state)
+	if e != nil || !sameFile(s.directory, directory) || !directory.IsDir() || directory.Mode().Perm()&0077 != 0 {
 		return fmt.Errorf("Resource history directory changed during collection")
 	}
-	st, ok := directory.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != os.Getuid() {
+	if !ownedByCurrentUser(directory) {
 		return fmt.Errorf("Unsafe resource history directory")
 	}
 	return nil

@@ -1,0 +1,319 @@
+//go:build windows
+
+package winsec
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+func dacl(t *testing.T, sddl string) *windows.ACL {
+	t.Helper()
+	me, err := CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P" + sddl + "(A;;FA;;;" + me.String() + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acl
+}
+
+func TestPermissionsOfOtherPrincipals(t *testing.T) {
+	me, _ := CurrentSID()
+	for name, test := range map[string]struct {
+		sddl string
+		want fs.FileMode
+	}{
+		"only the owner":                         {"", 0o600},
+		"deny ACE is ignored":                    {"(D;;FA;;;WD)", 0o600},
+		"read attributes only":                   {"(A;;0x80;;;WD)", 0o600},
+		"everyone reads":                         {"(A;;FR;;;WD)", 0o644},
+		"everyone writes":                        {"(A;;FW;;;WD)", 0o666},
+		"delete child only":                      {"(A;;0x40;;;WD)", 0o666},
+		"write attributes only":                  {"(A;;0x100;;;WD)", 0o666},
+		"write extended attributes":              {"(A;;0x10;;;WD)", 0o666},
+		"administrators write":                   {"(A;;FA;;;BA)", 0o644},
+		"system full":                            {"(A;;FA;;;SY)", 0o644},
+		"inherit only ACE is ignored for a file": {"(A;OICIIO;FA;;;WD)", 0o600},
+		"object ACE fails closed":                {"(OA;;CC;bf967aba-0de6-11d0-a285-00aa00304900;;WD)", 0o677},
+	} {
+		got, _ := permissions(dacl(t, test.sddl), me, false, true)
+		if got != test.want {
+			t.Errorf("%s: mode %o, want %o", name, got, test.want)
+		}
+	}
+	// A directory's inherit-only ACE still reaches every file created inside it.
+	for name, test := range map[string]struct {
+		sddl string
+		want fs.FileMode
+	}{
+		"inherit only ACE counts for a directory": {"(A;OICIIO;FA;;;WD)", 0o777},
+		"inheritable read counts as read":         {"(A;OICI;FR;;;WD)", 0o744},
+		"container inherit counts":                {"(A;CIIO;FW;;;WD)", 0o766},
+		"inheritable administrators stay readers": {"(A;OICI;FA;;;BA)", 0o744},
+		"creator owner is the owner":              {"(A;OICIIO;FA;;;CO)", 0o700},
+	} {
+		if got, _ := permissions(dacl(t, test.sddl), me, true, true); got != test.want {
+			t.Errorf("%s: mode %o, want %o", name, got, test.want)
+		}
+	}
+	if got, _ := permissions(nil, me, false, true); got != 0o677 {
+		t.Errorf("null DACL: mode %o, want 677", got)
+	}
+	if got, _ := permissions(nil, me, true, false); got != 0o777 {
+		t.Errorf("missing DACL on a directory: mode %o, want 777", got)
+	}
+}
+
+// changeTime is the directory's change time, which moves whenever its security descriptor does.
+func changeTime(t *testing.T, path string) int64 {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	var basic struct {
+		Creation, Access, Write, Change int64
+		Attributes                      uint32
+		_                               uint32
+	}
+	if err = windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		t.Fatal(err)
+	}
+	return basic.Change
+}
+
+func setDACL(t *testing.T, path, sddl string, protected bool) {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := uint32(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if protected {
+		flags = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.SECURITY_INFORMATION(flags), nil, nil, acl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProtectDirectoryRewritesOnlyWhatIsNotPrivate(t *testing.T) {
+	me, _ := CurrentSID()
+	directory := t.TempDir()
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	info, err := Lstat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspected := info.(*Info); !inspected.Inherits || !inspected.Protected || inspected.mode.Perm() != 0o700 {
+		t.Fatalf("protected directory: %+v", inspected)
+	}
+	before := changeTime(t, directory)
+	if err = ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	if changeTime(t, directory) != before {
+		t.Fatal("a private, protected, inheriting directory must not be rewritten")
+	}
+	// An inherit-only foreign ACE hands Everyone full control of new children, so it must be replaced.
+	setDACL(t, directory, "D:P(A;OICI;FA;;;"+me.String()+")(A;OICIIO;FA;;;WD)", true)
+	if info, err = Lstat(directory); err != nil || info.Mode().Perm()&0o077 == 0 {
+		t.Fatalf("a foreign inheritable ACE must show as wide: %v %v", info, err)
+	}
+	if err = ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = Lstat(directory); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("directory is still wide after protecting it: %v %v", info, err)
+	}
+	child := directory + `\child`
+	if err = os.WriteFile(child, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = Lstat(child); err != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("a child must inherit the owner-only DACL: %v %v", info, err)
+	}
+	// An unprotected DACL takes ACEs from its parent, so it is rewritten even when it looks private.
+	setDACL(t, directory, "D:(A;OICI;FA;;;"+me.String()+")", false)
+	if err = ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = Lstat(directory); err != nil || !info.(*Info).Protected {
+		t.Fatalf("directory must be protected: %v %v", info, err)
+	}
+}
+
+func TestProtectDirectoryRefusesLinks(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(root, "junction")
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", junction, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, output)
+	}
+	before := changeTime(t, target)
+	if err := ProtectDirectory(junction); err == nil {
+		t.Fatal("a junction must not be protected through its target")
+	}
+	if changeTime(t, target) != before {
+		t.Fatal("the junction target was rewritten")
+	}
+}
+
+func TestReplaceWhileReaderHoldsTarget(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := Open(target, windows.GENERIC_READ, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	next := filepath.Join(directory, "next")
+	if err = os.WriteFile(next, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = Replace(next, target); err != nil {
+		t.Fatalf("replacing a file a reader holds open: %v", err)
+	}
+	if err = SyncDirectory(directory); err != nil {
+		t.Fatalf("flushing the directory: %v", err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+		t.Fatalf("target after replace: %q %v", data, err)
+	}
+	old := make([]byte, 3)
+	if _, err = reader.Read(old); err != nil || string(old) != "old" {
+		t.Fatalf("the reader must keep the old file: %q %v", old, err)
+	}
+}
+
+func TestSQLitePath(t *testing.T) {
+	for path, want := range map[string]string{`C:\state\queue.sqlite3`: "/C:/state/queue.sqlite3", `C:\a\..\queue.sqlite3`: "/C:/queue.sqlite3"} {
+		if got, err := SQLitePath(path); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", path, got, err, want)
+		}
+	}
+	relative, err := SQLitePath(`queue.sqlite3`)
+	if err != nil || len(relative) < 4 || relative[0] != '/' || relative[2] != ':' {
+		t.Errorf("a relative path must become absolute with a drive letter: %q %v", relative, err)
+	}
+	for _, path := range []string{`\\server\share\queue.sqlite3`, `\\?\C:\state\queue.sqlite3`, `\\.\C:\state\queue.sqlite3`} {
+		if got, err := SQLitePath(path); err == nil {
+			t.Errorf("%s must be refused, got %q", path, got)
+		}
+	}
+}
+
+func TestDeletePendingFileReadsAsMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force the legacy deletion: the holder asks for DELETE and sets the disposition itself, so the
+	// file stays on disk, marked, until the holder closes it. (os.Remove may use POSIX delete instead.)
+	holder, err := windows.CreateFile(name, windows.GENERIC_READ|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(holder)
+	disposition := struct{ DeleteFile uint32 }{1}
+	if err = windows.SetFileInformationByHandle(holder, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&disposition)), uint32(unsafe.Sizeof(disposition))); err != nil {
+		t.Fatal(err)
+	}
+	// Precondition: Win32 itself reports the pending file as access denied, not as missing.
+	raw, rawErr := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if rawErr == nil {
+		windows.CloseHandle(raw)
+	}
+	if !errors.Is(rawErr, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("a delete-pending file must open with access denied, got %v", rawErr)
+	}
+	if _, err = Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a delete-pending file must read as missing, got %v", err)
+	}
+	if _, err = Open(path, windows.GENERIC_READ, false); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("opening a delete-pending file must read as missing, got %v", err)
+	}
+}
+
+func TestUnreadableFileStaysDenied(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "locked")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An empty DACL grants nothing. The owner keeps READ_CONTROL, so this runs as the owner and
+	// checks that a plain denial is never mistaken for a pending deletion.
+	setDACL(t, path, "D:P", true)
+	if _, err := Open(path, windows.GENERIC_READ, false); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a denied file must stay denied, not read as missing: %v", err)
+	}
+	if _, err := Lstat(path); errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a denied file must not read as missing when inspected: %v", err)
+	}
+}
+
+func TestLegacyRenameFallbackMapping(t *testing.T) {
+	for err, want := range map[error]bool{
+		windows.ERROR_INVALID_PARAMETER: true,
+		windows.ERROR_NOT_SUPPORTED:     true,
+		windows.ERROR_ACCESS_DENIED:     false,
+		windows.ERROR_SHARING_VIOLATION: false,
+		windows.ERROR_FILE_NOT_FOUND:    false,
+		nil:                             false,
+	} {
+		if got := needsLegacyRename(err); got != want {
+			t.Errorf("needsLegacyRename(%v) = %v, want %v", err, got, want)
+		}
+	}
+}
+
+func TestLegacyReplaceReplacesAnUnheldTarget(t *testing.T) {
+	directory := t.TempDir()
+	target, next := filepath.Join(directory, "target"), filepath.Join(directory, "next")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacyReplace(next, target); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+		t.Fatalf("target after the legacy replace: %q %v", data, err)
+	}
+}

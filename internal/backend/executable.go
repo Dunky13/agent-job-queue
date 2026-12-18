@@ -50,7 +50,7 @@ func runExecutableObserved(argv []string, cwd string, environment map[string]str
 			lastError = err
 			// Python retains the first error other than a missing candidate or
 			// non-directory PATH component if every exec attempt fails.
-			if firstError == nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR) {
+			if firstError == nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 				firstError = err
 			}
 			continue

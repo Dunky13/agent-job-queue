@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/gorilla/csrf"
@@ -257,6 +256,7 @@ func TestAPILogsBoundedAndFailClosed(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(strings.Repeat("x", 70000)), 0600); err != nil {
 		t.Fatal(err)
 	}
+	setMode(t, logPath, 0600)
 	f.result = map[string]any{"jobs": []any{map[string]any{"id": 4, "logPath": logPath}}}
 	w := f.request("GET", "/api/jobs/4/log", "", nil)
 	var output struct {
@@ -277,20 +277,12 @@ func TestAPILogsBoundedAndFailClosed(t *testing.T) {
 	}
 	target := filepath.Join(directory, "private")
 	_ = os.WriteFile(target, []byte("private fixture"), 0600)
-	_ = os.Symlink(target, logPath)
-	if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
-		t.Fatal("followed log symlink")
+	if symlinkOrSkip(t, target, logPath) {
+		if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
+			t.Fatal("followed log symlink")
+		}
 	}
 	_ = os.Remove(logPath)
-	if err := syscall.Mkfifo(logPath, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
-		t.Fatal("opened log FIFO")
-	}
-	if err := os.Remove(logPath); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Link(target, logPath); err != nil {
 		t.Fatal(err)
 	}
@@ -303,14 +295,20 @@ func TestAPILogsBoundedAndFailClosed(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte("public fixture"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(logPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	setMode(t, logPath, 0o644)
 	if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
 		t.Fatal("opened public log")
 	}
 	if w := f.request("GET", "/api/jobs/5/log", "", nil); w.Code != 404 {
 		t.Fatal("returned missing job log")
+	}
+	// The FIFO step is last: Windows has no FIFOs, so it ends the test there.
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	makeFIFO(t, logPath)
+	if w := f.request("GET", "/api/jobs/4/log", "", nil); w.Code != 502 {
+		t.Fatal("opened log FIFO")
 	}
 }
 

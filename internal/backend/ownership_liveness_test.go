@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -7,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
 type groupProbeFixture struct {
@@ -76,7 +80,24 @@ func TestGroupLivenessPreservesUncertainOwnership(t *testing.T) {
 // without a scheduler race or a probability-dependent process farm.
 func TestGroupLivenessReapedAfterDeniedProbe(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		t.Skip("Darwin zombie group errno")
+		// Linux signals a zombie-only group without EPERM, so the denied-probe path is Darwin-only; the slot stays held.
+		cmd := killedChild(t, 0)
+		defer cmd.Wait()
+		if e := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); e != nil {
+			t.Fatal(e)
+		}
+		zombie := false
+		for deadline := time.Now().Add(time.Second); !zombie && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			states, e := processGroupStates(cmd.Process.Pid)
+			zombie = e == nil && len(states) == 1 && census.IsZombie(states[0].State)
+		}
+		if !zombie {
+			t.Fatal("owned killed child did not become a zombie")
+		}
+		if exists, e := GroupExists(cmd.Process.Pid); !exists || e != nil {
+			t.Fatalf("a zombie-only group must keep its slot: %v %v", exists, e)
+		}
+		return
 	}
 	t.Run("empty-first-snapshot", reapedBeforeFirstSnapshot)
 	t.Run("shrinking-second-snapshot", reapedBetweenSnapshots)
@@ -92,11 +113,11 @@ func killedChild(t *testing.T, pgid int) *exec.Cmd {
 }
 func awaitZombieGroup(t *testing.T, pgid int) {
 	t.Helper()
-	if e := syscall.Kill(-pgid, syscall.SIGKILL); e != nil {
+	if e := signalProcessGroup(pgid, syscall.SIGKILL); e != nil {
 		t.Fatal(e)
 	}
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
-		e := syscall.Kill(-pgid, 0)
+		e := signalProcessGroup(pgid, 0)
 		if errors.Is(e, syscall.EPERM) {
 			return
 		}
@@ -113,7 +134,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 	reaped := false
 	defer func() {
 		if !reaped {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			_ = signalProcessGroup(pgid, syscall.SIGKILL)
 			_ = cmd.Wait()
 		}
 	}()
@@ -121,7 +142,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 	probes := []error{}
 	var observed []groupState
 	exists, e := groupExistsWith(pgid, func(group int, sig syscall.Signal) error {
-		e := syscall.Kill(group, sig)
+		e := signalProcess(group, sig)
 		probes = append(probes, e)
 		return e
 	}, func(group int) ([]groupState, error) {
@@ -141,7 +162,7 @@ func reapedBeforeFirstSnapshot(t *testing.T) {
 func reapedBetweenSnapshots(t *testing.T) {
 	leader := killedChild(t, 0)
 	pgid := leader.Process.Pid
-	defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL); _ = leader.Wait() }()
+	defer func() { _ = signalProcessGroup(pgid, syscall.SIGKILL); _ = leader.Wait() }()
 	child := killedChild(t, pgid)
 	childReaped := false
 	defer func() {
@@ -154,7 +175,7 @@ func reapedBetweenSnapshots(t *testing.T) {
 	probes := []error{}
 	snapshots := [][]groupState{}
 	exists, e := groupExistsWith(pgid, func(group int, sig syscall.Signal) error {
-		e := syscall.Kill(group, sig)
+		e := signalProcess(group, sig)
 		probes = append(probes, e)
 		return e
 	}, func(group int) ([]groupState, error) {
@@ -193,5 +214,21 @@ func TestGroupLivenessAuthoritativeKernelResults(t *testing.T) {
 				t.Fatalf("kernel liveness result lost: exists=%v error=%v", exists, e)
 			}
 		})
+	}
+}
+
+func TestLinuxBootIdentityWording(t *testing.T) {
+	readFailure := errors.New("open /proc: denied")
+	for name, test := range map[string]struct {
+		err  error
+		want string
+	}{
+		"invalid": {census.ErrInvalidBootID, "Invalid boot identity; shared slot retained"},
+		"read":    {readFailure, readFailure.Error()},
+	} {
+		_, err := linuxBootIdentity(func() (string, error) { return "", test.err })
+		if err == nil || err.Error() != test.want {
+			t.Errorf("%s: %v, want %q", name, err, test.want)
+		}
 	}
 }

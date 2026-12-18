@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -8,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,28 +39,6 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Exit(m.Run())
-}
-func testGate(t *testing.T) *Gate {
-	t.Helper()
-	root := t.TempDir()
-	t.Setenv("AGENT_HEAVY_STATE", filepath.Join(root, "state"))
-	t.Setenv("AGENT_HEAVY_CONFIG", filepath.Join(root, "config.yml"))
-	t.Setenv("AGENT_HEAVY_LEGACY_SLOT", filepath.Join(root, "slot"))
-	t.Setenv("AGENT_HEAVY_ACTIVE", "")
-	g, err := NewGate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = g.Prepare(); err != nil {
-		t.Fatal(err)
-	}
-	return g
-}
-func mustWrite(t *testing.T, path string, value Object) {
-	t.Helper()
-	if err := WritePrivate(path, value); err != nil {
-		t.Fatal(err)
-	}
 }
 func fakeQueue(t *testing.T, g *Gate, snapshot Object) {
 	t.Helper()
@@ -392,7 +371,7 @@ func TestMarkerIdentityMismatchRetainsSlot(t *testing.T) {
 			case "token":
 				receipt["token"] = strings.Repeat("c", 32)
 			case "pgid":
-				receipt["pgid"] = syscall.Getpgrp()
+				receipt["pgid"] = processGroup()
 			case "members":
 				m["members"] = []Object{{"pid": true, "birth": "bad"}}
 				mustWrite(t, JobMarkerPath(g, m), m)
@@ -424,11 +403,8 @@ func TestDynamicMemberSnapshotPreservesReceipt(t *testing.T) {
 	}
 }
 func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("macOS boot identity")
-	}
 	cmd := exec.Command("/bin/sleep", "10")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +414,7 @@ func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := Object{"pgid": cmd.Process.Pid, "boot_uuid": "wrong-boot", "members": members}
-	if ok, err := VerifyGroupIdentity(m); ok || err == nil {
+	if ok, err := VerifyGroupIdentity(m); ok || err == nil || !strings.Contains(err.Error(), "boot identity changed") {
 		t.Fatalf("accepted reused boot %v %v", ok, err)
 	}
 	if err = cmd.Process.Signal(syscall.Signal(0)); err != nil {

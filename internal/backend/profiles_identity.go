@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -168,11 +167,7 @@ func profileFingerprint(path string) (any, error) {
 	return []any{"file", hex.EncodeToString(hash[:])}, nil
 }
 func profileStatIdentity(info os.FileInfo) (uint64, uint64) {
-	s, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, 0
-	}
-	return uint64(s.Dev), s.Ino
+	return fileIdentity(info)
 }
 func profileToolchain(argv []string, cwd string, env map[string]string) ([]any, error) {
 	selected := argv[0]

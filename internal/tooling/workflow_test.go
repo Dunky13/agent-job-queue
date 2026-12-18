@@ -179,12 +179,15 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		}
 	}
 	for name, commands := range map[string][]string{
-		"commit-policy": {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
-		"tokens":        {"go run -p 2 ./cmd/queue-tool tokens --check"},
-		"macos-tests":   {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
-		"tooling-tests": {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
-		"native-tests":  {"bash scripts/test-native.sh"},
-		"native-ui":     {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
+		"commit-policy":      {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
+		"tokens":             {"go run -p 2 ./cmd/queue-tool tokens --check"},
+		"macos-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"linux-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'"},
+		"tooling-tests":      {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
+		"native-tests":       {"bash scripts/test-native.sh"},
+		"native-ui":          {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
+		"cross-platform-vet": {"bash scripts/cross-vet.sh"},
 	} {
 		for _, command := range commands {
 			found := false
@@ -196,7 +199,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"macos-tests", "tooling-tests", "native-tests", "native-ui"} {
+	for _, name := range []string{"macos-tests", "linux-tests", "windows-tests", "tooling-tests", "native-tests", "native-ui"} {
 		job := workflow.Jobs[name]
 		if job.Timeout != 20 || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 			t.Errorf("%s must keep its 20-minute budget and run every matrix entry", name)
@@ -210,9 +213,22 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			t.Errorf("%s must run on both architectures: %s %v", name, job.RunsOn, job.Strategy.Matrix.OS)
 		}
 	}
-	if !slices.Equal(workflow.Jobs["macos-tests"].Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) ||
-		!slices.Equal(workflow.Jobs["tooling-tests"].Strategy.Matrix.Shard, []int{1, 2, 3}) {
-		t.Error("a Go test partition is missing")
+	if job := workflow.Jobs["linux-tests"]; job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, []string{"ubuntu-24.04"}) {
+		t.Errorf("linux-tests must run on ubuntu-24.04: %s %v", job.RunsOn, job.Strategy.Matrix.OS)
+	}
+	// Windows runs on both hosted images the support floor names, with every partition.
+	if windows := workflow.Jobs["windows-tests"]; windows.RunsOn != "${{ matrix.os }}" ||
+		!slices.Equal(windows.Strategy.Matrix.OS, []string{"windows-2022", "windows-2025"}) ||
+		!slices.Equal(windows.Strategy.Matrix.Scope, []string{"backend", "other"}) {
+		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
+	}
+	for _, name := range []string{"macos-tests", "linux-tests"} {
+		if !slices.Equal(workflow.Jobs[name].Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) {
+			t.Errorf("%s is missing a Go test partition", name)
+		}
+	}
+	if !slices.Equal(workflow.Jobs["tooling-tests"].Strategy.Matrix.Shard, []int{1, 2, 3}) {
+		t.Error("a tooling shard is missing")
 	}
 }
 

@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -167,8 +166,7 @@ func decodeObject(data []byte) (Object, error) {
 }
 
 func fileOwned(info os.FileInfo, private bool) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(stat.Uid) != os.Getuid() || !info.Mode().IsRegular() {
+	if !ownedByCurrentUser(info) || !info.Mode().IsRegular() {
 		return false
 	}
 	mask := os.FileMode(0o022)
@@ -180,13 +178,12 @@ func fileOwned(info os.FileInfo, private bool) bool {
 
 // ReadPrivate refuses symlinks and files readable or writable by other users.
 func ReadPrivate(path string) (Object, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	file, err := openPrivate(path, openReadNoFollow)
 	if err != nil {
 		return nil, err
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +211,7 @@ func readPresent(path string) (value Object, ok bool, err error) {
 }
 
 func WritePrivate(path string, value Object) error {
-	if info, err := os.Lstat(path); err == nil {
+	if info, err := lstat(path); err == nil {
 		if !fileOwned(info, true) {
 			return fmt.Errorf("Unsafe private job file: %s", path)
 		}
@@ -226,7 +223,7 @@ func WritePrivate(path string, value Object) error {
 		return err
 	}
 	temporary := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+token()+".tmp")
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := createTemporary(temporary)
 	if err != nil {
 		return err
 	}
@@ -242,30 +239,24 @@ func WritePrivate(path string, value Object) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(temporary, path); err != nil {
+	if err = replaceFile(temporary, path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return syncDirectory(filepath.Dir(path))
 }
 
 func privateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(stat.Uid) != os.Getuid() {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) {
 		return fmt.Errorf("Unsafe private directory: %s", path)
 	}
-	return os.Chmod(path, 0o700)
+	return protectDirectory(path)
 }
 
 type Gate struct {
@@ -278,12 +269,20 @@ type Gate struct {
 }
 
 func NewGate() (*Gate, error) {
-	home, err := os.UserHomeDir()
+	home, err := homeDirectory()
 	if err != nil {
 		return nil, err
 	}
-	state := envDefault("AGENT_HEAVY_STATE", filepath.Join(home, ".local/state/agent-heavy"))
-	g := &Gate{Config: envDefault("AGENT_HEAVY_CONFIG", filepath.Join(home, ".config/agent-heavy/pueue.yml")), State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
+	stateDirectory, err := defaultStateDirectory(home)
+	if err != nil {
+		return nil, err
+	}
+	configDirectory, err := defaultConfigDirectory(home)
+	if err != nil {
+		return nil, err
+	}
+	state := envDefault("AGENT_HEAVY_STATE", stateDirectory)
+	g := &Gate{Config: envDefault("AGENT_HEAVY_CONFIG", filepath.Join(configDirectory, "pueue.yml")), State: state, ControlEnv: map[string]string{}, DescriptionCache: map[string]Object{}, ProjectCache: map[string]Object{}}
 	g.Jobs = filepath.Join(state, "jobs")
 	g.Receipts = filepath.Join(state, "receipts")
 	g.Cancelled = filepath.Join(state, "cancelled")
@@ -293,6 +292,13 @@ func NewGate() (*Gate, error) {
 		if value, ok := os.LookupEnv(name); ok {
 			g.ControlEnv[name] = value
 		}
+	}
+	platform, err := platformEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range platform {
+		g.ControlEnv[name] = value
 	}
 	if _, ok := g.ControlEnv["PATH"]; !ok {
 		g.ControlEnv["PATH"] = ToolPath
@@ -434,32 +440,32 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 		return nil, errors.New("Invalid coordination lock name")
 	}
 	path := filepath.Join(g.State, name)
-	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	file, err := openPrivate(path, openLockFile)
 	if err != nil {
 		return nil, err
 	}
-	file := os.NewFile(uintptr(fd), path)
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil {
 		file.Close()
 		return nil, err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !fileOwned(info, true) || stat.Nlink != 1 {
+	if !fileOwned(info, true) || linkCount(info) != 1 {
 		file.Close()
 		return nil, errors.New("Unsafe queue coordination lock")
 	}
 	deadline := time.Now().Add(queueLockWait)
+	var unlock func()
+	var busy bool
 	for {
 		if err := ctx.Err(); err != nil {
 			file.Close()
 			return nil, err
 		}
-		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		unlock, busy, err = tryLock(file)
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+		if !busy {
 			file.Close()
 			return nil, err
 		}
@@ -474,7 +480,7 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	return func() { _ = syscall.Flock(fd, syscall.LOCK_UN); _ = file.Close() }, nil
+	return func() { unlock(); _ = file.Close() }, nil
 }
 
 func TaskStatus(task Object) (string, Object, error) {

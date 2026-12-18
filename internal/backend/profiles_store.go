@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"unicode"
 
 	_ "modernc.org/sqlite"
@@ -80,7 +79,7 @@ func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 			return nil, fmt.Errorf("Cannot safely open resource history")
 		}
 	}
-	info, e := os.Lstat(state)
+	info, e := lstat(state)
 	if readonly && os.IsNotExist(e) {
 		s.empty = true
 		return s, nil
@@ -88,15 +87,11 @@ func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 	if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != os.Getuid() {
+	if !ownedByCurrentUser(info) {
 		return nil, fmt.Errorf("Unsafe resource history directory")
 	}
 	if !readonly {
-		fd, e := syscall.Open(s.path, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY|syscall.O_NOFOLLOW, 0600)
-		if e == nil {
-			syscall.Close(fd)
-		} else if !os.IsExist(e) {
+		if e := createExclusive(s.path, false); e != nil && !os.IsExist(e) {
 			return nil, fmt.Errorf("Cannot safely open resource history")
 		}
 	} else if _, e := os.Lstat(s.path); os.IsNotExist(e) {
@@ -136,15 +131,14 @@ func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 }
 func (s *ProfileStore) checkFiles() error {
 	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-		info, e := os.Lstat(s.path + suffix)
+		info, e := lstat(s.path + suffix)
 		if os.IsNotExist(e) && suffix != "" {
 			continue
 		}
 		if e != nil {
 			return fmt.Errorf("Resource history is missing")
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() || int(st.Uid) != os.Getuid() || info.Mode().Perm()&0077 != 0 || st.Nlink != 1 {
+		if !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 || linkCount(info) != 1 {
 			return fmt.Errorf("Unsafe resource history file")
 		}
 	}

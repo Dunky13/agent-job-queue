@@ -58,13 +58,21 @@ type remotePaths struct {
 }
 
 func newPaths() (remotePaths, error) {
-	home, err := os.UserHomeDir()
+	home, err := homeDirectory()
 	if err != nil {
 		return remotePaths{}, err
 	}
 	p := remotePaths{testing: os.Getenv("AGENT_REMOTE_TEST_MODE") == "1", installTesting: os.Getenv("AGENT_QUEUE_INSTALL_TEST_MODE") == "1", home: home}
-	p.state = filepath.Join(home, ".local/state/agent-heavy/remote")
-	p.config = filepath.Join(home, ".config/agent-heavy/remote.json")
+	stateDirectory, err := defaultStateDirectory(home)
+	if err != nil {
+		return remotePaths{}, err
+	}
+	configDirectory, err := defaultConfigDirectory(home)
+	if err != nil {
+		return remotePaths{}, err
+	}
+	p.state = filepath.Join(stateDirectory, "remote")
+	p.config = filepath.Join(configDirectory, "remote.json")
 	p.plist = filepath.Join(home, "Library/LaunchAgents", label+".plist")
 	if p.testing {
 		if value := os.Getenv("AGENT_REMOTE_STATE"); value != "" {
@@ -110,23 +118,18 @@ func (p remotePaths) prepare() error {
 		if err := os.MkdirAll(directory, 0700); err != nil {
 			return err
 		}
-		info, err := os.Lstat(directory)
+		info, err := lstat(directory)
 		if err != nil {
 			return err
 		}
 		if !info.IsDir() || !ownedByCurrentUser(info) {
 			return errors.New("Remote access requires private directories owned by the current user")
 		}
-		if err := os.Chmod(directory, 0700); err != nil {
+		if err := protectDirectory(directory); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func ownedByCurrentUser(info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Uid == uint32(os.Getuid())
 }
 
 func writePrivate(path string, value any) error {
@@ -141,15 +144,13 @@ func writePrivate(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	f, err := createTemporary(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(data)
-	}
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -160,17 +161,16 @@ func writePrivate(path string, value any) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(name, path)
+	return replaceFile(name, path)
 }
 
 func readPrivate(path string, target any) error {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	f, err := openPrivate(path, openRead)
 	if err != nil {
 		return err
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	info, err := f.Stat()
+	info, err := fstat(f)
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ type controller struct {
 }
 
 func newController(p remotePaths, ctx context.Context) *controller {
-	c := &controller{p: p, ctx: ctx, groupFn: syscall.Getpgid, killFn: syscall.Kill, killGroupFn: func(pid int, signal syscall.Signal) error { return syscall.Kill(-pid, signal) }}
+	c := &controller{p: p, ctx: ctx, groupFn: processGroupOf, killFn: signalProcess, killGroupFn: signalProcessGroup}
 	c.birthFn = c.processBirth
 	c.bootFn = c.bootIdentity
 	c.serviceFn = c.serviceAction
@@ -286,13 +286,25 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	return c
 }
 
-func controlEnvironment(testing bool) []string {
-	home, _ := os.UserHomeDir()
+func controlEnvironment(testing bool) ([]string, error) {
+	home, err := homeDirectory()
+	if err != nil {
+		return nil, err
+	}
 	path := toolPath
 	if testing {
 		path = fixtureToolPath
 	}
 	env := []string{"HOME=" + home, "PATH=" + path, "GOMAXPROCS=2"}
+	platform, err := platformEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range platform {
+		if name != "HOME" {
+			env = append(env, name+"="+value)
+		}
+	}
 	if testing {
 		for _, name := range []string{"AGENT_REMOTE_TEST_MODE", "AGENT_REMOTE_STATE", "AGENT_REMOTE_CONFIG", "AGENT_REMOTE_BIND", "AGENT_REMOTE_TEST_CONTROLLER", "AGENT_REMOTE_TEST_HELPER", "AGENT_REMOTE_TEST_ACK_GATE", "AGENT_REMOTE_TEST_CONTROL_ATTEMPT"} {
 			if value, ok := os.LookupEnv(name); ok {
@@ -300,7 +312,7 @@ func controlEnvironment(testing bool) []string {
 			}
 		}
 	}
-	return env
+	return env, nil
 }
 
 func (c *controller) command(arguments []string, input []byte, timeout time.Duration, check bool) ([]byte, error) {
@@ -312,14 +324,18 @@ func (c *controller) command(arguments []string, input []byte, timeout time.Dura
 	}
 	cmd := newCommand(ctx, arguments[0], arguments[1:]...)
 	cmd.WaitDelay = time.Second
-	cmd.Env = controlEnvironment(false)
+	environment, err := controlEnvironment(false)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = environment
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
 	output := &boundedBuffer{limit: 1 << 20}
 	cmd.Stdout = output
 	cmd.Stderr = io.Discard
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return nil, errors.New("A required remote-access tool is unavailable or exceeded its deadline")
 	}
@@ -429,14 +445,19 @@ func (c *controller) processBirth(pid int) (string, error) {
 	return process.RawBirth, nil
 }
 
-func (c *controller) bootIdentity() (string, error) {
-	var output []byte
-	var err error
-	if runtime.GOOS == "darwin" {
-		output, err = c.command([]string{"/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"}, nil, 5*time.Second, true)
-	} else {
-		output, err = os.ReadFile("/proc/sys/kernel/random/boot_id")
+func linuxBootIdentity(read func() (string, error)) (string, error) {
+	id, err := read()
+	if errors.Is(err, census.ErrInvalidBootID) {
+		return "", errors.New("Could not establish boot identity")
 	}
+	return id, err
+}
+
+func (c *controller) bootIdentity() (string, error) {
+	if runtime.GOOS == "linux" {
+		return linuxBootIdentity(census.LinuxBootIdentity)
+	}
+	output, err := c.command([]string{"/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"}, nil, 5*time.Second, true)
 	if err != nil {
 		return "", err
 	}
@@ -466,12 +487,11 @@ func revision(settings *Settings) string {
 
 func (c *controller) lock(name string, nonblocking bool) (func(), error) {
 	name = filepath.Join(c.p.state, name)
-	fd, err := syscall.Open(name, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
+	f, err := openPrivate(name, openLock)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), name)
-	info, err := f.Stat()
+	info, err := fstat(f)
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
 		f.Close()
 		return nil, errors.New("Unsafe remote coordination lock")
@@ -484,11 +504,11 @@ func (c *controller) lock(name string, nonblocking bool) (func(), error) {
 		}
 	}
 	for {
-		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		unlock, busy, err := tryLock(f)
 		if err == nil {
-			return func() { _ = syscall.Flock(fd, syscall.LOCK_UN); _ = f.Close() }, nil
+			return func() { unlock(); _ = f.Close() }, nil
 		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
+		if !busy {
 			f.Close()
 			return nil, err
 		}
@@ -728,7 +748,11 @@ func (c *controller) launchAgent() error {
 		return err
 	}
 	var environment strings.Builder
-	for _, entry := range controlEnvironment(false) {
+	entries, err := controlEnvironment(false)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
 		parts := strings.SplitN(entry, "=", 2)
 		environment.WriteString("<key>" + xmlText(parts[0]) + "</key><string>" + xmlText(parts[1]) + "</string>")
 	}
@@ -1452,7 +1476,7 @@ func (c *controller) supervisor() (result error) {
 			}
 		}
 		if len(cleanup) == 0 {
-			if info, err := os.Lstat(c.p.socket); err == nil && info.Mode()&os.ModeSocket != 0 && ownedByCurrentUser(info) {
+			if info, err := lstat(c.p.socket); err == nil && info.Mode()&os.ModeSocket != 0 && ownedByCurrentUser(info) {
 				_ = os.Remove(c.p.socket)
 			}
 		}
@@ -1461,7 +1485,7 @@ func (c *controller) supervisor() (result error) {
 			_ = writePrivate(c.p.errorFile, map[string]any{"error": result.Error()})
 		}
 	}()
-	if info, err := os.Lstat(c.p.socket); err == nil {
+	if info, err := lstat(c.p.socket); err == nil {
 		if info.Mode()&os.ModeSocket == 0 || !ownedByCurrentUser(info) {
 			return errors.New("Refusing to remove an unknown API socket")
 		}
@@ -1478,13 +1502,12 @@ func (c *controller) supervisor() (result error) {
 	if err := removeIfExists(c.p.gatewayConfig); err != nil {
 		return err
 	}
-	fd, err := syscall.Open(c.p.log, syscall.O_CREAT|syscall.O_APPEND|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
+	log, err := openPrivate(c.p.log, openAppendLog)
 	if err != nil {
 		return err
 	}
-	log := os.NewFile(uintptr(fd), c.p.log)
 	defer log.Close()
-	info, err := log.Stat()
+	info, err := fstat(log)
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
 		return errors.New("Unsafe remote service log")
 	}
@@ -1494,10 +1517,12 @@ func (c *controller) supervisor() (result error) {
 			return nil, err
 		}
 		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Env = controlEnvironment(c.p.testing)
+		if cmd.Env, err = controlEnvironment(c.p.testing); err != nil {
+			return nil, err
+		}
 		cmd.Stderr = log
 		cmd.Stdout = log
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		ownProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			return nil, err
 		}
@@ -1633,8 +1658,7 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 			return 0
 		}
 	}
-	previousUmask := syscall.Umask(0077)
-	defer syscall.Umask(previousUmask)
+	defer privateUmask()()
 	if len(arguments) == 0 {
 		return printFailure(errors.New(remoteUsage))
 	}

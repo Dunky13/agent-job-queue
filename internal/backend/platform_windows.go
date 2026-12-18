@@ -1,0 +1,163 @@
+//go:build windows
+
+package backend
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+
+	"github.com/Dunky13/agent-job-queue/internal/winsec"
+	"golang.org/x/sys/windows"
+)
+
+type openKind int
+
+const (
+	openReadNoFollow openKind = iota
+	openReadNonblock
+	openLockFile
+	openAppendNonblock
+	openAppendNoFollow
+)
+
+var errWindows = errors.New("process control is not supported on windows yet")
+
+// openPrivate opens path without following a reparse point; files it creates get an owner-only DACL.
+func openPrivate(path string, kind openKind) (*os.File, error) {
+	switch kind {
+	case openLockFile:
+		return winsec.Open(path, windows.GENERIC_READ|windows.GENERIC_WRITE, true)
+	case openAppendNonblock, openAppendNoFollow:
+		return winsec.Open(path, windows.FILE_APPEND_DATA, true)
+	}
+	return winsec.Open(path, windows.GENERIC_READ, false)
+}
+
+// createExclusive creates path as a new private file and closes it again.
+func createExclusive(path string, closeOnExec bool) error { return winsec.CreateExclusive(path) }
+
+// ownedByCurrentUser is false for anything winsec did not inspect, so it fails closed.
+func ownedByCurrentUser(info os.FileInfo) bool {
+	inspected, ok := info.(*winsec.Info)
+	return ok && inspected.Owned
+}
+
+func linkCountKnown(info os.FileInfo) (uint64, bool) {
+	inspected, ok := info.(*winsec.Info)
+	if !ok {
+		return 0, false
+	}
+	return uint64(inspected.Links), true
+}
+
+// linkCount is 0 when unknown, so a check for exactly one link fails closed.
+func linkCount(info os.FileInfo) uint64 {
+	n, _ := linkCountKnown(info)
+	return n
+}
+
+// fileIdentity returns the volume serial number and file index, or zeros when unknown.
+func fileIdentity(info os.FileInfo) (uint64, uint64) {
+	inspected, ok := info.(*winsec.Info)
+	if !ok {
+		return 0, 0
+	}
+	return uint64(inspected.Volume), inspected.Index
+}
+
+func tryLock(f *os.File) (unlock func(), busy bool, err error) { return winsec.TryLock(f) }
+
+func sameFile(a, b os.FileInfo) bool {
+	first, ok := a.(*winsec.Info)
+	second, other := b.(*winsec.Info)
+	return ok && other && first.Volume == second.Volume && first.Index == second.Index
+}
+
+// lstat and fstat return the handle-based info the ownership checks need.
+func lstat(path string) (os.FileInfo, error) { return winsec.Lstat(path) }
+func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
+
+// createTemporary creates a new file with the owner-only DACL in one step, failing if the path exists.
+func createTemporary(path string) (*os.File, error) { return winsec.CreateNew(path) }
+
+// replaceFile renames a finished temporary file over its target, which readers may hold open.
+func replaceFile(from, to string) error { return winsec.Replace(from, to) }
+
+// syncDirectory flushes the directory through a write handle, so a finished rename is durable.
+func syncDirectory(path string) error { return winsec.SyncDirectory(path) }
+
+// sqlitePath is the path part of the database URI; see winsec.SQLitePath.
+func sqlitePath(path string) (string, error) { return winsec.SQLitePath(path) }
+
+// connectionRefused reports that nothing listens on the socket. Winsock errors do not
+// match the syscall package's invented errno values.
+func connectionRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, windows.WSAECONNREFUSED)
+}
+
+// connectionLost reports that the peer closed or reset the connection.
+func connectionLost(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, windows.WSAECONNRESET) || errors.Is(err, windows.WSAECONNABORTED) || errors.Is(err, windows.ERROR_BROKEN_PIPE)
+}
+
+// protectDirectory is chmod 0700: an inheritable owner-only DACL.
+func protectDirectory(path string) error { return winsec.ProtectDirectory(path) }
+
+func homeDirectory() (string, error) { return winsec.Home() }
+
+func defaultStateDirectory(string) (string, error) {
+	folder, err := winsec.LocalAppData()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(folder, "agent-heavy", "state"), nil
+}
+
+func defaultConfigDirectory(string) (string, error) {
+	folder, err := winsec.LocalAppData()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(folder, "agent-heavy", "config"), nil
+}
+
+// platformEnvironment is the allowlisted helper environment; see winsec.Environment.
+func platformEnvironment() (map[string]string, error) { return winsec.Environment() }
+
+// shortcut: windows has no stop and continue signals, replace with job suspension in the Windows port
+const (
+	sigStop = syscall.Signal(0x13)
+	sigCont = syscall.Signal(0x12)
+)
+
+// shortcut: fail-closed stub, replace with Job Object membership in the Windows port
+func processGroup() int { return -1 }
+
+// shortcut: fail-closed stub, replace with TerminateProcess in the Windows port
+func signalProcess(pid int, signal syscall.Signal) error { return errWindows }
+
+// shortcut: fail-closed stub, replace with TerminateJobObject in the Windows port
+func signalProcessGroup(pgid int, signal syscall.Signal) error { return errWindows }
+
+// shortcut: fail-closed stub, replace with a Job Object in the Windows port
+func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
+
+// shortcut: fail-closed stub, replace with a Job Object in the Windows port
+func ownSession(cmd *exec.Cmd) { cmd.Err = errWindows }
+
+// setPrivateUmask makes new files and directories owner-only, which Windows has no umask for.
+func setPrivateUmask() {
+	if err := winsec.PrivateDefaults(); err != nil {
+		fmt.Fprintln(os.Stderr, "Cannot make new files private to the current user:", err)
+		os.Exit(1)
+	}
+}
+
+// shortcut: fail-closed stub, replace with GetProcessTimes and PeakWorkingSetSize in the Windows port
+func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {
+	return 0, 0, errWindows
+}

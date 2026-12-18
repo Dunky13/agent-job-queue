@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"unicode"
 )
 
@@ -69,24 +68,22 @@ func pluginText(value string, limit int) error {
 // pluginDirectoryInfo applies the repository's configuration-directory posture:
 // a real directory owned by this user that no other user can modify.
 func pluginDirectoryInfo(path string) error {
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(stat.Uid) != os.Getuid() || info.Mode().Perm()&0o022 != 0 {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) || info.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("Unsafe plugin directory %s: it must be a real directory owned by you and not group or world writable", path)
 	}
 	return nil
 }
 
 func pluginRegularInfo(path string, executable bool) (os.FileInfo, error) {
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !fileOwned(info, false) || stat.Nlink != 1 || executable && info.Mode().Perm()&0o100 == 0 {
+	if !fileOwned(info, false) || linkCount(info) != 1 || executable && info.Mode().Perm()&0o100 == 0 {
 		kind := "regular file"
 		if executable {
 			kind = "regular executable file"
@@ -106,17 +103,16 @@ func readPluginManifest(path string) ([]byte, error) {
 	if info.Size() > pluginManifestLimit {
 		return nil, errors.New("plugin.json exceeds 64 KiB")
 	}
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	file, err := openPrivate(path, openReadNonblock)
 	if err != nil {
 		return nil, err
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
-	opened, err := file.Stat()
+	opened, err := fstat(file)
 	if err != nil {
 		return nil, err
 	}
-	if !os.SameFile(info, opened) {
+	if !sameFile(info, opened) {
 		return nil, errors.New("plugin.json changed while it was opened")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, pluginManifestLimit+1))

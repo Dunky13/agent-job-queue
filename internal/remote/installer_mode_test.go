@@ -1,3 +1,5 @@
+//go:build unix
+
 package remote
 
 import (
@@ -8,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
@@ -86,7 +87,7 @@ func TestInstallerTestModeLeavesSettingsAndProcesses(t *testing.T) {
 			var owned []processRecord
 			for range 2 {
 				process := exec.Command("/bin/sleep", "60")
-				process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				ownProcessGroup(process)
 				if err := process.Start(); err != nil {
 					t.Fatal(err)
 				}

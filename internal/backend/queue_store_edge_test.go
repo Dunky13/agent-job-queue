@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -9,24 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
-
-func edgeQueueStore(t *testing.T) (*Gate, *queueStore) {
-	t.Helper()
-	g := testGate(t)
-	s, err := openQueueStore(g.State, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.close)
-	return g, s
-}
 
 func TestQueueEdgeStaleFinishCannotOverwriteClaimOrOutcome(t *testing.T) {
 	for _, phase := range []string{"running", "outcome"} {
@@ -302,9 +291,6 @@ func TestQueueEdgeLostAcknowledgementReconcilesSameJobAndExecutesOnce(t *testing
 }
 
 func TestQueueEdgeDuplicateWorkerCannotClaimAlreadyRunningAttempt(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("worker claim verification uses macOS process identities")
-	}
 	g, s := edgeQueueStore(t)
 	j := transitionCommand(t, s, 7, "running")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -315,7 +301,7 @@ func TestQueueEdgeDuplicateWorkerCannotClaimAlreadyRunningAttempt(t *testing.T) 
 	}
 	command := exec.CommandContext(ctx, executable, "execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	command.Env = envList(g.ControlEnv)
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(command)
 	output, err := command.CombinedOutput()
 	if err == nil || command.ProcessState == nil || command.ProcessState.ExitCode() != 125 || !strings.Contains(string(output), "Execution attempt is no longer authorized") {
 		t.Fatalf("duplicate worker result=%v output=%s", err, output)

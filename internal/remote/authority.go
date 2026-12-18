@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -49,21 +48,18 @@ type authority struct {
 }
 
 func readCAAsset(path string, private bool) ([]byte, bool, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	file, err := openPrivate(path, openRead)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, errors.New("Existing remote certificate material could not be verified")
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
-	info, err := file.Stat()
+	info, err := fstat(file)
 	var links uint64
 	if err == nil {
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-			links = uint64(stat.Nlink)
-		}
+		links = linkCount(info)
 	}
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || links != 1 || info.Mode().Perm()&0022 != 0 || private && info.Mode().Perm()&0077 != 0 || info.Size() > 131072 {
 		return nil, false, errors.New("Unsafe existing remote certificate material")
@@ -97,7 +93,7 @@ func loadAuthority(p remotePaths, hosts []string) (*authority, error) {
 		a.hosts = append(a.hosts, strings.ToLower(host))
 	}
 	for current := a.directory; current != p.state && current != filepath.Dir(current); current = filepath.Dir(current) {
-		info, err := os.Lstat(current)
+		info, err := lstat(current)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -190,7 +186,7 @@ func (a *authority) persist(name string, certificate *x509.Certificate, key *ecd
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(a.directory, 0700); err != nil {
+	if err := mkdirPrivate(a.directory); err != nil {
 		return err
 	}
 	if err := writePrivate(filepath.Join(a.directory, name+".key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})); err != nil {

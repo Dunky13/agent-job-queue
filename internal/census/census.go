@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -58,7 +57,7 @@ func (w Wording) Of(err error) error {
 type Observer struct{ PID, PGID int }
 
 // Self returns the calling process as the observer.
-func Self() Observer { return Observer{os.Getpid(), syscall.Getpgrp()} }
+func Self() Observer { return Observer{os.Getpid(), processGroup()} }
 
 // Process is one row. Birth has single spaces, the form backend records hold.
 // RawBirth keeps ps's spacing, the form remote service records hold.
@@ -165,4 +164,21 @@ var bootIdentityPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
 func ParseBootIdentity(output string) (string, bool) {
 	value := strings.ToLower(strings.TrimSpace(output))
 	return value, bootIdentityPattern.MatchString(value)
+}
+
+// ErrInvalidBootID marks boot id content that is not a UUID.
+var ErrInvalidBootID = errors.New("invalid boot id")
+
+// LinuxBootIdentity reads the kernel's boot id, which changes on every boot.
+// A read failure is returned unchanged; callers wrap only ErrInvalidBootID.
+func LinuxBootIdentity() (string, error) {
+	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id, valid := ParseBootIdentity(string(data))
+	if !valid {
+		return "", ErrInvalidBootID
+	}
+	return id, nil
 }

@@ -307,8 +307,10 @@ struct LearningDetailView: View {
                 }
             }
             .padding(Theme.space4)
-            // The column's width, so trailing buttons stay inside it however long a line is.
-            .containerRelativeFrame(.horizontal, alignment: .leading)
+            // The offered width, so trailing buttons stay inside it however long a line is. Not
+            // containerRelativeFrame: reading the viewport fed each legacy scroller toggle back into the
+            // inspector column's size until AppKit aborted the window's constraint pass.
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
     }
 
