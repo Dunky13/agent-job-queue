@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"unsafe"
 
@@ -417,7 +418,7 @@ func TestProtectDirectoryRetriesAfterAPartialFailure(t *testing.T) {
 		t.Fatalf("mklink /J: %v %s", err, output)
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
-		if err := ProtectDirectory(directory); err == nil {
+		if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
 			t.Fatalf("attempt %d: the walk must still refuse the junction, not skip as already protected", attempt)
 		}
 	}
@@ -475,8 +476,8 @@ func TestProtectDirectoryRefusesAHardLinkedFile(t *testing.T) {
 	if err := os.Link(outside, filepath.Join(directory, "linked")); err != nil {
 		t.Fatal(err)
 	}
-	if err := ProtectDirectory(directory); err == nil {
-		t.Fatal("a file with a second link must be refused, not rewritten for the other name")
+	if err := ProtectDirectory(directory); !errors.Is(err, errHardLinked) {
+		t.Fatalf("a file with a second link must be refused, not rewritten for the other name, got %v", err)
 	}
 }
 
@@ -513,9 +514,12 @@ func TestProtectDirectorySkipLeavesDescendantsAlone(t *testing.T) {
 	}
 }
 
-// enablePrivilege turns on a privilege the elevated hosted runner token holds disabled.
+// enablePrivilege turns on a privilege the elevated hosted runner token holds disabled, and turns
+// it off again when the test ends. The thread is locked so GetLastError belongs to this call.
 func enablePrivilege(t *testing.T, name string) bool {
 	t.Helper()
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
 	var luid windows.LUID
 	if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr(name), &luid); err != nil {
 		t.Logf("looking up %s: %v", name, err)
@@ -526,14 +530,37 @@ func enablePrivilege(t *testing.T, name string) bool {
 		t.Logf("opening the token: %v", err)
 		return false
 	}
-	defer token.Close()
-	privileges := windows.Tokenprivileges{PrivilegeCount: 1}
-	privileges.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: windows.SE_PRIVILEGE_ENABLED}
-	if err := windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil); err != nil || windows.GetLastError() != nil {
-		t.Logf("enabling %s: %v %v", name, err, windows.GetLastError())
+	adjust := func(attributes uint32) error {
+		privileges := windows.Tokenprivileges{PrivilegeCount: 1}
+		privileges.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: attributes}
+		if err := windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil); err != nil {
+			return err
+		}
+		// The call succeeds even when the token does not hold the privilege.
+		if last := windows.GetLastError(); last == windows.ERROR_NOT_ALL_ASSIGNED {
+			return last
+		}
+		return nil
+	}
+	if err := adjust(windows.SE_PRIVILEGE_ENABLED); err != nil {
+		token.Close()
+		t.Logf("enabling %s: %v", name, err)
 		return false
 	}
+	t.Cleanup(func() {
+		_ = adjust(0)
+		token.Close()
+	})
 	return true
+}
+
+func daclText(t *testing.T, path string) string {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sd.String()
 }
 
 func TestProtectDirectoryRefusesForeignOwners(t *testing.T) {
@@ -552,8 +579,12 @@ func TestProtectDirectoryRefusesForeignOwners(t *testing.T) {
 	if err = windows.SetNamedSecurityInfo(child, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, system, nil, nil, nil); err != nil {
 		t.Skipf("this token cannot assign another owner: %v", err)
 	}
-	if err = ProtectDirectory(directory); err == nil {
-		t.Fatal("an entry owned by another principal must be refused, not rewritten")
+	before := daclText(t, child)
+	if err = ProtectDirectory(directory); !errors.Is(err, errForeignOwner) {
+		t.Fatalf("an entry owned by another principal must be refused, not rewritten, got %v", err)
+	}
+	if daclText(t, child) != before {
+		t.Fatal("the foreign-owned entry's DACL was rewritten")
 	}
 }
 
@@ -603,10 +634,65 @@ func TestProtectDirectoryRefusedWalkLeavesInheritingChildrenReadable(t *testing.
 	if _, err := os.ReadFile(z); err != nil {
 		t.Fatalf("z must be readable before: %v", err)
 	}
+	if info, err := Lstat(z); err != nil || info.(*Info).Protected {
+		t.Fatalf("z must take its access from the root: %v %v", info, err)
+	}
 	if err := ProtectDirectory(directory); !errors.Is(err, errReparse) {
 		t.Fatalf("the walk must be refused at the junction, got %v", err)
 	}
 	if _, err := os.ReadFile(z); err != nil {
 		t.Fatalf("a refused walk left an inheriting child unreadable: %v", err)
+	}
+}
+
+func TestProtectDirectoryToleratesAnEntryThatVanishes(t *testing.T) {
+	directory := t.TempDir()
+	for _, name := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(directory, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wideDACL(t, filepath.Join(directory, name))
+	}
+	// A daemon removes b after the walk listed it and before the walk opens it.
+	beforeOpen = func(path string) {
+		if filepath.Base(path) == "b" {
+			os.Remove(path)
+		}
+	}
+	defer func() { beforeOpen = nil }()
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatalf("a vanished entry must not stop the walk: %v", err)
+	}
+	for _, name := range []string{"a", "c"} {
+		if info, err := Lstat(filepath.Join(directory, name)); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s must still be protected: %v %v", name, info, err)
+		}
+	}
+}
+
+func TestProtectDirectoryDoesNotBlockADaemonRemovingAFile(t *testing.T) {
+	directory := t.TempDir()
+	file := filepath.Join(directory, "journal")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wideDACL(t, file)
+	// While the walk holds the file, the daemon must still be able to remove it: delete sharing.
+	handle, err := openForProtect(file, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := os.Remove(file)
+	windows.CloseHandle(handle)
+	if removed != nil {
+		t.Fatalf("a file held by the walk must still be removable: %v", removed)
+	}
+	pinned, err := openForProtect(directory, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(pinned)
+	if err = os.Remove(directory); err == nil {
+		t.Fatal("a directory held by the walk must be pinned against removal")
 	}
 }

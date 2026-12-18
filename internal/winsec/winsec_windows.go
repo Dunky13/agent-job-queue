@@ -19,7 +19,15 @@ import (
 // reparseAFUnix is IO_REPARSE_TAG_AF_UNIX, the tag of an AF_UNIX socket file.
 const reparseAFUnix = 0x80000023
 
-var errReparse = errors.New("reparse points are not allowed")
+var (
+	errReparse      = errors.New("reparse points are not allowed")
+	errForeignOwner = errors.New("owned by another principal")
+	errHardLinked   = errors.New("has another hard link")
+	errNotDirectory = errors.New("not a directory")
+)
+
+// beforeOpen is a test hook called before the walk opens an entry.
+var beforeOpen func(path string)
 
 var (
 	sidOnce sync.Once
@@ -345,11 +353,14 @@ const protectAccess = windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_RE
 // surrogate (symlink or junction), a file with a second link, and anything not owned by the
 // user, because the owner of a foreign entry keeps the right to widen it again.
 //
+// One refused entry stops the walk and fails every later call until a person removes or re-owns
+// it: the error names the path. The queue cannot guess whether such an entry is safe to touch.
+//
 // The root is written in two steps so a failed walk is retried rather than skipped: first an
 // owner-only DACL that does not inherit, then the walk, then the inheritable one. After a
 // failure the root is owner-only and its tree partly done, and the next call walks again.
 func ProtectDirectory(path string) error {
-	handle, err := openForProtect(path)
+	handle, err := openForProtect(path, true)
 	if err != nil {
 		return err
 	}
@@ -373,31 +384,40 @@ func ProtectDirectory(path string) error {
 	return setOwnerOnly(handle, path, true)
 }
 
-// openForProtect opens an entry for the walk without following a reparse point, and without
-// FILE_SHARE_DELETE so it cannot be renamed or removed while the walk holds it.
-func openForProtect(path string) (windows.Handle, error) {
+// openForProtect opens an entry for the walk without following a reparse point. A directory is
+// pinned, opened without FILE_SHARE_DELETE, so it cannot be renamed or removed while the walk
+// lists it; a file allows delete sharing, so a daemon that removes or replaces it is not blocked.
+func openForProtect(path string, pinned bool) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
-	handle, err := windows.CreateFile(name, protectAccess, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE)
+	if !pinned {
+		share |= windows.FILE_SHARE_DELETE
+	}
+	handle, err := windows.CreateFile(name, protectAccess, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
 		return 0, &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
 	return handle, nil
 }
 
-// checkProtectable refuses what the walk must not rewrite.
+// checkProtectable refuses what the walk must not rewrite. The error says how to clear it, since
+// the refusal repeats until someone does.
 func checkProtectable(path string, info *Info, root bool) error {
+	refuse := func(reason error) error {
+		return &fs.PathError{Op: "protect", Path: path, Err: fmt.Errorf("%w; remove or re-own %s", reason, path)}
+	}
 	switch {
 	case info.mode&fs.ModeSymlink != 0:
-		return &fs.PathError{Op: "protect", Path: path, Err: errReparse}
+		return refuse(errReparse)
 	case root && !info.mode.IsDir():
-		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("not a directory")}
+		return refuse(errNotDirectory)
 	case !info.Owned:
-		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("owned by another principal")}
+		return refuse(errForeignOwner)
 	case !info.mode.IsDir() && info.Links != 1:
-		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("has another hard link")}
+		return refuse(errHardLinked)
 	}
 	return nil
 }
@@ -427,35 +447,69 @@ func protectChildren(directory string) error {
 		return &fs.PathError{Op: "protect", Path: directory, Err: err}
 	}
 	for _, entry := range entries {
-		if err = protectChild(filepath.Join(directory, entry.Name())); err != nil {
+		if err = protectChild(filepath.Join(directory, entry.Name()), entry.IsDir()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func protectChild(path string) error {
-	handle, err := openForProtect(path)
-	if err != nil {
+// protectChild makes one entry owner-only. An entry that vanished since the listing, or whose
+// deletion is pending, is skipped: a daemon removing its own files is not a reason to stop.
+// isDirectory is the listing's guess, which only picks the share mode; the handle decides.
+func protectChild(path string, isDirectory bool) error {
+	for attempt := 0; ; attempt++ {
+		if beforeOpen != nil {
+			beforeOpen(path)
+		}
+		handle, err := openForProtect(path, isDirectory)
+		if errors.Is(refined(path, err), os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		inspected, err := inspect(handle, filepath.Base(path))
+		if err != nil {
+			windows.CloseHandle(handle)
+			return &fs.PathError{Op: "protect", Path: path, Err: err}
+		}
+		if inspected.mode.IsDir() != isDirectory {
+			// Replaced by the other kind since the listing: reopen with the right sharing, once.
+			windows.CloseHandle(handle)
+			if attempt > 0 {
+				return &fs.PathError{Op: "protect", Path: path, Err: errors.New("changed while being protected")}
+			}
+			isDirectory = !isDirectory
+			continue
+		}
+		err = protectOpened(handle, path, inspected, isDirectory)
+		if err == nil && isDirectory {
+			err = protectChildren(path) // The directory's handle stays open while it is listed.
+		}
+		windows.CloseHandle(handle)
 		return err
 	}
-	defer windows.CloseHandle(handle)
-	inspected, err := inspect(handle, filepath.Base(path))
-	if err != nil {
-		return &fs.PathError{Op: "protect", Path: path, Err: err}
-	}
-	if err = checkProtectable(path, inspected, false); err != nil {
+}
+
+func protectOpened(handle windows.Handle, path string, inspected *Info, isDirectory bool) error {
+	if err := checkProtectable(path, inspected, false); err != nil {
 		return err
 	}
 	// A socket is a file with a reparse point of its own kind: owner-only, but never inheriting.
-	isDirectory := inspected.mode.IsDir()
-	if err = setOwnerOnly(handle, path, isDirectory); err != nil {
-		return err
+	return setOwnerOnly(handle, path, isDirectory)
+}
+
+// refined reads a failed open as missing when the file is delete-pending or gone.
+func refined(path string, err error) error {
+	if err == nil {
+		return nil
 	}
-	if isDirectory {
-		return protectChildren(path)
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return refine(path, pathErr.Err)
 	}
-	return nil
+	return err
 }
 
 // lockOffset puts the lock far beyond any real end of file, so a holder never blocks
