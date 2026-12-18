@@ -4,11 +4,13 @@ package backend
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
 
@@ -42,7 +44,24 @@ func TestWindowsWorkerResourceGroupIsItsJobObject(t *testing.T) { monitorChild(t
 
 // The same sampling needs no administrator rights.
 func TestWindowsWorkerResourceGroupIsItsJobObjectAsStandardUser(t *testing.T) {
-	monitorChild(t, "standard")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := wintest.Start(exe, []string{"fixture-monitor", "standard"}, os.Environ(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	out, _ := io.ReadAll(child.Stdout)
+	if event, err := windows.WaitForSingleObject(child.Process, 30000); err != nil || event != windows.WAIT_OBJECT_0 {
+		child.Kill()
+		t.Fatalf("the child did not finish: %v %v", event, err)
+	}
+	var code uint32
+	if err = windows.GetExitCodeProcess(child.Process, &code); err != nil || code != 0 || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("exit %d, %v: %s", code, err, out)
+	}
 }
 
 func monitorChild(t *testing.T, args ...string) {

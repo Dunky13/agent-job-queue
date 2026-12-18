@@ -32,6 +32,13 @@ func TestMain(m *testing.M) {
 
 // fixtureMonitor joins its own worker Job Object, as a worker does, and samples its resource group.
 func fixtureMonitor(standard bool) int {
+	if standard {
+		// The whole child was started restricted, so its own processes carry a standard user's DACL.
+		if err := wintest.CheckProcessIsStandard(); err != nil {
+			fmt.Println("error", err)
+			return 1
+		}
+	}
 	job, identity, err := winproc.CreateWorkerJob()
 	if err == nil {
 		err = job.AssignSelf()
@@ -39,15 +46,6 @@ func fixtureMonitor(standard bool) int {
 	if err != nil {
 		fmt.Println("error", err)
 		return 1
-	}
-	if standard {
-		// Joined as the worker is, then sampled as a standard user: the sampler's own calls need no administrator rights.
-		restore, err := wintest.Impersonate()
-		if err != nil {
-			fmt.Println("error", err)
-			return 1
-		}
-		defer restore()
 	}
 	sampler := NewResourceSampler(os.TempDir(), nil)
 	fakeClocks(sampler)

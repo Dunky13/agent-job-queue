@@ -27,7 +27,7 @@ type Child struct {
 // A refusal by Windows is returned with its exact error, never skipped.
 func Start(exe string, args, env []string, creationFlags uint32) (*Child, error) {
 	var process windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY, &process); err != nil {
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &process); err != nil {
 		return nil, fmt.Errorf("OpenProcessToken: %w", err)
 	}
 	defer process.Close()

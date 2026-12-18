@@ -64,7 +64,7 @@ func AsStandardUser(t *testing.T, fn func()) {
 
 func restrictedToken() (windows.Token, error) {
 	var process windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &process); err != nil {
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &process); err != nil {
 		return 0, err
 	}
 	defer process.Close()
@@ -88,6 +88,12 @@ func restrictedFrom(token windows.Token) (windows.Token, error) {
 	if r, _, err := procCreateRestrictedToken.Call(uintptr(token), disableMaxPrivilege, 1, uintptr(unsafe.Pointer(&deny)), 0, 0, 0, 0, uintptr(unsafe.Pointer(&restricted))); r == 0 {
 		return 0, err
 	}
+	// An elevated token's default DACL names Administrators and SYSTEM, not the user, so with Administrators deny-only
+	// the restricted user could not open its own processes. A standard user's default DACL names the user.
+	if err = setDefaultDACL(restricted); err != nil {
+		restricted.Close()
+		return 0, err
+	}
 	// A normal non-elevated session runs at Medium integrity, so the restricted token does too.
 	medium, err := windows.StringToSid("S-1-16-8192")
 	if err != nil {
@@ -100,6 +106,26 @@ func restrictedFrom(token windows.Token) (windows.Token, error) {
 		return 0, fmt.Errorf("lowering the integrity level: %w", err)
 	}
 	return restricted, nil
+}
+
+func setDefaultDACL(token windows.Token) error {
+	var size uint32
+	_ = windows.GetTokenInformation(token, windows.TokenUser, nil, 0, &size)
+	buffer := make([]byte, size)
+	if err := windows.GetTokenInformation(token, windows.TokenUser, &buffer[0], size, &size); err != nil {
+		return err
+	}
+	user := (*windows.Tokenuser)(unsafe.Pointer(&buffer[0])).User.Sid
+	descriptor, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;" + user.String() + ")(A;;GA;;;SY)")
+	if err != nil {
+		return err
+	}
+	acl, _, err := descriptor.DACL()
+	if err != nil {
+		return err
+	}
+	dacl := struct{ DefaultDacl *windows.ACL }{acl}
+	return windows.SetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&dacl)), uint32(unsafe.Sizeof(dacl)))
 }
 
 // assertStandard fails if the thread's token still has administrator rights, so a helper that silently

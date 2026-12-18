@@ -868,11 +868,16 @@ func TestWindowsBootIdentityAsStandardUser(t *testing.T) {
 
 // Verifying a recorded worker and reopening its Job Object work without administrator rights.
 func TestWindowsVerifyAndOpenWorkerJobAsStandardUser(t *testing.T) {
-	cmd, pid, err := startWorker(selfExe(t), "worker", 0)
+	// The worker is a standard user's own process, so its default DACL names that user, as in real use.
+	child, err := wintest.Start(selfExe(t), nil, environment("worker", "WINPROC_STANDARD=1"), windows.CREATE_NEW_CONSOLE|windows.CREATE_NEW_PROCESS_GROUP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	t.Cleanup(child.Kill)
+	if line, err := bufio.NewReader(child.Stdout).ReadString('\n'); err != nil || !strings.HasPrefix(line, "worker ") || strings.HasPrefix(line, "worker 0") {
+		t.Fatalf("the worker said %q, %v", line, err)
+	}
+	pid := child.Pid
 	identity := identityOf(t, pid)
 	wintest.AsStandardUser(t, func() {
 		birth, err := Birth(pid)
