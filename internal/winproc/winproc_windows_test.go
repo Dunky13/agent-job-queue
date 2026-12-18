@@ -56,7 +56,7 @@ func TestMain(m *testing.M) {
 			fmt.Println("helper without lifeline")
 			os.Exit(2)
 		}
-		select {}
+		time.Sleep(2 * time.Minute)
 	}
 	os.Exit(0)
 }
@@ -477,7 +477,7 @@ func TestWindowsKillingTheAppEndsTheHelpersButNotTheQueueJob(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = app.Process.Kill() })
 			// A stuck app ends the test rather than the whole run.
-			stuck := time.AfterFunc(60*time.Second, func() { _ = app.Process.Kill() })
+			stuck := time.AfterFunc(60*time.Second, func() { _ = app.Process.Kill(); _ = out.Close() })
 			defer stuck.Stop()
 			reader := bufio.NewReader(out)
 			var helper, worker int
@@ -562,7 +562,7 @@ func appMain() {
 		fmt.Println("app error", err)
 		os.Exit(1)
 	}
-	select {}
+	time.Sleep(2 * time.Minute)
 }
 
 func TestWindowsBootIdentityIsAStableUUID(t *testing.T) {
