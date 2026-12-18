@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/policy"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
@@ -41,7 +42,7 @@ const usage = `Usage: agent-heavy <command>
   assist report [--json] [--names] | prepare [--runner ID] [--names] --json | parse FILE --json
   profiles list|show|edit|merge|combine|split|reset|regroup|significance
   agents status|install|remove [--runner ID] [--json]
-  version [--json]
+  version [--json|--build]
   setup
 Commands receive stdin EOF. Supply input as argv or an explicit file.
 `
@@ -50,6 +51,12 @@ func Main(args []string) int {
 	// First, before anything can spawn a process: see internal/lifeline.
 	lifeline.Adopt(len(args) > 0 && (args[0] == "daemon" || args[0] == "scheduler"))
 	setPrivateUmask()
+	args, reexecBuild, reexecuted, markerErr := takeReexecMarker(args)
+	if markerErr != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy:", markerErr)
+		return exitUsage
+	}
+	original := args
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Print(usage)
 		if len(args) == 0 {
@@ -81,6 +88,10 @@ func Main(args []string) int {
 	}
 	g, err := NewGate()
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
+		return 125
+	}
+	if err := g.entryProbe(args[0], args[1:], buildinfo.Number(), reexecuted, reexecBuild, original); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
 		return 125
 	}

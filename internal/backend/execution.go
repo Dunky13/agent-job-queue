@@ -687,6 +687,13 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 			return code, err
 		}
 	}
+	// No job exists yet: a probe skipped at entry runs now, whether the drain was waited out
+	// or ended before it was read, and may re-execute.
+	if g.lateProbe != nil {
+		if err = g.lateProbe(); err != nil {
+			return 125, err
+		}
+	}
 	// A paused queue passes a default-lane command through; a lane keeps its exclusion.
 	passThrough := func(err error) bool { return errors.Is(err, errQueuePaused) && lane == "" }
 	snapshot, code, err := submissionPrecheck(g, lane)

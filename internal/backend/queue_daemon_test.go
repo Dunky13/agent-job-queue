@@ -80,16 +80,12 @@ func TestQueueSocketRejectsUnsafePaths(t *testing.T) {
 }
 func queueRestartFixture(t *testing.T, f *daemonFixture) {
 	t.Helper()
-	executable, e := os.Executable()
-	if e != nil {
-		t.Fatal(e)
-	}
-	cmd := exec.Command(executable, "daemon")
+	cmd := exec.Command(f.executable, "daemon")
 	cmd.Env = f.environment
 	cmd.Stdout = f.log
 	cmd.Stderr = f.log
 	ownProcessGroup(cmd)
-	if e = cmd.Start(); e != nil {
+	if e := cmd.Start(); e != nil {
 		t.Fatal(e)
 	}
 	f.daemon = cmd

@@ -21,6 +21,7 @@ type daemonFixture struct {
 	gate        *Gate
 	environment []string
 	daemon      *exec.Cmd
+	executable  string // the image every daemon and command starts
 	log         *os.File
 	clients     []*queueClient
 }
@@ -225,6 +226,13 @@ func (f *daemonFixture) fixtureRows(listing string) []psRow {
 
 func daemonAcceptance(t *testing.T) *daemonFixture {
 	t.Helper()
+	return daemonAcceptanceImage(t, nil)
+}
+
+// daemonAcceptanceImage is daemonAcceptance running the executable that install
+// puts under root; nil means this test binary.
+func daemonAcceptanceImage(t *testing.T, install func(root string) string) *daemonFixture {
+	t.Helper()
 	root, err := os.MkdirTemp("/tmp", "queue-go-")
 	if err != nil {
 		t.Fatal(err)
@@ -256,8 +264,10 @@ func daemonAcceptance(t *testing.T) *daemonFixture {
 	environment["AGENT_HEAVY_LEGACY_SLOT"] = g.Slot
 	environment["PATH"] = environment["PATH"] + ":" + ToolPath
 	g.ControlEnv = environment
-	executable, err := os.Executable()
-	if err != nil {
+	var executable string
+	if install != nil {
+		executable = install(root)
+	} else if executable, err = os.Executable(); err != nil {
 		t.Fatal(err)
 	}
 	log, err := os.Create(filepath.Join(root, "daemon.log"))
@@ -272,7 +282,7 @@ func daemonAcceptance(t *testing.T) *daemonFixture {
 	if err = daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
-	f := &daemonFixture{t: t, root: root, gate: g, environment: envList(environment), daemon: daemon, log: log}
+	f := &daemonFixture{t: t, root: root, gate: g, environment: envList(environment), daemon: daemon, executable: executable, log: log}
 	t.Cleanup(func() {
 		var frozen string
 		if t.Failed() {
@@ -349,12 +359,9 @@ func (f *daemonFixture) cli(args ...string) *queueClient {
 // cliWithStdin is cli with a pipe the test controls as the command's stdin.
 func (f *daemonFixture) cliWithStdin(stdin *os.File, args ...string) *queueClient {
 	f.t.Helper()
-	executable, err := os.Executable()
-	if err != nil {
-		f.t.Fatal(err)
-	}
 	client := &queueClient{done: make(chan error, 1)}
-	client.command = exec.Command(executable, args...)
+	client.command = exec.Command(f.executable, args...)
+	var err error
 	client.command.Env = f.environment
 	client.command.Dir = f.root
 	if stdin != nil {

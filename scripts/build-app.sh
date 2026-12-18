@@ -16,6 +16,9 @@ trap 'rm -rf "$work"' EXIT
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 (cd "$root" && go run -p 2 ./cmd/queue-build-info --version "$version" --output "$work/build-info.json")
 bundle_build=$(cd "$root" && go run -p 2 ./cmd/queue-build-info --version "$version" --field build)
+# The value is linked into every binary below: a decimal number. 0 is accepted for an untracked local
+# build (an untracked Linux CLI never probes), which CI and releases never produce.
+[[ $bundle_build =~ ^(0|[1-9][0-9]*)$ ]] || { printf 'Invalid build number: %s\n' "$bundle_build" >&2; exit 1; }
 app="$work/Agent Queue.app"
 source_dir="$app/Contents/Resources/payload/source"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Library/LaunchAgents" "$source_dir"
@@ -30,9 +33,14 @@ for architecture in arm64 x86_64; do
     (cd "$root" && GOOS=darwin GOARCH="$goarch" CGO_ENABLED=1 CC="$(xcrun --find clang)" SDKROOT="$sdk" \
       CGO_CFLAGS="-arch $architecture -isysroot \"$sdk\" -mmacosx-version-min=15.0" \
       CGO_LDFLAGS="-arch $architecture -isysroot \"$sdk\" -mmacosx-version-min=15.0" \
-      go build -p 2 -trimpath -ldflags='-s -w' -o "$work/$command-$architecture" "./cmd/$command")
+      go build -p 2 -trimpath -ldflags="-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$bundle_build" -o "$work/$command-$architecture" "./cmd/$command")
   done
 done
+# What each binary prints must be what was linked in; the host architecture can run here.
+host_architecture=arm64
+[[ "$(uname -m)" != x86_64 ]] || host_architecture=x86_64
+linked=$("$work/agent-heavy-$host_architecture" version --build)
+[[ "$linked" == "$bundle_build" ]] || { printf 'agent-heavy links build %s, expected %s\n' "$linked" "$bundle_build" >&2; exit 1; }
 # Helpers run from the bundle itself: launchd starts them through BundleProgram
 # and the CLI wrappers exec them in place. Nothing is copied out at setup.
 for command in agent-heavy agent-remote; do

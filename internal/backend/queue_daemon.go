@@ -13,12 +13,16 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
+	"github.com/Dunky13/agent-job-queue/internal/selfexec"
 )
 
 type queueRequest struct {
@@ -90,6 +94,20 @@ func listenQueueSocket(path string) (*net.UnixListener, error) {
 		return nil, e
 	}
 	return listener, nil
+}
+
+// buildReport answers the CLI's entry probe: the build this daemon runs and the
+// identity the CLI checks against the process that owns the socket.
+func (d *queueDaemon) buildReport() (Object, error) {
+	identity, e := d.lockedDaemonIdentity()
+	if e != nil {
+		return nil, e
+	}
+	build := installedBuild(d.g)
+	if runtime.GOOS == "linux" {
+		build = buildinfo.Number() // the image's own, never a file a package upgrade replaced
+	}
+	return Object{"build": build, "pid": identity.PID, "birth": identity.Birth, "boot": identity.BootUUID}, nil
 }
 func (g *Gate) QueueControl(operation string, payload Object) (Object, error) {
 	ctx := g.operationContext()
@@ -530,6 +548,9 @@ func (d *queueDaemon) control(op string, p Object) (Object, error) {
 	return nil, errQueueChanged
 }
 func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
+	if op == "build" {
+		return d.buildReport()
+	}
 	if e := queuePrivateFiles(d.store.path); e != nil {
 		return nil, e
 	}
@@ -885,11 +906,11 @@ func (d *queueDaemon) launch(j queueJob) error {
 	if !fileOwned(info, true) || linkCount(info) != 1 {
 		return d.finish(j, 125)
 	}
-	executable, e := os.Executable()
+	// The running image, not the path on disk: a package upgrade may have replaced it.
+	cmd, e := selfexec.Command("execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	if e != nil {
 		return d.finish(j, 125)
 	}
-	cmd := exec.Command(executable, "execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	cmd.Env = envList(d.g.ControlEnv)
 	ownProcessGroup(cmd)
 	cmd.Stdout = log

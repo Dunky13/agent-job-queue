@@ -17,10 +17,16 @@ import (
 	"time"
 )
 
+// testCleanups run after every test, for files shared by the whole test process.
+var testCleanups []func()
+
 func TestMain(m *testing.M) {
 	// Private queue fixtures execute this test binary as their controller. This
 	// exercises the real CLI and worker implementation without a nested build.
 	if len(os.Args) > 1 {
+		if strings.HasPrefix(os.Args[1], reexecFlag) {
+			os.Exit(Main(os.Args[1:]))
+		}
 		switch os.Args[1] {
 		case fixtureSupervisingApp:
 			os.Exit(fixtureSuperviseHelpers(os.Args[2], os.Args[3:]...))
@@ -38,7 +44,11 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
 		panic(err)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	for _, cleanup := range testCleanups {
+		cleanup()
+	}
+	os.Exit(code)
 }
 func fakeQueue(t *testing.T, g *Gate, snapshot Object) {
 	t.Helper()
