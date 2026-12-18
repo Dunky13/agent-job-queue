@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"sync"
 
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"golang.org/x/sys/windows"
@@ -26,6 +27,16 @@ const (
 type windowsResourceBackend struct {
 	diskPath, machine string
 	total, cores      uint64
+	mu                sync.Mutex
+	held              map[int]*heldGroup
+}
+
+// heldGroup keeps a worker's Job Object and its leader open once seen. A named Job Object loses its name
+// when its last handle closes, and its name needs the leader's creation time, so a group whose leader
+// exits while tools remain stays reachable only through what was held while the leader ran.
+type heldGroup struct {
+	job    *winproc.Job
+	leader *winproc.Process
 }
 
 func newPlatformResourceBackend(path string) (ResourceBackend, error) {
@@ -35,7 +46,7 @@ func newPlatformResourceBackend(path string) (ResourceBackend, error) {
 	}
 	cores := uint64(runtime.NumCPU())
 	hash := sha256.Sum256([]byte("windows\x00" + strconv.FormatUint(memory.TotalPhys, 10) + "\x00" + strconv.FormatUint(cores, 10)))
-	return &windowsResourceBackend{path, hex.EncodeToString(hash[:])[:24], memory.TotalPhys, cores}, nil
+	return &windowsResourceBackend{diskPath: path, machine: hex.EncodeToString(hash[:])[:24], total: memory.TotalPhys, cores: cores, held: map[int]*heldGroup{}}, nil
 }
 
 func (b *windowsResourceBackend) HostCounters() (Object, error) {
@@ -68,48 +79,66 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 	}
 	// Kernel time includes idle time. Windows keeps no nice time.
 	system := times.Kernel - times.Idle
-	pagesIn, pagesOut, err := winproc.Paging()
-	if err != nil {
-		return nil, fmt.Errorf("Host paging counters are unavailable")
+	host := Object{"totalMemoryBytes": b.total, "availableMemoryBytes": min(b.total, memory.AvailPhys), "cpuCores": b.cores, "cpuTicks": []any{times.User, system, times.Idle, uint64(0)}, "memoryPressure": level, "swapUsedBytes": swap, "diskFreeBytes": free, "machine": b.machine}
+	// Without the paging counters only the swap rates are unknown: the sample is incomplete, the host still reads.
+	if pagesIn, pagesOut, err := winproc.Paging(); err == nil {
+		host["swapInBytes"], host["swapOutBytes"] = pagesIn*pageSize, pagesOut*pageSize
 	}
-	return Object{"totalMemoryBytes": b.total, "availableMemoryBytes": min(b.total, memory.AvailPhys), "cpuCores": b.cores, "cpuTicks": []any{times.User, system, times.Idle, uint64(0)}, "memoryPressure": level, "swapUsedBytes": swap, "swapInBytes": pagesIn * pageSize, "swapOutBytes": pagesOut * pageSize, "diskFreeBytes": free, "machine": b.machine}, nil
+	return host, nil
 }
 
-// groupJob opens a worker's Job Object by the name its leader's PID and creation time give. The leader's
-// process handle stays open until the caller is done, so the PID cannot be reused meanwhile.
-func groupJob(pgid int) (*winproc.Job, *winproc.Process, error) {
+// group returns the Job Object of the group pgid leads, opening and holding it on first use, and lets go
+// of it once it is empty.
+func (b *windowsResourceBackend) group(pgid int) (*winproc.Job, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if group := b.held[pgid]; group != nil {
+		return group.job, nil
+	}
 	leader, err := winproc.OpenProcess(pgid, 0)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	birth, err := leader.Birth()
 	if err != nil {
 		leader.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	name, err := winproc.WorkerJobName(pgid, birth)
 	if err != nil {
 		leader.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	job, err := winproc.OpenWorkerJob(name)
 	if err != nil {
 		leader.Close()
-		return nil, nil, err
+		return nil, err
 	}
-	return job, leader, nil
+	b.held[pgid] = &heldGroup{job, leader}
+	return job, nil
+}
+
+func (b *windowsResourceBackend) release(pgid int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if group := b.held[pgid]; group != nil {
+		group.job.Close()
+		group.leader.Close()
+		delete(b.held, pgid)
+	}
 }
 
 func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
-	job, leader, err := groupJob(pgid)
+	job, err := b.group(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
-	defer leader.Close()
-	defer job.Close()
 	pids, err := job.PIDs()
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
+	}
+	if len(pids) == 0 {
+		b.release(pgid)
 	}
 	members := []Object{}
 	for _, pid := range pids {
@@ -161,12 +190,10 @@ func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
 	if !process.Running() {
 		return nil, errResourceProcessExited
 	}
-	job, leader, err := groupJob(pgid)
+	job, err := b.group(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("A process resource identity is unavailable")
 	}
-	defer leader.Close()
-	defer job.Close()
 	member, err := process.InJob(job)
 	if err != nil || !member {
 		return nil, fmt.Errorf("A process resource identity changed")

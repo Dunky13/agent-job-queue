@@ -45,14 +45,17 @@ func Notify(c chan<- os.Signal) {
 func terminateSelf() {
 	mu.Lock()
 	defer mu.Unlock()
-	if len(listeners) == 0 {
-		os.Exit(143)
-	}
+	sent := false
 	for _, c := range listeners {
 		select {
 		case c <- syscall.SIGTERM:
+			sent = true
 		default:
 		}
+	}
+	// A helper nobody could tell would otherwise run on unsupervised.
+	if !sent {
+		os.Exit(143)
 	}
 }
 

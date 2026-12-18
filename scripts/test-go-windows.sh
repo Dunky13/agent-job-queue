@@ -39,7 +39,8 @@ skipped=$(grep -c '^--- SKIP: ' "$log" || true)
 failed=$(grep -c '^--- FAIL: ' "$log" || true)
 printf 'Windows %s summary: %s passed, %s skipped inside tests, %s failed, %s excluded by name\n' "$1" "$passed" "$skipped" "$failed" "$(grep -c . <<< "$names" || true)"
 # shellcheck disable=SC2086
-required=$(go test -p 2 -list '^TestWindows' $packages | grep '^TestWindows' || true)
+# TestWindowsAlone* tests change the machine (the clock) and run in their own step, scripts/test-go-windows-clock.sh.
+required=$(go test -p 2 -list '^TestWindows' $packages | grep '^TestWindows' | grep -v '^TestWindowsAlone' || true)
 for name in $required; do
   if grep -q "^--- PASS: $name " "$log"; then
     printf 'Windows test ran and passed: %s\n' "$name"

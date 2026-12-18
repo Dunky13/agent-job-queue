@@ -21,6 +21,7 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
 
@@ -757,6 +758,92 @@ func TestWindowsBootIdentityIsAStableUUID(t *testing.T) {
 	}
 }
 
+// The boot time tracks the real boot (the tick count since boot says when that was), so it is not a constant.
+func TestWindowsBootTimeMatchesTheTickCount(t *testing.T) {
+	booted, err := BootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	difference := time.Since(booted) - windows.DurationSinceBoot()
+	if difference < -time.Minute || difference > time.Minute {
+		t.Fatalf("boot time %v is %v off the tick count", booted, difference)
+	}
+}
+
+// A standard user cannot open the System process, so the boot identity must not need a handle to it.
+func TestWindowsBootIdentityAsStandardUser(t *testing.T) {
+	elevated, err := BootIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wintest.AsStandardUser(t, func() {
+		if _, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, systemProcess); err == nil {
+			t.Log("this Windows build lets a standard user open the System process")
+		}
+		got, err := BootIdentity()
+		if err != nil || got != elevated {
+			t.Fatalf("boot identity as a standard user: %q, %v (elevated %q)", got, err, elevated)
+		}
+	})
+}
+
+// Verifying a recorded worker and reopening its Job Object work without administrator rights.
+func TestWindowsVerifyAndOpenWorkerJobAsStandardUser(t *testing.T) {
+	cmd, pid, err := startWorker(selfExe(t), "worker", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	identity := identityOf(t, pid)
+	wintest.AsStandardUser(t, func() {
+		birth, err := Birth(pid)
+		if err != nil || birth != identity.Birth {
+			t.Fatalf("birth as a standard user: %q, %v", birth, err)
+		}
+		worker, err := Verify(identity)
+		if err != nil {
+			t.Fatalf("a standard user cannot verify its own worker: %v", err)
+		}
+		defer worker.Close()
+		if pids, err := worker.Job.PIDs(); err != nil || len(pids) != 1 || pids[0] != pid {
+			t.Fatalf("job members %v, %v", pids, err)
+		}
+	})
+}
+
+// A standard user can create its worker Job Object and reopen it by name. Assigning the process itself is not
+// covered here: it acts on the process token, which a thread token does not replace.
+func TestWindowsWorkerJobObjectCanBeCreatedAndReopenedAsStandardUser(t *testing.T) {
+	restore, err := wintest.Impersonate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	job, _, err := CreateWorkerJob()
+	if err != nil {
+		t.Fatalf("a standard user cannot create its worker Job Object: %v", err)
+	}
+	defer job.Close()
+	reopened, err := OpenWorkerJob(mustJobName(t))
+	if err != nil {
+		t.Fatalf("a standard user cannot reopen its Job Object: %v", err)
+	}
+	reopened.Close()
+}
+
+func mustJobName(t *testing.T) string {
+	t.Helper()
+	identity, err := SelfIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := identity.JobName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
 func TestWindowsBirthMatchesTheCensusForm(t *testing.T) {
 	birth, err := Birth(os.Getpid())
 	if err != nil {
@@ -801,8 +888,8 @@ func TestWindowsPagingCountersAreCumulative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if firstIn == 0 || secondIn < firstIn || secondOut < firstOut {
-		t.Fatalf("pages in %d then %d, out %d then %d", firstIn, secondIn, firstOut, secondOut)
+	if secondIn < firstIn || secondOut < firstOut || firstIn > firstOut || secondIn > secondOut {
+		t.Fatalf("pages in %d then %d, out %d then %d: reads are capped by page-file writes and neither falls", firstIn, secondIn, firstOut, secondOut)
 	}
 }
 
@@ -818,7 +905,12 @@ func setClock(at time.Time) error {
 }
 
 // Setting the clock does not change the boot identity: a change mid-boot would wedge shared slots.
-func TestWindowsBootIdentitySurvivesSteppingTheClock(t *testing.T) {
+func TestWindowsAloneBootIdentitySurvivesSteppingTheClock(t *testing.T) {
+	// Setting the clock disturbs other tests and a killed run leaves it wrong, so CI runs this one alone
+	// (see scripts/test-go-windows-clock.sh) and a plain `go test` leaves the clock alone.
+	if os.Getenv("WINPROC_STEP_CLOCK") == "" {
+		t.Skip("set WINPROC_STEP_CLOCK=1 to step the clock; CI does so in its own step")
+	}
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
 
@@ -111,4 +112,21 @@ func TestWindowsLifelineClearsInheritanceEvenWhenNotWatching(t *testing.T) {
 	if r, _, err := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetHandleInformation").Call(uintptr(read), uintptr(unsafe.Pointer(&flags))); r == 0 || flags&windows.HANDLE_FLAG_INHERIT != 0 {
 		t.Fatalf("the handle stays inheritable (%v, %v)", flags, err)
 	}
+}
+
+// A standard user adopts and watches a lifeline: pipe handles take no administrator rights.
+func TestWindowsLifelineAdoptsAndEndsAsStandardUser(t *testing.T) {
+	wintest.AsStandardUser(t, func() {
+		read, write := pipe(t)
+		closed := make(chan struct{})
+		if !claim(t, read, true, func() { close(closed) }) {
+			t.Fatal("a pipe read end was not adopted")
+		}
+		_ = windows.CloseHandle(write)
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the helper did not end when its parent closed the lifeline")
+		}
+	})
 }
