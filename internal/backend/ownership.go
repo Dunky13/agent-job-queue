@@ -38,6 +38,13 @@ func identityCommand(args ...string) (string, error) {
 	}
 	return out.String(), nil
 }
+func linuxBootIdentity(read func() (string, error)) (string, error) {
+	id, err := read()
+	if errors.Is(err, census.ErrInvalidBootID) {
+		return "", errors.New("Invalid boot identity; shared slot retained")
+	}
+	return id, err
+}
 func BootIdentity() (string, error) {
 	value, err := bootIdentityText()
 	if err != nil {

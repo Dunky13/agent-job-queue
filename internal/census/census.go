@@ -165,3 +165,20 @@ func ParseBootIdentity(output string) (string, bool) {
 	value := strings.ToLower(strings.TrimSpace(output))
 	return value, bootIdentityPattern.MatchString(value)
 }
+
+// ErrInvalidBootID marks boot id content that is not a UUID.
+var ErrInvalidBootID = errors.New("invalid boot id")
+
+// LinuxBootIdentity reads the kernel's boot id, which changes on every boot.
+// A read failure is returned unchanged; callers wrap only ErrInvalidBootID.
+func LinuxBootIdentity() (string, error) {
+	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id, valid := ParseBootIdentity(string(data))
+	if !valid {
+		return "", ErrInvalidBootID
+	}
+	return id, nil
+}
