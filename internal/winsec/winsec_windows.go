@@ -26,6 +26,15 @@ var (
 	errNotDirectory = errors.New("not a directory")
 )
 
+// fullAccess is FILE_ALL_ACCESS, the rights of the finished owner ACE. pendingRights is the same
+// minus FILE_DELETE_CHILD: the owner ACE an unfinished walk leaves on the root. It still inherits,
+// so children keep their access (setting a DACL propagates to inheriting children), but it is not
+// the finished shape, so the next call walks again.
+const (
+	fullAccess    = 0x1F01FF
+	pendingRights = "0x1F01BF"
+)
+
 // beforeOpen is a test hook called before the walk opens an entry.
 var beforeOpen func(path string)
 
@@ -222,9 +231,12 @@ func permissions(dacl *windows.ACL, me *windows.SID, directory, present bool) (m
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		flags := ace.Header.AceFlags
+		mask := uint32(ace.Mask)
 		// CREATOR OWNER names the owner of whatever inherits it, so it is the owner, not a foreigner.
 		if sid.Equals(me) || sid.IsWellKnown(windows.WinCreatorOwnerSid) {
-			inherits = inherits || flags&windows.OBJECT_INHERIT_ACE != 0 && flags&windows.CONTAINER_INHERIT_ACE != 0
+			// Only the finished shape counts: full access, passed to files and directories. The
+			// pending shape of an unfinished walk (pendingRights) is deliberately not it.
+			inherits = inherits || flags&windows.OBJECT_INHERIT_ACE != 0 && flags&windows.CONTAINER_INHERIT_ACE != 0 && mask == fullAccess
 			continue
 		}
 		// What a directory's foreign ACE passes to new children counts as access even when it is
@@ -234,7 +246,6 @@ func permissions(dacl *windows.ACL, me *windows.SID, directory, present bool) (m
 			continue
 		}
 		trusted := sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
-		mask := uint32(ace.Mask)
 		if mask&^uint32(windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.SYNCHRONIZE) == 0 {
 			continue
 		}
@@ -357,8 +368,11 @@ const protectAccess = windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_RE
 // it: the error names the path. The queue cannot guess whether such an entry is safe to touch.
 //
 // The root is written in two steps so a failed walk is retried rather than skipped: first an
-// owner-only DACL that does not inherit, then the walk, then the inheritable one. After a
-// failure the root is owner-only and its tree partly done, and the next call walks again.
+// owner-only DACL whose ACE inherits but lacks FILE_DELETE_CHILD (the pending shape), then the
+// walk, then the finished one. The first write keeps an inheritable ACE because setting a DACL
+// propagates to the children that inherit from it, and a child stripped of its access and never
+// reached by a refused walk would stay unusable. After a failure the root is owner-only, its
+// tree partly done, and the next call walks again.
 func ProtectDirectory(path string) error {
 	handle, err := openForProtect(path, true)
 	if err != nil {
@@ -375,13 +389,13 @@ func ProtectDirectory(path string) error {
 	if inspected.Protected && inspected.mode.Perm()&0o077 == 0 && inspected.Inherits {
 		return nil
 	}
-	if err = setOwnerOnly(handle, path, false); err != nil {
+	if err = setOwnerOnly(handle, path, true, pendingRights); err != nil {
 		return err
 	}
 	if err = protectChildren(path); err != nil {
 		return err
 	}
-	return setOwnerOnly(handle, path, true)
+	return setOwnerOnly(handle, path, true, "FA")
 }
 
 // openForProtect opens an entry for the walk without following a reparse point. A directory is
@@ -427,8 +441,8 @@ func checkProtectable(path string, info *Info, root bool) error {
 
 // setOwnerOnly replaces the DACL through the handle with the protected owner-only one;
 // inheriting is for directories whose children should take it.
-func setOwnerOnly(handle windows.Handle, path string, inheriting bool) error {
-	sd, err := descriptor(inheriting, "FA")
+func setOwnerOnly(handle windows.Handle, path string, inheriting bool, rights string) error {
+	sd, err := descriptor(inheriting, rights)
 	if err != nil {
 		return &fs.PathError{Op: "protect", Path: path, Err: err}
 	}
@@ -500,7 +514,7 @@ func protectOpened(handle windows.Handle, path string, inspected *Info, isDirect
 		return err
 	}
 	// A socket is a file with a reparse point of its own kind: owner-only, but never inheriting.
-	return setOwnerOnly(handle, path, isDirectory)
+	return setOwnerOnly(handle, path, isDirectory, "FA")
 }
 
 // refined reads a failed open as missing when the file is delete-pending or gone.
