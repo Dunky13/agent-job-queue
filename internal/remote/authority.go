@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -49,21 +48,18 @@ type authority struct {
 }
 
 func readCAAsset(path string, private bool) ([]byte, bool, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	file, err := openPrivate(path, openRead)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, errors.New("Existing remote certificate material could not be verified")
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	info, err := file.Stat()
 	var links uint64
 	if err == nil {
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-			links = uint64(stat.Nlink)
-		}
+		links = linkCount(info)
 	}
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || links != 1 || info.Mode().Perm()&0022 != 0 || private && info.Mode().Perm()&0077 != 0 || info.Size() > 131072 {
 		return nil, false, errors.New("Unsafe existing remote certificate material")

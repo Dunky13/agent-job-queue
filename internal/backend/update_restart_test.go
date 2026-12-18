@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -127,7 +129,7 @@ func TestRealDaemonUpdateRestartWorkerLostDuringTheGap(t *testing.T) {
 		t.Fatalf("running row has no worker group: %v", worker)
 	}
 	f.prepared()
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
+	if err := signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	f.setBuild(391)
@@ -243,7 +245,7 @@ func TestUpdateRestartMarkerRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	dead := 99000
-	for syscall.Kill(dead, 0) == nil {
+	for signalProcess(dead, 0) == nil {
 		dead++
 	}
 	self, err := queueDaemonIdentity()
@@ -341,7 +343,7 @@ func TestRealDaemonWorkerSurvivesBundleReplacement(t *testing.T) {
 	}
 	daemon := exec.Command(copied, "daemon")
 	daemon.Env, daemon.Stdout, daemon.Stderr = f.environment, f.log, f.log
-	daemon.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(daemon)
 	if err = daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +414,7 @@ func TestUpdateRestartAdoptedSetIsClearedAfterTheFirstTick(t *testing.T) {
 	if len(d.adopted) != 0 {
 		t.Fatalf("finishing the adoption must forget the adopted rows: %v", d.adopted)
 	}
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
+	if err := signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	fixtureUntil(t, 8*time.Second, func() bool {

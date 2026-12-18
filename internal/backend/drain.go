@@ -154,17 +154,17 @@ func runDirect(argv []string, lane, notice string, signals <-chan os.Signal) (in
 	stop := make(chan struct{})
 	defer close(stop)
 	err = runExecutableObserved(argv, cwd, environment, os.Stdout, os.Stderr, &executableHooks{
-		prepare: func(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} },
+		prepare: func(cmd *exec.Cmd) { ownSession(cmd) },
 		started: func(cmd *exec.Cmd) {
 			go func() {
 				for {
 					select {
 					case sig := <-signals:
 						if number, ok := sig.(syscall.Signal); ok {
-							_ = syscall.Kill(-cmd.Process.Pid, number)
+							_ = signalProcessGroup(cmd.Process.Pid, number)
 						}
 					case <-quits:
-						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGQUIT)
+						_ = signalProcessGroup(cmd.Process.Pid, syscall.SIGQUIT)
 					case <-stop:
 						return
 					}

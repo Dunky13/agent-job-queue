@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -135,7 +137,7 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 	var groups []int
 	for _, row := range f.fixtureRows(string(listing)) {
 		report.WriteString(row.line + "\n")
-		if row.pgid > 1 && row.pgid != syscall.Getpgrp() {
+		if row.pgid > 1 && row.pgid != processGroup() {
 			groups = append(groups, row.pgid)
 		}
 	}
@@ -182,7 +184,7 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 		}
 	}
 	for _, pgid := range groups {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = signalProcessGroup(pgid, syscall.SIGKILL)
 	}
 	return report.String()
 }
@@ -270,7 +272,7 @@ func daemonAcceptance(t *testing.T) *daemonFixture {
 	daemon.Env = envList(environment)
 	daemon.Stdout = log
 	daemon.Stderr = log
-	daemon.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(daemon)
 	if err = daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +366,7 @@ func (f *daemonFixture) cliWithStdin(stdin *os.File, args ...string) *queueClien
 	}
 	client.command.Stdout = &client.out
 	client.command.Stderr = &client.errors
-	client.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(client.command)
 	if err = client.command.Start(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -538,7 +540,7 @@ func TestRealDaemonWorkerSurvivesInterruptsWhilePublishing(t *testing.T) {
 	})
 	go func() {
 		// Stops at ESRCH, so it cannot reach a later process that reuses the pid.
-		for syscall.Kill(worker, syscall.SIGINT) == nil {
+		for signalProcess(worker, syscall.SIGINT) == nil {
 			time.Sleep(100 * time.Microsecond)
 		}
 	}()
@@ -779,7 +781,7 @@ func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 	restarted.Env = f.environment
 	restarted.Stdout = f.log
 	restarted.Stderr = f.log
-	restarted.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(restarted)
 	if err = restarted.Start(); err != nil {
 		t.Fatal(err)
 	}

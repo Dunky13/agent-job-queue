@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -119,7 +121,7 @@ func hookLog(t *testing.T, r *hookRunner) string {
 	return string(body)
 }
 
-func processGone(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
+func processGone(pid int) bool { return errors.Is(signalProcess(pid, 0), syscall.ESRCH) }
 
 func TestHookTimeoutTerminatesProcessGroup(t *testing.T) {
 	output := t.TempDir()
@@ -186,13 +188,13 @@ func TestHookRetainsGroupLeaderUntilFinalSignal(t *testing.T) {
 		t.Fatal(err)
 	}
 	pgid, err := strconv.Atoi(fields[1])
-	if err != nil || pgid <= 1 || pgid == syscall.Getpgrp() {
+	if err != nil || pgid <= 1 || pgid == processGroup() {
 		t.Fatalf("invalid hook group: %q", data)
 	}
 	fixtureUntil(t, 5*time.Second, func() bool { return processGone(pid) })
 	// An unreaped group leader reserves the numerical PGID until the runner's
 	// last signal, even if all background members finish before the deadline.
-	if err := syscall.Kill(pgid, 0); err != nil {
+	if err := signalProcess(pgid, 0); err != nil {
 		t.Fatalf("hook group leader was reaped before final cleanup: %v", err)
 	}
 }

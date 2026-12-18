@@ -21,6 +21,8 @@ import (
 // QueueDatabasePath is shared by the daemon and the installation health check.
 func QueueDatabasePath(state string) string { return filepath.Join(state, "queue.sqlite3") }
 
+var errInstallStoppedQueueUnfinished = errors.New("Managed setup requires a drained queue; stopped queue has unfinished jobs or attempts")
+
 type queueStore struct {
 	state, path string
 	db          *sql.DB
@@ -121,18 +123,17 @@ func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, erro
 			if err != nil {
 				return fmt.Errorf("Queue database unavailable: %w", err)
 			}
-			st, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || !fileOwned(info, true) {
+			if !fileOwned(info, true) {
 				return errors.New("Unsafe queue database or sidecar; work is held")
 			}
-			if st.Nlink == 1 {
+			if linkCount(info) == 1 {
 				break
 			}
 			// SQLite retires its private journal after committing. A pathname
 			// lookup can race that unlink and report the retired inode with no
 			// links. Reinspect its name; only absence or a fresh safe inode can
 			// pass. The main database and every other unsafe case still fail.
-			if suffix == "" || st.Nlink != 0 || attempt == 2 {
+			if suffix == "" || linkCount(info) != 0 || attempt == 2 {
 				return errors.New("Unsafe queue database or sidecar; work is held")
 			}
 		}
@@ -144,16 +145,12 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || int(st.Uid) != os.Getuid() {
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 || !ownedByCurrentUser(info) {
 		return nil, errors.New("Unsafe queue state directory")
 	}
 	path := QueueDatabasePath(state)
 	if create {
-		fd, e := syscall.Open(path, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
-		if e == nil {
-			syscall.Close(fd)
-		} else if !errors.Is(e, syscall.EEXIST) {
+		if e := createExclusive(path, true); e != nil && !errors.Is(e, syscall.EEXIST) {
 			return nil, e
 		}
 	}
