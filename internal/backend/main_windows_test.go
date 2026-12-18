@@ -48,6 +48,15 @@ func fixtureMonitor() int {
 		fmt.Println("error a group whose recorded creation time is not any member's was sampled")
 		return 1
 	}
+	// A running process outside the Job Object is not a member, even if a stale listing named its PID.
+	if _, listed, err := jobMember(job, os.Getppid()); err != nil || listed {
+		fmt.Println("error a process outside the Job Object counted as a member", listed, err)
+		return 1
+	}
+	if _, listed, err := jobMember(job, identity.PID); err != nil || !listed {
+		fmt.Println("error the worker itself is not a member", listed, err)
+		return 1
+	}
 	fmt.Println("ok")
 	return 0
 }

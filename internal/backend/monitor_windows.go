@@ -113,26 +113,40 @@ func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
 	}
 	members := []Object{}
 	for _, pid := range pids {
-		process, err := winproc.OpenProcess(pid, 0)
-		if errors.Is(err, winproc.ErrExited) {
-			continue
-		}
+		member, ok, err := jobMember(job, pid)
 		if err != nil {
 			return nil, fmt.Errorf("Process resource identities are unavailable")
 		}
-		// Membership and birth come from one handle, so they describe one process.
-		member, memberErr := process.InJob(job)
-		birth, birthErr := process.Birth()
-		running := process.Running()
-		process.Close()
-		if memberErr != nil || birthErr != nil {
-			return nil, fmt.Errorf("Process resource identities are unavailable")
-		}
-		if member && running {
-			members = append(members, Object{"pid": pid, "birth": birth})
+		if ok {
+			members = append(members, member)
 		}
 	}
 	return members, nil
+}
+
+// jobMember describes pid if it is running and in job. Membership and birth come from one open handle, so a
+// PID that exited and was reused since the Job Object listed it is left out, not taken for a member.
+func jobMember(job *winproc.Job, pid int) (Object, bool, error) {
+	process, err := winproc.OpenProcess(pid, 0)
+	if errors.Is(err, winproc.ErrExited) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer process.Close()
+	member, err := process.InJob(job)
+	if err != nil {
+		return nil, false, err
+	}
+	birth, err := process.Birth()
+	if err != nil {
+		return nil, false, err
+	}
+	if !member || !process.Running() {
+		return nil, false, nil
+	}
+	return Object{"pid": pid, "birth": birth}, true, nil
 }
 
 func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
