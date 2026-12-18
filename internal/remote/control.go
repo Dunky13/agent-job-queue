@@ -814,7 +814,7 @@ func (c *controller) enable() error {
 	}
 	if c.p.managedApp != "" {
 		if !c.installMigration {
-			data, err := paths.DataFor(c.p.home)
+			data, err := defaultDataDirectory(c.p.home)
 			if err != nil {
 				return fmt.Errorf("Cannot verify completed installation before enabling phone access: %w", err)
 			}

@@ -77,7 +77,7 @@ func isPrintableValue(value any) bool {
 func installedVersionReport(root, app string) (Object, error) {
 	if root == "" {
 		var err error
-		if root, err = paths.DataFor(integrationHome()); err != nil {
+		if root, err = defaultDataDirectory(integrationHome()); err != nil {
 			return nil, err
 		}
 	}
@@ -106,7 +106,7 @@ func registeredAppPath() (string, error) {
 	if managed, err := appservices.Load(home); err != nil {
 		return "", err
 	} else if managed != nil {
-		data, err := paths.DataFor(home)
+		data, err := defaultDataDirectory(home)
 		if err != nil {
 			return "", err
 		}

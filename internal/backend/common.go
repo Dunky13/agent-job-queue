@@ -313,7 +313,7 @@ func NewGate() (*Gate, error) {
 	}
 	g.SocketDir, g.socketFor = paths.SocketDirectory(state), state
 	// The build number is advisory, so a missing record only leaves it unknown here.
-	g.Data, _ = paths.Data()
+	g.Data, _ = defaultDataDirectory(home)
 	g.Slot, err = LeaseSlot(state)
 	return g, err
 }

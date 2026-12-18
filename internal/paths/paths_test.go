@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -296,6 +295,9 @@ func concurrentSetups(t *testing.T) {
 }
 
 func TestConcurrentFirstSetupProcessesAllSucceed(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("first setup writes the record on Linux only, and 120 processes cost 20 s on macOS")
+	}
 	if os.Getenv("AGENT_HEAVY_PATHS_ENSURE_HELPER") != "" {
 		return
 	}
@@ -367,46 +369,54 @@ func TestStateOverrideMustBeAbsoluteAndClean(t *testing.T) {
 	}
 }
 
-// A file replaced by rename while it is being read is not unsafe: the reader
-// holds a complete older version (link count 0) and must return it or the new one.
-func TestReadPrivateFileSurvivesAtomicReplacement(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
-	if err := os.WriteFile(path, []byte(`{"a":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var stop atomic.Bool
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for !stop.Load() {
-			file, err := os.CreateTemp(dir, ".settings.*.tmp")
-			if err != nil {
-				return
+// A file replaced by rename after it was opened has no names left (link count
+// 0) but holds a complete older version. The hook replaces it at chosen moments.
+func TestReadPrivateFileReopensAReplacedFile(t *testing.T) {
+	setup := func(t *testing.T) (string, func(version int)) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "settings.json")
+		replace := func(version int) {
+			temporary := filepath.Join(dir, ".next")
+			if err := os.WriteFile(temporary, []byte(strconv.Itoa(version)), 0o600); err != nil {
+				t.Fatal(err)
 			}
-			file.WriteString(`{"a":2}`)
-			file.Close()
-			os.Rename(file.Name(), path)
+			if err := os.Rename(temporary, path); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}()
-	var good int
-	for end := time.Now().Add(time.Second); time.Now().Before(end); {
-		data, err := ReadPrivateFile(path, 1024)
-		if err != nil {
-			stop.Store(true)
-			<-done
-			t.Fatalf("a concurrent replacement made a read fail: %v", err)
-		}
-		if string(data) != `{"a":1}` && string(data) != `{"a":2}` {
-			t.Fatalf("a torn read: %q", data)
-		}
-		good++
+		replace(0)
+		t.Cleanup(func() { afterOpen = nil })
+		return path, replace
 	}
-	stop.Store(true)
-	<-done
-	if good == 0 {
-		t.Fatal("no read completed")
-	}
+	t.Run("one replacement returns the new content", func(t *testing.T) {
+		path, replace := setup(t)
+		afterOpen = func(attempt int) {
+			if attempt == 0 {
+				replace(1)
+			}
+		}
+		if data, err := ReadPrivateFile(path, 16); err != nil || string(data) != "1" {
+			t.Fatalf("%q %v", data, err)
+		}
+	})
+	t.Run("endless replacement returns the fifth snapshot", func(t *testing.T) {
+		path, replace := setup(t)
+		afterOpen = func(attempt int) { replace(attempt + 1) }
+		if data, err := ReadPrivateFile(path, 16); err != nil || string(data) != "4" {
+			t.Fatalf("%q %v", data, err)
+		}
+	})
+	t.Run("removal reports not found", func(t *testing.T) {
+		path, _ := setup(t)
+		afterOpen = func(attempt int) {
+			if attempt == 0 {
+				os.Remove(path)
+			}
+		}
+		if _, err := ReadPrivateFile(path, 16); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%v", err)
+		}
+	})
 }
 
 func TestRecordDirectoryMustBePrivate(t *testing.T) {

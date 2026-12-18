@@ -31,20 +31,27 @@ func readPrivate(path string, uid int, limit int64) ([]byte, error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		var replaced bool
 		var err error
-		if data, replaced, err = readPrivateOnce(path, uid, limit); err != nil || !replaced {
+		if data, replaced, err = readPrivateOnce(path, uid, limit, attempt); err != nil || !replaced {
 			return data, err
 		}
 	}
 	return data, nil
 }
 
-func readPrivateOnce(path string, uid int, limit int64) (data []byte, replaced bool, err error) {
+// afterOpen lets a test replace the file between the open and the read, which
+// makes the link-count-0 branch deterministic.
+var afterOpen func(attempt int)
+
+func readPrivateOnce(path string, uid int, limit int64, attempt int) (data []byte, replaced bool, err error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
+	if afterOpen != nil {
+		afterOpen(attempt)
+	}
 	info, err := file.Stat()
 	if err != nil {
 		return nil, false, err

@@ -48,22 +48,30 @@ func TestReadPrivateSurvivesAConcurrentWritePrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		defer close(done)
 		for n := 2; ; n++ {
 			select {
 			case <-stop:
+				done <- nil
 				return
 			default:
-				_ = WritePrivate(path, Object{"n": n})
+				if err := WritePrivate(path, Object{"n": n}); err != nil {
+					done <- err
+					return
+				}
 			}
 		}
 	}()
-	defer func() { close(stop); <-done }()
-	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
-		if _, err := ReadPrivate(path); err != nil {
-			t.Fatalf("a concurrent replacement made a read fail: %v", err)
-		}
+	var readErr error
+	for end := time.Now().Add(300 * time.Millisecond); readErr == nil && time.Now().Before(end); {
+		_, readErr = ReadPrivate(path)
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatalf("the writer failed: %v", err)
+	}
+	if readErr != nil {
+		t.Fatalf("a concurrent replacement made a read fail: %v", readErr)
 	}
 }

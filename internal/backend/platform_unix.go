@@ -110,6 +110,11 @@ func defaultStateDirectory(home string) (string, error) {
 	return location.State, err
 }
 
+func defaultDataDirectory(home string) (string, error) {
+	location, err := paths.LoadFor(home)
+	return location.Data, err
+}
+
 func defaultConfigDirectory(home string) (string, error) {
 	location, err := paths.LoadFor(home)
 	return location.Config, err

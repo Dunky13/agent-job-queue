@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-
-	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 const integrationMaxBytes = 1024 * 1024
@@ -19,7 +17,7 @@ const integrationEnd = "<!-- agent-job-queue:end -->\n"
 
 var integrationShellSafe = regexp.MustCompile(`^[a-zA-Z0-9_/@%+=:,.-]+$`)
 
-func integrationHome() string { home, _ := paths.Home(); return home }
+func integrationHome() string { home, _ := homeDirectory(); return home }
 
 // installedCLIPath is where the CLI lives for agents: the wrapper under
 // ~/.local/bin on macOS, the package's /usr/bin on Linux, which writes no wrappers.

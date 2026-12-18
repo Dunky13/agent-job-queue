@@ -107,6 +107,11 @@ func defaultStateDirectory(string) (string, error) {
 	return filepath.Join(folder, "agent-heavy", "state"), nil
 }
 
+// defaultDataDirectory is under the Known Folder home.
+func defaultDataDirectory(home string) (string, error) {
+	return filepath.Join(home, ".local/share/agent-heavy"), nil
+}
+
 func defaultConfigDirectory(string) (string, error) {
 	folder, err := winsec.LocalAppData()
 	if err != nil {

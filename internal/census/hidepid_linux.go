@@ -53,7 +53,12 @@ func CheckProcMount(mountinfo string, groups []int) error {
 }
 
 // requireVisibleProc applies CheckProcMount to this process's own mount table.
+// Root sees every process, so it is exempt. Inside a user namespace the exempt
+// gid may be missed because the groups here are the namespace's; that fails closed.
 func requireVisibleProc() error {
+	if os.Geteuid() == 0 {
+		return nil
+	}
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return errors.Join(ErrUnreadable, err)

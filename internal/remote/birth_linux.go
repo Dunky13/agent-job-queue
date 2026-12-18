@@ -3,7 +3,7 @@
 package remote
 
 import (
-	"errors"
+	"fmt"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
 )
@@ -17,7 +17,8 @@ func (c *controller) platformBirth(pid int) (string, error) { return procBirth(p
 func procBirth(pid int) (string, error) {
 	process, present, err := census.Lookup(census.ProcRoot, pid)
 	if err != nil {
-		return "", errors.New("Could not establish process identity")
+		// Keep the cause: a hidden /proc carries its remedy.
+		return "", fmt.Errorf("Could not establish process identity: %w", err)
 	}
 	if !present {
 		return "", nil
