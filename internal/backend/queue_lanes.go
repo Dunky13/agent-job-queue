@@ -327,22 +327,50 @@ func (p leaseProcesses) alive(owner Object) bool {
 	return liveness == census.Alive && state.UID == os.Getuid()
 }
 
-func (d *queueDaemon) bootIdentity() (string, error) {
+// knownBoot is the cached boot identity. It never runs a command, so it is safe
+// under d.mu; unknown means no lease decision that needs it can be made.
+func (d *queueDaemon) knownBoot() (string, error) {
+	d.bootMu.Lock()
+	defer d.bootMu.Unlock()
 	if d.boot == "" {
-		boot, err := BootIdentity()
-		if err != nil {
-			return "", err
-		}
-		d.boot = boot
+		return "", errors.New("Boot identity is not known yet")
 	}
 	return d.boot, nil
 }
 
-func (d *queueDaemon) leaseOwner(pid int) (Object, error) {
+// resolveBoot runs sysctl, so callers must not hold d.mu. The boot cannot change
+// during this process, so only a success is cached and a failure is retried.
+func (d *queueDaemon) resolveBoot() (string, error) {
+	if boot, err := d.knownBoot(); err == nil {
+		return boot, nil
+	}
+	// One sysctl at a time: concurrent callers wait for it and share a success; after a failure each waiter tries again in turn.
+	d.bootFlight.Lock()
+	defer d.bootFlight.Unlock()
+	if boot, err := d.knownBoot(); err == nil {
+		return boot, nil
+	}
+	resolve := d.bootFn
+	if resolve == nil {
+		resolve = BootIdentity
+	}
+	boot, err := resolve()
+	if err != nil {
+		return "", err
+	}
+	d.bootMu.Lock()
+	d.boot = boot
+	d.bootMu.Unlock()
+	return boot, nil
+}
+
+// leaseOwnerOutside describes a process, not queue state; it runs ps, so d.mu
+// must not be held while serving.
+func (d *queueDaemon) leaseOwnerOutside(pid int) (Object, error) {
 	if pid <= 1 || pid > math.MaxInt32 {
 		return nil, errors.New("Owner PID must name a running process")
 	}
-	boot, err := d.bootIdentity()
+	boot, err := d.resolveBoot()
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +445,7 @@ func (d *queueDaemon) acquireLease(p Object) (Object, error) {
 		if !valid {
 			return nil, errors.New("Owner PID must name a running process")
 		}
-		owner, err := d.leaseOwner(pid)
+		owner, err := d.lockedLeaseOwner(pid)
 		if err != nil {
 			return nil, err
 		}
@@ -477,7 +505,7 @@ func (d *queueDaemon) leaseStillFits(j queueJob) error {
 	if memory+cpu == 0 {
 		return nil
 	}
-	state, err := SchedulingView(d.g)
+	state, err := schedulingViewBoot(d.g, d.knownBoot) // never runs a command under d.mu
 	if err != nil {
 		return err
 	}
@@ -631,12 +659,21 @@ func (d *queueDaemon) releaseLease(p Object) (Object, error) {
 	return d.leaseView(id)
 }
 
+// ownerCheck is one pass of the one-second owner loop. Boot identity is resolved
+// first, outside d.mu and only while unknown; checkLeaseOwners then uses the cache.
+func (d *queueDaemon) ownerCheck() error {
+	_, bootErr := d.resolveBoot()
+	if err := d.checkLeaseOwners(); err != nil {
+		return err
+	}
+	return bootErr
+}
+
 // checkLeaseOwners runs outside the dispatch lock: the process listing can take
 // seconds. Each verdict is re-validated against durable state before it acts.
 func (d *queueDaemon) checkLeaseOwners() error {
 	d.mu.Lock()
 	jobs, err := d.store.unfinishedJobs()
-	boot, bootErr := d.bootIdentity()
 	d.mu.Unlock()
 	if err != nil {
 		return err
@@ -650,8 +687,9 @@ func (d *queueDaemon) checkLeaseOwners() error {
 	if len(owners) == 0 {
 		return nil
 	}
-	if bootErr != nil {
-		return bootErr
+	boot, err := d.knownBoot()
+	if err != nil {
+		return fmt.Errorf("Lease owners could not be verified; leases stay held: %w", err)
 	}
 	processes, err := leaseProcessSnapshot(boot)
 	if err != nil {
