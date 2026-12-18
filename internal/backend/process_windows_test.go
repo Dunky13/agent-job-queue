@@ -146,6 +146,11 @@ func (q *winQueue) close() {
 		if snapshot != nil {
 			data, _ := json.Marshal(snapshot)
 			q.t.Logf("queue snapshot: %s", data)
+			for key := range obj(snapshot["tasks"]) {
+				if id, err := strconv.Atoi(key); err == nil {
+					q.t.Logf("cleanup of job %d from the test process: %v", id, Cleanup(q.gate, id))
+				}
+			}
 		}
 		_ = filepath.WalkDir(q.root, func(path string, entry os.DirEntry, err error) error {
 			if err == nil && !strings.HasSuffix(path, ".sock") {
