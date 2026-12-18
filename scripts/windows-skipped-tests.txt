@@ -29,3 +29,4 @@ TestManagedPhoneUnfinishedRemovalIsNotSuccess	needs the macOS launchd service me
 TestAppcastMatchesGoldenFile	macOS Sparkle release tooling goldens and signer, which have no Windows form
 TestLatestMatchesGoldenFileAndRejectsInvalidShapes	macOS Sparkle release tooling goldens and signer, which have no Windows form
 TestSignerReceivesKeyOnStdinNeverArgumentsOrEnvironment	macOS Sparkle release tooling goldens and signer, which have no Windows form
+TestAuthorityKeepsCurrentIntermediateWhenRenewalFails	fixtures make files unsafe through POSIX mode bits, which Windows does not have

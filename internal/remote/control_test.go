@@ -59,7 +59,7 @@ func TestRemoteDependencyAndPrivateSettings(t *testing.T) {
 	if err != nil || loaded.Port != settings.Port {
 		t.Fatal(loaded, err)
 	}
-	info, _ := os.Stat(c.p.config)
+	info, _ := lstat(c.p.config)
 	if info.Mode().Perm() != 0600 {
 		t.Fatal("unsafe settings permissions")
 	}

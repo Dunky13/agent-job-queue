@@ -69,7 +69,7 @@ func TestAuthorityFreshIssuanceCoversHostsAndVerifies(t *testing.T) {
 	directory := filepath.Dir(c.p.certificate)
 	for name, kind := range map[string]string{"root.crt": "CERTIFICATE", "root.key": "EC PRIVATE KEY", "intermediate.crt": "CERTIFICATE", "intermediate.key": "EC PRIVATE KEY"} {
 		path := filepath.Join(directory, name)
-		info, err := os.Stat(path)
+		info, err := lstat(path)
 		if err != nil || info.Mode().Perm() != 0600 {
 			t.Fatal("fresh CA file is not private", name, err)
 		}
@@ -611,7 +611,7 @@ func TestGatewayLogRotatesWithBoundedBackups(t *testing.T) {
 	}
 	expect := map[string]int64{path: 1, path + ".1": gatewayLogLimit, path + ".2": 2}
 	for name, size := range expect {
-		info, err := os.Lstat(name)
+		info, err := lstat(name)
 		if err != nil || info.Size() != size || info.Mode().Perm() != 0600 {
 			t.Fatal("rotation produced an unexpected log", name, err)
 		}
