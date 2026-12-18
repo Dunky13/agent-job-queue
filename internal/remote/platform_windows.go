@@ -86,10 +86,16 @@ func createTemporary(directory, pattern string) (*os.File, error) {
 	return nil, errors.New("Cannot create a unique private temporary file")
 }
 
-// mkdirPrivate creates the directory and gives it an owner-only DACL, since MkdirAll's mode is ignored.
+// mkdirPrivate creates the directory and gives it an owner-only DACL, since MkdirAll's mode is
+// ignored. Like the Unix mode, which applies only at creation, it leaves an existing directory
+// as it is; protectDirectory is for the directories that must be repaired.
 func mkdirPrivate(path string) error {
+	_, statErr := os.Lstat(path)
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
+	}
+	if statErr == nil {
+		return nil
 	}
 	return winsec.ProtectDirectory(path)
 }
