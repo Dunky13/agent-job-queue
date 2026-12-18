@@ -27,6 +27,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
+	"github.com/Dunky13/agent-job-queue/internal/backend"
+	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/paths"
@@ -241,6 +243,8 @@ type generationRecord struct {
 	Revision   string        `json:"revision"`
 	Supervisor processRecord `json:"supervisor"`
 	Gateway    string        `json:"gateway,omitempty"`
+	// Build is the serve process's embedded build, which the CLI probe compares with its own.
+	Build int `json:"build,omitempty"`
 }
 type childRecord struct {
 	PID        int    `json:"pid"`
@@ -265,6 +269,7 @@ type controller struct {
 	managedCommand   func([]string) ([]byte, error)
 	newCommand       func(context.Context, string, ...string) *exec.Cmd
 	installMigration bool
+	firewall         firewallControl
 }
 
 func newController(p remotePaths, ctx context.Context) *controller {
@@ -273,6 +278,7 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	c.bootFn = c.bootIdentity
 	c.serviceFn = c.serviceAction
 	c.reconcileFn = c.reconcileChildren
+	c.firewall = platformFirewall(p)
 	return c
 }
 
@@ -349,6 +355,9 @@ func (c *controller) lanAddress() (string, error) {
 		}
 		return ip.String(), nil
 	}
+	if runtime.GOOS != "darwin" {
+		return systemLAN()
+	}
 	interfaces := []string{}
 	route, err := c.command([]string{"/sbin/route", "-n", "get", "default"}, nil, 5*time.Second, false)
 	if err != nil {
@@ -391,11 +400,14 @@ func (c *controller) allowedHosts() ([]string, error) {
 	}
 	hosts := []string{ip}
 	if !c.p.testing {
-		name, err := c.command([]string{"/usr/sbin/scutil", "--get", "LocalHostName"}, nil, 5*time.Second, false)
-		if err != nil {
-			return nil, err
+		value := systemHostName()
+		if runtime.GOOS == "darwin" {
+			name, err := c.command([]string{"/usr/sbin/scutil", "--get", "LocalHostName"}, nil, 5*time.Second, false)
+			if err != nil {
+				return nil, err
+			}
+			value = strings.TrimSpace(string(name))
 		}
-		value := strings.TrimSpace(string(name))
 		if localHostPattern.MatchString(value) {
 			hosts = append(hosts, strings.ToLower(value)+".local")
 		}
@@ -841,6 +853,16 @@ func (c *controller) enable() error {
 	if err != nil {
 		return err
 	}
+	// Before phone access is recorded as on: a declined prompt leaves it off.
+	if c.firewall != nil {
+		program, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := c.firewall.ensure(program, settings.Port); err != nil {
+			return err
+		}
+	}
 	settings.Enabled = true
 	settings.Hosts = hosts
 	if err := writePrivate(c.p.config, settings); err != nil {
@@ -883,6 +905,11 @@ func (c *controller) disable() error {
 	}
 	if err := c.stopOwnedService(); err != nil {
 		return err
+	}
+	if c.firewall != nil {
+		if err := c.firewall.remove(); err != nil {
+			return err
+		}
 	}
 	return removeIfExists(c.p.errorFile)
 }
@@ -1438,7 +1465,7 @@ func (c *controller) supervisor() (result error) {
 		unlock()
 		return err
 	}
-	if err := writePrivate(c.p.pid, generationRecord{Token: token, Active: true, BootUUID: boot, Revision: revision(settings), Supervisor: own, Gateway: embeddedGateway}); err != nil {
+	if err := writePrivate(c.p.pid, generationRecord{Token: token, Active: true, BootUUID: boot, Revision: revision(settings), Supervisor: own, Gateway: embeddedGateway, Build: buildinfo.Number()}); err != nil {
 		unlock()
 		return err
 	}
@@ -1649,6 +1676,11 @@ func defaultLifecycleContext() (context.Context, context.CancelFunc) {
 }
 
 func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]json.RawMessage) (*preparedConfiguration, error), lifecycleContext func() (context.Context, context.CancelFunc)) int {
+	arguments, marker, marked, markerErr := backend.TakeReexecMarker(arguments)
+	if markerErr != nil {
+		return printFailure(markerErr)
+	}
+	reexecArguments := arguments
 	if len(arguments) == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
 		fmt.Println(remoteUsage)
 		return 0
@@ -1685,6 +1717,9 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 	// before the first write: the failure state file is one of them.
 	if p.installTesting && action != "status" {
 		return printFailure(errors.New("Installer test mode cannot change phone access"))
+	}
+	if err = newController(p, context.Background()).probeService(action, buildinfo.Number(), marked, marker, reexecArguments); err != nil {
+		return printFailure(err)
 	}
 	var prepared *preparedConfiguration
 	var preparationErr error
