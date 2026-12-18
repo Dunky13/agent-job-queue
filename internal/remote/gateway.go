@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -47,18 +46,16 @@ func openGatewayLog(p remotePaths) (*gatewayLog, error) {
 }
 
 func (l *gatewayLog) open() error {
-	fd, err := syscall.Open(l.path, syscall.O_CREAT|syscall.O_WRONLY|syscall.O_APPEND|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	file, err := openPrivate(l.path, openAppendGateway)
 	if err != nil {
 		return errors.New("Private gateway log could not be opened safely")
 	}
-	file := os.NewFile(uintptr(fd), l.path)
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
 		file.Close()
 		return errors.New("Unsafe private gateway log")
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Nlink != 1 {
+	if linkCount(info) != 1 {
 		file.Close()
 		return errors.New("Unsafe private gateway log links")
 	}

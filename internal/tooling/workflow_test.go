@@ -179,12 +179,13 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		}
 	}
 	for name, commands := range map[string][]string{
-		"commit-policy": {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
-		"macos-tests":   {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
-		"linux-tests":   {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
-		"tooling-tests": {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
-		"native-tests":  {"bash scripts/test-native.sh"},
-		"native-ui":     {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
+		"commit-policy":      {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
+		"macos-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"linux-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"tooling-tests":      {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
+		"native-tests":       {"bash scripts/test-native.sh"},
+		"native-ui":          {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
+		"cross-platform-vet": {"bash scripts/cross-vet.sh"},
 	} {
 		for _, command := range commands {
 			found := false

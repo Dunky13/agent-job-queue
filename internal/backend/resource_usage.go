@@ -3,7 +3,6 @@ package backend
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"time"
 )
@@ -34,8 +33,11 @@ func writeResourceUsage(g *Gate, value string, usage *syscall.Rusage) error {
 	if usage == nil {
 		return nil
 	}
-	cpu := float64(usage.Utime.Sec) + float64(usage.Utime.Usec)/1e6 + float64(usage.Stime.Sec) + float64(usage.Stime.Usec)/1e6
-	return WritePrivate(resourceUsagePath(g, value), Object{"peakMemoryBytes": maxrssBytes(usage.Maxrss, runtime.GOOS), "cpuSeconds": cpu})
+	cpu, peak, err := resourceFigures(usage)
+	if err != nil {
+		return err
+	}
+	return WritePrivate(resourceUsagePath(g, value), Object{"peakMemoryBytes": peak, "cpuSeconds": cpu})
 }
 
 // readResourceUsage returns the worker's exit usage, or nil when there is none.

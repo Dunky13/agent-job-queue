@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -6,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -58,7 +59,6 @@ func (install *installer) announce(message string) {
 
 var errInstallServiceNotLoaded = errors.New("Launch service is not loaded")
 var errInstallPendingCleanup = errors.New("Queue migration must wait for queue work and cleanup to finish. Retained receipts or owned lease markers may still belong to running jobs. Existing files were preserved.")
-var errInstallStoppedQueueUnfinished = errors.New("Managed setup requires a drained queue; stopped queue has unfinished jobs or attempts")
 var errInstallPhoneCleanupIncomplete = errors.New("Phone access process cleanup is incomplete; application must be preserved")
 var errInstallLoginUnverified = errors.New("The login service is notFound, so its registration cannot be verified; application must be preserved")
 var errInstallAppRunning = errors.New("Agent Queue is running and owns its queue processes. Quit it, then try setup again. Removal with --unregister-services quits it once its queue is drained")
@@ -450,24 +450,6 @@ func installReadPayload(root, filename string, limit int64) ([]byte, error) {
 
 func (install *installer) readPayload(filename string, limit int64) ([]byte, error) {
 	return installReadPayload(install.app, filename, limit)
-}
-
-// SparkleFramework and sparkleLinks describe the only symlinks an app bundle may
-// contain: the trimmed Sparkle.framework's version links, relative to the framework.
-const SparkleFramework = "Contents/Frameworks/Sparkle.framework"
-
-var sparkleLinks = map[string]string{
-	"Versions/Current": "B",
-	"Sparkle":          "Versions/Current/Sparkle",
-	"Resources":        "Versions/Current/Resources",
-	"Autoupdate":       "Versions/Current/Autoupdate",
-	"Updater.app":      "Versions/Current/Updater.app",
-}
-
-// SparkleLinks returns a copy of the allowed framework links, so no caller can widen
-// what setup accepts.
-func SparkleLinks() map[string]string {
-	return maps.Clone(sparkleLinks)
 }
 
 // installBundleLink returns the target of filename, a symlink inside the bundle

@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -11,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -311,7 +312,7 @@ func TestQueueEdgeDuplicateWorkerCannotClaimAlreadyRunningAttempt(t *testing.T) 
 	}
 	command := exec.CommandContext(ctx, executable, "execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	command.Env = envList(g.ControlEnv)
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(command)
 	output, err := command.CombinedOutput()
 	if err == nil || command.ProcessState == nil || command.ProcessState.ExitCode() != 125 || !strings.Contains(string(output), "Execution attempt is no longer authorized") {
 		t.Fatalf("duplicate worker result=%v output=%s", err, output)

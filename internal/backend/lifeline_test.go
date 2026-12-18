@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -7,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func lifelineHelper(t *testing.T, command string, ready func(g *Gate) bool) (*ex
 	process.Env = envList(environment)
 	process.Stdout, process.Stderr = &output, &output
 	process.ExtraFiles = []*os.File{read}
-	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(process)
 	if err = process.Start(); err != nil {
 		t.Fatal(err)
 	}

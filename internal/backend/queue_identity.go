@@ -33,7 +33,7 @@ type queueProcessIdentity struct {
 }
 
 func queueDaemonIdentity() (queueProcessIdentity, error) {
-	result := queueProcessIdentity{PID: os.Getpid(), PGID: syscall.Getpgrp()}
+	result := queueProcessIdentity{PID: os.Getpid(), PGID: processGroup()}
 	boot, err := BootIdentity()
 	if err != nil {
 		return result, err
@@ -91,8 +91,7 @@ func queueDatabaseIdentity(g *Gate) error {
 	if err != nil {
 		return err
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !fileOwned(info, true) || stat.Nlink != 1 {
+	if !fileOwned(info, true) || linkCount(info) != 1 {
 		return errors.New("Unsafe queue database identity")
 	}
 	return nil

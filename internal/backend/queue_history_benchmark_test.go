@@ -91,7 +91,7 @@ func BenchmarkQueueHistoryRPC(b *testing.B) {
 				b.Fatal(err)
 			}
 			cmd := exec.Command(executable, "daemon")
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			ownProcessGroup(cmd)
 			cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 			if err = cmd.Start(); err != nil {
 				b.Fatal(err)

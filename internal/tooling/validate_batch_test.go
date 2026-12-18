@@ -65,3 +65,27 @@ func TestValidateBatchRunsTheCIGoPartitions(t *testing.T) {
 		t.Fatalf("validate.sh tooling shards %v differ from CI %v", shards, want)
 	}
 }
+
+// The cross-compile guard keeps Windows and Linux buildable, so the local batch
+// and the script must cover every target hosted CI requires.
+func TestValidateBatchRunsTheCrossPlatformVet(t *testing.T) {
+	batch, err := os.ReadFile("../../scripts/validate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^bash scripts/cross-vet\.sh$`).Match(batch) {
+		t.Error("validate.sh must run scripts/cross-vet.sh as a plain line")
+	}
+	script, err := os.ReadFile("../../scripts/cross-vet.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"windows/amd64", "windows/arm64", "linux/amd64", "linux/arm64"} {
+		if !strings.Contains(string(script), target) {
+			t.Errorf("cross-vet.sh omits %s", target)
+		}
+	}
+	if !strings.Contains(string(script), "CGO_ENABLED=0") {
+		t.Error("cross-vet.sh must build without cgo")
+	}
+}

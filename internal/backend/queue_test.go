@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -391,7 +393,7 @@ func TestMarkerIdentityMismatchRetainsSlot(t *testing.T) {
 			case "token":
 				receipt["token"] = strings.Repeat("c", 32)
 			case "pgid":
-				receipt["pgid"] = syscall.Getpgrp()
+				receipt["pgid"] = processGroup()
 			case "members":
 				m["members"] = []Object{{"pid": true, "birth": "bad"}}
 				mustWrite(t, JobMarkerPath(g, m), m)
@@ -424,7 +426,7 @@ func TestDynamicMemberSnapshotPreservesReceipt(t *testing.T) {
 }
 func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
 	cmd := exec.Command("/bin/sleep", "10")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

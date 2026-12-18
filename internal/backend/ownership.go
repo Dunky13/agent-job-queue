@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,10 +46,7 @@ func linuxBootIdentity(read func() (string, error)) (string, error) {
 	return id, err
 }
 func BootIdentity() (string, error) {
-	if runtime.GOOS == "linux" {
-		return linuxBootIdentity(census.LinuxBootIdentity)
-	}
-	value, err := identityCommand("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
+	value, err := bootIdentityText()
 	if err != nil {
 		return "", err
 	}
@@ -121,7 +117,7 @@ func processGroupStates(pgid int) ([]groupState, error) {
 	return members, nil
 }
 func GroupExists(pgid int) (bool, error) {
-	return groupExistsWith(pgid, syscall.Kill, processGroupStates)
+	return groupExistsWith(pgid, signalProcess, processGroupStates)
 }
 
 // groupExistsWith keeps the kernel probes and complete process snapshots in one
@@ -220,8 +216,7 @@ func SharedManifest(g *Gate) (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.IsDir() || int(stat.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
+		if !info.IsDir() || !ownedByCurrentUser(info) || info.Mode().Perm()&0o077 != 0 {
 			return nil, errors.New("Unsafe shared lease directory; retaining the validation slot")
 		}
 	}
@@ -428,7 +423,7 @@ func ValidateMarker(g *Gate, id int) (Object, error) {
 		return nil, errors.New("Shared slot belongs to another owner; refusing cleanup")
 	}
 	pgid, ok := integer(marker["pgid"])
-	if !ok || pgid <= 1 || pgid == syscall.Getpgrp() {
+	if !ok || pgid <= 1 || pgid == processGroup() {
 		return nil, errors.New("Unsafe cleanup process group; retaining the shared slot")
 	}
 	members := list(marker["members"])
@@ -446,7 +441,7 @@ func ValidateMarker(g *Gate, id int) (Object, error) {
 }
 func VerifyGroupIdentity(marker Object) (bool, error) {
 	pgid, ok := integer(marker["pgid"])
-	if !ok || pgid <= 1 || pgid == syscall.Getpgrp() {
+	if !ok || pgid <= 1 || pgid == processGroup() {
 		return false, errors.New("Unsafe process group; shared slot retained")
 	}
 	exists, err := GroupExists(pgid)
@@ -549,7 +544,7 @@ func Cleanup(g *Gate, id int) error {
 		if !owned {
 			break
 		}
-		err = syscall.Kill(-pgid, step.sig)
+		err = signalProcessGroup(pgid, step.sig)
 		if errors.Is(err, syscall.ESRCH) {
 			break
 		}

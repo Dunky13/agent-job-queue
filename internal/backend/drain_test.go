@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -816,7 +818,7 @@ func TestRunInLaneOnDrainRaceAppliesThePolicy(t *testing.T) {
 		g.queueControl = func(operation string, payload Object) (Object, error) {
 			if operation == "snapshot" {
 				// RunInLaneOnDrain has registered its handler; the signal arrives while it prepares.
-				if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				if err := signalProcess(os.Getpid(), syscall.SIGTERM); err != nil {
 					t.Error(err)
 				}
 				<-probe
@@ -1168,7 +1170,7 @@ func TestRealDaemonOnDrainDirectOwnsItsSessionAndProcessGroup(t *testing.T) {
 	}
 	// The caller only returns once the command's descendants released its stdout.
 	client.wait(t, 128+int(syscall.SIGTERM))
-	fixtureUntil(t, 8*time.Second, func() bool { return errors.Is(syscall.Kill(child, 0), syscall.ESRCH) })
+	fixtureUntil(t, 8*time.Second, func() bool { return errors.Is(signalProcess(child, 0), syscall.ESRCH) })
 }
 
 func TestRealDaemonDrainWaitSaysWhenTheQueueIsPaused(t *testing.T) {
@@ -1568,7 +1570,7 @@ func TestRunInLaneOnDrainUncertainSubmitSaysSoAndKeepsItsFiles(t *testing.T) {
 		t.Fatalf("an uncertain submit must not claim that no job exists: %q", stderr.String())
 	}
 	// The wait is running, so its signal handler is registered.
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+	if err := signalProcess(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -2229,7 +2231,7 @@ func TestDrainCancelRunningTriesEveryJobAndReportsFailures(t *testing.T) {
 func TestSignalOfAGroupWhoseWorkerFinishedReadsTheRowAgain(t *testing.T) {
 	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
 	survivor := exec.Command("/bin/sleep", "60")
-	survivor.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(survivor)
 	if err := survivor.Start(); err != nil {
 		t.Fatal(err)
 	}

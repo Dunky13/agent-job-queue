@@ -1,3 +1,5 @@
+//go:build unix
+
 package backend
 
 import (
@@ -57,7 +59,7 @@ func corruptTask(t *testing.T, s *queueStore, id int, task string) queueJob {
 func exitedWorker(t *testing.T) Object {
 	t.Helper()
 	command := exec.Command("/usr/bin/true")
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(command)
 	if err := command.Run(); err != nil {
 		t.Fatal(err)
 	}
@@ -74,12 +76,12 @@ func liveWorker(t *testing.T) (Object, int, <-chan struct{}) {
 	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready")
 	process := exec.Command("/bin/sh", "-c", `trap '' INT; touch "$1"; while :; do sleep 1; done`, "fixture", ready)
-	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(process)
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
 	}
 	pgid := process.Process.Pid
-	t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+	t.Cleanup(func() { _ = signalProcessGroup(pgid, syscall.SIGKILL) })
 	exited := make(chan struct{})
 	go func() { _ = process.Wait(); close(exited) }()
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(ready); return err == nil })
@@ -268,7 +270,7 @@ func TestCorruptedRowWithLiveProcessIsNotSettledAway(t *testing.T) {
 			corruptedTick(t, d)
 		}
 		requireRowUnchanged(t, s, before)
-		if err := syscall.Kill(-pgid, 0); err != nil {
+		if err := signalProcessGroup(pgid, 0); err != nil {
 			t.Fatalf("tick touched a live process: %v", err)
 		}
 	})
@@ -287,7 +289,7 @@ func TestCorruptedRowWithLiveProcessIsNotSettledAway(t *testing.T) {
 		if current := transitionRow(t, s, 0); current.phase != "running" || !boolean(current.task["cancelled"]) {
 			t.Fatalf("settled while its process lived, or lost the request: %+v", current)
 		}
-		if err := syscall.Kill(-pgid, 0); err != nil {
+		if err := signalProcessGroup(pgid, 0); err != nil {
 			t.Fatalf("process should ignore SIGINT: %v", err)
 		}
 		if err := <-result; err != nil {
@@ -317,7 +319,7 @@ func TestCorruptedRowWithLiveProcessIsNotSettledAway(t *testing.T) {
 			t.Fatalf("a live process was reported cancelled: %v", err)
 		}
 		requireRowUnchanged(t, s, before)
-		if err := syscall.Kill(-pgid, 0); err != nil {
+		if err := signalProcessGroup(pgid, 0); err != nil {
 			t.Fatalf("process was signalled: %v", err)
 		}
 	})
@@ -923,7 +925,7 @@ func TestPauseRefusalSendsNoSignal(t *testing.T) {
 			if processStopped(t, pgid) {
 				t.Fatal("a refused pause stopped the process")
 			}
-			if err := syscall.Kill(-pgid, syscall.SIGSTOP); err != nil {
+			if err := signalProcessGroup(pgid, sigStop); err != nil {
 				t.Fatal(err)
 			}
 			fixtureUntil(t, 4*time.Second, func() bool { return processStopped(t, pgid) })
@@ -1038,10 +1040,10 @@ func TestRealDaemonJobRunsPastUnreadableRowAtLimitOne(t *testing.T) {
 		if _, err = os.Stat(started); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("a job took the slot of a live worker: %v", err)
 		}
-		if err = syscall.Kill(-pgid, 0); err != nil {
+		if err = signalProcessGroup(pgid, 0); err != nil {
 			t.Fatalf("the live worker was signalled: %v", err)
 		}
-		if err = syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
+		if err = signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
 		<-exited
