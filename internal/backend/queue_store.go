@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -110,7 +109,7 @@ func ensureQueueSchema(db *sql.DB, create bool) error {
 }
 
 func queuePrivateFiles(path string) error {
-	return queuePrivateFilesInspect(path, os.Lstat)
+	return queuePrivateFilesInspect(path, lstat)
 }
 
 func awaitDirectoryUnlinks(dir string) {
@@ -150,7 +149,7 @@ func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, erro
 	return nil
 }
 func openQueueStore(state string, create bool) (*queueStore, error) {
-	info, err := os.Lstat(state)
+	info, err := lstat(state)
 	if err != nil {
 		return nil, err
 	}
@@ -159,14 +158,18 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	}
 	path := QueueDatabasePath(state)
 	if create {
-		if e := createExclusive(path, true); e != nil && !errors.Is(e, syscall.EEXIST) {
+		if e := createExclusive(path, true); e != nil && !errors.Is(e, os.ErrExist) {
 			return nil, e
 		}
 	}
 	if err = queuePrivateFiles(path); err != nil {
 		return nil, err
 	}
-	u := url.URL{Scheme: "file", Path: path}
+	uriPath, err := sqlitePath(path)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
 	q := u.Query()
 	q.Set("mode", "rw")
 	q.Add("_pragma", "busy_timeout(5000)")

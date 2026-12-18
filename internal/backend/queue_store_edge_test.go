@@ -17,17 +17,6 @@ import (
 	"time"
 )
 
-func edgeQueueStore(t *testing.T) (*Gate, *queueStore) {
-	t.Helper()
-	g := testGate(t)
-	s, err := openQueueStore(g.State, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.close)
-	return g, s
-}
-
 func TestQueueEdgeStaleFinishCannotOverwriteClaimOrOutcome(t *testing.T) {
 	for _, phase := range []string{"running", "outcome"} {
 		t.Run(phase, func(t *testing.T) {

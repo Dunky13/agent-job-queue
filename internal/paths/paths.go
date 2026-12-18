@@ -120,19 +120,37 @@ func (e environment) load() (Paths, error) {
 	return p, err
 }
 
-// State is the state directory. AGENT_HEAVY_STATE has precedence over the
-// record, so a test or an operator can point one process at another state
-// directory. It covers the state directory only, never the data directory.
-func State() (string, error) {
+// LoadFor is Load for a caller that carries its own home directory.
+func LoadFor(home string) (Paths, error) {
+	env, err := processEnvironment()
+	if err != nil {
+		return Paths{}, err
+	}
+	env.home = home
+	return env.load()
+}
+
+// StateOr is the state directory: AGENT_HEAVY_STATE when set, which has
+// precedence over the record, else fallback, the platform's own directory. The
+// override covers the state directory only, never the data directory, and must
+// be absolute and clean so one directory is never named two ways.
+func StateOr(fallback string) (string, error) {
 	if value := os.Getenv("AGENT_HEAVY_STATE"); value != "" {
-		// Absolute and clean, so the same directory is never named two ways.
 		if !filepath.IsAbs(value) || filepath.Clean(value) != value {
 			return "", errors.New("AGENT_HEAVY_STATE must be an absolute, clean path")
 		}
 		return value, nil
 	}
+	return fallback, nil
+}
+
+// State is StateOr for the record's directory.
+func State() (string, error) {
 	p, err := Load()
-	return p.State, err
+	if err != nil {
+		return "", err
+	}
+	return StateOr(p.State)
 }
 
 // Data is the data directory, where the installation lives. It has no
@@ -143,14 +161,13 @@ func Data() (string, error) {
 	return p.Data, err
 }
 
-// ConfigFile is the queue configuration file; AGENT_HEAVY_CONFIG names it
-// directly and has precedence over the record.
-func ConfigFile() (string, error) {
+// ConfigFileOr is the queue configuration file: AGENT_HEAVY_CONFIG names it
+// directly and has precedence, else fallback.
+func ConfigFileOr(fallback string) (string, error) {
 	if value := os.Getenv("AGENT_HEAVY_CONFIG"); value != "" {
 		return value, nil
 	}
-	p, err := Load()
-	return filepath.Join(p.Config, "pueue.yml"), err
+	return fallback, nil
 }
 
 // readRecord reads and strictly decodes the record. A missing file wraps

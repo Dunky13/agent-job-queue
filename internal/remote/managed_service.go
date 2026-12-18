@@ -86,11 +86,15 @@ func (c *controller) managedServiceAbsent() error {
 		newCommand = exec.CommandContext
 	}
 	cmd := newCommand(ctx, "/bin/launchctl", "print", fmt.Sprintf("gui/%d/io.went.agent-remote", os.Getuid()))
-	cmd.Env = controlEnvironment(false)
+	environment, err := controlEnvironment(false)
+	if err != nil {
+		return err
+	}
+	cmd.Env = environment
 	cmd.WaitDelay = time.Second
 	output := &boundedBuffer{limit: 1 << 20}
 	cmd.Stdout, cmd.Stderr = output, output
-	err := cmd.Run()
+	err = cmd.Run()
 	var exited *exec.ExitError
 	if ctx.Err() == nil && errors.As(err, &exited) && appservices.LaunchServiceAbsent(output.Bytes(), exited.ExitCode(), "io.went.agent-remote") {
 		return nil

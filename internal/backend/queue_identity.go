@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"syscall"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
 )
@@ -19,7 +18,7 @@ var errQueueTransportUnavailable = errors.New("Queue daemon temporarily unavaila
 
 func queueTransportError(err error) error {
 	var network net.Error
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network) && network.Timeout() {
+	if errors.Is(err, os.ErrNotExist) || connectionRefused(err) || connectionLost(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network) && network.Timeout() {
 		return errors.Join(errQueueTransportUnavailable, err)
 	}
 	return err
@@ -91,7 +90,7 @@ func queueDatabaseIdentity(g *Gate) error {
 	if err := queuePrivateFiles(path); err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return err
 	}

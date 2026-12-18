@@ -187,7 +187,7 @@ func fileOwned(info os.FileInfo, private bool) bool {
 // ReadPrivate refuses symlinks, anything but a regular file, other users' files,
 // files other users can read or write, and files with more than one link.
 func ReadPrivate(path string) (Object, error) {
-	data, err := paths.ReadPrivateFile(path, 32*1024*1024)
+	data, err := readPrivateFile(path, 32*1024*1024)
 	switch {
 	case errors.Is(err, paths.ErrUnsafe):
 		return nil, fmt.Errorf("Unsafe private job file: %s", path)
@@ -210,7 +210,7 @@ func readPresent(path string) (value Object, ok bool, err error) {
 }
 
 func WritePrivate(path string, value Object) error {
-	if info, err := os.Lstat(path); err == nil {
+	if info, err := lstat(path); err == nil {
 		if !fileOwned(info, true) {
 			return fmt.Errorf("Unsafe private job file: %s", path)
 		}
@@ -222,7 +222,7 @@ func WritePrivate(path string, value Object) error {
 		return err
 	}
 	temporary := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+token()+".tmp")
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := createTemporary(temporary)
 	if err != nil {
 		return err
 	}
@@ -238,29 +238,24 @@ func WritePrivate(path string, value Object) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(temporary, path); err != nil {
+	if err = replaceFile(temporary, path); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return syncDirectory(filepath.Dir(path))
 }
 
 func privateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
+	info, err := lstat(path)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) {
 		return fmt.Errorf("Unsafe private directory: %s", path)
 	}
-	return os.Chmod(path, 0o700)
+	return protectDirectory(path)
 }
 
 type Gate struct {
@@ -276,11 +271,23 @@ type Gate struct {
 }
 
 func NewGate() (*Gate, error) {
-	state, err := paths.State()
+	home, err := homeDirectory()
 	if err != nil {
 		return nil, err
 	}
-	config, err := paths.ConfigFile()
+	stateDirectory, err := defaultStateDirectory(home)
+	if err != nil {
+		return nil, err
+	}
+	configDirectory, err := defaultConfigDirectory(home)
+	if err != nil {
+		return nil, err
+	}
+	state, err := paths.StateOr(stateDirectory)
+	if err != nil {
+		return nil, err
+	}
+	config, err := paths.ConfigFileOr(filepath.Join(configDirectory, "pueue.yml"))
 	if err != nil {
 		return nil, err
 	}
@@ -293,6 +300,13 @@ func NewGate() (*Gate, error) {
 		if value, ok := os.LookupEnv(name); ok {
 			g.ControlEnv[name] = value
 		}
+	}
+	platform, err := platformEnvironment()
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range platform {
+		g.ControlEnv[name] = value
 	}
 	if _, ok := g.ControlEnv["PATH"]; !ok {
 		g.ControlEnv["PATH"] = ToolPath
@@ -469,7 +483,7 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil {
 		file.Close()
 		return nil, err

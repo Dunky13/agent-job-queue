@@ -44,7 +44,7 @@ func socketDirectory(g *Gate) string {
 }
 func safeQueueSocket(path string) error {
 	for _, directory := range []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
-		info, e := os.Lstat(directory)
+		info, e := lstat(directory)
 		if e != nil {
 			return e
 		}
@@ -52,7 +52,7 @@ func safeQueueSocket(path string) error {
 			return errors.New("Unsafe queue socket directory")
 		}
 	}
-	info, e := os.Lstat(path)
+	info, e := lstat(path)
 	if e != nil {
 		return e
 	}
@@ -315,7 +315,7 @@ func ServeQueue(g *Gate) error {
 			probe.Close()
 			return errors.New("Queue socket already has a listener")
 		}
-		if !errors.Is(e, syscall.ECONNREFUSED) {
+		if !connectionRefused(e) {
 			return fmt.Errorf("Cannot safely replace queue socket: %w", e)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -878,7 +878,7 @@ func (d *queueDaemon) launch(j queueJob) error {
 		return d.finish(j, 125)
 	}
 	defer log.Close()
-	info, e := log.Stat()
+	info, e := fstat(log)
 	if e != nil {
 		return d.finish(j, 125)
 	}

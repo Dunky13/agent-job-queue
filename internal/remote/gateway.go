@@ -50,7 +50,7 @@ func (l *gatewayLog) open() error {
 	if err != nil {
 		return errors.New("Private gateway log could not be opened safely")
 	}
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
 		file.Close()
 		return errors.New("Unsafe private gateway log")

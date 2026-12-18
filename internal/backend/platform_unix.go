@@ -6,6 +6,8 @@ package backend
 // helpers exist only there, so other Unix systems are unsupported.
 
 import (
+	"errors"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"os"
 	"os/exec"
 	"runtime"
@@ -59,6 +61,67 @@ func createExclusive(path string, closeOnExec bool) error {
 	syscall.Close(fd)
 	return nil
 }
+
+func sameFile(a, b os.FileInfo) bool { return os.SameFile(a, b) }
+
+// lstat and fstat are the plain os calls: the Unix mode and Sys carry everything the checks need.
+func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
+func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
+
+// createTemporary creates a new private file, failing if the path exists.
+func createTemporary(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+// replaceFile renames a finished temporary file over its target.
+func replaceFile(from, to string) error { return os.Rename(from, to) }
+
+// syncDirectory makes a rename in the directory durable.
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+// sqlitePath is the path part of the database URI.
+func sqlitePath(path string) (string, error) { return path, nil }
+
+// connectionRefused reports that nothing listens on the socket.
+func connectionRefused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }
+
+// connectionLost reports that the peer closed or reset the connection.
+func connectionLost(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+// protectDirectory makes an existing directory private to its owner.
+func protectDirectory(path string) error { return os.Chmod(path, 0o700) }
+
+// homeDirectory is the passwd home on Linux and $HOME on macOS.
+func homeDirectory() (string, error) { return paths.Home() }
+
+// The state and configuration directories come from the Linux paths record, or
+// the fixed layout on macOS.
+func defaultStateDirectory(home string) (string, error) {
+	location, err := paths.LoadFor(home)
+	return location.State, err
+}
+
+func defaultConfigDirectory(home string) (string, error) {
+	location, err := paths.LoadFor(home)
+	return location.Config, err
+}
+
+// readPrivateFile reads a private file through the shared reader.
+func readPrivateFile(path string, limit int64) ([]byte, error) {
+	return paths.ReadPrivateFile(path, limit)
+}
+
+// platformEnvironment adds nothing on Unix; the allowlist names the variables to copy.
+func platformEnvironment() (map[string]string, error) { return nil, nil }
 
 // ownedByCurrentUser is false when the platform cannot report an owner.
 func ownedByCurrentUser(info os.FileInfo) bool {

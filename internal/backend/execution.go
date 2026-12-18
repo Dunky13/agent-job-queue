@@ -23,7 +23,7 @@ func readLogFrom(path string, offset int64) (int64, error) {
 		return offset, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
+	info, err := fstat(file)
 	if err != nil {
 		return offset, err
 	}

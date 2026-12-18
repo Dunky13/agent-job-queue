@@ -79,7 +79,7 @@ func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 			return nil, fmt.Errorf("Cannot safely open resource history")
 		}
 	}
-	info, e := os.Lstat(state)
+	info, e := lstat(state)
 	if readonly && os.IsNotExist(e) {
 		s.empty = true
 		return s, nil
@@ -131,7 +131,7 @@ func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 }
 func (s *ProfileStore) checkFiles() error {
 	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-		info, e := os.Lstat(s.path + suffix)
+		info, e := lstat(s.path + suffix)
 		if os.IsNotExist(e) && suffix != "" {
 			continue
 		}

@@ -145,7 +145,7 @@ func TestOverridesKeepPrecedenceAndSkipTheRecord(t *testing.T) {
 	if state, err := State(); err != nil || state != "/override/state" {
 		t.Fatalf("state: %q %v", state, err)
 	}
-	if config, err := ConfigFile(); err != nil || config != "/override/pueue.yml" {
+	if config, err := ConfigFileOr("/fallback/pueue.yml"); err != nil || config != "/override/pueue.yml" {
 		t.Fatalf("config: %q %v", config, err)
 	}
 	// The state override never moves the data directory.

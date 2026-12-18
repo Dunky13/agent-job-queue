@@ -40,28 +40,6 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(m.Run())
 }
-func testGate(t *testing.T) *Gate {
-	t.Helper()
-	root := t.TempDir()
-	t.Setenv("AGENT_HEAVY_STATE", filepath.Join(root, "state"))
-	t.Setenv("AGENT_HEAVY_CONFIG", filepath.Join(root, "config.yml"))
-	t.Setenv("AGENT_HEAVY_LEGACY_SLOT", filepath.Join(root, "slot"))
-	t.Setenv("AGENT_HEAVY_ACTIVE", "")
-	g, err := NewGate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = g.Prepare(); err != nil {
-		t.Fatal(err)
-	}
-	return g
-}
-func mustWrite(t *testing.T, path string, value Object) {
-	t.Helper()
-	if err := WritePrivate(path, value); err != nil {
-		t.Fatal(err)
-	}
-}
 func fakeQueue(t *testing.T, g *Gate, snapshot Object) {
 	t.Helper()
 	g.queueControl = func(operation string, payload Object) (Object, error) {
