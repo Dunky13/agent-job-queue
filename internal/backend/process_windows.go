@@ -119,14 +119,12 @@ func groupPIDs(pgid int, group *workerGroup) ([]int, error) {
 	return pids, err
 }
 
-// groupProcesses returns a worker's Job Object members, or the process alone when it leads no Job Object.
+// groupProcesses returns a worker's Job Object members. A process that leads no Job Object has the group the
+// census gives it, which on Windows is itself.
 func groupProcesses(table census.Table, pgid int) []census.Process {
 	group, err := holdGroup(pgid)
 	if errors.Is(err, syscall.ESRCH) {
-		if process, present := table[pgid]; present && process.UID == -1 {
-			return []census.Process{process}
-		}
-		return nil
+		return table.Group(pgid)
 	}
 	if err != nil {
 		return nil

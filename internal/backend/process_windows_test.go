@@ -4,6 +4,7 @@ package backend
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -142,6 +143,16 @@ func (q *winQueue) close() {
 		_, _ = cmd.Process.Wait()
 	}
 	if q.t.Failed() {
+		if snapshot != nil {
+			data, _ := json.Marshal(snapshot)
+			q.t.Logf("queue snapshot: %s", data)
+		}
+		_ = filepath.WalkDir(q.root, func(path string, entry os.DirEntry, err error) error {
+			if err == nil && !strings.HasSuffix(path, ".sock") {
+				q.t.Logf("file: %s", strings.TrimPrefix(path, q.root))
+			}
+			return nil
+		})
 		body, _ := os.ReadFile(filepath.Join(q.root, "daemon.log"))
 		q.t.Logf("daemon log:\n%s", body)
 		entries, _ := os.ReadDir(q.gate.Jobs)
