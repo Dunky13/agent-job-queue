@@ -433,11 +433,11 @@ func TestAuthorityKeepsCurrentIntermediateWhenRenewalFails(t *testing.T) {
 	}
 	rootPEM, _ := os.ReadFile(c.p.certificate)
 	verifyLeaf(t, current, rootPEM, "queue.local", *clock)
-	if !strings.Contains(logged.String(), "intermediate renewal failed: ") || !strings.Contains(logged.String(), "permission denied") {
+	if !strings.Contains(logged.String(), "intermediate renewal failed: ") || !strings.Contains(logged.String(), accessDeniedText) {
 		t.Fatal("failed renewal was not logged")
 	}
 	*clock = a.inter.NotAfter.Add(time.Minute)
-	if _, err := a.certificate(); err == nil || !strings.Contains(err.Error(), "permission denied") {
+	if _, err := a.certificate(); err == nil || !strings.Contains(err.Error(), accessDeniedText) {
 		t.Fatal("expired intermediate kept signing after renewal failed")
 	}
 }

@@ -54,3 +54,6 @@ func setMode(t *testing.T, path string, mode os.FileMode) {
 		t.Fatal(err)
 	}
 }
+
+// accessDeniedText is how the platform words a refused write.
+const accessDeniedText = "Access is denied"
