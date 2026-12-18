@@ -40,8 +40,7 @@ func safeQueueSocket(path string) error {
 		if e != nil {
 			return e
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(st.Uid) != os.Getuid() || info.Mode().Perm()&0077 != 0 {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
 			return errors.New("Unsafe queue socket directory")
 		}
 	}
@@ -49,11 +48,11 @@ func safeQueueSocket(path string) error {
 	if e != nil {
 		return e
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if ok && st.Nlink == 0 {
+	links, known := linkCountKnown(info)
+	if known && links == 0 {
 		return os.ErrNotExist // Lstat raced an unlink during a restart: gone, not unsafe.
 	}
-	if !ok || info.Mode()&os.ModeSocket == 0 || int(st.Uid) != os.Getuid() || info.Mode().Perm() != 0600 || st.Nlink != 1 {
+	if info.Mode()&os.ModeSocket == 0 || !ownedByCurrentUser(info) || info.Mode().Perm() != 0600 || !known || links != 1 {
 		return errors.New("Unsafe queue socket; work is held")
 	}
 	return nil
@@ -668,7 +667,7 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		} else {
 			e = d.signal(j, syscall.SIGINT)
 			if name == "Paused" && e == nil {
-				e = d.signal(j, syscall.SIGCONT)
+				e = d.signal(j, sigCont)
 			}
 		}
 	case "pause-job", "resume-job":
@@ -682,9 +681,9 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		if e = checkQueuePausable(j); e != nil {
 			return nil, e
 		}
-		sig := syscall.SIGSTOP
+		sig := sigStop
 		if op == "resume-job" {
-			sig = syscall.SIGCONT
+			sig = sigCont
 		}
 		if e = d.signal(j, sig); e == nil {
 			e = d.store.setPaused(j, op == "pause-job")
@@ -844,18 +843,16 @@ func (d *queueDaemon) launch(j queueJob) error {
 		return e
 	}
 	path := text(j.task["logPath"])
-	fd, e := syscall.Open(path, syscall.O_CREAT|syscall.O_APPEND|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
+	log, e := openPrivate(path, openAppendNonblock)
 	if e != nil {
 		return d.finish(j, 125)
 	}
-	log := os.NewFile(uintptr(fd), path)
 	defer log.Close()
 	info, e := log.Stat()
 	if e != nil {
 		return d.finish(j, 125)
 	}
-	logStat, validLog := info.Sys().(*syscall.Stat_t)
-	if !validLog || !fileOwned(info, true) || logStat.Nlink != 1 {
+	if !fileOwned(info, true) || linkCount(info) != 1 {
 		return d.finish(j, 125)
 	}
 	executable, e := os.Executable()
@@ -864,7 +861,7 @@ func (d *queueDaemon) launch(j queueJob) error {
 	}
 	cmd := exec.Command(executable, "execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	cmd.Env = envList(d.g.ControlEnv)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	cmd.Stdout = log
 	cmd.Stderr = log
 	if e = cmd.Start(); e != nil {
@@ -918,7 +915,7 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 		return nil
 	}
 	pgid, _ := integer(j.worker["pgid"])
-	e = syscall.Kill(-pgid, sig)
+	e = signalProcessGroup(pgid, sig)
 	if errors.Is(e, syscall.ESRCH) {
 		return nil
 	}
@@ -1171,7 +1168,7 @@ func ExecuteAttempt(g *Gate, id int, value, attempt string) (code int, err error
 		return 125, e
 	}
 	defer s.close()
-	pgid := syscall.Getpgrp()
+	pgid := processGroup()
 	if pgid != os.Getpid() || pgid <= 1 {
 		return 125, errors.New("Worker requires its own process group")
 	}

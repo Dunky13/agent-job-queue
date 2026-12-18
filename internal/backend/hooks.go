@@ -166,7 +166,7 @@ exit "$status"`, "agent-queue-hook", path)
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stdout = output
 	cmd.Stderr = output
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(cmd)
 	cmd.WaitDelay = time.Second
 	deadline := time.NewTimer(r.timeout)
 	defer deadline.Stop()
@@ -208,16 +208,16 @@ exit "$status"`, "agent-queue-hook", path)
 		case background := <-inspected:
 			if background {
 				<-deadline.C
-				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+				_ = signalProcessGroup(pgid, syscall.SIGKILL)
 			}
 		case <-deadline.C:
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			_ = signalProcessGroup(pgid, syscall.SIGKILL)
 			// Join the bounded inspection after signalling, so slow process
 			// discovery cannot extend a hook's lifetime or outlive this run.
 			<-inspected
 		}
 	case <-deadline.C:
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = signalProcessGroup(pgid, syscall.SIGKILL)
 		result = fmt.Sprintf("timed out after %d seconds; process group terminated", int(r.timeout/time.Second))
 	}
 	finish.Close()
@@ -257,17 +257,16 @@ func (r *hookRunner) log(plugin, event, relative, result string, output *hookOut
 			return
 		}
 	}
-	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_APPEND|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
+	file, err := openPrivate(path, openAppendNonblock)
 	if err != nil {
 		return
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
 		return
 	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || !fileOwned(info, true) || stat.Nlink != 1 {
+	if !fileOwned(info, true) || linkCount(info) != 1 {
 		return
 	}
 	_, _ = file.Write(entry.Bytes())

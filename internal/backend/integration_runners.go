@@ -11,10 +11,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
 )
 
 // integrationRunner is one agent harness whose instruction file this app can manage.
@@ -174,7 +173,7 @@ func (runner integrationRunner) fixedTargets() []string {
 
 // integrationRegistryReadError words the shared safe reader's errors for runners.json.
 func integrationRegistryReadError(err error) error {
-	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
 		for directory := filepath.Dir(integrationRegistryPath()); directory != "/" && directory != "."; directory = filepath.Dir(directory) {
 			if info, statErr := os.Lstat(directory); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("runners.json cannot be read: directory %s is a symlink; the registry must live in real directories (replace the link or move runners.json)", directory)

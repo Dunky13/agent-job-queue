@@ -82,9 +82,7 @@ func TestRemoteDependencyAndPrivateSettings(t *testing.T) {
 		t.Fatal("followed settings symlink")
 	}
 	_ = os.Remove(c.p.config)
-	if err := syscall.Mkfifo(c.p.config, 0600); err != nil {
-		t.Fatal(err)
-	}
+	makeFIFO(t, c.p.config)
 	if _, err := loadSettings(c.p); err == nil {
 		t.Fatal("accepted settings FIFO")
 	}
@@ -394,7 +392,7 @@ func seedLegacyCaddy(t *testing.T, c *controller, executable, password string, p
 	process.Env = controlEnvironment(false)
 	process.Stdout = log
 	process.Stderr = log
-	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ownProcessGroup(process)
 	if err := process.Start(); err != nil {
 		log.Close()
 		t.Fatal(err)

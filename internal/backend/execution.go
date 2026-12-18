@@ -12,26 +12,22 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func readLogFrom(path string, offset int64) (int64, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	file, err := openPrivate(path, openReadNonblock)
 	if errors.Is(err, os.ErrNotExist) {
 		return offset, nil
 	}
 	if err != nil {
 		return offset, err
 	}
-	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
 		return offset, err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !fileOwned(info, false) || st.Nlink != 1 {
+	if !fileOwned(info, false) || linkCount(info) != 1 {
 		return offset, errors.New("Unsafe job output log")
 	}
 	if _, err = file.Seek(offset, io.SeekStart); err != nil {
@@ -148,7 +144,7 @@ func runNested(g *Gate, argv []string, lane, active string) (int, error) {
 			return 125, err
 		}
 		pgid, ok := integer(receipt["pgid"])
-		running = ok && pgid == syscall.Getpgrp()
+		running = ok && pgid > 1 && pgid == processGroup()
 	}
 	if !running {
 		return 125, errors.New("Nested agent-heavy outside a running queued job's process group would deadlock or bypass the queue; wrap the outer command once")
@@ -654,49 +650,6 @@ func cancelJob(g *Gate, id int, expectedToken string, sentAt *time.Time) (*int, 
 	}
 	return nil, fmt.Errorf("Cancellation of job %d did not finish; its exclusion lock is retained", id)
 }
-func isTerminal(fd int) bool {
-	_, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
-	return err == nil
-}
-func RejectPipedInput() error {
-	fd := int(os.Stdin.Fd())
-	events := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	ready, err := unix.Poll(events, 0)
-	if errors.Is(err, syscall.EINTR) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if ready == 0 || events[0].Revents&unix.POLLIN == 0 {
-		return nil
-	}
-	// A terminal remains available for ordinary shell use. Queued workers always
-	// receive EOF; a readable pipe with data is rejected without blocking.
-	if isTerminal(fd) {
-		return nil
-	}
-	flags, err := unix.FcntlInt(os.Stdin.Fd(), unix.F_GETFL, 0)
-	if err != nil {
-		return err
-	}
-	if err = unix.SetNonblock(fd, true); err != nil {
-		return err
-	}
-	defer unix.FcntlInt(os.Stdin.Fd(), unix.F_SETFL, flags)
-	var one [1]byte
-	n, err := unix.Read(fd, one[:])
-	if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return errors.New("Piped/heredoc input is unsupported; use argv or an explicit input file. Queued commands receive stdin EOF")
-	}
-	return nil
-}
 
 // RunInLaneOnDrain runs argv through the queue, in the default lane when lane is
 // empty. onDrain (wait, fail or direct) applies to a submission that meets a drain.
@@ -1083,7 +1036,7 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	if err = os.Remove(path); err != nil {
 		return 125, err
 	}
-	pgid := syscall.Getpgrp()
+	pgid := processGroup()
 	if pgid <= 1 {
 		return 125, errors.New("Refusing an unsafe process group")
 	}

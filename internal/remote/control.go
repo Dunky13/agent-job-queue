@@ -124,11 +124,6 @@ func (p remotePaths) prepare() error {
 	return nil
 }
 
-func ownedByCurrentUser(info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Uid == uint32(os.Getuid())
-}
-
 func writePrivate(path string, value any) error {
 	var data []byte
 	var err error
@@ -164,11 +159,10 @@ func writePrivate(path string, value any) error {
 }
 
 func readPrivate(path string, target any) error {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	f, err := openPrivate(path, openRead)
 	if err != nil {
 		return err
 	}
-	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
@@ -278,7 +272,7 @@ type controller struct {
 }
 
 func newController(p remotePaths, ctx context.Context) *controller {
-	c := &controller{p: p, ctx: ctx, groupFn: syscall.Getpgid, killFn: syscall.Kill, killGroupFn: func(pid int, signal syscall.Signal) error { return syscall.Kill(-pid, signal) }}
+	c := &controller{p: p, ctx: ctx, groupFn: processGroupOf, killFn: signalProcess, killGroupFn: signalProcessGroup}
 	c.birthFn = c.processBirth
 	c.bootFn = c.bootIdentity
 	c.serviceFn = c.serviceAction
@@ -466,11 +460,10 @@ func revision(settings *Settings) string {
 
 func (c *controller) lock(name string, nonblocking bool) (func(), error) {
 	name = filepath.Join(c.p.state, name)
-	fd, err := syscall.Open(name, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
+	f, err := openPrivate(name, openLock)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), name)
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
 		f.Close()
@@ -484,11 +477,11 @@ func (c *controller) lock(name string, nonblocking bool) (func(), error) {
 		}
 	}
 	for {
-		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		unlock, busy, err := tryLock(f)
 		if err == nil {
-			return func() { _ = syscall.Flock(fd, syscall.LOCK_UN); _ = f.Close() }, nil
+			return func() { unlock(); _ = f.Close() }, nil
 		}
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
+		if !busy {
 			f.Close()
 			return nil, err
 		}
@@ -1478,11 +1471,10 @@ func (c *controller) supervisor() (result error) {
 	if err := removeIfExists(c.p.gatewayConfig); err != nil {
 		return err
 	}
-	fd, err := syscall.Open(c.p.log, syscall.O_CREAT|syscall.O_APPEND|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0600)
+	log, err := openPrivate(c.p.log, openAppendLog)
 	if err != nil {
 		return err
 	}
-	log := os.NewFile(uintptr(fd), c.p.log)
 	defer log.Close()
 	info, err := log.Stat()
 	if err != nil || !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
@@ -1497,7 +1489,7 @@ func (c *controller) supervisor() (result error) {
 		cmd.Env = controlEnvironment(c.p.testing)
 		cmd.Stderr = log
 		cmd.Stdout = log
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		ownProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
 			return nil, err
 		}
@@ -1633,8 +1625,7 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 			return 0
 		}
 	}
-	previousUmask := syscall.Umask(0077)
-	defer syscall.Umask(previousUmask)
+	defer privateUmask()()
 	if len(arguments) == 0 {
 		return printFailure(errors.New(remoteUsage))
 	}

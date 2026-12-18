@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
@@ -183,7 +182,7 @@ func (d *queueDaemon) noteLostWorker(j queueJob) {
 	} else if settled {
 		return
 	}
-	file, e := os.OpenFile(d.g.LogPathFromTask(j.id, j.task), os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	file, e := openPrivate(d.g.LogPathFromTask(j.id, j.task), openAppendNoFollow)
 	if e != nil {
 		fmt.Fprintln(os.Stderr, "agent-heavy daemon: cannot note the lost worker in the job log:", e)
 		return
