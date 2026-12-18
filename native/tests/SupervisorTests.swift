@@ -490,14 +490,24 @@ struct SupervisorTests {
         try await scenario { f in
             let spawner = FakeSpawner()
             let serving = Flag(true)
-            let supervisor = f.fake(spawner, probe: serving.probe)
+            let clock = ManualRestartClock()
+            let supervisor = f.fake(spawner, restartClock: clock.clock, probe: serving.probe)
             supervisor.start()
             _ = await eventually { spawner.count(.resources) == 1 && supervisor.state(.queue).phase == .adopted }
             try check(spawner.count(.queue) == 0 && supervisor.state(.queue).phase == .adopted, "a serving daemon is adopted, not duplicated")
             try check(spawner.count(.resources) == 1, "the scheduler needs no probe")
-            await sleep(1.0)
-            try check(serving.calls >= 3 && spawner.count(.queue) == 0, "adoption is re-probed every throttle interval")
+            // Each throttle interval advanced by hand must produce exactly one more probe.
+            for _ in 0..<3 {
+                let before = serving.calls
+                try check(await eventually { clock.pending == 1 }, "adoption waits out the throttle before re-probing")
+                try check(serving.calls == before, "no probe happens before the throttle interval elapses")
+                clock.advance(f.throttle)
+                try check(await eventually { serving.calls == before + 1 }, "adoption is re-probed every throttle interval")
+            }
+            try check(spawner.count(.queue) == 0, "re-probing an adopted daemon never spawns another")
+            _ = await eventually { clock.pending == 1 }
             serving.value = false
+            clock.advance(f.throttle)
             _ = await eventually { spawner.count(.queue) == 1 }
             try check(spawner.count(.queue) == 1 && supervisor.state(.queue).phase == .running(pid: 70_000 + Int32(spawner.launches.count)),
                       "the daemon is spawned once the probe fails")
