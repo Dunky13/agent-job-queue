@@ -4,7 +4,11 @@ package winsec
 
 import (
 	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -32,21 +36,35 @@ func TestPermissionsOfOtherPrincipals(t *testing.T) {
 		sddl string
 		want fs.FileMode
 	}{
-		"only the owner":              {"", 0o600},
-		"deny ACE is ignored":         {"(D;;FA;;;WD)", 0o600},
-		"read attributes only":        {"(A;;0x80;;;WD)", 0o600},
-		"everyone reads":              {"(A;;FR;;;WD)", 0o644},
-		"everyone writes":             {"(A;;FW;;;WD)", 0o666},
-		"delete child only":           {"(A;;0x40;;;WD)", 0o666},
-		"write attributes only":       {"(A;;0x100;;;WD)", 0o666},
-		"write extended attributes":   {"(A;;0x10;;;WD)", 0o666},
-		"administrators write":        {"(A;;FA;;;BA)", 0o644},
-		"system full":                 {"(A;;FA;;;SY)", 0o644},
-		"inherit only ACE is ignored": {"(A;OICIIO;FA;;;WD)", 0o600},
-		"object ACE fails closed":     {"(OA;;CC;bf967aba-0de6-11d0-a285-00aa00304900;;WD)", 0o677},
+		"only the owner":                         {"", 0o600},
+		"deny ACE is ignored":                    {"(D;;FA;;;WD)", 0o600},
+		"read attributes only":                   {"(A;;0x80;;;WD)", 0o600},
+		"everyone reads":                         {"(A;;FR;;;WD)", 0o644},
+		"everyone writes":                        {"(A;;FW;;;WD)", 0o666},
+		"delete child only":                      {"(A;;0x40;;;WD)", 0o666},
+		"write attributes only":                  {"(A;;0x100;;;WD)", 0o666},
+		"write extended attributes":              {"(A;;0x10;;;WD)", 0o666},
+		"administrators write":                   {"(A;;FA;;;BA)", 0o644},
+		"system full":                            {"(A;;FA;;;SY)", 0o644},
+		"inherit only ACE is ignored for a file": {"(A;OICIIO;FA;;;WD)", 0o600},
+		"object ACE fails closed":                {"(OA;;CC;bf967aba-0de6-11d0-a285-00aa00304900;;WD)", 0o677},
 	} {
 		got, _ := permissions(dacl(t, test.sddl), me, false, true)
 		if got != test.want {
+			t.Errorf("%s: mode %o, want %o", name, got, test.want)
+		}
+	}
+	// A directory's inherit-only ACE still reaches every file created inside it.
+	for name, test := range map[string]struct {
+		sddl string
+		want fs.FileMode
+	}{
+		"inherit only ACE counts for a directory": {"(A;OICIIO;FA;;;WD)", 0o777},
+		"inheritable read counts as read":         {"(A;OICI;FR;;;WD)", 0o744},
+		"container inherit counts":                {"(A;CIIO;FW;;;WD)", 0o766},
+		"inheritable administrators stay readers": {"(A;OICI;FA;;;BA)", 0o744},
+	} {
+		if got, _ := permissions(dacl(t, test.sddl), me, true, true); got != test.want {
 			t.Errorf("%s: mode %o, want %o", name, got, test.want)
 		}
 	}
@@ -58,7 +76,50 @@ func TestPermissionsOfOtherPrincipals(t *testing.T) {
 	}
 }
 
-func TestProtectDirectoryIsIdempotent(t *testing.T) {
+// changeTime is the directory's change time, which moves whenever its security descriptor does.
+func changeTime(t *testing.T, path string) int64 {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(handle)
+	var basic struct {
+		Creation, Access, Write, Change int64
+		Attributes                      uint32
+		_                               uint32
+	}
+	if err = windows.GetFileInformationByHandleEx(handle, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		t.Fatal(err)
+	}
+	return basic.Change
+}
+
+func setDACL(t *testing.T, path, sddl string, protected bool) {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := uint32(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if protected {
+		flags = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.SECURITY_INFORMATION(flags), nil, nil, acl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProtectDirectoryRewritesOnlyWhatIsNotPrivate(t *testing.T) {
+	me, _ := CurrentSID()
 	directory := t.TempDir()
 	if err := ProtectDirectory(directory); err != nil {
 		t.Fatal(err)
@@ -67,12 +128,106 @@ func TestProtectDirectoryIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspected := info.(*Info)
-	if !inspected.Inherits || inspected.mode.Perm() != 0o700 {
-		t.Fatalf("protected directory: inherits=%v mode=%v", inspected.Inherits, inspected.mode)
+	if inspected := info.(*Info); !inspected.Inherits || !inspected.Protected || inspected.mode.Perm() != 0o700 {
+		t.Fatalf("protected directory: %+v", inspected)
 	}
-	// A second call must see the directory is already private and leave it alone.
+	before := changeTime(t, directory)
 	if err = ProtectDirectory(directory); err != nil {
 		t.Fatal(err)
+	}
+	if changeTime(t, directory) != before {
+		t.Fatal("a private, protected, inheriting directory must not be rewritten")
+	}
+	// An inherit-only foreign ACE hands Everyone full control of new children, so it must be replaced.
+	setDACL(t, directory, "D:P(A;OICI;FA;;;"+me.String()+")(A;OICIIO;FA;;;WD)", true)
+	if info, err = Lstat(directory); err != nil || info.Mode().Perm()&0o077 == 0 {
+		t.Fatalf("a foreign inheritable ACE must show as wide: %v %v", info, err)
+	}
+	if err = ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = Lstat(directory); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("directory is still wide after protecting it: %v %v", info, err)
+	}
+	child := directory + `\child`
+	if err = os.WriteFile(child, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = Lstat(child); err != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("a child must inherit the owner-only DACL: %v %v", info, err)
+	}
+	// An unprotected DACL takes ACEs from its parent, so it is rewritten even when it looks private.
+	setDACL(t, directory, "D:(A;OICI;FA;;;"+me.String()+")", false)
+	if err = ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = Lstat(directory); err != nil || !info.(*Info).Protected {
+		t.Fatalf("directory must be protected: %v %v", info, err)
+	}
+}
+
+func TestProtectDirectoryRefusesLinks(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	junction := filepath.Join(root, "junction")
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", junction, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, output)
+	}
+	before := changeTime(t, target)
+	if err := ProtectDirectory(junction); err == nil {
+		t.Fatal("a junction must not be protected through its target")
+	}
+	if changeTime(t, target) != before {
+		t.Fatal("the junction target was rewritten")
+	}
+}
+
+func TestReplaceWhileReaderHoldsTarget(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := Open(target, windows.GENERIC_READ, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	next := filepath.Join(directory, "next")
+	if err = os.WriteFile(next, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = Replace(next, target); err != nil {
+		t.Fatalf("replacing a file a reader holds open: %v", err)
+	}
+	if err = SyncDirectory(directory); err != nil {
+		t.Fatalf("flushing the directory: %v", err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+		t.Fatalf("target after replace: %q %v", data, err)
+	}
+	old := make([]byte, 3)
+	if _, err = reader.Read(old); err != nil || string(old) != "old" {
+		t.Fatalf("the reader must keep the old file: %q %v", old, err)
+	}
+}
+
+func TestSQLitePath(t *testing.T) {
+	for path, want := range map[string]string{`C:\state\queue.sqlite3`: "/C:/state/queue.sqlite3", `C:\a\..\queue.sqlite3`: "/C:/queue.sqlite3"} {
+		if got, err := SQLitePath(path); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", path, got, err, want)
+		}
+	}
+	relative, err := SQLitePath(`queue.sqlite3`)
+	if err != nil || len(relative) < 4 || relative[0] != '/' || relative[2] != ':' {
+		t.Errorf("a relative path must become absolute with a drive letter: %q %v", relative, err)
+	}
+	for _, path := range []string{`\\server\share\queue.sqlite3`, `\\?\C:\state\queue.sqlite3`, `\\.\C:\state\queue.sqlite3`} {
+		if got, err := SQLitePath(path); err == nil {
+			t.Errorf("%s must be refused, got %q", path, got)
+		}
 	}
 }

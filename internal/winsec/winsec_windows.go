@@ -50,6 +50,8 @@ type Info struct {
 	Index  uint64
 	// Inherits is true when the owner's ACE passes to new children, as ProtectDirectory sets it.
 	Inherits bool
+	// Protected is true when the DACL does not take ACEs from its parent.
+	Protected bool
 }
 
 func (i *Info) Name() string       { return i.name }
@@ -124,6 +126,9 @@ func inspect(handle windows.Handle, name string) (*Info, error) {
 	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
 		return nil, err
 	}
+	if control, _, err := sd.Control(); err == nil {
+		info.Protected = control&windows.SE_DACL_PROTECTED != 0
+	}
 	var perm fs.FileMode
 	perm, info.Inherits = permissions(dacl, me, info.mode.IsDir(), err == nil)
 	info.mode |= perm
@@ -168,7 +173,10 @@ func permissions(dacl *windows.ACL, me *windows.SID, directory, present bool) (m
 			inherits = inherits || flags&windows.OBJECT_INHERIT_ACE != 0 && flags&windows.CONTAINER_INHERIT_ACE != 0
 			continue
 		}
-		if flags&windows.INHERIT_ONLY_ACE != 0 {
+		// What a directory's foreign ACE passes to new children counts as access even when it is
+		// inherit-only, because files created without an explicit descriptor inherit it.
+		inheritable := directory && flags&(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE) != 0
+		if flags&windows.INHERIT_ONLY_ACE != 0 && !inheritable {
 			continue
 		}
 		trusted := sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
@@ -276,10 +284,17 @@ func privateAttributes(inherit bool, rights string) (*windows.SecurityAttributes
 // umask equivalent: new children inherit it. SetNamedSecurityInfo rewrites every child,
 // so a directory that is already private and inheriting is left alone.
 func ProtectDirectory(path string) error {
-	if info, err := Lstat(path); err == nil {
-		if inspected := info.(*Info); inspected.Owned && inspected.mode.IsDir() && inspected.mode.Perm()&0o077 == 0 && inspected.Inherits {
-			return nil
-		}
+	info, err := Lstat(path)
+	if err != nil {
+		return err
+	}
+	inspected := info.(*Info)
+	if !inspected.mode.IsDir() {
+		// SetNamedSecurityInfo follows a junction or directory symlink to its target.
+		return &fs.PathError{Op: "protect", Path: path, Err: errors.New("not a directory")}
+	}
+	if inspected.Owned && inspected.Protected && inspected.mode.Perm()&0o077 == 0 && inspected.Inherits {
+		return nil
 	}
 	sd, err := descriptor(true, "FA")
 	if err != nil {
@@ -387,4 +402,82 @@ func PrivateDefaults() error {
 	err = windows.SetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&defaults)), uint32(unsafe.Sizeof(defaults)))
 	runtime.KeepAlive(sd)
 	return err
+}
+
+// renameInfoEx is FILE_RENAME_INFO with the extended flags FileRenameInfoEx takes.
+type renameInfoEx struct {
+	Flags          uint32
+	RootDirectory  windows.Handle
+	FileNameLength uint32
+	FileName       [1]uint16
+}
+
+// Replace moves from onto to, replacing to even while readers hold it open. os.Rename is
+// MoveFileEx, which fails with access denied when the target has an open handle; a
+// rename by handle with POSIX semantics unlinks the old file by name and lets those
+// handles keep reading it. Every handle on the target must allow FILE_SHARE_DELETE, as
+// Open does. A brief sharing violation, for example from a virus scanner, is retried.
+func Replace(from, to string) error {
+	name, err := windows.UTF16FromString(to)
+	if err != nil {
+		return &fs.PathError{Op: "rename", Path: to, Err: err}
+	}
+	source, err := windows.UTF16PtrFromString(from)
+	if err != nil {
+		return &fs.PathError{Op: "rename", Path: from, Err: err}
+	}
+	handle, err := windows.CreateFile(source, windows.DELETE|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return &fs.PathError{Op: "rename", Path: from, Err: err}
+	}
+	defer windows.CloseHandle(handle)
+	// The name is part of the structure: allocate header plus the UTF-16 name without its terminator.
+	size := int(unsafe.Offsetof(renameInfoEx{}.FileName)) + len(name)*2
+	buffer := make([]byte, size)
+	info := (*renameInfoEx)(unsafe.Pointer(&buffer[0]))
+	info.Flags = windows.FILE_RENAME_REPLACE_IF_EXISTS | windows.FILE_RENAME_POSIX_SEMANTICS
+	info.FileNameLength = uint32((len(name) - 1) * 2)
+	copy(unsafe.Slice((*uint16)(unsafe.Pointer(&buffer[unsafe.Offsetof(renameInfoEx{}.FileName)])), len(name)), name)
+	for attempt := 0; ; attempt++ {
+		err = windows.SetFileInformationByHandle(handle, windows.FileRenameInfoEx, &buffer[0], uint32(size))
+		if err == nil {
+			return nil
+		}
+		if attempt == 40 || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// SyncDirectory flushes a directory, making a rename in it durable. Flushing needs write
+// access, which os.Open does not ask for, and backup semantics to open a directory.
+func SyncDirectory(path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return &fs.PathError{Op: "sync", Path: path, Err: err}
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return &fs.PathError{Op: "sync", Path: path, Err: err}
+	}
+	defer windows.CloseHandle(handle)
+	if err = windows.FlushFileBuffers(handle); err != nil {
+		return &fs.PathError{Op: "sync", Path: path, Err: err}
+	}
+	return nil
+}
+
+// SQLitePath is the path part of a SQLite file URI. SQLite takes a drive letter only after a
+// slash, and a relative, UNC, extended-length or drive-relative path has no safe URI form.
+func SQLitePath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	volume := filepath.VolumeName(absolute)
+	if len(volume) != 2 || volume[1] != ':' || len(absolute) < 3 || absolute[2] != '\\' {
+		return "", errors.New("The queue database must be on a drive-letter path, not a UNC or extended-length path: " + path)
+	}
+	return "/" + filepath.ToSlash(absolute), nil
 }

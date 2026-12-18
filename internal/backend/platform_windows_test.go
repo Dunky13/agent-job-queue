@@ -315,3 +315,45 @@ func TestWindowsFoldersComeFromKnownFolders(t *testing.T) {
 		t.Errorf("USERPROFILE %q and ComSpec %q must come from the known folder and the system directory", environment["USERPROFILE"], environment["ComSpec"])
 	}
 }
+
+func TestWindowsWritePrivateWhileReaderHoldsTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "job.json")
+	if err := WritePrivate(path, Object{"value": "first"}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := openPrivate(path, openReadNoFollow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, value := range []string{"second", "third"} {
+		if err = WritePrivate(path, Object{"value": value}); err != nil {
+			t.Fatalf("overwriting while a reader holds the file: %v", err)
+		}
+	}
+	if read, err := ReadPrivate(path); err != nil || read["value"] != "third" {
+		t.Fatalf("read back %v %v", read, err)
+	}
+	if info, err := fstat(reader); err != nil || !fileOwned(info, true) {
+		t.Fatalf("the reader's file must stay private: %v %v", info, err)
+	}
+}
+
+func TestWindowsQueueDatabasePathMustBeADriveLetterPath(t *testing.T) {
+	state := t.TempDir()
+	if _, err := sqlitePath(`\\server\share\queue.sqlite3`); err == nil {
+		t.Fatal("a UNC database path must be refused")
+	}
+	if _, err := sqlitePath(`\\?\` + filepath.Join(state, "queue.sqlite3")); err == nil {
+		t.Fatal("an extended-length database path must be refused")
+	}
+	g := &Gate{State: state}
+	if err := g.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openQueueStore(state, true)
+	if err != nil {
+		t.Fatalf("a drive-letter state directory must open: %v", err)
+	}
+	store.close()
+}

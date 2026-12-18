@@ -84,12 +84,14 @@ func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
 // createTemporary creates a new file with the owner-only DACL in one step, failing if the path exists.
 func createTemporary(path string) (*os.File, error) { return winsec.CreateNew(path) }
 
-// syncDirectory does nothing: Windows cannot open a directory for flushing, and NTFS
-// journals the rename itself.
-func syncDirectory(string) error { return nil }
+// replaceFile renames a finished temporary file over its target, which readers may hold open.
+func replaceFile(from, to string) error { return winsec.Replace(from, to) }
 
-// sqlitePath is the path part of the database URI, which needs a leading slash before a drive letter.
-func sqlitePath(path string) string { return "/" + filepath.ToSlash(path) }
+// syncDirectory flushes the directory through a write handle, so a finished rename is durable.
+func syncDirectory(path string) error { return winsec.SyncDirectory(path) }
+
+// sqlitePath is the path part of the database URI; see winsec.SQLitePath.
+func sqlitePath(path string) (string, error) { return winsec.SQLitePath(path) }
 
 // connectionRefused reports that nothing listens on the socket. Winsock errors do not
 // match the syscall package's invented errno values.

@@ -239,7 +239,7 @@ func WritePrivate(path string, value Object) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(temporary, path); err != nil {
+	if err = replaceFile(temporary, path); err != nil {
 		return err
 	}
 	return syncDirectory(filepath.Dir(path))

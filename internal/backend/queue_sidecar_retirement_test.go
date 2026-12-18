@@ -1,45 +1,15 @@
 //go:build unix
 
+// This file deletes an open file and reads POSIX modes and inode numbers, which have no
+// Windows form; the journal retirement test that does is in queue_sidecar_journal_test.go.
+
 package backend
 
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
-
-func TestQueuePrivateFilesDuringJournalRetirement(t *testing.T) {
-	_, store := edgeQueueStore(t)
-	done := make(chan error, 1)
-	go func() {
-		for range 1000 {
-			if _, err := store.db.Exec("UPDATE queue_settings SET dirty=1-dirty WHERE id=1"); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
-	}()
-	var observed error
-	for {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
-			}
-			if observed != nil {
-				t.Fatal(observed)
-			}
-			return
-		default:
-			if err := queuePrivateFiles(store.path); err != nil && observed == nil {
-				observed = err
-			}
-			runtime.Gosched()
-		}
-	}
-}
 
 func TestQueuePrivateFilesRechecksOnlyRetiredOwnedSidecars(t *testing.T) {
 	private := t.TempDir()

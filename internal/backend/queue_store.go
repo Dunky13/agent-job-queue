@@ -165,7 +165,11 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	if err = queuePrivateFiles(path); err != nil {
 		return nil, err
 	}
-	u := url.URL{Scheme: "file", Path: sqlitePath(path)}
+	uriPath, err := sqlitePath(path)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
 	q := u.Query()
 	q.Set("mode", "rw")
 	q.Add("_pragma", "busy_timeout(5000)")

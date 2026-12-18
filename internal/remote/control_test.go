@@ -77,7 +77,9 @@ func TestRemoteDependencyAndPrivateSettings(t *testing.T) {
 	_ = os.Remove(c.p.config)
 	target := filepath.Join(c.p.state, "private-target")
 	_ = writePrivate(target, settings)
-	_ = os.Symlink(target, c.p.config)
+	if err := os.Symlink(target, c.p.config); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := loadSettings(c.p); err == nil {
 		t.Fatal("followed settings symlink")
 	}

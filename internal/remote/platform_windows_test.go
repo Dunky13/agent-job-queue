@@ -72,3 +72,22 @@ func TestWindowsPrepareRefusesJunction(t *testing.T) {
 		t.Fatalf("prepared directory is not private: %v %v", info, err)
 	}
 }
+
+func TestWindowsWritePrivateWhileReaderHoldsTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := writePrivate(path, map[string]string{"value": "first"}); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := openPrivate(path, openRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err = writePrivate(path, map[string]string{"value": "second"}); err != nil {
+		t.Fatalf("overwriting while a reader holds the file: %v", err)
+	}
+	var read map[string]string
+	if err = readPrivate(path, &read); err != nil || read["value"] != "second" {
+		t.Fatalf("read back %v %v", read, err)
+	}
+}

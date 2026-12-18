@@ -161,7 +161,7 @@ func writePrivate(path string, value any) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(name, path)
+	return replaceFile(name, path)
 }
 
 func readPrivate(path string, target any) error {

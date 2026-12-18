@@ -73,6 +73,9 @@ func createTemporary(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
+// replaceFile renames a finished temporary file over its target.
+func replaceFile(from, to string) error { return os.Rename(from, to) }
+
 // syncDirectory makes a rename in the directory durable.
 func syncDirectory(path string) error {
 	dir, err := os.Open(path)
@@ -84,7 +87,7 @@ func syncDirectory(path string) error {
 }
 
 // sqlitePath is the path part of the database URI.
-func sqlitePath(path string) string { return path }
+func sqlitePath(path string) (string, error) { return path, nil }
 
 // connectionRefused reports that nothing listens on the socket.
 func connectionRefused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }

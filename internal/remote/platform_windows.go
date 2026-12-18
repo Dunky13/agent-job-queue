@@ -60,6 +60,14 @@ func tryLock(f *os.File) (unlock func(), busy bool, err error) { return winsec.T
 func lstat(path string) (os.FileInfo, error) { return winsec.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return winsec.Stat(f) }
 
+// replaceFile renames a finished temporary file over its target, which readers may hold open.
+func replaceFile(from, to string) error {
+	if err := winsec.Replace(from, to); err != nil {
+		return err
+	}
+	return winsec.SyncDirectory(filepath.Dir(to))
+}
+
 // createTemporary creates a uniquely named file with the owner-only DACL in one step.
 func createTemporary(directory, pattern string) (*os.File, error) {
 	prefix, suffix, _ := strings.Cut(pattern, "*")

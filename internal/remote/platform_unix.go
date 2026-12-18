@@ -55,6 +55,9 @@ func ownedByCurrentUser(info os.FileInfo) bool {
 func lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
 func fstat(f *os.File) (os.FileInfo, error)  { return f.Stat() }
 
+// replaceFile renames a finished temporary file over its target.
+func replaceFile(from, to string) error { return os.Rename(from, to) }
+
 // createTemporary is os.CreateTemp, which creates the file 0600.
 func createTemporary(directory, pattern string) (*os.File, error) {
 	f, err := os.CreateTemp(directory, pattern)
