@@ -30,10 +30,15 @@ func identityCommand(args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	cmd.WaitDelay = time.Second
+	// Its own group: a job's cancel signals the worker's group, and must not kill the probe.
+	// The group is set after fork, so a worker that can still be signalled also ignores SIGINT.
+	ownProcessGroup(cmd)
 	out := &boundedOutput{limit: 8 * 1024 * 1024}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil || out.exceeded {
+		// The message stays fixed for users; the cause is what makes a rare failure diagnosable.
+		fmt.Fprintf(os.Stderr, "agent-heavy: %s failed (output over limit: %t): %v\n", args[0], out.exceeded, err)
 		return "", errors.New("Cannot establish process identity; shared slot retained")
 	}
 	return out.String(), nil
