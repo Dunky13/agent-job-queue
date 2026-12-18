@@ -317,3 +317,65 @@ func TestLegacyReplaceReplacesAnUnheldTarget(t *testing.T) {
 		t.Fatalf("target after the legacy replace: %q %v", data, err)
 	}
 }
+
+func TestProtectDirectoryMakesExistingDescendantsOwnerOnly(t *testing.T) {
+	me, _ := CurrentSID()
+	directory := t.TempDir()
+	// Everyone gets inheritable full control, so everything created below inherits it.
+	setDACL(t, directory, "D:P(A;OICI;FA;;;"+me.String()+")(A;OICI;FA;;;WD)", true)
+	file := filepath.Join(directory, "file")
+	subdirectory := filepath.Join(directory, "sub")
+	nested := filepath.Join(subdirectory, "nested")
+	if err := os.WriteFile(file, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(subdirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nested, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, subdirectory, nested} {
+		if info, err := Lstat(path); err != nil || info.Mode().Perm()&0o077 == 0 {
+			t.Fatalf("%s must start out readable by others: %v %v", path, info, err)
+		}
+	}
+	if err := ProtectDirectory(directory); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]fs.FileMode{directory: 0o700, file: 0o600, subdirectory: 0o700, nested: 0o600} {
+		info, err := Lstat(path)
+		if err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s is not owner-only after protecting: %v %v", path, info, err)
+		}
+	}
+	// The protected subdirectory keeps passing the owner-only DACL to what is created later.
+	later := filepath.Join(subdirectory, "later")
+	if err := os.WriteFile(later, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := Lstat(later); err != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("a file created later must inherit owner-only: %v %v", info, err)
+	}
+}
+
+func TestProtectDirectoryRefusesALinkInsideTheTree(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	directory := filepath.Join(root, "state")
+	for _, path := range []string{outside, directory} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if output, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(directory, "link"), outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, output)
+	}
+	before := changeTime(t, outside)
+	if err := ProtectDirectory(directory); err == nil {
+		t.Fatal("a junction inside the tree must be refused")
+	}
+	if changeTime(t, outside) != before {
+		t.Fatal("the junction target was rewritten")
+	}
+}

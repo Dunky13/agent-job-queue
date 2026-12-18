@@ -354,7 +354,68 @@ func ProtectDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	return windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	if err = windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		return &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	// SetSecurityInfo does not rewrite children that already inherited a wide ACE, so make them
+	// owner-only too, the way this package creates them: files and directories with a protected
+	// owner-only DACL, directories inheritable.
+	return protectChildren(path)
+}
+
+// protectChildren makes every descendant of directory owner-only, each through its own handle
+// opened without following a reparse point, so no name can be swapped for a link between the
+// check and the change. A reparse point anywhere in the tree is refused.
+func protectChildren(directory string) error {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return &fs.PathError{Op: "protect", Path: directory, Err: err}
+	}
+	for _, entry := range entries {
+		child := filepath.Join(directory, entry.Name())
+		isDirectory, err := protectChild(child)
+		if err != nil {
+			return err
+		}
+		if isDirectory {
+			if err = protectChildren(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func protectChild(path string) (isDirectory bool, err error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	defer windows.CloseHandle(handle)
+	inspected, err := inspect(handle, filepath.Base(path))
+	if err != nil {
+		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	if inspected.mode&(fs.ModeSymlink|fs.ModeSocket|fs.ModeIrregular) != 0 {
+		return false, &fs.PathError{Op: "protect", Path: path, Err: errReparse}
+	}
+	isDirectory = inspected.mode.IsDir()
+	sd, err := descriptor(isDirectory, "FA")
+	if err != nil {
+		return false, err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return false, err
+	}
+	if err = windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		return false, &fs.PathError{Op: "protect", Path: path, Err: err}
+	}
+	return isDirectory, nil
 }
 
 // lockOffset puts the lock far beyond any real end of file, so a holder never blocks
