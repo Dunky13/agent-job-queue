@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 	assets "github.com/Dunky13/agent-job-queue/remote/static"
 	"github.com/gorilla/csrf"
@@ -663,12 +665,12 @@ func (api *queueAPI) log(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if !api.testing {
-		home, err := homeDirectory()
+		state, err := queueState()
 		if err != nil {
 			jsonError(w, 502, "Controller supplied an invalid log path")
 			return
 		}
-		if !validQueueLogPath(home, logPath, id) {
+		if !validQueueLogPath(state, logPath, id) {
 			jsonError(w, 502, "Controller supplied an invalid log path")
 			return
 		}
@@ -705,7 +707,7 @@ func (api *queueAPI) log(w http.ResponseWriter, r *http.Request, id int64) {
 	jsonResponse(w, 200, map[string]any{"output": strings.ToValidUTF8(string(output), "\ufffd"), "truncated": offset > 0})
 }
 
-func validQueueLogPath(home, logPath string, id int64) bool {
+func validQueueLogPath(state, logPath string, id int64) bool {
 	if filepath.Base(logPath) != strconv.FormatInt(id, 10)+".log" {
 		return false
 	}
@@ -715,7 +717,7 @@ func validQueueLogPath(home, logPath string, id int64) bool {
 	}
 	// Imported completed jobs retain their original private log files.
 	for _, relative := range []string{"logs", "pueue/task_logs"} {
-		expected, err := filepath.EvalSymlinks(filepath.Join(home, ".local/state/agent-heavy", relative))
+		expected, err := filepath.EvalSymlinks(filepath.Join(state, relative))
 		if err == nil && parent == expected {
 			return true
 		}
@@ -724,7 +726,7 @@ func validQueueLogPath(home, logPath string, id int64) bool {
 }
 
 func (api *queueAPI) asset(w http.ResponseWriter, r *http.Request, name string) {
-	if !fs.ValidPath(name) || name != path.Clean(name) || name != "app-icon.png" && name != "favicon.png" && name != "apple-touch-icon.png" && name != "index.html" && name != "app.css" && name != "app.js" && name != "profiles.js" && name != "ui.js" && name != "schema.mjs" && name != "vendor/zod.mjs" && name != "vendor/ZOD-LICENSE" {
+	if !fs.ValidPath(name) || name != path.Clean(name) || name != "app-icon.png" && name != "favicon.png" && name != "apple-touch-icon.png" && name != "index.html" && name != "tokens.css" && name != "app.css" && name != "app.js" && name != "profiles.js" && name != "ui.js" && name != "schema.mjs" && name != "vendor/zod.mjs" && name != "vendor/ZOD-LICENSE" {
 		jsonError(w, 404, "Not Found")
 		return
 	}
@@ -755,11 +757,10 @@ func coreExecutable() (string, error) {
 	if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
 		return sibling, nil
 	}
-	home, err := homeDirectory()
+	installed, err := installedCLI()
 	if err != nil {
 		return "", err
 	}
-	installed := filepath.Join(home, ".local/bin/agent-heavy")
 	if info, err := os.Stat(installed); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
 		return installed, nil
 	}
@@ -834,4 +835,32 @@ func (b *boundedBuffer) Write(data []byte) (int, error) {
 		return 0, fmt.Errorf("Controller output exceeds limit")
 	}
 	return b.Buffer.Write(data)
+}
+
+// installedCLI is where the installer or package puts the CLI when it is not
+// next to this executable: the wrapper under ~/.local/bin on macOS, the
+// package's /usr/bin on Linux, which writes no wrappers.
+func installedCLI() (string, error) {
+	if runtime.GOOS == "linux" {
+		return "/usr/bin/agent-heavy", nil
+	}
+	home, err := homeDirectory()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local/bin/agent-heavy"), nil
+}
+
+// queueState is the queue daemon's state directory, which job logs live under:
+// AGENT_HEAVY_STATE when set, else the platform's directory.
+func queueState() (string, error) {
+	home, err := homeDirectory()
+	if err != nil {
+		return "", err
+	}
+	fallback, err := defaultStateDirectory(home)
+	if err != nil {
+		return "", err
+	}
+	return paths.StateOr(fallback)
 }

@@ -40,6 +40,7 @@ func fakeProbe(processes []census.AppProcess, responsible map[int]int) processPr
 			return ""
 		},
 		responsible: func(pid int) int { return responsible[pid] },
+		app:         func(int) string { return "" },
 	}
 }
 

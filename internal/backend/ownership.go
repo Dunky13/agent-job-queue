@@ -60,11 +60,7 @@ func BootIdentity() (string, error) {
 // identityCensus is the backend's complete process table. A rejected listing is
 // an error in the caller's words, so no caller can read it as an exited process.
 func identityCensus(wording census.Wording) (census.Table, error) {
-	output, err := identityCommand("/bin/ps", "-axo", census.Columns)
-	if err != nil {
-		return nil, err
-	}
-	table, err := census.Parse(output, census.Self())
+	table, err := platformCensus(census.Self())
 	if err != nil {
 		return nil, wording.Of(err)
 	}
@@ -83,6 +79,7 @@ var processIdentityWording = census.Wording{
 	Invalid:    "Invalid process identity listing; shared slot retained",
 	Ambiguous:  "Ambiguous process identity listing; shared slot retained",
 	Incomplete: "Incomplete process identity listing; shared slot retained",
+	Unreadable: "Cannot establish process identity; shared slot retained",
 }
 
 func ProcessGroupMembers(pgid int) ([]Object, error) {
@@ -103,6 +100,7 @@ var processStateWording = census.Wording{
 	Invalid:    "Invalid process state listing; shared slot retained",
 	Ambiguous:  "Ambiguous process state listing; shared slot retained",
 	Incomplete: "Incomplete process state listing; shared slot retained",
+	Unreadable: "Cannot establish process identity; shared slot retained",
 }
 
 func processGroupStates(pgid int) ([]groupState, error) {

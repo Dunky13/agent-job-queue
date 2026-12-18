@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"github.com/Dunky13/agent-job-queue/internal/winsec"
 	"golang.org/x/sys/windows"
 )
@@ -105,6 +107,11 @@ func defaultStateDirectory(string) (string, error) {
 	return filepath.Join(folder, "agent-heavy", "state"), nil
 }
 
+// defaultDataDirectory is under the Known Folder home.
+func defaultDataDirectory(home string) (string, error) {
+	return filepath.Join(home, ".local/share/agent-heavy"), nil
+}
+
 func defaultConfigDirectory(string) (string, error) {
 	folder, err := winsec.LocalAppData()
 	if err != nil {
@@ -136,4 +143,28 @@ func privateUmask() func() {
 		os.Exit(1)
 	}
 	return func() {}
+}
+
+// readPrivateFile reads a private file through the handle-based seams.
+func readPrivateFile(path string, limit int64) ([]byte, error) {
+	file, err := openPrivate(path, openRead)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := fstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 {
+		return nil, paths.ErrUnsafe
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, paths.ErrTooLarge
+	}
+	return data, nil
 }

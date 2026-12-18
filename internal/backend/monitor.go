@@ -320,16 +320,6 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 	return Object{"memoryBytes": memory, "cpuSeconds": float64(state.cpu) / 1e9, "cpuCores": cores, "processCount": count, "complete": complete && count == lasting && count > 0 && intervalValid, "intervalValid": intervalValid, "baseline": baseline && complete && count == lasting && count > 0 && collectionValid, "readBytes": state.read, "writeBytes": state.write}, nil
 }
 
-// resourceProcessListing deliberately reads no arguments, environment or paths.
-// The observer and duplicate checks reject a truncated or inconsistent census.
-func resourceProcessListing(pgid int) ([]Object, error) {
-	output, e := psOutput("-axo", census.Columns)
-	if e != nil {
-		return nil, fmt.Errorf("Process resource identities are unavailable")
-	}
-	return parseResourceProcessListing(output, pgid, census.Self())
-}
-
 // psOutput runs ps with a bounded runtime and output and a fixed environment.
 func psOutput(arguments ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -351,6 +341,7 @@ var resourceCensusWording = census.Wording{
 	Invalid:    "Process resource identity listing is invalid",
 	Ambiguous:  "Process resource identity listing is inconsistent",
 	Incomplete: "Process resource identity listing is incomplete",
+	Unreadable: "Process resource identities are unavailable",
 }
 
 func parseResourceProcessListing(output string, pgid int, observer census.Observer) ([]Object, error) {

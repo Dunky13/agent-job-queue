@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 // integrationRunner is one agent harness whose instruction file this app can manage.
@@ -88,8 +90,14 @@ func validProcessPatterns(p []string) error {
 
 var integrationRunnerID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-func integrationRegistryPath() string {
-	return filepath.Join(integrationHome(), ".config/agent-heavy/runners.json")
+// integrationRegistryPath is runners.json in the configuration directory, which
+// on Linux comes from the paths record; without a record it is an error.
+func integrationRegistryPath() (string, error) {
+	location, err := paths.Load()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(location.Config, "runners.json"), nil
 }
 
 // integrationRegistryErrorID labels the registry error row. The runner id pattern cannot match it.
@@ -107,7 +115,11 @@ func integrationRunners() ([]integrationRunner, error) {
 }
 
 func integrationRegistryEntries(builtins []integrationRunner) ([]integrationRunner, error) {
-	data, _, err := integrationReadPath(integrationRegistryPath())
+	registry, err := integrationRegistryPath()
+	if err != nil {
+		return nil, err
+	}
+	data, _, err := integrationReadPath(registry)
 	if err != nil {
 		return nil, integrationRegistryReadError(err)
 	}
@@ -174,12 +186,13 @@ func (runner integrationRunner) fixedTargets() []string {
 // integrationRegistryReadError words the shared safe reader's errors for runners.json.
 func integrationRegistryReadError(err error) error {
 	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
-		for directory := filepath.Dir(integrationRegistryPath()); directory != "/" && directory != "."; directory = filepath.Dir(directory) {
+		registry, _ := integrationRegistryPath()
+		for directory := filepath.Dir(registry); directory != "/" && directory != "."; directory = filepath.Dir(directory) {
 			if info, statErr := os.Lstat(directory); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("runners.json cannot be read: directory %s is a symlink; the registry must live in real directories (replace the link or move runners.json)", directory)
 			}
 		}
-		return fmt.Errorf("runners.json cannot be read: a directory on the path to %s is not a real directory", integrationRegistryPath())
+		return fmt.Errorf("runners.json cannot be read: a directory on the path to %s is not a real directory", registry)
 	}
 	message := err.Error()
 	for from, to := range map[string]string{

@@ -302,6 +302,7 @@ var leaseOwnerCensusWording = census.Wording{
 	Invalid:    "Invalid lease owner process listing",
 	Ambiguous:  "Ambiguous lease owner process listing",
 	Incomplete: "Incomplete lease owner process listing",
+	Unreadable: "Cannot establish process identity; shared slot retained",
 }
 
 // leaseProcessSnapshot reads the complete process table once so that a missing
