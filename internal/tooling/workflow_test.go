@@ -180,6 +180,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	}
 	for name, commands := range map[string][]string{
 		"commit-policy":      {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
+		"tokens":             {"go run -p 2 ./cmd/queue-tool tokens --check"},
 		"macos-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
 		"linux-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
 		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'"},
