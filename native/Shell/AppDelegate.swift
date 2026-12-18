@@ -116,6 +116,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         let lastBuild = UserDefaults.standard.string(forKey: Self.lastBuildKey)
         if let build { UserDefaults.standard.set(build, forKey: Self.lastBuildKey) }
+        // Test-hook builds back the fixture and snapshot runs, where a modal alert would hang the run. A login-item
+        // launch stays in the menu bar, so the offer waits for the window. The alert runs from a run loop block,
+        // because a modal session inside a main-actor task would hold up helper startup and termination.
+        #if !AGENT_QUEUE_TEST_HOOKS
+        coordinator.onFirstShow = {
+            RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { CrashReportPrompt.offerIfNeeded() } }
+        }
+        #endif
         opensWindowAtLaunch = Self.opensWindowAtLaunch(openEvent: launchEvent?.id, launchProperty: launchEvent?.property,
             explicit: CommandLine.arguments.contains("--open-window"),
             updateRelaunch: coordinator.updateStore.hasPendingDrain || (build != nil && lastBuild != nil && build != lastBuild))
@@ -198,6 +206,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return launchProperty != OSType(keyAELaunchedAsLogInItem)
     }
 
+    @objc private func reportProblem(_ sender: Any?) { NSWorkspace.shared.open(ProblemReport.current().url()) }
+
     @objc private func showAbout(_ sender: Any?) { coordinator?.show(.updates) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -259,6 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.addItem(.separator())
         window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         NSApp.windowsMenu = window
+        let help = submenu("Help")
+        let report = help.addItem(withTitle: "Report a Problem…", action: #selector(reportProblem(_:)), keyEquivalent: "")
+        report.target = self
+        NSApp.helpMenu = help
         return main
     }
 

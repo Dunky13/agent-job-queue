@@ -259,6 +259,9 @@ enum AppDestination: String, CaseIterable, Identifiable {
         show(.queue)
     }
 
+    /// Runs once, the first time the main window opens.
+    var onFirstShow: (@MainActor () -> Void)?
+
     /// Opens the main window, or brings it forward, at `destination` or where it was.
     /// `profileID` selects a workload in Learning.
     func show(_ destination: AppDestination? = nil, profileID: String? = nil) {
@@ -283,6 +286,10 @@ enum AppDestination: String, CaseIterable, Identifiable {
             }
         }
         if !moves { arrived(at: shell.destination) }
+        if let hook = onFirstShow {
+            onFirstShow = nil
+            hook()
+        }
     }
 
     /// Loads what a destination shows each time it comes on screen. Learning loads itself once and keeps its place.
