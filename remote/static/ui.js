@@ -20,12 +20,21 @@ export function el(tag, props = {}, ...children) {
 export const button = (text, onclick, props = {}) => el("button", { type: "button", text, onclick, ...props });
 
 const gib = 1073741824;
-const decimals = (value, digits) => value.toLocaleString(undefined, { maximumFractionDigits: digits });
-export const bytes = (value) => `${decimals(value / gib, 2)} GiB`;
+const decimals = (value, digits, locale) => value.toLocaleString(locale, { maximumFractionDigits: digits });
+export const bytes = (value, locale) => `${decimals(value / gib, 2, locale)} GiB`;
 export const cores = (value) => {
   const count = decimals(value, 1);
   return `${count} CPU ${count === "1" ? "core" : "cores"}`;
 };
+/** The over-headroom notice: the controller's template with its numbers formatted as the job rows format theirs. */
+export function overHeadroomText(scheduler, locale) {
+  const template = scheduler?.overHeadroomText ?? "";
+  const values = scheduler?.overHeadroomValues;
+  if (!values) return template;
+  const percent = (share) => share.toLocaleString(locale, { style: "percent", maximumFractionDigits: 0 });
+  const filled = { memoryFree: bytes(values.memoryFreeBytes, locale), memoryFreeShare: percent(values.memoryFreeShare), cpuIdleShare: percent(values.cpuIdleShare) };
+  return template.replace(/\{(memoryFree|memoryFreeShare|cpuIdleShare)\}/g, (_, name) => filled[name]);
+}
 // An operator's minimum is exact, so a tiny one is not rounded away.
 export const memoryMinimum = (value) => value === null ? "automatic" : value < 1048576 ? `${value.toLocaleString()} bytes` : value < gib ? `${decimals(value / 1048576, 2)} MiB` : bytes(value);
 export const cpuMinimum = (value) => value === null ? "automatic" : `${value} CPU ${value === 1 ? "core" : "cores"}`;

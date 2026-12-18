@@ -506,7 +506,12 @@
       }
     ],
     "overHeadroom": "memory",
-    "overHeadroomText": "Over headroom: 2 queue jobs are running and 1.2 GiB of memory is free (7%), less than your 10% headroom. The jobs your limit guarantees keep running; no extra job starts until it clears.",
+    "overHeadroomText": "Over headroom: 2 queue jobs are running and {memoryFree} of memory is free ({memoryFreeShare}), less than your 10% headroom. The jobs your limit guarantees keep running; no extra job starts until it clears.",
+    "overHeadroomValues": {
+      "cpuIdleShare": 0.6875,
+      "memoryFreeBytes": 1288490188,
+      "memoryFreeShare": 0.07499999995343387
+    },
     "reason": "Fixture resource controller",
     "summary": "Adaptive · Resource monitoring active",
     "updatedAt": "2026-10-19T10:00:00Z"

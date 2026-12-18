@@ -2,6 +2,10 @@ package policy
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -312,8 +316,12 @@ func TestSchedulerNotesAndOverHeadroomText(t *testing.T) {
 		{"not over", wire.Scheduler{Host: host("1", "1", "1", "0")}, 1, ""},
 		{"no host", wire.Scheduler{FloorOverHeadroom: true}, 1, ""},
 	} {
-		if got := OverHeadroomText(test.scheduler, test.running, settings); got != test.want {
+		template, values := OverHeadroomText(test.scheduler, test.running, settings)
+		if got := render(template, values); got != test.want {
 			t.Errorf("%s: %q, want %q", test.name, got, test.want)
+		}
+		if (test.want == "") != (values == nil) {
+			t.Errorf("%s: values %+v", test.name, values)
 		}
 	}
 	brake := &wire.Brake{Engaged: true, Reason: "Swapping"}
@@ -350,5 +358,25 @@ func TestHeadroomForTheMeters(t *testing.T) {
 	Apply(&snapshot, settings, time.Now())
 	if snapshot.Scheduler.Headroom != nil || !ValidMode("fixed") || ValidMode("turbo") {
 		t.Error("an unmeasured host has none, and only the offered modes are valid")
+	}
+}
+
+// render fills the template the way an English shell does; each real shell formats with its own locale.
+func render(template string, values *wire.OverHeadroomValues) string {
+	if values == nil {
+		return template
+	}
+	gib := strconv.FormatFloat(math.Round(float64(values.MemoryFreeBytes)/(1<<30)*100)/100, 'f', -1, 64) + " GiB"
+	percent := func(share float64) string { return fmt.Sprintf("%d%%", int(math.Round(share*100))) }
+	return strings.NewReplacer("{memoryFree}", gib, "{memoryFreeShare}", percent(values.MemoryFreeShare), "{cpuIdleShare}", percent(values.CPUIdleShare)).Replace(template)
+}
+
+func TestOverHeadroomValuesStayRaw(t *testing.T) {
+	scheduler := wire.Scheduler{FloorOverHeadroom: true, OverHeadroom: "both",
+		Host: &wire.Host{TotalMemoryBytes: json.Number("17179869184"), AvailableMemoryBytes: json.Number("1610612736"), CPUCores: json.Number("8"), CPUBusyCores: json.Number("6")}}
+	template, values := OverHeadroomText(scheduler, 2, wire.Settings{HeadroomMemory: 10, HeadroomCPU: 10})
+	if values.MemoryFreeBytes != 1610612736 || values.MemoryFreeShare != 0.09375 || values.CPUIdleShare != 0.25 ||
+		strings.Count(template, "{memoryFree}") != 1 || strings.Count(template, "{memoryFreeShare}") != 1 || strings.Count(template, "{cpuIdleShare}") != 1 {
+		t.Errorf("%q %+v", template, values)
 	}
 }

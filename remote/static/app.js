@@ -1,6 +1,6 @@
 import { setupProfiles } from "./profiles.js";
 import { snapshotSchema, csrfSchema, resultSchema, errorSchema, logSchema, settingsSchema, adviceSchema, queueActionsSchema, waiting, running } from "./schema.mjs";
-import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, toneClass, moreWaitingText, topAppText, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
+import { byId, el, button, bytes, cores, cpuLoad, plural, capitalized, dateTime, toneClass, overHeadroomText, moreWaitingText, topAppText, durationText, chip, card, emptyState, facts, confirmSheet } from "./ui.js";
 
 const POLL_MS = 5000;
 const STALE_MS = 20000;
@@ -434,7 +434,7 @@ function adviceCard() {
 
 function renderSystem() {
   const scheduler = state.snapshot?.scheduler;
-  const over = state.snapshot?.scheduler?.overHeadroomText ?? "";
+  const over = overHeadroomText(state.snapshot?.scheduler);
   byId("system-error").textContent = state.extrasError;
   byId("system-error").hidden = !state.extrasError;
   byId("system-content").replaceChildren(...(scheduler ? [
@@ -457,7 +457,7 @@ function renderSettings(disabled) {
   for (const key of ["memory", "cpu"]) { byId(`headroom-${key}`).min = String(range?.min ?? ""); byId(`headroom-${key}`).max = String(range?.max ?? ""); }
   byId("headroom-range").textContent = range?.text ?? "";
   byId("headroom-save").disabled = disabled || !state.settings;
-  const over = state.snapshot?.scheduler?.overHeadroomText ?? "";
+  const over = overHeadroomText(state.snapshot?.scheduler);
   byId("settings-over").hidden = !over;
   byId("settings-over").textContent = over;
 }

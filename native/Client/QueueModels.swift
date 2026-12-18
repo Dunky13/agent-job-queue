@@ -187,8 +187,10 @@ struct QueueScheduler: Codable, Sendable, Equatable {
     var overHeadroom: OverHeadroom? = nil
     /// What the Queue header and the panel add to the status pill, as the controller words them.
     var notes: [SchedulerNote] = []
-    /// The over-headroom notice in numbers; nil while the floor leaves the headroom free.
+    /// The over-headroom notice as the controller words it, with placeholders for its numbers; nil while the
+    /// floor leaves the headroom free. `overHeadroomNotice()` fills them.
     var overHeadroomText: String? = nil
+    var overHeadroomValues: OverHeadroomValues? = nil
     /// What the capacity meters mark as kept free; nil while the host is unmeasured.
     var headroom: SchedulerHeadroom? = nil
     /// The mode and whether the resource monitoring is active.
@@ -197,7 +199,7 @@ struct QueueScheduler: Codable, Sendable, Equatable {
         // Acquisition timestamps do not change the rendered dashboard.
         lhs.mode == rhs.mode && lhs.available == rhs.available && lhs.reason == rhs.reason && lhs.host == rhs.host
             && lhs.brake == rhs.brake && lhs.floorOverHeadroom == rhs.floorOverHeadroom && lhs.overHeadroom == rhs.overHeadroom
-            && lhs.hogs == rhs.hogs && lhs.notes == rhs.notes && lhs.headroom == rhs.headroom && lhs.overHeadroomText == rhs.overHeadroomText && lhs.summary == rhs.summary
+            && lhs.hogs == rhs.hogs && lhs.notes == rhs.notes && lhs.headroom == rhs.headroom && lhs.overHeadroomText == rhs.overHeadroomText && lhs.overHeadroomValues == rhs.overHeadroomValues && lhs.summary == rhs.summary
     }
 }
 
@@ -240,6 +242,27 @@ struct QueueActionResult: Codable, Sendable { let message: String }
 struct QueueBrake: Codable, Sendable, Equatable {
     let engaged: Bool
     let reason: String
+}
+
+struct OverHeadroomValues: Codable, Sendable, Equatable {
+    let cpuIdleShare: Double
+    let memoryFreeBytes: Int64
+    let memoryFreeShare: Double
+}
+
+extension QueueScheduler {
+    /// The over-headroom notice with its numbers formatted as the job rows format theirs.
+    func overHeadroomNotice(locale: Locale = .current) -> String? {
+        guard let template = overHeadroomText else { return nil }
+        guard let values = overHeadroomValues else { return template }
+        func percent(_ share: Double) -> String {
+            share.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .toNearestOrAwayFromZero).locale(locale))
+        }
+        return template
+            .replacingOccurrences(of: "{memoryFree}", with: resourceBytes(values.memoryFreeBytes, locale: locale))
+            .replacingOccurrences(of: "{memoryFreeShare}", with: percent(values.memoryFreeShare))
+            .replacingOccurrences(of: "{cpuIdleShare}", with: percent(values.cpuIdleShare))
+    }
 }
 
 struct SchedulerHeadroom: Codable, Sendable, Equatable {
@@ -323,8 +346,8 @@ struct JobResources: Codable, Sendable, Equatable {
 }
 
 // Halves round away from zero, as the dashboard's toLocaleString does, so 1.25 reads 1.3 on both.
-func resourceBytes(_ value: Int64) -> String {
-    "\((Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)).rounded(rule: .toNearestOrAwayFromZero))) GiB"
+func resourceBytes(_ value: Int64, locale: Locale = .current) -> String {
+    "\((Double(value) / 1_073_741_824).formatted(.number.precision(.fractionLength(0...2)).rounded(rule: .toNearestOrAwayFromZero).locale(locale))) GiB"
 }
 func resourceCores(_ value: Double) -> String {
     let count = value.formatted(.number.precision(.fractionLength(0...1)).rounded(rule: .toNearestOrAwayFromZero))

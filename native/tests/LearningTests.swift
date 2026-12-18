@@ -214,6 +214,13 @@ private func checkSharedCopy(_ check: (Bool, String) throws -> Void) throws {
         let shown = pointed(topAppText(ResourceHog(category: "other", cpuCores: 0, memoryBytes: example.memoryBytes, name: example.name, processes: 1)))
         try check(shown == example.text, "Shared top app caption: \(shown) is \(example.text)")
     }
+    // The controller words the notice and publishes its numbers raw; the app formats them with the locale it formats job rows with.
+    let template = "Over headroom: 2 queue jobs are running and {memoryFree} of memory is free ({memoryFreeShare}), and {cpuIdleShare} of the CPU is idle."
+    let over = QueueScheduler(mode: .adaptive, available: true, reason: "", updatedAt: nil, host: nil, overHeadroomText: template,
+        overHeadroomValues: OverHeadroomValues(cpuIdleShare: 0.25, memoryFreeBytes: 1_610_612_736, memoryFreeShare: 0.09375))
+    try check(over.overHeadroomNotice(locale: Locale(identifier: "en_US")) == "Over headroom: 2 queue jobs are running and 1.5 GiB of memory is free (9%), and 25% of the CPU is idle."
+        && over.overHeadroomNotice(locale: Locale(identifier: "nl_NL")) == "Over headroom: 2 queue jobs are running and 1,5 GiB of memory is free (9%), and 25% of the CPU is idle.",
+        "The over-headroom notice formats its numbers in the viewer's locale")
     // The hint is the controller's; the app shows it only while it is about the limit the queue has now.
     func advised(_ hint: String, limit: Int?) -> QueueAdvice {
         QueueAdvice(action: .raise, limit: limit, otherAppsPressure: false, reason: "",

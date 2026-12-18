@@ -387,12 +387,6 @@ const (
 	pausedText          = "Queue paused. Waiting jobs will not start automatically."
 )
 
-func gibText(bytes int64) string {
-	return strconvFloat(math.Round(float64(bytes)/(1<<30)*100)/100) + " GiB"
-}
-
-func percentText(share float64) string { return fmt.Sprintf("%d%%", int(math.Round(share*100))) }
-
 // notes are what the status pill adds: the floor running over the headroom,
 // and, in adaptive mode, the swap brake holding back extra jobs.
 func notes(scheduler wire.Scheduler) []wire.Note {
@@ -406,12 +400,14 @@ func notes(scheduler wire.Scheduler) []wire.Note {
 	return result
 }
 
-// OverHeadroomText is the over-headroom notice in numbers, for the resource the
-// controller says is over; empty while the floor leaves the headroom free.
-func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Settings) string {
+// OverHeadroomText is the over-headroom notice for the resource the controller
+// says is over, as a template: {memoryFree}, {memoryFreeShare} and
+// {cpuIdleShare} stand for the numbers in the values, which each shell formats
+// with its own locale. Both are empty while the floor leaves the headroom free.
+func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Settings) (string, *wire.OverHeadroomValues) {
 	host := scheduler.Host
 	if !scheduler.FloorOverHeadroom || host == nil {
-		return ""
+		return "", nil
 	}
 	number := func(value json.Number) float64 { result, _ := value.Float64(); return result }
 	total, available := math.Max(number(host.TotalMemoryBytes), 1), number(host.AvailableMemoryBytes)
@@ -421,14 +417,14 @@ func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Setti
 	if running == 1 {
 		jobs = "1 queue job is"
 	}
-	memory := fmt.Sprintf("%s of memory is free (%s)", gibText(int64(available)), percentText(available/total))
+	memory := "{memoryFree} of memory is free ({memoryFreeShare})"
 	// The controller keeps at least 1 GiB free, more than a small headroom on a small Mac.
 	if total*float64(settings.HeadroomMemory)/100 < MinMemoryHeadroomBytes {
 		memory += ", less than the 1 GiB minimum headroom"
 	} else {
 		memory += fmt.Sprintf(", less than your %d%% headroom", settings.HeadroomMemory)
 	}
-	cpu := fmt.Sprintf("%s of the CPU is idle, less than your %d%% headroom", percentText(idle), settings.HeadroomCPU)
+	cpu := fmt.Sprintf("{cpuIdleShare} of the CPU is idle, less than your %d%% headroom", settings.HeadroomCPU)
 	state := "less than your headroom is free"
 	switch scheduler.OverHeadroom {
 	case "memory":
@@ -438,7 +434,8 @@ func OverHeadroomText(scheduler wire.Scheduler, running int, settings wire.Setti
 	case "both":
 		state = memory + ", and " + cpu
 	}
-	return fmt.Sprintf("Over headroom: %s running and %s. The jobs your limit guarantees keep running; no extra job starts until it clears.", jobs, state)
+	text := fmt.Sprintf("Over headroom: %s running and %s. The jobs your limit guarantees keep running; no extra job starts until it clears.", jobs, state)
+	return text, &wire.OverHeadroomValues{CPUIdleShare: idle, MemoryFreeBytes: int64(available), MemoryFreeShare: available / total}
 }
 
 // headroom is what the capacity meters mark as kept free.
@@ -479,7 +476,7 @@ func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 	queue.Actions = QueueActions(*queue, snapshot.Scheduler)
 	if scheduler := snapshot.Scheduler; scheduler != nil {
 		scheduler.Notes = notes(*scheduler)
-		scheduler.OverHeadroomText = OverHeadroomText(*scheduler, queue.Running, settings)
+		scheduler.OverHeadroomText, scheduler.OverHeadroomValues = OverHeadroomText(*scheduler, queue.Running, settings)
 		scheduler.Headroom = nil
 		if scheduler.Host != nil {
 			scheduler.Headroom = headroom(scheduler.Host, settings)

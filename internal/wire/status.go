@@ -181,12 +181,23 @@ type Scheduler struct {
 	// Notes are what the status pill adds: the floor over the headroom and the
 	// swap brake. OverHeadroomText says it in numbers; Summary is the mode and
 	// whether the resource monitoring is active.
-	Notes            []Note  `json:"notes"`
-	OverHeadroom     string  `json:"overHeadroom,omitempty"`
-	OverHeadroomText string  `json:"overHeadroomText,omitempty"`
-	Reason           string  `json:"reason"`
-	Summary          string  `json:"summary"`
-	UpdatedAt        *string `json:"updatedAt"`
+	Notes            []Note `json:"notes"`
+	OverHeadroom     string `json:"overHeadroom,omitempty"`
+	OverHeadroomText string `json:"overHeadroomText,omitempty"`
+	// OverHeadroomValues are the numbers the OverHeadroomText template names.
+	OverHeadroomValues *OverHeadroomValues `json:"overHeadroomValues,omitempty"`
+	Reason             string              `json:"reason"`
+	Summary            string              `json:"summary"`
+	UpdatedAt          *string             `json:"updatedAt"`
+}
+
+// OverHeadroomValues fills the placeholders of the over-headroom notice:
+// {memoryFree} (bytes), {memoryFreeShare} and {cpuIdleShare} (0 to 1). A shell
+// formats them with the locale it formats its job rows with.
+type OverHeadroomValues struct {
+	CPUIdleShare    float64 `json:"cpuIdleShare"`
+	MemoryFreeBytes int64   `json:"memoryFreeBytes"`
+	MemoryFreeShare float64 `json:"memoryFreeShare"`
 }
 
 // Headroom is the share of memory and CPU kept free, as the meters mark it. The

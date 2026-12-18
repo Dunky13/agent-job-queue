@@ -11,7 +11,7 @@ struct SystemSection: View {
         PageScroll {
             if let scheduler = store.snapshot?.scheduler {
                 resources(scheduler)
-                if let text = scheduler.overHeadroomText {
+                if let text = scheduler.overHeadroomNotice() {
                     NoticeLine(text: text, link: ("Lower the limit or the headroom in Scheduling", openScheduling))
                 }
                 hogs(scheduler.hogs)

@@ -158,7 +158,7 @@ struct SchedulingSettings: View {
                 }
                 caption("Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. \(store.settings?.range.text ?? "")".trimmingCharacters(in: .whitespaces))
             }
-            if let text = queue.snapshot?.scheduler?.overHeadroomText {
+            if let text = queue.snapshot?.scheduler?.overHeadroomNotice() {
                 NoticeLine(text: text)
             }
             if let error = store.error { NoticeLine(text: error) }
