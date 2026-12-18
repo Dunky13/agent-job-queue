@@ -37,8 +37,9 @@ func TestMain(m *testing.M) {
 	case "stubborn":
 		workerMain(true)
 	case "sleeper":
-		// A leftover from a test that could not clean up ends on its own.
-		time.Sleep(2 * time.Minute)
+		// It lives as long as the process that holds the write end of its stdin, so no test leaves it behind.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	case "ctrlbreak":
 		pid, _ := strconv.Atoi(os.Args[1])
 		if err := SendCtrlBreak(pid); err != nil {
@@ -61,6 +62,9 @@ func TestMain(m *testing.M) {
 	os.Exit(0)
 }
 
+// heldOpen is the write end of the escaped child's stdin, kept reachable so it closes only when the worker dies.
+var heldOpen io.WriteCloser
+
 // workerMain is a queue worker: it joins its own named Job Object, then waits for a break.
 func workerMain(stubborn bool) {
 	if os.Getenv("WINPROC_FAIL_ASSIGN") != "" {
@@ -80,7 +84,9 @@ func workerMain(stubborn bool) {
 	escaped := exec.Command(os.Args[0])
 	escaped.Env = environment("sleeper")
 	escaped.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_BREAKAWAY_FROM_JOB}
-	if err = escaped.Start(); err != nil {
+	var err2 error
+	heldOpen, err2 = escaped.StdinPipe()
+	if err = errors.Join(err2, escaped.Start()); err != nil {
 		fmt.Printf("worker %d breakaway-failed %q\n", os.Getpid(), err.Error())
 	} else {
 		fmt.Printf("worker %d breakaway-ok %d\n", os.Getpid(), escaped.Process.Pid)
