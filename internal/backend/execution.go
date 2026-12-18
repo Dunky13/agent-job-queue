@@ -686,6 +686,12 @@ func RunInLaneOnDrain(g *Gate, argv []string, label, lane, onDrain string) (code
 		if code, done, err := applyDrainPolicy(g, onDrain, argv, lane, until, signals); done || err != nil {
 			return code, err
 		}
+		// The drain ended and no job exists yet: a probe skipped at entry runs now, and may re-execute.
+		if g.lateProbe != nil {
+			if err = g.lateProbe(); err != nil {
+				return 125, err
+			}
+		}
 	}
 	// A paused queue passes a default-lane command through; a lane keeps its exclusion.
 	passThrough := func(err error) bool { return errors.Is(err, errQueuePaused) && lane == "" }

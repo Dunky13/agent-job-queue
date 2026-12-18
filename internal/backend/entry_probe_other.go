@@ -9,3 +9,6 @@ import "errors"
 func (g *Gate) findDaemonImage() (daemonImage, error) { return daemonImage{}, errors.ErrUnsupported }
 
 func reexecInto(daemonImage, []string) error { return errors.ErrUnsupported }
+
+// daemonLockHeld is only asked on Linux, where runEntryProbe runs; elsewhere a daemon may always be running.
+func daemonLockHeld(*Gate) bool { return true }

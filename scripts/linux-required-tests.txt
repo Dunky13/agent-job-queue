@@ -1,5 +1,5 @@
 # Tests that exist only on Linux (build tags). scripts/check-linux-tests.sh fails when one is no
-# longer listed, so a tag change cannot drop it silently. Format: package, tab, test name.
+# longer compiled in, so a tag change cannot drop it silently. Format: package, tab, test name.
 ./internal/backend	TestTakeReexecMarker
 ./internal/backend	TestEntryProbeDecisions
 ./internal/backend	TestEntryProbeFailsClosed
@@ -15,3 +15,5 @@
 ./internal/backend	TestReleaseBuildIgnoresTheTestOnlyHomeOverride
 ./internal/lifeline	TestHelperDiesWithItsStartingThread
 ./internal/selfexec	TestChildKeepsArgvZeroAndNamesItself
+./internal/backend	TestDaemonlessCommandsFailClosedWhileALockHolderIsUnreachable
+./internal/backend	TestRunWaitingOutADrainProbesBeforeSubmitting

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -72,34 +71,15 @@ func (g *Gate) runsWithoutDaemon(command string, rest []string) bool {
 	case "drain": // writes drain.json itself; only the cancel flags and --wait ask the daemon
 		options, err := parseDrainArguments(rest)
 		documented = err != nil || !(options.wait || options.cancelQueued || options.cancelRunning)
-	case "undrain": // --force and --keep-paused remove the drain without resuming the queue
-		documented = containsString(rest, "--force") || containsString(rest, "--keep-paused")
-	case "run": // the --on-drain wait, fail and direct paths never reach the daemon
+	case "undrain": // --force and --keep-paused remove the drain without resuming the queue; so does an expired, absent or invalid drain file, which only this file is touched for
+		_, draining, _ := drainUntil(g)
+		documented = containsString(rest, "--force") || containsString(rest, "--keep-paused") || !draining
+	case "run": // a drain makes the caller wait, fail or run directly before any request; a waiter probes again when the drain ends (lateProbe)
 		documented = drainHolds(g)
 	case "status", "logs": // read-only, and agent-remote serve runs them while the daemon is down
 		documented = true
 	}
 	return documented && !daemonLockHeld(g)
-}
-
-// daemonLockHeld reports whether a daemon may be running. It fails closed: a lock
-// file it cannot open or test counts as held.
-func daemonLockHeld(g *Gate) bool {
-	path := filepath.Join(g.State, "queue-daemon.lock")
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	file, err := openPrivate(path, openLockFile)
-	if err != nil {
-		return true
-	}
-	defer file.Close()
-	unlock, _, err := tryLock(file)
-	if err != nil {
-		return true
-	}
-	unlock()
-	return false
 }
 
 // daemonImage is the daemon's running executable, opened through its /proc entry.
@@ -141,6 +121,18 @@ func runEntryProbe(command string, skip func() bool, own int, marked bool, marke
 // entryProbe is runEntryProbe against the real daemon.
 // rest is the command's own arguments; args is what a re-executed image receives.
 func (g *Gate) entryProbe(command string, rest []string, own int, marked bool, marker int, args []string) error {
-	skip := func() bool { return g.runsWithoutDaemon(command, rest) }
+	skip := func() bool {
+		if !g.runsWithoutDaemon(command, rest) {
+			return false
+		}
+		if command == "run" {
+			// A run that waits out a drain without a daemon submits afterwards, to whatever
+			// daemon is back by then, so it probes before its first request.
+			g.lateProbe = func() error {
+				return runEntryProbe(command, func() bool { return false }, own, marked, marker, args, g.findDaemonImage, reexecInto)
+			}
+		}
+		return true
+	}
 	return runEntryProbe(command, skip, own, marked, marker, args, g.findDaemonImage, reexecInto)
 }

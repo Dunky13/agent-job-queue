@@ -325,3 +325,75 @@ func TestDaemonlessCommandsRunPromptlyWithoutADaemon(t *testing.T) {
 		t.Fatalf("undrain --force needs no daemon: %v %s", err, out)
 	}
 }
+
+// TestDaemonlessCommandsFailClosedWhileALockHolderIsUnreachable: a process holds
+// the daemon lock but serves no socket, so a tracked CLI cannot exempt drain.
+func TestDaemonlessCommandsFailClosedWhileALockHolderIsUnreachable(t *testing.T) {
+	image := builtImage(t, 400)
+	root, err := os.MkdirTemp("/tmp", "queue-go-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	state := filepath.Join(root, "state")
+	if err = os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(state, "queue-daemon.lock")
+	if err = os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder := exec.Command("flock", "-x", lock, "sleep", "300")
+	if err = holder.Start(); err != nil {
+		t.Skipf("flock (util-linux) is needed to hold the lock: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Process.Kill(); _ = holder.Wait() })
+	until := func() bool {
+		busy, err := installInspectLock(state, "queue-daemon.lock")
+		return err == nil && busy
+	}
+	fixtureUntil(t, 10*time.Second, until)
+	command := exec.Command(image, "drain")
+	command.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"), "AGENT_HEAVY_STATE=" + state,
+		"AGENT_HEAVY_CONFIG=" + filepath.Join(root, "config.yml"), "AGENT_HEAVY_LEGACY_SLOT=" + filepath.Join(root, "slot")}
+	out, err := command.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 125 || !strings.Contains(string(out), "cannot be checked") {
+		t.Fatalf("an unreachable lock holder must fail the probe closed: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(state, "drain.json")); err == nil {
+		t.Fatal("drain wrote its file before the probe passed")
+	}
+}
+
+// TestRunWaitingOutADrainProbesBeforeSubmitting: a tracked run that waits out a
+// drain with no daemon must not submit to an older daemon that came back first.
+func TestRunWaitingOutADrainProbesBeforeSubmitting(t *testing.T) {
+	oldImage, newImage := builtImage(t, 400), builtImage(t, 500)
+	f, installed := imageFixture(t, oldImage)
+	oldCopy := filepath.Join(f.root, "bin", "agent-heavy-old")
+	copyImage(t, oldImage, oldCopy)
+	installImage(t, newImage, installed)
+
+	f.cli("drain").wait(t, 0)
+	f.stopDaemon()
+	waiting := f.launch("/bin/sh", "-c", `echo ran >> runs; : > started; while [ ! -f release ]; do sleep .05; done`)
+	waiting.stderrHas(t, "draining")
+	waiting.stillRunning(t)
+
+	// The older daemon returns first, and the drain is lifted.
+	f.executable = oldCopy
+	queueRestartFixture(t, f)
+	f.executable = installed
+	f.cli("undrain").wait(t, 0)
+	fixtureUntil(t, 20*time.Second, func() bool { return f.fileExists("started") })
+	if !strings.Contains(readProc(t, waiting.command.Process.Pid, "cmdline"), "--reexec-build=400") {
+		t.Fatalf("the waiting run submitted as the newer build: %q", readProc(t, waiting.command.Process.Pid, "cmdline"))
+	}
+	if err := os.WriteFile(filepath.Join(f.root, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waiting.wait(t, 0)
+	if runs := strings.Fields(readFile(t, filepath.Join(f.root, "runs"))); len(runs) != 1 {
+		t.Fatalf("the job ran %d times", len(runs))
+	}
+}

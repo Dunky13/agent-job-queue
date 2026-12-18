@@ -293,7 +293,7 @@ func TestDaemonlessCommandsProceedOnlyWithoutADaemonLock(t *testing.T) {
 	commands := []command{
 		{"drain", nil, true}, {"drain", []string{"--for=1h"}, true},
 		{"drain", []string{"--wait"}, false}, {"drain", []string{"--cancel-queued"}, false}, {"drain", []string{"--cancel-running"}, false},
-		{"undrain", nil, false}, {"undrain", []string{"--force"}, true}, {"undrain", []string{"--keep-paused"}, true},
+		{"undrain", nil, true}, {"undrain", []string{"--force"}, true}, {"undrain", []string{"--keep-paused"}, true},
 		{"status", nil, true}, {"logs", []string{"3"}, true},
 		{"pause", nil, false}, {"run", []string{"--", "true"}, false},
 	}
@@ -308,6 +308,16 @@ func TestDaemonlessCommandsProceedOnlyWithoutADaemonLock(t *testing.T) {
 	check(true)
 	f.stopDaemon()
 	check(false)
+	// Plain undrain needs the daemon once an active drain has to be lifted.
+	if err := WritePrivate(drainPath(g), Object{"until": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if g.runsWithoutDaemon("undrain", nil) {
+		t.Error("undrain with an active drain resumes the queue and must be probed")
+	}
+	if err := os.Remove(drainPath(g)); err != nil {
+		t.Fatal(err)
+	}
 	// run joins the set only while a drain is active.
 	if err := WritePrivate(drainPath(g), Object{"until": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)

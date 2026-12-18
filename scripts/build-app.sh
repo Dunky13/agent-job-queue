@@ -16,7 +16,8 @@ trap 'rm -rf "$work"' EXIT
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 (cd "$root" && go run -p 2 ./cmd/queue-build-info --version "$version" --output "$work/build-info.json")
 bundle_build=$(cd "$root" && go run -p 2 ./cmd/queue-build-info --version "$version" --field build)
-# The value is linked into every binary below: a decimal number, 0 for an untracked build.
+# The value is linked into every binary below: a decimal number. 0 is accepted for an untracked local
+# build (an untracked Linux CLI never probes), which CI and releases never produce.
 [[ $bundle_build =~ ^(0|[1-9][0-9]*)$ ]] || { printf 'Invalid build number: %s\n' "$bundle_build" >&2; exit 1; }
 app="$work/Agent Queue.app"
 source_dir="$app/Contents/Resources/payload/source"

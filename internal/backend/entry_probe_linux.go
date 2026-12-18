@@ -197,3 +197,10 @@ func reexecInto(image daemonImage, args []string) error {
 	argv := append([]string{os.Args[0], reexecFlag + strconv.Itoa(image.build)}, args...)
 	return syscall.Exec("/proc/self/fd/"+strconv.Itoa(int(image.exe.Fd())), argv, os.Environ())
 }
+
+// daemonLockHeld reports whether a daemon may be running, without creating or
+// changing the lock file. It fails closed: a lock it cannot inspect counts as held.
+func daemonLockHeld(g *Gate) bool {
+	busy, err := installInspectLock(g.State, "queue-daemon.lock")
+	return err != nil || busy
+}

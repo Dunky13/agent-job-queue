@@ -265,6 +265,7 @@ type Gate struct {
 	// both resolved once in NewGate. Empty means unknown: no build, <State>/run.
 	Data, SocketDir, socketFor     string
 	ControlDeadline                time.Time
+	lateProbe                      func() error // the entry probe a run skipped, for after its drain wait
 	controlContext                 context.Context
 	queueControl                   func(string, Object) (Object, error)
 	DescriptionCache, ProjectCache map[string]Object
