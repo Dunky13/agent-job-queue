@@ -35,7 +35,7 @@ internal sealed class QueuePage : UserControl
     private readonly Grid summary = new() { ColumnSpacing = Ui.Space(3) };
     private readonly TextBlock statusWord = Ui.Text("");
     private readonly TextBlock activeText = Ui.Secondary("", caption: false);
-    private readonly Button resume;
+    private readonly Button resume, refresh;
     private readonly TextBlock resumeReason = Ui.Secondary("");
     private readonly InfoBar pausedBar = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar drainBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
@@ -65,7 +65,7 @@ internal sealed class QueuePage : UserControl
             Apply();
         };
 
-        var refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh the queue");
+        refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh the queue");
         refresh.Click += (_, _) => Fault.Run(monitor.RefreshAsync);
         connecting.Children.Add(connectingTitle);
         connecting.Children.Add(Ui.Secondary("Use Refresh to reconnect to agent-heavy.", caption: false));
@@ -115,10 +115,9 @@ internal sealed class QueuePage : UserControl
     public int Loads { get; private set; }
     public bool IsListening => listening;
     public int RenderedRows => running.Items.Count + waiting.Items.Count + finished.Items.Count;
+    public bool ElapsedTimerRunning => elapsed.IsEnabled;
     public bool ShowsError => monitor.Error is not null || (notice.IsOpen && notice.Severity == InfoBarSeverity.Error);
 
-    // The elapsed-time timer runs only while the page is on screen and the window is showing: Hide() to the tray
-    // raises no Unloaded, so the window's visibility is what stops it.
     private sealed record FocusMemory(int Id, int[] Neighbours);
 
     private static JobRowView? RowContaining(DependencyObject? element)
@@ -142,23 +141,40 @@ internal sealed class QueuePage : UserControl
         return new FocusMemory(row.Job.Id, [.. near]);
     }
 
-    // After a change the acted-on job's row may have moved, been replaced in another section or gone; the keyboard goes
-    // to it wherever it is, else to its neighbour, so it never falls to the window.
+    // After a change the acted-on job's row may have moved, been replaced in another section or gone. When the keyboard is
+    // still in that job's row, or has fallen to the window, it goes to the job's row wherever it is, else to a neighbour,
+    // else to the page's first control, so it never stays lost. When the operator has moved on to something else it is left
+    // alone.
     private bool RestoreFocus(FocusMemory? memory)
     {
-        if (memory is null) return false;
+        if (memory is null || XamlRoot is null) return false;
+        var current = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        var inRow = RowContaining(current);
+        var movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
+        if (movedOn) return false;
         foreach (var id in new[] { memory.Id }.Concat(memory.Neighbours))
         {
-            foreach (var row in rows.Values.Where(r => r.Job.Id == id))
+            foreach (var candidate in rows.Values.Where(r => r.Job.Id == id))
             {
-                if (row.FocusFirstButton()) return true;
+                if (candidate.FocusFirstButton()) return true;
             }
+        }
+        return refresh.Focus(FocusState.Programmatic);
+    }
+
+    private bool IsInsidePage(DependencyObject element)
+    {
+        for (var node = element; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, body)) return true;
         }
         return false;
     }
 
     private bool FocusIsIn(JobRowView row) => XamlRoot is not null && ReferenceEquals(RowContaining(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject), row);
 
+    // The elapsed-time timer runs only while the page is on screen and the window is showing: Hide() to the tray
+    // raises no Unloaded, so the window's visibility is what stops it.
     private void UpdateElapsedTimer()
     {
         if (listening && monitor.WindowVisible) elapsed.Start();
@@ -421,7 +437,8 @@ internal sealed class QueuePage : UserControl
         static bool Consistent(SectionView section) => section.Rows.Children.Cast<UIElement>().SequenceEqual(section.Items);
 
         // 1. swap the two waiting jobs, with the keyboard on the first
-        var focusAcquired = firstRow.FocusFirstButton();
+        // The row that moves is the second one (the first stays put while the other is taken out and put back).
+        var focusAcquired = secondRow.FocusFirstButton();
         var memory = CaptureFocus();
         var (a, b) = (waitingNodes[0]!, waitingNodes[1]!);
         var (positionA, positionB) = (a["queuePosition"]?.DeepClone(), b["queuePosition"]?.DeepClone());
@@ -436,7 +453,7 @@ internal sealed class QueuePage : UserControl
         RestoreFocus(memory);
         var swapped = Ids(waiting).SequenceEqual([secondId, firstId]) && ReferenceEquals(rows[(JobList.Waiting, firstId)], firstRow)
             && ReferenceEquals(rows[(JobList.Waiting, secondId)], secondRow) && Consistent(waiting);
-        var keptOnSwap = focusAcquired && memory is not null && FocusIsIn(firstRow);
+        var keptOnSwap = focusAcquired && memory is not null && FocusIsIn(secondRow);
 
         // 2. promote the job now first to Running, with the keyboard on it
         var promotedAcquired = secondRow.FocusFirstButton();
@@ -461,6 +478,31 @@ internal sealed class QueuePage : UserControl
         var restored = RenderedRows == monitor.Latest!.Jobs.Count && Consistent(running) && Consistent(waiting) && Consistent(finished);
         var names = string.Join("|", rows.Values.Select(r => r.AccessibleName));
         return (swapped, promoted, removed, restored, names, keptOnSwap, keptOnPromote);
+    }
+
+    /// <summary>
+    /// The launch check's proof of the real change path: Run next is sent through <see cref="ChangeAsync"/> against the
+    /// recorded backend, with the keyboard on that button. It must answer with the backend's sentence and leave the keyboard
+    /// in the job's row; deleting the restore step from <c>ChangeAsync</c> fails this.
+    /// </summary>
+    internal async Task<(bool Acquired, bool NoticeShown, bool FocusKept)> ProveChangeAsync()
+    {
+        var job = monitor.Latest!.Jobs.First(j => j.List == JobList.Waiting && j.Actions.Next.Visible);
+        var row = rows[(JobList.Waiting, job.Id)];
+        var acquired = row.FocusFirstButton();
+        notice.IsOpen = false;
+        await ChangeAsync(QueueCommand.JobAction("next", job.Id), job.Actions.Next, false, job);
+        return (acquired, notice.IsOpen && notice.Message.Length > 0, FocusIsIn(rows[(JobList.Waiting, job.Id)]));
+    }
+
+    /// <summary>Hides the window as closing it does, and says whether the elapsed timer stopped; then shows it and says whether it ran again.</summary>
+    internal (bool StoppedWhenHidden, bool RunningWhenShown) ProveHiddenTimer(Action hide, Action show)
+    {
+        var shown = elapsed.IsEnabled;
+        hide();
+        var stopped = !elapsed.IsEnabled;
+        show();
+        return (shown && stopped, elapsed.IsEnabled);
     }
 
     private int elapsedTicks, elapsedPhase, elapsedProofStartTicks;

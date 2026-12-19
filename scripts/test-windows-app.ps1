@@ -46,7 +46,7 @@ function Save-Screen([string]$Name) {
   } finally { $bitmap.Dispose() }
 }
 
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false) {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '') {
   $report = Join-Path $Output "$Name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
   $process = Start-Process -FilePath $exe -ArgumentList (@('--status-fixture', $fixture, '--smoke-report', $report, '--fixed-now', $fixedNow) + $Arguments) -PassThru
@@ -70,6 +70,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq 3) 'the Queue page did not read the fixture.'
     Assert-That ($result.renderedRows -eq 3) "the Queue page drew $($result.renderedRows) job rows, expected 3."
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
+    if ($StartupBar) { Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'." }
     if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' } else { Assert-That ($result.openPopups -eq 0) "a popup is open: $($result.openPopups)." }
     if ($Revisit) {
       Assert-That ($result.queueLoads -ge 2 -and [bool]$result.queueListening) "the Queue page is not listening after leaving and returning (loads $($result.queueLoads))."
@@ -87,6 +88,15 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$moves.Restored) 'the page did not return to the recorded status.'
       Assert-That ([bool]$moves.FocusKeptOnSwap) 'the keyboard did not stay with the job whose row was swapped.'
       Assert-That ([bool]$moves.FocusKeptOnPromote) 'the keyboard did not follow the job promoted to Running.'
+      $change = $result.change
+      Assert-That ($null -ne $change) 'the real change path was not exercised.'
+      Assert-That ([bool]$change.Acquired) 'the Run next button could not take the keyboard focus.'
+      Assert-That ([bool]$change.NoticeShown) 'a change through the real path did not report the backend''s sentence.'
+      Assert-That ([bool]$change.FocusKept) 'the keyboard left the job''s row after a real change.'
+      $hidden = $result.hiddenTimer
+      Assert-That ($null -ne $hidden) 'the hidden-window timer proof did not run.'
+      Assert-That ([bool]$hidden.StoppedWhenHidden) 'the elapsed timer kept running while the window was hidden.'
+      Assert-That ([bool]$hidden.RunningWhenShown) 'the elapsed timer did not run again when the window was shown.'
       $tick = $result.elapsedTick
       Assert-That ($null -ne $tick) 'the elapsed-time proof did not run.'
       Assert-That ([bool]$tick.Ticked) 'a running job''s elapsed time did not advance when the clock did.'
@@ -141,5 +151,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
 foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
+  # The helpers' startup, as the window shows it while they come up and when they cannot start.
+  Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…'
+  Invoke-Case "startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.'
 }
 Write-Host "Launch checks passed; evidence in $Output."

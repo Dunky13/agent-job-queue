@@ -1,0 +1,271 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using AgentQueue.Core.Cli;
+using AgentQueue.Core.Contract;
+using AgentQueue.Core.Supervision;
+
+namespace AgentQueue.Core.Tests;
+
+public sealed class SupervisorTests
+{
+    private sealed class FakeSession : ISuperviseSession
+    {
+        private readonly Channel<string?> lines = Channel.CreateUnbounded<string?>();
+        private readonly TaskCompletionSource<int> exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public List<string> Sent { get; } = [];
+        public bool Killed { get; private set; }
+        public TextReader Output { get; }
+        public int ProcessId => 100;
+        public Task<int> Exited => exited.Task;
+
+        public FakeSession() => Output = new ChannelReader(lines.Reader);
+
+        public void Emit(string line) => lines.Writer.TryWrite(line);
+
+        public void End(int code)
+        {
+            lines.Writer.TryComplete();
+            exited.TrySetResult(code);
+        }
+
+        public Task SendAsync(string line)
+        {
+            Sent.Add(line);
+            if (line == SuperviseProtocol.Command.Stop) End(0); // a graceful stop ends supervise
+            return Task.CompletedTask;
+        }
+
+        public void Kill()
+        {
+            Killed = true;
+            End(-1);
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        private sealed class ChannelReader(System.Threading.Channels.ChannelReader<string?> reader) : TextReader
+        {
+            public override async Task<string?> ReadLineAsync() => await reader.WaitToReadAsync() && reader.TryRead(out var line) ? line : null;
+        }
+    }
+
+    private sealed class FakeLauncher : ISuperviseLauncher
+    {
+        public List<FakeSession> Launched { get; } = [];
+        public ISuperviseSession Launch(string executable)
+        {
+            var session = new FakeSession();
+            Launched.Add(session);
+            return session;
+        }
+    }
+
+    private sealed class BuildRunner(string? output, int exit = 0) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation) =>
+            output is null ? throw new ClientException("no controller") : Task.FromResult(new ProcessResult(exit, output));
+    }
+
+    private static IReadOnlyList<string> Fixture()
+    {
+        using var document = JsonDocument.Parse(Repository.Fixture("supervise-status.json"));
+        return [.. document.RootElement.EnumerateArray().Select(e => e.GetRawText())];
+    }
+
+    private static async Task<T> Eventually<T>(Func<T?> read) where T : class
+    {
+        // Condition-based: the reader thread publishes state, and the loop yields until it does.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (read() is not { } value)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+        return read()!;
+    }
+
+    private static HelperSupervisor Supervisor(FakeLauncher launcher, string? build = "7\n", int own = 7) => new("C:\\Agent Queue", own, launcher, new BuildRunner(build));
+
+    [Fact]
+    public void EveryLineGoWritesParsesStrictly()
+    {
+        var lines = Fixture().Select(SuperviseProtocol.ParseLine).ToList();
+        Assert.Equal(12, lines.Count);
+        Assert.Equal(4242, lines[2].Pid);
+        Assert.Equal("waiting-to-restart", lines[4].Phase);
+        Assert.StartsWith("agent-remote.exe on disk is build 7", lines[5].Reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("{\"type\":\"helper\",\"helper\":\"queue\",\"phase\":\"running\"}")]
+    [InlineData("{\"type\":\"helper\",\"helper\":\"queue\",\"phase\":\"starting\",\"pid\":3}")]
+    [InlineData("{\"type\":\"helper\",\"helper\":\"nobody\",\"phase\":\"starting\"}")]
+    [InlineData("{\"type\":\"helper\",\"helper\":\"queue\",\"phase\":\"sleeping\"}")]
+    [InlineData("{\"type\":\"startup\",\"state\":\"warm\"}")]
+    [InlineData("{\"type\":\"weather\"}")]
+    [InlineData("{\"type\":\"stopped\",\"extra\":1}")]
+    [InlineData("{\"type\":\"helper\",\"helper\":\"queue\",\"phase\":\"running\",\"pid\":0}")]
+    [InlineData("not json")]
+    public void ALineOutsideTheContractIsRefused(string line) => Assert.Throws<ContractException>(() => SuperviseProtocol.ParseLine(line));
+
+    [Fact]
+    public void CommandsAreTheJsonLinesSuperviseReads()
+    {
+        Assert.Equal("{\"command\":\"retry\"}\n", SuperviseProtocol.Command.Retry);
+        Assert.Equal("{\"command\":\"phone-access\",\"enabled\":true}\n", SuperviseProtocol.Command.PhoneAccess(true));
+        Assert.Equal("{\"command\":\"phone-access\",\"enabled\":false}\n", SuperviseProtocol.Command.PhoneAccess(false));
+    }
+
+    [Theory]
+    [InlineData("7\n", 7, null)]
+    [InlineData("0\n", 0, null)]
+    public void MatchingBuildsMayStart(string output, int own, string? refusal) => Assert.Equal(refusal, BuildPin.Refusal(BuildPin.ParseOutput(output), own));
+
+    [Fact]
+    public void ADifferentOrUnreadableBuildIsRefusedInTheMacsWords()
+    {
+        Assert.Equal("The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.", BuildPin.Refusal(8, 7));
+        Assert.StartsWith("The build of the helpers on disk cannot be read", BuildPin.Refusal(null, 7), StringComparison.Ordinal);
+        Assert.Null(BuildPin.ParseOutput("seven"));
+        Assert.Equal(0, BuildPin.Parse("-3"));
+        Assert.Equal(412, BuildPin.Parse(" 412 "));
+    }
+
+    [Fact]
+    public async Task ARefusedBuildNeverLaunches()
+    {
+        var launcher = new FakeLauncher();
+        await using var supervisor = Supervisor(launcher, build: "8\n");
+        await supervisor.StartAsync();
+        Assert.Empty(launcher.Launched);
+        Assert.Equal(Startup.Failed, supervisor.Startup);
+        Assert.Contains("build 8 but this app is build 7", supervisor.Message, StringComparison.Ordinal);
+        var unreadable = Supervisor(launcher, build: null);
+        await unreadable.StartAsync();
+        Assert.Empty(launcher.Launched);
+        Assert.Equal(Startup.Failed, unreadable.Startup);
+    }
+
+    [Fact]
+    public async Task StartupStatesFollowTheStatusChannel()
+    {
+        var launcher = new FakeLauncher();
+        await using var supervisor = Supervisor(launcher);
+        await supervisor.StartAsync();
+        Assert.Equal(Startup.Starting, supervisor.Startup);
+        Assert.Equal("Starting…", supervisor.Message);
+        var session = Assert.Single(launcher.Launched);
+        var lines = Fixture();
+        session.Emit(lines[1]);
+        session.Emit(lines[2]);
+        session.Emit(lines[8]); // startup ready
+        await Eventually(() => supervisor.Startup == Startup.Ready ? supervisor : null);
+        Assert.Equal(new HelperState("running", 4242, null), supervisor.Helpers["queue"]);
+        session.Emit(lines[9]); // startup failed
+        await Eventually(() => supervisor.Startup == Startup.Failed ? supervisor : null);
+        Assert.Equal("The queue could not start.", supervisor.Message);
+    }
+
+    [Fact]
+    public async Task ARetryIsSentToARunningSuperviseAndRelaunchesAfterItEnded()
+    {
+        var launcher = new FakeLauncher();
+        await using var supervisor = Supervisor(launcher);
+        await supervisor.StartAsync();
+        var first = launcher.Launched[0];
+        first.Emit(Fixture()[9]);
+        await Eventually(() => supervisor.Startup == Startup.Failed ? supervisor : null);
+        await supervisor.RetryAsync();
+        Assert.Contains(SuperviseProtocol.Command.Retry, first.Sent);
+        first.End(1); // supervise dies
+        await Eventually(() => supervisor.Message.Contains("exit code 1", StringComparison.Ordinal) ? supervisor : null);
+        await supervisor.RetryAsync();
+        Assert.Equal(2, launcher.Launched.Count);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedExitIsAFailureWithItsCode()
+    {
+        var launcher = new FakeLauncher();
+        await using var supervisor = Supervisor(launcher);
+        await supervisor.StartAsync();
+        launcher.Launched[0].End(3);
+        await Eventually(() => supervisor.Startup == Startup.Failed ? supervisor : null);
+        Assert.Contains("stopped unexpectedly (exit code 3)", supervisor.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ALineOutsideTheContractFailsVisiblyAndEndsSupervise()
+    {
+        var launcher = new FakeLauncher();
+        await using var supervisor = Supervisor(launcher);
+        await supervisor.StartAsync();
+        launcher.Launched[0].Emit("{\"type\":\"startup\",\"state\":\"warm\"}");
+        await Eventually(() => supervisor.Startup == Startup.Failed ? supervisor : null);
+        Assert.Contains("does not understand", supervisor.Message, StringComparison.Ordinal);
+        Assert.True(launcher.Launched[0].Killed);
+    }
+
+    [Fact]
+    public async Task AGracefulStopSendsStopAndLeavesNoFailure()
+    {
+        var launcher = new FakeLauncher();
+        await using var supervisor = Supervisor(launcher);
+        await supervisor.StartAsync();
+        await supervisor.StopAsync();
+        Assert.Equal([SuperviseProtocol.Command.Stop], launcher.Launched[0].Sent);
+        Assert.False(launcher.Launched[0].Killed);
+        await Eventually(() => supervisor.Startup == Startup.NotStarted ? supervisor : null);
+    }
+
+    [Fact]
+    public async Task AStopThatIsNotAnsweredEndsSuperviseByForce()
+    {
+        var stubborn = new StubbornSession(); // ignores `stop` and only ends through Kill
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new SingleLauncher(stubborn), new BuildRunner("7\n"));
+        await supervisor.StartAsync();
+        await supervisor.StopAsync(TimeSpan.FromMilliseconds(50));
+        Assert.True(stubborn.Killed);
+    }
+
+    private sealed class SingleLauncher(ISuperviseSession session) : ISuperviseLauncher
+    {
+        public ISuperviseSession Launch(string executable) => session;
+    }
+
+    private sealed class StubbornSession : ISuperviseSession
+    {
+        private readonly TaskCompletionSource<int> exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Killed { get; private set; }
+        public TextReader Output { get; } = new StringReader("");
+        public int ProcessId => 200;
+        public Task<int> Exited => exited.Task;
+        public Task SendAsync(string line) => Task.CompletedTask;
+        public void Kill()
+        {
+            Killed = true;
+            exited.TrySetResult(-1);
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public void OldImagesAreFoundAndRemovedOnlyWhenUnused()
+    {
+        var directory = Directory.CreateTempSubdirectory("agent-queue-old").FullName;
+        try
+        {
+            foreach (var name in new[] { "agent-heavy.exe", "agent-remote.exe", "agent-heavy.old-a1b2.exe", "agent-remote.old-9z.exe", "AgentQueue.old-1.exe", "agent-heavy.old-.exe" })
+                File.WriteAllText(Path.Combine(directory, name), "");
+            Assert.Equal(["agent-heavy.old-a1b2.exe", "agent-remote.old-9z.exe"], OldImages.Find(directory).Select(Path.GetFileName).Order());
+            Assert.Equal(2, OldImages.Clean(directory));
+            Assert.Equal(4, Directory.GetFiles(directory).Length);
+            Assert.Empty(OldImages.Find(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+}
