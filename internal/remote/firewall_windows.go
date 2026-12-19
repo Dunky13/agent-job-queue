@@ -92,6 +92,20 @@ func powershellCommand(ctx context.Context, program string, arguments []string) 
 		duplicate.Close()
 		return nil, nil, err
 	}
+	// An elevated administrator's own default owner is the Administrators group, which the
+	// service replaced with the user; the firewall's configuration provider rejects the user.
+	if own.IsElevated() {
+		admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+		if err != nil {
+			duplicate.Close()
+			return nil, nil, err
+		}
+		owner := struct{ Owner *windows.SID }{admins}
+		if err := windows.SetTokenInformation(duplicate, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner))); err != nil {
+			duplicate.Close()
+			return nil, nil, err
+		}
+	}
 	defaults := struct{ DefaultDacl *windows.ACL }{dacl}
 	err = windows.SetTokenInformation(duplicate, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&defaults)), uint32(unsafe.Sizeof(defaults)))
 	runtime.KeepAlive(sd)
