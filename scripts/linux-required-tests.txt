@@ -19,3 +19,4 @@
 ./internal/backend	TestRunWaitingOutADrainProbesBeforeSubmitting
 ./internal/backend	TestSetupGuardRefusesAnUnownedHolder
 ./internal/backend	TestSetupNextKeepsRefusingWhileAnUnownedHolderExists
+./internal/backend	TestUnreadableHolderMatters

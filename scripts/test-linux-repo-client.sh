@@ -49,8 +49,8 @@ expected() {
     apt-wrong-key-metadata) echo 'NO_PUBKEY|Missing key|public key is not available' ;;
     apt-bad-package) echo 'Hash Sum mismatch' ;;
     dnf-bad-metadata) echo 'Bad (PGP|GPG) signature' ;;
-    dnf-unsigned-metadata) echo 'repomd\.xml\.asc' ;;
-    dnf-wrong-key-metadata) echo 'Signing key not found|Bad (PGP|GPG) signature|Missing key' ;;
+    dnf-unsigned-metadata) echo '404.*repomd\.xml\.asc|repomd\.xml\.asc.*(404|not found|not available)' ;;
+    dnf-wrong-key-metadata) echo 'Signing key not found|Missing key' ;;
     dnf-unsigned-package) echo 'not signed|Signature verification failed' ;;
     # EL10's dnf: "The GPG keys listed ... are not correct for this package", then "GPG check FAILED".
     dnf-wrong-key-package) echo 'not correct for this package|Signature verification failed|Signing key not found' ;;

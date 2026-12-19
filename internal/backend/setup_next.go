@@ -16,6 +16,11 @@ import (
 )
 
 // setupNextVersion is the schema of `setup next --json`.
+// setupRefusal is a guard's refusal that has its own title for the operator.
+type setupRefusal struct{ title, detail string }
+
+func (e *setupRefusal) Error() string { return e.detail }
+
 const setupNextVersion = 1
 
 // What the shell does now (ADR 0014, decision 6). The shell keeps only presentation state: which step it
@@ -74,7 +79,12 @@ func decideSetupNext(ctx context.Context, f setupFacts) (setupNextResult, error)
 	if f.guard != nil {
 		if err := f.guard(); err != nil {
 			result.Action, result.Reason = setupAsk, err.Error()
-			result.Issues = []installPreflightIssue{{ID: "queue-holder", Title: "Review the running queue process", Detail: err.Error(), Actions: []installRecoveryAction{}}}
+			title := "Review the running queue process"
+			var refusal *setupRefusal
+			if errors.As(err, &refusal) {
+				title = refusal.title
+			}
+			result.Issues = []installPreflightIssue{{ID: "queue-holder", Title: title, Detail: err.Error(), Actions: []installRecoveryAction{}}}
 			return result, nil
 		}
 	}

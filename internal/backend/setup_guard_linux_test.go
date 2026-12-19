@@ -51,3 +51,30 @@ func TestSetupNextKeepsRefusingWhileAnUnownedHolderExists(t *testing.T) {
 		t.Fatalf("with the holder gone, want none, got %+v, %v", result, err)
 	}
 }
+
+func TestUnreadableHolderMatters(t *testing.T) {
+	const self = 1000
+	for name, test := range map[string]struct {
+		comm string
+		uids []uint32
+		want bool
+	}{
+		"our own helper":                 {"agent-heavy", []uint32{self, self, self, self}, true},
+		"root's helper":                  {"agent-remote", []uint32{0, 0, 0, 0}, true},
+		"another user's queue":           {"agent-heavy", []uint32{1001, 1001, 1001, 1001}, false},
+		"our program that is no helper":  {"ssh-agent", []uint32{self, self, self, self}, false},
+		"an agent with an unreadable id": {"agent-heavy", nil, true},
+		"saved id is ours":               {"agent-heavy", []uint32{1001, 1001, self, 1001}, true},
+	} {
+		if got := unreadableHolderMatters(test.comm, test.uids, self); got != test.want {
+			t.Errorf("%s: got %v, want %v", name, got, test.want)
+		}
+	}
+	status := "Name:\tagent-heavy\nUid:\t1001\t1001\t1001\t1001\nGid:\t1\t1\t1\t1\n"
+	if uids := procUIDs(status); len(uids) != 4 || uids[0] != 1001 {
+		t.Errorf("procUIDs = %v", uids)
+	}
+	if procUIDs("Uid:\tx\n") != nil || procUIDs("") != nil {
+		t.Error("a status without readable ids must give none")
+	}
+}

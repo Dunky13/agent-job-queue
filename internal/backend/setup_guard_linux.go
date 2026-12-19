@@ -44,10 +44,13 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 			continue
 		}
 		descriptors, err := os.ReadDir("/proc/" + process.Name() + "/fd")
+		if errors.Is(err, os.ErrNotExist) {
+			continue // exited meanwhile
+		}
 		if err != nil {
-			// A process that exited is no holder. One of ours that cannot be read could be one, so it refuses;
-			// other programs' unreadable processes (a non-dumpable ssh-agent) cannot hold our private lock.
-			if comm, readErr := os.ReadFile("/proc/" + process.Name() + "/comm"); !errors.Is(err, os.ErrNotExist) && readErr == nil && strings.HasPrefix(string(comm), "agent-") {
+			comm, _ := os.ReadFile("/proc/" + process.Name() + "/comm")
+			status, _ := os.ReadFile("/proc/" + process.Name() + "/status")
+			if unreadableHolderMatters(strings.TrimSpace(string(comm)), procUIDs(string(status)), uint32(os.Getuid())) {
 				return nil, fmt.Errorf("process %d (%s) cannot be inspected: %w", pid, strings.TrimSpace(string(comm)), err)
 			}
 			continue
@@ -66,6 +69,44 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 	return holders, nil
 }
 
+// procUIDs reads the real, effective, saved and file-system user IDs from the text of /proc/PID/status, which any
+// user can read; nothing is returned for a status that does not parse.
+func procUIDs(status string) []uint32 {
+	for _, line := range strings.Split(status, "\n") {
+		if fields, ok := strings.CutPrefix(line, "Uid:"); ok {
+			var uids []uint32
+			for _, field := range strings.Fields(fields) {
+				uid, err := strconv.ParseUint(field, 10, 32)
+				if err != nil {
+					return nil
+				}
+				uids = append(uids, uint32(uid))
+			}
+			return uids
+		}
+	}
+	return nil
+}
+
+// unreadableHolderMatters says whether a process whose descriptors cannot be read could hold our lock: an
+// agent-* program running as this user or as root. Another user's queue (a shared host) cannot open our private
+// lock, and other programs' non-dumpable processes (ssh-agent) are no queue helpers. Nothing known about the
+// process fails closed only for an agent-* name.
+func unreadableHolderMatters(comm string, uids []uint32, self uint32) bool {
+	if !strings.HasPrefix(comm, "agent-") {
+		return false
+	}
+	if len(uids) == 0 {
+		return true
+	}
+	for _, uid := range uids {
+		if uid == self || uid == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (installLinuxHost) VerifySignature(context.Context, string) error {
 	return errors.New("signature verification is not available on Linux")
 }
@@ -82,8 +123,20 @@ func setupGuard(state string) error {
 		{"remote/supervisor.lock", "agent-remote"},
 	} {
 		path := filepath.Join(state, lock.name)
+		// Only the lock file's own absence means no holder; a /proc that is missing or hidden never does.
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
 		holders, err := install.hostQueries().LockHolders(ctx, path)
-		if errors.Is(err, os.ErrNotExist) || (err == nil && len(holders) == 0) {
+		if errors.Is(err, census.ErrHidepid) || errors.Is(err, census.ErrUnreadable) {
+			return &setupRefusal{title: "Make every process visible to Agent Queue", detail: "The process list is incomplete, so the queue's lock holders cannot be checked: " + err.Error()}
+		}
+		if err != nil {
+			return fmt.Errorf("Cannot check who holds %s; setup refused: %w", lock.name, err)
+		}
+		if len(holders) == 0 {
 			continue
 		}
 		if err := install.managedHeldByApp(ctx, "", path, lock.helper); err != nil {

@@ -51,7 +51,7 @@ sudo dnf install agent-queue
 
 ## Risks
 
-- None of the container jobs ran locally (the Docker VM disk is full); CI is the first run. Expect to tune package names or messages per distribution.
+- None of the container jobs ran locally (the Docker VM disk is full); CI is where they ran, and the message patterns in `scripts/test-linux-repo-client.sh` were fitted to what Fedora, AlmaLinux, Debian and Ubuntu printed there. A newer client version may word them differently.
 - `namcap` may report errors on first run; the job fails on them by design.
 - nFPM packs a tree given by absolute path or by variable with no files, so `nfpm.yaml` names `./tree` and the script runs it in the output directory.
 - A pull request build has no release build number, so `build-linux.sh` numbers it by `GITHUB_RUN_NUMBER`; only main pushes carry the release number. Those builds are never published.
