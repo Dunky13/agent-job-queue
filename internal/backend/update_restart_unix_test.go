@@ -4,6 +4,7 @@ package backend
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -331,5 +332,71 @@ func TestUpdateRestartAdoptedSetIsClearedAfterTheFirstTick(t *testing.T) {
 	})
 	if log, err := os.ReadFile(d.g.LogPathFromTask(running.id, running.task)); err == nil && strings.Contains(string(log), "lost during update") {
 		t.Fatalf("a worker lost after the adoption must not be blamed on the update: %q", log)
+	}
+}
+func TestUpdateRestartPrepareRefusalCancelsAndReportsCancelFailure(t *testing.T) {
+	notReady := func(ops *[]string, cancel error) func(string) (Object, error) {
+		return func(op string) (Object, error) {
+			*ops = append(*ops, op)
+			if op == "cancel-restart" {
+				return Object{}, cancel
+			}
+			return Object{"ready": false}, nil
+		}
+	}
+	var ops []string
+	if code, err := prepareUntilReady(notReady(&ops, nil), 0, io.Discard); code != 1 || err == nil || !strings.Contains(err.Error(), "dispatch resumed") {
+		t.Fatalf("a refused prepare must exit 1 and say dispatch resumed: %d %v", code, err)
+	}
+	if !slices.Equal(ops, []string{"prepare-restart", "cancel-restart"}) {
+		t.Fatalf("the refusal must cancel the restart: %v", ops)
+	}
+	ops = nil
+	code, err := prepareUntilReady(notReady(&ops, errors.New("socket gone")), 0, io.Discard)
+	if code != 1 || err == nil || strings.Contains(err.Error(), "dispatch resumed") || !strings.Contains(err.Error(), "socket gone") {
+		t.Fatalf("a failed cancel must be reported, not claimed as resumed: %d %v", code, err)
+	}
+	ops = nil
+	failing := func(op string) (Object, error) {
+		ops = append(ops, op)
+		return nil, errors.New("daemon refused " + op)
+	}
+	code, err = prepareUntilReady(failing, time.Minute, io.Discard)
+	if code != 125 || !slices.Equal(ops, []string{"prepare-restart", "cancel-restart"}) || !strings.Contains(err.Error(), "daemon refused cancel-restart") {
+		t.Fatalf("a prepare error must still cancel and report both failures: %d %v %v", code, ops, err)
+	}
+}
+func TestUpdateRestartPrepareWaitsForStartingRowsAndTimesOut(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	restartBuildInfo(t, home, 390)
+	d, s, clock, _ := corruptedDaemon(t)
+	d.now = func() time.Time { return clock.now }
+	starting := transitionCommand(t, s, 0, "starting")
+	result, err := d.control("prepare-restart", nil)
+	if err != nil || result["ready"] != false || d.restartUntil.IsZero() {
+		t.Fatalf("a starting row must delay the marker while dispatch stays stopped: %v %v", result, err)
+	}
+	if _, err = os.Lstat(updateRestartPath(d.g)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no marker while a row is starting: %v", err)
+	}
+	if err = d.finish(starting, 125); err != nil {
+		t.Fatal(err)
+	}
+	result, err = d.control("prepare-restart", nil)
+	if err != nil || result["ready"] != true || result["adoptable"] != true {
+		t.Fatalf("prepare must succeed once nothing is starting: %v %v", result, err)
+	}
+	if err = updateRestartAdoptable(d.g, clock.now, 390); err == nil || errors.Is(err, os.ErrNotExist) {
+		// The marker names this live test process as the daemon that prepared it.
+		t.Fatalf("a live preparing daemon must not be adoptable: %v", err)
+	}
+	clock.advance(updatePrepareTimeout)
+	corruptedTick(t, d)
+	if !d.restartUntil.IsZero() {
+		t.Fatal("ten minutes without a quit must resume dispatch")
+	}
+	if _, err = os.Lstat(updateRestartPath(d.g)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the timeout must remove the marker: %v", err)
 	}
 }
