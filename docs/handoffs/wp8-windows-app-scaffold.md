@@ -18,7 +18,26 @@ PR: Dunky13/agent-job-queue#174. Spec: [cross-platform desktop](../specs/cross-p
 - The Fluent surfaces are the WinUI 3 theme resource values, with translucent fills composited over their parent, not pixels sampled from a device. The Mica entries are its fallback colors; real Mica is tinted by the wallpaper.
 - Fixture screenshots come from the macOS capture fixture. They pair with `docs/screenshots/mac-queue.png` and `mac-start-now.png`.
 
+## Review round 1 (independent review of 361c33fb)
+
+| Item | Status |
+|---|---|
+| M1 page stops updating after navigation | Fixed: subscribe on `Loaded`, unsubscribe on `Unloaded`; the launch check revisits the page and requires it to be listening with its rows drawn. |
+| M2 rebuild loses focus | Mostly fixed: the monitor announces only a changed fingerprint (as the Mac's `hasSameContent`), no change at read start, focus restored by tag after a redraw, 2 s visible and 10 s hidden cadence. Not done: an in-place keyed list or list semantics for Narrator; a running job's elapsed time refreshes only when the queue changes. |
+| M3 enum-like strings | Fixed: strict enums (tone, mark, list, icon, scheduling mode, over-headroom) with an exact-name converter; unknown values become `ContractException`; tests. |
+| M4 no global handler | Fixed: `Fault` handles `UnhandledException`, the AppDomain and unobserved tasks, wraps handlers and the tray window procedure, logs, shows, removes the icon and exits. |
+| M5 disabled reason invisible | Fixed: help text, tooltip and a printed line on the row. |
+| Minor 1, 2, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15, 16, 18 | Fixed (wait detail, bold status word, DPI size, tray after Quit, process runner bounds and encoding, duplicate members and lease all-or-none, destructive hover, richer launch report, false quit text hidden, tray Settings, no double submit, Stop draining, lock files with `RestoreLockedMode`, polling cadence). |
+| Minor 3 | Partly: the window icon follows the taskbar theme and updates; no generated `.ico` for the exe's `ApplicationIcon`. |
+| Minor 6 | Different fix: a per-user (SID) named mutex and event in the `Global\` namespace with `AllowSetForegroundWindow`, not `AppInstance` with a custom `Main`. A second launch still starts XAML before it exits. |
+| Minor 11 | Fixed: the macOS images are a real recapture of the main window. |
+| Minor 17 | Different fix: ADR 0015 now says the P/Invoke declarations are hand-written (about fifteen); CsWin32 was not adopted. |
+| Parity decisions | Row actions and context menu match the Mac's labels; the row shows the position or glyph, title, the Mac's detail line, tags and the fold after five waiting jobs. Open log, Show details and the Queue controls (Parallel, Drain, scheduling) are WP10. |
+| Nits | Done: test hooks only in `-p:TestHooks=true` builds, `--page` validated in `StartupOptions`, notice below the title, `PaneDisplayMode` auto, `TitleBar`. Not done: caption size and `MinHeight` still raw, `NIM_ADD` retry after a DPI-driven `TaskbarCreated`, Go-generated fixtures for action results and the `{"error": ...}` shape. |
+
 ## Remaining work
+
+0. The WP8 row stays open after merge for the supervisor, the VM launches, the setup lock holder and the `.old-*` cleanup at launch (WP12 assigns that to WP8).
 
 1. **Supervisor (blocked on #172, WP6b).** `IHelperSupervisor` in `AgentQueue.Core/Supervision` is the seam; `NotWiredSupervisor` stands in and `App.OnLaunched` does not yet start anything. When #172 merges, merge `origin/main`, then:
    - start `agent-heavy supervise` with the lifeline and a kill-on-close Job Object, following #172's ADR 0014 text and `internal/lifeline`;
