@@ -110,7 +110,7 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Job detail and log | done | planned | planned | |
 | File reveal | done | planned | planned | |
 | Clipboard copy | done | planned | planned | |
-| Learning | done | planned | planned | |
+| Learning | done | planned (no peak memory on Windows yet, so predictions never become confident: [#184](https://github.com/Dunky13/agent-job-queue/issues/184)) | planned | |
 | System (meters, pressure, hogs, advice) | done | planned (hogs: deferral proposed, pending owner approval) | planned | |
 | Scheduling settings | done | planned | planned | |
 | Start at login | done | planned (Run key) | planned (XDG autostart) | |
@@ -127,7 +127,7 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Accessibility (screen reader, keyboard, contrast settings) | done | planned | planned | |
 | Web dashboard served by phone access | done | planned | planned | |
 | CLI (`agent-heavy`, `agent-remote`) | done | planned (the scaffold client parses strictly; `agent-remote` and install paths come later) | planned | Windows scaffold: `QueueClient.cs` and its tests |
-| Queue daemon | done | planned | planned | |
+| Queue daemon | done | planned (an msys or Cygwin child can leave the worker's Job Object, so the slot stays held and cleanup is reported unconfirmed: [#185](https://github.com/Dunky13/agent-job-queue/issues/185)) | planned | |
 | Resource monitor | done (Mach and libproc) | planned | planned (`/proc`, PSI) | |
 | Ownership and census | done | planned (PID plus creation time, named Job Objects) | planned (`/proc` identity) | |
 | Remote networking (LAN addresses, certificates) | done | planned | planned | |
