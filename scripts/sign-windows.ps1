@@ -27,7 +27,7 @@ $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\
 if (-not $signtool) { throw 'signtool.exe was not found in the Windows SDK.' }
 
 foreach ($file in $Path) {
-  if (-not (Test-Path $file)) { throw "Cannot sign $file: it does not exist." }
+  if (-not (Test-Path $file)) { throw "Cannot sign ${file}: it does not exist." }
   & $signtool.FullName sign /fd SHA256 /td SHA256 /tr $timestamp /sha1 $thumbprint $file
   if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $file with exit code $LASTEXITCODE." }
   & $signtool.FullName verify /pa $file

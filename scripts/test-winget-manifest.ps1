@@ -47,7 +47,7 @@ if (-not $winget) {
 Write-Host "winget: $winget ($(& $winget --version))"
 
 function Invoke-Validate([string]$Directory) {
-  & $winget validate --manifest $Directory
+  & $winget validate --manifest $Directory | Out-Host
   return $LASTEXITCODE
 }
 
