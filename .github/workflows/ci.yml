@@ -546,14 +546,6 @@ jobs:
           exit 1
       - name: Install, launch, upgrade and remove on ${{ matrix.distro.name }}
         run: bash scripts/test-linux-package.sh '${{ matrix.distro.image }}' dist/linux
-      # The generated AUR files come from the Arch job; they are never pushed.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.distro.name == 'archlinux'
-        with:
-          name: aur-agent-queue-bin
-          path: dist/linux/aur
-          if-no-files-found: error
-          retention-days: 14
 
   linux-repo-tests:
     name: Linux repository keys (${{ matrix.distro.name }})
@@ -577,10 +569,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
       # The repositories are generated exactly as delivery does, on Ubuntu, from throwaway keys made here.
       - name: Repository tools
         run: |

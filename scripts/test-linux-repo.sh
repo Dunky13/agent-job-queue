@@ -45,7 +45,7 @@ mkdir -p "$work/packages"
 sign() { SIGNING_KEY_FILE=$work/keys/$1/private.asc bash "$repo" "${2/dnf/rpm}" "$work/packages" "$work/build-$1"; }
 sign good "$client"; sign other "$client"
 # Every scenario is a complete repository under $site/NAME, a copy of the good one or of the other key's, then broken one way.
-copy() { mkdir -p "$site/$1" && cp -r "$work/build-$2/${client/dnf/rpm}" "$site/$1/"; }
+copy() { mkdir -p "$site/$1" && cp -R "$work/build-$2/${client/dnf/rpm}" "$site/$1/"; }
 resign() { # the good key signs the repository metadata again, so only the package is at fault
   gpg_home=$work/gnupg; mkdir -p "$gpg_home"; chmod 0700 "$gpg_home"; GNUPGHOME=$gpg_home gpg --batch --quiet --import "$work/keys/good/private.asc"
   GNUPGHOME=$gpg_home gpg --batch --quiet --yes --armor --detach-sign --output "$1/repodata/repomd.xml.asc" "$1/repodata/repomd.xml"
@@ -59,8 +59,15 @@ if [[ $client == apt ]]; then
   rm "$site/unsigned-metadata/$dist/InRelease" "$site/unsigned-metadata/$dist/Release.gpg"
   copy wrong-key-metadata other
   copy bad-package good
-  # The package changes after the metadata was signed, as on a compromised mirror.
-  printf 'x' >>"$(ls "$site"/bad-package/apt/pool/main/*.deb)"
+  # One byte changes in place after the metadata was signed, as on a compromised mirror: the size stays the
+  # same, so only the signed SHA-256 can tell.
+  python3 - "$(ls "$site"/bad-package/apt/pool/main/*.deb)" <<'PY'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+data[len(data) - 8] ^= 0xFF
+open(path, "wb").write(data)
+PY
 else
   copy bad-metadata good
   sed -i 's/<revision>/<revision>9/' "$site/bad-metadata/rpm/repodata/repomd.xml"

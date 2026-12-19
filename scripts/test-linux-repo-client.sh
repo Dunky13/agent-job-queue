@@ -41,6 +41,28 @@ REPO
   dnf -y --disablerepo='*' --enablerepo=agent-queue install agent-queue-keytest >"/tmp/$scenario.log" 2>&1 || true
 }
 
+# The reason each refusal must give, as the clients print it: a 404 or a broken repository must not pass.
+expected() {
+  case $client-$1 in
+    apt-bad-metadata) echo 'BADSIG|invalid signature|manipulated' ;;
+    apt-unsigned-metadata) echo 'is not signed' ;;
+    apt-wrong-key-metadata) echo 'NO_PUBKEY|Missing key|public key is not available' ;;
+    apt-bad-package) echo 'Hash Sum mismatch' ;;
+    dnf-bad-metadata) echo 'Bad (PGP|GPG) signature' ;;
+    dnf-unsigned-metadata) echo 'repomd\.xml\.asc' ;;
+    dnf-wrong-key-metadata) echo 'Signing key not found|Bad (PGP|GPG) signature|Missing key' ;;
+    dnf-unsigned-package) echo 'not signed|Signature verification failed' ;;
+    dnf-wrong-key-package) echo 'Signature verification failed|Signing key not found|not signed' ;;
+    dnf-bad-package) echo 'Signature verification failed|Bad (PGP|GPG) signature|digest' ;;
+    *) echo "no expected reason for $client-$1" >&2; return 1 ;;
+  esac
+}
+failed() {
+  printf 'FAILED  %s: %s\n' "$1" "$2"
+  sed 's/^/        /' "/tmp/$1.log" | tail -n 25
+  failures=$((failures + 1))
+}
+
 if [[ $client == apt ]]; then
   apt-get update -qq >/dev/null
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gpgv >/dev/null
@@ -52,14 +74,14 @@ fi
 for scenario in $SCENARIOS; do
   rm -f "$marker"
   "try_$client" "$scenario"
-  if [[ -e $marker && $scenario == good ]]; then
-    printf 'ok      %s: installed\n' "$scenario"
-  elif [[ ! -e $marker && $scenario != good ]]; then
-    printf 'ok      %s: refused (%s)\n' "$scenario" "$(grep -m1 -i -E 'signature|not signed|NO_PUBKEY|BADSIG|Hash Sum|unexpected size|GPG|digest|checksum' "/tmp/$scenario.log" || echo 'no message matched')"
+  if [[ $scenario == good ]]; then
+    if [[ -e $marker ]]; then printf 'ok      %s: installed\n' "$scenario"; else failed "$scenario" 'the good repository did not install the package'; fi
+  elif [[ -e $marker ]]; then
+    failed "$scenario" 'the package was installed'
+  elif grep -q -i -E "$(expected "$scenario")" "/tmp/$scenario.log"; then
+    printf 'ok      %s: refused (%s)\n' "$scenario" "$(grep -m1 -i -E "$(expected "$scenario")" "/tmp/$scenario.log")"
   else
-    printf 'FAILED  %s: marker present=%s\n' "$scenario" "$([[ -e $marker ]] && echo yes || echo no)"
-    sed 's/^/        /' "/tmp/$scenario.log" | tail -n 25
-    failures=$((failures + 1))
+    failed "$scenario" "refused, but not for the signature: the log lacks /$(expected "$scenario")/"
   fi
   # Remove it again so the next scenario starts clean; an absent package is fine.
   if [[ $client == apt ]]; then apt-get remove -y -qq agent-queue-keytest >/dev/null 2>&1 || true; else dnf -y remove agent-queue-keytest >/dev/null 2>&1 || true; fi
