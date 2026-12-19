@@ -12,11 +12,13 @@ type recordingFirewall struct {
 	ensures              []bool // the prompt argument of each call
 	ports                []int
 	removes              []bool // the prompt argument of each call
-	delay                time.Duration
+	during               func() // runs inside each call, as the prompt would
 }
 
 func (f *recordingFirewall) ensure(_ string, port int, prompt bool) error {
-	time.Sleep(f.delay)
+	if f.during != nil {
+		f.during()
+	}
 	f.ensures = append(f.ensures, prompt)
 	f.ports = append(f.ports, port)
 	if f.ensureErr != nil && (prompt || !errors.Is(f.ensureErr, errFirewallDeclined)) {
@@ -26,7 +28,9 @@ func (f *recordingFirewall) ensure(_ string, port int, prompt bool) error {
 }
 
 func (f *recordingFirewall) remove(prompt bool) error {
-	time.Sleep(f.delay)
+	if f.during != nil {
+		f.during()
+	}
 	f.removes = append(f.removes, prompt)
 	if f.removeErr != nil && (prompt || !errors.Is(f.removeErr, errFirewallRemovalDeclined)) {
 		return f.removeErr
@@ -168,23 +172,48 @@ func TestMigrationOfDisabledPhoneAccessNeverPromptsAndKeepsTheReason(t *testing.
 }
 
 // The answer to an administrator prompt is the user's time: it is added to the lifecycle's deadline
-// instead of being spent from it.
+// instead of being spent from it. A fake clock stands in for the user's wait.
 func TestFirewallPromptTimeDoesNotUseTheLifecycleDeadline(t *testing.T) {
 	c, f := firewallController(t, false)
-	c.ctx, c.release = context.WithTimeout(context.Background(), 150*time.Millisecond)
-	f.delay = 400 * time.Millisecond
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := base
+	c.now = func() time.Time { return now }
+	deadline := base.Add(120 * time.Second)
+	c.ctx, c.release = context.WithDeadline(context.Background(), deadline)
+	f.during = func() { now = now.Add(45 * time.Second) }
 	if err := c.enable(); err != nil {
 		t.Fatal(err)
 	}
-	if c.ctx.Err() != nil {
-		t.Fatalf("the prompt used up the command's deadline: %v", c.ctx.Err())
+	got, ok := c.ctx.Deadline()
+	if !ok || !got.Equal(deadline.Add(45*time.Second)) {
+		t.Fatalf("deadline %v, want %v", got, deadline.Add(45*time.Second))
 	}
 	c.release()
 }
 
+// Removing the rule by hand clears the reason that it remained, and only that reason.
+func TestUpdateClearsAStaleLeftoverReason(t *testing.T) {
+	c, _ := firewallController(t, false)
+	c.installMigration = true
+	if err := writePrivate(c.p.errorFile, map[string]any{"error": errFirewallLeftover.Error()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.migrate(); err != nil || recordedReason(t, c) != "" {
+		t.Fatalf("%v %q", err, recordedReason(t, c))
+	}
+}
+
+func TestDomainNetworkIsReportedAsThePhoneAccessError(t *testing.T) {
+	c, _ := firewallController(t, false)
+	c.lanCategory = categoryDomain
+	if err := c.enable(); err != nil || recordedReason(t, c) != domainNetworkNotice {
+		t.Fatalf("%v %q", err, recordedReason(t, c))
+	}
+}
+
 func TestPublicNetworkIsReportedAsThePhoneAccessError(t *testing.T) {
 	c, _ := firewallController(t, false)
-	c.lanCategory = categoryOther
+	c.lanCategory = categoryPublic
 	if err := c.enable(); err != nil || !enabledOf(t, c) || recordedReason(t, c) != publicNetworkNotice {
 		t.Fatalf("%v %q", err, recordedReason(t, c))
 	}
