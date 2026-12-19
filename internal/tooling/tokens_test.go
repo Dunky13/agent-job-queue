@@ -104,6 +104,9 @@ func TestTokensRequireExactlyTheKnownShape(t *testing.T) {
 		"miterLimit removed":                  func(r map[string]any) { delete(at(r, "mark"), "miterLimit") },
 		"miterLimit below one":                func(r map[string]any) { at(r, "mark")["miterLimit"] = 0.5 },
 		"reversing layer":                     func(r map[string]any) { at(r, "mark")["layers"] = []any{"M2 8 L14 8 L2 8"} },
+		"fluent surface not hex":              func(r map[string]any) { at(r, "contrast", "fluent", "dark")["card"] = "grey" },
+		"fluent surface removed":              func(r map[string]any) { delete(at(r, "contrast", "fluent", "light"), "micaAlt") },
+		"unknown fluent surface":              func(r map[string]any) { at(r, "contrast", "fluent", "light")["extra"] = "#FFFFFF" },
 		"unsupported version":                 func(r map[string]any) { r["version"] = 2 },
 		"layers emptied":                      func(r map[string]any) { at(r, "mark")["layers"] = []any{} },
 		"hole list as object":                 func(r map[string]any) { at(r, "mark", "holes")["paused"] = map[string]any{} },
@@ -128,11 +131,12 @@ func TestTokensContrastGateRejectsLowContrast(t *testing.T) {
 		change func(map[string]any)
 		want   string
 	}{
-		"text on a surface":     {func(r map[string]any) { at(r, "color", "text", "caution")["light"] = "#FFB34D" }, "light caution #FFB34D on #FFFFFF"},
-		"text on a tint":        {func(r map[string]any) { at(r, "platform", "web", "light")["blueTint"] = "#3377CC" }, "light link on blueTint"},
-		"web text on a surface": {func(r map[string]any) { at(r, "platform", "web", "light")["text"] = "#EEEEEE" }, "light web text #EEEEEE on #FFFFFF"},
-		"destructive fill":      {func(r map[string]any) { at(r, "color", "fill", "destructive")["textOn"] = "#CCCCCC" }, "destructive textOn"},
-		"primary fill":          {func(r map[string]any) { at(r, "color", "fill", "primary")["dark"] = "#99BBEE" }, "dark primary textOn"},
+		"text on a surface":        {func(r map[string]any) { at(r, "color", "text", "caution")["light"] = "#FFB34D" }, "light caution #FFB34D on #FFFFFF"},
+		"text on a fluent surface": {func(r map[string]any) { at(r, "contrast", "fluent", "light")["micaAlt"] = "#707070" }, "light caution #8F4300 on #707070"},
+		"text on a tint":           {func(r map[string]any) { at(r, "platform", "web", "light")["blueTint"] = "#3377CC" }, "light link on blueTint"},
+		"web text on a surface":    {func(r map[string]any) { at(r, "platform", "web", "light")["text"] = "#EEEEEE" }, "light web text #EEEEEE on #FFFFFF"},
+		"destructive fill":         {func(r map[string]any) { at(r, "color", "fill", "destructive")["textOn"] = "#CCCCCC" }, "destructive textOn"},
+		"primary fill":             {func(r map[string]any) { at(r, "color", "fill", "primary")["dark"] = "#99BBEE" }, "dark primary textOn"},
 	} {
 		if _, err := parseTokens(mutateTokens(t, item.change)); err == nil || !strings.Contains(err.Error(), item.want) {
 			t.Errorf("%s: passed the gate or failed differently: %v", name, err)
@@ -237,6 +241,16 @@ func TestTokensGoldenOutputs(t *testing.T) {
 	} {
 		if !strings.Contains(string(files[path]), want) {
 			t.Errorf("%s lacks %q", path, want)
+		}
+	}
+	for _, want := range []string{
+		`<Style x:Key="AqTonePositiveText" TargetType="TextBlock">`,
+		`<Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />`,
+		`<Style x:Key="AqDestructiveButtonStyle" TargetType="Button"`,
+		`<SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorButtonFaceColor}" />`,
+	} {
+		if !strings.Contains(string(files["windows/AgentQueue/Themes/Tokens.xaml"]), want) {
+			t.Errorf("Tokens.xaml lacks %q", want)
 		}
 	}
 	if len(files) != 4+len(tokens.states()) {

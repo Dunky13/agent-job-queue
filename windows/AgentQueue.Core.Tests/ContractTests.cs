@@ -1,0 +1,115 @@
+using System.Text.Json;
+using AgentQueue.Core.Contract;
+
+namespace AgentQueue.Core.Tests;
+
+public class ContractTests
+{
+    private static readonly string[] Marks = [MarkState.Idle, MarkState.Running, MarkState.Paused, MarkState.Draining, MarkState.Attention];
+    private static readonly int[] DrainMinutes = [30, 60, 120, 240];
+
+    [Fact]
+    public void QueueFixtureParsesStrictly()
+    {
+        var snapshot = StrictJson.Parse<Snapshot>(Repository.Fixture("queue.json"), "status");
+        Assert.Equal(4, snapshot.Jobs.Count);
+        Assert.Equal("Running", snapshot.Jobs[0].StatusWord);
+        Assert.Equal(Tone.Positive, snapshot.Jobs[0].Tone);
+        Assert.Equal("running", snapshot.Queue.Mark);
+        Assert.Equal("1 running · 1 lease · 1 waiting", snapshot.Queue.ActiveText);
+        Assert.True(snapshot.Jobs[0].Actions.Cancel.Visible);
+        Assert.NotNull(snapshot.Jobs[0].Actions.Cancel.Confirm);
+        Assert.False(snapshot.Jobs[1].Actions.Next.Visible);
+        Assert.Equal("lease", snapshot.Jobs[1].Kind);
+        Assert.NotNull(snapshot.Jobs[1].Meta);
+        Assert.Equal(2, snapshot.Lanes!.Count);
+    }
+
+    [Fact]
+    public void TheScreenshotFixtureParses()
+    {
+        var snapshot = StrictJson.Parse<Snapshot>(File.ReadAllText(Path.Combine(Repository.Root, "docs", "screenshots", "native-fixture.json")), "screenshot fixture");
+        Assert.Equal([101, 102, 103], snapshot.Jobs.Select(j => j.Id));
+        Assert.True(snapshot.Jobs[1].Actions.Start.Visible);
+        Assert.NotNull(snapshot.Jobs[1].Actions.Start.Confirm);
+    }
+
+    [Fact]
+    public void EveryStatusVariantParses()
+    {
+        using var document = JsonDocument.Parse(Repository.Fixture("status-variants.json"));
+        var names = new List<string>();
+        foreach (var variant in document.RootElement.EnumerateObject())
+        {
+            names.Add(variant.Name);
+            var snapshot = StrictJson.Parse<Snapshot>(variant.Value.GetRawText(), $"status variant {variant.Name}");
+            Assert.False(string.IsNullOrEmpty(snapshot.Queue.StatusWord), variant.Name);
+            Assert.Contains(snapshot.Queue.Mark, Marks);
+        }
+        Assert.Equal(11, names.Count);
+    }
+
+    [Fact]
+    public void QueueActionsComeFromGo()
+    {
+        var snapshot = StrictJson.Parse<Snapshot>(Repository.Fixture("queue.json"), "status");
+        var actions = snapshot.Queue.Actions!;
+        Assert.Equal(DrainMinutes, actions.Drain.Choices.Select(c => c.Value));
+        Assert.Equal("Fixed", actions.Scheduling.Choices[0].Label);
+        Assert.False(actions.Resume.Visible);
+        Assert.Equal("The queue is not paused.", actions.Resume.Reason);
+    }
+
+    private static string WithQueueEdit(Action<System.Text.Json.Nodes.JsonObject> edit)
+    {
+        var root = System.Text.Json.Nodes.JsonNode.Parse(Repository.Fixture("queue.json"))!.AsObject();
+        edit(root);
+        return root.ToJsonString();
+    }
+
+    [Fact]
+    public void AnUnknownMemberIsRefused()
+    {
+        var json = WithQueueEdit(root => root["queue"]!.AsObject()["extra"] = 1);
+        Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+        json = WithQueueEdit(root => root["jobs"]![0]!["actions"]!["cancel"]!.AsObject()["extra"] = true);
+        Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+    }
+
+    [Fact]
+    public void AMissingRequiredMemberIsRefused()
+    {
+        var json = WithQueueEdit(root => root["queue"]!.AsObject().Remove("statusWord"));
+        var error = Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+        Assert.Contains("statusWord", error.Message);
+        json = WithQueueEdit(root => root["jobs"]![0]!.AsObject().Remove("exitCode"));
+        Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+    }
+
+    [Fact]
+    public void ANullNeverFillsANonNullableMember()
+    {
+        var json = WithQueueEdit(root => root["queue"]!.AsObject()["statusWord"] = null);
+        Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+        // A pointer Go writes may be null.
+        var allowed = WithQueueEdit(root => root["queue"]!.AsObject()["limit"] = null);
+        Assert.Null(StrictJson.Parse<Snapshot>(allowed, "status").Queue.Limit);
+    }
+
+    [Fact]
+    public void MemberNamesMatchExactly()
+    {
+        var json = Repository.Fixture("queue.json").Replace("\"statusWord\": \"Running\"", "\"StatusWord\": \"Running\"", StringComparison.Ordinal);
+        Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("{\"jobs\": []} trailing")]
+    [InlineData("[]")]
+    public void MalformedAnswersAreRefused(string json)
+    {
+        Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+    }
+}

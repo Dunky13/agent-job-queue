@@ -682,9 +682,43 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  windows-app-tests:
+    name: Windows app tests (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The contract, CLI client and mark tests read the same fixtures the Swift and dashboard tests read.
+      - name: Contract, client and mark tests (C#)
+        run: dotnet test windows/AgentQueue.Core.Tests --configuration Release
+
+  windows-app:
+    name: Windows app build and launch (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the self-contained WinUI app
+        run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true --output windows/publish
+      - name: Launch the app, check its window and notification-area icon, capture light and dark
+        shell: pwsh
+        run: ./scripts/test-windows-app.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app"
+      - name: Retain the launch evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-app-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-app/*
+          if-no-files-found: error
+          retention-days: 14
+
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, windows-tests, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, windows-tests, windows-app-tests, windows-app, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -19,3 +19,8 @@ graphify-out/*
 *.sqlite*
 .env*
 !.env.example
+
+# .NET build output for the Windows app
+windows/**/bin/
+windows/**/obj/
+windows/publish/

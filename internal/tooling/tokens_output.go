@@ -190,6 +190,33 @@ func (t *designTokens) xaml() string {
 	for _, v := range t.radii() {
 		fmt.Fprintf(&b, "  <CornerRadius x:Key=\"AqRadius%s\">%s</CornerRadius>\n", strings.ToUpper(v.Name), num(v.Value))
 	}
+	// Tone styles map Go's tone to its text color (the tone table in tokens.json), so no shell chooses a color
+	// itself. Fluent has no destructive button style, so this one overrides the button resources its template reads.
+	for _, tone := range []struct{ Name, Color string }{{"Neutral", t.Tone.Neutral}, {"Positive", t.Tone.Positive}, {"Caution", t.Tone.Caution}, {"Critical", t.Tone.Critical}} {
+		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sText\" TargetType=\"TextBlock\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
+	}
+	b.WriteString("  <Style x:Key=\"AqDestructiveButtonStyle\" TargetType=\"Button\" BasedOn=\"{StaticResource DefaultButtonStyle}\">\n    <Style.Resources>\n      <ResourceDictionary>\n        <ResourceDictionary.ThemeDictionaries>\n")
+	fill := t.Color.Fill.Destructive
+	for _, theme := range []string{"Light", "Dark", "HighContrast"} {
+		fmt.Fprintf(&b, "          <ResourceDictionary x:Key=\"%s\">\n", theme)
+		back := argb(fill.Light)
+		if theme == "Dark" {
+			back = argb(fill.Dark)
+		}
+		color := func(hex, system string) string {
+			if theme == "HighContrast" {
+				return "{ThemeResource " + system + "}"
+			}
+			return hex
+		}
+		for _, state := range []string{"", "PointerOver", "Pressed"} {
+			fmt.Fprintf(&b, "            <SolidColorBrush x:Key=\"ButtonBackground%s\" Color=\"%s\" />\n", state, color(back, "SystemColorButtonFaceColor"))
+			fmt.Fprintf(&b, "            <SolidColorBrush x:Key=\"ButtonForeground%s\" Color=\"%s\" />\n", state, color(argb(fill.TextOn), "SystemColorButtonTextColor"))
+			fmt.Fprintf(&b, "            <SolidColorBrush x:Key=\"ButtonBorderBrush%s\" Color=\"%s\" />\n", state, color(back, "SystemColorButtonTextColor"))
+		}
+		b.WriteString("          </ResourceDictionary>\n")
+	}
+	b.WriteString("        </ResourceDictionary.ThemeDictionaries>\n      </ResourceDictionary>\n    </Style.Resources>\n  </Style>\n")
 	e := t.Motion.Easing
 	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqPanelWidth\">%s</x:Double>\n  <x:Double x:Key=\"AqContentWidth\">%s</x:Double>\n", num(t.Layout.PanelWidth), num(t.Layout.ContentWidth))
 	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqMotionDurationMs\">%d</x:Double>\n  <KeySpline x:Key=\"AqMotionKeySpline\" ControlPoint1=\"%s,%s\" ControlPoint2=\"%s,%s\" />\n",

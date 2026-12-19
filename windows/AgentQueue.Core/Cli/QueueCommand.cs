@@ -1,0 +1,39 @@
+namespace AgentQueue.Core.Cli;
+
+public enum Controller { Heavy, Remote }
+
+/// <summary>
+/// One controller invocation and its whole policy, as <c>QueueClient.Command</c> in the Swift app: call sites name
+/// a factory below, and nothing downstream reads the arguments to decide how the command behaves.
+/// </summary>
+public sealed record QueueCommand
+{
+    public Controller Controller { get; init; } = Controller.Heavy;
+    public required IReadOnlyList<string> Arguments { get; init; }
+    public string? Input { get; init; }
+    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(25);
+    /// <summary>Decode <c>{"error": ...}</c> from a failed controller instead of showing its raw output.</summary>
+    public bool DecodesStructuredErrors { get; init; }
+
+    public string ExecutableName => Controller == Controller.Heavy ? "agent-heavy.exe" : "agent-remote.exe";
+
+    // A snapshot is a read; accepted changes keep the 25-second default.
+    public static QueueCommand Status { get; } = new() { Arguments = ["status", "--json"], Timeout = TimeSpan.FromSeconds(8) };
+    public static QueueCommand Version { get; } = new() { Arguments = ["version", "--json"] };
+    public static QueueCommand Resume { get; } = new() { Arguments = ["resume", "--json"] };
+    public static QueueCommand RemoteStatus { get; } = new()
+    {
+        Controller = Controller.Remote,
+        Arguments = ["status", "--json"],
+        Timeout = TimeSpan.FromSeconds(8),
+    };
+
+    /// <summary>Accepted changes ask for --json and answer with the sentence to show. Actions are next, last, start and cancel.</summary>
+    public static QueueCommand JobAction(string action, int id) => new() { Arguments = [action, id.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"] };
+
+    public static QueueCommand Drain(int minutes) => new() { Arguments = ["drain", "--for", $"{minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}m", "--json"] };
+
+    public static QueueCommand Limit(int limit) => new() { Arguments = ["limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"] };
+
+    public static QueueCommand Scheduling(string mode) => new() { Arguments = ["scheduling", mode, "--json"] };
+}
