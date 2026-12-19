@@ -1,7 +1,7 @@
 #!/bin/bash
 # Go tests on Windows without the race detector, which needs cgo and a C toolchain there.
 # Tests that cannot run on Windows yet are listed in scripts/windows-skipped-tests.txt.
-# The backend tests run in three shards, balanced by the measured test durations in scripts/backend-test-weights.tsv.
+# The backend tests run in three shards, balanced by the Windows test durations in scripts/windows-backend-test-weights.tsv.
 # The log is verbose, ends with a summary, and fails if a TestWindows* test did not run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,7 +33,7 @@ if [[ -n "$names" ]]; then skip=(-skip "^($(paste -sd '|' - <<< "$names"))\$"); 
 # suite. A test without a measurement counts one second. Only tests the skip list leaves in play are shared out.
 select=()
 if [[ -n ${shard-} ]]; then
-  weights=${AGENT_QUEUE_BACKEND_WEIGHTS:-scripts/backend-test-weights.tsv}
+  weights=${AGENT_QUEUE_BACKEND_WEIGHTS:-scripts/windows-backend-test-weights.tsv}
   inventory=$(go test -p 2 ./internal/backend -list '^(Test|Example|Fuzz)' | grep -E '^(Test|Example|Fuzz)[a-zA-Z0-9_]*$')
   inventory=$(grep -v -x -F -f <(printf '%s\n' "$names" "") <<< "$inventory" || true)
   [[ $(grep -c . <<< "$inventory") -ge 3 ]] || { printf 'Backend inventory is too small to shard.\n' >&2; exit 1; }

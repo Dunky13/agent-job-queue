@@ -160,3 +160,28 @@ func TestRealDaemonPreservesPATHResolvedArgvZero(t *testing.T) {
 		t.Fatalf("argv[0] rewritten: %q", output)
 	}
 }
+func TestRealDaemonCancellationRemovesDescendants(t *testing.T) {
+	f := daemonAcceptance(t)
+	client := f.launch(testShell, "-c", "trap 'exit 130' INT HUP; sleep 60 & child=$!; echo $child > child; wait")
+	var child int
+	fixtureUntil(t, 8*time.Second, func() bool {
+		body, err := os.ReadFile(filepath.Join(f.root, "child"))
+		if err != nil {
+			return false
+		}
+		child, _ = strconv.Atoi(strings.TrimSpace(string(body)))
+		return child > 1
+	})
+	ids := f.taskIDs()
+	if len(ids) != 1 {
+		t.Fatal(ids)
+	}
+	if err := Cancel(f.gate, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	client.wait(t, 130)
+	fixtureUntil(t, 4*time.Second, func() bool {
+		state := testProcessState(child)
+		return state == "" || strings.HasPrefix(state, "Z")
+	})
+}
