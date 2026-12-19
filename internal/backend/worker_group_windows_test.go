@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -139,5 +140,20 @@ func TestWindowsSignalFromAStaleRowAfterTheLeaderExitedSignalsNothing(t *testing
 	}
 	if !pidRunning(descendantPID) {
 		t.Fatal("the descendant was signalled")
+	}
+}
+
+// A restart is adoptable only with a known installed build; without an installer, Windows reads it from the data directory
+// and refuses a file another user could write.
+func TestWindowsInstalledBuildComesFromAPrivateBuildInfo(t *testing.T) {
+	home := t.TempDir()
+	restartBuildInfo(t, home, 390)
+	data := filepath.Join(home, ".local/share/agent-heavy")
+	if got := installedBuild(&Gate{Data: data}); got != 390 {
+		t.Fatalf("the installed build was %d, want 390", got)
+	}
+	testChmod(t, filepath.Join(data, "build-info.json"), 0o666)
+	if got := installedBuild(&Gate{Data: data}); got != 0 {
+		t.Fatalf("a build-info file others can write was trusted: %d", got)
 	}
 }

@@ -21,9 +21,11 @@ func restartBuildInfo(t *testing.T, home string, build int) {
 		t.Fatal(err)
 	}
 	data := fmt.Sprintf(`{"schemaVersion":1,"repository":"Dunky13/agent-job-queue","version":"0.1.0","commit":"%s","build":%d}`, strings.Repeat("a", 40), build)
-	if err := os.WriteFile(filepath.Join(dir, "build-info.json"), []byte(data), 0o600); err != nil {
+	path := filepath.Join(dir, "build-info.json")
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testChmod(t, path, 0o600) // Windows takes the mode from the access list, not from os.WriteFile.
 }
 
 func (f *daemonFixture) setBuild(build int) {

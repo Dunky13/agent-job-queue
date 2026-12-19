@@ -37,9 +37,9 @@ func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-r
 // installedBuild is this daemon's own build number: the image's on Linux, else from the completed installation's
 // identity, or 0 when it is unknown (an untracked build or unreadable metadata).
 func installedBuild(g *Gate) int {
-	// A package upgrade replaces build-info.json under a running Linux daemon, so the
-	// build linked into its own image is what it runs (ADR 0014, decision 9). An untracked build has none.
-	if own := buildinfo.Number(); runtime.GOOS == "linux" && own > 0 {
+	// A package upgrade replaces build-info.json under a running Linux daemon, and Windows has no installer to write one yet,
+	// so the build linked into its own image is what it runs (ADR 0014, decision 9). An untracked build has none.
+	if own := buildinfo.Number(); (runtime.GOOS == "linux" || runtime.GOOS == "windows") && own > 0 {
 		return own
 	}
 	if g.Data == "" {

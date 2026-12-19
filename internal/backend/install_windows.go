@@ -5,6 +5,7 @@ package backend
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -16,8 +17,31 @@ func InstallMain(args []string) int {
 	return 1
 }
 
-// shortcut: fail-closed stub, replace with handle-based reads in the Windows port
-func installReadInfo(filename string) (BuildInfo, error) { return BuildInfo{}, errInstallWindows }
+// installReadInfo reads the installed build identity through a handle. The Windows installer does not exist yet, so this
+// only serves what a test or a manual install put under the data directory.
+func installReadInfo(filename string) (BuildInfo, error) {
+	file, err := openPrivate(filename, openReadNoFollow)
+	if err != nil {
+		return BuildInfo{}, err
+	}
+	defer file.Close()
+	info, err := fstat(file)
+	if err != nil {
+		return BuildInfo{}, err
+	}
+	// Owned by the user and writable by nobody else, as the Unix reader requires.
+	if !fileOwned(info, false) || linkCount(info) != 1 {
+		return BuildInfo{}, errors.New("build-info.json is not a private file of this user")
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, 16385))
+	if err != nil {
+		return BuildInfo{}, err
+	}
+	if len(raw) > 16384 {
+		return BuildInfo{}, errors.New("build-info.json exceeds its size limit")
+	}
+	return ValidateBuildInfo(raw)
+}
 
 // shortcut: fail-closed stub, replace with the Windows install location policy in the Windows port
 func installValidateAppPath(home, app string) error { return errInstallWindows }
