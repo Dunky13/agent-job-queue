@@ -131,7 +131,7 @@ internal sealed class JobRowView : UserControl
     {
         AutomationProperties.SetName(this, $"{Job.Title}, {Job.StatusWord}");
         AutomationProperties.SetPositionInSet(this, index);
-        AutomationProperties.SetSizeInSet(this, count);
+        AutomationProperties.SetSizeOfSet(this, count);
         AutomationProperties.SetLocalizedControlType(this, "job");
     }
 
