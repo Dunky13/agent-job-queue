@@ -29,9 +29,9 @@ Every finding is closed by a change, not a note, except the three listed under "
 | R1 M3 enum-like strings | Strict enums with an exact-name converter; unknown values are `ContractException`s; tests. |
 | R1 M4 no global handler | `Fault` (log, message, remove the icon, exit) behind `UnhandledException`, the AppDomain, unobserved tasks, every async handler and the tray window procedure. |
 | R1 M5, R2 minor 5 reasons for disabled actions | Help text and tooltip, and the reason printed on the row, under Resume and in the drain banner. |
-| R2-M1 elapsed time freezes | A 1 s timer, running only while the page is shown, updates just the elapsed text (and its tone past the estimate). |
+| R2-M1 elapsed time freezes | A 1 s timer, running only while the page is shown, updates just the elapsed text (and its tone past the estimate). The launch check advances the clock and asserts one tick changes the text, then restores it. |
 | R2-M2 finished-time format | `Words.FinishedAt` formats the month-day and the culture's short time apart; tests for en-US and nl-NL. |
-| R2-M3 launch check did not assert | The script asserts every report field, including the revisit, in-place, reorder, row-name and error-bar fields. |
+| R2-M3 launch check did not assert | The script asserts every report field, including the revisit, in-place, reorder, row-name, elapsed-tick and error-bar fields; the head's artifact shows all true. |
 | R1 minors 1, 2, 4, 5, 7 to 10, 12 to 16, 18 | Wait detail, bold status word, DPI size, tray after Quit, process runner bounds, duplicate members and lease all-or-none, richer launch report, quit text hidden, tray Settings, no double submit, Stop draining, lock files, polling cadence. |
 | R1 minor 3 | A generated plated `.ico` (`queue-tool tokens`) is the `ApplicationIcon`; the window icon follows the taskbar theme. The icon bytes are identical across architectures and Go releases (hand-written PNG framing, quantized geometry, pinned digest). |
 | R1 minor 6, R2 minors 1 and 2 | A custom `Main` takes an exclusive lock file in the user's `%LOCALAPPDATA%` before XAML starts (no `Global\` name another user could squat; the system releases it if the app dies); a later launch grants the foreground to the running PID only and writes a request file the first watches. |
