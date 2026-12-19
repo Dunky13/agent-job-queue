@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -134,7 +132,7 @@ func (c *acceptanceController) close() {
 	c.once.Do(func() { close(c.stop); <-c.done; c.controller.Close() })
 }
 func acceptanceHoldingCommand(start, release string) []string {
-	return []string{"/bin/sh", "-c", `printf started > "$1"; i=0; while [ ! -f "$2" ]; do i=$((i+1)); [ "$i" -lt 600 ] || exit 99; sleep .05; done`, "queue-fixture", start, release}
+	return []string{testShell, "-c", `printf started > "$1"; i=0; while [ ! -f "$2" ]; do i=$((i+1)); [ "$i" -lt 600 ] || exit 99; sleep .05; done`, "queue-fixture", start, release}
 }
 func acceptanceFileExists(path string) bool { _, e := os.Stat(path); return e == nil }
 func acceptanceRelease(t *testing.T, path string) {
@@ -193,7 +191,7 @@ func acceptanceWaitStarted(t *testing.T, path string) {
 // the same workload identity. Each job writes a marker of its own and holds
 // until the release file appears.
 func acceptanceSharedCommand(prefix, release string) []string {
-	return []string{"/bin/sh", "-c", `printf started > "$1.$$"; i=0; while [ ! -f "$2" ]; do i=$((i+1)); [ "$i" -lt 1200 ] || exit 99; sleep .05; done`, "queue-fixture", prefix, release}
+	return []string{testShell, "-c", `printf started > "$1.$$"; i=0; while [ ! -f "$2" ]; do i=$((i+1)); [ "$i" -lt 1200 ] || exit 99; sleep .05; done`, "queue-fixture", prefix, release}
 }
 
 // acceptanceProfile names the workload group the next launched jobs belong to.
@@ -456,7 +454,7 @@ func TestRealDaemonNeverRunScriptDoesNotBorrowConfidenceFromItsGroup(t *testing.
 			t.Fatal(e)
 		}
 		prefix, release := filepath.Join(f.root, name+".started"), filepath.Join(f.root, name+".release")
-		return []string{"/bin/sh", name + ".sh", prefix, release}, prefix, release
+		return []string{testShell, name + ".sh", prefix, release}, prefix, release
 	}
 	first, firstPrefix, firstRelease := command("first")
 	second, secondPrefix, secondRelease := command("second")
@@ -571,7 +569,7 @@ func TestRealDaemonControllerLossRunsTheFloorLikeFixedMode(t *testing.T) {
 	acceptanceAdaptive(t, f)
 	controller.close()
 	started := filepath.Join(f.root, "floor-alone.started")
-	client := f.launch("/bin/sh", "-c", `printf started > "$1"`, "fixture", started)
+	client := f.launch(testShell, "-c", `printf started > "$1"`, "fixture", started)
 	client.wait(t, 0)
 	if !acceptanceFileExists(started) {
 		t.Fatal("A job within the limit did not run without a controller")
@@ -588,7 +586,7 @@ func TestRealDaemonLearningRunsInEveryModeAndFixedHistoryAdmitsAdaptiveExtras(t 
 	environment["AGENT_HEAVY_PROFILE"] = "adaptive-acceptance"
 	f.environment = envList(environment)
 	// One command for every run: it works for a second, then holds while the gate file exists.
-	command := []string{"/bin/sh", "-c", `sleep 1; printf done > "$1.$$"; while [ -e "$2" ]; do sleep .05; done`, "learn", prefix, gate}
+	command := []string{testShell, "-c", `sleep 1; printf done > "$1.$$"; while [ -e "$2" ]; do sleep .05; done`, "learn", prefix, gate}
 	startAcceptanceController(t, f, "normal")
 	runs := func() (rows []string) {
 		store, e := NewProfileStore(f.gate.State, true)
@@ -719,7 +717,7 @@ func TestRealDaemonInstantJobsLeaveSuccessfulLearningRuns(t *testing.T) {
 	f := daemonAcceptance(t)
 	acceptanceProfile(f, "instant-acceptance")
 	startAcceptanceController(t, f, "normal")
-	command := []string{"/bin/sh", "-c", "exit 0"}
+	command := []string{testShell, "-c", "exit 0"}
 	for i := 0; i < 5; i++ {
 		f.launch(command...).wait(t, 0)
 	}

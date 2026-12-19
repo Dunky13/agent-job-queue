@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -21,11 +19,15 @@ import (
 // the real daemon and scheduler entry points against temporary private state.
 func lifelineHelper(t *testing.T, command string, ready func(g *Gate) bool) (*exec.Cmd, *os.File, chan error, *bytes.Buffer) {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "queue-lifeline-")
+	root, err := os.MkdirTemp(shortTempRoot(), "queue-lifeline-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(root) })
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("the fixture directory was not removed: %v", err)
+		}
+	})
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +52,7 @@ func lifelineHelper(t *testing.T, command string, ready func(g *Gate) bool) (*ex
 	environment["AGENT_HEAVY_CONFIG"] = g.Config
 	environment["AGENT_HEAVY_STATE"] = g.State
 	environment["AGENT_HEAVY_LEGACY_SLOT"] = g.Slot
-	environment["PATH"] = environment["PATH"] + ":" + ToolPath
+	environment["PATH"] = testPath(environment["PATH"])
 	environment[lifeline.Env] = "3"
 	g.ControlEnv = environment
 	executable, err := os.Executable()
@@ -67,7 +69,7 @@ func lifelineHelper(t *testing.T, command string, ready func(g *Gate) bool) (*ex
 	process.Env = envList(environment)
 	process.Stdout, process.Stderr = &output, &output
 	process.ExtraFiles = []*os.File{read}
-	ownProcessGroup(process)
+	ownTestProcess(process)
 	if err = process.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -111,24 +113,6 @@ func requireLifelineExit(t *testing.T, write *os.File, done chan error) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the helper outlived the app that supervised it")
-	}
-}
-
-func TestRealDaemonEndsWhenItsLifelineCloses(t *testing.T) {
-	_, write, done, _ := lifelineHelper(t, "daemon", func(g *Gate) bool { _, err := g.Snapshot(); return err == nil })
-	requireLifelineExit(t, write, done)
-}
-
-func TestRealSchedulerEndsWhenItsLifelineCloses(t *testing.T) {
-	var state string
-	_, write, done, _ := lifelineHelper(t, "scheduler", func(g *Gate) bool {
-		state = g.State
-		busy, err := installInspectLock(g.State, "resource-controller.lock")
-		return err == nil && busy
-	})
-	requireLifelineExit(t, write, done)
-	if busy, err := installInspectLock(state, "resource-controller.lock"); err != nil || busy {
-		t.Fatal("the scheduler kept its lifetime lock after exiting", err)
 	}
 }
 

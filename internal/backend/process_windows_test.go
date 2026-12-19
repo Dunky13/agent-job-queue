@@ -895,3 +895,36 @@ func TestWindowsGroupOfAReusedPIDIsNotTheStaleJobObject(t *testing.T) {
 		t.Fatal("a PID whose Job Object carries another creation time was taken for its group")
 	}
 }
+
+// A queued program writes to the job log through the handle the worker hands it as stdout and stderr, whatever runtime it
+// was built on: an msys or Cygwin program (Git Bash's sh) exits with status 1 on a handle that grants append access alone.
+// The output also lands after what the log already holds.
+func TestWindowsQueuedProgramOutputReachesTheJobLog(t *testing.T) {
+	for name, command := range map[string][]string{
+		"an msys program":  {testShell, "-c", "echo out; echo err >&2"},
+		"a native program": {"cmd", "/c", "echo out& echo err>&2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "job.log")
+			if err := os.WriteFile(path, []byte("head\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			log, err := openPrivate(path, openAppendNonblock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(command[0], command[1:]...)
+			cmd.Stdout, cmd.Stderr = log, log
+			runErr := cmd.Run()
+			_ = log.Close()
+			body, _ := os.ReadFile(path)
+			if runErr != nil {
+				t.Errorf("the program failed: %v (log %q)", runErr, body)
+			}
+			text := string(body)
+			if !strings.HasPrefix(text, "head\n") || !strings.Contains(text, "out") || !strings.Contains(text, "err") {
+				t.Errorf("the output did not land after the existing log: %q", body)
+			}
+		})
+	}
+}

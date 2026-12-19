@@ -21,73 +21,70 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// TestMain makes the test binary the agent-heavy program and the commands queued jobs run, as the Unix
-// harness does: the daemon starts its workers from os.Executable, which is this binary.
-func TestMain(m *testing.M) {
+// fixtureCommand runs the fixture commands the Windows tests start this binary as.
+func fixtureCommand(args []string) (int, bool) {
 	if os.Getenv("QUEUE_TEST_REQUIRE_STANDARD") != "" {
 		// A daemon started as a standard user must really be one, or its tests would prove nothing.
 		if err := wintest.CheckProcessIsStandard(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(9)
+			return 9, true
 		}
 	}
 	// A stand-in agent-remote on disk prints the build its directory's "build" file names, so a test can change it.
-	if len(os.Args) == 3 && os.Args[1] == "version" && os.Args[2] == "--build" {
+	if len(args) == 2 && args[0] == "version" && args[1] == "--build" {
 		self, _ := os.Executable()
 		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(self), "build")); err == nil {
 			fmt.Print(string(raw))
-			os.Exit(0)
+			return 0, true
 		}
 	}
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "fixture-monitor":
-			os.Exit(fixtureMonitor(len(os.Args) > 2 && os.Args[2] == "standard"))
-		case "fixture-leader":
-			os.Exit(fixtureLeader())
-		case "fixture-idle":
-			time.Sleep(90 * time.Second)
-			os.Exit(0)
-		case "fixture-plain":
-			os.Exit(fixturePlain(os.Args[2]))
-		case "fixture-after-command":
-			os.Exit(fixtureAfterCommand())
-		case "fixture-hold":
-			os.Exit(fixtureHold(os.Args[2], len(os.Args) > 3 && os.Args[3] == "stubborn"))
-		case "fixture-breakaway":
-			os.Exit(fixtureBreakaway())
-		case "fixture-worker":
-			os.Exit(fixtureWorker())
-		case "fixture-wait":
-			_, _ = io.Copy(io.Discard, os.Stdin)
-			os.Exit(0)
-		case "serve":
-			// A stand-in agent-remote: it records that it was launched, next to its own file, and waits.
-			self, _ := os.Executable()
-			if f, err := os.OpenFile(filepath.Join(filepath.Dir(self), "launches"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-				fmt.Fprintln(f, "launched")
-				f.Close()
+	switch args[0] {
+	case "fixture-monitor":
+		return fixtureMonitor(len(args) > 1 && args[1] == "standard"), true
+	case "fixture-leader":
+		return fixtureLeader(), true
+	case "fixture-idle":
+		time.Sleep(90 * time.Second)
+		return 0, true
+	case "fixture-plain":
+		return fixturePlain(args[1]), true
+	case "fixture-after-command":
+		return fixtureAfterCommand(), true
+	case "fixture-hold":
+		return fixtureHold(args[1], len(args) > 2 && args[2] == "stubborn"), true
+	case "fixture-breakaway":
+		return fixtureBreakaway(), true
+	case "fixture-worker":
+		return fixtureWorker(), true
+	case "fixture-wait":
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return 0, true
+	case "serve":
+		// A stand-in agent-remote: it records that it was launched, next to its own file, and waits.
+		self, _ := os.Executable()
+		if f, err := os.OpenFile(filepath.Join(filepath.Dir(self), "launches"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			fmt.Fprintln(f, "launched")
+			f.Close()
+		}
+		time.Sleep(10 * time.Minute)
+		return 0, true
+	case "fixture-supervising-app":
+		return fixtureSupervisingApp(args[1]), true
+	case "fixture-app":
+		return fixtureApp(args[1]), true
+	case "execute-attempt":
+		// The worker of a test that makes joining its group fail, which no environment variable can reach.
+		if state := os.Getenv("AGENT_HEAVY_STATE"); state != "" {
+			if _, err := os.Stat(filepath.Join(state, "test-refuse-join")); err == nil {
+				joinWorkerGroup = func() error { return errors.New("The queue job was refused: injected join failure") }
 			}
-			time.Sleep(10 * time.Minute)
-			os.Exit(0)
-		case "fixture-supervising-app":
-			os.Exit(fixtureSupervisingApp(os.Args[2]))
-		case "fixture-app":
-			os.Exit(fixtureApp(os.Args[2]))
-		case "execute-attempt":
-			// The worker of a test that makes joining its group fail, which no environment variable can reach.
-			if state := os.Getenv("AGENT_HEAVY_STATE"); state != "" {
-				if _, err := os.Stat(filepath.Join(state, "test-refuse-join")); err == nil {
-					joinWorkerGroup = func() error { return errors.New("The queue job was refused: injected join failure") }
-				}
-			}
-			os.Exit(Main(os.Args[1:]))
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "ctrl-break", "supervise", "update-gate", "setup":
-			os.Exit(Main(os.Args[1:]))
 		}
 	}
-	os.Exit(m.Run())
+	return 0, false
 }
+
+// prepareTestProcess has nothing to set up on Windows: a new process gets its owner-only defaults from setPrivateUmask.
+func prepareTestProcess() {}
 
 // fixtureHold is a queued command: it records that it started, then waits for a break. A cooperative one
 // records the break and exits; a stubborn one swallows it, so only termination ends it.
@@ -255,3 +252,93 @@ func fixturePlain(dir string) int {
 	time.Sleep(60 * time.Second)
 	return 0
 }
+
+// testShell is the POSIX shell the fixtures run their scripts with. The hosted runners have the one Git for Windows ships,
+// found on PATH; a machine without it fails the tests that need it, with this name in the error.
+var testShell = func() string {
+	if path, err := exec.LookPath("sh"); err == nil {
+		return path
+	}
+	return "sh-not-found-on-PATH"
+}()
+
+// shortTempRoot is the root of private fixture directories: the default temporary directory, whose path is short enough
+// for a socket.
+func shortTempRoot() string { return "" }
+
+// ownTestProcess has nothing to do on Windows: a fixture process needs no group of its own.
+func ownTestProcess(*exec.Cmd) {}
+
+// The tools fixtures run as queued commands: the ones Git for Windows ships next to its sh, found on PATH.
+var (
+	testTrue  = lookTool("true")
+	testSleep = lookTool("sleep")
+	testEnv   = lookTool("env")
+	testHead  = lookTool("head")
+)
+
+func lookTool(name string) string {
+	if path, err := exec.LookPath(name); err == nil {
+		return path
+	}
+	return name + "-not-found-on-PATH"
+}
+
+// testProcessState is R while the process runs and empty once it is gone; Windows has no zombie or stopped state to report.
+func testProcessState(pid int) string {
+	process, err := winproc.OpenProcess(pid, 0)
+	if err != nil {
+		return ""
+	}
+	defer process.Close()
+	if !process.Running() {
+		return ""
+	}
+	return "R"
+}
+
+// fixtureLifeline is how a daemon started by a fixture is asked to stop: the app's lifeline, which closes when the app quits.
+type fixtureLifeline = *lifeline.Parent
+
+// startFixtureDaemon starts a fixture's daemon with a lifeline, which is also how it is stopped in order.
+func startFixtureDaemon(cmd *exec.Cmd) (fixtureLifeline, error) {
+	parent, err := lifeline.Attach(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		parent.Close()
+		return nil, err
+	}
+	parent.Started()
+	return parent, nil
+}
+
+// stopFixtureDaemon closes the lifeline, which the daemon answers with its ordinary shutdown.
+func stopFixtureDaemon(f *daemonFixture) error {
+	f.lifeline.Close()
+	return nil
+}
+
+// testPath is the PATH a fixture's commands get: the test's own, as the system's tools are on it already.
+func testPath(path string) string { return path }
+
+// diagnosticListing has no process table to print on Windows: ps does not exist and the daemon log, the job logs and the
+// queue snapshot say what the processes were doing.
+func diagnosticListing() (string, error) {
+	return "", errors.New("no ps on Windows; see the daemon and job logs")
+}
+
+// requestGoroutineDump does nothing on Windows, which has no signal that makes a Go program print its goroutines.
+func requestGoroutineDump(*exec.Cmd) {}
+
+// testChmod gives a path the access the mode names, which os.Chmod cannot on Windows (see wintest.SetMode).
+func testChmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := wintest.SetMode(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setTestMode is os.Chmod for fixtures: it gives a path the access the mode names, as os.Chmod cannot on Windows.
+func setTestMode(path string, mode os.FileMode) error { return wintest.SetMode(path, mode) }

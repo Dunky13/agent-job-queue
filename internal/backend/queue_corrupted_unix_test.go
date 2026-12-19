@@ -1,0 +1,302 @@
+//go:build unix
+
+package backend
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Tick and the client's Cancel both leave a verified live process alone until it
+// has really gone, and neither reports cancelled before then.
+func TestCorruptedRowWithLiveProcessIsNotSettledAway(t *testing.T) {
+	t.Run("tick", func(t *testing.T) {
+		d, s, _, _ := corruptedDaemon(t)
+		worker, pgid, _ := liveWorker(t)
+		runningWithWorker(t, s, 0, worker)
+		before := corruptStatus(t, s, 0, Object{"Queued": Object{}})
+		for range 3 {
+			corruptedTick(t, d)
+		}
+		requireRowUnchanged(t, s, before)
+		if err := signalProcessGroup(pgid, 0); err != nil {
+			t.Fatalf("tick touched a live process: %v", err)
+		}
+	})
+	t.Run("Cancel escalates and settles after exit", func(t *testing.T) {
+		d, s, _, _ := corruptedDaemon(t)
+		worker, pgid, exited := liveWorker(t)
+		j := runningWithWorker(t, s, 0, worker)
+		corruptStatus(t, s, 0, Object{"Queued": Object{}})
+		mustWrite(t, d.g.ReceiptPath(0), Object{"task_id": 0, "token": j.token})
+		stop := tickingForClient(t, d)
+		defer stop()
+		result := make(chan error, 1)
+		go func() { result <- Cancel(d.g, 0) }()
+		// SIGINT is ignored, so the row must still be running before the escalation.
+		time.Sleep(time.Second)
+		if current := transitionRow(t, s, 0); current.phase != "running" || !boolean(current.task["cancelled"]) {
+			t.Fatalf("settled while its process lived, or lost the request: %+v", current)
+		}
+		if err := signalProcessGroup(pgid, 0); err != nil {
+			t.Fatalf("process should ignore SIGINT: %v", err)
+		}
+		if err := <-result; err != nil {
+			t.Fatalf("Cancel: %v", err)
+		}
+		<-exited
+		current := transitionRow(t, s, 0)
+		if current.phase != "done" || current.outcome.Int64 != 130 || cancelledExit(t, d, 0) != 130 {
+			t.Fatalf("settled row: %+v", current)
+		}
+	})
+	t.Run("Cancel on a Done reading row reports no false cancel", func(t *testing.T) {
+		// The refusal arrives when the cleanup window ends, so end it early. The
+		// daemon's lane clock is frozen and the Done branch never signals, so a
+		// shorter window observes the same unsignalled worker and unchanged row.
+		oldWindow := queueCleanupWindow
+		queueCleanupWindow = 3 * time.Second
+		t.Cleanup(func() { queueCleanupWindow = oldWindow })
+		d, s, _, _ := corruptedDaemon(t)
+		worker, pgid, _ := liveWorker(t)
+		j := runningWithWorker(t, s, 0, worker)
+		before := corruptStatus(t, s, 0, Object{"Done": Object{"result": "Success"}})
+		mustWrite(t, d.g.ReceiptPath(0), Object{"task_id": 0, "token": j.token})
+		stop := tickingForClient(t, d)
+		defer stop()
+		if err := Cancel(d.g, 0); err == nil || !strings.Contains(err.Error(), "cleanup is not confirmed") {
+			t.Fatalf("a live process was reported cancelled: %v", err)
+		}
+		requireRowUnchanged(t, s, before)
+		if err := signalProcessGroup(pgid, 0); err != nil {
+			t.Fatalf("process was signalled: %v", err)
+		}
+	})
+}
+
+// A kill never signals a group its record does not name, as when the recorded
+// group is gone and its id now belongs to someone else. Not even a SIGSTOP.
+func TestKillSignalsNothingWhenOwnershipDoesNotVerify(t *testing.T) {
+	d, _, _, _ := corruptedDaemon(t)
+	stranger, pgid, _ := liveWorker(t)
+	recorded := Object{"pgid": pgid, "pid": pgid, "boot_uuid": stranger["boot_uuid"], "members": []Object{{"pid": pgid + 1000000, "birth": "Mon Jan 2 15:04:05 2006"}}}
+	if err := d.signal(queueJob{worker: recorded}, syscall.SIGKILL); !errors.Is(err, errGroupOwnershipUnverified) {
+		t.Fatalf("an unrelated group was not refused: %v", err)
+	}
+	states, err := processGroupStates(pgid)
+	if err != nil || len(states) == 0 {
+		t.Fatalf("the unrelated group was killed: %v %v", states, err)
+	}
+	for _, member := range states {
+		if strings.HasPrefix(member.State, "T") {
+			t.Fatalf("the unrelated group was stopped: %+v", member)
+		}
+	}
+}
+func TestPauseRefusalSendsNoSignal(t *testing.T) {
+	for _, phase := range []string{"queued", "outcome", "done"} {
+		t.Run(phase+" reading Running", func(t *testing.T) {
+			d, s, _, _ := corruptedDaemon(t)
+			worker, pgid, _ := liveWorker(t)
+			runningWithWorker(t, s, 0, worker)
+			if _, err := s.db.Exec("UPDATE queue_jobs SET phase=? WHERE id=0", phase); err != nil {
+				t.Fatal(err)
+			}
+			before := transitionRow(t, s, 0)
+			if _, err := d.control("pause-job", Object{"id": 0}); !errors.Is(err, errQueueIllegalTransition) {
+				t.Fatalf("pause: %v", err)
+			}
+			time.Sleep(100 * time.Millisecond)
+			if processStopped(t, pgid) {
+				t.Fatal("a refused pause stopped the process")
+			}
+			if err := signalProcessGroup(pgid, sigStop); err != nil {
+				t.Fatal(err)
+			}
+			fixtureUntil(t, 4*time.Second, func() bool { return processStopped(t, pgid) })
+			if _, err := d.control("resume-job", Object{"id": 0}); !errors.Is(err, errQueueIllegalTransition) {
+				t.Fatalf("resume: %v", err)
+			}
+			time.Sleep(100 * time.Millisecond)
+			if !processStopped(t, pgid) {
+				t.Fatal("a refused resume continued the process")
+			}
+			requireRowUnchanged(t, s, before)
+		})
+	}
+	t.Run("a healthy row still pauses and resumes", func(t *testing.T) {
+		d, s, _, _ := corruptedDaemon(t)
+		worker, pgid, _ := liveWorker(t)
+		runningWithWorker(t, s, 0, worker)
+		if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+			t.Fatal(err)
+		}
+		fixtureUntil(t, 4*time.Second, func() bool { return processStopped(t, pgid) })
+		if got := transitionStatus(t, transitionRow(t, s, 0)); got != "Paused" {
+			t.Fatalf("status %s", got)
+		}
+		if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+			t.Fatal(err)
+		}
+		fixtureUntil(t, 4*time.Second, func() bool { return !processStopped(t, pgid) })
+		if got := transitionStatus(t, transitionRow(t, s, 0)); got != "Running" {
+			t.Fatalf("status %s", got)
+		}
+	})
+}
+
+// A real daemon at limit 1 starts through recover() with one unreadable row, and a
+// job submitted afterwards must still run: on main, LeaseCapacity failed it with 125.
+func TestRealDaemonJobRunsPastUnreadableRowAtLimitOne(t *testing.T) {
+	stoppedAtLimitOne := func(t *testing.T) (*daemonFixture, *queueStore) {
+		t.Helper()
+		f := daemonAcceptance(t)
+		if _, err := f.gate.QueueControl("limit", Object{"limit": 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.daemon.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.daemon.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := openQueueStore(f.gate.State, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.close)
+		return f, s
+	}
+	insert := func(t *testing.T, s *queueStore, phase, task string, worker, outcome any) {
+		t.Helper()
+		if _, err := s.db.Exec("INSERT INTO queue_jobs(id,token,task,attempt,phase,worker,outcome) VALUES(40,?,?,?,?,?,?)", strings.Repeat("c", 32), task, strings.Repeat("d", 32), phase, worker, outcome); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec("UPDATE queue_settings SET next_id=41 WHERE id=1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const command, lease = `{"priority":0}`, `{"kind":"lease","lane":"gone","priority":0,"lease":{"state":"held"}}`
+	for _, test := range []struct {
+		name, phase, task string
+		exited            bool
+		outcome           any
+	}{
+		{"queued", "queued", command, false, nil},
+		{"starting", "starting", command, false, nil},
+		{"running with an exited worker", "running", command, true, nil},
+		{"outcome", "outcome", command, false, 7},
+		{"done", "done", command, false, 7},
+		{"queued lease", "queued", lease, false, nil},
+		{"granted lease", "running", lease, false, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, s := stoppedAtLimitOne(t)
+			var worker any
+			if test.exited {
+				data, err := queueJSON(exitedWorker(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				worker = data
+			}
+			insert(t, s, test.phase, test.task, worker, test.outcome)
+			queueRestartFixture(t, f)
+			if output := f.launch(testShell, "-c", "printf ran").wait(t, 0); output != "ran" {
+				t.Fatalf("a job after the row did not run: %q", output)
+			}
+			fixtureUntil(t, 8*time.Second, func() bool { return transitionRow(t, s, 40).phase == "done" })
+		})
+	}
+	t.Run("running with a verified live worker keeps its slot", func(t *testing.T) {
+		f, s := stoppedAtLimitOne(t)
+		worker, pgid, exited := liveWorker(t)
+		data, err := queueJSON(worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert(t, s, "running", command, data, nil)
+		before := transitionRow(t, s, 40)
+		queueRestartFixture(t, f)
+		started := filepath.Join(f.root, "started")
+		client := f.launch(testShell, "-c", `touch "$1"; printf ran`, "fixture", started)
+		time.Sleep(time.Second)
+		requireRowUnchanged(t, s, before)
+		if _, err = os.Stat(started); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a job took the slot of a live worker: %v", err)
+		}
+		if err = signalProcessGroup(pgid, 0); err != nil {
+			t.Fatalf("the live worker was signalled: %v", err)
+		}
+		if err = signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		<-exited
+		if output := client.wait(t, 0); output != "ran" {
+			t.Fatalf("the waiting job did not run: %q", output)
+		}
+	})
+}
+
+// A real daemon starts with corrupted rows, runs another job and keeps serving.
+func TestRealDaemonStartsWithCorruptedStartingRows(t *testing.T) {
+	f := daemonAcceptance(t)
+	if err := f.daemon.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.daemon.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openQueueStore(f.gate.State, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	for id, task := range map[int]string{
+		40: `{"priority":0,"status":{"Queued":{}}}`,
+		41: `{"priority":0,"status":{"Done":{"result":"Success"}}}`,
+		42: `{"kind":"lease","lane":"gone","status":{"Running":{}},"lease":{"state":"held"}}`,
+		43: `{"priority":0}`,
+	} {
+		if _, err = s.db.Exec("INSERT INTO queue_jobs(id,token,task,attempt,phase) VALUES(?,?,?,?,'starting')", id, strings.Repeat("c", 30)+fmt.Sprint(id), task, strings.Repeat("d", 32)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = s.db.Exec("UPDATE queue_settings SET next_id=44 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	queueRestartFixture(t, f)
+	if output := f.launch(testShell, "-c", "printf ran").wait(t, 0); output != "ran" {
+		t.Fatalf("another job did not run: %q", output)
+	}
+	for _, id := range []int{40, 41, 43} {
+		id := id
+		fixtureUntil(t, 8*time.Second, func() bool { return transitionRow(t, s, id).phase == "done" })
+		if j := transitionRow(t, s, id); j.outcome.Int64 != 125 {
+			t.Fatalf("row %d: %+v", id, j)
+		}
+	}
+	if j := transitionRow(t, s, 42); j.phase != "outcome" || j.outcome.Int64 != 125 {
+		t.Fatalf("lease row: %+v", j)
+	}
+}
+
+// A SIGKILL can miss a child forked while the kernel walks the group. The leader
+// and every recorded member are then gone, so verification would refuse a second
+// signal; the kill must leave nothing behind.
+func TestKillLeavesNoForkRaceStraggler(t *testing.T) {
+	d, _, _, _ := corruptedDaemon(t)
+	for i := range 150 {
+		worker, pgid, _ := liveWorkerRunning(t, `while :; do sleep 60 & done`)
+		if err := d.signal(queueJob{worker: worker}, syscall.SIGKILL); err != nil {
+			t.Fatalf("kill %d: %v", i, err)
+		}
+		fixtureUntil(t, 5*time.Second, func() bool { exists, err := GroupExists(pgid); return err == nil && !exists })
+	}
+}

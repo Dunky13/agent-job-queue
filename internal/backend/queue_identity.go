@@ -106,7 +106,11 @@ func queueReadOnlyStore(g *Gate) (*queueStore, error) {
 	if err := queueDatabaseIdentity(g); err != nil {
 		return nil, err
 	}
-	u := url.URL{Scheme: "file", Path: QueueDatabasePath(g.State)}
+	uriPath, err := sqlitePath(QueueDatabasePath(g.State))
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
 	q := u.Query()
 	q.Set("mode", "ro")
 	q.Add("_pragma", "busy_timeout(1000)")

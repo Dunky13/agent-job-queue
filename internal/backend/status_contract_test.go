@@ -1,11 +1,10 @@
-//go:build unix
-
 package backend
 
 import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -201,6 +200,10 @@ func normalizeStatusBytes(g *Gate, body []byte) []byte {
 	}
 	body = bytes.ReplaceAll(body, escaped[1:len(escaped)-1], []byte("/example/state"))
 	body = bytes.ReplaceAll(body, []byte(g.State), []byte("/example/state"))
+	if os.PathSeparator == '\\' {
+		// The paths under the state directory keep their separators in the fixture, which is the Unix form.
+		body = bytes.ReplaceAll(body, []byte(`/example/state\\logs\\`), []byte("/example/state/logs/"))
+	}
 	body = statusSampledAt.ReplaceAll(body, []byte(`"sampledAt":1792404000`))
 	return statusUpdatedAt.ReplaceAll(body, []byte(`"updatedAt":"2026-10-18T19:44:39.127731+00:00"}`))
 }
@@ -299,7 +302,17 @@ func TestStatusContractGolden(t *testing.T) {
 		}
 		got, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(got, want) {
-			t.Errorf("%s is stale (%v). Regenerate it with: go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update", path, err)
+			t.Errorf("%s is stale (%v). Regenerate it with: go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update%s", path, err, firstDifference(got, want))
 		}
 	}
+}
+
+// firstDifference says where two fixtures part, so a stale fixture shows what changed.
+func firstDifference(got, want []byte) string {
+	at := 0
+	for at < len(got) && at < len(want) && got[at] == want[at] {
+		at++
+	}
+	window := func(b []byte) string { return string(b[max(0, at-60):min(len(b), at+60)]) }
+	return fmt.Sprintf("\nfirst difference at byte %d (lengths %d and %d):\n got: %q\nwant: %q", at, len(got), len(want), window(got), window(want))
 }

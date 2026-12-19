@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -8,51 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
 
-// testCleanups run after every test, for files shared by the whole test process.
-var testCleanups []func()
-
-func TestMain(m *testing.M) {
-	// Private queue fixtures execute this test binary as their controller. This
-	// exercises the real CLI and worker implementation without a nested build.
-	if len(os.Args) > 1 {
-		if strings.HasPrefix(os.Args[1], reexecFlag) {
-			os.Exit(Main(os.Args[1:]))
-		}
-		switch os.Args[1] {
-		case fixtureSupervisingApp:
-			os.Exit(fixtureSuperviseHelpers(os.Args[2]))
-		case fixturePhoneService:
-			os.Exit(fixtureHoldPhoneService(os.Args[2]))
-		case "serve":
-			// A supervised phone service stand-in: supervise runs it with its scrubbed environment, which keeps HOME.
-			os.Exit(fixtureHoldPhoneService(filepath.Join(os.Getenv("HOME"), ".local/state/agent-heavy/remote")))
-		case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "setup":
-			os.Exit(Main(os.Args[1:]))
-		}
-	}
-	syscall.Umask(0o077)
-	// A race-built binary that exits zero sleeps a second first, so goroutines
-	// still running can hit a race. Every fixture daemon, client and worker is
-	// such a child, so that wait dominated the real-daemon tests. Races already
-	// found still print and exit 66; this process reads GORACE only at start.
-	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	for _, cleanup := range testCleanups {
-		cleanup()
-	}
-	os.Exit(code)
-}
 func fakeQueue(t *testing.T, g *Gate, snapshot Object) {
 	t.Helper()
 	g.queueControl = func(operation string, payload Object) (Object, error) {
@@ -69,8 +29,12 @@ func fakeQueue(t *testing.T, g *Gate, snapshot Object) {
 func testSnapshot(tasks Object) Object {
 	return Object{"tasks": tasks, "groups": Object{"default": Object{"status": "Running", "parallel_tasks": 1}}}
 }
+
+// fixtureBirth is a birth no process has, in the form a Windows census gives, so a fixture record parses.
+const fixtureBirth = "Thu Jan 1 00:00:01.0000000 1970"
+
 func marker(id int) Object {
-	return Object{"task_id": id, "token": fmt.Sprintf("%032x", id+1), "pgid": 2_000_000_000 + id, "pid": 2_000_000_000 + id, "boot_uuid": "fixture-boot", "initial_members": []Object{{"pid": 2_000_000_000 + id, "birth": "fixture-birth"}}, "members": []Object{{"pid": 2_000_000_000 + id, "birth": "fixture-birth"}}}
+	return Object{"task_id": id, "token": fmt.Sprintf("%032x", id+1), "pgid": 2_000_000_000 + id, "pid": 2_000_000_000 + id, "boot_uuid": "fixture-boot", "initial_members": []Object{{"pid": 2_000_000_000 + id, "birth": fixtureBirth}}, "members": []Object{{"pid": 2_000_000_000 + id, "birth": fixtureBirth}}}
 }
 
 func TestResultsRejectUnknownShapes(t *testing.T) {
@@ -85,51 +49,7 @@ func TestResultsRejectUnknownShapes(t *testing.T) {
 		}
 	}
 }
-func TestPrivateFilesRejectUnsafeInputs(t *testing.T) {
-	g := testGate(t)
-	path := filepath.Join(g.State, "private.json")
-	mustWrite(t, path, Object{"large": json.Number("9007199254740993")})
-	value, err := ReadPrivate(path)
-	if err != nil || value["large"] != json.Number("9007199254740993") {
-		t.Fatalf("numeric precision: %v %v", value, err)
-	}
-	if err = os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = ReadPrivate(path); err == nil {
-		t.Fatal("read public file")
-	}
-	if err = WritePrivate(path, Object{}); err == nil {
-		t.Fatal("replaced unsafe file")
-	}
-	if err = os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(g.State, "symlink")
-	if err = os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = ReadPrivate(link); err == nil {
-		t.Fatal("followed symlink")
-	}
-	if err = WritePrivate(link, Object{}); err == nil {
-		t.Fatal("replaced symlink")
-	}
-	for _, body := range []string{"null", "[]", "true", "{bad}", "{} {}"} {
-		if err = os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = ReadPrivate(path); err == nil {
-			t.Errorf("accepted %q", body)
-		}
-	}
-	if err = os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = ReadPrivate(link); err == nil {
-		t.Fatal("accepted dangling symlink")
-	}
-}
+
 func TestRetainedLeaseConfiguration(t *testing.T) {
 	g := testGate(t)
 	os.Unsetenv("AGENT_HEAVY_LEGACY_SLOT")
@@ -415,25 +335,7 @@ func TestDynamicMemberSnapshotPreservesReceipt(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 }
-func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
-	cmd := exec.Command("/bin/sleep", "10")
-	ownProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
-	members, err := ProcessGroupMembers(cmd.Process.Pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := Object{"pgid": cmd.Process.Pid, "boot_uuid": "wrong-boot", "members": members}
-	if ok, err := VerifyGroupIdentity(m); ok || err == nil || !strings.Contains(err.Error(), "boot identity changed") {
-		t.Fatalf("accepted reused boot %v %v", ok, err)
-	}
-	if err = cmd.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Fatal("signalled unrelated group", err)
-	}
-}
+
 func TestStatusOrderRetentionAndSecretExclusion(t *testing.T) {
 	g := testGate(t)
 	tasks := Object{}
@@ -501,7 +403,7 @@ func TestInvalidLimitsAndPrioritiesFailBeforeQueueMutation(t *testing.T) {
 		}
 	}
 	t.Setenv("AGENT_HEAVY_ACTIVE", "parent")
-	if _, err := RunInLaneOnDrain(g, []string{"/bin/true"}, "", "", drainWait); err == nil || !strings.Contains(err.Error(), "Nested") {
+	if _, err := RunInLaneOnDrain(g, []string{testTrue}, "", "", drainWait); err == nil || !strings.Contains(err.Error(), "Nested") {
 		t.Fatal("nested submission", err)
 	}
 }
@@ -564,5 +466,51 @@ func TestSubcommandHelpDoesNotReadQueueConfiguration(t *testing.T) {
 		if commandHelp(args) {
 			t.Fatalf("interpreted target or label as controller help: %v", args)
 		}
+	}
+}
+
+func TestPrivateFilesRejectUnsafeInputs(t *testing.T) {
+	g := testGate(t)
+	path := filepath.Join(g.State, "private.json")
+	mustWrite(t, path, Object{"large": json.Number("9007199254740993")})
+	value, err := ReadPrivate(path)
+	if err != nil || value["large"] != json.Number("9007199254740993") {
+		t.Fatalf("numeric precision: %v %v", value, err)
+	}
+	if err = setTestMode(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadPrivate(path); err == nil {
+		t.Fatal("read public file")
+	}
+	if err = WritePrivate(path, Object{}); err == nil {
+		t.Fatal("replaced unsafe file")
+	}
+	if err = setTestMode(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(g.State, "symlink")
+	if err = os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadPrivate(link); err == nil {
+		t.Fatal("followed symlink")
+	}
+	if err = WritePrivate(link, Object{}); err == nil {
+		t.Fatal("replaced symlink")
+	}
+	for _, body := range []string{"null", "[]", "true", "{bad}", "{} {}"} {
+		if err = os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = ReadPrivate(path); err == nil {
+			t.Errorf("accepted %q", body)
+		}
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadPrivate(link); err == nil {
+		t.Fatal("accepted dangling symlink")
 	}
 }

@@ -5,6 +5,7 @@ package backend
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
 	"os/exec"
@@ -34,8 +35,23 @@ func openPrivate(path string, kind openKind) (*os.File, error) {
 	switch kind {
 	case openLockFile:
 		return winsec.Open(path, windows.GENERIC_READ|windows.GENERIC_WRITE, true)
-	case openAppendNonblock, openAppendNoFollow:
-		return winsec.Open(path, windows.FILE_APPEND_DATA, true)
+	case openAppendNoFollow:
+		return winsec.Open(path, windows.FILE_APPEND_DATA, true) // Writes land at the end of the file.
+	case openAppendNonblock:
+		// The handle goes to the queued program as its stdout. An msys or Cygwin program (Git Bash) exits with status 1
+		// on a handle that grants append access alone, so it also grants write access, which ends the kernel's
+		// write-at-end rule; the position starts at the end instead.
+		// shortcut: another opener's append is not seen by this handle's position, so a note it writes mid-run can be
+		// overwritten; the daemon's later notes use openAppendNoFollow, move them to the end with an offset write if that matters.
+		file, err := winsec.Open(path, windows.FILE_APPEND_DATA|windows.FILE_WRITE_DATA, true)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = file.Seek(0, io.SeekEnd); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		return file, nil
 	}
 	return winsec.Open(path, windows.GENERIC_READ, false)
 }
@@ -145,8 +161,11 @@ const (
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
 func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
 
-// shortcut: fail-closed stub, replace with a Job Object in the Windows port
-func ownSession(cmd *exec.Cmd) { cmd.Err = errWindows }
+// ownSession starts a command that runs outside the queue in a process group of its own, so a CTRL_BREAK meant for
+// the caller does not reach it. Windows has no session to leave.
+func ownSession(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+}
 
 // setPrivateUmask makes new files and directories owner-only, which Windows has no umask for.
 func setPrivateUmask() {
@@ -156,9 +175,14 @@ func setPrivateUmask() {
 	}
 }
 
-// shortcut: fail-closed stub, replace with GetProcessTimes and PeakWorkingSetSize in the Windows port
+// resourceFigures is the command's CPU seconds from its exit times. Windows keeps no peak resident size in the exit
+// usage, so the peak is 0, which the resource learning reads as unmeasured and fills from its sampled peaks.
+// shortcut: no peak memory at exit, replace with a handle-based GetProcessMemoryInfo read before the process is reaped.
 func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {
-	return 0, 0, errWindows
+	ticks := func(t syscall.Filetime) float64 {
+		return float64(uint64(t.HighDateTime)<<32|uint64(t.LowDateTime)) / 1e7
+	}
+	return ticks(usage.KernelTime) + ticks(usage.UserTime), 0, nil
 }
 
 // readPrivateFile reads a private file through the handle-based seams.
@@ -219,5 +243,38 @@ func workerExitCode(cancelled bool, exit int) int {
 	return exit
 }
 
+// invalidPathError reports that Windows refused text as a path name: a command argument such as a script or a flag is
+// checked as a possible path, and Windows says "invalid name" where Unix says "no such file".
+func invalidPathError(err error) bool {
+	for _, code := range []syscall.Errno{windows.ERROR_INVALID_NAME, windows.ERROR_BAD_PATHNAME, windows.ERROR_FILENAME_EXCED_RANGE, windows.ERROR_DIRECTORY, windows.ERROR_BAD_NETPATH} {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
+}
+
+// statIdentity is the volume serial number and file index of the file at path. os.Stat does not return them on
+// Windows, and zeros would make every repository look like the same one.
+func statIdentity(path string, info os.FileInfo) (uint64, uint64) {
+	volume, index, err := winsec.FileID(path)
+	if err != nil {
+		// Unknown identity must not make two files look the same: the path stands in, so nothing merges.
+		hash := fnv.New64a()
+		_, _ = hash.Write([]byte(path))
+		return hash.Sum64(), 0
+	}
+	return volume, index
+}
+
 // ignoreInterruptsBeforeNotify does nothing on Windows, for the reason ignoreInterruptsAfterCommand does not ignore.
 func ignoreInterruptsBeforeNotify() {}
+
+// replaceSocket puts the bound socket in place of a stale one. Windows refuses to rename over the socket file a
+// crashed daemon left (a reparse point), so the stale one is removed first: the daemon lock proves nobody serves it.
+func replaceSocket(staging, path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(staging, path)
+}

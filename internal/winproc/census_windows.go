@@ -104,6 +104,10 @@ func Descendants(pid int, birth string) ([]int, error) {
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 		return nil, err
 	}
+	if len(table[pid]) == 0 {
+		// Nothing names this PID as a parent, so there is nothing to follow.
+		return nil, nil
+	}
 	var impostor uint64
 	if holder, openErr := OpenProcess(pid, 0); openErr == nil {
 		if holder.Running() {
