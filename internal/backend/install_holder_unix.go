@@ -59,6 +59,20 @@ func installLinuxChain(app string) installHolderChain {
 	}
 }
 
+// installLinuxAppExecutable is the Linux app's file in the packages (ADR 0016): the Rust crate in linux/ is named
+// agent-queue, and a test keeps the two in step. Setup records it as the app of the chain.
+const installLinuxAppExecutable = installLinuxPackageBin + "/agent-queue"
+
+// installLinuxAppOwnsHolder checks one lock holder against the Linux chain for the app executable setup
+// recorded, or the packaged one when none was. Go's `install` still runs on macOS only; the Linux setup work
+// package (WP11) calls this where the macOS path calls installAppOwnsHolder.
+func installLinuxAppOwnsHolder(app, helper string, pid int) error {
+	if app == "" {
+		app = installLinuxAppExecutable
+	}
+	return installLinuxChain(app).owns(helper, pid)
+}
+
 // matches compares the executable link of pid with the recorded path. The " (deleted)" form is accepted only when
 // the process really runs an unlinked file: a file literally named "<path> (deleted)" is another file.
 func (c installHolderChain) matches(pid int, actual, recorded string) bool {
