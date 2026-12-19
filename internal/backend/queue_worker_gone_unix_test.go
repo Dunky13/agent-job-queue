@@ -67,33 +67,6 @@ func signalableWorker(t *testing.T) (Object, <-chan struct{}) {
 	return Object{"pgid": pid, "pid": pid, "boot_uuid": boot, "members": members}, exited
 }
 
-// A worker that claims its row after the request gathered must still be cancelled:
-// the request gathers again against the row it now sees, as it did on main, where
-// each retry verified afresh. Otherwise the job is marked cancelled but keeps running.
-func TestServingCancelGathersAgainWhenTheWorkerClaimsAfterTheFirstGather(t *testing.T) {
-	d, s, _, _ := corruptedDaemon(t)
-	d.serving = true
-	starting := transitionCommand(t, s, 0, "starting")
-	worker, exited := signalableWorker(t)
-	claims := 0
-	d.afterGather = func() {
-		claims++
-		if claims == 1 {
-			if err := s.claimWorker(starting.id, starting.token, starting.attempt, worker); err != nil {
-				t.Error(err)
-			}
-		}
-	}
-	if _, err := d.serveControl("cancel", Object{"id": 0}); err != nil {
-		t.Fatalf("a cancel that raced the worker's claim must succeed: %v", err)
-	}
-	select {
-	case <-exited:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the worker was never signalled")
-	}
-}
-
 // A worker publishes its outcome before it exits. A signal built from a row read
 // before that finds the group alive with no recorded member; once the row has
 // settled there is nothing to signal, and while it has not the refusal stands.
@@ -185,5 +158,32 @@ func TestSettledAttemptKeysOnTheSameAttempt(t *testing.T) {
 	}
 	if current, settled, err := s.settledAttempt(stale); err != nil || !settled || current.phase != "done" {
 		t.Fatalf("a retired row stays settled for its attempt: %v %v %v", current.phase, settled, err)
+	}
+}
+
+// A worker that claims its row after the request gathered must still be cancelled:
+// the request gathers again against the row it now sees, as it did on main, where
+// each retry verified afresh. Otherwise the job is marked cancelled but keeps running.
+func TestServingCancelGathersAgainWhenTheWorkerClaimsAfterTheFirstGather(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	d.serving = true
+	starting := transitionCommand(t, s, 0, "starting")
+	worker, exited := signalableWorker(t)
+	claims := 0
+	d.afterGather = func() {
+		claims++
+		if claims == 1 {
+			if err := s.claimWorker(starting.id, starting.token, starting.attempt, worker); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if _, err := d.serveControl("cancel", Object{"id": 0}); err != nil {
+		t.Fatalf("a cancel that raced the worker's claim must succeed: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker was never signalled")
 	}
 }

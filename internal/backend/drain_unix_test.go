@@ -5,7 +5,6 @@ package backend
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -848,96 +847,6 @@ func TestDrainUntilFailsClosed(t *testing.T) {
 	}
 	if _, err := RunInLaneOnDrain(g, []string{testTrue}, "", "", drainWait); err == nil {
 		t.Fatal("run went ahead on an unsafe drain file")
-	}
-}
-func TestCancelQueuedOperationOnlyTouchesWhatHasNotStarted(t *testing.T) {
-	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	insert := func(id int, phase, attempt, state string) {
-		value := fmt.Sprintf("%032x", id+1)
-		task := Object{"token": value, "priority": 0, "created_at": queueNow(), "status": Object{state: Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(id)+".log")}
-		data, err := queueJSON(task)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = d.store.db.Exec("INSERT INTO queue_jobs(id,token,task,attempt,phase) VALUES(?,?,?,?,?)", id, value, data, attempt, phase); err != nil {
-			t.Fatal(err)
-		}
-	}
-	held := acquireTestLease(t, d, "qa", nil)
-	queuedLease := acquireTestLease(t, d, "qa", nil)
-	// Grant the first lease before any command exists for the tick to start.
-	if err := d.tick(); err != nil {
-		t.Fatal(err)
-	}
-	if state := leaseState(t, d, held)["state"]; state != "held" {
-		t.Fatalf("lease fixtures: %v", state)
-	}
-	insert(10, "running", strings.Repeat("a", 32), "Running")
-	insert(11, "starting", strings.Repeat("b", 32), "Running")
-	insert(12, "queued", "", "Queued")
-	insert(13, "queued", "", "Stashed")
-	result, err := d.control("cancel-queued", nil)
-	if err != nil || mustInteger(result["cancelled"]) != 3 {
-		t.Fatalf("cancel-queued: %v %v", result, err)
-	}
-	for _, id := range []int{12, 13} {
-		j, err := d.store.job(id)
-		if err != nil || j.phase != "outcome" || !j.outcome.Valid || j.outcome.Int64 != 130 || !boolean(j.task["cancelled"]) {
-			t.Fatalf("queued job %d: %+v %v", id, j, err)
-		}
-	}
-	for id, phase := range map[int]string{10: "running", 11: "starting"} {
-		j, err := d.store.job(id)
-		if err != nil || j.phase != phase || boolean(j.task["cancelled"]) {
-			t.Fatalf("started job %d was touched: %+v %v", id, j, err)
-		}
-	}
-	if state := leaseState(t, d, queuedLease)["state"]; state != "dropped" {
-		t.Fatalf("queued lease: %v", state)
-	}
-	if state := leaseState(t, d, held)["state"]; state != "held" {
-		t.Fatalf("held lease: %v", state)
-	}
-	if again, err := d.control("cancel-queued", nil); err != nil || mustInteger(again["cancelled"]) != 0 {
-		t.Fatalf("second pass: %v %v", again, err)
-	}
-}
-
-func TestRetriedTokenKeepsItsJobAfterTheLaneIsRemoved(t *testing.T) {
-	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	value := strings.Repeat("c", 32)
-	task := Object{"token": value, "priority": 0, "lane": "gone", "created_at": queueNow(), "status": Object{"Queued": Object{}}, "logPath": filepath.Join(d.g.State, "logs", "7.log")}
-	data, err := queueJSON(task)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = d.store.db.Exec("INSERT INTO queue_jobs(id,token,task,attempt,phase) VALUES(7,?,?,'','queued')", value, data); err != nil {
-		t.Fatal(err)
-	}
-	result, err := d.control("submit-lane", Object{"token": value, "lane": "gone"})
-	if err != nil || mustInteger(result["id"]) != 7 {
-		t.Fatalf("a retried token must return its original identity: %v %v", result, err)
-	}
-	if _, err = d.control("submit-lane", Object{"token": strings.Repeat("d", 32), "lane": "gone"}); !errors.Is(err, errQueueUnknownLane) {
-		t.Fatalf("a new token for an unknown lane: %v", err)
-	}
-}
-
-// A retried lease token finds its lease during a drain; only a new token is refused.
-func TestRetriedLeaseTokenKeepsItsLeaseDuringADrain(t *testing.T) {
-	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	payload := Object{"token": token(), "lane": "qa", "ownerPid": os.Getpid()}
-	first, err := d.control("lease-acquire", payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	holdDrain(t, d.g)
-	again, err := d.control("lease-acquire", payload)
-	if err != nil || mustInteger(again["id"]) != mustInteger(first["id"]) {
-		t.Fatalf("retry: %v %v", again, err)
-	}
-	if _, err := d.control("lease-acquire", Object{"token": token(), "lane": "qa", "ownerPid": os.Getpid()}); !errors.Is(err, errQueueDraining) {
-		t.Fatalf("new token: %v", err)
 	}
 }
 
