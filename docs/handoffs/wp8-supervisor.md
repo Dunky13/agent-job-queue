@@ -17,7 +17,7 @@ PR: Dunky13/agent-job-queue#179 (the follow-up to #174). Spec: [cross-platform d
 | Setup accepts the real app, `supervise`, helper chain as the lock holder | the same job runs `TestRealAppChain` against the real daemon's process id; `TestWindowsHolderChainFollowsAppSuperviseHelper` builds the chain from real processes |
 | Build pinning | `SupervisorTests` (a differing or unreadable build never launches) |
 | `.old-*` removal | `OldImages` tests, and the acceptance script plants two and asserts they are gone after launch |
-| Startup states | `SupervisorTests`, and the launch check's startup captures (`startup-starting-*`, `startup-failed-*`) |
+| Startup states | `SupervisorTests`, and the launch check's captures: the window's bar (`startup-starting-*`, `startup-failed-*`) and the open notification-area menu (`tray-menu-failed-*`) |
 
 ## Review round 1 (independent review of 0e61fa37)
 
@@ -27,6 +27,7 @@ PR: Dunky13/agent-job-queue#179 (the follow-up to #174). Spec: [cross-platform d
 | 2 Path search hijack | Windows skips empty `Path` entries, strips quotes, and treats `/`, `\` and `:` in a command as a path; Unix is unchanged. Tests on both. |
 | 3 No automatic recovery | `HelperSupervisor` restarts `supervise` ten seconds after its previous start (an unreadable build, or `supervise` ending), with the Mac's sentences; a build that really differs waits for the update. Tests with a fake clock. |
 | 4 Acceptance proof gaps | Three scenarios (kill, Quit, forced Quit); the helpers are re-listed right before the kill; the report carries `superviseConfined` (`IsProcessInJob`) and the status lines; a failed `AssignProcessToJobObject` makes the launch fail visibly; logs and diagnostics are saved on every run. |
+| Found by the acceptance runs | The resource scheduler exited 125 under supervise (`Cannot safely access resource history`): its history database was opened through a bare drive path, so `profiles_collection.go`, `profiles_store.go` and `queue_identity.go` now use `sqlitePath`. A Quit hung because a surviving queue worker inherits supervise's output pipe and keeps it open: the status reader gives up two seconds after supervise exits (`ExitDrain`), as the Mac bounds its own. A queue job's `Path` lookup failed (Windows spells it `Path`; item 2). |
 | 5 Holder parent-age race | The walk compares the start times it noted (`parentIsOlder`). |
 | 6 Inheritable write end | The pipe is made non-inheritable; only the read end is then marked. |
 | 7 Session lifetimes | The reader owns disposal; the exit code is read when the process ends; a second Stop is the same stop. |
