@@ -34,14 +34,16 @@ public partial class App
         smokeTimer.Interval = TimeSpan.FromMilliseconds(250);
         smokeTimer.Tick += (_, _) =>
         {
-            if (reported || monitor is null || tray is null || window is null) return;
+            if (monitor is null || tray is null || window is null) return;
             // The quit proofs end the app once the real queue is running a job: graceful, or forced by a grace of a few milliseconds.
+            // They run after the startup report, which is written as soon as the helpers are ready, so the timer keeps going.
             if (options.QuitWhenJobRuns && Interlocked.CompareExchange(ref quitting, 0, 0) == 0
                 && monitor.Latest?.Jobs.Any(j => j.List == Core.Contract.JobList.Running && j.Kind == "command") == true)
             {
                 Fault.Run(() => QuitAsync(options.QuitGraceMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null));
                 return;
             }
+            if (reported) return;
             // A recorded startup state has no queue answering behind it, so it does not wait for a read.
             if (options.StartupFixture is null && (monitor.IsReading || !monitor.HasOutcome)) return;
             if (options.Revisit && !revisited)
@@ -58,7 +60,7 @@ public partial class App
             var waiting = bounds is null || (options.Confirm is not null && popups == 0);
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
-            smokeTimer.Stop();
+            if (!options.QuitWhenJobRuns) smokeTimer.Stop();
             var report = new Dictionary<string, object?>
             {
                 ["window"] = window.Title,
