@@ -227,6 +227,13 @@ func ctrlBreakMain([]string) int {
 // already ended, so it cannot inherit this.
 func ignoreInterruptsAfterCommand() { signal.Ignore(syscall.SIGINT) }
 
+// ignoreInterruptsBeforeNotify runs before the worker's signal.Notify. Notify records
+// the disposition it replaces, and the runtime forwards a SIGINT that arrives while
+// ignoreInterruptsAfterCommand switches back to ignoring to that recorded one. Recorded
+// as the default, it ends the worker; recorded as ignored, the signal is dropped as
+// intended. Notify still hands the command's children the default disposition.
+func ignoreInterruptsBeforeNotify() { signal.Ignore(syscall.SIGINT) }
+
 // platformExitCode is the exit status as the command gave it.
 func platformExitCode(code int) int { return code }
 
