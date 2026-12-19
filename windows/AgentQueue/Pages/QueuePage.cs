@@ -356,7 +356,7 @@ internal sealed class QueuePage : UserControl
         return tags;
     }
 
-    private static IEnumerable<(string Label, ActionState State)> RowActions(Job job) =>
+    private static (string Label, ActionState State)[] RowActions(Job job) =>
     [
         ("Run next", job.Actions.Next),
         ("Move to end", job.Actions.Last),
