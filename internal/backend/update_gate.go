@@ -92,9 +92,14 @@ func (d *updateDrain) record() *updateDrainRecord {
 	}
 	text, okUntil := value["drainUntil"].(string)
 	paused, okPaused := value["wasPaused"].(bool)
-	session, okSession := value["session"].(string)
+	// The marker of the Swift gate that ran before this build has these two keys and no session. It is accepted as
+	// ours, with no session, so the first update onto this build still releases the drain that gate began.
+	session, okSession := "", len(value) == 2
+	if len(value) == 3 {
+		session, okSession = value["session"].(string)
+	}
 	until, parseErr := time.Parse(time.RFC3339, text)
-	if len(value) != 3 || !okUntil || !okPaused || !okSession || parseErr != nil || !until.After(d.now()) {
+	if !okUntil || !okPaused || !okSession || parseErr != nil || !until.After(d.now()) {
 		return nil
 	}
 	return &updateDrainRecord{until, paused, session}

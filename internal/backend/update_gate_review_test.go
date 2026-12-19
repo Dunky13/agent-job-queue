@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"runtime"
@@ -113,10 +114,11 @@ func TestUpdateGateRejectsHostileMarkers(t *testing.T) {
 	}
 	until := good.until.Format(time.RFC3339)
 	for name, text := range map[string]string{
-		"an unknown key":  `{"drainUntil":"` + until + `","wasPaused":false,"session":"","extra":1}`,
-		"a duplicate key": `{"drainUntil":"` + until + `","wasPaused":false,"wasPaused":true,"session":""}`,
-		"a missing key":   `{"drainUntil":"` + until + `","wasPaused":false}`,
-		"garbage":         "not json",
+		"an unknown key":                    `{"drainUntil":"` + until + `","wasPaused":false,"session":"","extra":1}`,
+		"a duplicate key":                   `{"drainUntil":"` + until + `","wasPaused":false,"wasPaused":true,"session":""}`,
+		"a missing key":                     `{"drainUntil":"` + until + `","session":""}`,
+		"a legacy marker with an extra key": `{"drainUntil":"` + until + `","wasPaused":false,"extra":1}`,
+		"garbage":                           "not json",
 	} {
 		w.writeMarker(text)
 		if w.drain.record() != nil {
@@ -192,5 +194,40 @@ func TestUpdateGatePrepareStopsWhenItsContextEnds(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("the poll went on after the context ended: %d calls", calls)
+	}
+}
+
+// The marker the Swift gate wrote before this build, byte for byte as JSONEncoder encodes QueueUpdateDrainRecord
+// (two keys, no session): the first update onto this build must still release the drain it began.
+func TestUpdateGateReleasesTheMarkerTheSwiftGateWrote(t *testing.T) {
+	for name, test := range map[string]struct {
+		wasPaused  bool
+		wantResume bool
+	}{"running": {false, true}, "paused": {true, false}} {
+		t.Run(name, func(t *testing.T) {
+			w := newUpdateGateWorld(t)
+			until := drainExpiry(w.now, updateGateDrain)
+			if err := WritePrivate(drainPath(w.g), Object{"until": until.Format(time.RFC3339)}); err != nil {
+				t.Fatal(err)
+			}
+			w.writeMarker(fmt.Sprintf(`{"drainUntil":%q,"wasPaused":%t}`, until.Format(time.RFC3339), test.wasPaused))
+			if record := w.drain.record(); record == nil || record.session != "" || record.wasPaused != test.wasPaused {
+				t.Fatalf("the legacy marker was not accepted: %+v", record)
+			}
+			// A cancel that names a session leaves a drain no session began alone.
+			if code, err := UpdateGateMain(w.g, []string{"cancel", "--session", "new"}); code != 0 || err != nil || !w.fileExists(drainPath(w.g)) {
+				t.Fatalf("a cancel for a session released a legacy drain: %d %v", code, err)
+			}
+			w.calls = nil
+			if code, err := UpdateGateMain(w.g, []string{"release"}); code != 0 || err != nil {
+				t.Fatalf("%d %v", code, err)
+			}
+			if w.fileExists(drainPath(w.g)) || w.fileExists(updateDrainMarker(w.g)) {
+				t.Fatal("the legacy drain was not released")
+			}
+			if w.called("resume") != test.wantResume {
+				t.Fatalf("resume called %v, want %v (keep-paused must be honoured): %v", w.called("resume"), test.wantResume, w.calls)
+			}
+		})
 	}
 }
