@@ -234,7 +234,7 @@ final class MenuBarFixtureDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                   "controlClickOpensNativeMenuWhilePanelIsShown")
         try await verifyPanelDismissal(controller)
 
-        let actionItems = controller.menu.items.filter { $0.action != nil }
+        let actionItems = controller.menu.items.filter { $0.action != nil && $0.tag >= 0 }
         try check(actionItems.map(\.title) == QueueAppAction.allCases.map(\.title), "nativeMenuMatchesSharedAppActions")
         try check(controller.menu.items.contains { $0.title == QueueAppAction.quitExplanation && !$0.isEnabled }
             && actionItems.last?.keyEquivalent == "q", "nativeMenuExplainsQuitAndKeepsQuitShortcut")

@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -219,10 +220,22 @@ func UpdateRestartMain(g *Gate, args []string) (int, error) {
 // prepareUntilReady polls prepare-restart every 200 ms for up to wait. Whenever it gives up it cancels,
 // so dispatch resumes, and says so only if the cancel worked.
 func prepareUntilReady(control func(op string) (Object, error), wait time.Duration, out io.Writer) (int, error) {
+	return prepareUntilReadyContext(context.Background(), control, wait, out)
+}
+
+// prepareUntilReadyContext stops polling as soon as ctx ends and leaves the cancel to whoever ended it: the update
+// gate's `cancel` command resumes dispatch, and a control call on a cancelled context could not.
+func prepareUntilReadyContext(ctx context.Context, control func(op string) (Object, error), wait time.Duration, out io.Writer) (int, error) {
 	deadline := time.Now().Add(wait)
 	adopting := false
 	for {
+		if ctx.Err() != nil {
+			return 1, ctx.Err()
+		}
 		result, err := control("prepare-restart")
+		if ctx.Err() != nil {
+			return 1, ctx.Err()
+		}
 		if err != nil {
 			return 125, errors.Join(err, cancelAfterRefusal(control))
 		}
@@ -243,7 +256,11 @@ func prepareUntilReady(control func(op string) (Object, error), wait time.Durati
 			}
 			return 1, errors.New("Jobs are still starting; dispatch resumed, try again shortly")
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-ctx.Done():
+			return 1, ctx.Err()
+		}
 	}
 }
 

@@ -88,14 +88,6 @@ enum QueueUpdatePolicy {
     }
 }
 
-/// What the update flow recorded about the drain it started.
-struct QueueUpdateDrainRecord: Codable, Equatable, Sendable {
-    /// The live drain's exact expiry, as the controller reported it.
-    let drainUntil: String
-    /// The queue was already paused before the flow drained, so releasing must not resume it.
-    let wasPaused: Bool
-}
-
 /// Decodes JSON that may hold only the listed top-level keys, each once. Codable and
 /// JSONSerialization both drop a repeated key silently, so the keys are read from the text.
 enum StrictJSON {
@@ -132,117 +124,12 @@ enum StrictJSON {
     }
 }
 
-/// Closes queue intake for a bounded time before an update restarts the app, so running
-/// callers survive. The marker file binds a drain to this flow: it holds the drain's exact
-/// expiry, and a drain whose expiry differs (an operator's own, or one they extended) is
-/// never released. The marker is private to the account and lives only as long as the drain.
-struct QueueUpdateDrain: Sendable {
-    private struct Probe: Decodable {
-        struct Queue: Decodable { let drainUntil: String?; let status: String }
-        let queue: Queue
-    }
-
-    let marker: URL
-    let command: @Sendable (QueueClient.Command) async throws -> Data
-    var now: @Sendable () -> Date = { Date() }
-
-    /// The recorded drain while it can still be live. A missing, unreadable, foreign or lapsed marker is none.
-    var record: QueueUpdateDrainRecord? {
-        guard let record = Self.read(marker), let expiry = parseDate(record.drainUntil), expiry > now() else { return nil }
-        return record
-    }
-
-    var hasMarker: Bool { record != nil }
-
-    /// Removes a marker that can no longer be released: lapsed, unreadable or not the account's own.
-    func discardIfStale() { if record == nil { try? FileManager.default.removeItem(at: marker) } }
-
-    /// A failed drain is logged and the update proceeds: the drain only protects callers.
-    func begin() async {
-        do {
-            let before = try await probe()
-            if let live = before.drainUntil {
-                // Our own drain from an earlier call keeps its marker; anything else is not ours.
-                if record?.drainUntil != live { try? FileManager.default.removeItem(at: marker) }
-                return
-            }
-            try? FileManager.default.removeItem(at: marker)
-            _ = try await command(.drain)
-            guard let until = try await probe().drainUntil else { throw ClientError.message("The drain did not take effect.") }
-            try Self.write(QueueUpdateDrainRecord(drainUntil: until, wasPaused: before.status != "running"), to: marker)
-        } catch {
-            NSLog("Agent Queue update drain failed, continuing: %@", error.localizedDescription)
-        }
-    }
-
-    /// Keeps this flow's drain closed while the update waits. False when it was lifted before its expiry: someone
-    /// undrained on purpose, so the marker goes and intake stays open. A lapsed or never-taken drain is begun again.
-    func keepClosed() async -> Bool {
-        guard let ours = record else { await begin(); return true }
-        guard let live = try? await probe() else { return true }
-        if live.drainUntil == nil { try? FileManager.default.removeItem(at: marker); return false }
-        // An operator's replacement drain is theirs from now on.
-        if live.drainUntil != ours.drainUntil { try? FileManager.default.removeItem(at: marker) }
-        return true
-    }
-
-    /// One attempt per relaunch: the marker goes either way, and an unreleased drain expires on its own.
-    func release() async {
-        let ours = record
-        try? FileManager.default.removeItem(at: marker)
-        guard let ours else { return }
-        do {
-            guard try await probe().drainUntil == ours.drainUntil else { return }
-            _ = try await command(ours.wasPaused ? .undrainKeepPaused : .undrain)
-        } catch { NSLog("Agent Queue could not release its update drain; it expires on its own: %@", error.localizedDescription) }
-    }
-
-    // Only a queue known to be running is resumed on release; a paused or unknown status stays paused.
-    private func probe() async throws -> (drainUntil: String?, status: String) {
-        let queue = try JSONDecoder().decode(Probe.self, from: try await command(.status)).queue
-        return (queue.drainUntil, queue.status)
-    }
-
-    /// The marker is the account's own regular file, readable by nobody else, inside the account's own directory.
-    private static func privateDirectory(_ directory: URL, create: Bool) -> Bool {
-        if create { try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-        var value = stat()
-        return lstat(directory.path, &value) == 0 && value.st_mode & S_IFMT == S_IFDIR && value.st_uid == getuid() && value.st_mode & 0o077 == 0
-    }
-
-    static func write(_ record: QueueUpdateDrainRecord, to marker: URL) throws {
-        guard privateDirectory(marker.deletingLastPathComponent(), create: true) else {
-            throw ClientError.message("The update drain directory is not private to this account.")
-        }
-        unlink(marker.path)
-        let descriptor = open(marker.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw ClientError.message("Could not create the update drain marker.") }
-        defer { close(descriptor) }
-        let data = try JSONEncoder().encode(record)
-        guard data.withUnsafeBytes({ Darwin.write(descriptor, $0.baseAddress, data.count) }) == data.count else {
-            throw ClientError.message("Could not write the update drain marker.")
-        }
-    }
-
-    static func read(_ marker: URL) -> QueueUpdateDrainRecord? {
-        guard privateDirectory(marker.deletingLastPathComponent(), create: false) else { return nil }
-        let descriptor = open(marker.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        defer { close(descriptor) }
-        var value = stat()
-        guard fstat(descriptor, &value) == 0, value.st_mode & S_IFMT == S_IFREG, value.st_uid == getuid(),
-              value.st_mode & 0o077 == 0, value.st_size > 0, value.st_size <= 4096 else { return nil }
-        let data = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readData(ofLength: 4096)
-        return try? StrictJSON.decode(QueueUpdateDrainRecord.self, from: data, allowedKeys: ["drainUntil", "wasPaused"])
-    }
-}
-
 @MainActor
 final class QueueUpdaterDelegate: NSObject, SPUUpdaterDelegate {
-    private let gate: QueueUpdateGate
+    private let gate: QueueUpdateGateClient
     private let installationIncomplete: @MainActor () -> Bool
 
-    init(gate: QueueUpdateGate, installationIncomplete: @escaping @MainActor () -> Bool) {
+    init(gate: QueueUpdateGateClient, installationIncomplete: @escaping @MainActor () -> Bool) {
         self.gate = gate
         self.installationIncomplete = installationIncomplete
     }
@@ -273,34 +160,65 @@ final class QueueUpdaterDelegate: NSObject, SPUUpdaterDelegate {
 /// What the menu shows while the gate has not yet been able to prepare the daemon.
 enum QueueUpdateWait: Equatable, Sendable {
     case refused
+    /// The gate stopped without saying it was ready, so it is started again.
+    case failed
 
-    var menuTitle: String { "Update ready: waiting for starting jobs before it restarts" }
+    var menuTitle: String {
+        switch self {
+        case .refused: "Update ready: waiting for starting jobs before it restarts"
+        case .failed: "Update ready: could not check the queue before it restarts. Trying again"
+        }
+    }
 }
 
-/// Restarts the app for an update without waiting for the queue: it drains intake, asks the daemon to prepare a restart
-/// (running jobs are re-adopted by the new daemon) and then releases Sparkle's relaunch. The install block runs at most
-/// once, and only after a prepare succeeded. A refused prepare is retried once a minute.
-@MainActor
-final class QueueUpdateGate {
-    static let retryInterval: Duration = .seconds(60)
+/// One run of `update-gate run --json`: its progress lines, and `ended`, which returns once the process is gone.
+struct QueueUpdateGateRun: Sendable {
+    let lines: AsyncStream<QueueUpdateGateLine>
+    let ended: @Sendable () async -> Void
+    /// SIGKILL for a run that does not end when asked to.
+    var kill: @Sendable () -> Void = {}
+}
 
-    private let drain: QueueUpdateDrain
-    private let command: @Sendable (QueueClient.Command) async throws -> Data
+/// One line of the update gate's progress channel, `agent-heavy update-gate run --json` (ADR 0014, decision 7).
+struct QueueUpdateGateLine: Decodable, Equatable, Sendable {
+    /// draining, waiting, ready or cancelled.
+    let phase: String
+    var message: String?
+    var adoptable: Bool?
+}
+
+/// Restarts the app for an update without waiting for the queue: Go's gate drains intake, asks the daemon to prepare
+/// a restart (running jobs are re-adopted by the new daemon), retries a refusal every minute and keeps a lapsed drain
+/// closed, and this releases Sparkle's relaunch when it reports ready. Every rule is the gate's; this holds only the
+/// session: the install block runs at most once, and only after the gate reported ready.
+@MainActor
+final class QueueUpdateGateClient {
+    /// One run of `update-gate run --json`: its progress lines, ending when the process does. Cancelling the
+    /// consuming task ends the process, which leaves the drain for `cancel` to release.
+    /// The session names the update flow it belongs to, so a cancel for an earlier one never touches a newer one's drain.
+    typealias Runner = @Sendable (_ session: String) -> QueueUpdateGateRun
+
+    private let run: Runner
+    private let retryAfter: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let endGrace: Duration
+    private var current: QueueUpdateGateRun?
+    private var session = ""
+    private let command: @Sendable (QueueClient.Command) async throws -> Data
     private var install: (() -> Void)?
     private var installed = false
-    private var drainTask: Task<Bool, Never>?
     private var generation = 0
     private(set) var task: Task<Void, Never>?
     /// Set while a refused prepare waits for its retry; the menu shows it.
     private(set) var wait: QueueUpdateWait? { didSet { if wait != oldValue { changed(wait) } } }
     var changed: @MainActor (QueueUpdateWait?) -> Void = { _ in }
 
-    init(drain: QueueUpdateDrain,
-         command: @escaping @Sendable (QueueClient.Command) async throws -> Data,
-         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.drain = drain
+    init(run: @escaping Runner, command: @escaping @Sendable (QueueClient.Command) async throws -> Data,
+         retryAfter: Duration = .seconds(60), endGrace: Duration = .seconds(5), sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.run = run
         self.command = command
+        self.retryAfter = retryAfter
+        self.endGrace = endGrace
         self.sleep = sleep
     }
 
@@ -309,6 +227,7 @@ final class QueueUpdateGate {
     func postpone(_ install: @escaping () -> Void) {
         stop()
         self.install = install
+        session = UUID().uuidString
         start()
     }
 
@@ -317,15 +236,32 @@ final class QueueUpdateGate {
     /// app releases the drain.
     func sessionEnded(failed: Bool) {
         guard install != nil || (installed && failed) else { return }
+        // The cancel waits for the run to be gone: a run still alive could drain again behind the cancel's release. The
+        // wait is bounded: the run is asked to end (stop), then killed, and the cancel is sent either way.
+        let run = current
+        let session = session
         stop()
-        let command = command
-        Task { await serialDrain { drain in
-            do { _ = try await command(.cancelUpdateRestart) } catch {
+        let command = command, grace = endGrace
+        Task {
+            if let run, !(await Self.ends(run.ended, within: grace)) {
+                run.kill()
+                _ = await Self.ends(run.ended, within: grace)
+            }
+            do { _ = try await command(.updateGateCancel(session: session)) } catch {
                 NSLog("Agent Queue could not cancel the update restart; dispatch resumes on its own after ten minutes: %@", error.localizedDescription)
             }
-            await drain.release()
-            return true
-        } }
+        }
+    }
+
+    /// True when `ended` returned within `limit`.
+    private static func ends(_ ended: @escaping @Sendable () async -> Void, within limit: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await ended(); return true }
+            group.addTask { try? await Task.sleep(for: limit); return false }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
     }
 
     private func stop() {
@@ -339,54 +275,32 @@ final class QueueUpdateGate {
     private func start() {
         generation += 1
         let mine = generation
-        task = Task {
-            await run()
-            // A cancelled run that ends late must not clear a newer session's task.
-            if generation == mine { task = nil }
-        }
-    }
-
-    /// One drain operation at a time, in a task the caller's cancellation cannot interrupt: a cancelled probe would
-    /// leave a drain without its marker, and a second operation must wait for the first rather than race it.
-    @discardableResult
-    private func serialDrain(_ work: @escaping @Sendable (QueueUpdateDrain) async -> Bool) async -> Bool {
-        while let running = drainTask { _ = await running.value }
-        // A run cancelled while it waited, such as by a session that ended, must not drain again behind its release.
-        if Task.isCancelled { return false }
-        let drain = drain
-        let running = Task {
-            let result = await work(drain)
-            drainTask = nil
-            return result
-        }
-        drainTask = running
-        return await running.value
-    }
-
-    private func run() async {
-        await serialDrain { await $0.begin(); return true }
-        while !Task.isCancelled {
-            if await prepare() {
-                wait = nil
-                _ = finish()
-                return
+        // The first run starts now, not when the task is first scheduled, so a newer session always finds it started.
+        var first: QueueUpdateGateRun? = run(session)
+        current = first
+        task = Task { [weak self] in
+            // A run that ends without being ready is shown and started again, never left holding Sparkle's block.
+            while let self, !Task.isCancelled {
+                let attempt = first ?? run(session)
+                first = nil
+                current = attempt
+                for await line in attempt.lines {
+                    guard !Task.isCancelled else { return }
+                    switch line.phase {
+                    case "waiting": wait = .refused
+                    case "ready":
+                        wait = nil
+                        _ = finish()
+                        return
+                    default: break
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                wait = .failed
+                try? await sleep(retryAfter)
             }
-            // A prepare still in flight when the session ended must not show a refusal after stop() cleared it.
-            if Task.isCancelled { return }
-            wait = .refused
-            do { try await sleep(Self.retryInterval) } catch { return }
-            // A lapsed drain closes again; one lifted on purpose stays open.
-            await serialDrain { _ = await $0.keepClosed(); return true }
-        }
-    }
-
-    private func prepare() async -> Bool {
-        do {
-            _ = try await command(.prepareUpdateRestart)
-            return !Task.isCancelled
-        } catch {
-            NSLog("Agent Queue could not prepare the queue for an update restart, retrying: %@", error.localizedDescription)
-            return false
+            // A cancelled run that ends late must not clear a newer session's task.
+            if let self, generation == mine { task = nil }
         }
     }
 
@@ -396,6 +310,82 @@ final class QueueUpdateGate {
         self.install = nil
         install()
         return true
+    }
+
+    /// The real gate: `update-gate run --json` of the bundled `agent-heavy`, a child of the app on its own lifeline.
+    nonisolated static func process(app: URL, environment: [String: String]) -> Runner {
+        { session in
+            let (lines, continuation) = AsyncStream<QueueUpdateGateLine>.makeStream()
+            let (exits, exited) = AsyncStream<Void>.makeStream()
+            var run = QueueUpdateGateRun(lines: lines, ended: { for await _ in exits {} })
+            guard let lifeline = QueueHelper.Lifeline.make(), let descriptor = lifeline.readEnd, let output = QueueHelper.pipePair() else {
+                continuation.finish()
+                exited.finish()
+                return run
+            }
+            let scrubbed = QueueHelper.childEnvironment(from: environment)
+                .merging([QueueHelper.lifelineVariable: String(QueueHelper.lifelineDescriptor)]) { _, new in new }
+            var launch = QueueHelper.Launch(executable: app.appendingPathComponent("Contents/MacOS/agent-heavy"),
+                                            arguments: ["update-gate", "run", "--json", "--session", session], environment: scrubbed, log: nil, lifeline: descriptor)
+            launch.output = output.write
+            let child: QueueHelper.Child
+            do {
+                // The stream ends at end of file, not at exit: the last lines are still in the pipe when the process is gone.
+                child = try QueueHelper.spawn(launch) { _ in
+                    lifeline.release()
+                    exited.finish()
+                }
+            } catch {
+                close(output.read)
+                close(output.write)
+                lifeline.release()
+                continuation.finish()
+                exited.finish()
+                return run
+            }
+            close(output.write)
+            run.kill = { child.signal(SIGKILL) }
+            let handle = FileHandle(fileDescriptor: output.read, closeOnDealloc: true)
+            let buffer = LineBuffer()
+            handle.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                    return
+                }
+                for line in buffer.lines(adding: data) {
+                    if let decoded = try? JSONDecoder().decode(QueueUpdateGateLine.self, from: line) { continuation.yield(decoded) }
+                }
+            }
+            continuation.onTermination = { _ in
+                // A session that ended, or a cancelled one: the gate stops retrying and leaves its drain for `cancel`.
+                handle.readabilityHandler = nil // also keeps the handle, and so the pipe, open until here
+                child.signal(SIGTERM)
+                lifeline.release()
+            }
+            return run
+        }
+    }
+
+    /// Splits a byte stream into lines; one reader owns it, so a lock is all it needs.
+    private final class LineBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending = Data()
+
+        func lines(adding data: Data) -> [Data] {
+            lock.lock()
+            defer { lock.unlock() }
+            pending.append(data)
+            var result: [Data] = []
+            while let end = pending.firstIndex(of: UInt8(ascii: "\n")) {
+                let line = pending[pending.startIndex..<end]
+                if !line.isEmpty { result.append(Data(line)) }
+                pending.removeSubrange(pending.startIndex...end)
+            }
+            if pending.count > 65_536 { pending.removeAll() }
+            return result
+        }
     }
 }
 
@@ -485,8 +475,8 @@ final class QueueUpdateStore: ObservableObject {
     private let command: @Sendable (QueueClient.Command) async throws -> Data
     /// Set while the gate waits to retry a refused prepare.
     @Published private(set) var waitingToInstall: QueueUpdateWait?
-    private let drain: QueueUpdateDrain
-    private let gate: QueueUpdateGate?
+    private let marker: URL
+    private let gate: QueueUpdateGateClient?
     private let controller: SPUStandardUpdaterController?
     private let updaterDelegate: QueueUpdaterDelegate?
     private let announcer: QueueUpdateAnnouncer?
@@ -498,11 +488,12 @@ final class QueueUpdateStore: ObservableObject {
          command: @escaping @Sendable (QueueClient.Command) async throws -> Data) {
         self.running = running
         self.command = command
-        let drain = QueueUpdateDrain(marker: environment().updateDrainMarker, command: command)
-        self.drain = drain
+        marker = environment().updateDrainMarker
         unavailableReason = QueueUpdatePolicy.unavailableReason(running: running, testHooks: testHooks)
         if unavailableReason == nil {
-            let gate = QueueUpdateGate(drain: drain, command: command)
+            let current = environment()
+            let gate = QueueUpdateGateClient(run: QueueUpdateGateClient.process(app: current.app, environment: ProcessInfo.processInfo.environment),
+                                             command: command)
             self.gate = gate
             let delegate = QueueUpdaterDelegate(gate: gate, installationIncomplete: { environment().installIncomplete })
             let announcer = QueueUpdateAnnouncer()
@@ -551,17 +542,19 @@ final class QueueUpdateStore: ObservableObject {
         if let version { notifier.post(version: version) } else { notifier.withdraw() }
     }
 
-    /// Called once the relaunched queue is up. Releases only a drain the update flow started.
+    /// Called once the relaunched queue is up. The gate releases only a drain the update flow started, and removes a
+    /// marker that can no longer be released.
     func releaseDrainAfterRelaunch() async {
-        await drain.release()
+        do { _ = try await command(.updateGateRelease) } catch {
+            NSLog("Agent Queue could not release its update drain; it expires on its own: %@", error.localizedDescription)
+        }
     }
 
-    /// A marker for a drain that can still be live. Launches without helpers and a queue that never comes up leave it
-    /// in place on purpose: the next launch releases it, or it lapses with the drain.
-    var hasPendingDrain: Bool { drain.hasMarker }
-
-    func discardStaleDrainMarker() {
-        drain.discardIfStale()
+    /// A marker the update flow left. Launches without helpers and a queue that never comes up leave it in place on
+    /// purpose: the next launch releases it, or it lapses with the drain.
+    var hasPendingDrain: Bool {
+        var value = stat()
+        return lstat(marker.path, &value) == 0
     }
 
     // This runs locally when the window opens. It never contacts the network.

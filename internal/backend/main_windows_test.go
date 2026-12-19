@@ -29,6 +29,14 @@ func fixtureCommand(args []string) (int, bool) {
 			return 9, true
 		}
 	}
+	// A stand-in agent-remote on disk prints the build its directory's "build" file names, so a test can change it.
+	if len(args) == 2 && args[0] == "version" && args[1] == "--build" {
+		self, _ := os.Executable()
+		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(self), "build")); err == nil {
+			fmt.Print(string(raw))
+			return 0, true
+		}
+	}
 	switch args[0] {
 	case "fixture-monitor":
 		return fixtureMonitor(len(args) > 1 && args[1] == "standard"), true

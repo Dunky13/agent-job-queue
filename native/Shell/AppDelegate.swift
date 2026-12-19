@@ -137,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startHelpers(_ helpers: QueueHelperSupervisor, for coordinator: WindowCoordinator) {
         supervisor = helpers
         coordinator.remoteStore.supervisor = helpers
+        coordinator.menuBarController?.helpers = helpers
         // The phone service is always started: it exits at once while phone access is off.
         helpers.startAll()
         helperStartup = Task { @MainActor in
@@ -146,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator.store.start()
             if self.opensWindowAtLaunch { coordinator.show(.queue) }
             // A relaunch after an update ends the drain that update started, once the queue is up.
-            guard coordinator.updateStore.hasPendingDrain else { coordinator.updateStore.discardStaleDrainMarker(); return }
+            guard coordinator.updateStore.hasPendingDrain else { return }
             // A queue that stays unreachable leaves the marker for the next launch (or it lapses with the drain).
             if !reachable { guard await helpers.waitUntilQueueReachable(timeout: .seconds(60)), !Task.isCancelled else { return } }
             await coordinator.updateStore.releaseDrainAfterRelaunch()

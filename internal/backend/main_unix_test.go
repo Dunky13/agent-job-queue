@@ -5,6 +5,7 @@ package backend
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,7 +15,10 @@ import (
 func fixtureCommand(args []string) (int, bool) {
 	switch args[0] {
 	case fixtureSupervisingApp:
-		return fixtureSuperviseHelpers(args[1], args[2:]...), true
+		return fixtureSuperviseHelpers(args[1]), true
+	case "serve":
+		// A supervised phone service stand-in: supervise runs it with its scrubbed environment, which keeps HOME.
+		return fixtureHoldPhoneService(filepath.Join(os.Getenv("HOME"), ".local/state/agent-heavy/remote")), true
 	case fixturePhoneService:
 		return fixtureHoldPhoneService(args[1]), true
 	}

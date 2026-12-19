@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 			os.Exit(code)
 		}
 		switch os.Args[1] {
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "setup", "ctrl-break":
+		case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "setup", "ctrl-break":
 			os.Exit(Main(os.Args[1:]))
 		}
 	}
