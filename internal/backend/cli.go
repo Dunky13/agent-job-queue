@@ -82,6 +82,8 @@ func Main(args []string) int {
 		return InstallMain(args[1:])
 	case "setup":
 		return SetupMain(args[1:])
+	case "ctrl-break":
+		return ctrlBreakMain(args[1:])
 	}
 	if args[0] == "--" || args[0] == "--label" || args[0] == "--lane" || args[0] == "--on-drain" {
 		args = append([]string{"run"}, args...)
