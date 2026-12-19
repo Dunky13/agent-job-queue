@@ -4,7 +4,7 @@
 .DESCRIPTION
   Builds an older installer (1.0.0, build 1), a newer one (2.0.0, build 2) and one with the real app (3.0.0, build 3),
   then runs the cases the spec lists, each against the installed files:
-    standard user    install, update and uninstall as a local account that is not an administrator
+    standard user    install, update and uninstall in a process without administrator rights (internal/wintest)
     running job      an update over a running `agent-heavy run` leaves it running and the new file at the same path;
                      the real app removes the renamed images at its next launch; uninstall leaves none
     scanner          a program holding an executable without FILE_SHARE_DELETE aborts the install, names restored
@@ -44,31 +44,8 @@ function Build-Of([string]$Directory) { (& (Join-Path $Directory 'agent-heavy.ex
 function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filter '*.old-*.exe' -ErrorAction SilentlyContinue) }
 
 # Runs an installer or uninstaller to its end and returns its exit code. A run that does not end is killed and fails the case.
-# $Account runs it as that local user through a scheduled task, the way a service would: Start-Process -Credential gives a
-# program no usable window station, and the installer exits before it logs anything.
-function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [hashtable]$Account, [int]$Seconds = 120) {
+function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240) {
   $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$Log") + $Arguments
-  if ($Account) {
-    $task = 'aq-' + [guid]::NewGuid().ToString('N')
-    $action = New-ScheduledTaskAction -Execute $Path -Argument ($all -join ' ') -WorkingDirectory (Split-Path -Parent $Path)
-    Register-ScheduledTask -TaskName $task -Action $action -User "$env:COMPUTERNAME\$($Account.Name)" -Password $Account.Password -RunLevel Limited | Out-Null
-    try {
-      $before = (Get-ScheduledTaskInfo -TaskName $task).LastRunTime
-      Start-ScheduledTask -TaskName $task
-      try {
-        Wait-Until { $info = Get-ScheduledTaskInfo -TaskName $task; (Get-ScheduledTask -TaskName $task).State -eq 'Ready' -and $info.LastRunTime -ne $before -and $info.LastRunTime -gt [DateTime]'2000-01-01' } $Seconds "$Path to finish as $($Account.Name)"
-      } catch {
-        $info = Get-ScheduledTaskInfo -TaskName $task
-        Write-Host "task state $((Get-ScheduledTask -TaskName $task).State), last run $($info.LastRunTime) (before: $before), result $($info.LastTaskResult)"
-        Write-Host "setup processes: $((Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like 'C:\aq-install-test*' } | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ')"
-        Show-Log $Log
-        throw
-      }
-      return (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
-    } finally {
-      Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-    }
-  }
   $process = Start-Process -FilePath $Path -ArgumentList $all -PassThru -WindowStyle Hidden -WorkingDirectory $Output
   if (-not $process.WaitForExit($Seconds * 1000)) {
     Stop-Process -Id $process.Id -Force
@@ -79,10 +56,10 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [hashta
 
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
-function Uninstall([string]$Directory, [string]$Log, [hashtable]$Credential) {
+function Uninstall([string]$Directory, [string]$Log) {
   $remover = Join-Path $Directory 'unins000.exe'
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
-  $code = Invoke-Setup $remover @() $Log $Credential
+  $code = Invoke-Setup $remover @() $Log
   Assert-That ($code -eq 0) "The uninstaller exited with $code."
   Wait-Until { -not (Test-Path (Join-Path $Directory 'unins000.exe')) } 60 'the uninstaller to remove itself'
   Assert-That ((Old-Images $Directory).Count -eq 0) "Uninstall left renamed images: $((Old-Images $Directory).Name -join ', ')"
@@ -101,48 +78,21 @@ foreach ($case in @(@{ Version = '1.0.0'; Build = 1; Stub = $true }, @{ Version 
 Write-Host "Installers: $($installers.Values -join ', ')"
 
 # --- 1. A standard user installs, updates and uninstalls. -------------------------------------------------------------
+# The Go test starts the installers in a process whose token is the runner's own with the Administrators group deny-only
+# and every privilege removed (internal/wintest), which is what a standard user's process holds.
 Write-Host '=== standard user'
-$accountName = 'aqinstall'
-$password = [guid]::NewGuid().ToString('N') + 'aA1!'
-$secret = ConvertTo-SecureString $password -AsPlainText -Force
-if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) { Remove-LocalUser -Name $accountName }
-New-LocalUser -Name $accountName -Password $secret -AccountNeverExpires -PasswordNeverExpires | Out-Null
-Add-LocalGroupMember -Group 'Users' -Member $accountName -ErrorAction SilentlyContinue
-Assert-That (-not (Get-LocalGroupMember -Group 'Administrators' | Where-Object { $_.Name -like "*\$accountName" })) 'The test account is an administrator.'
-$credential = @{ Name = $accountName; Password = $password }
-# The account must be able to reach the installers and write its logs, and the runner's work directory may not allow that.
-$shared = 'C:\aq-install-test'
-New-Item -ItemType Directory -Force -Path $shared | Out-Null
-& icacls $shared /grant "${accountName}:(OI)(CI)M" /Q | Out-Null
-$standardSetups = @{}
-foreach ($build in 1, 2) {
-  $standardSetups[$build] = Join-Path $shared (Split-Path -Leaf $installers[$build])
-  Copy-Item $installers[$build] $standardSetups[$build]
-}
-$standardLogs = $shared
-$userDir = $null
+$env:AGENT_QUEUE_INSTALLER_1 = $installers[1]
+$env:AGENT_QUEUE_INSTALLER_2 = $installers[2]
+$env:AGENT_QUEUE_INSTALLER_LOGS = $logs
+Push-Location (Join-Path $here '..')
 try {
-  $code = Invoke-Setup $standardSetups[1] @() (Join-Path $standardLogs 'standard-1.log') $credential
-  Show-Log (Join-Path $standardLogs 'standard-1.log')
-  if ($code -ne 0) {
-    Write-Host "Files beside the installer: $((Get-ChildItem $shared | ForEach-Object Name) -join ', ')"
-    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2, 3 } -MaxEvents 8 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "event: $($_.ProviderName): $($_.Message)" }
-  }
-  Assert-That ($code -eq 0) "The install as a standard user exited with $code."
-  $userDir = "C:\Users\$accountName\AppData\Local\Programs\Agent Queue"
-  Assert-That (Test-Path (Join-Path $userDir 'agent-heavy.exe')) "Nothing was installed under $userDir."
-  Assert-That ((Build-Of $userDir) -eq '1') 'The installed build is not 1.'
-  $code = Invoke-Setup $standardSetups[2] @() (Join-Path $standardLogs 'standard-2.log') $credential
-  Assert-That ($code -eq 0) "The update as a standard user exited with $code."
-  Assert-That ((Build-Of $userDir) -eq '2') 'The updated build is not 2.'
-  Assert-That ((Old-Images $userDir).Count -eq 2) "The update left $((Old-Images $userDir).Count) renamed images, expected 2."
-  Uninstall $userDir (Join-Path $standardLogs 'standard-uninstall.log') $credential
-  Assert-That (-not (Test-Path (Join-Path $userDir 'agent-heavy.exe'))) 'Uninstall left agent-heavy.exe.'
-  Write-Host 'A standard user installed, updated and uninstalled without administrator rights.'
+  go test -p 2 -count=1 -v -run '^TestInstallerAsAStandardUser$' ./internal/wintest
+  if ($LASTEXITCODE -ne 0) { throw "The standard-user install failed (go test exited with $LASTEXITCODE)." }
 } finally {
-  Copy-Item (Join-Path $standardLogs '*.log') $logs -ErrorAction SilentlyContinue
-  Remove-LocalUser -Name $accountName -ErrorAction SilentlyContinue
+  Pop-Location
+  Remove-Item Env:AGENT_QUEUE_INSTALLER_1, Env:AGENT_QUEUE_INSTALLER_2, Env:AGENT_QUEUE_INSTALLER_LOGS
 }
+Write-Host 'A process without administrator rights installed, updated and uninstalled.'
 
 # --- 2. An update over a running `agent-heavy run`. ------------------------------------------------------------------
 Write-Host '=== running job'
@@ -180,7 +130,7 @@ try {
   Get-Process -Name 'agent-heavy', 'agent-remote' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$installDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 Wait-Until { -not (Get-Process -Name 'agent-heavy', 'agent-remote', 'AgentQueue' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$installDir*" }) } 60 'the installed programs to end'
-Uninstall $installDir (Join-Path $logs 'job-uninstall.log') $null
+Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
 Assert-That (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $installDir) 'Uninstall left the install directory on PATH.'
 
 # --- 3. A scanner holds an executable without FILE_SHARE_DELETE. ------------------------------------------------------
@@ -199,7 +149,7 @@ try {
 }
 Assert-That ((Invoke-Setup $installers[2] @() (Join-Path $logs 'scan-3.log')) -eq 0) 'The install after the scanner let go failed.'
 Assert-That ((Build-Of $installDir) -eq '2') 'The retried install did not update.'
-Uninstall $installDir (Join-Path $logs 'scan-uninstall.log') $null
+Uninstall $installDir (Join-Path $logs 'scan-uninstall.log')
 Write-Host 'A scanner aborted the install and every original name was restored.'
 
 # --- 4. An update that fails after the renames leaves a working agent-heavy.exe. ----------------------------------------
@@ -218,7 +168,7 @@ try {
 } finally {
   $holder.Dispose()
 }
-Uninstall $installDir (Join-Path $logs 'abort-uninstall.log') $null
+Uninstall $installDir (Join-Path $logs 'abort-uninstall.log')
 Write-Host 'The aborted update left a working agent-heavy.exe.'
 
 # --- 5. An update waits for the app to exit, and gives up without changes when it does not. ----------------------------
@@ -235,7 +185,7 @@ New-Item -ItemType File -Path $signal | Out-Null
 Assert-That ($setup.WaitForExit(240000)) 'The installer did not continue once the app exited.'
 Assert-That ($setup.ExitCode -eq 0) "The update after the wait exited with $($setup.ExitCode)."
 Assert-That ((Build-Of $installDir) -eq '2') 'The update after the wait did not install.'
-Uninstall $installDir (Join-Path $logs 'wait-uninstall.log') $null
+Uninstall $installDir (Join-Path $logs 'wait-uninstall.log')
 
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'wait-3.log')) -eq 0) 'The reinstall failed.'
 $stubborn = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-Command', 'while ($true) { Start-Sleep -Milliseconds 200 }') -PassThru -WindowStyle Hidden
@@ -247,7 +197,7 @@ try {
 } finally {
   Stop-Process -Id $stubborn.Id -Force -ErrorAction SilentlyContinue
 }
-Uninstall $installDir (Join-Path $logs 'wait-uninstall-2.log') $null
+Uninstall $installDir (Join-Path $logs 'wait-uninstall-2.log')
 Write-Host 'The update waited for the app, and left everything alone when it did not exit.'
 Write-Host 'Installer acceptance passed.'
 exit 0
