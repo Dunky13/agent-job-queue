@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.went.AgentQueue</id>
+  <name>Agent Queue</name>
+  <summary>Run heavy commands one at a time, or as many as fit</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.went">
+    <name>Marc Went</name>
+  </developer>
+  <description>
+    <p>Agent Queue keeps heavy builds, test suites and generators from running over each other. Coding agents and people submit commands to one shared queue, and Agent Queue starts them as your machine has room.</p>
+    <p>The window shows what is running and waiting, and the tray icon keeps the queue in reach. Running jobs continue when the window closes.</p>
+  </description>
+  <launchable type="desktop-id">io.went.AgentQueue.desktop</launchable>
+  <url type="homepage">https://dunky13.github.io/agent-job-queue/</url>
+  <url type="bugtracker">https://github.com/Dunky13/agent-job-queue/issues</url>
+  <provides>
+    <binary>agent-queue</binary>
+    <binary>agent-heavy</binary>
+    <binary>agent-remote</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+    <category>System</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

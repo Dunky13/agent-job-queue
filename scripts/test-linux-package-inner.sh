@@ -1,0 +1,129 @@
+#!/bin/bash
+# Inside the container (scripts/test-linux-package.sh): install, launch, upgrade and remove the real package,
+# as its package manager does, with the app running as an unprivileged user under a virtual display.
+# Usage: test-linux-package-inner.sh deb|rpm|arch      Mounted: /dist (the build output), /out (the AUR files, arch only)
+set -euo pipefail
+kind=$1
+build=$(sed -n 's/^BUILD=//p' /dist/build.env)
+version=$(sed -n 's/^VERSION=//p' /dist/build.env)
+next=$((build + 1))
+user=tester
+home=/home/$user
+step() { printf '\n== %s\n' "$*"; }
+fail() { printf 'FAILED: %s\n' "$*" >&2; diagnostics; exit 1; }
+diagnostics() {
+  pgrep -a -f 'agent-(queue|heavy|remote)|Xvfb' >&2 || true
+  tail -n 40 /tmp/app.log >&2 2>/dev/null || true
+}
+as_user() { runuser -u "$user" -- env HOME="$home" "$@"; }
+# Polls a condition until the deadline: a slow machine waits longer, a broken one fails with what was seen.
+until_true() {
+  local what=$1 seconds=$2 end=$((SECONDS + $2))
+  shift 2
+  until "$@"; do
+    ((SECONDS < end)) || fail "gave up after ${seconds}s waiting for $what"
+    sleep 0.2
+  done
+}
+
+step "Runtime packages for ${kind}"
+case $kind in
+  deb)
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends xvfb xauth dbus procps util-linux ca-certificates >/dev/null ;;
+  rpm)
+    dnf install -y -q xorg-x11-server-Xvfb xauth dbus-daemon procps-ng util-linux shadow-utils >/dev/null ;;
+  arch)
+    pacman -Syu --noconfirm --needed base-devel namcap xorg-server-xvfb xorg-xauth dbus procps-ng util-linux shadow >/dev/null ;;
+esac
+useradd -m -d "$home" -s /bin/bash "$user"
+uid=$(id -u "$user")
+# The daemon socket is at the fixed per-user path (ADR 0016); a login session has it, so the test makes it.
+install -d -m 0700 -o "$user" "/run/user/$uid"
+
+package() { # install or upgrade to build $1; the next build is in packages-next
+  local dir=/dist/packages
+  [[ $1 == "$build" ]] || dir=/dist/packages-next
+  case $kind in
+    deb) apt-get install -y -qq --no-install-recommends "$dir/agent-queue_${version}-$1_amd64.deb" >/dev/null ;;
+    rpm) dnf install -y -q "$dir/agent-queue-${version}-$1.x86_64.rpm" >/dev/null ;;
+    arch) pacman -U --noconfirm "/build/$1/agent-queue-bin-${version}-$1-x86_64.pkg.tar.zst" >/dev/null ;;
+  esac
+}
+
+if [[ $kind == arch ]]; then
+  step 'The AUR package: PKGBUILD, makepkg, .SRCINFO and namcap'
+  for n in "$build" "$next"; do
+    mkdir -p "/build/$n"
+    # The same payload under the next build's name stands for the next release.
+    cp "/dist/agent-queue-$version-$build-linux-x86_64.tar.gz" "/build/$n/agent-queue-$version-$n-linux-x86_64.tar.gz"
+    TAG=local bash /src/scripts/linux-aur.sh "/build/$n/agent-queue-$version-$n-linux-x86_64.tar.gz" "/build/$n"
+    chown -R "$user" "/build/$n"
+    (cd "/build/$n" && runuser -u "$user" -- makepkg -f --noconfirm --nodeps >/dev/null && runuser -u "$user" -- makepkg --printsrcinfo >.SRCINFO)
+  done
+  grep -q "^pkgbase = agent-queue-bin" "/build/$build/.SRCINFO" || fail '.SRCINFO does not name agent-queue-bin'
+  grep -q "pkgver = $version" "/build/$build/.SRCINFO" || fail '.SRCINFO has another version'
+  # namcap errors fail the check; its warnings are shown.
+  namcap "/build/$build/PKGBUILD" "/build/$build/"*.pkg.tar.zst | tee /tmp/namcap.log
+  ! grep -E ' E: ' /tmp/namcap.log || fail 'namcap reported errors'
+  cp "/build/$build/PKGBUILD" "/build/$build/.SRCINFO" /out/
+fi
+
+step "Install build $build"
+package "$build"
+for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
+  /usr/share/applications/io.went.AgentQueue.desktop /usr/share/metainfo/io.went.AgentQueue.metainfo.xml \
+  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png /usr/share/licenses/agent-queue/LICENSE; do
+  [[ -e $file ]] || fail "$file is missing after the install"
+done
+case $kind in
+  deb) dpkg-deb -f "/dist/packages/agent-queue_${version}-${build}_amd64.deb" Depends | grep -q 'libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)' || fail 'the deb lost its GTK 4.14 and libadwaita 1.5 floors' ;;
+  rpm) rpm -qp --requires "/dist/packages/agent-queue-${version}-${build}.x86_64.rpm" | grep -q 'libadwaita >= 1.5' || fail 'the rpm lost its libadwaita 1.5 floor' ;;
+esac
+# The release agent-heavy is linked against libc dynamically (cgo), so the passwd lookup can reach SSSD and homed.
+ldd /usr/bin/agent-heavy | grep -q 'libc\.so' || fail 'agent-heavy is not dynamically linked, so it was built without cgo'
+as_user agent-heavy version >/dev/null
+
+step 'Launch under a virtual display'
+as_user env GSK_RENDERER=cairo GTK_A11Y=none dbus-run-session -- xvfb-run -a agent-queue >/tmp/app.log 2>&1 &
+app_running() { pgrep -u "$user" -x agent-queue >/dev/null; }
+supervise_pid() { pgrep -u "$user" -f '/usr/bin/agent-heavy supervise' | head -n 1; }
+queue_up() { as_user agent-heavy status --json >/dev/null 2>&1; }
+until_true 'the app to start' 60 app_running
+until_true 'supervise to start' 60 supervise_pid
+until_true 'the queue to answer' 60 queue_up
+app=$(pgrep -u "$user" -x agent-queue | head -n 1)
+supervise=$(supervise_pid)
+[[ $(ps -o ppid= -p "$supervise" | tr -d ' ') == "$app" ]] || fail 'supervise is not the app'"'"'s child'
+[[ -s $home/.local/state/agent-heavy/paths.json ]] || fail 'the first setup did not write the paths record'
+# Go's holder check accepts the app, supervise, helper chain from the packaged files.
+as_user agent-heavy setup >/dev/null || fail 'setup refused the running app'"'"'s own chain'
+
+step "Upgrade to build $next while the app runs"
+package "$next"
+app_running && [[ $(pgrep -u "$user" -x agent-queue | head -n 1) == "$app" ]] || fail 'the upgrade ended the running app'
+kill -0 "$supervise" || fail 'the upgrade ended supervise'
+# The package manager replaced the files under the old processes, so their executable links read " (deleted)".
+[[ $(readlink "/proc/$supervise/exe") == '/usr/bin/agent-heavy (deleted)' ]] || fail "supervise runs $(readlink "/proc/$supervise/exe")"
+as_user agent-heavy setup >/dev/null || fail 'setup refused the chain after the files were replaced (deleted rule)'
+
+step 'Quit the app: every helper ends with it'
+kill -TERM "$app"
+none_left() { ! pgrep -u "$user" -f 'agent-(queue|heavy|remote)' >/dev/null; }
+until_true 'the app and every helper to end' 60 none_left
+
+step 'Remove'
+case $kind in
+  deb) apt-get remove -y -qq agent-queue >/dev/null ;;
+  rpm) dnf remove -y -q agent-queue >/dev/null ;;
+  arch) pacman -R --noconfirm agent-queue-bin >/dev/null ;;
+esac
+for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
+  /usr/share/applications/io.went.AgentQueue.desktop /usr/share/metainfo/io.went.AgentQueue.metainfo.xml \
+  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png /usr/share/licenses/agent-queue; do
+  [[ ! -e $file ]] || fail "$file is still there after the removal"
+done
+# A package never touches the user's own data.
+[[ -s $home/.local/state/agent-heavy/paths.json ]] || fail 'the removal deleted the user'"'"'s paths record'
+printf '\nPASSED: %s install, launch, upgrade and remove\n' "$kind"
