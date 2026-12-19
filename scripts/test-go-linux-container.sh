@@ -1,16 +1,18 @@
 #!/bin/bash
 # Run the Go runtime partitions on another Linux distribution, as an unprivileged user,
 # with the host's Go toolchain. Usage: test-go-linux-container.sh IMAGE SCOPE
+# IMAGE must match the pinned reference in .github/workflows/ci.yml. CI pulls it beforehand with a
+# bounded retry; locally docker run pulls it on first use.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $# -ne 2 ]]; then
-  printf 'Usage: %s debian:13|fedora:latest core-1|core-2|core-3|https\n' "$0" >&2
+  printf 'Usage: %s debian:13@sha256:...|fedora:45@sha256:... core-1|core-2|core-3|https\n' "$0" >&2
   exit 1
 fi
 image=$1
 scope=$2
-case "$image" in debian:13|fedora:latest) ;; *) printf 'Unsupported image: %s\n' "$image" >&2; exit 1 ;; esac
+case "$image" in debian:13@sha256:*|fedora:45@sha256:*) ;; *) printf 'Unsupported image: %s\n' "$image" >&2; exit 1 ;; esac
 case "$scope" in core-1|core-2|core-3|https) ;; *) printf 'Unsupported scope: %s\n' "$scope" >&2; exit 1 ;; esac
 
 mkdir -p "$(go env GOMODCACHE)" "$(go env GOCACHE)"

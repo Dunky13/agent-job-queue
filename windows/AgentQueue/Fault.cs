@@ -1,0 +1,45 @@
+using Microsoft.UI.Xaml;
+
+namespace AgentQueue;
+
+/// <summary>
+/// The last line of defence: an exception no handler expected is written to a log, shown, and ends the app after
+/// removing its notification-area icon (a dead process would leave a ghost icon). It never continues in an unknown state.
+/// </summary>
+internal static class Fault
+{
+    private static int reporting;
+
+    public static string LogPath { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentQueue", "app", "crash.log");
+
+    public static void Report(Exception error)
+    {
+        if (Interlocked.Exchange(ref reporting, 1) == 1) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:O} {error}{Environment.NewLine}");
+        }
+        catch (Exception logError) when (logError is IOException or UnauthorizedAccessException)
+        {
+            // The message below still carries the error; a log that cannot be written must not hide it.
+        }
+        (Application.Current as App)?.Dispose();
+        _ = NativeMessage.Show("Agent Queue stopped", $"{error.Message}{Environment.NewLine}{Environment.NewLine}Details: {LogPath}");
+        Environment.Exit(1);
+    }
+
+    /// <summary>Runs an event handler's async work; anything it does not handle itself ends the app visibly.</summary>
+    public static async void Run(Func<Task> work)
+    {
+        try
+        {
+            await work();
+        }
+        catch (Exception error)
+        {
+            Report(error);
+        }
+    }
+}

@@ -1,0 +1,50 @@
+using AgentQueue.Core.Contract;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace AgentQueue.Pages;
+
+/// <summary>Small builders over the generated token resources, so no page names a color, a space or a radius itself.</summary>
+internal static class Ui
+{
+    public static ResourceDictionary Resources => Application.Current.Resources;
+
+    public static Style Style(string key) => (Style)Resources[key];
+
+    public static double Space(int step) => ((Thickness)Resources["AqSpace" + step]).Left;
+
+    public static CornerRadius Radius(string size) => (CornerRadius)Resources["AqRadius" + size];
+
+    /// <summary>The generated style of a Go tone, plain or bold (the status word is bold, as on the Mac).</summary>
+    public static Style ToneStyle(Tone tone, bool strong = false) => Style($"AqTone{tone}{(strong ? "Strong" : "")}Text");
+
+    public static TextBlock Text(string text, string? styleKey = null, Style? tone = null)
+    {
+        var block = new TextBlock { Text = text, TextWrapping = TextWrapping.WrapWholeWords, IsTextSelectionEnabled = false };
+        if (styleKey is not null) block.Style = Style(styleKey);
+        if (tone is not null) block.Style = tone;
+        return block;
+    }
+
+    /// <summary>Secondary text in the tone color the contrast gate checks, at the caption size when asked.</summary>
+    public static TextBlock Secondary(string text, bool caption = true) =>
+        Text(text, tone: Style(caption ? "AqToneNeutralCaptionText" : "AqToneNeutralText"));
+
+    /// <summary>
+    /// Gives a button the destructive fill in every state. WinUI styles cannot carry resources, so the generated
+    /// dictionary is loaded as the element's own; it follows the theme and the contrast themes.
+    /// </summary>
+    public static void MakeDestructive(FrameworkElement element) =>
+        element.Resources = new ResourceDictionary { Source = new Uri("ms-appx:///Themes/DestructiveButton.xaml") };
+
+    public static StackPanel Column(double spacing) => new() { Orientation = Orientation.Vertical, Spacing = spacing };
+
+    public static StackPanel Row(double spacing) => new() { Orientation = Orientation.Horizontal, Spacing = spacing };
+
+    public static T Named<T>(T element, string name) where T : DependencyObject
+    {
+        AutomationProperties.SetName(element, name);
+        return element;
+    }
+}

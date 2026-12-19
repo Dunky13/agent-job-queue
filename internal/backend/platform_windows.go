@@ -218,3 +218,6 @@ func workerExitCode(cancelled bool, exit int) int {
 	}
 	return exit
 }
+
+// ignoreInterruptsBeforeNotify does nothing on Windows, for the reason ignoreInterruptsAfterCommand does not ignore.
+func ignoreInterruptsBeforeNotify() {}

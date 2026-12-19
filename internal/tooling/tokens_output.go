@@ -20,10 +20,12 @@ type markPath struct {
 // tokenFiles returns every generated file keyed by its repository path.
 func (t *designTokens) tokenFiles() map[string][]byte {
 	files := map[string][]byte{
-		"native/Components/Tokens.generated.swift": []byte(t.swift()),
-		"remote/static/tokens.css":                 []byte(t.webCSS()),
-		"windows/AgentQueue/Themes/Tokens.xaml":    []byte(t.xaml()),
-		"linux/data/tokens.css":                    []byte(t.gtkCSS()),
+		"native/Components/Tokens.generated.swift":         []byte(t.swift()),
+		"remote/static/tokens.css":                         []byte(t.webCSS()),
+		"windows/AgentQueue/Themes/Tokens.xaml":            []byte(t.xaml()),
+		"windows/AgentQueue/Themes/DestructiveButton.xaml": []byte(t.destructiveButtonXAML()),
+		"linux/data/tokens.css":                            []byte(t.gtkCSS()),
+		"windows/AgentQueue/Assets/AgentQueue.ico":         t.appIcon(),
 	}
 	for _, state := range t.states() {
 		files["design/mark/"+state.Name+".svg"] = []byte(t.svg(state))
@@ -190,6 +192,20 @@ func (t *designTokens) xaml() string {
 	for _, v := range t.radii() {
 		fmt.Fprintf(&b, "  <CornerRadius x:Key=\"AqRadius%s\">%s</CornerRadius>\n", strings.ToUpper(v.Name), num(v.Value))
 	}
+	// Tone styles map Go's tone to its text color (the tone table in tokens.json), so no shell chooses a color
+	// itself. Fluent has no destructive button style, so this one overrides the button resources its template reads.
+	for _, tone := range []struct{ Name, Color string }{{"Neutral", t.Tone.Neutral}, {"Positive", t.Tone.Positive}, {"Caution", t.Tone.Caution}, {"Critical", t.Tone.Critical}} {
+		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sText\" TargetType=\"TextBlock\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
+		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sCaptionText\" TargetType=\"TextBlock\" BasedOn=\"{StaticResource CaptionTextBlockStyle}\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
+		// The status word is bold on the Mac; the strong variant keeps the type ramp's weight and only changes the color.
+		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sStrongText\" TargetType=\"TextBlock\" BasedOn=\"{StaticResource BodyStrongTextBlockStyle}\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
+	}
+	// Fluent has no destructive button style. The resting state takes the destructive fill; the template's own
+	// hover and pressed colors still apply, which keep their own contrast.
+	b.WriteString("  <Style x:Key=\"AqDestructiveButtonStyle\" TargetType=\"Button\" BasedOn=\"{StaticResource DefaultButtonStyle}\">\n")
+	b.WriteString("    <Setter Property=\"Background\" Value=\"{ThemeResource AqDestructiveFillBrush}\" />\n")
+	b.WriteString("    <Setter Property=\"Foreground\" Value=\"{ThemeResource AqDestructiveTextOnBrush}\" />\n")
+	b.WriteString("    <Setter Property=\"BorderBrush\" Value=\"{ThemeResource AqDestructiveFillBrush}\" />\n  </Style>\n")
 	e := t.Motion.Easing
 	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqPanelWidth\">%s</x:Double>\n  <x:Double x:Key=\"AqContentWidth\">%s</x:Double>\n", num(t.Layout.PanelWidth), num(t.Layout.ContentWidth))
 	fmt.Fprintf(&b, "  <x:Double x:Key=\"AqMotionDurationMs\">%d</x:Double>\n  <KeySpline x:Key=\"AqMotionKeySpline\" ControlPoint1=\"%s,%s\" ControlPoint2=\"%s,%s\" />\n",
@@ -250,18 +266,16 @@ func (t *designTokens) gtkCSS() string {
 	return b.String()
 }
 
-// svg draws one state as filled shapes only. GTK recolors a symbolic icon by filling its paths and
-// ignores strokes, so every stroke of the mark is converted to a filled outline.
-func (t *designTokens) svg(state namedState) string {
+// markPathData is the mark of a state as SVG path data: the union of every stroke shape (filled with the
+// nonzero rule) and the plate with its holes (filled even-odd).
+func (t *designTokens) markPathData(state namedState) (union []string, solid string) {
 	m := t.Mark
 	line := strokeStyle{m.StrokeWidth / 2, m.LineCap, m.LineJoin, m.MiterLimit}
 	dashed := strokeStyle{m.StrokeWidth / 2, m.DashedLineCap, m.LineJoin, m.MiterLimit}
-	var union []string
 	for _, layer := range m.Layers {
 		p, _ := parseMarkPath(layer)
 		union = append(union, strokeRun(p.points, false, line)...)
 	}
-	var solid string
 	if state.Plate == "outline" {
 		p, _ := parseMarkPath(m.PlateOutline)
 		if state.Dashed {
@@ -278,6 +292,14 @@ func (t *designTokens) svg(state namedState) string {
 			solid += " " + holesPath(t.holes(state.Holes))
 		}
 	}
+	return union, solid
+}
+
+// svg draws one state as filled shapes only. GTK recolors a symbolic icon by filling its paths and
+// ignores strokes, so every stroke of the mark is converted to a filled outline.
+func (t *designTokens) svg(state namedState) string {
+	m := t.Mark
+	union, solid := t.markPathData(state)
 	var b strings.Builder
 	fmt.Fprintf(&b, "<!-- %s -->\n", tokenHeader)
 	fmt.Fprintf(&b, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\" viewBox=\"0 0 %s %s\">\n", num(m.Grid), num(m.Grid), num(m.Grid), num(m.Grid))
@@ -433,4 +455,43 @@ func dashRuns(poly []point, on, off float64) [][]point {
 		runs = append(runs, current)
 	}
 	return runs
+}
+
+// destructiveButtonXAML is a per-element resource dictionary for a button: WinUI styles cannot carry resources,
+// so a destructive button loads this as its own Resources and keeps its fill in every state. A style alone
+// (AqDestructiveButtonStyle) would turn the button grey when the pointer is over it or presses it.
+func (t *designTokens) destructiveButtonXAML() string {
+	var b strings.Builder
+	argb := func(v string) string { return "#FF" + strings.ToUpper(v[1:]) }
+	fill := t.Color.Fill.Destructive
+	fmt.Fprintf(&b, "<!-- %s -->\n", tokenHeader)
+	b.WriteString("<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\n  <ResourceDictionary.ThemeDictionaries>\n")
+	for _, theme := range []string{"Light", "Dark", "HighContrast"} {
+		fmt.Fprintf(&b, "    <ResourceDictionary x:Key=\"%s\">\n", theme)
+		back := argb(fill.Light)
+		if theme == "Dark" {
+			back = argb(fill.Dark)
+		}
+		color := func(hex, system string) string {
+			if theme == "HighContrast" {
+				return "{ThemeResource " + system + "}"
+			}
+			return hex
+		}
+		pick := func(pair tokenPair) string {
+			if theme == "Dark" {
+				return argb(pair.Dark)
+			}
+			return argb(pair.Light)
+		}
+		// The disabled state is left to the theme, so a disabled Cancel looks disabled.
+		for _, state := range []struct{ Name, Fill string }{{"", back}, {"PointerOver", pick(t.Color.Fill.DestructiveStates.Hover)}, {"Pressed", pick(t.Color.Fill.DestructiveStates.Pressed)}} {
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBackground%s\" Color=\"%s\" />\n", state.Name, color(state.Fill, "SystemColorButtonFaceColor"))
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonForeground%s\" Color=\"%s\" />\n", state.Name, color(argb(fill.TextOn), "SystemColorButtonTextColor"))
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBorderBrush%s\" Color=\"%s\" />\n", state.Name, color(state.Fill, "SystemColorButtonTextColor"))
+		}
+		b.WriteString("    </ResourceDictionary>\n")
+	}
+	b.WriteString("  </ResourceDictionary.ThemeDictionaries>\n</ResourceDictionary>\n")
+	return b.String()
 }

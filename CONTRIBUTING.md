@@ -27,6 +27,8 @@ Windows has its own required matrix, `windows-tests`, on `windows-2022` and `win
 
 The driver validates each partial selection before execution. The four CI runtime partitions cover the original runtime scope exactly once; absent required packages, duplicate or malformed inventory, incomplete summaries, empty shards and invalid selectors fail before testing. Omitting the selector retains the complete original runtime scope; `core` retains the unsharded backend for local use, so `core` and `https` also cover that scope exactly once. Both run `internal/backend` under one 12-minute timeout, which it can exceed. All four CI runtime partitions keep the existing race detection, workers, 12-minute test timeout and 20-minute job budget; all remain required by `ci-required`. Each Go job restores its own build and module cache, keyed by job, matrix entry, `go.sum` and commit, falling back to the newest earlier entry; only successful pushes to main save one, so pull requests never write caches.
 
+The Windows app has two required hosted jobs on `windows-2025`. `windows-app-tests` runs `dotnet test windows/AgentQueue.Core.Tests` (the contract, client and mark tests, which also run on macOS and Linux with a .NET 10 SDK). `windows-app` publishes the self-contained WinUI app and runs `scripts/test-windows-app.ps1`, which launches it against the recorded status fixture, fails unless its window and notification-area icon exist, and captures the Queue page and the Start now confirmation in light and dark as the `Windows-app-*` artifact. The WinUI project builds on Windows only; no Windows or macOS machine is needed to read the logs (`gh run view --log-failed`).
+
 For focused development, these commands use only this checkout and private fixtures:
 
 ```sh

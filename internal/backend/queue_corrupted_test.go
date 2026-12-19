@@ -74,8 +74,14 @@ func exitedWorker(t *testing.T) Object {
 // ends it.
 func liveWorker(t *testing.T) (Object, int, <-chan struct{}) {
 	t.Helper()
+	return liveWorkerRunning(t, `while :; do sleep 1; done`)
+}
+
+// liveWorkerRunning starts a group leader that ignores SIGINT, touches "$1" and runs loop.
+func liveWorkerRunning(t *testing.T, loop string) (Object, int, <-chan struct{}) {
+	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready")
-	process := exec.Command("/bin/sh", "-c", `trap '' INT; touch "$1"; while :; do sleep 1; done`, "fixture", ready)
+	process := exec.Command("/bin/sh", "-c", `trap '' INT; touch "$1"; `+loop, "fixture", ready)
 	ownProcessGroup(process)
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
@@ -256,6 +262,40 @@ func TestCorruptedRowsDoNotDelayLeaseExpiry(t *testing.T) {
 	corruptedTick(t, d)
 	requireLeaseState(t, d, healthy, "expired")
 	requireLeaseState(t, d, corrupted, "expired")
+}
+
+// A SIGKILL can miss a child forked while the kernel walks the group. The leader
+// and every recorded member are then gone, so verification would refuse a second
+// signal; the kill must leave nothing behind.
+func TestKillLeavesNoForkRaceStraggler(t *testing.T) {
+	d, _, _, _ := corruptedDaemon(t)
+	for i := range 150 {
+		worker, pgid, _ := liveWorkerRunning(t, `while :; do sleep 60 & done`)
+		if err := d.signal(queueJob{worker: worker}, syscall.SIGKILL); err != nil {
+			t.Fatalf("kill %d: %v", i, err)
+		}
+		fixtureUntil(t, 5*time.Second, func() bool { exists, err := GroupExists(pgid); return err == nil && !exists })
+	}
+}
+
+// A kill never signals a group its record does not name, as when the recorded
+// group is gone and its id now belongs to someone else. Not even a SIGSTOP.
+func TestKillSignalsNothingWhenOwnershipDoesNotVerify(t *testing.T) {
+	d, _, _, _ := corruptedDaemon(t)
+	stranger, pgid, _ := liveWorker(t)
+	recorded := Object{"pgid": pgid, "pid": pgid, "boot_uuid": stranger["boot_uuid"], "members": []Object{{"pid": pgid + 1000000, "birth": "Mon Jan 2 15:04:05 2006"}}}
+	if err := d.signal(queueJob{worker: recorded}, syscall.SIGKILL); !errors.Is(err, errGroupOwnershipUnverified) {
+		t.Fatalf("an unrelated group was not refused: %v", err)
+	}
+	states, err := processGroupStates(pgid)
+	if err != nil || len(states) == 0 {
+		t.Fatalf("the unrelated group was killed: %v %v", states, err)
+	}
+	for _, member := range states {
+		if strings.HasPrefix(member.State, "T") {
+			t.Fatalf("the unrelated group was stopped: %+v", member)
+		}
+	}
 }
 
 // Tick and the client's Cancel both leave a verified live process alone until it

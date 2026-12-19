@@ -21,3 +21,8 @@ graphify-out/*
 !.env.example
 linux/target/
 .linux-app-cache/
+
+# .NET build output for the Windows app
+windows/**/bin/
+windows/**/obj/
+windows/publish/

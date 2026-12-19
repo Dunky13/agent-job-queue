@@ -786,18 +786,30 @@ func coreExecutable() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sibling := filepath.Join(filepath.Dir(self), "agent-heavy")
-	if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+	name := "agent-heavy"
+	if runtime.GOOS == "windows" {
+		name += ".exe" // Windows has no execute bit, and installs the CLI beside this one
+	}
+	sibling := filepath.Join(filepath.Dir(self), name)
+	if runnableFile(sibling) {
 		return sibling, nil
+	}
+	if runtime.GOOS == "windows" {
+		return "", errors.New("Queue controller is unavailable")
 	}
 	installed, err := installedCLI()
 	if err != nil {
 		return "", err
 	}
-	if info, err := os.Stat(installed); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+	if runnableFile(installed) {
 		return installed, nil
 	}
 	return "", errors.New("Queue controller is unavailable")
+}
+
+func runnableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0111 != 0)
 }
 
 func coreRunner(ctx context.Context, arguments []string, input []byte) (map[string]any, error) {

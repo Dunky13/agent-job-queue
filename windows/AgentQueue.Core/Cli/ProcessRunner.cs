@@ -1,0 +1,111 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace AgentQueue.Core.Cli;
+
+public sealed class ClientException(string message) : Exception(message);
+
+public sealed record ProcessResult(int ExitCode, string Output);
+
+/// <summary>Runs one controller process. The seam lets the client tests run without a daemon.</summary>
+public interface IProcessRunner
+{
+    /// <summary>Returns the process' result, or throws <see cref="ClientException"/> for a missing executable, a deadline or an oversized answer.</summary>
+    Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation);
+}
+
+/// <summary>
+/// Spawns the controller the way the Swift client does: no shell, the answer drained while the child runs so a
+/// full pipe cannot block it, a deadline that ends the child, and a bound on the answer's size.
+/// </summary>
+public sealed class ProcessRunner : IProcessRunner
+{
+    public const int MaxOutputBytes = 2_097_152;
+
+    public async Task<ProcessResult> RunAsync(string executable, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, CancellationToken cancellation)
+    {
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(executable)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(executable) ?? "",
+            },
+        };
+        foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        try
+        {
+            process.Start();
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            throw new ClientException($"Could not start {Path.GetFileName(executable)}: {error.Message}");
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(timeout);
+        var output = new BoundedOutput(MaxOutputBytes, () => Stop(process));
+        var reads = new[] { output.PumpAsync(process.StandardOutput, stderr: false), output.PumpAsync(process.StandardError, stderr: true) };
+        try
+        {
+            if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), deadline.Token).ConfigureAwait(false);
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+            // A descendant that inherited a pipe can hold it open after the child exits, so the drain has the deadline too.
+            await Task.WhenAll(reads).WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            Stop(process);
+            throw new ClientException("The queue did not respond within " + (int)timeout.TotalSeconds + " seconds. Jobs continue independently. Refresh to check whether the change was applied.");
+        }
+        catch (OperationCanceledException)
+        {
+            Stop(process);
+            throw;
+        }
+        if (output.Overflowed) throw new ClientException("The queue response exceeds the 2 MB display limit.");
+        // A success is parsed, so only stdout counts; a failure shows everything the child said.
+        return new ProcessResult(process.ExitCode, process.ExitCode == 0 ? output.Stdout : output.Combined);
+    }
+
+    private static void Stop(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { /* already gone */ }
+    }
+
+    private sealed class BoundedOutput(int limit, Action onOverflow)
+    {
+        private readonly object gate = new();
+        private readonly StringBuilder stdout = new(), combined = new();
+        private int bytes;
+
+        public bool Overflowed { get; private set; }
+        public string Stdout { get { lock (gate) return stdout.ToString(); } }
+        public string Combined { get { lock (gate) return combined.ToString(); } }
+
+        public async Task PumpAsync(StreamReader reader, bool stderr)
+        {
+            var buffer = new char[4096];
+            int count;
+            while ((count = await reader.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+            {
+                lock (gate)
+                {
+                    bytes += Encoding.UTF8.GetByteCount(buffer, 0, count);
+                    if (bytes > limit) { Overflowed = true; onOverflow(); return; }
+                    if (!stderr) stdout.Append(buffer, 0, count);
+                    combined.Append(buffer, 0, count);
+                }
+            }
+        }
+    }
+}
