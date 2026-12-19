@@ -340,7 +340,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb xauth dbus
       # Only main pushes save, and each job keeps exactly what it compiled.
-      - id: cargo-cache
+      - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -354,14 +354,14 @@ jobs:
       - name: Format, lint and test the app on ${{ matrix.target }}
         run: bash scripts/test-linux-app.sh '${{ matrix.target }}'
       - name: Save the Cargo cache from main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             .linux-app-cache
             linux/target
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   windows-tests:
     name: Windows tests (${{ matrix.os }}, ${{ matrix.scope }})
