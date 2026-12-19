@@ -1,0 +1,265 @@
+//! The CLI client: one `agent-heavy` invocation per request, the same argv, deadlines and bounds as
+//! the macOS client (`native/Client/QueueClient.swift`). Nothing talks to the daemon directly.
+//! Standard output and standard error are read apart here, so a warning on standard error can never
+//! corrupt the JSON a read parses; a failure shows both.
+
+use crate::model::{ActionResult, Failure, Snapshot};
+use std::fmt;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as Process, Stdio};
+use std::thread;
+use std::time::Duration;
+use wait_timeout::ChildExt;
+
+/// The macOS client's bounds: 2 MiB of output, 16 KiB of input.
+const OUTPUT_LIMIT: usize = 2_097_152;
+const INPUT_LIMIT: usize = 16_384;
+
+#[derive(Debug)]
+pub enum ClientError {
+    /// The controller is not installed or could not start.
+    Unavailable(String),
+    /// The deadline passed; jobs continue independently.
+    Deadline(Duration),
+    /// The response exceeds the display limit.
+    Overflow,
+    /// The controller exited with a failure; the text is what it said.
+    Failed(String),
+    /// The controller answered with JSON this app does not understand.
+    Contract(String),
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(why) => f.write_str(why),
+            Self::Deadline(d) => write!(
+                f,
+                "The queue did not respond within {} seconds. Jobs continue independently. Refresh to check whether the change was applied.",
+                d.as_secs()
+            ),
+            Self::Overflow => f.write_str("The queue response exceeds the 2 MB display limit."),
+            Self::Failed(text) => f.write_str(text),
+            Self::Contract(why) => write!(
+                f,
+                "The queue answered with a response this app does not understand: {why}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+/// One controller invocation and its policy.
+#[derive(Debug, Clone)]
+pub struct Command {
+    pub arguments: Vec<String>,
+    pub input: Option<Vec<u8>>,
+    pub timeout: Duration,
+    /// Decode `{"error": ...}` from a failed controller instead of showing its raw output.
+    pub structured_errors: bool,
+}
+
+impl Command {
+    fn new(arguments: &[&str], timeout_seconds: u64) -> Self {
+        Self {
+            arguments: arguments.iter().map(|a| (*a).to_string()).collect(),
+            input: None,
+            timeout: Duration::from_secs(timeout_seconds),
+            structured_errors: false,
+        }
+    }
+
+    /// A snapshot read: 8 seconds.
+    pub fn status() -> Self {
+        Self::new(&["status", "--json"], 8)
+    }
+
+    /// `agent-heavy version --build`, the number the update check compares.
+    pub fn build() -> Self {
+        Self::new(&["version", "--build"], 8)
+    }
+
+    /// An accepted job change (`next`, `last`, `start` or `cancel`) answers with the sentence to show.
+    pub fn job_action(action: &str, id: i64) -> Self {
+        Self::new(&[action, &id.to_string(), "--json"], 25)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Client {
+    executable: PathBuf,
+}
+
+impl Client {
+    pub fn new(executable: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: executable.into(),
+        }
+    }
+
+    /// The `agent-heavy` next to this app, where the packages install both (ADR 0016, `/usr/bin`). There
+    /// is no search of `PATH`: the holder check names the packaged paths, so another file is not ours.
+    /// A debug build, which only a developer or a test runs, also honors `AGENT_QUEUE_HEAVY`.
+    pub fn locate() -> Result<Self, ClientError> {
+        let named = if cfg!(debug_assertions) {
+            std::env::var_os("AGENT_QUEUE_HEAVY").map(PathBuf::from)
+        } else {
+            None
+        };
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("agent-heavy")));
+        named
+            .into_iter()
+            .chain(beside)
+            .find(|candidate| candidate.is_file())
+            .map(Self::new)
+            .ok_or_else(|| ClientError::Unavailable("agent-heavy is not installed next to Agent Queue. Install Agent Queue again with your package manager.".into()))
+    }
+
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    pub fn run(&self, command: &Command) -> Result<Vec<u8>, ClientError> {
+        if command
+            .input
+            .as_ref()
+            .is_some_and(|input| input.len() > INPUT_LIMIT)
+        {
+            return Err(ClientError::Unavailable(
+                "Controller input exceeds the private-pipe limit.".into(),
+            ));
+        }
+        let mut child = Process::new(&self.executable)
+            .args(&command.arguments)
+            .stdin(if command.input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                ClientError::Unavailable(format!(
+                    "Could not start {}: {e}",
+                    self.executable.display()
+                ))
+            })?;
+        if let (Some(input), Some(mut pipe)) = (command.input.clone(), child.stdin.take()) {
+            // A writer thread keeps a child that never reads from blocking the deadline.
+            thread::spawn(move || pipe.write_all(&input));
+        }
+        let out = drain(child.stdout.take());
+        let err = drain(child.stderr.take());
+        let status = match child.wait_timeout(command.timeout) {
+            Ok(Some(status)) => status,
+            Ok(None) => return Err(stop(child, ClientError::Deadline(command.timeout))),
+            Err(e) => {
+                return Err(stop(
+                    child,
+                    ClientError::Unavailable(format!("Could not wait for the controller: {e}")),
+                ));
+            }
+        };
+        let (out, out_overflow) = out.join().unwrap_or_default();
+        let (err, _) = err.join().unwrap_or_default();
+        if out_overflow {
+            return Err(ClientError::Overflow);
+        }
+        if status.success() {
+            return Ok(out);
+        }
+        if command.structured_errors {
+            if let Ok(failure) = serde_json::from_slice::<Failure>(&out) {
+                return Err(ClientError::Failed(failure.error));
+            }
+        }
+        let text = [out, err].concat();
+        let text = String::from_utf8_lossy(&text[..text.len().min(1_000)])
+            .trim()
+            .to_string();
+        Err(ClientError::Failed(if text.is_empty() {
+            format!("Queue command failed ({status}).")
+        } else {
+            text
+        }))
+    }
+
+    pub fn status(&self) -> Result<Snapshot, ClientError> {
+        parse_status(&self.run(&Command::status())?)
+    }
+
+    /// The sentence to show after an accepted job change.
+    pub fn job_action(&self, action: &str, id: i64) -> Result<String, ClientError> {
+        let out = self.run(&Command::job_action(action, id))?;
+        serde_json::from_slice::<ActionResult>(&out)
+            .map(|result| result.message)
+            .map_err(|e| ClientError::Contract(e.to_string()))
+    }
+
+    /// The build of the `agent-heavy` on disk; 0 is an untracked build.
+    pub fn build_on_disk(&self) -> Result<u32, ClientError> {
+        let out = self.run(&Command::build())?;
+        let text = String::from_utf8_lossy(&out);
+        let text = text.trim();
+        // An untracked controller prints 0, which is a build too: it never compares.
+        if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+            text.parse()
+                .map_err(|_| ClientError::Contract("version --build is out of range".into()))
+        } else {
+            Err(ClientError::Contract(
+                "version --build did not print a number".into(),
+            ))
+        }
+    }
+}
+
+/// Parses one status reading strictly: an unknown or missing field is an error, not a guess.
+pub fn parse_status(bytes: &[u8]) -> Result<Snapshot, ClientError> {
+    let snapshot: Snapshot =
+        serde_json::from_slice(bytes).map_err(|e| ClientError::Contract(e.to_string()))?;
+    // A job id names one row; a second job with the same id would put one widget in two places.
+    let mut seen = std::collections::HashSet::new();
+    if let Some(job) = snapshot.jobs.iter().find(|job| !seen.insert(job.id)) {
+        return Err(ClientError::Contract(format!(
+            "job {} appears twice",
+            job.id
+        )));
+    }
+    Ok(snapshot)
+}
+
+/// Reads a pipe to its end on its own thread, keeping at most the limit and draining the rest so
+/// the child never blocks on a full pipe.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<(Vec<u8>, bool)> {
+    thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut overflow = false;
+        let Some(mut pipe) = pipe else {
+            return (kept, overflow);
+        };
+        let mut buffer = [0_u8; 16_384];
+        while let Ok(count) = pipe.read(&mut buffer) {
+            if count == 0 {
+                break;
+            }
+            if kept.len() + count > OUTPUT_LIMIT {
+                overflow = true;
+            } else if !overflow {
+                kept.extend_from_slice(&buffer[..count]);
+            }
+        }
+        (kept, overflow)
+    })
+}
+
+/// Ends only this private controller child; queue jobs have their own owner and are never signalled.
+fn stop(mut child: Child, error: ClientError) -> ClientError {
+    let _ = child.kill();
+    let _ = child.wait();
+    error
+}

@@ -1,0 +1,21 @@
+# Dependency policy for the Linux app, checked by `cargo deny` in CI (job linux-app-deny).
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+version = 2
+
+[licenses]
+version = 2
+# The app is MIT. Every dependency is under one of these, which the packages can redistribute
+# (THIRD-PARTY-NOTICES.md lists them at release time).
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Unlicense", "Unicode-3.0"]
+
+[bans]
+# Two versions of one crate are common while gtk-rs and zbus move; they are reported, not refused.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

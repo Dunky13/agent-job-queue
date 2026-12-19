@@ -1,0 +1,125 @@
+//! Contract tests: the strict parser against the same fixtures the Swift app and the dashboard
+//! test with (`native/tests/fixtures`, which Go's `TestStatusContractGolden` pins to the real
+//! output). A field Go adds or drops must break this test, not render half a queue.
+
+use agent_queue::client::parse_status;
+use agent_queue::model::{List, Tone};
+use serde_json::Value;
+use std::path::Path;
+
+fn fixture(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../native/tests/fixtures")
+        .join(name);
+    serde_json::from_slice(
+        &std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+    )
+    .expect("fixture is JSON")
+}
+
+fn parse(value: &Value) -> Result<agent_queue::model::Snapshot, String> {
+    parse_status(value.to_string().as_bytes()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn the_queue_fixture_parses_with_go_words_unchanged() {
+    let snapshot = parse(&fixture("queue.json")).expect("queue.json");
+    let first = &snapshot.jobs[0];
+    assert_eq!(
+        (first.status_word.as_str(), first.tone, first.list),
+        ("Running", Tone::Positive, List::Running)
+    );
+    assert!(first.actions.cancel.visible && first.actions.cancel.enabled);
+    assert_eq!(
+        first
+            .actions
+            .cancel
+            .confirm
+            .as_ref()
+            .map(|c| c.title.as_str()),
+        Some("Cancel this job?")
+    );
+    assert!(!first.actions.start.visible);
+    assert_eq!(
+        first.actions.start.reason.as_deref(),
+        Some(
+            "This job cannot be started from its current state. Return to the queue to see its latest status."
+        )
+    );
+    assert!(!snapshot.queue.status_word.is_empty() && !snapshot.queue.active_text.is_empty());
+}
+
+#[test]
+fn every_status_variant_parses() {
+    let variants = fixture("status-variants.json");
+    let variants = variants.as_object().expect("variants are an object");
+    assert!(variants.len() >= 11);
+    for (name, snapshot) in variants {
+        parse(snapshot).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+#[test]
+fn a_field_go_adds_is_refused() {
+    let mut value = fixture("queue.json");
+    value["queue"]["surprise"] = Value::Bool(true);
+    assert!(parse(&value).unwrap_err().contains("surprise"));
+    let mut value = fixture("queue.json");
+    value["jobs"][0]["actions"]["cancel"]["surprise"] = Value::Bool(true);
+    assert!(parse(&value).is_err());
+}
+
+#[test]
+fn a_field_go_drops_is_refused() {
+    let mut value = fixture("queue.json");
+    value["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("statusWord");
+    assert!(parse(&value).unwrap_err().contains("statusWord"));
+    let mut value = fixture("queue.json");
+    value["queue"].as_object_mut().unwrap().remove("mark");
+    assert!(parse(&value).unwrap_err().contains("mark"));
+}
+
+#[test]
+fn text_that_is_not_status_is_refused() {
+    assert!(parse_status(b"not json").is_err());
+    assert!(parse_status(b"{}").is_err());
+}
+
+#[test]
+fn a_value_outside_a_closed_vocabulary_is_a_visible_contract_error() {
+    for (path, value) in [
+        (vec!["queue", "tone"], "blue"),
+        (vec!["queue", "mark"], "sparkling"),
+        (vec!["jobs", "0", "list"], "elsewhere"),
+        (vec!["jobs", "0", "tone"], "loud"),
+        (vec!["jobs", "0", "icon"], "smiling"),
+        (vec!["scheduler", "mode"], "reckless"),
+        (
+            vec!["jobs", "0", "resources", "prediction", "confidence"],
+            "certain",
+        ),
+    ] {
+        let mut snapshot = fixture("queue.json");
+        let mut node = &mut snapshot;
+        for key in &path {
+            node = match key.parse::<usize>() {
+                Ok(index) => &mut node[index],
+                Err(_) => &mut node[*key],
+            };
+        }
+        *node = Value::String(value.into());
+        let error = parse(&snapshot).expect_err(&format!("{path:?} = {value}"));
+        assert!(error.contains(value), "{path:?}: {error}");
+    }
+}
+
+#[test]
+fn two_jobs_with_one_id_are_a_contract_error() {
+    let mut value = fixture("queue.json");
+    let first = value["jobs"][0].clone();
+    value["jobs"].as_array_mut().unwrap().push(first);
+    assert!(parse(&value).unwrap_err().contains("appears twice"));
+}

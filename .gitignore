@@ -19,6 +19,8 @@ graphify-out/*
 *.sqlite*
 .env*
 !.env.example
+linux/target/
+.linux-app-cache/
 
 # .NET build output for the Windows app
 windows/**/bin/

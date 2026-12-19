@@ -1,0 +1,6 @@
+[toolchain]
+# The one rustc and clippy the lint gate (`clippy -D warnings`) is deterministic on: Debian 13 ships it,
+# and it is the minimum (rust-version in Cargo.toml). Other distributions build and test with their own.
+channel = "1.85.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

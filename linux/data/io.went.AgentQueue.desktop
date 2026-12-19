@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Agent Queue
+Comment=Run heavy commands one at a time, or as many as fit
+Exec=agent-queue
+Icon=io.went.AgentQueue
+Terminal=false
+Categories=Development;System;Monitor;
+StartupNotify=true
