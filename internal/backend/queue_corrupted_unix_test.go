@@ -269,7 +269,7 @@ func TestRealDaemonStartsWithCorruptedStartingRows(t *testing.T) {
 
 // A SIGKILL can miss a child forked while the kernel walks the group. The leader
 // and every recorded member are then gone, so verification would refuse a second
-// signal; the first one must leave nothing behind.
+// signal; the kill must leave nothing behind.
 func TestKillLeavesNoForkRaceStraggler(t *testing.T) {
 	d, _, _, _ := corruptedDaemon(t)
 	for i := range 150 {
@@ -278,5 +278,25 @@ func TestKillLeavesNoForkRaceStraggler(t *testing.T) {
 			t.Fatalf("kill %d: %v", i, err)
 		}
 		fixtureUntil(t, 5*time.Second, func() bool { exists, err := GroupExists(pgid); return err == nil && !exists })
+	}
+}
+
+// A kill never signals a group its record does not name, as when the recorded
+// group is gone and its id now belongs to someone else. Not even a SIGSTOP.
+func TestKillSignalsNothingWhenOwnershipDoesNotVerify(t *testing.T) {
+	d, _, _, _ := corruptedDaemon(t)
+	stranger, pgid, _ := liveWorker(t)
+	recorded := Object{"pgid": pgid, "pid": pgid, "boot_uuid": stranger["boot_uuid"], "members": []Object{{"pid": pgid + 1000000, "birth": "Mon Jan 2 15:04:05 2006"}}}
+	if err := d.signal(queueJob{worker: recorded}, syscall.SIGKILL); !errors.Is(err, errGroupOwnershipUnverified) {
+		t.Fatalf("an unrelated group was not refused: %v", err)
+	}
+	states, err := processGroupStates(pgid)
+	if err != nil || len(states) == 0 {
+		t.Fatalf("the unrelated group was killed: %v %v", states, err)
+	}
+	for _, member := range states {
+		if strings.HasPrefix(member.State, "T") {
+			t.Fatalf("the unrelated group was stopped: %+v", member)
+		}
 	}
 }
