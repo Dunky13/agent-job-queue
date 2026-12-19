@@ -100,12 +100,19 @@ func TestWindowsHolderChainFollowsAppSuperviseHelper(t *testing.T) {
 	t.Cleanup(func() {
 		_ = os.WriteFile(filepath.Join(directory, "stop"), nil, 0o600)
 		_ = app.Wait()
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			if os.RemoveAll(directory) == nil {
-				return
+		// The stop file stays until every image is free: removing it early would leave a process that has not looked yet.
+		for _, name := range []string{"AgentQueue.exe", "agent-heavy.exe", "agent-remote.exe"} {
+			image := filepath.Join(directory, name)
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+				if err := os.Remove(image); err == nil || os.IsNotExist(err) {
+					break
+				} else if time.Now().After(deadline) {
+					t.Errorf("%s was still in use after the stop file: %v", image, err)
+					break
+				}
 			}
 		}
-		t.Errorf("the chain's images in %s were still in use after the stop file", directory)
+		_ = os.RemoveAll(directory)
 	})
 	var pid int
 	deadline := time.Now().Add(30 * time.Second)

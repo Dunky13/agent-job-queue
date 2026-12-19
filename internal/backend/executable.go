@@ -20,18 +20,16 @@ type executableHooks struct{ prepare, started, waited func(*exec.Cmd) }
 func runExecutableObserved(argv []string, cwd string, environment map[string]string, stdout, stderr io.Writer, hooks *executableHooks) error {
 	candidates := []string{argv[0]}
 	if !strings.ContainsRune(argv[0], os.PathSeparator) {
-		path, present := environment["PATH"]
-		if !present {
-			path = "/bin:/usr/bin"
-		}
 		candidates = nil
-		for _, directory := range strings.Split(path, string(os.PathListSeparator)) {
+		for _, directory := range strings.Split(searchPath(environment), string(os.PathListSeparator)) {
 			// Preserve empty entries and symlink/.. traversal. filepath.Join would
 			// clean those paths before the kernel can resolve them relative to cwd.
 			if directory == "" {
 				directory = "."
 			}
-			candidates = append(candidates, directory+string(os.PathSeparator)+argv[0])
+			for _, name := range searchNames(environment, argv[0]) {
+				candidates = append(candidates, directory+string(os.PathSeparator)+name)
+			}
 		}
 	}
 	var firstError, lastError error
