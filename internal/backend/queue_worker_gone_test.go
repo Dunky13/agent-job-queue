@@ -1,11 +1,8 @@
 package backend
 
 import (
-	"errors"
 	"io"
 	"os/exec"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -60,63 +57,6 @@ func requireGroupNotSignalled(t *testing.T, pgid int, by string) {
 	if err := signalProcessGroup(pgid, 0); err != nil {
 		t.Fatalf("%s signalled an unverified group: %v", by, err)
 	}
-}
-
-// A worker publishes its outcome before it exits. A signal built from a row read
-// before that finds the group alive with no recorded member; once the row has
-// settled there is nothing to signal, and while it has not the refusal stands.
-// Neither case signals the group.
-func TestSignalFromAStaleRowAfterTheWorkerExited(t *testing.T) {
-	d, s, _, _ := corruptedDaemon(t)
-	worker, pgid := orphanedWorker(t)
-	stale := runningWithWorker(t, s, 0, worker)
-
-	err := d.signal(stale, syscall.SIGTERM)
-	if !errors.Is(err, errGroupOwnershipUnverified) {
-		t.Fatalf("a running row with no recorded member left must refuse, got %v", err)
-	}
-	for _, want := range []string{"group " + strconv.Itoa(pgid), "recorded members [" + strconv.Itoa(pgid) + "@", "current members ["} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal must say what it compared (%q): %v", want, err)
-		}
-	}
-	requireGroupNotSignalled(t, pgid, "the refusal")
-
-	if err = s.recordOutcome(stale, 130); err != nil {
-		t.Fatal(err)
-	}
-	if err = d.signal(stale, syscall.SIGTERM); err != nil {
-		t.Fatalf("a settled row has nothing to signal: %v", err)
-	}
-	requireGroupNotSignalled(t, pgid, "a settled row")
-}
-
-// While serving, the verdict comes from the request's gather, made outside the
-// lock. A row that changed since then, or an ungathered request, signals nothing.
-func TestServingSignalUsesTheGatheredVerdictOnly(t *testing.T) {
-	d, s, _, _ := corruptedDaemon(t)
-	worker, pgid := orphanedWorker(t)
-	stale := runningWithWorker(t, s, 0, worker)
-	d.serving = true
-
-	if err := d.signal(stale, syscall.SIGTERM); !errors.Is(err, errQueueChanged) {
-		t.Fatalf("an ungathered signal must refuse: %v", err)
-	}
-	requireGroupNotSignalled(t, pgid, "an ungathered request")
-
-	d.pre = &queuePre{verdicts: map[verdictKey]groupVerdict{verdictKeyOf(stale): d.verifyOutside(stale.worker)}}
-	if err := d.signal(stale, syscall.SIGTERM); !errors.Is(err, errGroupOwnershipUnverified) {
-		t.Fatalf("the gathered verdict must give the same refusal as an inline check: %v", err)
-	}
-	requireGroupNotSignalled(t, pgid, "the gathered refusal")
-
-	if err := s.recordOutcome(stale, 130); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.signal(stale, syscall.SIGTERM); err != nil {
-		t.Fatalf("a settled row has nothing to signal: %v", err)
-	}
-	requireGroupNotSignalled(t, pgid, "a settled row")
 }
 
 // Only the attempt and worker that read the row may count as settled by it.

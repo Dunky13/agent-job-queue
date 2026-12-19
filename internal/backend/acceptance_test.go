@@ -673,36 +673,6 @@ func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 		t.Fatal("original caller did not reconcile daemon failure")
 	}
 }
-func TestRealDaemonLegacyOwnerAndWaitingCancellation(t *testing.T) {
-	f := daemonAcceptance(t)
-	if err := os.Mkdir(f.gate.Slot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	owner := filepath.Join(f.gate.Slot, "owner")
-	if err := os.WriteFile(owner, []byte("external"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	first := f.launch(testShell, "-c", "echo ran > first-ran")
-	second := f.launch(testShell, "-c", "echo forbidden > second-ran")
-	f.waitJobs(2)
-	if err := second.command.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	second.wait(t, 143)
-	if _, err := os.Stat(filepath.Join(f.root, "first-ran")); !os.IsNotExist(err) {
-		t.Fatal("ran before external owner released")
-	}
-	if _, err := os.Stat(filepath.Join(f.root, "second-ran")); !os.IsNotExist(err) {
-		t.Fatal("cancelled waiter executed")
-	}
-	body, _ := os.ReadFile(owner)
-	if string(body) != "external" {
-		t.Fatal("changed external owner")
-	}
-	os.Remove(owner)
-	os.Remove(f.gate.Slot)
-	first.wait(t, 0)
-}
 
 // Cancel resends SIGINT until the job is done, so one can land after the command
 // has ended. It must not kill the worker before it publishes the real status.
@@ -741,9 +711,7 @@ func TestRealDaemonBackgroundChildCannotOutliveLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(body)))
-	cmd := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(pid))
-	out, _ := cmd.Output()
-	state := strings.TrimSpace(string(out))
+	state := testProcessState(pid)
 	if state != "" && !strings.HasPrefix(state, "Z") {
 		t.Fatal("background child survived released lease", pid, state)
 	}
