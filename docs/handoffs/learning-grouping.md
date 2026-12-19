@@ -29,7 +29,7 @@ This change has no UI. The dashboard and native browse views are the next step.
 
 ## Evidence not covered
 
-- `TestRealDaemonHandoverRetainsClaimedWorkerWaitingForExternalSlot` and `TestQueueEdgeLostSubmitResponseRetainsCommittedPayload` failed once under load with "Cannot establish process identity" and passed on rerun. The message comes from `identityCommand` in `internal/backend/ownership.go`, when `ps` or `sysctl` fails or exceeds its 5-second limit. This change does not touch it, and the root cause was not diagnosed.
+- `TestRealDaemonHandoverRetainsClaimedWorkerWaitingForExternalSlot` and `TestQueueEdgeLostSubmitResponseRetainsCommittedPayload` failed once under load with "Cannot establish process identity" and passed on rerun. The message comes from `identityCommand` in `internal/backend/ownership.go`, when `ps` or `sysctl` fails or exceeds its 5-second limit. The cancel-path cause is fixed in #168 (a group SIGINT killed the listing child). The failure in `TestQueueEdgeLostSubmitResponseRetainsCommittedPayload` had no signals, so it may have another cause. `identityCommand` now logs the underlying error to stderr, so the next occurrence is diagnosable.
 
 ## Next steps
 

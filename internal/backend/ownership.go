@@ -30,10 +30,15 @@ func identityCommand(args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
 	cmd.WaitDelay = time.Second
+	// Its own group: a job's cancel signals the worker's group, and must not kill the probe.
+	// The group is set after fork, so a worker that can still be signalled also ignores SIGINT.
+	ownProcessGroup(cmd)
 	out := &boundedOutput{limit: 8 * 1024 * 1024}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil || out.exceeded {
+		// The message stays fixed for users; the cause is what makes a rare failure diagnosable.
+		fmt.Fprintf(os.Stderr, "agent-heavy: %s failed (output over limit: %t): %v\n", args[0], out.exceeded, err)
 		return "", errors.New("Cannot establish process identity; shared slot retained")
 	}
 	return out.String(), nil
@@ -68,7 +73,7 @@ func identityCensus(wording census.Wording) (census.Table, error) {
 }
 func groupMemberObjects(table census.Table, pgid int) []Object {
 	members := []Object{}
-	for _, process := range table.Group(pgid) {
+	for _, process := range groupProcesses(table, pgid) {
 		members = append(members, Object{"pid": process.PID, "birth": process.Birth})
 	}
 	return members
@@ -109,7 +114,7 @@ func processGroupStates(pgid int) ([]groupState, error) {
 		return nil, err
 	}
 	members := []groupState{}
-	for _, process := range table.Group(pgid) {
+	for _, process := range groupProcesses(table, pgid) {
 		members = append(members, groupState{process.PID, process.Birth, process.State})
 	}
 	return members, nil
@@ -165,6 +170,10 @@ func groupExistsWith(pgid int, probe func(int, syscall.Signal) error, snapshot f
 				}
 			}
 		}
+	}
+	if !errors.Is(err, syscall.EPERM) {
+		// Keep the reason: on Windows it says descendants of an unreachable group may still run.
+		return false, fmt.Errorf("Cannot verify the owned process group; retaining its lock: %w", err)
 	}
 	return false, errors.New("Cannot verify the owned process group; retaining its lock")
 }
@@ -328,6 +337,10 @@ func AcquireLease(g *Gate, marker Object, capacity int) (bool, error) {
 		return false, err
 	}
 	if err = os.Mkdir(g.Slot, 0o700); err == nil {
+		// Windows ignores the mode, so the directory is made owner-only before anything is created in it.
+		if err = protectDirectory(g.Slot); err != nil {
+			return false, err
+		}
 		manifest = Object{"version": 1, "lease_id": token(), "uid": os.Getuid(), "boot_uuid": marker["boot_uuid"]}
 		if err = os.Mkdir(filepath.Join(g.Slot, "agent-heavy-jobs"), 0o700); err != nil {
 			return false, err
@@ -448,6 +461,7 @@ func verifyGroupIdentityBoot(marker Object, bootIdentity func() (string, error))
 	if !ok || pgid <= 1 || pgid == processGroup() {
 		return false, errors.New("Unsafe process group; shared slot retained")
 	}
+	noteGroupLeader(pgid, marker["members"])
 	exists, err := GroupExists(pgid)
 	if err != nil || !exists {
 		return false, err

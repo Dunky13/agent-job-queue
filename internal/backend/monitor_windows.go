@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
-	"sync"
 
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"golang.org/x/sys/windows"
@@ -27,16 +26,6 @@ const (
 type windowsResourceBackend struct {
 	diskPath, machine string
 	total, cores      uint64
-	mu                sync.Mutex
-	held              map[int]*heldGroup
-}
-
-// heldGroup keeps a worker's Job Object and its leader open once seen. A named Job Object loses its name
-// when its last handle closes, and its name needs the leader's creation time, so a group whose leader
-// exits while tools remain stays reachable only through what was held while the leader ran.
-type heldGroup struct {
-	job    *winproc.Job
-	leader *winproc.Process
 }
 
 func newPlatformResourceBackend(path string) (ResourceBackend, error) {
@@ -46,7 +35,7 @@ func newPlatformResourceBackend(path string) (ResourceBackend, error) {
 	}
 	cores := uint64(runtime.NumCPU())
 	hash := sha256.Sum256([]byte("windows\x00" + strconv.FormatUint(memory.TotalPhys, 10) + "\x00" + strconv.FormatUint(cores, 10)))
-	return &windowsResourceBackend{diskPath: path, machine: hex.EncodeToString(hash[:])[:24], total: memory.TotalPhys, cores: cores, held: map[int]*heldGroup{}}, nil
+	return &windowsResourceBackend{diskPath: path, machine: hex.EncodeToString(hash[:])[:24], total: memory.TotalPhys, cores: cores}, nil
 }
 
 func (b *windowsResourceBackend) HostCounters() (Object, error) {
@@ -87,60 +76,22 @@ func (b *windowsResourceBackend) HostCounters() (Object, error) {
 	return host, nil
 }
 
-// group returns the Job Object of the group pgid leads, opening and holding it on first use, and lets go
-// of it once it is empty.
-func (b *windowsResourceBackend) group(pgid int) (*winproc.Job, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if group := b.held[pgid]; group != nil {
-		return group.job, nil
-	}
-	leader, err := winproc.OpenProcess(pgid, 0)
-	if err != nil {
-		return nil, err
-	}
-	birth, err := leader.Birth()
-	if err != nil {
-		leader.Close()
-		return nil, err
-	}
-	name, err := winproc.WorkerJobName(pgid, birth)
-	if err != nil {
-		leader.Close()
-		return nil, err
-	}
-	job, err := winproc.OpenWorkerJob(name)
-	if err != nil {
-		leader.Close()
-		return nil, err
-	}
-	b.held[pgid] = &heldGroup{job, leader}
-	return job, nil
-}
-
 // ForgetGroup lets go of the handles held for a group the scheduler no longer samples, so they do not pin its PIDs.
-func (b *windowsResourceBackend) ForgetGroup(pgid int) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if group := b.held[pgid]; group != nil {
-		group.job.Close()
-		group.leader.Close()
-		delete(b.held, pgid)
-	}
-}
+func (b *windowsResourceBackend) ForgetGroup(pgid int) { forgetGroup(pgid) }
 
 func (b *windowsResourceBackend) Members(pgid int) ([]Object, error) {
-	job, err := b.group(pgid)
+	group, err := acquireGroup(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
-	pids, err := job.PIDs()
+	defer group.put()
+	pids, err := group.job.PIDs()
 	if err != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
 	members := []Object{}
 	for _, pid := range pids {
-		member, ok, err := jobMember(job, pid)
+		member, ok, err := jobMember(group.job, pid)
 		if err != nil {
 			return nil, fmt.Errorf("Process resource identities are unavailable")
 		}
@@ -188,11 +139,12 @@ func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
 	if !process.Running() {
 		return nil, errResourceProcessExited
 	}
-	job, err := b.group(pgid)
+	group, err := acquireGroup(pgid)
 	if err != nil {
 		return nil, fmt.Errorf("A process resource identity is unavailable")
 	}
-	member, err := process.InJob(job)
+	defer group.put()
+	member, err := process.InJob(group.job)
 	if err != nil || !member {
 		return nil, fmt.Errorf("A process resource identity changed")
 	}

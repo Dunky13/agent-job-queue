@@ -328,6 +328,8 @@ func (c *controller) command(arguments []string, input []byte, timeout time.Dura
 	}
 	cmd := newCommand(ctx, arguments[0], arguments[1:]...)
 	cmd.WaitDelay = time.Second
+	// Its own group, so a group SIGINT to this process cannot kill a ps or sysctl identity probe.
+	ownProcessGroup(cmd)
 	environment, err := controlEnvironment(false)
 	if err != nil {
 		return nil, err
