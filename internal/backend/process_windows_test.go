@@ -47,6 +47,20 @@ func pidRunning(pid int) bool {
 	return process.Running()
 }
 
+// exitStatusOf says how a process ended, for a failure report: 1 is what TerminateProcess and a terminated Job Object leave.
+func exitStatusOf(pid int) string {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return "unknown, its handle cannot be opened: " + err.Error()
+	}
+	defer windows.CloseHandle(handle)
+	var code uint32
+	if err = windows.GetExitCodeProcess(handle, &code); err != nil {
+		return "unknown: " + err.Error()
+	}
+	return strconv.FormatUint(uint64(code), 10)
+}
+
 func killPid(pid int) {
 	if process, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid)); err == nil {
 		_ = windows.TerminateProcess(process, 1)
@@ -174,6 +188,11 @@ func (q *winQueue) close() {
 		})
 		body, _ := os.ReadFile(filepath.Join(q.root, "daemon.log"))
 		q.t.Logf("daemon log:\n%s", body)
+		logs, _ := os.ReadDir(filepath.Join(q.gate.State, "logs"))
+		for _, entry := range logs {
+			body, _ = os.ReadFile(filepath.Join(q.gate.State, "logs", entry.Name()))
+			q.t.Logf("output of job %s:\n%s", entry.Name(), body)
+		}
 		helpers, _ := os.ReadFile(filepath.Join(q.root, "helpers.log"))
 		q.t.Logf("helpers' output (daemon or supervise, started by the app fixture):\n%s", helpers)
 		entries, _ := os.ReadDir(q.gate.Jobs)
@@ -360,6 +379,21 @@ func TestWindowsQueueCancelTerminatesACommandThatIgnoresTheBreak(t *testing.T) {
 	queueCancelTerminatesAStubbornCommand(t, false)
 }
 
+// A native process the command started is gone after the job is cancelled, as TestRealDaemonCancellationRemovesDescendants
+// shows on Unix; a Git Bash child escapes the job instead (#185).
+func TestWindowsQueueCancelRemovesDescendants(t *testing.T) {
+	q := newWinQueue(t, false)
+	q.startDaemon(q.exe)
+	q.hold("descendant")
+	q.waitStarted()
+	var child int
+	winUntil(t, 15*time.Second, "the descendant starting", func() bool { child = readPid(filepath.Join(q.marks, "descendant")); return child > 0 })
+	id := q.onlyTask()
+	q.cancel(id)
+	winUntil(t, 40*time.Second, "the descendant ending", func() bool { return !pidRunning(child) })
+	q.waitDone(id)
+}
+
 func queueCancelTerminatesAStubbornCommand(t *testing.T, standard bool) {
 	q := newWinQueue(t, standard)
 	q.startDaemon(q.exe)
@@ -473,7 +507,7 @@ func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
 	winUntil(t, 20*time.Second, "the helper ending with the app", func() bool { return !pidRunning(daemonPID) })
 	watch.report("after the helper ended")
 	if !pidRunning(pid) {
-		t.Fatal("the queue job died with the app")
+		t.Fatalf("the queue job died with the app (its command ended with %s)", exitStatusOf(pid))
 	}
 	q.startDaemon(q.exe)
 	q.cancel(id)
@@ -900,6 +934,39 @@ func TestWindowsGroupOfAReusedPIDIsNotTheStaleJobObject(t *testing.T) {
 	if group, err := acquireGroup(child.Process.Pid); err == nil {
 		group.put()
 		t.Fatal("a PID whose Job Object carries another creation time was taken for its group")
+	}
+}
+
+// A queued program writes to the job log through the handle the worker hands it as stdout and stderr, whatever runtime it
+// was built on: an msys or Cygwin program (Git Bash's sh) exits with status 1 on a handle that grants append access alone.
+// The output also lands after what the log already holds.
+func TestWindowsQueuedProgramOutputReachesTheJobLog(t *testing.T) {
+	for name, command := range map[string][]string{
+		"an msys program":  {testShell, "-c", "echo out; echo err >&2"},
+		"a native program": {"cmd", "/c", "echo out& echo err>&2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "job.log")
+			if err := os.WriteFile(path, []byte("head\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			log, err := openPrivate(path, openAppendNonblock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(command[0], command[1:]...)
+			cmd.Stdout, cmd.Stderr = log, log
+			runErr := cmd.Run()
+			_ = log.Close()
+			body, _ := os.ReadFile(path)
+			if runErr != nil {
+				t.Errorf("the program failed: %v (log %q)", runErr, body)
+			}
+			text := string(body)
+			if !strings.HasPrefix(text, "head\n") || !strings.Contains(text, "out") || !strings.Contains(text, "err") {
+				t.Errorf("the output did not land after the existing log: %q", body)
+			}
+		})
 	}
 }
 

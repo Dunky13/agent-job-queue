@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -49,56 +47,6 @@ func TestQueueEdgeStaleFinishCannotOverwriteClaimOrOutcome(t *testing.T) {
 				t.Fatalf("stale completion overwrote newer durable state: phase=%s attempt=%s task=%v outcome=%v", got.phase, got.attempt, got.task, got.outcome)
 			}
 		})
-	}
-}
-
-func TestQueueEdgeRejectUnsafeDatabaseAndSidecars(t *testing.T) {
-	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-		for _, kind := range []string{"symlink", "hardlink", "public"} {
-			t.Run(fmt.Sprintf("%s/%s", suffix, kind), func(t *testing.T) {
-				g := testGate(t)
-				s, err := openQueueStore(g.State, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				s.close()
-				path := QueueDatabasePath(g.State) + suffix
-				if suffix == "" {
-					if err = os.Remove(path); err != nil {
-						t.Fatal(err)
-					}
-				}
-				target := filepath.Join(g.State, "harmless-target")
-				if err = os.WriteFile(target, []byte("sentinel"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				switch kind {
-				case "symlink":
-					err = os.Symlink(target, path)
-				case "hardlink":
-					err = os.Link(target, path)
-				case "public":
-					err = os.WriteFile(path, []byte("sentinel"), 0644)
-					if err == nil {
-						err = os.Chmod(path, 0644)
-					}
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, err := openQueueStore(g.State, false)
-				if got != nil {
-					got.close()
-				}
-				if err == nil {
-					t.Fatal("accepted unsafe database or sidecar")
-				}
-				data, err := os.ReadFile(target)
-				if err != nil || string(data) != "sentinel" {
-					t.Fatalf("unsafe target changed: %q %v", data, err)
-				}
-			})
-		}
 	}
 }
 
@@ -186,7 +134,7 @@ func TestQueueEdgeSubmitRetrySurvivesConsumedPayloadAndPausedQueue(t *testing.T)
 	g, s := edgeQueueStore(t)
 	value := strings.Repeat("f", 32)
 	path, _ := g.PayloadPath(value)
-	mustWrite(t, path, Object{"token": value, "argv": []string{"/usr/bin/true"}, "cwd": g.State, "label": "idempotence", "env": Object{}})
+	mustWrite(t, path, Object{"token": value, "argv": []string{testTrue}, "cwd": g.State, "label": "idempotence", "env": Object{}})
 	d := queueDaemon{g: g, store: s}
 	first, err := d.submit(Object{"token": value})
 	if err != nil {
@@ -230,7 +178,7 @@ func TestQueueEdgeLostSubmitResponseRetainsCommittedPayload(t *testing.T) {
 		}
 		return nil, fmt.Errorf("unexpected operation %s", op)
 	}
-	_, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "lost acknowledgement", "", drainWait)
+	_, err := RunInLaneOnDrain(g, []string{testTrue}, "lost acknowledgement", "", drainWait)
 	if !errors.Is(err, lost) {
 		t.Fatalf("submission error=%v", err)
 	}
@@ -273,7 +221,7 @@ func TestQueueEdgeLostAcknowledgementReconcilesSameJobAndExecutesOnce(t *testing
 		return result, nil
 	}
 	marker := filepath.Join(f.root, "executed-once")
-	code, err := RunInLaneOnDrain(f.gate, []string{"/bin/sh", "-c", "printf x >> \"$1\"", "sh", marker}, "lost response", "", drainWait)
+	code, err := RunInLaneOnDrain(f.gate, []string{testShell, "-c", "printf x >> \"$1\"", "sh", marker}, "lost response", "", drainWait)
 	if err != nil || code != 0 {
 		t.Fatalf("lost acknowledgement not reconciled: code=%d err=%v", code, err)
 	}
@@ -301,7 +249,7 @@ func TestQueueEdgeDuplicateWorkerCannotClaimAlreadyRunningAttempt(t *testing.T) 
 	}
 	command := exec.CommandContext(ctx, executable, "execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	command.Env = envList(g.ControlEnv)
-	ownProcessGroup(command)
+	ownTestProcess(command)
 	output, err := command.CombinedOutput()
 	if err == nil || command.ProcessState == nil || command.ProcessState.ExitCode() != 125 || !strings.Contains(string(output), "Execution attempt is no longer authorized") {
 		t.Fatalf("duplicate worker result=%v output=%s", err, output)
@@ -312,5 +260,54 @@ func TestQueueEdgeDuplicateWorkerCannotClaimAlreadyRunningAttempt(t *testing.T) 
 	}
 	if after.phase != j.phase || after.attempt != j.attempt || !jsonEqual(after.task, j.task) || !jsonEqual(after.worker, j.worker) || after.outcome.Valid {
 		t.Fatalf("duplicate worker mutated existing attempt: %+v", after)
+	}
+}
+func TestQueueEdgeRejectUnsafeDatabaseAndSidecars(t *testing.T) {
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		for _, kind := range []string{"symlink", "hardlink", "public"} {
+			t.Run(fmt.Sprintf("%s/%s", suffix, kind), func(t *testing.T) {
+				g := testGate(t)
+				s, err := openQueueStore(g.State, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.close()
+				path := QueueDatabasePath(g.State) + suffix
+				if suffix == "" {
+					if err = os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				target := filepath.Join(g.State, "harmless-target")
+				if err = os.WriteFile(target, []byte("sentinel"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				switch kind {
+				case "symlink":
+					err = os.Symlink(target, path)
+				case "hardlink":
+					err = os.Link(target, path)
+				case "public":
+					err = os.WriteFile(path, []byte("sentinel"), 0644)
+					if err == nil {
+						err = setTestMode(path, 0644)
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := openQueueStore(g.State, false)
+				if got != nil {
+					got.close()
+				}
+				if err == nil {
+					t.Fatal("accepted unsafe database or sidecar")
+				}
+				data, err := os.ReadFile(target)
+				if err != nil || string(data) != "sentinel" {
+					t.Fatalf("unsafe target changed: %q %v", data, err)
+				}
+			})
+		}
 	}
 }

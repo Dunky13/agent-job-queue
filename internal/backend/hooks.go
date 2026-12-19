@@ -257,7 +257,7 @@ func (r *hookRunner) log(plugin, event, relative, result string, output *hookOut
 			return
 		}
 	}
-	file, err := openPrivate(path, openAppendNonblock)
+	file, err := openPrivate(path, hookLogKind)
 	if err != nil {
 		return
 	}

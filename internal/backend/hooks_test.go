@@ -168,7 +168,8 @@ func TestHookBackgroundChildCannotOutliveTimeout(t *testing.T) {
 
 func TestHookRetainsGroupLeaderUntilFinalSignal(t *testing.T) {
 	output := t.TempDir()
-	r, plugin := hookRunnerFixture(t, fmt.Sprintf("#!/bin/sh\nsleep 2 &\nprintf '%%s %%s' \"$$\" \"$(ps -o pgid= -p $$)\" > %q/identity\n", output))
+	// Written whole and renamed into place: a plain redirect creates the file before its content, and the test reads on seeing it.
+	r, plugin := hookRunnerFixture(t, fmt.Sprintf("#!/bin/sh\nsleep 2 &\nprintf '%%s %%s' \"$$\" \"$(ps -o pgid= -p $$)\" > %q/identity.tmp && mv %q/identity.tmp %q/identity\n", output, output, output))
 	// The background sleep 2 must finish well before the deadline.
 	r.timeout = 5 * time.Second
 	r.dispatch(plugin, "lease.granted", Object{"event": "lease.granted"})

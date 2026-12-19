@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -14,7 +12,11 @@ import (
 // writes it. A reader must wait for the commit to end, not fail with a bare SQLITE_BUSY.
 func TestProfileReadWaitsOutALongCommit(t *testing.T) {
 	store := fixtureProfileStore(t)
-	db, e := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: store.path}).String())
+	uriPath, e := sqlitePath(store.path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	db, e := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: uriPath}).String())
 	if e != nil {
 		t.Fatal(e)
 	}

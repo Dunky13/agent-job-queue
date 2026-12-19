@@ -71,7 +71,7 @@ func profileDirectoryIdentity(directory string) (string, string) {
 			info, err := os.Stat(common)
 			relative, inside := profileUnder(resolved, root)
 			if err == nil && inside {
-				dev, ino := profileStatIdentity(info)
+				dev, ino := profileStatIdentity(common, info)
 				return profileDigest([]any{"learning-scope-v1", "git", dev, ino, relative}), profileDigest([]any{"learning-repository-v1", dev, ino})
 			}
 		}
@@ -274,7 +274,7 @@ func profileDescriptionIdentity(directory string, identities map[string]profileI
 	cacheKey := directory
 	info, statError := os.Stat(directory)
 	if statError == nil {
-		dev, ino := profileStatIdentity(info)
+		dev, ino := profileStatIdentity(directory, info)
 		cacheKey = profileDigest([]any{directory, dev, ino})
 	}
 	identity, ok := identities[cacheKey]

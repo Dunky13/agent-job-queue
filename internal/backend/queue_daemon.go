@@ -73,7 +73,8 @@ func safeQueueSocket(path string) error {
 
 // listenQueueSocket binds on a private name and renames the 0600 socket into
 // place, so callers never see the socket at its default mode (reported as unsafe,
-// which is final) and a stale socket is replaced without a missing-path gap.
+// which is final) and a stale socket is replaced in one rename where the platform allows it (Windows removes it first,
+// under the daemon lock).
 // The name matches queue.sock's length so it binds exactly when the final path can
 // connect: macOS limits unix socket paths to 104 bytes.
 func listenQueueSocket(path string) (*net.UnixListener, error) {
@@ -87,7 +88,7 @@ func listenQueueSocket(path string) (*net.UnixListener, error) {
 	}
 	listener.SetUnlinkOnClose(false)
 	if e = os.Chmod(staging, 0600); e == nil {
-		e = replaceFile(staging, path) // retried on Windows, where a scanner can hold the new socket briefly
+		e = replaceSocket(staging, path) // retried on Windows, where a scanner can hold the new socket briefly
 	}
 	if e != nil {
 		listener.Close()
