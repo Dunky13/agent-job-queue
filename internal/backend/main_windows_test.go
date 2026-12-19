@@ -58,6 +58,17 @@ func fixtureCommand(args []string) (int, bool) {
 	case "fixture-wait":
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return 0, true
+	case "serve":
+		// A stand-in agent-remote: it records that it was launched, next to its own file, and waits.
+		self, _ := os.Executable()
+		if f, err := os.OpenFile(filepath.Join(filepath.Dir(self), "launches"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			fmt.Fprintln(f, "launched")
+			f.Close()
+		}
+		time.Sleep(10 * time.Minute)
+		return 0, true
+	case "fixture-supervising-app":
+		return fixtureSupervisingApp(args[1]), true
 	case "fixture-app":
 		return fixtureApp(args[1]), true
 	case "execute-attempt":
