@@ -61,9 +61,7 @@ internal sealed class TrayIcon : IDisposable
         if (disposed) return;
         state = markState;
         tooltip = text.Length > 127 ? text[..127] : text;
-        var data = Data(NIF_ICON | NIF_TIP | NIF_SHOWTIP);
-        IsAdded = Shell_NotifyIcon(NIM_MODIFY, ref data);
-        if (!IsAdded) Add();
+        Ensure(NIF_ICON | NIF_TIP | NIF_SHOWTIP);
     }
 
     private NotifyIconData Data(uint flags)
@@ -85,9 +83,20 @@ internal sealed class TrayIcon : IDisposable
         };
     }
 
-    private void Add()
+    private void Add() => Ensure(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+
+    // Brings the icon to the current glyph and tooltip whatever its state: modify it if the shell has it, else add it.
+    // Trying the modify first means a transient failure can never leave a retry adding an icon that already exists.
+    private void Ensure(uint flags)
     {
-        var data = Data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+        var data = Data(flags);
+        if (Shell_NotifyIcon(NIM_MODIFY, ref data))
+        {
+            IsAdded = true;
+            _ = KillTimer(hwnd, (UIntPtr)RetryTimerId);
+            return;
+        }
+        data = Data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
         IsAdded = Shell_NotifyIcon(NIM_ADD, ref data);
         if (!IsAdded)
         {

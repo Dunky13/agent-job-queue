@@ -33,6 +33,8 @@ internal static class MarkIcon
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.Clear(Color.Transparent);
             graphics.ScaleTransform((float)(size / MarkGeometry.Grid), (float)(size / MarkGeometry.Grid));
+            // Pure black or white on purpose: the glyph must contrast with the taskbar, which is near-black or near-white,
+            // and not follow the app's palette, so a token color would be wrong here.
             using var brush = new SolidBrush(darkGlyph ? Color.Black : Color.White);
             foreach (var shape in shapes)
             {

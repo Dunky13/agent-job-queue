@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Globalization;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
@@ -14,9 +13,10 @@ namespace AgentQueue.Pages;
 /// <summary>
 /// The Queue page: the queue's status word and counts, then Running, Waiting and Finished, in the Mac's order and
 /// words. Every word, tone and action state is Go's; this page only lays them out. The page is built once and
-/// updated in place: each section is a <see cref="ListView"/> over an observable collection of row views keyed by
-/// job, so a status update changes the rows' text and buttons and never replaces a row, and the keyboard and
-/// Narrator keep their place. A row has no click action yet (the inspector arrives with the job detail port); its
+/// updated in place: each section is a stack of row views keyed by job, so a status update changes the rows' text
+/// and buttons and never replaces a row, and the keyboard and Narrator keep their place. A row that moves is
+/// removed from its stack and inserted again (never re-parented while attached), and Narrator hears "item x of y"
+/// from each row's set position and size. A row has no click action yet (the inspector arrives with the job detail port); its
 /// actions are trailing buttons and a context menu, as ADR 0008 requires, with the Mac's labels.
 /// </summary>
 internal sealed class QueuePage : UserControl
@@ -27,21 +27,23 @@ internal sealed class QueuePage : UserControl
     private readonly QueueMonitor monitor;
     private readonly string? confirmationToShow;
     private readonly StackPanel body = Ui.Column(Ui.Space(3));
-    private readonly InfoBar notice = new() { IsClosable = true, IsOpen = false };
-    private readonly InfoBar errorBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false };
+    private readonly InfoBar notice = new() { IsClosable = true, IsOpen = false, Visibility = Visibility.Collapsed };
+    private readonly InfoBar errorBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly StackPanel connecting = Ui.Column(Ui.Space(2));
     private readonly TextBlock connectingTitle = Ui.Text("Connecting to queue", "SubtitleTextBlockStyle");
     private readonly Grid summary = new() { ColumnSpacing = Ui.Space(3) };
     private readonly TextBlock statusWord = Ui.Text("");
     private readonly TextBlock activeText = Ui.Secondary("", caption: false);
     private readonly Button resume;
-    private readonly InfoBar pausedBar = new() { Severity = InfoBarSeverity.Warning, IsClosable = false };
-    private readonly InfoBar drainBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false };
+    private readonly TextBlock resumeReason = Ui.Secondary("");
+    private readonly InfoBar pausedBar = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
+    private readonly InfoBar drainBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly Button stopDraining;
     private readonly SectionView running, waiting, finished;
     private readonly Dictionary<(JobList List, int Id), JobRowView> rows = [];
     private ActionState? resumeState, undrainState;
     private Tone shownTone;
+    private readonly DispatcherTimer elapsed = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool confirmationShown, changing, showsAllWaiting, listening, toneShown;
 
     public QueuePage(QueueMonitor monitor, string? confirmationToShow)
@@ -76,13 +78,19 @@ internal sealed class QueuePage : UserControl
         summary.Children.Add(resume);
 
         body.Padding = new Thickness(Ui.Space(5));
-        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), notice, errorBar, connecting, summary, pausedBar, drainBar, running.Root, waiting.Root, finished.Root })
+        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), notice, errorBar, connecting, summary, resumeReason, pausedBar, drainBar, running.Root, waiting.Root, finished.Root })
             body.Children.Add(item);
         Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
+        // A running job's elapsed time moves every second while the page is shown, as the Mac's row does.
+        elapsed.Tick += (_, _) =>
+        {
+            foreach (var row in rows.Values) row.Tick();
+        };
         // The window caches this page, so it listens while it is on screen and draws what it missed when it returns.
         Loaded += (_, _) =>
         {
+            elapsed.Start();
             monitor.Changed += Apply;
             listening = true;
             Loads++;
@@ -90,6 +98,7 @@ internal sealed class QueuePage : UserControl
         };
         Unloaded += (_, _) =>
         {
+            elapsed.Stop();
             monitor.Changed -= Apply;
             listening = false;
         };
@@ -115,7 +124,7 @@ internal sealed class QueuePage : UserControl
 
     private void Apply(Snapshot? snapshot)
     {
-        errorBar.IsOpen = monitor.Error is not null;
+        Open(errorBar, monitor.Error is not null);
         errorBar.Title = snapshot is null ? "Cannot load the queue" : "Showing the last received queue. Actions are disabled.";
         errorBar.Message = monitor.Error ?? "";
         connectingTitle.Text = monitor.HasOutcome ? "Cannot load the queue" : "Connecting to queue";
@@ -124,11 +133,13 @@ internal sealed class QueuePage : UserControl
         foreach (UIElement item in new UIElement[] { summary, running.Root, waiting.Root, finished.Root }) item.Visibility = show;
         if (snapshot is null)
         {
-            pausedBar.IsOpen = drainBar.IsOpen = false;
+            Open(pausedBar, false);
+            Open(drainBar, false);
             return;
         }
 
-        var enabled = monitor.Error is null && !changing;
+        // A change in flight does not disable the buttons (that would drop the keyboard focus); `changing` refuses a second one.
+        var enabled = monitor.Error is null;
         var queue = snapshot.Queue;
         statusWord.Text = queue.StatusWord;
         if (!toneShown || shownTone != queue.Tone)
@@ -144,11 +155,14 @@ internal sealed class QueuePage : UserControl
             resume.IsEnabled = enabled && r.Enabled;
             ReasonFor(resume, r);
         }
-        pausedBar.IsOpen = queue.PausedText is { Length: > 0 };
+        // Go's reason the visible Resume is unavailable, printed where it can be read (a disabled button shows no tooltip).
+        resumeReason.Text = resumeState is { Visible: true, Enabled: false, Reason: { Length: > 0 } why } ? why : "";
+        resumeReason.Visibility = resumeReason.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Open(pausedBar, queue.PausedText is { Length: > 0 });
         pausedBar.Message = queue.PausedText ?? "";
         undrainState = queue.Actions?.Undrain;
-        drainBar.IsOpen = queue.DrainError is { Length: > 0 };
-        drainBar.Message = queue.DrainError ?? "";
+        Open(drainBar, queue.DrainError is { Length: > 0 });
+        drainBar.Message = (queue.DrainError ?? "") + (undrainState is { Visible: true, Enabled: false, Reason: { Length: > 0 } stop } ? "\n" + stop : "");
         stopDraining.Visibility = undrainState is { Visible: true } ? Visibility.Visible : Visibility.Collapsed;
         if (undrainState is { Visible: true } u)
         {
@@ -177,12 +191,13 @@ internal sealed class QueuePage : UserControl
     {
         section.Count.Text = (total ?? jobs.Count).ToString(CultureInfo.InvariantCulture);
         section.Empty.Visibility = jobs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        section.List.Visibility = jobs.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        section.Rows.Visibility = jobs.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         var wanted = jobs.Select(j => j.Id).ToHashSet();
         for (var i = section.Items.Count - 1; i >= 0; i--)
         {
             if (wanted.Contains(section.Items[i].Job.Id)) continue;
             rows.Remove((list, section.Items[i].Job.Id));
+            section.Rows.Children.Remove(section.Items[i]);
             section.Items.RemoveAt(i);
         }
         for (var i = 0; i < jobs.Count; i++)
@@ -191,9 +206,17 @@ internal sealed class QueuePage : UserControl
             if (!rows.TryGetValue((list, job.Id), out var row)) rows[(list, job.Id)] = row = new JobRowView(RequestChangeAsync);
             row.Update(job, enabled);
             var at = section.Items.IndexOf(row);
-            if (at == i) continue;
-            if (at < 0) section.Items.Insert(i, row);
-            else section.Items.Move(at, i);
+            if (at != i)
+            {
+                if (at >= 0)
+                {
+                    section.Items.RemoveAt(at);
+                    section.Rows.Children.RemoveAt(at);
+                }
+                section.Items.Insert(i, row);
+                section.Rows.Children.Insert(i, row);
+            }
+            row.SetPosition(i + 1, jobs.Count);
         }
     }
 
@@ -207,14 +230,14 @@ internal sealed class QueuePage : UserControl
     }
 
     private Task RequestChangeAsync(Job job, string name, ActionState state, bool destructive) =>
-        ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive);
+        ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive, job);
 
-    private async Task ChangeAsync(QueueCommand command, ActionState state, bool destructive = false)
+    private async Task ChangeAsync(QueueCommand command, ActionState state, bool destructive = false, Job? job = null)
     {
         if (changing) return;
-        if (state.Confirm is { } confirm && !await ConfirmAsync(confirm, destructive)) return;
+        if (state.Confirm is { } confirm && !await ConfirmAsync(confirm, destructive, job)) return;
         changing = true;
-        Apply(); // the buttons are disabled while a change runs, so it cannot be sent twice
+        ShowNotice(InfoBarSeverity.Informational, "Updating queue…");
         try
         {
             ShowNotice(InfoBarSeverity.Success, await monitor.Backend.ChangeAsync(command, CancellationToken.None));
@@ -231,13 +254,23 @@ internal sealed class QueuePage : UserControl
         Apply();
     }
 
-    private ContentDialog Dialog(Confirm confirm, bool destructive)
+    // The Mac's confirmation names the job it is about: its title, project and branch, and "Job #102 · Waiting".
+    private ContentDialog Dialog(Confirm confirm, bool destructive, Job? job)
     {
+        var content = Ui.Column(Ui.Space(2));
+        if (job is not null)
+        {
+            content.Children.Add(Ui.Text(job.Title, "BodyStrongTextBlockStyle"));
+            var where = string.Join(" / ", new[] { job.Project, job.Branch }.Where(t => t.Length > 0));
+            if (where.Length > 0) content.Children.Add(Ui.Secondary(where, caption: false));
+            content.Children.Add(Ui.Text($"Job #{job.Id} · {job.StatusWord}", tone: Ui.ToneStyle(job.Tone)));
+        }
+        content.Children.Add(Ui.Text(confirm.Body));
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = confirm.Title,
-            Content = Ui.Text(confirm.Body),
+            Content = content,
             PrimaryButtonText = confirm.Action,
             CloseButtonText = confirm.Decline,
             // A destructive button is never the default; Escape and Enter both keep the job.
@@ -251,8 +284,8 @@ internal sealed class QueuePage : UserControl
         return dialog;
     }
 
-    private async Task<bool> ConfirmAsync(Confirm confirm, bool destructive) =>
-        await Dialog(confirm, destructive).ShowAsync() == ContentDialogResult.Primary;
+    private async Task<bool> ConfirmAsync(Confirm confirm, bool destructive, Job? job) =>
+        await Dialog(confirm, destructive, job).ShowAsync() == ContentDialogResult.Primary;
 
     // The screenshots show the same confirmation the Mac's capture shows, over the recorded queue.
     private void ShowRequestedConfirmation(Snapshot snapshot)
@@ -264,7 +297,7 @@ internal sealed class QueuePage : UserControl
             if (state is { Visible: true, Confirm: { } confirm })
             {
                 confirmationShown = true;
-                _ = Dialog(confirm, confirmationToShow == "cancel").ShowAsync();
+                _ = Dialog(confirm, confirmationToShow == "cancel", job).ShowAsync();
                 return;
             }
         }
@@ -274,7 +307,14 @@ internal sealed class QueuePage : UserControl
     {
         notice.Severity = severity;
         notice.Message = message;
-        notice.IsOpen = true;
+        Open(notice, true);
+    }
+
+    // A closed InfoBar still takes its layout space, so a closed one is collapsed.
+    private static void Open(InfoBar bar, bool open)
+    {
+        bar.IsOpen = open;
+        bar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
     }
 
 #if TEST_HOOKS
@@ -302,6 +342,60 @@ internal sealed class QueuePage : UserControl
         var updated = changedRow.DetailText != detailBefore;
         Apply(monitor.Latest);
         return (acquired, same, kept, updated);
+    }
+
+    /// <summary>
+    /// The launch check's proof that rows survive what "Run next" and the daemon do to a list: two waiting jobs
+    /// swap places (the same two row views, reordered), one is promoted to Running (its row moves sections), and
+    /// one is removed. An exception from any of them would end the app through <see cref="Fault"/>, so reaching the
+    /// end is itself part of the proof.
+    /// </summary>
+    internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames) ProveReorder()
+    {
+        var raw = monitor.LatestRaw ?? throw new InvalidOperationException("No status to edit.");
+        var edit = System.Text.Json.Nodes.JsonNode.Parse(raw)!.AsObject();
+        var jobs = edit["jobs"]!.AsArray();
+        var waitingNodes = jobs.Where(j => (string?)j!["list"] == "waiting").ToList();
+        var (firstId, secondId) = ((int)waitingNodes[0]!["id"]!, (int)waitingNodes[1]!["id"]!);
+        var firstRow = rows[(JobList.Waiting, firstId)];
+        var secondRow = rows[(JobList.Waiting, secondId)];
+        string Order(SectionView section) => string.Join(",", section.Items.Select(r => r.Job.Id));
+        bool Consistent(SectionView section) => section.Rows.Children.Cast<UIElement>().SequenceEqual(section.Items);
+
+        // 1. swap the two waiting jobs
+        var (a, b) = (waitingNodes[0]!, waitingNodes[1]!);
+        var (positionA, positionB) = (a["queuePosition"]?.DeepClone(), b["queuePosition"]?.DeepClone());
+        var (indexA, indexB) = (jobs.IndexOf(a), jobs.IndexOf(b));
+        jobs.Remove(a);
+        jobs.Remove(b);
+        a["queuePosition"] = positionB;
+        b["queuePosition"] = positionA;
+        jobs.Insert(Math.Min(indexA, indexB), b);
+        jobs.Insert(Math.Max(indexA, indexB), a);
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "swapped status"));
+        var swapped = Order(waiting) == $"{secondId},{firstId}" && ReferenceEquals(rows[(JobList.Waiting, firstId)], firstRow)
+            && ReferenceEquals(rows[(JobList.Waiting, secondId)], secondRow) && Consistent(waiting);
+
+        // 2. promote the job now first to Running
+        b["list"] = "running";
+        b["state"] = "running";
+        b["queuePosition"] = null;
+        b["statusWord"] = "Running";
+        b["tone"] = "positive";
+        b["icon"] = "running";
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "promoted status"));
+        var promoted = Order(running).Contains(secondId.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            && Order(waiting) == firstId.ToString(CultureInfo.InvariantCulture) && Consistent(running) && Consistent(waiting);
+
+        // 3. remove the remaining waiting job
+        jobs.Remove(a);
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "removed status"));
+        var removed = waiting.Items.Count == 0 && waiting.Rows.Children.Count == 0;
+
+        Apply(monitor.Latest);
+        var restored = RenderedRows == monitor.Latest!.Jobs.Count && Consistent(running) && Consistent(waiting) && Consistent(finished);
+        var names = string.Join("|", rows.Values.Select(r => r.AccessibleName));
+        return (swapped, promoted, removed, restored, names);
     }
 #endif
 
@@ -332,23 +426,9 @@ internal sealed class QueuePage : UserControl
             Empty.Children.Add(EmptyMessage);
             Root.Children.Add(Empty);
 
-            // The page scrolls, not the list; each list is the semantic container Narrator reads as "item x of y".
-            var container = new Style(typeof(ListViewItem));
-            container.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
-            container.Setters.Add(new Setter(Control.MinHeightProperty, 0d));
-            container.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
-            container.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0, 0, 0, Ui.Space(2))));
-            List = new ListView
-            {
-                SelectionMode = ListViewSelectionMode.None,
-                IsItemClickEnabled = false,
-                ItemsSource = Items,
-                ItemContainerStyle = container,
-            };
-            ScrollViewer.SetVerticalScrollMode(List, ScrollMode.Disabled);
-            ScrollViewer.SetVerticalScrollBarVisibility(List, ScrollBarVisibility.Disabled);
-            AutomationProperties.SetName(List, title + " jobs");
-            Root.Children.Add(List);
+            Rows = Ui.Column(Ui.Space(2));
+            AutomationProperties.SetName(Rows, title + " jobs");
+            Root.Children.Add(Rows);
 
             Fold = new HyperlinkButton { Visibility = Visibility.Collapsed };
             Root.Children.Add(Fold);
@@ -359,8 +439,8 @@ internal sealed class QueuePage : UserControl
         public TextBlock EmptyTitle { get; }
         public TextBlock EmptyMessage { get; }
         public StackPanel Empty { get; }
-        public ListView List { get; }
+        public StackPanel Rows { get; }
         public HyperlinkButton Fold { get; }
-        public ObservableCollection<JobRowView> Items { get; } = [];
+        public List<JobRowView> Items { get; } = [];
     }
 }

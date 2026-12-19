@@ -11,13 +11,12 @@ namespace AgentQueue;
 public partial class App : Application, IDisposable
 {
     private readonly StartupOptions options;
-    private RegisteredWaitHandle? showWait;
     private MainWindow? window;
     private TrayIcon? tray;
     private QueueMonitor? monitor;
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, disposed, revisited;
-    private object? inPlace;
+    private object? inPlace, reorder;
 
     public App()
     {
@@ -45,6 +44,7 @@ public partial class App : Application, IDisposable
             Environment.Exit(2);
             throw;
         }
+        if (options.FixedNow is { } now) Clock.Now = () => now;
         if (options.Theme is { } theme) RequestedTheme = theme == "dark" ? ApplicationTheme.Dark : ApplicationTheme.Light;
     }
 
@@ -57,7 +57,7 @@ public partial class App : Application, IDisposable
         window = new MainWindow(monitor, options);
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         var queue = DispatcherQueue.GetForCurrentThread();
-        showWait = ThreadPool.RegisterWaitForSingleObject(SingleInstance.ShowRequested!, (_, _) => queue.TryEnqueue(() => window.Reveal()), null, Timeout.Infinite, executeOnlyOnce: false);
+        SingleInstance.Watch(() => queue.TryEnqueue(() => window.Reveal()));
 
         monitor.Changed += OnQueueChanged;
         window.Reveal();
@@ -73,10 +73,8 @@ public partial class App : Application, IDisposable
         disposed = true;
         smokeTimer?.Stop();
         if (monitor is not null) monitor.Changed -= OnQueueChanged;
-        showWait?.Unregister(null);
         tray?.Dispose();
-        SingleInstance.ShowRequested?.Dispose();
-        SingleInstance.Mutex?.Dispose();
+        SingleInstance.Release();
         GC.SuppressFinalize(this);
     }
 
@@ -127,6 +125,8 @@ public partial class App : Application, IDisposable
 #if TEST_HOOKS
             if (options.Revisit && inPlace is null && window.ProveInPlaceUpdate() is { } proof)
                 inPlace = new { proof.Acquired, proof.SameRows, proof.FocusKept, proof.Updated };
+            if (options.Revisit && inPlace is not null && reorder is null && window.ProveReorder() is { } moves)
+                reorder = new { moves.Swapped, moves.Promoted, moves.Removed, moves.Restored, moves.RowNames };
 #endif
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
@@ -151,6 +151,7 @@ public partial class App : Application, IDisposable
                 ["queueLoads"] = window.QueueLoads,
                 ["queueListening"] = window.QueueListening,
                 ["inPlaceUpdate"] = inPlace,
+                ["reorder"] = reorder,
                 ["error"] = monitor.Error,
             };
             File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));

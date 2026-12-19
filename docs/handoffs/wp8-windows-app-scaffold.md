@@ -18,22 +18,32 @@ PR: Dunky13/agent-job-queue#174. Spec: [cross-platform desktop](../specs/cross-p
 - The Fluent surfaces are the WinUI 3 theme resource values, with translucent fills composited over their parent, not pixels sampled from a device. The Mica entries are its fallback colors; real Mica is tinted by the wallpaper.
 - Fixture screenshots come from the macOS capture fixture. They pair with `docs/screenshots/mac-queue.png` and `mac-start-now.png`.
 
-## Review round 1 (independent review of 361c33fb)
+## Review rounds 1 and 2 (independent reviews of 361c33fb and 011057ab)
 
-| Item | Status |
+Every finding is closed by a change, not a note, except the three listed under "Differs".
+
+| Finding | Closed by |
 |---|---|
-| M1 page stops updating after navigation | Fixed: subscribe on `Loaded`, unsubscribe on `Unloaded`; the launch check revisits the page and requires it to be listening with its rows drawn. |
-| M2 rebuild loses focus | Mostly fixed: the monitor announces only a changed fingerprint (as the Mac's `hasSameContent`), no change at read start, focus restored by tag after a redraw, 2 s visible and 10 s hidden cadence. Not done: an in-place keyed list or list semantics for Narrator; a running job's elapsed time refreshes only when the queue changes. |
-| M3 enum-like strings | Fixed: strict enums (tone, mark, list, icon, scheduling mode, over-headroom) with an exact-name converter; unknown values become `ContractException`; tests. |
-| M4 no global handler | Fixed: `Fault` handles `UnhandledException`, the AppDomain and unobserved tasks, wraps handlers and the tray window procedure, logs, shows, removes the icon and exits. |
-| M5 disabled reason invisible | Fixed: help text, tooltip and a printed line on the row. |
-| Minor 1, 2, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15, 16, 18 | Fixed (wait detail, bold status word, DPI size, tray after Quit, process runner bounds and encoding, duplicate members and lease all-or-none, destructive hover, richer launch report, false quit text hidden, tray Settings, no double submit, Stop draining, lock files with `RestoreLockedMode`, polling cadence). |
-| Minor 3 | Partly: the window icon follows the taskbar theme and updates; no generated `.ico` for the exe's `ApplicationIcon`. |
-| Minor 6 | Different fix: a per-user (SID) named mutex and event in the `Global\` namespace with `AllowSetForegroundWindow`, not `AppInstance` with a custom `Main`. A second launch still starts XAML before it exits. |
-| Minor 11 | Fixed: the macOS images are a real recapture of the main window. |
-| Minor 17 | Different fix: ADR 0015 now says the P/Invoke declarations are hand-written (about fifteen); CsWin32 was not adopted. |
-| Parity decisions | Row actions and context menu match the Mac's labels; the row shows the position or glyph, title, the Mac's detail line, tags and the fold after five waiting jobs. Open log, Show details and the Queue controls (Parallel, Drain, scheduling) are WP10. |
-| Nits | Done: test hooks only in `-p:TestHooks=true` builds, `--page` validated in `StartupOptions`, notice below the title, `PaneDisplayMode` auto, `TitleBar`. Not done: caption size and `MinHeight` still raw, `NIM_ADD` retry after a DPI-driven `TaskbarCreated`, Go-generated fixtures for action results and the `{"error": ...}` shape. |
+| R1 M1 page stops updating after navigation | The page subscribes on `Loaded` and unsubscribes on `Unloaded`; the launch check leaves and returns and asserts it is listening again. |
+| R1 M2 rebuild loses focus; R2-M4 reorder risk | The page is built once. Each section is a stack of `JobRowView`s keyed by (list, job id), updated in place; a row that moves is removed and inserted, never re-parented while attached. The monitor announces only a changed fingerprint. The launch check asserts one focused row survives an update to another, and that swapping two waiting jobs, promoting one to Running and removing one keep the same row views and raise no fault. |
+| R1 M3 enum-like strings | Strict enums with an exact-name converter; unknown values are `ContractException`s; tests. |
+| R1 M4 no global handler | `Fault` (log, message, remove the icon, exit) behind `UnhandledException`, the AppDomain, unobserved tasks, every async handler and the tray window procedure. |
+| R1 M5, R2 minor 5 reasons for disabled actions | Help text and tooltip, and the reason printed on the row, under Resume and in the drain banner. |
+| R2-M1 elapsed time freezes | A 1 s timer, running only while the page is shown, updates just the elapsed text (and its tone past the estimate). |
+| R2-M2 finished-time format | `Words.FinishedAt` formats the month-day and the culture's short time apart; tests for en-US and nl-NL. |
+| R2-M3 launch check did not assert | The script asserts every report field, including the revisit, in-place, reorder, row-name and error-bar fields. |
+| R1 minors 1, 2, 4, 5, 7 to 10, 12 to 16, 18 | Wait detail, bold status word, DPI size, tray after Quit, process runner bounds, duplicate members and lease all-or-none, richer launch report, quit text hidden, tray Settings, no double submit, Stop draining, lock files, polling cadence. |
+| R1 minor 3 | A generated plated `.ico` (`queue-tool tokens`) is the `ApplicationIcon`; the window icon follows the taskbar theme. The icon bytes are identical across architectures and Go releases (hand-written PNG framing, quantized geometry, pinned digest). |
+| R1 minor 6, R2 minors 1 and 2 | A custom `Main` takes an exclusive lock file in the user's `%LOCALAPPDATA%` before XAML starts (no `Global\` name another user could squat; the system releases it if the app dies); a later launch grants the foreground to the running PID only and writes a request file the first watches. |
+| R1 minor 9, R2 minor 4 destructive button | Generated rest, hover and pressed fills (contrast-checked); the disabled look is the theme's. |
+| R1 minor 11, R2 minor 8 screenshots | Real recapture of the Mac main window; the Windows run pins the clock 95 s after the recorded start, so both show "1m 35s". |
+| R1 minor 17 | ADR 0015 now says the P/Invoke declarations are hand-written. |
+| R2 minor 3 tray flap | `Ensure` tries a modify first and adds only when the icon is missing, and stops the retry timer on success. |
+| R2 minor 6 row names | Each row is named "title, status word" with its set position and size. |
+| R2 minor 9 confirmation | The dialog names the job: title, project and branch, "Job #id · status". |
+| Nits | Closed bars collapse; the focused button stays enabled during a change (a second change is refused and "Updating queue…" shows); the glyph colors are explained; caption sizes come from generated styles; `NIM_ADD` retries; Go-generated action-result and error fixtures; test hooks only in test-hook builds. |
+
+Differs: Narrator's "item x of y" comes from each row's set position and size on a stack, not from a `ListView`, because a `ListView` over `UIElement` items could re-parent a moving row. The page's fingerprint omits the scheduler block (this page draws none); the System page will fingerprint its own. Open log, Show details and the Queue controls (Parallel, Drain, scheduling) are WP10.
 
 ## Remaining work
 

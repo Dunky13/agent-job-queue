@@ -24,7 +24,8 @@ public static class SnapshotParser
 
     /// <summary>
     /// What the Queue page shows, as text. Two answers with the same fingerprint need no redraw. The time of the
-    /// reading and the scheduler's moving metrics are left out, as the Mac's <c>hasSameContent</c> does.
+    /// reading and the scheduler block are left out because this page draws neither (the Mac's <c>hasSameContent</c>
+    /// compares the scheduler too, since its page shows it; the Windows System page will fingerprint its own).
     /// </summary>
     public static string Fingerprint(string json)
     {

@@ -467,10 +467,17 @@ func (t *designTokens) destructiveButtonXAML() string {
 			}
 			return hex
 		}
-		for _, state := range []string{"", "PointerOver", "Pressed", "Disabled"} {
-			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBackground%s\" Color=\"%s\" />\n", state, color(back, "SystemColorButtonFaceColor"))
-			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonForeground%s\" Color=\"%s\" />\n", state, color(argb(fill.TextOn), "SystemColorButtonTextColor"))
-			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBorderBrush%s\" Color=\"%s\" />\n", state, color(back, "SystemColorButtonTextColor"))
+		pick := func(pair tokenPair) string {
+			if theme == "Dark" {
+				return argb(pair.Dark)
+			}
+			return argb(pair.Light)
+		}
+		// The disabled state is left to the theme, so a disabled Cancel looks disabled.
+		for _, state := range []struct{ Name, Fill string }{{"", back}, {"PointerOver", pick(t.Color.Fill.DestructiveStates.Hover)}, {"Pressed", pick(t.Color.Fill.DestructiveStates.Pressed)}} {
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBackground%s\" Color=\"%s\" />\n", state.Name, color(state.Fill, "SystemColorButtonFaceColor"))
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonForeground%s\" Color=\"%s\" />\n", state.Name, color(argb(fill.TextOn), "SystemColorButtonTextColor"))
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBorderBrush%s\" Color=\"%s\" />\n", state.Name, color(state.Fill, "SystemColorButtonTextColor"))
 		}
 		b.WriteString("    </ResourceDictionary>\n")
 	}

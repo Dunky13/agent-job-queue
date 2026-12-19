@@ -95,6 +95,12 @@ type designTokens struct {
 		Fill struct {
 			Primary     tokenFill `json:"primary"`
 			Destructive tokenFill `json:"destructive"`
+			// DestructiveStates are the fills while the pointer is over a destructive button and while it is pressed;
+			// textOn from Destructive is the text color on them too.
+			DestructiveStates struct {
+				Hover   tokenPair `json:"hover"`
+				Pressed tokenPair `json:"pressed"`
+			} `json:"destructiveStates"`
 		} `json:"fill"`
 	} `json:"color"`
 	Contrast struct {
@@ -385,6 +391,9 @@ func (t *designTokens) validate() error {
 	for name, fill := range map[string]tokenFill{"primary": t.Color.Fill.Primary, "destructive": t.Color.Fill.Destructive} {
 		hex("color.fill."+name, fill.Light, fill.Dark, fill.TextOn)
 	}
+	for name, pair := range map[string]tokenPair{"hover": t.Color.Fill.DestructiveStates.Hover, "pressed": t.Color.Fill.DestructiveStates.Pressed} {
+		hex("color.fill.destructiveStates."+name, pair.Light, pair.Dark)
+	}
 	for _, tone := range [][2]string{{"neutral", t.Tone.Neutral}, {"positive", t.Tone.Positive}, {"caution", t.Tone.Caution}, {"critical", t.Tone.Critical}} {
 		if _, ok := t.textColor(tone[1]); !ok {
 			fail("tone %s names unknown text color %q", tone[0], tone[1])
@@ -577,6 +586,10 @@ func (t *designTokens) checkContrast() error {
 	for name, fill := range map[string]tokenFill{"primary": t.Color.Fill.Primary, "destructive": t.Color.Fill.Destructive} {
 		check("light "+name+" textOn", fill.TextOn, fill.Light)
 		check("dark "+name+" textOn", fill.TextOn, fill.Dark)
+	}
+	for name, pair := range map[string]tokenPair{"hover": t.Color.Fill.DestructiveStates.Hover, "pressed": t.Color.Fill.DestructiveStates.Pressed} {
+		check("light destructive "+name+" textOn", t.Color.Fill.Destructive.TextOn, pair.Light)
+		check("dark destructive "+name+" textOn", t.Color.Fill.Destructive.TextOn, pair.Dark)
 	}
 	if len(failures) > 0 {
 		sort.Strings(failures)

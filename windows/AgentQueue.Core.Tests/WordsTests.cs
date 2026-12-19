@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using AgentQueue.Core.Shell;
 
@@ -27,4 +28,22 @@ public class WordsTests
     [InlineData(2_147_483_648, "2 GiB")]
     [InlineData(4_294_967_296, "4 GiB")]
     public void BytesAreGibibytes(double bytes, string expected) => Assert.Equal(expected, Words.Gibibytes(bytes));
+
+    [Fact]
+    public void FinishedTimesKeepTheirTimeInEveryCulture()
+    {
+        var finished = new DateTimeOffset(2026, 12, 18, 16, 33, 0, TimeSpan.Zero);
+        var today = finished.ToLocalTime().DateTime.AddDays(2);
+        foreach (var name in new[] { "en-US", "nl-NL" })
+        {
+            var culture = CultureInfo.GetCultureInfo(name);
+            var text = Words.FinishedAt(finished, today, culture);
+            Assert.EndsWith(", " + finished.ToLocalTime().ToString("t", culture), text, StringComparison.Ordinal);
+            Assert.StartsWith("finished ", text, StringComparison.Ordinal);
+            Assert.Contains(finished.ToLocalTime().ToString("MMM", culture), text, StringComparison.Ordinal);
+            Assert.DoesNotMatch(@", \p{L}$", text); // never a bare AM/PM letter standing in for the time
+        }
+        Assert.Equal("finished " + finished.ToLocalTime().ToString("t", CultureInfo.GetCultureInfo("en-US")),
+            Words.FinishedAt(finished, finished.ToLocalTime().DateTime, CultureInfo.GetCultureInfo("en-US")));
+    }
 }

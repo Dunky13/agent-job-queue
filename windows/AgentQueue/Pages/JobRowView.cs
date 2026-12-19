@@ -22,6 +22,8 @@ internal sealed class JobRowView : UserControl
     private readonly Button next, start, cancel;
     private readonly MenuFlyoutItem menuNext = new() { Text = "Run next" }, menuLast = new() { Text = "Move to end" }, menuStart = new() { Text = "Start now…" }, menuCancel = new() { Text = "Cancel job…" };
     private string detailKey = "", tagsKey = "", reasonsKey = "", glyphKey = "";
+    private TextBlock? elapsedBlock;
+    private Tone elapsedTone;
 
     public JobRowView(Func<Job, string, ActionState, bool, Task> request)
     {
@@ -83,7 +85,25 @@ internal sealed class JobRowView : UserControl
     public Job Job { get; private set; }
 
     /// <summary>The row's detail line as text, which the launch check compares across an update.</summary>
-    public string DetailText => detailKey;
+    public string DetailText => string.Concat(detail.Children.OfType<TextBlock>().Select(b => b.Text + " "));
+
+    /// <summary>
+    /// Advances a running job's elapsed time, which the page calls every second while it is shown (the Mac's row
+    /// ticks the same way). Only that text, and its tone when the job passes its estimate, changes.
+    /// </summary>
+    public void Tick()
+    {
+        if (elapsedBlock is null || Job is null) return;
+        var part = DetailParts(Job).FirstOrDefault(p => p.Elapsed);
+        if (part.Text is null) return;
+        elapsedBlock.Text = part.Text;
+        var tone = part.Tone ?? Tone.Neutral;
+        if (tone != elapsedTone)
+        {
+            elapsedBlock.Style = Ui.Style(part.Tone is null ? "AqToneNeutralCaptionText" : $"AqTone{tone}Text");
+            elapsedTone = tone;
+        }
+    }
 
     private Button RowButton(string label, string name, bool destructive)
     {
@@ -102,6 +122,20 @@ internal sealed class JobRowView : UserControl
     };
 
     private Task Invoke(string name, bool destructive) => request(Job, name, StateOf(name), destructive);
+
+    /// <summary>
+    /// Names the row for assistive technology and places it in its list: Narrator hears the name, the status word
+    /// (never the color alone) and "item x of y".
+    /// </summary>
+    public void SetPosition(int index, int count)
+    {
+        AutomationProperties.SetName(this, $"{Job.Title}, {Job.StatusWord}");
+        AutomationProperties.SetPositionInSet(this, index);
+        AutomationProperties.SetSizeInSet(this, count);
+        AutomationProperties.SetLocalizedControlType(this, "job");
+    }
+
+    public string AccessibleName => AutomationProperties.GetName(this);
 
     public bool FocusFirstButton() => new[] { next, start, cancel }.First(b => b.Visibility == Visibility.Visible && b.IsEnabled).Focus(FocusState.Programmatic);
 
@@ -129,9 +163,16 @@ internal sealed class JobRowView : UserControl
         if (line != detailKey)
         {
             detail.Children.Clear();
-            foreach (var (text, tone) in DetailParts(job)) detail.Children.Add(tone is null ? Ui.Secondary(text) : Ui.Text(text, tone: Ui.ToneStyle(tone.Value)));
+            elapsedBlock = null;
+            foreach (var part in DetailParts(job))
+            {
+                var block = part.Tone is null ? Ui.Secondary(part.Text) : Ui.Text(part.Text, tone: Ui.ToneStyle(part.Tone.Value));
+                if (part.Elapsed) (elapsedBlock, elapsedTone) = (block, part.Tone ?? Tone.Neutral);
+                detail.Children.Add(block);
+            }
             detailKey = line;
         }
+        Tick();
         var tagKey = string.Join("\n", job.Tags.Select(t => (t.Accent ? "+" : "-") + t.Text));
         if (tagKey != tagsKey)
         {
@@ -193,16 +234,19 @@ internal sealed class JobRowView : UserControl
         };
     }
 
-    private static string DetailKey(Job job) => string.Join("\u001f", DetailParts(job).Select(p => p.Text + "|" + p.Tone));
+    // The elapsed time is not part of the key: it changes every second and is updated in place by Tick.
+    private static string DetailKey(Job job) => string.Join("\u001f", DetailParts(job).Select(p => (p.Elapsed ? "elapsed" : p.Text) + "|" + p.Tone));
 
     // What the Mac's detail line says per section: the elapsed time and memory against the estimate for a running
     // job, why a waiting job waits, and the outcome with how long it ran and when it finished.
-    private static List<(string Text, Tone? Tone)> DetailParts(Job job)
+    private readonly record struct Part(string Text, Tone? Tone, bool Elapsed = false);
+
+    private static List<Part> DetailParts(Job job)
     {
-        var parts = new List<(string, Tone?)>();
+        var parts = new List<Part>();
         var prediction = job.Resources?.Prediction;
-        void Plain(string text) => parts.Add((text, null));
-        void Word() => parts.Add((job.StatusWord, job.Tone));
+        void Plain(string text) => parts.Add(new Part(text, null));
+        void Word() => parts.Add(new Part(job.StatusWord, job.Tone));
         switch (job.List)
         {
             case JobList.Running:
@@ -211,11 +255,11 @@ internal sealed class JobRowView : UserControl
                 if (Parse(job.StartedAt) is { } began)
                 {
                     if (showWord) Plain("·");
-                    var elapsed = Math.Max(0, (DateTimeOffset.Now - began).TotalSeconds);
+                    var elapsed = Math.Max(0, (Clock.Now() - began).TotalSeconds);
                     if (prediction?.DurationSeconds is { } expected && elapsed > expected)
-                        parts.Add(($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", Tone.Caution));
+                        parts.Add(new Part($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", Tone.Caution, Elapsed: true));
                     else
-                        Plain(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""));
+                        parts.Add(new Part(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""), null, Elapsed: true));
                 }
                 if (job.Resources?.Observed is { } observed)
                 {
@@ -231,11 +275,7 @@ internal sealed class JobRowView : UserControl
             default:
                 Word();
                 if (Parse(job.StartedAt) is { } from && Parse(job.FinishedAt) is { } to) Plain($"· ran {Words.Duration(Math.Max(0, (to - from).TotalSeconds))}");
-                if (Parse(job.FinishedAt) is { } at)
-                {
-                    var local = at.ToLocalTime();
-                    Plain("· finished " + (local.Date == DateTime.Today ? local.ToString("t", CultureInfo.CurrentCulture) : local.ToString("d MMM, t", CultureInfo.CurrentCulture)));
-                }
+                if (Parse(job.FinishedAt) is { } at) Plain("· " + Words.FinishedAt(at, Clock.Now().LocalDateTime, CultureInfo.CurrentCulture));
                 break;
         }
         return parts;

@@ -30,5 +30,19 @@ public static class Words
 
     public static string MoreWaiting(int count) => $"Show {count} more waiting";
 
+    /// <summary>
+    /// "finished 4:33 PM" for today and "finished Dec 18, 4:33 PM" for an earlier day, in the culture's own month-day
+    /// order and clock. The date and the time are formatted apart: in a custom pattern a lone <c>t</c> is only the
+    /// first letter of the AM/PM designator.
+    /// </summary>
+    public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture)
+    {
+        var local = finished.ToLocalTime();
+        var time = local.ToString("t", culture);
+        if (local.Date == today.Date) return "finished " + time;
+        var monthDay = culture.DateTimeFormat.MonthDayPattern.Replace("MMMM", "MMM", StringComparison.Ordinal);
+        return $"finished {local.ToString(monthDay, culture)}, {time}";
+    }
+
     public const string ShowFewer = "Show fewer";
 }

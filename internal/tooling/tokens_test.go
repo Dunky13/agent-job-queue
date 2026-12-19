@@ -258,8 +258,8 @@ func TestTokensGoldenOutputs(t *testing.T) {
 			t.Errorf("Tokens.xaml lacks %q", want)
 		}
 	}
-	if !strings.Contains(string(files["windows/AgentQueue/Themes/DestructiveButton.xaml"]), `<SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFB81212" />`) {
-		t.Error("the destructive button dictionary changes its fill on hover")
+	if !strings.Contains(string(files["windows/AgentQueue/Themes/DestructiveButton.xaml"]), `<SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FF9E0F0F" />`) {
+		t.Error("the destructive button dictionary has no darker hover fill")
 	}
 	if !strings.Contains(string(files["windows/AgentQueue/Themes/Tokens.xaml"]), `<Style x:Key="AqTonePositiveStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">`) {
 		t.Error("Tokens.xaml lacks the strong tone styles")
