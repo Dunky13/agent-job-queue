@@ -24,3 +24,7 @@ futures-lite = "2"
 [[test]]
 name = "gtk"
 harness = false
+
+# The release binary the packages install carries no debug symbols.
+[profile.release]
+strip = true

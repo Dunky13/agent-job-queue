@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -37,7 +35,12 @@ func captureStreams(t *testing.T) func() (stdout, stderr string) {
 		t.Fatal(err)
 	}
 	os.Stdout, os.Stderr = out, errFile
-	restore := func() { os.Stdout, os.Stderr = oldOut, oldErr }
+	restore := func() {
+		os.Stdout, os.Stderr = oldOut, oldErr
+		// Windows cannot remove a directory that still holds an open file.
+		_ = out.Close()
+		_ = errFile.Close()
+	}
 	t.Cleanup(restore)
 	return func() (string, string) {
 		restore()

@@ -52,6 +52,9 @@ func CheckProcMount(mountinfo string, groups []int) error {
 	return nil
 }
 
+// RequireVisibleProc is requireVisibleProc for callers that list processes themselves.
+func RequireVisibleProc() error { return requireVisibleProc() }
+
 // requireVisibleProc applies CheckProcMount to this process's own mount table.
 // Root sees every process, so it is exempt. Inside a user namespace the exempt
 // gid may be missed because the groups here are the namespace's; that fails closed.

@@ -5,5 +5,5 @@ Comment=Run heavy commands one at a time, or as many as fit
 Exec=agent-queue
 Icon=io.went.AgentQueue
 Terminal=false
-Categories=Development;System;Monitor;
+Categories=System;Monitor;
 StartupNotify=true

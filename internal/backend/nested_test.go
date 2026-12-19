@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -21,9 +19,9 @@ func TestRealDaemonNestedRunInsideAQueuedJobRunsInline(t *testing.T) {
 	}
 	// Jobs do not inherit AGENT_HEAVY_ variables, so the private queue is named again.
 	script := `export AGENT_HEAVY_CONFIG="$2" AGENT_HEAVY_STATE="$3" AGENT_HEAVY_LEGACY_SLOT="$4"
-"$1" run -- /bin/sh -c 'echo "inner $AGENT_HEAVY_ACTIVE"; exit 4'; echo $? > nested.code
-"$1" run --lane qa -- /usr/bin/true; echo $? > lane.code`
-	outer := f.launch("/bin/sh", "-c", script, "fixture", executable, f.gate.Config, f.gate.State, f.gate.Slot)
+"$1" run -- "$5" -c 'echo "inner $AGENT_HEAVY_ACTIVE"; exit 4'; echo $? > nested.code
+"$1" run --lane qa -- "$6"; echo $? > lane.code`
+	outer := f.launch(testShell, "-c", script, "fixture", executable, f.gate.Config, f.gate.State, f.gate.Slot, testShell, testTrue)
 	out := outer.wait(t, 0)
 	if readText(t, filepath.Join(f.root, "nested.code")) != "4\n" {
 		t.Fatalf("the nested command must run inline and return its status: %q %q", out, outer.errors.String())
@@ -46,7 +44,7 @@ func TestRealDaemonNestedRunInsideAQueuedJobRunsInline(t *testing.T) {
 func TestRealDaemonNestedMarkOutsideTheJobsProcessGroupIsRefused(t *testing.T) {
 	f := daemonAcceptance(t)
 	acceptanceSetLimit(t, f, 1)
-	outer := f.launch("/bin/sh", "-c", `while [ ! -f release ]; do sleep .05; done`)
+	outer := f.launch(testShell, "-c", `while [ ! -f release ]; do sleep .05; done`)
 	fixtureUntil(t, 8*time.Second, func() bool {
 		receipt, e := f.gate.Receipt(f.latestTask())
 		return e == nil && receipt != nil && receipt["pgid"] != nil
@@ -54,7 +52,7 @@ func TestRealDaemonNestedMarkOutsideTheJobsProcessGroupIsRefused(t *testing.T) {
 	token := CommandToken(mustTask(t, f.gate, f.latestTask()))
 	saved := f.environment
 	f.environment = append(append([]string{}, saved...), "AGENT_HEAVY_ACTIVE="+token)
-	spoof := f.launch("/bin/sh", "-c", "printf ran > spoofed")
+	spoof := f.launch(testShell, "-c", "printf ran > spoofed")
 	f.environment = saved
 	spoof.wait(t, 125)
 	if !strings.Contains(spoof.errors.String(), "process group") || f.fileExists("spoofed") || len(f.taskIDs()) != 1 {

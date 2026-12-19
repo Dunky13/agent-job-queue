@@ -1,5 +1,9 @@
 //go:build unix
 
+// Unix only: TestUpdateGateCommandsAgainstARealDaemon drives a real supervisor through Unix signals and process groups, and
+// TestUpdateGateWithNoDaemonDoesNotWaitForOne needs newSuperviseWorld, the Unix supervise world. Windows covers the update gate
+// with no daemon in TestWindowsUpdateGateWithNoDaemonAndSetupNext.
+
 package backend
 
 import (

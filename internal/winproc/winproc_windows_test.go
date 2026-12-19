@@ -1121,3 +1121,43 @@ func TestWindowsDescendantsIgnoreAProcessOlderThanTheRecordedLeader(t *testing.T
 		t.Fatalf("a process older than the recorded leader counted as its survivor: %v, %v", found, err)
 	}
 }
+
+// A birth that is not one fails the scan whether or not the PID has children: a corrupt record never reads as an empty group.
+func TestWindowsDescendantsRefuseARecordedBirthThatIsNotOne(t *testing.T) {
+	if _, err := Descendants(1<<30, "not a birth"); err == nil {
+		t.Fatal("a corrupt recorded birth was accepted")
+	}
+}
+
+// A command runs inline in a worker's slot only when a chain of live parents, none younger than its child, leads to the
+// worker with its recorded birth. A stale parent PID that now names the worker's number must not satisfy it.
+func TestWindowsParentChainToTheWorkerRefusesStaleAndUnreadableParents(t *testing.T) {
+	const second = uint64(1e9)
+	births := map[int]uint64{1: 100 * second, 2: 110 * second, 3: 120 * second, 4: 50 * second, 5: 130 * second}
+	birthOf := func(pid int) (uint64, bool, bool) {
+		born, ok := births[pid]
+		return born, pid == 9, !ok && pid != 9
+	}
+	parents := map[int]int{2: 1, 3: 2, 4: 1, 5: 7, 7: 99}
+	cases := []struct {
+		name      string
+		pid, root int
+		recorded  uint64
+		want      bool
+	}{
+		{"a grandchild through live parents", 3, 1, 100 * second, true},
+		{"a child", 2, 1, 100 * second, true},
+		{"older than the worker, with a stale parent PID that equals the worker's", 4, 1, 100 * second, false},
+		{"a root that now has another birth", 3, 1, 90 * second, false},
+		{"a parent that cannot be read", 5, 1, 100 * second, false},
+		{"the worker itself", 1, 1, 100 * second, false},
+		{"a parent that is gone", 6, 1, 100 * second, false},
+	}
+	parents[6] = 9
+	births[6] = 140 * second
+	for _, c := range cases {
+		if got := chainReaches(parents, c.pid, c.root, c.recorded, birthOf); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

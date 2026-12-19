@@ -1,0 +1,80 @@
+name: Linux repositories
+run-name: Build the signed apt and dnf repositories from CI run ${{ inputs.build_run_id }}
+
+# Builds the signed apt and dnf repositories (ADR 0016) from the packages of one main CI run and keeps them as a
+# workflow artifact. It publishes nothing: Pages delivery, the production signing key and the AUR are the owner's
+# to enable (docs/handoffs/wp11-linux-packaging.md). Manual only, until the owner has created the key.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: ID of the main CI run whose linux-packages artifact is signed
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  repositories:
+    name: Sign the apt and dnf repositories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: linux-repositories
+    # Only the main branch's workflow runs with the signing key; the environment's deployment branches say the same.
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the signing key
+        env:
+          HAS_KEY: ${{ secrets.LINUX_REPO_SIGNING_KEY != '' }}
+        run: |
+          if [[ "$HAS_KEY" != true ]]; then
+            echo '::error::Create the repository signing key and store it as LINUX_REPO_SIGNING_KEY in the linux-repositories environment. See docs/handoffs/wp11-linux-packaging.md.'
+            exit 1
+          fi
+      - name: Require a successful push run of CI on main in this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          [[ $RUN_ID =~ ^[0-9]+$ ]] || { echo '::error::build_run_id is not a run ID'; exit 1; }
+          got=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.event, .head_branch, .conclusion, .path, .head_repository.full_name] | @tsv')
+          want=$(printf 'push\tmain\tsuccess\t.github/workflows/ci.yml\t%s' "$GITHUB_REPOSITORY")
+          [[ $got == "$want" ]] || { printf '::error::Run %s is not a successful push of CI on main here: %s\n' "$RUN_ID" "$got"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: dist/linux
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+      - name: Require a publishable build
+        run: |
+          # Pull request builds are numbered by their run and are never signed into a repository.
+          grep -qx 'PUBLISHABLE=1' dist/linux/build.env || { echo '::error::This build is not publishable.'; exit 1; }
+      - name: Repository tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends apt-utils createrepo-c rpm gnupg
+      - name: Generate and sign both repositories
+        env:
+          LINUX_REPO_SIGNING_KEY: ${{ secrets.LINUX_REPO_SIGNING_KEY }}
+        run: |
+          # The key reaches the tool through a private file, never an argument, and is removed afterwards.
+          key=$(umask 077 && mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$LINUX_REPO_SIGNING_KEY" >"$key"
+          unset LINUX_REPO_SIGNING_KEY
+          export SIGNING_KEY_FILE=$key
+          # One run's packages only: the current and previous release from published assets is tracked in issue 192.
+          bash scripts/linux-repo.sh apt dist/linux/packages "$RUNNER_TEMP/repositories"
+          bash scripts/linux-repo.sh rpm dist/linux/packages "$RUNNER_TEMP/repositories"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-repositories
+          path: ${{ runner.temp }}/repositories
+          if-no-files-found: error
+          retention-days: 14

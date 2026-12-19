@@ -40,7 +40,7 @@ func SafeSummary(argv []string) (string, string) {
 	if len(argv) > 0 {
 		executable = DisplayText(filepath.Base(argv[0]), 80)
 	}
-	base := strings.ToLower(executable)
+	base := strings.TrimSuffix(strings.ToLower(executable), ".exe") // A Windows program is named with its extension.
 	if len(argv) > 1 && !strings.HasPrefix(argv[1], "-") {
 		extension := strings.ToLower(filepath.Ext(argv[1]))
 		if extension == ".sh" || extension == ".py" || extension == ".js" || extension == ".mjs" || extension == ".cjs" {

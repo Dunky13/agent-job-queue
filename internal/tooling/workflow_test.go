@@ -224,7 +224,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	// Windows runs on both hosted images the support floor names, with every partition.
 	if windows := workflow.Jobs["windows-tests"]; windows.RunsOn != "${{ matrix.os }}" ||
 		!slices.Equal(windows.Strategy.Matrix.OS, []string{"windows-2022", "windows-2025"}) ||
-		!slices.Equal(windows.Strategy.Matrix.Scope, []string{"backend", "other"}) {
+		!slices.Equal(windows.Strategy.Matrix.Scope, []string{"backend-1", "backend-2", "backend-3", "other"}) {
 		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
 	}
 	// The Windows app builds and launches on the hosted image the support floor names for new work.

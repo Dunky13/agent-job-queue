@@ -46,8 +46,8 @@ func installLinuxChain(app string) installHolderChain {
 const installLinuxAppExecutable = installLinuxPackageBin + "/agent-queue"
 
 // installLinuxAppOwnsHolder checks one lock holder against the Linux chain for the app executable setup
-// recorded, or the packaged one when none was. Go's `install` still runs on macOS only; the Linux setup work
-// package (WP11) calls this where the macOS path calls installAppOwnsHolder.
+// recorded, or the packaged one when none was. `agent-heavy setup` on Linux calls this (setupGuard) where the
+// macOS install path calls installAppOwnsHolder.
 func installLinuxAppOwnsHolder(app, helper string, pid int) error {
 	if app == "" {
 		app = filepath.Join(installLinuxBin, "agent-queue")

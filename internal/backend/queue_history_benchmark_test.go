@@ -14,7 +14,7 @@ import (
 
 func historyBenchmarkStore(b *testing.B, done int) (*Gate, *queueStore) {
 	b.Helper()
-	root, err := os.MkdirTemp("/tmp", "aq-history-")
+	root, err := os.MkdirTemp(shortTempRoot(), "aq-history-")
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func BenchmarkQueueHistoryRPC(b *testing.B) {
 				b.Fatal(err)
 			}
 			cmd := exec.Command(executable, "daemon")
-			ownProcessGroup(cmd)
+			ownTestProcess(cmd)
 			cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 			if err = cmd.Start(); err != nil {
 				b.Fatal(err)

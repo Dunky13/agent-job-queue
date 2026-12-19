@@ -5,6 +5,7 @@ package winproc
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 	"unsafe"
 
@@ -48,6 +49,26 @@ func OpenProcess(pid int, extra uint32) (*Process, error) {
 }
 
 func (p *Process) Close() { _ = windows.CloseHandle(p.handle) }
+
+// Describe names a process for a diagnostic: pid, image file name and whether it still runs.
+func Describe(pid int) string {
+	process, err := OpenProcess(pid, 0)
+	if err != nil {
+		return fmt.Sprintf("%d (%v)", pid, err)
+	}
+	defer process.Close()
+	state := "exited"
+	if process.Running() {
+		state = "running"
+	}
+	buffer := make([]uint16, windows.MAX_PATH)
+	size := uint32(len(buffer))
+	image := "unknown image"
+	if windows.QueryFullProcessImageName(process.handle, 0, &buffer[0], &size) == nil {
+		image = filepath.Base(windows.UTF16ToString(buffer[:size]))
+	}
+	return fmt.Sprintf("%d %s %s", pid, image, state)
+}
 
 // Running is false once the process has exited, even while a handle to it is open.
 func (p *Process) Running() bool {
