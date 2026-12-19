@@ -91,3 +91,17 @@ func testChmod(t *testing.T, path string, mode os.FileMode) {
 
 // setTestMode is os.Chmod for fixtures: it gives a path a POSIX mode.
 func setTestMode(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
+
+// directExitCases are the commands a direct run forwards the exit status of.
+func directExitCases() []struct {
+	argv []string
+	code int
+} {
+	return []struct {
+		argv []string
+		code int
+	}{{[]string{testShell, "-c", "kill -9 $$"}, 137}, {[]string{"/nonexistent/tool"}, 127}, {[]string{"/etc/hosts"}, 126}}
+}
+
+// shellPath is how the fixture shell prints a path.
+func shellPath(path string) string { return path }

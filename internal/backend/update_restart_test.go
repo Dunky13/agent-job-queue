@@ -142,7 +142,7 @@ func restartFixture(t *testing.T, build int) *daemonFixture {
 	f := daemonAcceptance(t)
 	f.stopDaemon()
 	home := filepath.Join(f.root, "home")
-	f.environment = append(slices.DeleteFunc(slices.Clone(f.environment), func(s string) bool { return strings.HasPrefix(s, "HOME=") }), "HOME="+home)
+	f.environment = append(slices.DeleteFunc(slices.Clone(f.environment), func(s string) bool { return strings.HasPrefix(s, "HOME=") }), "HOME="+home, "USERPROFILE="+home)
 	restartBuildInfo(t, home, build)
 	queueRestartFixture(t, f)
 	return f
@@ -179,7 +179,7 @@ func TestRealDaemonWorkerSurvivesBundleReplacement(t *testing.T) {
 	if err = os.Mkdir(bundle, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	copied := filepath.Join(bundle, "agent-heavy")
+	copied := filepath.Join(bundle, "agent-heavy"+filepath.Ext(executable))
 	if err = os.WriteFile(copied, binary, 0o700); err != nil {
 		t.Fatal(err)
 	}

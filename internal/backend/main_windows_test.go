@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -342,3 +343,23 @@ func testChmod(t *testing.T, path string, mode os.FileMode) {
 
 // setTestMode is os.Chmod for fixtures: it gives a path the access the mode names, as os.Chmod cannot on Windows.
 func setTestMode(path string, mode os.FileMode) error { return wintest.SetMode(path, mode) }
+
+// directExitCases are the commands a direct run forwards the exit status of. Windows has no kill by signal, and the
+// not-found and not-executable statuses (127, 126) are shell conventions its process start does not produce.
+func directExitCases() []struct {
+	argv []string
+	code int
+} {
+	return []struct {
+		argv []string
+		code int
+	}{{[]string{testShell, "-c", "exit 23"}, 23}}
+}
+
+// shellPath is how the fixture shell (Git's msys sh) prints a path: C:\a\b as /c/a/b.
+func shellPath(path string) string {
+	if len(path) > 2 && path[1] == ':' {
+		path = "/" + strings.ToLower(path[:1]) + filepath.ToSlash(path[2:])
+	}
+	return path
+}

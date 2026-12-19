@@ -185,6 +185,9 @@ const (
 
 func processGroup() int { return syscall.Getpgrp() }
 
+// inProcessGroup reports whether this process runs in the worker group pgid.
+func inProcessGroup(pgid int) bool { return pgid == processGroup() }
+
 func signalProcess(pid int, signal syscall.Signal) error { return syscall.Kill(pid, signal) }
 
 func signalProcessGroup(pgid int, signal syscall.Signal) error { return syscall.Kill(-pgid, signal) }

@@ -32,6 +32,21 @@ const (
 
 func processGroup() int { return os.Getpid() }
 
+// inProcessGroup reports whether this process runs in the worker's Job Object, which a child inherits whatever its own
+// process id is; an unreadable group is not this one.
+func inProcessGroup(pgid int) bool {
+	members, err := ProcessGroupMembers(pgid)
+	if err != nil {
+		return false
+	}
+	for _, member := range members {
+		if pid, ok := integer(member["pid"]); ok && pid == os.Getpid() {
+			return true
+		}
+	}
+	return false
+}
+
 // platformCensus lists every process; see winproc.Listing for what a Windows row says.
 func platformCensus(observer census.Observer) (census.Table, error) {
 	listing, err := winproc.Listing()

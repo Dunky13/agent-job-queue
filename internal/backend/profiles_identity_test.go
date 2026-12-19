@@ -93,7 +93,7 @@ func TestWorkloadIdentityOptionalProvenanceAndExplicitGrouping(t *testing.T) {
 func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 	directory := t.TempDir()
 	first := identityForTest(t, []string{"go", "test", "./..."}, directory, map[string]string{
-		"PATH": "/private/fnm_multishells/100_1/bin" + string(filepath.ListSeparator) + "/nonexistent", "CODEX_SESSION_ID": "session-a", "CODEX_THREAD_ID": "thread-a",
+		"PATH": filepath.FromSlash("/private/fnm_multishells/100_1/bin") + string(filepath.ListSeparator) + "/nonexistent", "CODEX_SESSION_ID": "session-a", "CODEX_THREAD_ID": "thread-a",
 		"CODEX_TOOL_CALL_ID": "call-a", "SSH_AUTH_SOCK": "/private/socket-a", "GOMAXPROCS": "2",
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/private/messaging-a", "CLAUDE_CODE_MESSAGING_TOKEN": "token-a",
 		"CLAUDE_PID": "100", "T3CODE_THREAD_ID": "thread-a", "CLAUDECODE": "1", "AI_AGENT": "first",
@@ -107,7 +107,7 @@ func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 	})
 	// Another session, app launch and agent running the same command.
 	second := identityForTest(t, []string{"go", "test", "./..."}, directory, map[string]string{
-		"PATH": "/private/fnm_multishells/200_2/bin" + string(filepath.ListSeparator) + "/nonexistent", "CODEX_SESSION_ID": "session-b", "CODEX_THREAD_ID": "thread-b",
+		"PATH": filepath.FromSlash("/private/fnm_multishells/200_2/bin") + string(filepath.ListSeparator) + "/nonexistent", "CODEX_SESSION_ID": "session-b", "CODEX_THREAD_ID": "thread-b",
 		"CODEX_TOOL_CALL_ID": "call-b", "SSH_AUTH_SOCK": "/private/socket-b", "GOMAXPROCS": "2",
 		"CLAUDE_CODE_MESSAGING_SOCKET": "/private/messaging-b", "CLAUDE_CODE_MESSAGING_TOKEN": "token-b",
 		"CLAUDE_PID": "200", "T3CODE_THREAD_ID": "thread-b", "CODEX_SANDBOX": "seatbelt", "AI_AGENT": "second",
@@ -128,7 +128,7 @@ func TestWorkloadIdentityIgnoresAgentInvocationMetadata(t *testing.T) {
 		t.Fatal("Resource controls were discarded with invocation metadata")
 	}
 	otherPath := identityForTest(t, []string{"go", "test", "./..."}, directory, map[string]string{
-		"PATH": "/private/fnm_multishells/300_3/bin" + string(filepath.ListSeparator) + "/opt/other/bin", "GOMAXPROCS": "2",
+		"PATH": filepath.FromSlash("/private/fnm_multishells/300_3/bin") + string(filepath.ListSeparator) + "/opt/other/bin", "GOMAXPROCS": "2",
 	})
 	if otherPath["variant"] == second["variant"] {
 		t.Fatal("A PATH change outside fnm's shell directory was discarded")

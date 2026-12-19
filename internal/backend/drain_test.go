@@ -984,7 +984,7 @@ func holdDrain(t *testing.T, g *Gate) {
 }
 
 func countedCommand(root string) []string {
-	return []string{testShell, "-c", "echo run >> " + filepath.Join(root, "count") + "; exit 6"}
+	return []string{testShell, "-c", `echo run >> "$1"; exit 6`, "fixture", filepath.Join(root, "count")}
 }
 
 // A refusal proves the lost attempt committed nothing, so a later definite answer
@@ -1716,10 +1716,7 @@ HOME="$2" "$1" run -- /usr/bin/true > nested.out 2>&1; echo $? > nested.code; ex
 	if len(f.taskIDs()) != 0 || len(leftovers(f.gate)) != 0 {
 		t.Fatalf("direct command appeared in the queue: %v %v", f.taskIDs(), leftovers(f.gate))
 	}
-	for _, test := range []struct {
-		argv []string
-		code int
-	}{{[]string{testShell, "-c", "kill -9 $$"}, 137}, {[]string{"/nonexistent/tool"}, 127}, {[]string{"/etc/hosts"}, 126}} {
+	for _, test := range directExitCases() {
 		f.launchOnDrain("direct", test.argv...).wait(t, test.code)
 	}
 	lane := f.cli("run", "--on-drain", "direct", "--lane", "qa", "--", testShell, "-c", "echo forbidden > lane-ran")

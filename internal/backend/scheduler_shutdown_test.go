@@ -18,7 +18,7 @@ func TestQueueControlCancellationClosesStalledPrivateConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
-	if err := os.Mkdir(filepath.Join(state, "run"), 0700); err != nil {
+	if err := privateDirectory(filepath.Join(state, "run")); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
