@@ -2,6 +2,8 @@ package backend
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -402,6 +404,100 @@ func (c *queueClient) wait(t *testing.T, expected int) string {
 		return ""
 	}
 }
+
+// waitSerial waits for clients that a serialized queue finishes one after another,
+// each with exit status expected. The budget is for the queue to make progress, not
+// for the whole chain: it starts again whenever a client finishes, so a slow runner
+// passes and a queue that stops fails. after makes a fresh stall timer per step.
+func waitSerial(clients []*queueClient, expected int, after func() <-chan time.Time) error {
+	type result struct {
+		index int
+		err   error
+	}
+	finished := make(chan result, len(clients))
+	for i, c := range clients {
+		go func() { finished <- result{i, <-c.done} }()
+	}
+	for range clients {
+		select {
+		case r := <-finished:
+			code := 0
+			if r.err != nil {
+				exit, ok := r.err.(*exec.ExitError)
+				if !ok {
+					return r.err
+				}
+				code = exit.ExitCode()
+			}
+			if c := clients[r.index]; code != expected {
+				return fmt.Errorf("client %d exit=%d want=%d; output=%q errors=%q", r.index, code, expected, c.out.String(), c.errors.String())
+			}
+		case <-after():
+			return errors.New("the queue finished no client for the whole stall budget")
+		}
+	}
+	return nil
+}
+
+func TestConcurrentSubmittersAreWaitedForByProgress(t *testing.T) {
+	clients := func() []*queueClient {
+		return []*queueClient{{done: make(chan error, 1)}, {done: make(chan error, 1)}, {done: make(chan error, 1)}}
+	}
+	// next is the stall timer waitSerial started for its current step.
+	timers := make(chan chan time.Time, 16)
+	after := func() <-chan time.Time {
+		timer := make(chan time.Time, 1)
+		timers <- timer
+		return timer
+	}
+	next := func(t *testing.T) chan time.Time {
+		t.Helper()
+		select {
+		case timer := <-timers:
+			return timer
+		case <-time.After(2 * time.Second):
+			t.Fatal("waitSerial did not start a stall timer for this step")
+			return nil
+		}
+	}
+	t.Run("a slow queue that keeps finishing clients passes", func(t *testing.T) {
+		cs := clients()
+		result := make(chan error, 1)
+		go func() { result <- waitSerial(cs, 0, after) }()
+		var stale chan time.Time
+		for _, c := range cs {
+			timer := next(t)
+			if stale != nil {
+				stale <- time.Now() // an earlier step's timer fires late: the chain's length is not a budget
+			}
+			c.done <- nil
+			stale = timer
+		}
+		if err := <-result; err != nil {
+			t.Fatalf("a queue that kept making progress failed: %v", err)
+		}
+	})
+	t.Run("a queue that stops fails", func(t *testing.T) {
+		cs := clients()
+		result := make(chan error, 1)
+		go func() { result <- waitSerial(cs, 0, after) }()
+		next(t)
+		cs[0].done <- nil
+		next(t) <- time.Now()
+		if err := <-result; err == nil {
+			t.Fatal("a stalled queue passed")
+		}
+	})
+	t.Run("a wrong exit status fails", func(t *testing.T) {
+		cs := clients()
+		failed := exec.Command("/bin/sh", "-c", "exit 91").Run()
+		cs[0].done <- failed
+		if err := waitSerial(cs[:1], 0, after); err == nil || !strings.Contains(err.Error(), "exit=91") {
+			t.Fatalf("exit 91 was not reported: %v", err)
+		}
+	})
+}
+
 func (f *daemonFixture) taskIDs() []int {
 	f.t.Helper()
 	snapshot, err := f.gate.Snapshot()
@@ -426,8 +522,10 @@ func TestRealDaemonConcurrentSubmittersRemainExclusive(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		clients = append(clients, f.launch(testShell, "-c", "mkdir active || exit 91; sleep 0.08; rmdir active"))
 	}
-	for _, client := range clients {
-		client.wait(t, 0)
+	// The jobs run one at a time, so the last client waits for all the others: its
+	// budget is progress, since a loaded runner can take seconds per job.
+	if err := waitSerial(clients, 0, func() <-chan time.Time { return time.After(20 * time.Second) }); err != nil {
+		t.Fatal(err)
 	}
 }
 

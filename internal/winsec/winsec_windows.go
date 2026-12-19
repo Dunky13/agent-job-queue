@@ -745,9 +745,17 @@ func Replace(from, to string) error {
 	if err != nil {
 		return &fs.PathError{Op: "rename", Path: from, Err: err}
 	}
-	handle, err := windows.CreateFile(source, windows.DELETE|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return &fs.PathError{Op: "rename", Path: from, Err: err}
+	var handle windows.Handle
+	for attempt := 0; ; attempt++ {
+		handle, err = windows.CreateFile(source, windows.DELETE|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		if err == nil {
+			break
+		}
+		// A scanner that has just opened the new file without FILE_SHARE_DELETE blocks the open for DELETE.
+		if attempt == replaceAttempts || !retryable(err) {
+			return &fs.PathError{Op: "rename", Path: from, Err: err}
+		}
+		pause()
 	}
 	defer windows.CloseHandle(handle)
 	// The name is part of the structure: allocate header plus the UTF-16 name without its terminator.
@@ -765,12 +773,23 @@ func Replace(from, to string) error {
 		if needsLegacyRename(err) {
 			return legacyReplace(from, to)
 		}
-		if attempt == 40 || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		if attempt == replaceAttempts || !retryable(err) {
 			return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 		}
-		time.Sleep(50 * time.Millisecond)
+		pause()
 	}
 }
+
+// replaceAttempts bounds Replace's retries: about two seconds at pause's default.
+const replaceAttempts = 40
+
+// retryable says a sharing violation or an access denied, which clear once the other handle closes.
+func retryable(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+// pause is the wait between Replace attempts; tests replace it.
+var pause = func() { time.Sleep(50 * time.Millisecond) }
 
 // SyncDirectory flushes a directory handle. FlushFileBuffers documents files and volumes, not
 // directories, so this relies on observed NTFS behavior: the call succeeds on a handle with

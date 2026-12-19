@@ -286,5 +286,5 @@ func replaceSocket(staging, path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Rename(staging, path)
+	return replaceFile(staging, path) // retried while a scanner holds the new file
 }
