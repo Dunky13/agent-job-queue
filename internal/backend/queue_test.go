@@ -378,7 +378,7 @@ func TestDynamicMemberSnapshotPreservesReceipt(t *testing.T) {
 	}
 }
 func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
-	cmd := exec.Command("/bin/sleep", "10")
+	cmd := exec.Command(testSleep, "10")
 	ownTestProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -463,7 +463,7 @@ func TestInvalidLimitsAndPrioritiesFailBeforeQueueMutation(t *testing.T) {
 		}
 	}
 	t.Setenv("AGENT_HEAVY_ACTIVE", "parent")
-	if _, err := RunInLaneOnDrain(g, []string{"/bin/true"}, "", "", drainWait); err == nil || !strings.Contains(err.Error(), "Nested") {
+	if _, err := RunInLaneOnDrain(g, []string{testTrue}, "", "", drainWait); err == nil || !strings.Contains(err.Error(), "Nested") {
 		t.Fatal("nested submission", err)
 	}
 }

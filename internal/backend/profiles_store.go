@@ -75,7 +75,8 @@ func (m hostMinute) write(c profileSQL) error {
 func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 	s := &ProfileStore{state: state, path: filepath.Join(state, "resource-history.sqlite3"), readonly: readonly}
 	if !readonly {
-		if e := os.MkdirAll(state, 0700); e != nil {
+		// privateDirectory also makes the directory owner-only on Windows, which ignores the mode.
+		if e := privateDirectory(state); e != nil {
 			return nil, fmt.Errorf("Cannot safely open resource history")
 		}
 	}
@@ -158,7 +159,11 @@ func (s *ProfileStore) connection(write bool, fn func(profileSQL) error) error {
 	if write {
 		mode = "rw"
 	}
-	u := url.URL{Scheme: "file", Path: s.path}
+	uriPath, e := sqlitePath(s.path)
+	if e != nil {
+		return fmt.Errorf("Cannot safely access resource history")
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
 	query := u.Query()
 	query.Set("mode", mode)
 	query.Add("_pragma", "busy_timeout(250)")

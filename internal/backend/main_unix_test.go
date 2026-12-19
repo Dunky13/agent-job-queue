@@ -5,6 +5,7 @@ package backend
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -39,3 +40,17 @@ func shortTempRoot() string { return "/tmp" }
 
 // ownTestProcess starts a fixture process in a process group of its own.
 func ownTestProcess(cmd *exec.Cmd) { ownProcessGroup(cmd) }
+
+// The tools fixtures run as queued commands.
+const (
+	testTrue  = "/usr/bin/true"
+	testSleep = "/bin/sleep"
+	testEnv   = "/usr/bin/env"
+	testHead  = "/usr/bin/head"
+)
+
+// testProcessState is the ps state of a process: empty when it is gone, Z when it is a zombie.
+func testProcessState(pid int) string {
+	out, _ := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	return strings.TrimSpace(string(out))
+}

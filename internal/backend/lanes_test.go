@@ -182,7 +182,7 @@ func TestRealDaemonBrokenPluginsLeaveDefaultLaneWorking(t *testing.T) {
 	if code, _ := f.lane("acquire", "same", "--owner-pid", strconv.Itoa(os.Getpid())); code != laneExitUsage {
 		t.Fatalf("acquired a disabled colliding lane: %d", code)
 	}
-	unknown := f.launchLane("open", "/usr/bin/true")
+	unknown := f.launchLane("open", testTrue)
 	unknown.wait(t, laneExitUsage)
 	if !strings.Contains(unknown.errors.String(), "available lanes: default") {
 		t.Fatalf("unknown lane message: %q", unknown.errors.String())
@@ -195,7 +195,7 @@ func TestRealDaemonLeaseCLIWaitsOwnersAndStatus(t *testing.T) {
 	f.reloadPlugins()
 	owners := []*exec.Cmd{}
 	for range 2 {
-		owner := exec.Command("/bin/sleep", "60")
+		owner := exec.Command(testSleep, "60")
 		if err := owner.Start(); err != nil {
 			t.Fatal(err)
 		}

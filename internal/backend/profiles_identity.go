@@ -475,7 +475,7 @@ func profileStablePath(value string) string {
 	return strings.Join(entries, string(os.PathListSeparator))
 }
 func errorsOptionalPath(e error) bool {
-	return os.IsNotExist(e) || strings.Contains(e.Error(), "not a directory") || strings.Contains(e.Error(), "file name too long")
+	return os.IsNotExist(e) || strings.Contains(e.Error(), "not a directory") || strings.Contains(e.Error(), "file name too long") || invalidPathError(e)
 }
 func validProfileIdentity(identity Object) bool {
 	for _, key := range []string{"family", "variant", "context"} {

@@ -118,7 +118,7 @@ func TestRealDaemonPreservesRawUnixEnvironmentNames(t *testing.T) {
 	f := daemonAcceptance(t)
 	pair := "NAME-\xff=value-\xfe"
 	f.environment = append(f.environment, pair)
-	output := f.launch("/usr/bin/env").wait(t, 0)
+	output := f.launch(testEnv).wait(t, 0)
 	if !strings.Contains("\n"+output, "\n"+pair+"\n") {
 		t.Fatal("raw Unix environment name/value changed")
 	}

@@ -219,7 +219,7 @@ func TestLeaseSharesLimit(t *testing.T) {
 
 func TestLeaseOwnerDeathReleasesHeldAndDropsQueued(t *testing.T) {
 	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	owner := exec.Command("/bin/sleep", "60")
+	owner := exec.Command(testSleep, "60")
 	if err := owner.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestLaneCommandsRejectDaemonWithoutLanes(t *testing.T) {
 	if code := PluginsMain(g, []string{"reload"}, &stdout, &stderr); code != laneExitRefused {
 		t.Fatalf("plugins reload on an older daemon: %d", code)
 	}
-	code, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "qa", drainWait)
+	code, err := RunInLaneOnDrain(g, []string{testTrue}, "", "qa", drainWait)
 	if err != nil || code != laneExitUsage {
 		t.Fatalf("run --lane on an older daemon: %d %v", code, err)
 	}
@@ -530,7 +530,7 @@ func TestLaneCommandUsageErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, want 2 (%s%s)", args, code, stdout.String(), stderr.String())
 		}
 	}
-	if code, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "missing", drainWait); err != nil || code != laneExitUsage {
+	if code, err := RunInLaneOnDrain(g, []string{testTrue}, "", "missing", drainWait); err != nil || code != laneExitUsage {
 		t.Fatalf("run --lane with an unknown lane: %d %v", code, err)
 	}
 	for _, args := range [][]string{{"run", "--lane"}, {"run", "--lane", "Bad Lane", "--", "true"}} {
@@ -584,7 +584,7 @@ func TestRetiredHandoverOperationsAreUnknown(t *testing.T) {
 // need it, so a cold first sysctl once stalled every submission.
 func TestSlowBootIdentityDoesNotBlockRequests(t *testing.T) {
 	d, _ := laneDaemon(t, 1, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	owner := exec.Command("/bin/sleep", "60")
+	owner := exec.Command(testSleep, "60")
 	if err := owner.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +681,7 @@ func TestServingLeaseAcquireNeedsItsGatheredOwner(t *testing.T) {
 // refuses, names why, keeps every lease held and never calls the resolver.
 func TestOwnerCheckWithUnknownBootRefusesAndKeepsLeasesHeld(t *testing.T) {
 	d, _ := laneDaemon(t, 1, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	owner := exec.Command("/bin/sleep", "60")
+	owner := exec.Command(testSleep, "60")
 	if err := owner.Start(); err != nil {
 		t.Fatal(err)
 	}

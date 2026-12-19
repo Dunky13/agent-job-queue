@@ -83,7 +83,7 @@ func TestDrainUntilFailsClosed(t *testing.T) {
 	if _, _, err := drainUntil(g); err == nil {
 		t.Fatal("followed a symlink")
 	}
-	if _, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "", drainWait); err == nil {
+	if _, err := RunInLaneOnDrain(g, []string{testTrue}, "", "", drainWait); err == nil {
 		t.Fatal("run went ahead on an unsafe drain file")
 	}
 }
@@ -142,7 +142,7 @@ func TestOnDrainArguments(t *testing.T) {
 	}
 	// The shorthand without "run" takes the flag too, and a drain needs no daemon.
 	mustWrite(t, drainPath(g), Object{"until": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)})
-	if code := Main([]string{"--on-drain", "fail", "--", "/usr/bin/true"}); code != drainExitFail {
+	if code := Main([]string{"--on-drain", "fail", "--", testTrue}); code != drainExitFail {
 		t.Errorf("shorthand with --on-drain: exit %d, want %d", code, drainExitFail)
 	}
 	if !commandHelp([]string{"run", "--on-drain", "fail", "--help"}) || !commandHelp([]string{"run", "--on-drain=fail", "-h"}) || commandHelp([]string{"run", "--on-drain", "--help", "sh"}) {
@@ -296,7 +296,7 @@ func TestRealDaemonDrainExpiryReopensIntake(t *testing.T) {
 		t.Fatal("both callers must have run as jobs")
 	}
 	mustWrite(t, drainPath(f.gate), Object{"until": "garbage"})
-	refused := f.launch("/bin/true")
+	refused := f.launch(testTrue)
 	if refused.wait(t, 125); !strings.Contains(refused.errors.String(), "drain") {
 		t.Fatalf("an invalid drain file must fail closed with its cause: %q", refused.errors.String())
 	}
@@ -384,7 +384,7 @@ HOME="$2" "$1" run -- /usr/bin/true > nested.out 2>&1; echo $? > nested.code; ex
 
 func startSleeper(t *testing.T) *exec.Cmd {
 	t.Helper()
-	owner := exec.Command("/bin/sleep", "60")
+	owner := exec.Command(testSleep, "60")
 	if err := owner.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1356,7 +1356,7 @@ func TestWaitCallersStayHeldWhenAStalledCallerKeepsTheSchedulingLock(t *testing.
 	results := make(chan result, 2)
 	call := func() {
 		gate := *g
-		code, err := RunInLaneOnDrain(&gate, []string{"/usr/bin/true"}, "", "", drainWait)
+		code, err := RunInLaneOnDrain(&gate, []string{testTrue}, "", "", drainWait)
 		results <- result{code, err}
 	}
 	go call()
@@ -1413,7 +1413,7 @@ func runWaitCaller(t *testing.T, g *Gate) {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		code, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "", drainWait)
+		code, err := RunInLaneOnDrain(g, []string{testTrue}, "", "", drainWait)
 		if err == nil && code != 0 {
 			err = fmt.Errorf("exit status %d", code)
 		}
@@ -1506,7 +1506,7 @@ func TestWaitCallerHoldsWhenADrainBeginsDuringItsLockWait(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		code, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "", "", drainWait)
+		code, err := RunInLaneOnDrain(g, []string{testTrue}, "", "", drainWait)
 		if err == nil && code != 0 {
 			err = fmt.Errorf("exit status %d", code)
 		}

@@ -56,7 +56,7 @@ func corruptTask(t *testing.T, s *queueStore, id int, task string) queueJob {
 // exitedWorker is the marker of a process group that has already gone.
 func exitedWorker(t *testing.T) Object {
 	t.Helper()
-	command := exec.Command("/usr/bin/true")
+	command := exec.Command(testTrue)
 	ownTestProcess(command)
 	if err := command.Run(); err != nil {
 		t.Fatal(err)
@@ -856,11 +856,7 @@ func TestCorruptedOutcomeRowUsesAReadableResult(t *testing.T) {
 
 func processStopped(t *testing.T, pid int) bool {
 	t.Helper()
-	raw, err := exec.Command("/bin/ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.HasPrefix(strings.TrimSpace(string(raw)), "T")
+	return strings.HasPrefix(testProcessState(pid), "T")
 }
 
 func TestPauseRefusalSendsNoSignal(t *testing.T) {

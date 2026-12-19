@@ -169,8 +169,7 @@ func (f *daemonFixture) freezeForDiagnosis() string {
 	// A dump is complete when its process has exited; a zombie counts as exited.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		state, _ := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(f.daemon.Process.Pid)).Output()
-		if s := strings.TrimSpace(string(state)); s == "" || strings.HasPrefix(s, "Z") {
+		if s := testProcessState(f.daemon.Process.Pid); s == "" || strings.HasPrefix(s, "Z") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -444,7 +443,7 @@ func TestRealDaemonConcurrentSubmittersRemainExclusive(t *testing.T) {
 }
 func TestRealDaemonLargeFinalOutputAndStdinEOF(t *testing.T) {
 	f := daemonAcceptance(t)
-	client := f.launch("/usr/bin/head", "-c", "150000", "/dev/zero")
+	client := f.launch(testHead, "-c", "150000", "/dev/zero")
 	if output := client.wait(t, 0); len(output) != 150000 {
 		t.Fatal("truncated final output", len(output))
 	}
@@ -489,9 +488,7 @@ func TestRealDaemonCancellationRemovesDescendants(t *testing.T) {
 	}
 	client.wait(t, 130)
 	fixtureUntil(t, 4*time.Second, func() bool {
-		cmd := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(child))
-		out, _ := cmd.Output()
-		state := strings.TrimSpace(string(out))
+		state := testProcessState(child)
 		return state == "" || strings.HasPrefix(state, "Z")
 	})
 }

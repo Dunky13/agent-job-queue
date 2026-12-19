@@ -218,3 +218,14 @@ func workerExitCode(cancelled bool, exit int) int {
 	}
 	return exit
 }
+
+// invalidPathError reports that Windows refused text as a path name: a command argument such as a script or a flag is
+// checked as a possible path, and Windows says "invalid name" where Unix says "no such file".
+func invalidPathError(err error) bool {
+	for _, code := range []syscall.Errno{windows.ERROR_INVALID_NAME, windows.ERROR_BAD_PATHNAME, windows.ERROR_FILENAME_EXCED_RANGE, windows.ERROR_DIRECTORY, windows.ERROR_BAD_NETPATH} {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
+}

@@ -184,7 +184,7 @@ func TestQueueEdgeSubmitRetrySurvivesConsumedPayloadAndPausedQueue(t *testing.T)
 	g, s := edgeQueueStore(t)
 	value := strings.Repeat("f", 32)
 	path, _ := g.PayloadPath(value)
-	mustWrite(t, path, Object{"token": value, "argv": []string{"/usr/bin/true"}, "cwd": g.State, "label": "idempotence", "env": Object{}})
+	mustWrite(t, path, Object{"token": value, "argv": []string{testTrue}, "cwd": g.State, "label": "idempotence", "env": Object{}})
 	d := queueDaemon{g: g, store: s}
 	first, err := d.submit(Object{"token": value})
 	if err != nil {
@@ -228,7 +228,7 @@ func TestQueueEdgeLostSubmitResponseRetainsCommittedPayload(t *testing.T) {
 		}
 		return nil, fmt.Errorf("unexpected operation %s", op)
 	}
-	_, err := RunInLaneOnDrain(g, []string{"/usr/bin/true"}, "lost acknowledgement", "", drainWait)
+	_, err := RunInLaneOnDrain(g, []string{testTrue}, "lost acknowledgement", "", drainWait)
 	if !errors.Is(err, lost) {
 		t.Fatalf("submission error=%v", err)
 	}

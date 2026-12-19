@@ -239,3 +239,6 @@ func sweepWorkerGroups() {}
 
 // noteGroupLeader has nothing to record on Unix, where the kernel keeps a group's members.
 func noteGroupLeader(int, any) {}
+
+// invalidPathError is false on Unix, where an argument that is no path fails as missing, not a directory or too long.
+func invalidPathError(error) bool { return false }

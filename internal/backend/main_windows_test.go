@@ -248,3 +248,31 @@ func shortTempRoot() string { return "" }
 
 // ownTestProcess has nothing to do on Windows: a fixture process needs no group of its own.
 func ownTestProcess(*exec.Cmd) {}
+
+// The tools fixtures run as queued commands: the ones Git for Windows ships next to its sh, found on PATH.
+var (
+	testTrue  = lookTool("true")
+	testSleep = lookTool("sleep")
+	testEnv   = lookTool("env")
+	testHead  = lookTool("head")
+)
+
+func lookTool(name string) string {
+	if path, err := exec.LookPath(name); err == nil {
+		return path
+	}
+	return name + "-not-found-on-PATH"
+}
+
+// testProcessState is R while the process runs and empty once it is gone; Windows has no zombie or stopped state to report.
+func testProcessState(pid int) string {
+	process, err := winproc.OpenProcess(pid, 0)
+	if err != nil {
+		return ""
+	}
+	defer process.Close()
+	if !process.Running() {
+		return ""
+	}
+	return "R"
+}

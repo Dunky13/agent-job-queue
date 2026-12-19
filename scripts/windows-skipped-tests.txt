@@ -8,3 +8,9 @@ TestWorkloadIdentityLinkedCheckoutPathsAndToolReplacement	its fixtures are POSIX
 TestWorkloadIdentityOptionalProvenanceAndExplicitGrouping	its fixtures are POSIX sh scripts on a POSIX PATH
 TestControllerRunnerPrivateStdinAndBoundedFailures	its controller fixture runs /bin/sh
 TestSignerReceivesKeyOnStdinNeverArgumentsOrEnvironment	its sign_update fixture is a POSIX sh script
+# shortcut: needs the Windows process model, remove when WP4b lands
+TestRemoteGatewayLifecycleAcceptance	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
+TestRemoteMigrateReadsChoiceAfterAcquiringControlLock	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
+TestRemoteMigrateUsesLatestEnabledChoiceAndRetainsCredentials	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
+TestRemoteConfigureCredentialPreparationDoesNotConsumeLifecycleDeadline	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
+TestRemoteServeEndsWhenItsLifelineCloses	needs the Windows process model (boot identity, lifeline, process ownership), WP4b
