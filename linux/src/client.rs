@@ -220,7 +220,17 @@ impl Client {
 
 /// Parses one status reading strictly: an unknown or missing field is an error, not a guess.
 pub fn parse_status(bytes: &[u8]) -> Result<Snapshot, ClientError> {
-    serde_json::from_slice(bytes).map_err(|e| ClientError::Contract(e.to_string()))
+    let snapshot: Snapshot =
+        serde_json::from_slice(bytes).map_err(|e| ClientError::Contract(e.to_string()))?;
+    // A job id names one row; a second job with the same id would put one widget in two places.
+    let mut seen = std::collections::HashSet::new();
+    if let Some(job) = snapshot.jobs.iter().find(|job| !seen.insert(job.id)) {
+        return Err(ClientError::Contract(format!(
+            "job {} appears twice",
+            job.id
+        )));
+    }
+    Ok(snapshot)
 }
 
 /// Reads a pipe to its end on its own thread, keeping at most the limit and draining the rest so

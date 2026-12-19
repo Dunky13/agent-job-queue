@@ -67,7 +67,8 @@ struct JobRow {
     actions: Vec<ActionButton>,
 }
 
-/// What one Queue row shows, for the tests that check a render against Go's reading.
+/// What one Queue row shows, read from the widget tree, for the tests that check a render against Go's reading.
+#[doc(hidden)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct RowReport {
     pub id: i64,
@@ -94,16 +95,20 @@ pub struct Shell {
     word: gtk::Label,
     counts: gtk::Label,
     groups: Vec<adw::PreferencesGroup>,
+    /// The list box inside each group: rows are sorted in place by Go's order, never detached to reorder.
+    lists: Vec<gtk::ListBox>,
+    ranks: Vec<Rc<RefCell<HashMap<i64, usize>>>>,
     error_page: adw::StatusPage,
     error_banner: adw::Banner,
     rows: RefCell<HashMap<i64, JobRow>>,
-    orders: RefCell<Vec<Vec<i64>>>,
+    sent: Cell<u32>,
     source: Source,
     last: RefCell<Option<Snapshot>>,
     refreshing: Cell<bool>,
     refresh_again: Cell<bool>,
     reads: Cell<u32>,
-    /// A job action is in flight: every action is off until it ends.
+    /// A job action is in flight: a second one is refused until it ends. The buttons stay as they are, so
+    /// the focused one keeps focus.
     busy: Cell<bool>,
     /// The last read failed: the rows shown are the last received, and their actions are off.
     offline: Cell<bool>,
@@ -125,11 +130,16 @@ impl Shell {
         let heading = heading_label();
         let first_setting = Page::SETTINGS[0].title();
         sidebar.set_header_func(move |row, _| {
-            row.set_header(if row.widget_name() == first_setting {
-                Some(&heading)
+            if row.widget_name() == first_setting {
+                row.set_header(Some(&heading));
+                // As a header the label is the last child in the accessible tree; this puts the words
+                // where a screen reader lands on the row.
+                row.update_relation(&[gtk::accessible::Relation::DescribedBy(&[heading
+                    .upcast_ref::<gtk::Accessible>(
+                )])]);
             } else {
-                None::<&gtk::Label>
-            });
+                row.set_header(None::<&gtk::Label>);
+            }
         });
         for page in Page::SETTINGS {
             sidebar.append(&page_row(page));
@@ -191,18 +201,37 @@ impl Shell {
         queue_box.append(&error_banner);
         queue_box.append(&summary);
         queue_box.append(&error_page);
-        let groups: Vec<adw::PreferencesGroup> = GROUPS
-            .iter()
-            .map(|(_, title, note)| {
-                let group = adw::PreferencesGroup::builder()
-                    .title(*title)
-                    .description(*note)
-                    .visible(false)
-                    .build();
-                queue_box.append(&group);
-                group
-            })
-            .collect();
+        let mut groups = Vec::new();
+        let mut lists = Vec::new();
+        let mut ranks = Vec::new();
+        for (_, title, note) in GROUPS {
+            let group = adw::PreferencesGroup::builder()
+                .title(title)
+                .description(note)
+                .visible(false)
+                .build();
+            let list = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .css_classes(["boxed-list"])
+                .build();
+            // Rows keep their place by Go's rank; a reorder is a re-sort, not a removal, so focus stays.
+            let rank: Rc<RefCell<HashMap<i64, usize>>> = Rc::default();
+            let by = rank.clone();
+            list.set_sort_func(move |a, b| {
+                let rank_of = |row: &gtk::ListBoxRow| {
+                    row.widget_name()
+                        .parse::<i64>()
+                        .ok()
+                        .and_then(|id| by.borrow().get(&id).copied())
+                };
+                rank_of(a).cmp(&rank_of(b)).into()
+            });
+            group.add(&list);
+            queue_box.append(&group);
+            groups.push(group);
+            lists.push(list);
+            ranks.push(rank);
+        }
         let queue_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(
@@ -272,10 +301,12 @@ impl Shell {
             word,
             counts,
             groups,
+            lists,
+            ranks,
             error_page,
             error_banner,
             rows: RefCell::default(),
-            orders: RefCell::new(vec![Vec::new(); GROUPS.len()]),
+            sent: Cell::new(0),
             source,
             last: RefCell::new(None),
             refreshing: Cell::new(false),
@@ -331,27 +362,31 @@ impl Shell {
         self.refreshing.get()
     }
 
-    /// The rows as the window holds them, group by group in display order.
+    /// The rows as the window shows them, read from each group's list box in display order.
+    #[doc(hidden)]
     pub fn row_report(&self) -> Vec<RowReport> {
         let rows = self.rows.borrow();
-        let orders = self.orders.borrow();
         let mut report = Vec::new();
-        for (group, order) in orders.iter().enumerate() {
-            for id in order {
-                let row = &rows[id];
-                let parent = row.row.ancestor(adw::PreferencesGroup::static_type());
+        for (group, list) in self.lists.iter().enumerate() {
+            let mut index = 0;
+            while let Some(widget) = list.row_at_index(index) {
+                index += 1;
+                let id: i64 = widget
+                    .widget_name()
+                    .parse()
+                    .expect("a job row is named by its id");
+                let row = &rows[&id];
+                let mut buttons = Vec::new();
+                visible_buttons(widget.upcast_ref(), &mut buttons);
                 report.push(RowReport {
-                    id: *id,
+                    id,
                     title: row.row.title().to_string(),
                     group,
-                    inside_group: parent.as_ref()
+                    inside_group: widget
+                        .ancestor(adw::PreferencesGroup::static_type())
+                        .as_ref()
                         == Some(self.groups[group].upcast_ref::<gtk::Widget>()),
-                    buttons: row
-                        .actions
-                        .iter()
-                        .filter(|entry| entry.button.is_visible())
-                        .filter_map(|entry| entry.button.label().map(|l| l.to_string()))
-                        .collect(),
+                    buttons,
                     cancel_confirm: row.actions[3]
                         .confirm
                         .borrow()
@@ -361,6 +396,11 @@ impl Shell {
             }
         }
         report
+    }
+
+    /// How many job actions this window has sent.
+    pub fn actions_sent(&self) -> u32 {
+        self.sent.get()
     }
 
     /// How many status reads this window has started; a test reads it to see reads coalesce.
@@ -409,9 +449,7 @@ impl Shell {
         set_tone(&self.word, None, queue.tone);
         self.word.set_label(&queue.status_word);
         self.counts.set_label(&queue.active_text);
-        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         let mut rows = self.rows.borrow_mut();
-        let mut orders = self.orders.borrow_mut();
         let wanted: Vec<Vec<&Job>> = GROUPS
             .iter()
             .map(|(list, _, _)| snapshot.jobs.iter().filter(|j| j.list == *list).collect())
@@ -421,9 +459,8 @@ impl Shell {
                 .iter()
                 .position(|jobs| jobs.iter().any(|j| j.id == id))
         };
-        // First every row that is gone, or in another list now, leaves its group; only then does any
-        // group add rows. A row that changes list is the same widget, taken out of one group and put
-        // into the next, so nothing is removed after it was added.
+        // Rows that are gone, or in another list now, leave their list first; every list then adds what
+        // it lacks. Within a list nothing is ever removed to reorder: the sort function moves rows.
         let known: Vec<(i64, usize)> = rows
             .iter()
             .map(|(id, row)| (*id, row.group.get()))
@@ -432,58 +469,39 @@ impl Shell {
             match group_of(id) {
                 None => {
                     if let Some(gone) = rows.remove(&id) {
-                        self.groups[group].remove(&gone.row);
+                        self.lists[group].remove(&gone.row);
                     }
                 }
                 Some(now) if now != group => {
-                    self.groups[group].remove(&rows[&id].row);
-                    rows.get_mut(&id).expect("the row is known").group.set(now);
-                    orders[group].retain(|kept| *kept != id);
+                    // The one case a row is detached: a job that started or finished is in another list now.
+                    // GTK then puts focus on that list, and the keyboard goes on from there.
+                    self.lists[group].remove(&rows[&id].row);
                 }
                 Some(_) => {}
             }
         }
         for (index, jobs) in wanted.iter().enumerate() {
-            let group = &self.groups[index];
-            let ids: Vec<i64> = jobs.iter().map(|job| job.id).collect();
-            // Rows already in this group that no longer lead the list in the same order mean a reorder
-            // (a job moved, or a new finished job came first): the group is rebuilt from the same widgets.
-            let present: Vec<i64> = orders[index]
-                .iter()
-                .copied()
-                .filter(|id| rows.get(id).is_some_and(|r| r.group.get() == index))
-                .collect();
-            let in_order = ids.starts_with(&present);
-            if !in_order {
-                for id in &present {
-                    group.remove(&rows[id].row);
-                }
-            }
-            let placed = if in_order { present.len() } else { 0 };
-            for (position, job) in jobs.iter().enumerate() {
+            let list = &self.lists[index];
+            for job in jobs {
                 let row = rows
                     .entry(job.id)
                     .or_insert_with(|| self.new_row(job, index));
                 self.update_row(row, job);
-                if position >= placed {
-                    group.add(&row.row);
+                if row.row.parent().as_ref() != Some(list.upcast_ref::<gtk::Widget>()) {
+                    list.append(&row.row);
                 }
                 row.group.set(index);
             }
-            orders[index] = ids;
-            group.set_visible(!jobs.is_empty());
+            *self.ranks[index].borrow_mut() = jobs
+                .iter()
+                .enumerate()
+                .map(|(rank, job)| (job.id, rank))
+                .collect();
+            list.invalidate_sort();
+            self.groups[index].set_visible(!jobs.is_empty());
         }
-        drop((rows, orders));
+        drop(rows);
         self.apply_sensitivity();
-        // A rebuilt group puts the same widgets back; focus returns to the one that had it.
-        if let Some(focused) = focus {
-            if gtk::prelude::GtkWindowExt::focus(&self.window).as_ref() != Some(&focused)
-                && focused.is_visible()
-                && focused.root().is_some()
-            {
-                focused.grab_focus();
-            }
-        }
         if let Some(hook) = self.on_reading.borrow().as_ref() {
             hook(self.last.borrow().as_ref(), &snapshot);
         }
@@ -511,6 +529,8 @@ impl Shell {
             .use_markup(false)
             .title_lines(0)
             .build();
+        // The sort function finds the row's rank by this name.
+        row.set_widget_name(&job.id.to_string());
         let word = gtk::Label::builder().valign(gtk::Align::Center).build();
         row.add_suffix(&word);
         let mut actions = Vec::new();
@@ -591,7 +611,7 @@ impl Shell {
     }
 
     fn apply_sensitivity(&self) {
-        let allowed = !self.busy.get() && !self.offline.get();
+        let allowed = !self.offline.get();
         for row in self.rows.borrow().values() {
             for entry in &row.actions {
                 entry.button.set_sensitive(allowed && entry.enabled.get());
@@ -613,7 +633,11 @@ impl Shell {
         confirm: Option<Confirmation>,
         destructive: bool,
     ) {
-        if self.actions_locked() {
+        if self.busy.get() {
+            self.toast("The queue is still applying the last change.");
+            return;
+        }
+        if self.offline.get() {
             return;
         }
         let Some((title, body, decline, accept)) = confirm else {
@@ -645,7 +669,7 @@ impl Shell {
 
     fn send(self: &Rc<Self>, command: &'static str, id: i64) {
         self.busy.set(true);
-        self.apply_sensitivity();
+        self.sent.set(self.sent.get() + 1);
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || match source {
@@ -661,9 +685,22 @@ impl Shell {
                 Err(_) => shell.toast("The action stopped unexpectedly."),
             }
             shell.busy.set(false);
-            shell.apply_sensitivity();
             shell.refresh();
         });
+    }
+}
+
+/// The visible labelled buttons under `widget`, in widget order.
+fn visible_buttons(widget: &gtk::Widget, out: &mut Vec<String>) {
+    if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+        if let (true, Some(label)) = (button.is_visible(), button.label()) {
+            out.push(label.to_string());
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        visible_buttons(&c, out);
+        child = c.next_sibling();
     }
 }
 

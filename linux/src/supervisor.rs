@@ -560,6 +560,7 @@ impl Manager {
                 let _ = self.updates.send_blocking(Update::Error(message));
             }
             Ok(line) => {
+                self.failure = None;
                 self.state.apply(&line);
                 self.publish();
             }
@@ -626,7 +627,8 @@ impl Manager {
             }
             Ok((supervise, stdout)) => {
                 self.generation += 1;
-                self.failure = None;
+                // The failure stays up until the new `supervise` says its first line, so a crash loop is
+                // one failure shown repeatedly and not a failure and a healthy view alternating.
                 self.state = State::default();
                 self.running = Some(supervise);
                 let (generation, outbox) = (self.generation, self.outbox.clone());

@@ -174,30 +174,33 @@ fn main() {
         "and the coalesced requests start exactly one more"
     );
 
-    // 8. While an action is in flight every action is off, and they come back when it ends. The queue fixture
-    // has no enabled action without a confirmation, so this step shows the Mac capture fixture, which does.
+    // 8. While an action is in flight the buttons stay as they are, so the focused one keeps focus, and a
+    // second action is refused. The queue fixture has no enabled action without a confirmation, so this
+    // step shows the Mac capture fixture, which does.
     let with_moves = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../docs/screenshots/native-fixture.json"),
     )
     .expect("capture fixture");
     shell.render(parse_status(&with_moves).expect("the capture fixture parses"));
-    let next = row_buttons(shell.window.upcast_ref())
-        .into_iter()
-        .find(|b| b.label().is_some_and(|l| l == "Run next") && b.is_sensitive())
-        .expect("an enabled Run next in the fixture");
+    let next = button_of(&shell, "Run next", 0);
+    next.grab_focus();
+    let sent = shell.actions_sent();
+    next.emit_clicked();
     next.emit_clicked();
     assert!(shell.actions_locked(), "an action is in flight");
+    assert_eq!(
+        shell.actions_sent() - sent,
+        1,
+        "a second action is refused while one is in flight"
+    );
     assert!(
-        row_buttons(shell.window.upcast_ref())
-            .iter()
-            .all(|b| !b.is_sensitive()),
-        "every row action is off while one runs"
+        next.is_sensitive() && next.has_focus(),
+        "the pressed button keeps focus while its action runs"
     );
     while shell.actions_locked() {
         glib::MainContext::default().iteration(true);
     }
-    assert!(next.is_sensitive(), "the action is back when it ended");
 
     // 9. The Settings heading is a header of the General row, announced as a heading.
     let general = shell.sidebar.row_at_index(3).expect("the General row");
@@ -337,7 +340,8 @@ fn queue_changes(shell: &Rc<Shell>) {
             .all(|r| r.cancel_confirm.is_some())
     );
 
-    // Two running jobs swap places: the group is rebuilt from the same widgets and focus stays on its button.
+    // Two running jobs swap places: the rows are re-sorted in place, so focus stays on the button after the
+    // frame GTK settles it in.
     let mut reordered = started;
     let running: Vec<usize> = reordered["jobs"]
         .as_array()
@@ -354,12 +358,13 @@ fn queue_changes(shell: &Rc<Shell>) {
         .unwrap()
         .swap(running[0], running[1]);
     render_and_check(shell, &reordered, "two running jobs swapped");
+    frames(&shell.window, 3);
     assert!(
         focused.has_focus(),
-        "focus stays on the button whose row moved"
+        "focus stays on the button whose row moved, after the frame"
     );
 
-    // A new job finishes: Finished is newest first, so it leads the list; the other groups keep their focus.
+    // A new job finishes: Finished is newest first, so it leads the list; Running keeps its focus.
     let mut finished = fresh();
     render_and_check(shell, &finished, "the fixture again");
     let kept = button_of(shell, "Cancel", 0);
@@ -370,12 +375,13 @@ fn queue_changes(shell: &Rc<Shell>) {
     let at = job(&finished, "finished");
     finished["jobs"].as_array_mut().unwrap().insert(at, newest);
     render_and_check(shell, &finished, "a new job finished");
+    frames(&shell.window, 3);
     assert!(
         kept.has_focus(),
         "focus in Running survives a new finished job"
     );
 
-    // A new waiting job goes in front of the focused one: the Waiting group is rebuilt and focus comes back.
+    // A new waiting job goes in front of the focused one, and the two then swap: the Waiting list re-sorts.
     let mut waiting = fresh();
     render_and_check(shell, &waiting, "the fixture a third time");
     let start_now = button_of(shell, "Start now", 0);
@@ -386,10 +392,67 @@ fn queue_changes(shell: &Rc<Shell>) {
     earlier["title"] = "Earlier".into();
     waiting["jobs"].as_array_mut().unwrap().insert(at, earlier);
     render_and_check(shell, &waiting, "a waiting job joined in front");
+    frames(&shell.window, 3);
     assert!(
         start_now.has_focus(),
-        "focus returns to the button after its group was rebuilt"
+        "focus stays on the button while the list re-sorts"
     );
+    waiting["jobs"].as_array_mut().unwrap().swap(at, at + 1);
+    render_and_check(shell, &waiting, "two waiting jobs swapped");
+    frames(&shell.window, 3);
+    assert!(
+        start_now.has_focus(),
+        "focus stays on the button through a swap"
+    );
+
+    // The focused row changes list: it is detached, which is the one case focus cannot stay on the button.
+    // GTK puts it on the new list, inside the window, so the keyboard goes on from there and is not lost.
+    let mut moving = fresh();
+    render_and_check(shell, &moving, "the fixture a fourth time");
+    let focused_start = button_of(shell, "Start now", 0);
+    focused_start.grab_focus();
+    let at = job(&moving, "waiting");
+    moving["jobs"][at]["list"] = "running".into();
+    moving["jobs"][at]["state"] = "running".into();
+    render_and_check(shell, &moving, "the focused job started");
+    frames(&shell.window, 3);
+    let landed =
+        gtk::prelude::GtkWindowExt::focus(&shell.window).expect("focus is not lost to nothing");
+    assert!(
+        landed.is::<gtk::ListBox>(),
+        "focus lands on a list, not outside the window: {landed:?}"
+    );
+
+    // Jobs finish: Running to Finished and Waiting to Finished, and a finished job leaves the list.
+    let mut done = fresh();
+    render_and_check(shell, &done, "the fixture a fifth time");
+    for list in ["running", "waiting"] {
+        let at = job(&done, list);
+        done["jobs"][at]["list"] = "finished".into();
+        done["jobs"][at]["state"] = "done".into();
+        done["jobs"][at]["icon"] = "succeeded".into();
+        render_and_check(shell, &done, &format!("a {list} job finished"));
+    }
+    let last = done["jobs"].as_array().unwrap().len() - 1;
+    done["jobs"].as_array_mut().unwrap().remove(last);
+    render_and_check(shell, &done, "a finished job left the list");
+}
+
+fn frames(window: &adw::ApplicationWindow, count: u32) {
+    let painted = Rc::new(std::cell::Cell::new(0_u32));
+    let seen = painted.clone();
+    window.add_tick_callback(move |_, _| {
+        seen.set(seen.get() + 1);
+        if seen.get() >= count {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
+    let context = glib::MainContext::default();
+    while painted.get() < count {
+        context.iteration(true);
+    }
 }
 
 fn pump() {

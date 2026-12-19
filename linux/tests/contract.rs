@@ -115,3 +115,11 @@ fn a_value_outside_a_closed_vocabulary_is_a_visible_contract_error() {
         assert!(error.contains(value), "{path:?}: {error}");
     }
 }
+
+#[test]
+fn two_jobs_with_one_id_are_a_contract_error() {
+    let mut value = fixture("queue.json");
+    let first = value["jobs"][0].clone();
+    value["jobs"].as_array_mut().unwrap().push(first);
+    assert!(parse(&value).unwrap_err().contains("appears twice"));
+}

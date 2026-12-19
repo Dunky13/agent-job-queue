@@ -20,7 +20,7 @@ case "$1" in
   version) cat "$dir/build" ;;
   supervise)
     count=$(wc -l < "$dir/launches" 2>/dev/null || echo 0)
-    echo launched >> "$dir/launches"
+    echo launched $(date +%s%N) >> "$dir/launches"
     echo '{"type":"startup","state":"starting"}'
     if [ "$count" -ge 1 ]; then
       echo '{"type":"startup","state":"ready"}'
@@ -62,11 +62,12 @@ case "$1" in
 esac
 "#;
 
-/// The build check takes a second, as a stalled disk would make it.
-const SLOW_BUILD_CHECK: &str = r#"#!/bin/sh
+/// The build check waits on two FIFOs the test owns: it says it is inside the check, then blocks until the
+/// test releases it. Quit can then be sent at exactly that point.
+const BLOCKED_BUILD_CHECK: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
-  version) sleep 1; cat "$dir/build" ;;
+  version) echo checking > "$dir/at-check"; read go < "$dir/release"; cat "$dir/build" ;;
   supervise) echo launched >> "$dir/launches" ;;
 esac
 "#;
@@ -79,7 +80,7 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("retry", EXIT_THEN_STAY),
     ("quit", EXIT_THEN_STAY),
     ("pending", ALWAYS_EXITS),
-    ("slow", SLOW_BUILD_CHECK),
+    ("slow", BLOCKED_BUILD_CHECK),
 ];
 
 fn scenario(name: &str) -> PathBuf {
@@ -96,6 +97,15 @@ fn scenario(name: &str) -> PathBuf {
         root
     });
     root.join(name)
+}
+
+/// When each launch ran, in nanoseconds, as the stand-in's own clock wrote it.
+fn launch_times(dir: &Path) -> Vec<u128> {
+    std::fs::read_to_string(dir.join("launches"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1)?.parse().ok())
+        .collect()
 }
 
 fn launches(dir: &Path) -> usize {
@@ -186,16 +196,17 @@ fn quiet(update: &Update) -> bool {
 fn an_unexpected_exit_is_told_and_supervise_is_relaunched_after_the_throttle() {
     let throttle = Duration::from_millis(400);
     let run = manager("restart", 0, "0\n", throttle);
-    let first = run.until("the first start", status("Starting…"));
     run.until("the unexpected exit", status(STOPPED_UNEXPECTEDLY));
-    let second = run.until("the relaunch", status("Starting…"));
-    // Measured from the first start; a relaunch scheduled at once would come within milliseconds.
+    run.ready("the relaunch reaching ready");
+    // Measured on the stand-in's own clock at each launch; a relaunch scheduled at once would come within
+    // milliseconds. The slack covers the time from the start being recorded to the script running.
+    let times = launch_times(&run.dir);
+    assert_eq!(times.len(), 2, "two launches: {times:?}");
+    let gap = Duration::from_nanos(u64::try_from(times[1] - times[0]).unwrap());
     assert!(
-        second - first >= throttle - Duration::from_millis(150),
-        "relaunched after {:?}",
-        second - first
+        gap >= throttle - Duration::from_millis(100),
+        "relaunched after {gap:?}"
     );
-    run.until("the relaunch reaching ready", quiet);
     assert_eq!(run.finish(), 2);
 }
 
@@ -255,8 +266,42 @@ fn quit_while_a_relaunch_is_pending_cancels_it() {
 
 #[test]
 fn quit_during_the_build_check_launches_nothing() {
+    // A hang here must not wait for the CI timeout.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(60));
+        eprintln!("quit_during_the_build_check_launches_nothing hung");
+        std::process::exit(2);
+    });
+    let dir = scenario("slow");
+    for name in ["at-check", "release"] {
+        let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(dir.join(name));
+        // SAFETY: path is a valid C string and mkfifo only creates the file.
+        assert_eq!(
+            unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+            0,
+            "mkfifo {name}"
+        );
+    }
     let run = manager("slow", 0, "0\n", Duration::from_secs(600));
-    // The first attempt is inside its one-second build check; Quit arrives there.
+    // Blocks until the stand-in is inside its build check: the manager is mid-attempt.
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(std::fs::File::open(dir.join("at-check")).unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "checking");
+    assert!(run.handle.quit());
+    // Only now does the check finish: the flag, not luck, keeps the launch from happening.
+    std::io::Write::write_all(
+        &mut std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("release"))
+            .unwrap(),
+        b"go\n",
+    )
+    .unwrap();
     assert_eq!(
         run.finish(),
         0,
