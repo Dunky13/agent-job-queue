@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -208,11 +209,18 @@ func TestRealDaemonWorkerSurvivesBundleReplacement(t *testing.T) {
 	f.prepared()
 
 	// The replaced bundle: the old files are gone and a different tree stands at the same path.
-	if err = os.RemoveAll(bundle); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Mkdir(bundle, 0o700); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		// Windows will not delete an image a process runs from; the installer renames it aside (ADR 0015).
+		if err = os.Rename(copied, copied+".old-1"); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err = os.RemoveAll(bundle); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Mkdir(bundle, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err = os.WriteFile(copied, []byte("#!/bin/sh\nexit 99\n"), 0o700); err != nil {
 		t.Fatal(err)
