@@ -127,9 +127,15 @@ try {
   Write-Host 'The app removed the renamed images at launch.'
 } finally {
   if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
-  Get-Process -Name 'agent-heavy', 'agent-remote' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$installDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
-Wait-Until { -not (Get-Process -Name 'agent-heavy', 'agent-remote', 'AgentQueue' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$installDir*" }) } 60 'the installed programs to end'
+# Whatever the app started from the install directory ends with it (its kill-on-close Job Object); a straggler is named.
+function Installed-Processes { @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -like "$installDir*" }) }
+try {
+  Wait-Until { Installed-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; (Installed-Processes).Count -eq 0 } 60 'the installed programs to end'
+} catch {
+  Write-Host "still running: $((Installed-Processes | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }) -join '; ')"
+  throw
+}
 Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
 Assert-That (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $installDir) 'Uninstall left the install directory on PATH.'
 
