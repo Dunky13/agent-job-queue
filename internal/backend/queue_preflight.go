@@ -45,6 +45,9 @@ type queuePre struct {
 	verdicts map[verdictKey]groupVerdict
 	owner    *leaseOwnerResult
 	identity *queueDaemonIdentityResult
+	// frozen is the worker a kill request stopped; killed says the request sent its SIGKILL.
+	frozen *Object
+	killed bool
 }
 
 var errQueueNotGathered = errors.New("The queue could not verify process ownership for this request; try again")
@@ -70,9 +73,12 @@ func (d *queueDaemon) gather(op string, p Object) *queuePre {
 	case "cancel", "kill", "pause-job", "resume-job":
 		if id, valid := integer(p["id"]); valid && id >= 0 {
 			if j, err := d.store.job(id); err == nil && j.worker != nil {
-				verdict := d.verifyOutside(j.worker)
-				if op == "kill" {
-					verdict = d.freezeGroup(j.worker) // verifies again, as every pass does
+				var verdict groupVerdict
+				if op == "kill" && freezeApplies() && killableRow(j) {
+					verdict = d.freeze(j.worker)
+					pre.frozen = &j.worker
+				} else {
+					verdict = d.verifyOutside(j.worker)
 				}
 				pre.verdicts = map[verdictKey]groupVerdict{verdictKeyOf(j): verdict}
 			}
@@ -82,6 +88,12 @@ func (d *queueDaemon) gather(op string, p Object) *queuePre {
 		pre.identity = &queueDaemonIdentityResult{identity, err}
 	}
 	return pre
+}
+
+// killableRow is a job a kill will signal: not a lease, not settled, with a process to stop.
+func killableRow(j queueJob) bool {
+	name, _, err := TaskStatus(j.task)
+	return err == nil && !taskIsLease(j.task) && name != "Done" && (j.phase == "starting" || j.phase == "running")
 }
 
 // workerVerdict is VerifyGroupIdentity for a job's worker, under d.mu.
@@ -155,17 +167,27 @@ func (d *queueDaemon) verifyRows() map[verdictKey]groupVerdict {
 	d.mu.Lock()
 	jobs, err := d.store.unfinishedJobs()
 	var pending []queueJob
+	// A daemon that died after freezing a group for a kill leaves it stopped. A row
+	// adopted after a restart and not paused by the user is continued once, verified.
+	thawAfterAdoption := map[int]bool{}
 	if err == nil {
 		for _, j := range jobs {
 			if d.needsRowVerdict(j) {
 				pending = append(pending, j)
+				if name, _, statusErr := TaskStatus(j.task); statusErr == nil && d.adopted[j.id] && name != "Paused" && freezeApplies() {
+					thawAfterAdoption[j.id] = true
+				}
 			}
 		}
 	}
 	d.mu.Unlock()
 	verdicts := map[verdictKey]groupVerdict{}
 	for _, j := range pending {
-		verdicts[verdictKeyOf(j)] = d.verifyOutside(j.worker)
+		verdict := d.verifyOutside(j.worker)
+		verdicts[verdictKeyOf(j)] = verdict
+		if thawAfterAdoption[j.id] && verdict.owned && verdict.err == nil {
+			d.thaw(j.worker)
+		}
 	}
 	return verdicts
 }
@@ -195,6 +217,9 @@ func (d *queueDaemon) serveControl(op string, p Object) (Object, error) {
 		result, e := d.controlOnce(op, p)
 		d.pre = nil
 		d.mu.Unlock()
+		if pre.frozen != nil && !pre.killed {
+			d.thaw(*pre.frozen) // frozen for a kill that did not come: refused, settled or retried
+		}
 		if !errors.Is(e, errQueueChanged) {
 			return result, e
 		}

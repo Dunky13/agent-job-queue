@@ -555,7 +555,15 @@ func Cleanup(g *Gate, id int) error {
 		sig  syscall.Signal
 		wait time.Duration
 	}{{syscall.SIGTERM, 2 * time.Second}, {syscall.SIGKILL, 4 * time.Second}} {
-		owned, err := VerifyGroupIdentity(marker)
+		verify := func() groupVerdict {
+			owned, err := VerifyGroupIdentity(marker)
+			return groupVerdict{owned, err}
+		}
+		verdict := verify()
+		if step.sig == syscall.SIGKILL {
+			verdict = freezeGroup(pgid, verify)
+		}
+		owned, err := verdict.owned, verdict.err
 		if err != nil {
 			return err
 		}

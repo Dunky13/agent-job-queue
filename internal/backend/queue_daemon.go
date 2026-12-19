@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
-	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/selfexec"
 )
@@ -955,9 +954,10 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	owned, e := d.workerVerdict(j)
 	if sig == syscall.SIGKILL && owned && e == nil && !d.serving {
 		// Serving, the request gathered this before it took d.mu.
-		verdict := d.freezeGroup(j.worker)
+		verdict := d.freeze(j.worker)
 		owned, e = verdict.owned, verdict.err
 	}
+
 	if errors.Is(e, errGroupOwnershipUnverified) {
 		// j can be stale: the worker may have finished and exited since it was read,
 		// leaving a descendant its record does not name. Nothing is signalled either way.
@@ -979,55 +979,25 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	}
 	pgid, _ := integer(j.worker["pgid"])
 	e = signalProcessGroup(pgid, sig)
+	if sig == syscall.SIGKILL && d.pre != nil {
+		d.pre.killed = true // a frozen group that was killed needs no thaw
+	}
 	if errors.Is(e, syscall.ESRCH) {
 		return nil
 	}
 	return e
 }
 
-// freezeGroup stops every member of a verified group so none can fork before the
-// SIGKILL that follows. A leader that has not yet died can otherwise fork one
-// more child as the kill lands; it outlives the leader, and a later verification,
-// which needs a recorded member, would refuse to touch it. Each pass verifies
-// ownership, sends SIGSTOP, and lists the group; the stopped leader keeps the
-// group id alive, so the kill that follows still lands inside a verified window.
-// A failed verification is returned as it is and nothing further is signalled.
-// Windows terminates a Job Object atomically and needs none of this.
-// shortcut: after 16 passes without every member stopped the last verified group is killed anyway.
-func (d *queueDaemon) freezeGroup(marker Object) groupVerdict {
-	verdict := d.verifyOutside(marker)
-	if runtime.GOOS == "windows" {
-		return verdict
-	}
+// freeze is freezeGroup for a worker's group, verified the way the daemon does.
+func (d *queueDaemon) freeze(marker Object) groupVerdict {
 	pgid, _ := integer(marker["pgid"])
-	for range 16 {
-		if verdict.err != nil || !verdict.owned {
-			return verdict
-		}
-		if err := signalProcessGroup(pgid, sigStop); err != nil {
-			return groupVerdict{false, ignoreGone(err)}
-		}
-		states, err := processGroupStates(pgid)
-		if err != nil {
-			return groupVerdict{false, err}
-		}
-		stopped := true
-		for _, member := range states {
-			stopped = stopped && (census.IsZombie(member.State) || strings.HasPrefix(member.State, "T"))
-		}
-		verdict = d.verifyOutside(marker)
-		if stopped {
-			break
-		}
-	}
-	return verdict
+	return freezeGroup(pgid, func() groupVerdict { return d.verifyOutside(marker) })
 }
 
-func ignoreGone(err error) error {
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
-	}
-	return err
+// thaw continues a group a request froze and then did not kill.
+func (d *queueDaemon) thaw(marker Object) {
+	pgid, _ := integer(marker["pgid"])
+	thawGroup(pgid, func() groupVerdict { return d.verifyOutside(marker) })
 }
 func (d *queueDaemon) tick() error {
 	sweepWorkerGroups()
