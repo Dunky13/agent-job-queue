@@ -202,8 +202,17 @@ impl Client {
     /// The build of the `agent-heavy` on disk; 0 is an untracked build.
     pub fn build_on_disk(&self) -> Result<u32, ClientError> {
         let out = self.run(&Command::build())?;
-        crate::buildinfo::parse(String::from_utf8_lossy(&out).trim())
-            .ok_or_else(|| ClientError::Contract("version --build did not print a number".into()))
+        let text = String::from_utf8_lossy(&out);
+        let text = text.trim();
+        // An untracked controller prints 0, which is a build too: it never compares.
+        if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+            text.parse()
+                .map_err(|_| ClientError::Contract("version --build is out of range".into()))
+        } else {
+            Err(ClientError::Contract(
+                "version --build did not print a number".into(),
+            ))
+        }
     }
 }
 

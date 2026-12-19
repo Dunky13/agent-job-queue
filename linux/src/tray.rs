@@ -12,6 +12,8 @@ use ksni::{Category, Status, Tray};
 pub enum Event {
     OpenWindow,
     Settings,
+    Retry,
+    StopWaiting,
     Quit,
 }
 
@@ -26,6 +28,11 @@ pub struct Summary {
     pub active_text: String,
     /// Running jobs first, then waiting ones: "<title> · <status word>".
     pub jobs: Vec<String>,
+    /// The helper supervisor's startup line ("Starting…" or the failure), from its status channel.
+    pub startup: Option<String>,
+    /// A failed start offers **Retry**; a helper that is finishing offers **Stop waiting**.
+    pub can_retry: bool,
+    pub can_stop_waiting: bool,
 }
 
 impl Summary {
@@ -40,6 +47,7 @@ impl Summary {
                 .take(TOP_JOBS)
                 .map(|job| format!("{} · {}", job.title, job.status_word))
                 .collect(),
+            ..Self::default()
         }
     }
 }
@@ -119,6 +127,17 @@ impl Tray for AgentTray {
             .into()
         };
         let mut items = Vec::new();
+        if let Some(startup) = &self.summary.startup {
+            items.push(label(startup));
+            if self.summary.can_retry {
+                items.push(action("Retry", Event::Retry));
+            }
+            items.push(MenuItem::Separator);
+        }
+        if self.summary.can_stop_waiting {
+            items.push(action("Stop waiting", Event::StopWaiting));
+            items.push(MenuItem::Separator);
+        }
         if !self.summary.status_word.is_empty() {
             items.push(label(&format!(
                 "{} · {}",

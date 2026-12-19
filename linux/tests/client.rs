@@ -113,7 +113,7 @@ fn output_past_two_megabytes_is_refused() {
 #[test]
 fn the_build_on_disk_is_a_positive_number() {
     assert_eq!(controller("build").build_on_disk().unwrap(), 412);
-    assert!(controller("nobuild").build_on_disk().is_err());
+    assert_eq!(controller("nobuild").build_on_disk().unwrap(), 0);
 }
 
 #[test]
