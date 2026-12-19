@@ -247,7 +247,7 @@ func TestTokensGoldenOutputs(t *testing.T) {
 		`<Style x:Key="AqTonePositiveText" TargetType="TextBlock">`,
 		`<Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />`,
 		`<Style x:Key="AqDestructiveButtonStyle" TargetType="Button"`,
-		`<SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorButtonFaceColor}" />`,
+		`<Setter Property="Background" Value="{ThemeResource AqDestructiveFillBrush}" />`,
 	} {
 		if !strings.Contains(string(files["windows/AgentQueue/Themes/Tokens.xaml"]), want) {
 			t.Errorf("Tokens.xaml lacks %q", want)
