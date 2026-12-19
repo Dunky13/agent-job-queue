@@ -454,6 +454,7 @@ func signalProcessGroup(pgid int, signal syscall.Signal) error {
 		return nil
 	case syscall.SIGKILL:
 		defer group.put()
+		fmt.Fprintf(os.Stderr, "agent-heavy: terminating the Job Object of queue job group %d\n", pgid)
 		return group.job.Terminate()
 	case syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT:
 		heldGroups.Lock()
@@ -473,6 +474,7 @@ func signalProcessGroup(pgid int, signal syscall.Signal) error {
 				group.put()
 			}()
 			if err := sendCtrlBreak(pgid); err != nil || !group.job.WaitEmpty(cancelGrace) {
+				fmt.Fprintf(os.Stderr, "agent-heavy: terminating the Job Object of queue job group %d after its interrupt (%v)\n", pgid, err)
 				_ = group.job.Terminate()
 			}
 		}()

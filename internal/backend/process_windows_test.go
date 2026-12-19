@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,6 +131,8 @@ func newWinQueue(t *testing.T, standard bool) *winQueue {
 	environment["AGENT_HEAVY_STATE"] = g.State
 	environment["AGENT_HEAVY_LEGACY_SLOT"] = g.Slot
 	g.ControlEnv = environment
+	// The app fixtures write their helpers' output here; a failure prints it.
+	environment[helperLogVariable] = filepath.Join(root, "helpers.log")
 	log, err := os.Create(filepath.Join(root, "daemon.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -192,6 +193,8 @@ func (q *winQueue) close() {
 			body, _ = os.ReadFile(filepath.Join(q.gate.State, "logs", entry.Name()))
 			q.t.Logf("output of job %s:\n%s", entry.Name(), body)
 		}
+		helpers, _ := os.ReadFile(filepath.Join(q.root, "helpers.log"))
+		q.t.Logf("helpers' output (daemon or supervise, started by the app fixture):\n%s", helpers)
 		entries, _ := os.ReadDir(q.gate.Jobs)
 		for _, entry := range entries {
 			body, _ = os.ReadFile(filepath.Join(q.gate.Jobs, entry.Name()))
@@ -474,7 +477,7 @@ func TestWindowsQueueDaemonInAJobWithoutBreakawayStartsTracksAndCancelsAWorker(t
 func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
 	q := newWinQueue(t, false)
 	app := exec.Command(q.exe, "fixture-app", q.exe)
-	app.Env = append(slices.Clone(q.environment), "QUEUE_APP_DAEMON_LOG="+q.log.Name())
+	app.Env = q.environment
 	out, err := app.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -496,10 +499,13 @@ func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
 	q.hold()
 	pid := q.waitStarted()
 	id := q.onlyTask()
+	watch := q.watchJob(id, pid)
+	watch.report("before the app was killed")
 	if err = app.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	winUntil(t, 20*time.Second, "the helper ending with the app", func() bool { return !pidRunning(daemonPID) })
+	watch.report("after the helper ended")
 	if !pidRunning(pid) {
 		t.Fatalf("the queue job died with the app (its command ended with %s)", exitStatusOf(pid))
 	}
@@ -961,5 +967,101 @@ func TestWindowsQueuedProgramOutputReachesTheJobLog(t *testing.T) {
 				t.Errorf("the output did not land after the existing log: %q", body)
 			}
 		})
+	}
+}
+
+var procIsProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
+
+// helperLogVariable names the file the app fixtures give their helper as its output.
+const helperLogVariable = "QUEUE_TEST_HELPER_LOG"
+
+// helperOutput opens the file that collects a fixture's helper output, or nil when there is none.
+func helperOutput() *os.File {
+	path := os.Getenv(helperLogVariable)
+	if path == "" {
+		return nil
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil
+	}
+	return file
+}
+
+// jobWatch holds handles to a queue job's worker and command before the app is killed, so that a death
+// can be explained afterwards by exit status and Job Object membership, which a gone process no longer shows.
+type jobWatch struct {
+	t       *testing.T
+	names   []string
+	handles []windows.Handle
+	job     *winproc.Job
+}
+
+// watchJob opens the worker the receipt names and the command by PID. A failure to open one is logged and
+// the watch goes on with the rest: it only explains, it never decides a test.
+func (q *winQueue) watchJob(id, commandPID int) *jobWatch {
+	q.t.Helper()
+	w := &jobWatch{t: q.t}
+	workerPID := 0
+	if receipt, err := q.gate.Receipt(id); err == nil && receipt != nil {
+		workerPID, _ = integer(receipt["pid"])
+	}
+	for name, pid := range map[string]int{"worker": workerPID, "command": commandPID} {
+		if pid <= 0 {
+			q.t.Logf("jobWatch: no %s pid", name)
+			continue
+		}
+		handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, uint32(pid))
+		if err != nil {
+			q.t.Logf("jobWatch: cannot open the %s %d: %v", name, pid, err)
+			continue
+		}
+		w.names = append(w.names, fmt.Sprintf("%s %d", name, pid))
+		w.handles = append(w.handles, handle)
+	}
+	if workerPID > 0 {
+		if birth, err := winproc.Birth(workerPID); err == nil {
+			identity := winproc.Identity{PID: workerPID, Birth: birth}
+			if name, nameErr := identity.JobName(); nameErr == nil {
+				w.job, _ = winproc.OpenWorkerJob(name)
+			}
+		}
+	}
+	q.t.Cleanup(w.close)
+	return w
+}
+
+func (w *jobWatch) close() {
+	for _, handle := range w.handles {
+		_ = windows.CloseHandle(handle)
+	}
+	if w.job != nil {
+		w.job.Close()
+		w.job = nil
+	}
+}
+
+// report logs, for each watched process, whether it runs, its exit status and whether any Job Object holds it,
+// and the members of the worker's Job Object. An exit status of 137 is agent-heavy terminating the Job Object,
+// 0xC000013A is a console control event ending the process, and 1 is the test's own kill.
+func (w *jobWatch) report(when string) {
+	w.t.Helper()
+	for i, handle := range w.handles {
+		running := false
+		if event, err := windows.WaitForSingleObject(handle, 0); err == nil {
+			running = event == uint32(windows.WAIT_TIMEOUT)
+		}
+		var code uint32
+		codeErr := windows.GetExitCodeProcess(handle, &code)
+		var inJob int32
+		var jobErr error
+		if r, _, err := procIsProcessInJob.Call(uintptr(handle), 0, uintptr(unsafe.Pointer(&inJob))); r == 0 {
+			jobErr = err
+		}
+		w.t.Logf("%s, %s: running=%v exit=0x%X (%v) inJob=%v (%v)", when, w.names[i], running, code, codeErr, inJob != 0, jobErr)
+	}
+	if w.job != nil {
+		pids, err := w.job.PIDs()
+		w.t.Logf("%s, worker Job Object members: %v (%v)", when, pids, err)
 	}
 }

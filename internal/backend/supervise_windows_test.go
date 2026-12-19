@@ -28,6 +28,9 @@ func fixtureSupervisingApp(exe string) int {
 	}
 	supervise := exec.Command(exe, "supervise")
 	supervise.Stdout, supervise.Stderr = io.Discard, os.Stderr
+	if output := helperOutput(); output != nil {
+		supervise.Stderr = output // its daemon's output and its own errors, for a failure to print
+	}
 	if _, err := supervise.StdinPipe(); err != nil {
 		fmt.Println("app error", err)
 		return 1
@@ -196,6 +199,8 @@ func TestWindowsKillingTheAppEndsEveryHelperWhileJobsKeepRunning(t *testing.T) {
 	q.hold()
 	pid := q.waitStarted()
 	id := q.onlyTask()
+	watch := q.watchJob(id, pid)
+	watch.report("before the app was killed")
 	if err = app.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -203,6 +208,7 @@ func TestWindowsKillingTheAppEndsEveryHelperWhileJobsKeepRunning(t *testing.T) {
 		_, snapshotErr := q.gate.Snapshot()
 		return !pidRunning(supervisePID) && snapshotErr != nil && daemonLockFree(q.gate)
 	})
+	watch.report("after the helpers ended")
 	if !pidRunning(pid) {
 		t.Fatal("the queue job died with the app")
 	}

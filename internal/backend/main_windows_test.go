@@ -146,16 +146,13 @@ func fixtureApp(exe string) int {
 		return 1
 	}
 	daemon := exec.Command(exe, "daemon")
+	if output := helperOutput(); output != nil {
+		daemon.Stdout, daemon.Stderr = output, output
+	}
 	parent, err := lifeline.Attach(daemon)
 	if err != nil {
 		fmt.Println("app error", err)
 		return 1
-	}
-	// The daemon's output goes where the test asks, so a failure can say what the daemon saw, as a real helper's log does.
-	if path := os.Getenv("QUEUE_APP_DAEMON_LOG"); path != "" {
-		if log, openErr := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); openErr == nil {
-			daemon.Stdout, daemon.Stderr = log, log
-		}
 	}
 	if err = daemon.Start(); err != nil {
 		fmt.Println("app error", err)
