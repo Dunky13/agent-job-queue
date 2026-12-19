@@ -90,8 +90,9 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     # A queue job that must outlive the app.
     $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
     Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job never started'
+    # The queue lists a job as running when it admits it; its command follows.
+    Wait-Until { Get-Process ping -ErrorAction SilentlyContinue } 60 'the queue job has no running command'
     $ping = @(Get-Process ping -ErrorAction SilentlyContinue)
-    Assert-That ($ping.Count -ge 1) 'the queue job has no running command.'
 
     # The helpers are supervise's children as they stand right before the app ends (a restart may have replaced one).
     if ($AppEndsItself) {

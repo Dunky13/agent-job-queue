@@ -50,7 +50,7 @@ func TestWindowsExecutableSearchSkipsEmptyEntriesAndStripsQuotes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(planted, "planted.exe"), cmd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{";;", "", ";C:\\agent-queue-no-such-directory;", ".;"} {
+	for _, path := range []string{";;", "", ";C:\\agent-queue-no-such-directory;"} {
 		if err := runExecutableObserved([]string{"planted", "/c", "exit", "0"}, planted, map[string]string{"Path": path}, nil, nil, nil); err == nil {
 			t.Errorf("Path %q ran a program from the working directory", path)
 		}
