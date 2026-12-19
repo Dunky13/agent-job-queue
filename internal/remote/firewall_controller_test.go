@@ -1,19 +1,22 @@
 package remote
 
 import (
+	"context"
 	"errors"
-	"os"
 	"testing"
+	"time"
 )
 
 type recordingFirewall struct {
 	ensureErr, removeErr error
 	ensures              []bool // the prompt argument of each call
 	ports                []int
-	removes              int
+	removes              []bool // the prompt argument of each call
+	delay                time.Duration
 }
 
 func (f *recordingFirewall) ensure(_ string, port int, prompt bool) error {
+	time.Sleep(f.delay)
 	f.ensures = append(f.ensures, prompt)
 	f.ports = append(f.ports, port)
 	if f.ensureErr != nil && (prompt || !errors.Is(f.ensureErr, errFirewallDeclined)) {
@@ -22,7 +25,14 @@ func (f *recordingFirewall) ensure(_ string, port int, prompt bool) error {
 	return nil
 }
 
-func (f *recordingFirewall) remove() error { f.removes++; return f.removeErr }
+func (f *recordingFirewall) remove(prompt bool) error {
+	time.Sleep(f.delay)
+	f.removes = append(f.removes, prompt)
+	if f.removeErr != nil && (prompt || !errors.Is(f.removeErr, errFirewallRemovalDeclined)) {
+		return f.removeErr
+	}
+	return nil
+}
 
 func enabledOf(t *testing.T, c *controller) bool {
 	t.Helper()
@@ -80,8 +90,8 @@ func TestDeclinedFirewallPromptDuringConfigureLeavesPhoneAccessOff(t *testing.T)
 
 func TestDisableRemovesTheRuleOnce(t *testing.T) {
 	c, f := firewallController(t, true)
-	if err := c.disable(); err != nil || f.removes != 1 || enabledOf(t, c) {
-		t.Fatalf("disable: %v, %d removals", err, f.removes)
+	if err := c.disable(); err != nil || len(f.removes) != 1 || !f.removes[0] || enabledOf(t, c) {
+		t.Fatalf("disable: %v, removals %v", err, f.removes)
 	}
 	f.removeErr = errFirewallRemovalDeclined
 	if err := c.disable(); !errors.Is(err, errFirewallRemovalDeclined) || enabledOf(t, c) {
@@ -89,30 +99,97 @@ func TestDisableRemovesTheRuleOnce(t *testing.T) {
 	}
 }
 
-// An update's migration never prompts: it turns phone access off and records why.
+func recordedReason(t *testing.T, c *controller) string {
+	t.Helper()
+	var failure map[string]any
+	if err := readPrivate(c.p.errorFile, &failure); err != nil {
+		return ""
+	}
+	return failure["error"].(string)
+}
+
+// An update's migration never prompts and never fails: it turns phone access off and records why.
 func TestMigrationNeverPromptsForTheFirewall(t *testing.T) {
+	for name, cause := range map[string]error{
+		"needs a change": errFirewallNeedsChange,
+		"unreadable":     errors.New("PowerShell is restricted"),
+		"a Block rule":   errors.New("Windows Firewall has a Block rule"),
+	} {
+		c, f := firewallController(t, true)
+		c.installMigration = true
+		f.ensureErr = cause
+		if err := c.migrate(); err != nil {
+			t.Fatalf("%s: the update failed: %v", name, err)
+		}
+		if len(f.ensures) != 1 || f.ensures[0] || enabledOf(t, c) || recordedReason(t, c) != cause.Error() {
+			t.Fatalf("%s: prompts %v, enabled %v, reason %q", name, f.ensures, enabledOf(t, c), recordedReason(t, c))
+		}
+	}
+	// An update with the rule already right turns nothing off.
 	c, f := firewallController(t, true)
 	c.installMigration = true
-	f.ensureErr = errFirewallNeedsChange
+	if err := c.migrate(); err != nil || !enabledOf(t, c) || recordedReason(t, c) != "" {
+		t.Fatalf("a migration with a correct rule: %v %q", err, recordedReason(t, c))
+	}
+	_ = f
+}
+
+// Phone access that is already off is not asked about its rule during an update, and the reason an
+// earlier update recorded survives.
+func TestMigrationOfDisabledPhoneAccessNeverPromptsAndKeepsTheReason(t *testing.T) {
+	c, f := firewallController(t, false)
+	c.installMigration = true
+	if err := writePrivate(c.p.errorFile, map[string]any{"error": errFirewallNeedsChange.Error()}); err != nil {
+		t.Fatal(err)
+	}
+	f.removeErr = errFirewallLeftover
 	if err := c.migrate(); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.ensures) != 1 || f.ensures[0] || enabledOf(t, c) {
-		t.Fatalf("migrate: prompts %v, enabled %v", f.ensures, enabledOf(t, c))
+	if len(f.removes) != 1 || f.removes[0] || recordedReason(t, c) != errFirewallNeedsChange.Error() {
+		t.Fatalf("removals %v, reason %q", f.removes, recordedReason(t, c))
 	}
-	var failure map[string]any
-	if err := readPrivate(c.p.errorFile, &failure); err != nil || failure["error"] != errFirewallNeedsChange.Error() {
-		t.Fatalf("the reason was not recorded: %v %v", failure, err)
-	}
-	// An update with the rule already right turns nothing off.
-	c, f = firewallController(t, true)
+	// With nothing recorded yet, a leftover rule is recorded.
+	c, f = firewallController(t, false)
 	c.installMigration = true
-	if err := c.migrate(); err != nil || !enabledOf(t, c) {
-		t.Fatalf("a migration with a correct rule: %v", err)
+	f.removeErr = errFirewallLeftover
+	if err := c.migrate(); err != nil || recordedReason(t, c) != errFirewallLeftover.Error() {
+		t.Fatalf("%v %q", err, recordedReason(t, c))
 	}
-	if _, err := os.Stat(c.p.errorFile); err == nil {
-		var failure map[string]any
-		_ = readPrivate(c.p.errorFile, &failure)
-		t.Fatalf("a stale error: %v", failure)
+	// And with nothing wrong, the reason of an earlier update is still not erased by this one.
+	c, f = firewallController(t, false)
+	c.installMigration = true
+	if err := writePrivate(c.p.errorFile, map[string]any{"error": "earlier reason"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.migrate(); err != nil || recordedReason(t, c) != "earlier reason" || len(f.removes) != 1 || f.removes[0] {
+		t.Fatalf("%v %q %v", err, recordedReason(t, c), f.removes)
+	}
+}
+
+// The answer to an administrator prompt is the user's time: it is added to the lifecycle's deadline
+// instead of being spent from it.
+func TestFirewallPromptTimeDoesNotUseTheLifecycleDeadline(t *testing.T) {
+	c, f := firewallController(t, false)
+	c.ctx, c.release = context.WithTimeout(context.Background(), 150*time.Millisecond)
+	f.delay = 400 * time.Millisecond
+	if err := c.enable(); err != nil {
+		t.Fatal(err)
+	}
+	if c.ctx.Err() != nil {
+		t.Fatalf("the prompt used up the command's deadline: %v", c.ctx.Err())
+	}
+	c.release()
+}
+
+func TestPublicNetworkIsReportedAsThePhoneAccessError(t *testing.T) {
+	c, _ := firewallController(t, false)
+	c.lanCategory = categoryOther
+	if err := c.enable(); err != nil || !enabledOf(t, c) || recordedReason(t, c) != publicNetworkNotice {
+		t.Fatalf("%v %q", err, recordedReason(t, c))
+	}
+	status, err := c.status()
+	if err != nil || status["error"] != publicNetworkNotice {
+		t.Fatalf("status: %v %v", status["error"], err)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -45,10 +44,9 @@ func virtualInterface(entry net.Interface) bool {
 
 // interfaceCategories is the network category of each connected interface, from PowerShell's
 // connection profiles. Failing to read it only loses the ranking.
-func interfaceCategories() map[int]networkCategory {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	output, err := powershellOutput(ctx, `Get-NetConnectionProfile | ForEach-Object { [string]$_.InterfaceIndex + '=' + [string]$_.NetworkCategory }`)
+func interfaceCategories(ctx context.Context) map[int]networkCategory {
+	output, err := powershellOutput(ctx, `$env:PSModulePath = Join-Path $PSHOME 'Modules'
+NetConnection\Get-NetConnectionProfile | ForEach-Object { [string]$_.InterfaceIndex + '=' + [string]$_.NetworkCategory }`)
 	if err != nil {
 		return nil
 	}

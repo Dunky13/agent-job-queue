@@ -2,8 +2,11 @@
 
 package remote
 
-import "net"
+import (
+	"context"
+	"net"
+)
 
 func virtualInterface(net.Interface) bool { return false }
 
-func interfaceCategories() map[int]networkCategory { return nil }
+func interfaceCategories(context.Context) map[int]networkCategory { return nil }

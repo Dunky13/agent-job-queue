@@ -2,4 +2,4 @@
 
 package remote
 
-func (c *controller) hostFirewallNotice(int) string { return "" }
+func (c *controller) hostFirewallNotice(*Settings) string { return "" }

@@ -70,8 +70,6 @@ func powershellPath() (string, error) {
 
 const powershellRestricted = "Windows PowerShell could not manage the firewall (it may be restricted by AppLocker or Constrained Language mode)"
 
-// powershellOutput runs a script without elevation and returns its output; any failure is an
-// error, so an unreadable firewall is never mistaken for an empty one.
 var clixmlError = regexp.MustCompile(`<S S="Error">([^<]*)</S>`)
 
 // powershellCommand runs PowerShell under a copy of this process's token whose default DACL lets
@@ -94,7 +92,12 @@ func powershellCommand(ctx context.Context, program string, arguments []string) 
 		duplicate.Close()
 		return nil, nil, err
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + user.User.Sid.String() + ")")
+	// Administrators are in the default only for an elevated token, which they already control.
+	admins := ""
+	if own.IsElevated() {
+		admins = "(A;;GA;;;BA)"
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)" + admins + "(A;;GA;;;" + user.User.Sid.String() + ")")
 	if err != nil {
 		duplicate.Close()
 		return nil, nil, err
@@ -126,33 +129,33 @@ func powershellCommand(ctx context.Context, program string, arguments []string) 
 		return nil, nil, err
 	}
 	cmd := exec.CommandContext(ctx, program, arguments...)
+	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(duplicate)}
 	return cmd, func() { duplicate.Close() }, nil
 }
 
-// withStderr adds what PowerShell said to a failed exit, so the cause is not just a status.
-func withStderr(err error) error {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-		text := string(exit.Stderr)
-		// PowerShell wraps errors in CLIXML when it has no console; keep just their text.
-		if lines := clixmlError.FindAllStringSubmatch(text, -1); len(lines) > 0 {
-			var plain []string
-			for _, line := range lines {
-				plain = append(plain, line[1])
-			}
-			text = strings.NewReplacer("_x000D__x000A_", " ", "&lt;", "<", "&gt;", ">", "&amp;", "&", "&apos;", "'", "&quot;", `"`).Replace(strings.Join(plain, ""))
+// plainStderr is what PowerShell wrote to stderr, with the CLIXML wrapper it uses when it has no
+// console reduced to the error text, and bounded.
+func plainStderr(text string) string {
+	if lines := clixmlError.FindAllStringSubmatch(text, -1); len(lines) > 0 {
+		var plain []string
+		for _, line := range lines {
+			plain = append(plain, line[1])
 		}
-		if len(text) > 2000 {
-			text = text[:2000]
-		}
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(text))
+		text = strings.NewReplacer("_x000D__x000A_", " ", "&lt;", "<", "&gt;", ">", "&amp;", "&", "&apos;", "'", "&quot;", `"`).Replace(strings.Join(plain, ""))
 	}
-	return err
+	text = strings.TrimSpace(text)
+	if len(text) > 2000 {
+		text = text[:2000]
+	}
+	return text
 }
 
+// powershellOutput runs a script without elevation and returns its output; any failure is an
+// error, so an unreadable firewall is never mistaken for an empty one. It has a budget of its own,
+// since it may follow a prompt that the lifecycle's deadline must not include.
 func powershellOutput(ctx context.Context, script string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	program, err := powershellPath()
 	if err != nil {
@@ -163,32 +166,64 @@ func powershellOutput(ctx context.Context, script string) ([]byte, error) {
 		return nil, err
 	}
 	defer closeToken()
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", powershellRestricted, withStderr(err))
+	// The cap is enforced while reading, so a runaway script cannot fill memory first.
+	output := &boundedBuffer{limit: 1 << 20}
+	cmd.Stdout = output
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if message := describeExit(uint32(exit.ExitCode())); message != "" {
+				return nil, errors.New(message + ": " + plainStderr(stderr.String()))
+			}
+			err = fmt.Errorf("%w: %s", err, plainStderr(stderr.String()))
+		}
+		return nil, fmt.Errorf("%s: %w", powershellRestricted, err)
 	}
-	if len(output) > 1<<20 {
-		return nil, errors.New("Windows Firewall reported too many rules")
+	return output.Bytes(), nil
+}
+
+// describeExit explains an exit code of the scripts' own, or is empty for any other.
+func describeExit(code uint32) string {
+	switch code {
+	case exitRestricted:
+		return powershellRestricted + ": its language mode is restricted"
+	case exitModuleLoad:
+		return "Windows PowerShell could not load its NetSecurity module from the system directory"
+	case exitCmdlet:
+		return "Windows Firewall refused the change"
 	}
-	return output, nil
+	return ""
 }
 
 func powershellElevated(ctx context.Context, owner windows.Handle, script string) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute) // time to answer the prompt
-	defer cancel()
+	// The prompt is the user's time: it must not be cut short by the lifecycle's deadline, and the
+	// run after it has a budget of its own.
+	ctx = context.WithoutCancel(ctx)
 	program, err := powershellPath()
 	if err != nil {
 		return err
 	}
 	arguments := powershellArguments(script)
 	if windows.GetCurrentProcessToken().IsElevated() {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
 		cmd, closeToken, err := powershellCommand(ctx, program, arguments)
 		if err != nil {
 			return err
 		}
 		defer closeToken()
-		if _, err := cmd.Output(); err != nil {
-			return fmt.Errorf("%s: %w", powershellRestricted, withStderr(err))
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				if message := describeExit(uint32(exit.ExitCode())); message != "" {
+					return errors.New(message + ": " + plainStderr(stderr.String()))
+				}
+			}
+			return fmt.Errorf("%s: %w: %s", powershellRestricted, err, plainStderr(stderr.String()))
 		}
 		return nil
 	}
@@ -220,6 +255,12 @@ var shellExecuteEx = windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecu
 // runAs shows the one UAC prompt, over the owner window when there is one, and waits for the
 // elevated program to finish or the context to end.
 func runAs(ctx context.Context, owner windows.Handle, program, parameters string) error {
+	// ShellExecuteEx wants COM initialized on its thread, and shows the prompt from it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED|windows.COINIT_DISABLE_OLE1DDE); err == nil {
+		defer windows.CoUninitialize()
+	}
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
@@ -239,6 +280,9 @@ func runAs(ctx context.Context, owner windows.Handle, program, parameters string
 		return fmt.Errorf("Cannot ask for administrator rights: %w", callErr)
 	}
 	defer windows.CloseHandle(info.process)
+	// The prompt is answered; what runs after it has its own budget.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	for {
 		event, err := windows.WaitForSingleObject(info.process, 200)
 		if err != nil {
@@ -252,7 +296,13 @@ func runAs(ctx context.Context, owner windows.Handle, program, parameters string
 		}
 	}
 	var code uint32
-	if err := windows.GetExitCodeProcess(info.process, &code); err != nil || code != 0 {
+	if err := windows.GetExitCodeProcess(info.process, &code); err != nil {
+		return fmt.Errorf("Cannot tell whether the firewall change worked: %w", err)
+	}
+	if code != 0 {
+		if message := describeExit(code); message != "" {
+			return errors.New(message)
+		}
 		return fmt.Errorf("The firewall change failed with exit code %d", code)
 	}
 	return nil

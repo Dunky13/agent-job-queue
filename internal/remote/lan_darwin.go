@@ -2,9 +2,12 @@
 
 package remote
 
-import "net"
+import (
+	"context"
+	"net"
+)
 
 // macOS finds its address with its own tools, so these are never asked.
 func virtualInterface(net.Interface) bool { return false }
 
-func interfaceCategories() map[int]networkCategory { return nil }
+func interfaceCategories(context.Context) map[int]networkCategory { return nil }

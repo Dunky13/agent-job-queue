@@ -3,6 +3,7 @@
 package remote
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,4 +15,4 @@ func virtualInterface(entry net.Interface) bool {
 	return err != nil
 }
 
-func interfaceCategories() map[int]networkCategory { return nil }
+func interfaceCategories(context.Context) map[int]networkCategory { return nil }

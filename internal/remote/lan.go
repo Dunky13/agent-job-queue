@@ -1,12 +1,17 @@
 package remote
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
 	"slices"
 	"strings"
 )
+
+// publicNetworkNotice is what a Windows computer on a Public network is told: the firewall rule
+// opens private networks only.
+const publicNetworkNotice = "Phone access needs a Private network, but this computer's network is Public, so Windows Firewall will not let phones in. In Settings, Network & internet, open the network's properties, set its network profile to Private, then turn phone access on again"
 
 // networkCategory ranks an interface by the network the system says it is on. Windows knows
 // which networks are Private, the only ones the firewall rule opens; elsewhere it is unknown.
@@ -27,30 +32,37 @@ type lanInterface struct {
 	addresses             []net.IP
 }
 
-// usable is an interface a phone on the same network could be reached through.
-func (i lanInterface) usable() bool {
-	return i.up && i.running && !i.loopback && !i.pointToPoint && !i.virtual
+// reachable is an interface that is up and carries a real network, not a tunnel.
+func (i lanInterface) reachable() bool {
+	return i.up && i.running && !i.loopback && !i.pointToPoint
 }
+
+// usable is a reachable interface a phone could be on without being the default route: not a
+// bridge, container or other adapter with no hardware behind it.
+func (i lanInterface) usable() bool { return i.reachable() && !i.virtual }
 
 // privateLAN is an address a phone on the same private network could reach.
 func privateLAN(ip net.IP) bool {
 	return ip != nil && ip.To4() != nil && ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
 }
 
-// chooseLAN uses the default route's address when it belongs to a real interface. A full-tunnel
+// chooseLAN uses the default route's address when it belongs to a reachable interface, whatever
+// that interface is: a bridge, bond or VLAN carrying the default route is the LAN. A full-tunnel
 // VPN owns the default route, and a container bridge always has a private address, so neither is
-// advertised to a phone; those interfaces are never chosen at all.
-func chooseLAN(preferred net.IP, interfaces []lanInterface) (string, error) {
+// advertised to a phone. On Windows an address on a Public network gives way to a Private one,
+// which the firewall rule does not cover; the category of the one chosen is returned.
+func chooseLAN(preferred net.IP, interfaces []lanInterface) (string, networkCategory, error) {
 	var candidates []lanInterface
 	for _, candidate := range interfaces {
 		if candidate.usable() {
 			candidates = append(candidates, candidate)
 		}
 	}
+	privateAvailable := slices.ContainsFunc(candidates, func(i lanInterface) bool { return i.category == categoryPrivate })
 	if privateLAN(preferred) {
-		for _, candidate := range candidates {
-			if slices.ContainsFunc(candidate.addresses, preferred.Equal) {
-				return preferred.String(), nil
+		for _, candidate := range interfaces {
+			if candidate.reachable() && slices.ContainsFunc(candidate.addresses, preferred.Equal) && !(candidate.category == categoryOther && privateAvailable) {
+				return preferred.String(), candidate.category, nil
 			}
 		}
 	}
@@ -58,16 +70,16 @@ func chooseLAN(preferred net.IP, interfaces []lanInterface) (string, error) {
 	for _, candidate := range candidates {
 		for _, ip := range candidate.addresses {
 			if privateLAN(ip) {
-				return ip.String(), nil
+				return ip.String(), candidate.category, nil
 			}
 		}
 	}
-	return "", errors.New("No private LAN IPv4 address is available")
+	return "", categoryUnknown, errors.New("No private LAN IPv4 address is available")
 }
 
 // systemLAN reads the real interfaces. The default-route address comes from a connected UDP
 // socket, which selects a route without sending a packet.
-func systemLAN() (string, error) {
+func systemLAN(ctx context.Context) (string, networkCategory, error) {
 	var preferred net.IP
 	if conn, err := net.Dial("udp4", "192.0.2.1:9"); err == nil {
 		if local, ok := conn.LocalAddr().(*net.UDPAddr); ok {
@@ -77,9 +89,9 @@ func systemLAN() (string, error) {
 	}
 	system, err := net.Interfaces()
 	if err != nil {
-		return "", err
+		return "", categoryUnknown, err
 	}
-	categories := interfaceCategories()
+	categories := interfaceCategories(ctx)
 	var interfaces []lanInterface
 	for _, entry := range system {
 		addresses, err := entry.Addrs()

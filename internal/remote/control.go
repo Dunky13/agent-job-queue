@@ -278,6 +278,8 @@ type controller struct {
 	newCommand       func(context.Context, string, ...string) *exec.Cmd
 	installMigration bool
 	firewall         firewallControl
+	release          context.CancelFunc // ends a deadline extended for a prompt
+	lanCategory      networkCategory
 }
 
 func newController(p remotePaths, ctx context.Context) *controller {
@@ -366,7 +368,9 @@ func (c *controller) lanAddress() (string, error) {
 		return ip.String(), nil
 	}
 	if runtime.GOOS != "darwin" {
-		return systemLAN()
+		ip, category, err := systemLAN(c.ctx)
+		c.lanCategory = category
+		return ip, err
 	}
 	interfaces := []string{}
 	route, err := c.command([]string{"/sbin/route", "-n", "get", "default"}, nil, 5*time.Second, false)
@@ -870,7 +874,7 @@ func (c *controller) enable() error {
 		if err != nil {
 			return err
 		}
-		if err := c.firewall.ensure(program, settings.Port, !c.installMigration); err != nil {
+		if err := c.firewallStep(func() error { return c.firewall.ensure(program, settings.Port, !c.installMigration) }); err != nil {
 			return c.firewallFailure(settings, err)
 		}
 	}
@@ -897,15 +901,19 @@ func (c *controller) enable() error {
 			return errors.New("Remote access was enabled but its service did not become ready")
 		}
 	}
-	if notice := c.hostFirewallNotice(settings.Port); notice != "" && !c.p.testing {
+	if notice := c.hostFirewallNotice(settings); notice != "" && !c.p.testing {
 		fmt.Fprintln(os.Stderr, notice)
+	}
+	if c.lanCategory == categoryOther {
+		// Phone access is on, but the firewall rule does not cover this network.
+		return writePrivate(c.p.errorFile, map[string]any{"error": publicNetworkNotice})
 	}
 	return removeIfExists(c.p.errorFile)
 }
 
 // firewallFailure leaves phone access off whatever configure or an earlier enable recorded, so
-// it never reads as on while its port is not allowed. An update has no one to tell, so it records
-// the reason as the phone-access error and succeeds.
+// it never reads as on while its port is not allowed. An update has no one to tell and must not
+// fail, so it records the reason as the phone-access error and succeeds.
 func (c *controller) firewallFailure(settings *Settings, cause error) error {
 	settings.Enabled = false
 	if err := writePrivate(c.p.config, settings); err != nil {
@@ -914,10 +922,21 @@ func (c *controller) firewallFailure(settings *Settings, cause error) error {
 	if err := c.stopOwnedService(); err != nil {
 		return errors.Join(cause, err)
 	}
-	if c.installMigration && errors.Is(cause, errFirewallNeedsChange) {
+	if c.installMigration {
 		return writePrivate(c.p.errorFile, map[string]any{"error": cause.Error()})
 	}
 	return cause
+}
+
+// firewallStep runs a firewall change and gives the command back the time it took: the answer to
+// an administrator prompt is the user's time, not part of the lifecycle's deadline.
+func (c *controller) firewallStep(step func() error) error {
+	started := time.Now()
+	err := step()
+	if deadline, ok := c.ctx.Deadline(); ok {
+		c.ctx, c.release = context.WithDeadline(context.WithoutCancel(c.ctx), deadline.Add(time.Since(started)))
+	}
+	return err
 }
 
 func (c *controller) disable() error {
@@ -938,11 +957,27 @@ func (c *controller) disable() error {
 		return err
 	}
 	if c.firewall != nil {
-		if err := c.firewall.remove(); err != nil {
+		if c.installMigration {
+			// An update never prompts and never erases a reason an earlier one recorded.
+			if err := c.firewall.remove(false); err != nil {
+				return c.noteForUpdate(err)
+			}
+			return nil
+		}
+		if err := c.firewallStep(func() error { return c.firewall.remove(true) }); err != nil {
 			return err
 		}
 	}
 	return removeIfExists(c.p.errorFile)
+}
+
+// noteForUpdate records why phone access is not as it should be, unless an earlier reason is
+// already recorded, and lets the update succeed.
+func (c *controller) noteForUpdate(cause error) error {
+	if _, err := os.Lstat(c.p.errorFile); err == nil {
+		return nil
+	}
+	return writePrivate(c.p.errorFile, map[string]any{"error": cause.Error()})
 }
 
 // migrate is invoked by the installer while Main holds control.lock. Read the
@@ -1777,6 +1812,11 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 		defer cancel()
 	}
 	c := newController(p, ctx)
+	defer func() {
+		if c.release != nil {
+			c.release()
+		}
+	}()
 	c.installMigration = action == "migrate"
 	switch action {
 	case "configure", "enable", "disable", "migrate":

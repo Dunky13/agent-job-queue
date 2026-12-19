@@ -41,15 +41,15 @@ func TestWindowsFirewallRealRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	program = long
-	t.Cleanup(func() { _ = rules.remove() })
+	t.Cleanup(func() { _ = rules.remove(true) })
 
 	if err := rules.ensure(program, 28743, true); err != nil {
 		diagnosis, diagnosisErr := powershellOutput(context.Background(), "$ErrorActionPreference='Continue'; 'admin=' + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'); 'mps=' + (Get-Service MpsSvc).Status; Get-NetFirewallProfile | ForEach-Object { $_.Name + '=' + $_.Enabled }")
 		t.Fatalf("add: %.600v\ndiagnosis: %s %v", err, diagnosis, diagnosisErr)
 	}
-	found, err := rules.list(program)
-	if err != nil || len(found) != 1 || !found[0].matches(program, 28743) {
-		t.Fatalf("read back: %+v %v", found, err)
+	report, err := rules.list(program)
+	if err != nil || len(report.Rules) != 1 || !report.Rules[0].matches(program, 28743) {
+		t.Fatalf("read back: %+v %v", report, err)
 	}
 	if err := rules.ensure(program, 28743, false); err != nil {
 		t.Fatalf("a correct rule needed a change: %v", err)
@@ -76,10 +76,10 @@ func TestWindowsFirewallRealRules(t *testing.T) {
 		t.Fatalf("a Block rule was not refused: %v %v", err, cleanup)
 	}
 
-	if err := rules.remove(); err != nil {
+	if err := rules.remove(true); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	if found, err := rules.list(program); err != nil || len(found) != 0 {
-		t.Fatalf("still there: %+v %v", found, err)
+	if report, err := rules.list(program); err != nil || len(report.Rules) != 0 {
+		t.Fatalf("still there: %+v %v", report, err)
 	}
 }
