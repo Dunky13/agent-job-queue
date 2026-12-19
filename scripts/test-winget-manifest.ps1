@@ -2,27 +2,12 @@
 .SYNOPSIS
   Validates the winget manifest template and a manifest filled in for a release, with the real `winget validate`.
 .DESCRIPTION
-  The windows-2025 runner image has no winget client. This installs the pinned App Installer bundle (a release of
-  microsoft/winget-cli, checked against the SHA-256 the release publishes) when `winget` is missing. Nothing is
-  submitted anywhere.
+  The windows-2025 runner image ships a winget client. Nothing is submitted anywhere.
 #>
 param([Parameter(Mandatory)][string]$Output)
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Output = (Resolve-Path $Output).Path
-
-# winget-cli v1.30.320 and the SHA-256 digests GitHub shows for its assets.
-$release = 'https://github.com/microsoft/winget-cli/releases/download/v1.30.320'
-$bundle = @{ Name = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'; Sha256 = 'b2e5161a4e767b18965712a709ddb1b9c01e277a315deb0e125637fa2e627a3c' }
-$dependencies = @{ Name = 'DesktopAppInstaller_Dependencies.zip'; Sha256 = '30201a7a84d2204ec2f22729794f86f726cde5c6f33437d1e54a2bc113b500a0' }
-
-function Get-Verified($Asset) {
-  $path = Join-Path $Output $Asset.Name
-  Invoke-WebRequest -Uri "$release/$($Asset.Name)" -OutFile $path
-  $actual = (Get-FileHash -Algorithm SHA256 $path).Hash
-  if ($actual -ne $Asset.Sha256.ToUpperInvariant()) { throw "$($Asset.Name) has SHA-256 $actual, not the pinned $($Asset.Sha256)." }
-  return $path
-}
 
 function Find-Winget {
   $command = Get-Command winget -ErrorAction SilentlyContinue
@@ -33,17 +18,7 @@ function Find-Winget {
 }
 
 $winget = Find-Winget
-if (-not $winget) {
-  Write-Host 'No winget client on this machine: installing the pinned App Installer.'
-  $bundlePath = Get-Verified $bundle
-  $zip = Get-Verified $dependencies
-  $folder = Join-Path $Output 'dependencies'
-  Expand-Archive -Path $zip -DestinationPath $folder -Force
-  $required = @(Get-ChildItem -Path (Join-Path $folder 'x64') -Filter '*.appx' | ForEach-Object { $_.FullName })
-  Add-AppxPackage -Path $bundlePath -DependencyPath $required
-  $winget = Find-Winget
-  if (-not $winget -or -not (Test-Path $winget)) { throw 'winget is still missing after installing the App Installer.' }
-}
+if (-not $winget) { throw 'There is no winget client on this machine; the windows-2025 image ships one.' }
 Write-Host "winget: $winget ($(& $winget --version))"
 
 function Invoke-Validate([string]$Directory) {
