@@ -270,6 +270,27 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         return coordinator === launched.coordinator && launched.fixture.changes.isEmpty
     }
 
+    /// A helper start that failed shows its reason and Retry in the status item's menu, and nothing otherwise.
+    private func verifyHelperItems(_ controller: QueueMenuBarController) async throws {
+        let launches = HelperLaunchCounter()
+        let helpers = QueueHelperSupervisor(app: URL(fileURLWithPath: "/nonexistent.app"), environment: [:], probe: { false },
+            build: 1, buildOnDisk: { _, _ in 1 }, spawner: { _, _ in launches.count += 1; throw POSIXError(.ENOENT) })
+        controller.helpers = helpers
+        try await waitUntil("hidden helper items") { controller.helperStatus.isHidden && controller.helperRetry.isHidden }
+        helpers.receive(Data((#"{"type":"startup","state":"failed","message":"Agent Queue could not start: exited with code 125"}"# + "\n").utf8))
+        try await waitUntil("the failure in the menu") {
+            !controller.helperStatus.isHidden && !controller.helperRetry.isHidden
+                && controller.helperStatus.title == "Agent Queue could not start: exited with code 125"
+        }
+        try check(!controller.helperStatus.isEnabled && controller.helperRetry.title == "Retry", "A failed helper start shows its reason and Retry in the menu")
+        controller.menu.performActionForItem(at: controller.menu.index(of: controller.helperRetry))
+        try await waitUntil("the retry") { launches.count == 1 }
+        helpers.receive(Data((#"{"type":"startup","state":"ready"}"# + "\n").utf8))
+        try await waitUntil("the items to hide") { controller.helperStatus.isHidden && controller.helperRetry.isHidden }
+        try check(controller.helperStatus.isHidden, "The failure and Retry leave the menu once the helpers are ready")
+        controller.helpers = nil
+    }
+
     private func checkReady(_ delegate: AppDelegate, startup: QueueStartupMenuBarController, item: NSStatusItem) async throws {
         guard let coordinator = delegate.coordinator, let controller = coordinator.menuBarController else {
             throw ClientError.message("Ready menu missing")
@@ -280,6 +301,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             delegate.applicationShouldTerminate(NSApp) == .terminateNow,
             "Readiness transfers the exact status item once, keeps default launch menu-bar-only and starts no helpers for fixtures")
         try check(delegate.bootstrap?.start() == nil, "Completed startup cannot create another controller")
+        try await verifyHelperItems(controller)
         // AppKit can report a visible status window while its first layout still
         // has zero height. Wait for a usable on-screen target before posting the
         // actual mouse event path, without moving the real pointer.
@@ -769,3 +791,5 @@ struct BootstrapUITests {
         withExtendedLifetime(delegate) { app.run() }
     }
 }
+
+private final class HelperLaunchCounter: @unchecked Sendable { var count = 0 }

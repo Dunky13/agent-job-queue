@@ -182,6 +182,25 @@ final class QueueMenuBarController: NSObject, QueueSurface {
     private var updateObservation: AnyCancellable?
     let installUpdate = NSMenuItem(title: "", action: #selector(installAvailableUpdate), keyEquivalent: "")
     let updateWaiting = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    /// Shown only while the helpers could not start, with the reason and Retry. A tag no QueueAppAction uses.
+    let helperStatus = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let helperRetry = NSMenuItem(title: "Retry", action: #selector(retryHelpers), keyEquivalent: "")
+    private let helperSeparator = NSMenuItem.separator()
+    private var helperObservation: AnyCancellable?
+    var helpers: QueueHelperSupervisor? {
+        didSet {
+            helperObservation = helpers?.$startup.receive(on: DispatchQueue.main).sink { [weak self] startup in
+                guard let self else { return }
+                var reason: String?
+                if case .failed(let text) = startup { reason = text }
+                helperStatus.title = reason ?? ""
+                helperStatus.toolTip = reason
+                helperStatus.isHidden = reason == nil
+                helperRetry.isHidden = reason == nil
+                helperSeparator.isHidden = reason == nil
+            }
+        }
+    }
 
     init(store: QueueStore, statusItem: NSStatusItem? = nil, updates: QueueUpdateStore? = nil, app: QueueAppRoutes,
          openJob: @escaping @MainActor (QueueJob) -> Void = { _ in }) {
@@ -250,6 +269,14 @@ final class QueueMenuBarController: NSObject, QueueSurface {
                     separator.isHidden = version == nil && waiting == nil
                 }
         }
+        helperStatus.isEnabled = false
+        helperRetry.target = self
+        helperRetry.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        for item in [helperStatus, helperRetry, helperSeparator] {
+            item.tag = -2
+            item.isHidden = true
+            menu.addItem(item)
+        }
         for action in QueueAppAction.allCases {
             if action == .quit {
                 menu.addItem(.separator())
@@ -281,6 +308,8 @@ final class QueueMenuBarController: NSObject, QueueSurface {
     }
 
     @objc private func installAvailableUpdate() { app.installUpdate() }
+
+    @objc private func retryHelpers() { helpers?.retry() }
 
     @objc private func selectMenuAction(_ sender: NSMenuItem) {
         guard let action = QueueAppAction(rawValue: sender.tag) else { return }

@@ -160,8 +160,21 @@ final class QueueUpdaterDelegate: NSObject, SPUUpdaterDelegate {
 /// What the menu shows while the gate has not yet been able to prepare the daemon.
 enum QueueUpdateWait: Equatable, Sendable {
     case refused
+    /// The gate stopped without saying it was ready, so it is started again.
+    case failed
 
-    var menuTitle: String { "Update ready: waiting for starting jobs before it restarts" }
+    var menuTitle: String {
+        switch self {
+        case .refused: "Update ready: waiting for starting jobs before it restarts"
+        case .failed: "Update ready: could not check the queue before it restarts. Trying again"
+        }
+    }
+}
+
+/// One run of `update-gate run --json`: its progress lines, and `ended`, which returns once the process is gone.
+struct QueueUpdateGateRun: Sendable {
+    let lines: AsyncStream<QueueUpdateGateLine>
+    let ended: @Sendable () async -> Void
 }
 
 /// One line of the update gate's progress channel, `agent-heavy update-gate run --json` (ADR 0014, decision 7).
@@ -180,9 +193,12 @@ struct QueueUpdateGateLine: Decodable, Equatable, Sendable {
 final class QueueUpdateGateClient {
     /// One run of `update-gate run --json`: its progress lines, ending when the process does. Cancelling the
     /// consuming task ends the process, which leaves the drain for `cancel` to release.
-    typealias Runner = @Sendable () -> AsyncStream<QueueUpdateGateLine>
+    typealias Runner = @Sendable () -> QueueUpdateGateRun
 
     private let run: Runner
+    private let retryAfter: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private var ended: (@Sendable () async -> Void)?
     private let command: @Sendable (QueueClient.Command) async throws -> Data
     private var install: (() -> Void)?
     private var installed = false
@@ -192,9 +208,12 @@ final class QueueUpdateGateClient {
     private(set) var wait: QueueUpdateWait? { didSet { if wait != oldValue { changed(wait) } } }
     var changed: @MainActor (QueueUpdateWait?) -> Void = { _ in }
 
-    init(run: @escaping Runner, command: @escaping @Sendable (QueueClient.Command) async throws -> Data) {
+    init(run: @escaping Runner, command: @escaping @Sendable (QueueClient.Command) async throws -> Data,
+         retryAfter: Duration = .seconds(60), sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.run = run
         self.command = command
+        self.retryAfter = retryAfter
+        self.sleep = sleep
     }
 
     /// Sparkle asks once per session and runs one session at a time, so a new block means any earlier session is
@@ -210,9 +229,12 @@ final class QueueUpdateGateClient {
     /// app releases the drain.
     func sessionEnded(failed: Bool) {
         guard install != nil || (installed && failed) else { return }
+        // The cancel waits for the run to be gone: a run still alive could drain again behind the cancel's release.
+        let ended = self.ended
         stop()
         let command = command
         Task {
+            await ended?()
             do { _ = try await command(.updateGateCancel) } catch {
                 NSLog("Agent Queue could not cancel the update restart; dispatch resumes on its own after ten minutes: %@", error.localizedDescription)
             }
@@ -230,18 +252,29 @@ final class QueueUpdateGateClient {
     private func start() {
         generation += 1
         let mine = generation
-        let lines = run()
+        // The first run starts now, not when the task is first scheduled, so a newer session always finds it started.
+        var first: QueueUpdateGateRun? = run()
+        ended = first?.ended
         task = Task { [weak self] in
-            for await line in lines {
-                guard let self, !Task.isCancelled else { return }
-                switch line.phase {
-                case "waiting": wait = .refused
-                case "ready":
-                    wait = nil
-                    _ = finish()
-                    return
-                default: break
+            // A run that ends without being ready is shown and started again, never left holding Sparkle's block.
+            while let self, !Task.isCancelled {
+                let current = first ?? run()
+                first = nil
+                ended = current.ended
+                for await line in current.lines {
+                    guard !Task.isCancelled else { return }
+                    switch line.phase {
+                    case "waiting": wait = .refused
+                    case "ready":
+                        wait = nil
+                        _ = finish()
+                        return
+                    default: break
+                    }
                 }
+                guard !Task.isCancelled else { return }
+                wait = .failed
+                try? await sleep(retryAfter)
             }
             // A cancelled run that ends late must not clear a newer session's task.
             if let self, generation == mine { task = nil }
@@ -260,9 +293,12 @@ final class QueueUpdateGateClient {
     nonisolated static func process(app: URL, environment: [String: String]) -> Runner {
         {
             let (lines, continuation) = AsyncStream<QueueUpdateGateLine>.makeStream()
+            let (exits, exited) = AsyncStream<Void>.makeStream()
+            let run = QueueUpdateGateRun(lines: lines, ended: { for await _ in exits {} })
             guard let lifeline = QueueHelper.Lifeline.make(), let descriptor = lifeline.readEnd, let output = QueueHelper.pipePair() else {
                 continuation.finish()
-                return lines
+                exited.finish()
+                return run
             }
             let scrubbed = QueueHelper.childEnvironment(from: environment)
                 .merging([QueueHelper.lifelineVariable: String(QueueHelper.lifelineDescriptor)]) { _, new in new }
@@ -272,13 +308,17 @@ final class QueueUpdateGateClient {
             let child: QueueHelper.Child
             do {
                 // The stream ends at end of file, not at exit: the last lines are still in the pipe when the process is gone.
-                child = try QueueHelper.spawn(launch) { _ in lifeline.release() }
+                child = try QueueHelper.spawn(launch) { _ in
+                    lifeline.release()
+                    exited.finish()
+                }
             } catch {
                 close(output.read)
                 close(output.write)
                 lifeline.release()
                 continuation.finish()
-                return lines
+                exited.finish()
+                return run
             }
             close(output.write)
             let handle = FileHandle(fileDescriptor: output.read, closeOnDealloc: true)
@@ -300,7 +340,7 @@ final class QueueUpdateGateClient {
                 child.signal(SIGTERM)
                 lifeline.release()
             }
-            return lines
+            return run
         }
     }
 

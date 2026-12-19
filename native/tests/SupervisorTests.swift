@@ -11,7 +11,7 @@ private final class FakeSpawner: @unchecked Sendable {
     struct Record {
         let launch: Helper.Launch
         let input: Int32
-        let output: Int32
+        var output: Int32
         var signals: [Int32] = []
         var onExit: (@Sendable (Helper.Exit) -> Void)?
     }
@@ -49,6 +49,7 @@ private final class FakeSpawner: @unchecked Sendable {
                 return self.records[index].onExit
             }
             callback?(.signal(signal))
+            self.closeOutput(index)
         })
     }
 
@@ -80,16 +81,27 @@ private final class FakeSpawner: @unchecked Sendable {
 
     /// Ends the most recent fake child as if it exited by itself.
     func finish(_ exit: Helper.Exit) {
-        let callback: (@Sendable (Helper.Exit) -> Void)? = lock.withLock {
+        let ended: (index: Int, callback: (@Sendable (Helper.Exit) -> Void)?)? = lock.withLock {
             guard let index = records.lastIndex(where: { $0.onExit != nil }) else { return nil }
             defer { records[index].onExit = nil }
-            return records[index].onExit
+            return (index, records[index].onExit)
         }
-        callback?(exit)
+        guard let ended else { return }
+        ended.callback?(exit)
+        closeOutput(ended.index)
+    }
+
+    /// The child is gone, so nothing holds its end of the status pipe any more.
+    private func closeOutput(_ index: Int) {
+        let descriptor = lock.withLock { () -> Int32 in
+            defer { records[index].output = -1 }
+            return records[index].output
+        }
+        if descriptor >= 0 { close(descriptor) }
     }
 
     func closeAll() {
-        lock.withLock { records.forEach { close($0.input); close($0.output) } }
+        lock.withLock { records.forEach { close($0.input); if $0.output >= 0 { close($0.output) } } }
     }
 }
 
@@ -306,17 +318,28 @@ struct SupervisorTests {
             try check(supervisor.state(.queue).phase == .running(pid: 77)
                       && supervisor.state(.resources).phase == .failed("exited with code 1"), "helper phases are kept")
             supervisor.receive(lineData(#"{"type":"helper","helper":"remote","phase":"waiting-to-restart"}"#))
-            supervisor.receive(lineData(#"{"type":"helper","helper":"queue","phase":"adopted","extra":1}"#))
+            supervisor.receive(lineData(#"{"type":"helper","helper":"queue","phase":"adopted"}"#))
             try check(supervisor.state(.remote).phase == .waiting && supervisor.state(.queue).phase == .adopted,
-                      "waiting and adopted phases, and fields a newer supervise adds, are accepted")
+                      "waiting and adopted phases are accepted")
+            // A line this build does not understand is refused whole, never half-read.
+            for hostile in [#"{"type":"helper","helper":"queue","phase":"failed","extra":1}"#,
+                            #"{"type":"helper","helper":"queue","phase":"running"}"#,
+                            #"{"type":"helper","helper":"queue","phase":"stopped","pid":7}"#,
+                            #"{"type":"helper","helper":"queue","phase":"sleeping"}"#,
+                            #"{"type":"helper","helper":"nobody","phase":"stopped"}"#,
+                            #"{"type":"startup","state":"maybe"}"#, #"{"type":"mystery"}"#,
+                            #"{"type":"helper","helper":"queue","phase":"failed","reason":3}"#] {
+                supervisor.receive(lineData(hostile))
+            }
+            try check(supervisor.state(.queue).phase == .adopted && supervisor.startup == .notStarted,
+                      "unknown keys, types, helpers, phases and states, and a running phase without its pid, are refused")
             supervisor.receive(lineData(#"{"type":"startup","state":"starting"}"#))
             try check(supervisor.startup == .starting, "the startup state follows")
             supervisor.receive(lineData(#"{"type":"startup","state":"failed","message":"Agent Queue could not start."}"#))
             try check(supervisor.startup == .failed("Agent Queue could not start."), "a startup failure carries its message")
             supervisor.receive(lineData(#"{"type":"startup","state":"ready"}"#))
             try check(supervisor.startup == .ready && changes >= 5, "ready follows, and every change is announced")
-            supervisor.receive(lineData(#"{"type":"helper","helper":"nobody","phase":"running","pid":1}"#))
-            try check(supervisor.state(.queue).phase == .adopted, "an unknown helper is ignored")
+
         }
 
         // Launch shape against a real process: arguments, environment, lifeline, status and commands.
@@ -414,6 +437,37 @@ struct SupervisorTests {
             try check(await eventually { if case .failed = supervisor.startup { true } else { false } }, "the relaunch is refused")
             await sleep(0.1)
             try check(spawner.count == 2, "a changed build is never relaunched")
+            spawner.closeAll()
+        }
+
+        // A build that cannot be read right now is tried again at the throttle's pace, and says so.
+        try await scenario(throttle: .milliseconds(500)) { f in
+            let spawner = FakeSpawner()
+            let clock = ManualRestartClock()
+            let reads = Flag(false)
+            let supervisor = f.fake(spawner, restartClock: clock.clock, onDisk: { _, _ in reads.value ? 0 : nil })
+            supervisor.startAll()
+            try check(await eventually { if case .failed(let reason) = supervisor.startup { reason.contains("cannot be read") } else { false } },
+                      "an unreadable build is reported")
+            try check(await eventually { clock.pending == 1 }, "and retried after the throttle")
+            reads.value = true
+            clock.advance(.milliseconds(500))
+            try check(await eventually { spawner.count == 1 }, "supervise starts once the build can be read")
+            spawner.closeAll()
+        }
+
+        // supervise's last lines survive its exit: the reader runs to end of file.
+        try await scenario { f in
+            let spawner = FakeSpawner()
+            let supervisor = f.fake(spawner)
+            var seen: [QueueHelperSupervisor.Startup] = []
+            let observation = supervisor.$startup.sink { seen.append($0) }
+            supervisor.startAll()
+            _ = await eventually { spawner.count == 1 }
+            spawner.say(#"{"type":"startup","state":"ready"}"#)
+            spawner.finish(.code(1))
+            try check(await eventually { seen.contains(.ready) }, "a status line written just before supervise exited is still read")
+            observation.cancel()
             spawner.closeAll()
         }
 

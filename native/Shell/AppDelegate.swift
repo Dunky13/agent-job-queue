@@ -137,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startHelpers(_ helpers: QueueHelperSupervisor, for coordinator: WindowCoordinator) {
         supervisor = helpers
         coordinator.remoteStore.supervisor = helpers
+        coordinator.menuBarController?.helpers = helpers
         // The phone service is always started: it exits at once while phone access is off.
         helpers.startAll()
         helperStartup = Task { @MainActor in

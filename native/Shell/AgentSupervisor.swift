@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Combine
 
 /// Process-level plumbing for the one helper the menu bar app starts, `agent-heavy supervise`, and for
 /// the short-lived commands it runs. Everything here is nonisolated and free of app state so it can run
@@ -332,9 +333,10 @@ extension QueueHelper {
         }.value
     }
 
-    /// One line of `supervise`'s status channel. Its producer is Go (`superviseLine`), so a field this app does
-    /// not know is ignored, never an error.
-    struct SuperviseLine: Decodable, Equatable, Sendable {
+    /// One line of `supervise`'s status channel. Go writes it (`superviseLine`) and ships in the same build, so
+    /// a line with an unknown key, type, helper, phase or state, or a `running` phase without its pid, is
+    /// refused, never half-read.
+    struct SuperviseLine: Equatable, Sendable {
         let type: String
         var helper: String?
         var phase: String?
@@ -342,6 +344,41 @@ extension QueueHelper {
         var reason: String?
         var state: String?
         var message: String?
+
+        static let types: Set<String> = ["helper", "startup", "error", "stopped"]
+        static let phases: Set<String> = ["starting", "running", "failed", "waiting-to-restart", "adopted", "stopping", "stopped"]
+        static let states: Set<String> = ["starting", "ready", "failed"]
+        private static let keys: Set<String> = ["type", "helper", "phase", "pid", "reason", "state", "message"]
+
+        init?(_ data: Data) {
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  Set(object.keys).isSubset(of: Self.keys), let type = object["type"] as? String, Self.types.contains(type) else { return nil }
+            func text(_ key: String) -> String?? {
+                guard let value = object[key] else { return .some(nil) }
+                guard let string = value as? String else { return nil }
+                return .some(string)
+            }
+            guard let helper = text("helper"), let phase = text("phase"), let reason = text("reason"),
+                  let state = text("state"), let message = text("message") else { return nil }
+            var pid: Int32?
+            if let raw = object["pid"] {
+                guard let number = raw as? Int, let value = Int32(exactly: number), value > 0 else { return nil }
+                pid = value
+            }
+            if type == "helper" {
+                guard let helper, Name(rawValue: helper) != nil, let phase, Self.phases.contains(phase),
+                      (phase == "running") == (pid != nil) else { return nil }
+            } else if type == "startup" {
+                guard let state, Self.states.contains(state) else { return nil }
+            }
+            self.type = type
+            self.helper = helper
+            self.phase = phase
+            self.pid = pid
+            self.reason = reason
+            self.state = state
+            self.message = message
+        }
     }
 
     /// The commands the app writes on `supervise`'s standard input, one JSON line each.
@@ -368,7 +405,7 @@ extension QueueHelper {
 /// lifeline whose write end it holds for its whole life, so a crash or force quit ends every helper while queue
 /// jobs run on, the build check before each launch, and relaunching `supervise` itself if it ends unexpectedly.
 @MainActor
-final class QueueHelperSupervisor {
+final class QueueHelperSupervisor: ObservableObject {
     typealias Name = QueueHelper.Name
 
     /// Keep restart timing controllable independently of process and shutdown I/O.
@@ -398,6 +435,7 @@ final class QueueHelperSupervisor {
     private let stateDirectory: URL
     private let environment: [String: String]
     private let throttle: Duration
+    private let exitDrain: Duration
     private let restartClock: RestartClock
     private let probe: QueueHelper.Probe
     private let spawner: QueueHelper.Spawner
@@ -406,7 +444,7 @@ final class QueueHelperSupervisor {
     private let makeLifeline: () -> QueueHelper.Lifeline?
     private var lifeline: QueueHelper.Lifeline?
     private var states: [Name: State] = Dictionary(uniqueKeysWithValues: Name.allCases.map { ($0, State()) })
-    private(set) var startup = Startup.notStarted
+    @Published private(set) var startup = Startup.notStarted
     /// Called after any state change.
     var onChange: (@MainActor () -> Void)?
 
@@ -425,7 +463,7 @@ final class QueueHelperSupervisor {
 
     init(app: URL, stateDirectory: URL = QueueHelper.defaultStateDirectory,
          environment: [String: String] = ProcessInfo.processInfo.environment, throttle: Duration = .seconds(10),
-         restartClock: RestartClock = .init(), probe: QueueHelper.Probe? = nil,
+         restartClock: RestartClock = .init(), probe: QueueHelper.Probe? = nil, exitDrain: Duration = .seconds(2),
          build: Int = QueueHelperSupervisor.ownBuild(),
          buildOnDisk: (@Sendable (URL, [String: String]) async -> Int?)? = nil,
          makeLifeline: @escaping () -> QueueHelper.Lifeline? = QueueHelper.Lifeline.make,
@@ -437,6 +475,7 @@ final class QueueHelperSupervisor {
         self.stateDirectory = stateDirectory
         self.environment = scrubbed
         self.throttle = throttle
+        self.exitDrain = exitDrain
         self.restartClock = restartClock
         self.probe = probe ?? QueueHelper.statusProbe(app: app, environment: scrubbed)
         self.spawner = spawner
@@ -570,11 +609,17 @@ final class QueueHelperSupervisor {
         guard !Task.isCancelled else { return }
         pending = nil
         guard wanted, !isShutDown, child == nil else { return }
+        guard let onDisk else {
+            // A build that cannot be read right now (a timeout, a file mid-replacement) is tried again at the throttle's pace.
+            lastStart = restartClock.now()
+            setStartup(.failed("The build of the helpers on disk cannot be read, so they were not started. Trying again."))
+            schedule()
+            return
+        }
         guard onDisk == ownBuild else {
+            // A real mismatch waits for the update to finish: Retry, or the next launch, tries again.
             wanted = false
-            let reason = onDisk.map { "The helpers on disk are build \($0) but this app is build \(ownBuild). Quit and reopen Agent Queue so the update can finish." }
-                ?? "The build of the helpers on disk cannot be read, so they were not started."
-            setStartup(.failed(reason))
+            setStartup(.failed("The helpers on disk are build \(onDisk) but this app is build \(ownBuild). Quit and reopen Agent Queue so the update can finish."))
             return
         }
         launch()
@@ -584,7 +629,14 @@ final class QueueHelperSupervisor {
         lastStart = restartClock.now()
         // Without the pipe these own-session children would survive an app crash.
         if lifeline == nil { lifeline = makeLifeline() }
-        guard let descriptor = lifeline?.readEnd, let input = QueueHelper.pipePair(), let output = QueueHelper.pipePair() else {
+        guard let descriptor = lifeline?.readEnd, let input = QueueHelper.pipePair() else {
+            setStartup(.failed("Agent Queue could not prepare to start its helpers."))
+            schedule()
+            return
+        }
+        guard let output = QueueHelper.pipePair() else {
+            close(input.read)
+            close(input.write)
             setStartup(.failed("Agent Queue could not prepare to start its helpers."))
             schedule()
             return
@@ -602,7 +654,7 @@ final class QueueHelperSupervisor {
         launch.output = output.write
         do {
             child = try spawner(launch) { [weak self] exit in
-                Task { @MainActor in self?.exited(generation: mine, exit) }
+                Task { @MainActor in await self?.exited(generation: mine, exit) }
             }
         } catch {
             close(input.write)
@@ -654,7 +706,7 @@ final class QueueHelperSupervisor {
     }
 
     private func apply(_ data: Data) {
-        guard let line = try? JSONDecoder().decode(QueueHelper.SuperviseLine.self, from: data) else {
+        guard let line = QueueHelper.SuperviseLine(data) else {
             NSLog("Agent Queue ignored an unreadable status line from its helper supervisor")
             return
         }
@@ -691,13 +743,20 @@ final class QueueHelperSupervisor {
 
     // MARK: Exit
 
-    private func exited(generation exitedGeneration: Int, _ exit: QueueHelper.Exit) {
+    /// The status reader is not cancelled: supervise's last lines are still in the pipe when the process is gone, and
+    /// the reader ends by itself at end of file. A bounded wait covers a pipe some other process still holds open.
+    private func exited(generation exitedGeneration: Int, _ exit: QueueHelper.Exit) async {
+        guard exitedGeneration == generation, child != nil else { return }
+        commands = nil
+        if let reader = reading {
+            let bound = Task { try? await Task.sleep(for: exitDrain); reader.cancel() }
+            await reader.value
+            bound.cancel()
+        }
         guard exitedGeneration == generation, child != nil else { return }
         child = nil
-        commands = nil
         status?.readabilityHandler = nil
         status = nil
-        reading?.cancel()
         reading = nil
         buffer.removeAll()
         change { Name.allCases.forEach { states[$0] = State() } }
