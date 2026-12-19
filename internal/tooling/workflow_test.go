@@ -184,6 +184,8 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		"macos-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
 		"linux-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
 		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'", "bash scripts/test-go-windows-clock.sh '${{ matrix.scope }}'"},
+		"windows-app-tests":  {"dotnet test windows/AgentQueue.Core.Tests"},
+		"windows-app":        {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
 		"tooling-tests":      {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"native-tests":       {"bash scripts/test-native.sh"},
 		"native-ui":          {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
@@ -221,6 +223,12 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		!slices.Equal(windows.Strategy.Matrix.OS, []string{"windows-2022", "windows-2025"}) ||
 		!slices.Equal(windows.Strategy.Matrix.Scope, []string{"backend-1", "backend-2", "backend-3", "other"}) {
 		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
+	}
+	// The Windows app builds and launches on the hosted image the support floor names for new work.
+	for _, name := range []string{"windows-app-tests", "windows-app"} {
+		if workflow.Jobs[name].RunsOn != "windows-2025" {
+			t.Errorf("%s must run on windows-2025: %s", name, workflow.Jobs[name].RunsOn)
+		}
 	}
 	for _, name := range []string{"macos-tests", "linux-tests"} {
 		if !slices.Equal(workflow.Jobs[name].Strategy.Matrix.Scope, []string{"core-1", "core-2", "core-3", "https"}) {

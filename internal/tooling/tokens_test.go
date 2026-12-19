@@ -2,11 +2,16 @@ package tooling
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -104,6 +109,9 @@ func TestTokensRequireExactlyTheKnownShape(t *testing.T) {
 		"miterLimit removed":                  func(r map[string]any) { delete(at(r, "mark"), "miterLimit") },
 		"miterLimit below one":                func(r map[string]any) { at(r, "mark")["miterLimit"] = 0.5 },
 		"reversing layer":                     func(r map[string]any) { at(r, "mark")["layers"] = []any{"M2 8 L14 8 L2 8"} },
+		"fluent surface not hex":              func(r map[string]any) { at(r, "contrast", "fluent", "dark")["card"] = "grey" },
+		"fluent surface removed":              func(r map[string]any) { delete(at(r, "contrast", "fluent", "light"), "micaAlt") },
+		"unknown fluent surface":              func(r map[string]any) { at(r, "contrast", "fluent", "light")["extra"] = "#FFFFFF" },
 		"unsupported version":                 func(r map[string]any) { r["version"] = 2 },
 		"layers emptied":                      func(r map[string]any) { at(r, "mark")["layers"] = []any{} },
 		"hole list as object":                 func(r map[string]any) { at(r, "mark", "holes")["paused"] = map[string]any{} },
@@ -128,11 +136,12 @@ func TestTokensContrastGateRejectsLowContrast(t *testing.T) {
 		change func(map[string]any)
 		want   string
 	}{
-		"text on a surface":     {func(r map[string]any) { at(r, "color", "text", "caution")["light"] = "#FFB34D" }, "light caution #FFB34D on #FFFFFF"},
-		"text on a tint":        {func(r map[string]any) { at(r, "platform", "web", "light")["blueTint"] = "#3377CC" }, "light link on blueTint"},
-		"web text on a surface": {func(r map[string]any) { at(r, "platform", "web", "light")["text"] = "#EEEEEE" }, "light web text #EEEEEE on #FFFFFF"},
-		"destructive fill":      {func(r map[string]any) { at(r, "color", "fill", "destructive")["textOn"] = "#CCCCCC" }, "destructive textOn"},
-		"primary fill":          {func(r map[string]any) { at(r, "color", "fill", "primary")["dark"] = "#99BBEE" }, "dark primary textOn"},
+		"text on a surface":        {func(r map[string]any) { at(r, "color", "text", "caution")["light"] = "#FFB34D" }, "light caution #FFB34D on #FFFFFF"},
+		"text on a fluent surface": {func(r map[string]any) { at(r, "contrast", "fluent", "light")["micaAlt"] = "#707070" }, "light caution #8F4300 on #707070"},
+		"text on a tint":           {func(r map[string]any) { at(r, "platform", "web", "light")["blueTint"] = "#3377CC" }, "light link on blueTint"},
+		"web text on a surface":    {func(r map[string]any) { at(r, "platform", "web", "light")["text"] = "#EEEEEE" }, "light web text #EEEEEE on #FFFFFF"},
+		"destructive fill":         {func(r map[string]any) { at(r, "color", "fill", "destructive")["textOn"] = "#CCCCCC" }, "destructive textOn"},
+		"primary fill":             {func(r map[string]any) { at(r, "color", "fill", "primary")["dark"] = "#99BBEE" }, "dark primary textOn"},
 	} {
 		if _, err := parseTokens(mutateTokens(t, item.change)); err == nil || !strings.Contains(err.Error(), item.want) {
 			t.Errorf("%s: passed the gate or failed differently: %v", name, err)
@@ -239,11 +248,27 @@ func TestTokensGoldenOutputs(t *testing.T) {
 			t.Errorf("%s lacks %q", path, want)
 		}
 	}
-	if len(files) != 4+len(tokens.states()) {
+	for _, want := range []string{
+		`<Style x:Key="AqTonePositiveText" TargetType="TextBlock">`,
+		`<Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />`,
+		`<Style x:Key="AqDestructiveButtonStyle" TargetType="Button"`,
+		`<Setter Property="Background" Value="{ThemeResource AqDestructiveFillBrush}" />`,
+	} {
+		if !strings.Contains(string(files["windows/AgentQueue/Themes/Tokens.xaml"]), want) {
+			t.Errorf("Tokens.xaml lacks %q", want)
+		}
+	}
+	if !strings.Contains(string(files["windows/AgentQueue/Themes/DestructiveButton.xaml"]), `<SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FF9E0F0F" />`) {
+		t.Error("the destructive button dictionary has no darker hover fill")
+	}
+	if !strings.Contains(string(files["windows/AgentQueue/Themes/Tokens.xaml"]), `<Style x:Key="AqTonePositiveStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">`) {
+		t.Error("Tokens.xaml lacks the strong tone styles")
+	}
+	if len(files) != 6+len(tokens.states()) {
 		t.Errorf("generated %d files", len(files))
 	}
 	for path, data := range files {
-		if !strings.Contains(string(data), tokenHeader) {
+		if !strings.HasSuffix(path, ".ico") && !strings.Contains(string(data), tokenHeader) { // a binary has no comment to carry it
 			t.Errorf("%s lacks the do-not-edit header", path)
 		}
 		if strings.HasSuffix(path, ".svg") || strings.HasSuffix(path, ".xaml") {
@@ -324,5 +349,85 @@ func TestStrokeRunMiterLimit(t *testing.T) {
 	}
 	if bevel := join(4); strings.Count(bevel, " L") != 2 {
 		t.Errorf("limit 4 should bevel this corner: %s", bevel)
+	}
+}
+
+func TestAppIconIsAPlatedMarkAtEveryWindowsSize(t *testing.T) {
+	tokens, err := parseTokens([]byte(readTokens(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := tokens.appIcon()
+	if len(data) < 22 || data[2] != 1 || data[3] != 0 {
+		t.Fatalf("not an ICO: % x", data[:6])
+	}
+	count := int(data[4])
+	if count != 6 {
+		t.Fatalf("%d images", count)
+	}
+	for i := 0; i < count; i++ {
+		entry := data[6+16*i:]
+		size := int(entry[0])
+		if size == 0 {
+			size = 256
+		}
+		length := int(entry[8]) | int(entry[9])<<8 | int(entry[10])<<16 | int(entry[11])<<24
+		offset := int(entry[12]) | int(entry[13])<<8 | int(entry[14])<<16 | int(entry[15])<<24
+		img, err := png.Decode(bytes.NewReader(data[offset : offset+length]))
+		if err != nil || img.Bounds().Dx() != size || img.Bounds().Dy() != size {
+			t.Fatalf("frame %d is not a %d px PNG: %v", i, size, err)
+		}
+		// The corner is outside the plate, and the plate color is the primary fill where the glyph is not.
+		if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+			t.Errorf("%d px: the corner is opaque", size)
+		}
+		if size == 256 {
+			r, g, b, _ := img.At(20, 128).RGBA()
+			if r>>8 != 0x00 || g>>8 != 0x58 || b>>8 != 0xB0 {
+				t.Errorf("256 px plate is %02x%02x%02x, want the primary fill 0058b0", r>>8, g>>8, b>>8)
+			}
+			var white int
+			for y := 0; y < 256; y++ {
+				for x := 0; x < 256; x++ {
+					if r, g, b, _ := img.At(x, y).RGBA(); r>>8 > 0xF0 && g>>8 > 0xF0 && b>>8 > 0xF0 {
+						white++
+					}
+				}
+			}
+			if white < 500 {
+				t.Errorf("the 256 px icon draws only %d white pixels of the mark", white)
+			}
+		}
+	}
+}
+
+func TestFlattenSVGPathMatchesTheMarkSVGs(t *testing.T) {
+	polygons := flattenSVGPath("M1.25 8 a0.75 0.75 0 1 0 1.5 0 a0.75 0.75 0 1 0 -1.5 0 Z M7.4 3.2 h1.2 v2.2 h-1.2 Z")
+	if len(polygons) != 2 {
+		t.Fatalf("%d polygons", len(polygons))
+	}
+	for _, p := range polygons[0] {
+		if d := math.Hypot(p[0]-2, p[1]-8); math.Abs(d-0.75) > 1e-6 {
+			t.Fatalf("a round cap point is %.4f from the center", d)
+		}
+	}
+	if !crossingsOdd(polygons[1:], 8, 4) || crossingsOdd(polygons[1:], 9, 4) {
+		t.Error("the hole rectangle does not cover exactly its area")
+	}
+}
+
+// The icon is generated on arm64 and amd64 and under different Go releases (a Mac and a Linux CI runner) and `tokens --check` compares bytes. Go
+// fuses multiply-adds on arm64 only, so any float rounding in the rasterizer would make the two disagree; this
+// pins the output. After an intended change to the mark, the tokens or the rasterizer, run
+// `go run ./cmd/queue-tool tokens` and update the digest from the failure message.
+func TestAppIconBytesAreIdenticalOnEveryPlatform(t *testing.T) {
+	tokens, err := parseTokens([]byte(readTokens(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(tokens.appIcon())
+	const want = "f2dddfcf158d60ee0fc558a05706840210dbe555b0c46898028de104b5f9a374"
+	if got := hex.EncodeToString(sum[:]); got != want {
+		t.Errorf("the icon digest on %s/%s is %s, want %s", runtime.GOOS, runtime.GOARCH, got, want)
 	}
 }

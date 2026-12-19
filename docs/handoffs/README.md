@@ -102,4 +102,5 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Upgrade blocked by an interrupted job's cleanup markers](upgrade-interrupted-job-cleanup.md)
 - [Guided upgrade recovery handoff](upgrade-recovery.md)
 - [Window coordinator handoff](window-coordinator.md)
+- [WP8: Windows app scaffold](wp8-windows-app-scaffold.md)
 - [WP6b: supervise, the update gate and setup next in Go](wp6b-supervise-update-gate.md)

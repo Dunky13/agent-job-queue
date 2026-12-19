@@ -59,6 +59,20 @@ On KDE, libadwaita does not load GTK themes, so a KDE user sees Adwaita styling 
 - arm64 is a stretch target on Windows and Linux. The Go binaries cross-compile cheaply. The Windows and Linux apps need arm64 runners (`windows-11-arm`, `ubuntu-24.04-arm` exist in [runner images](https://github.com/actions/runner-images)), so arm64 packages are added once the x64 jobs are stable.
 - No Flatpak, Snap or Microsoft Store listing.
 
+## WP8 spike: the notification-area icon is raw `Shell_NotifyIcon`
+
+[ADR 0015](0015-windows-install-and-updates.md) named H.NotifyIcon first and `Shell_NotifyIcon` as the fallback, to be decided by a spike in the Windows scaffold. The WP8 scaffold decides: **raw `Shell_NotifyIcon`** (`windows/AgentQueue/Tray/`), with the flyout panel built later as a borderless WinUI window of the app's own.
+
+Evidence, checked 2026-12-19:
+
+- **Version fit.** H.NotifyIcon.WinUI 2.4.1, the latest stable, depends on Microsoft.WindowsAppSDK 1.6.250108002 and targets `net10.0-windows10.0.17763`. Its 2.5.0 beta depends on the 1.8 WinUI package. The scaffold pins Windows App SDK 2.7.2 (the current stable line on NuGet, matching ADR 0015's pin), so neither release was built against it, and the library's own issue list carries an open report that it is unusable on the WinUI platform. Adopting it would tie the icon, which every launch needs, to a pre-release bridge across two Windows App SDK major lines.
+- **Panel behavior.** The panel must open next to the icon, must not take activation from the previous app, and must dismiss on an outside click. Those need the icon's screen rectangle (`Shell_NotifyIconGetRect`), `NIN_SELECT` and `NIN_KEYSELECT` events with the version 4 callback layout, and control of the window's extended styles. Raw `Shell_NotifyIcon` gives all of them directly; a library popup would need to expose each, and H.NotifyIcon's issue list still carries a fix for a popup taking the foreground.
+- **Size.** The raw icon is about 150 lines (`TrayIcon.cs`) plus 15 declarations, and it has no dependency to update with the Windows App SDK.
+- **Check on a hosted image.** The CI launch check (`scripts/test-windows-app.ps1`) starts the published app on `windows-2025` and fails unless `Shell_NotifyIcon` accepted the icon and `Shell_NotifyIconGetRect` returned its rectangle, which is what the panel's placement uses.
+- **What it costs.** The context menu in the scaffold is the Win32 popup menu, which does not draw in Fluent or follow dark mode. The quick-panel work package replaces it with a WinUI `MenuFlyout` hosted in the same borderless window.
+
+The icon's glyph is drawn from the generated `design/mark/*.svg` in the taskbar theme's color (`SystemUsesLightTheme`), so no binary icon files are committed.
+
 ## Considered options
 
 - **Wails or another web shell around the existing dashboard.** One UI for all three platforms, reusing `remote/static`. It cannot be native per platform: WebView2 and WebKitGTK render web controls, tray and panel support is thin, and the owner asked for each platform to feel native. The macOS app would also be replaced by a weaker one.
