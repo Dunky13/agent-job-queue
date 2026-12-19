@@ -33,6 +33,11 @@ type profileSQL interface {
 
 var profileContext = context.Background()
 
+// profileBusyTimeout is how long a store connection waits for another process to finish its write. The controller and
+// the daemon write history with fsync, so a commit on a loaded disk outlasts a short wait, and a reader such as the
+// status view would fail with a bare SQLITE_BUSY. It matches the queue database.
+const profileBusyTimeout = "busy_timeout(5000)"
+
 const profileBaseSchema = `CREATE TABLE runs (token TEXT PRIMARY KEY,family TEXT NOT NULL,variant TEXT NOT NULL,context TEXT NOT NULL,machine TEXT NOT NULL,memory INTEGER NOT NULL,cpu REAL NOT NULL,cpu_seconds REAL NOT NULL,duration REAL NOT NULL,sampled REAL NOT NULL,success INTEGER NOT NULL);
 CREATE INDEX runs_profile ON runs(machine,family,variant,sampled);
 CREATE TABLE envelopes (machine TEXT NOT NULL,family TEXT NOT NULL,variant TEXT NOT NULL,memory INTEGER NOT NULL,cpu REAL NOT NULL,duration REAL NOT NULL,sampled REAL NOT NULL,PRIMARY KEY(machine,family,variant));
@@ -173,7 +178,7 @@ func (s *ProfileStore) connection(write bool, fn func(profileSQL) error) error {
 	u := url.URL{Scheme: "file", Path: uriPath}
 	query := u.Query()
 	query.Set("mode", mode)
-	query.Add("_pragma", "busy_timeout(250)")
+	query.Add("_pragma", profileBusyTimeout)
 	u.RawQuery = query.Encode()
 	db, e := sql.Open("sqlite", u.String())
 	if e != nil {
