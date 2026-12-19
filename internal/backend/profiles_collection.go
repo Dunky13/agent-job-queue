@@ -44,7 +44,11 @@ func (s *ProfileStore) openSession(write bool) (*profileSession, error) {
 	if write {
 		mode = "rw"
 	}
-	u := url.URL{Scheme: "file", Path: s.path}
+	uriPath, e := sqlitePath(s.path) // a Windows path needs its drive written as a file URI
+	if e != nil {
+		return nil, fmt.Errorf("Cannot safely access resource history: %w", e)
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
 	q := u.Query()
 	q.Set("mode", mode)
 	q.Add("_pragma", "busy_timeout(250)")

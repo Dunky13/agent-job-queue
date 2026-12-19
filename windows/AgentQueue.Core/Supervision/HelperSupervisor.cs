@@ -1,0 +1,382 @@
+using AgentQueue.Core.Cli;
+using AgentQueue.Core.Contract;
+
+namespace AgentQueue.Core.Supervision;
+
+/// <summary>One running <c>agent-heavy supervise</c>: its status channel, its command channel and its end.</summary>
+public interface ISuperviseSession : IAsyncDisposable
+{
+    /// <summary>The status channel, one JSON object per line, until the process ends.</summary>
+    TextReader Output { get; }
+
+    Task SendAsync(string line);
+
+    int ProcessId { get; }
+
+    /// <summary>Whether the process was confined to the app's kill-on-close job, the guard behind the lifeline.</summary>
+    bool Confined { get; }
+
+    /// <summary>Completes with the exit code when the process has ended.</summary>
+    Task<int> Exited { get; }
+
+    /// <summary>
+    /// Ends <c>supervise</c> and the helpers still in its job, now, and nothing else: a queue job's worker has left that
+    /// job on purpose and must survive, so this never walks the process tree.
+    /// </summary>
+    void Kill();
+}
+
+/// <summary>Starts <c>supervise</c> under the app: the platform's lifeline and kill-on-close guard live behind this.</summary>
+public interface ISuperviseLauncher
+{
+    /// <summary>Throws when the process cannot be started or confined; the caller reports it.</summary>
+    ISuperviseSession Launch(string executable);
+}
+
+public enum Startup { NotStarted, Starting, Ready, Failed }
+
+/// <summary>A helper as <c>supervise</c> last reported it: its phase, its pid while running, and why when it failed.</summary>
+public sealed record HelperState(string Phase, int? Pid, string? Reason);
+
+/// <summary>
+/// The app's side of <c>agent-heavy supervise</c> (ADR 0014, decision 8), the one helper it starts: it pins the build,
+/// launches <c>supervise</c> under a lifeline, reads its status channel strictly and keeps the state the tray and the
+/// window show ("Starting…", a failure and its reason, Retry). The restart policy, adoption and logs are Go's; this class
+/// restarts only <c>supervise</c> itself, as the Mac does: ten seconds after its previous start when it died or the
+/// build could not be read, never for a build that really differs (an update must finish first).
+/// </summary>
+public sealed class HelperSupervisor : IAsyncDisposable
+{
+    public static readonly TimeSpan GracefulStop = TimeSpan.FromSeconds(12); // supervise forces helpers after 8 s and gives up 2 s later
+    public static readonly TimeSpan Throttle = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How long the status channel is read after <c>supervise</c> has exited. A queue job's worker left supervise's job on
+    /// purpose but inherited its output pipe, so the pipe may never close while the job runs; what it still holds is read,
+    /// and the rest is given up (the Mac bounds this the same way).
+    /// </summary>
+    public static readonly TimeSpan ExitDrain = TimeSpan.FromSeconds(2);
+
+    private const string Unreadable = "The build of the helpers on disk cannot be read, so they were not started. Trying again.";
+    private const string Restarting = "Agent Queue's helpers stopped unexpectedly. Restarting them.";
+
+    private readonly TimeSpan exitDrain;
+    private readonly string installDirectory;
+    private readonly int ownBuild;
+    private readonly ISuperviseLauncher launcher;
+    private readonly IProcessRunner runner;
+    private readonly Func<DateTimeOffset> now;
+    private readonly Func<TimeSpan, CancellationToken, Task> delay;
+    private readonly object gate = new();
+    private readonly Dictionary<string, HelperState> helpers = [];
+    private readonly List<string> lines = [];
+    private ISuperviseSession? session;
+    private Task reading = Task.CompletedTask;
+    private CancellationTokenSource? waiting;
+    private DateTimeOffset? lastStart;
+    private bool wanted, stopping, attempting;
+    private Task? stop;
+
+    public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null)
+    {
+        this.exitDrain = exitDrain ?? ExitDrain;
+        this.installDirectory = installDirectory;
+        this.ownBuild = ownBuild;
+        this.launcher = launcher;
+        this.runner = runner;
+        this.now = now ?? (() => DateTimeOffset.UtcNow);
+        this.delay = delay ?? Task.Delay;
+    }
+
+    public Startup Startup { get; private set; } = Startup.NotStarted;
+
+    /// <summary>The sentence under Starting and Failed; empty otherwise.</summary>
+    public string Message { get; private set; } = "";
+
+    public IReadOnlyDictionary<string, HelperState> Helpers
+    {
+        get { lock (gate) return new Dictionary<string, HelperState>(helpers); }
+    }
+
+    /// <summary>The status lines received since the last launch, for diagnosis.</summary>
+    public IReadOnlyList<string> Lines
+    {
+        get { lock (gate) return [.. lines]; }
+    }
+
+    /// <summary>The process id of the running <c>supervise</c>, or 0 when none runs.</summary>
+    public int SuperviseProcessId
+    {
+        get { lock (gate) return session?.ProcessId ?? 0; }
+    }
+
+    /// <summary>Whether the running <c>supervise</c> is in the app's kill-on-close job.</summary>
+    public bool SuperviseConfined
+    {
+        get { lock (gate) return session?.Confined ?? false; }
+    }
+
+    /// <summary>Raised from the reader thread after any state change.</summary>
+    public event Action? Changed;
+
+    private string Executable => Path.Combine(installDirectory, "agent-heavy.exe");
+
+    public Task StartAsync(CancellationToken cancellation = default)
+    {
+        lock (gate)
+        {
+            wanted = true;
+            stopping = false;
+            stop = null;
+        }
+        return AttemptAsync(cancellation);
+    }
+
+    // One launch attempt: the build check, then supervise. Never two at once, never after a stop began.
+    private async Task AttemptAsync(CancellationToken cancellation)
+    {
+        lock (gate)
+        {
+            if (!wanted || stopping || session is not null || attempting) return;
+            attempting = true;
+            waiting?.Cancel();
+            waiting = null;
+            lastStart = now();
+            Set(Startup.Starting, "Starting…");
+        }
+        try
+        {
+            int? onDisk = null;
+            try
+            {
+                var result = await runner.RunAsync(Executable, ["version", "--build"], null, TimeSpan.FromSeconds(10), cancellation).ConfigureAwait(false);
+                if (result.ExitCode == 0) onDisk = BuildPin.ParseOutput(result.Output);
+            }
+            catch (ClientException)
+            {
+                // A build that cannot be read is the same refusal as an unreadable answer.
+            }
+            var refusal = BuildPin.Refusal(onDisk, ownBuild);
+            lock (gate)
+            {
+                // A stop that began while the build was being read wins: nothing launches after Quit.
+                if (!wanted || stopping) return;
+                if (refusal is not null)
+                {
+                    // An unreadable build is tried again at the throttle's pace; a real mismatch waits for the update to
+                    // finish (Retry, or the next launch, tries again).
+                    if (onDisk is null) Schedule();
+                    else wanted = false;
+                    Set(Startup.Failed, refusal);
+                    return;
+                }
+                try
+                {
+                    var started = launcher.Launch(Executable);
+                    session = started;
+                    reading = Task.Run(() => ReadAsync(started), CancellationToken.None);
+                }
+                catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    Set(Startup.Failed, "Agent Queue could not start its helpers: " + error.Message);
+                    Schedule();
+                }
+            }
+        }
+        finally
+        {
+            lock (gate) attempting = false;
+        }
+    }
+
+    // The next attempt, ten seconds after the previous start (at once if it ran longer). Caller holds the gate.
+    private void Schedule()
+    {
+        if (!wanted || stopping || waiting is not null) return;
+        var wait = lastStart is { } started ? Throttle - (now() - started) : TimeSpan.Zero;
+        var cancellation = waiting = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (wait > TimeSpan.Zero) await delay(wait, cancellation.Token).ConfigureAwait(false);
+                lock (gate) { if (ReferenceEquals(waiting, cancellation)) waiting = null; }
+                await AttemptAsync(cancellation.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Retry or a stop ended the wait.
+            }
+        }, CancellationToken.None);
+    }
+
+    /// <summary>Ends a throttle wait or a failure now; with no running supervise it launches one.</summary>
+    public async Task RetryAsync()
+    {
+        ISuperviseSession? current;
+        lock (gate)
+        {
+            current = session;
+            if (current is null)
+            {
+                wanted = true;
+                stopping = false;
+                stop = null;
+                waiting?.Cancel();
+                waiting = null;
+            }
+        }
+        if (current is null) await AttemptAsync(CancellationToken.None).ConfigureAwait(false);
+        else await current.SendAsync(SuperviseProtocol.Command.Retry).ConfigureAwait(false);
+    }
+
+    public async Task StopWaitingAsync()
+    {
+        ISuperviseSession? current;
+        lock (gate) current = session;
+        if (current is not null) await current.SendAsync(SuperviseProtocol.Command.StopWaiting).ConfigureAwait(false);
+    }
+
+    public async Task SetPhoneAccessAsync(bool enabled)
+    {
+        ISuperviseSession? current;
+        lock (gate) current = session;
+        if (current is not null) await current.SendAsync(SuperviseProtocol.Command.PhoneAccess(enabled)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The graceful stop: <c>supervise</c> finishes its helpers, then ends. A <c>supervise</c> that does not end within
+    /// the grace is ended with its job, and nothing else. Running jobs are not the app's to stop. Safe to call twice.
+    /// </summary>
+    public Task StopAsync(TimeSpan? grace = null)
+    {
+        lock (gate)
+        {
+            // Quit twice, or Quit while disposing, is one stop.
+            return stop ??= StopCoreAsync(grace);
+        }
+    }
+
+    private async Task StopCoreAsync(TimeSpan? grace)
+    {
+        ISuperviseSession? current;
+        Task finished;
+        lock (gate)
+        {
+            wanted = false;
+            stopping = true;
+            waiting?.Cancel();
+            waiting = null;
+            current = session;
+            finished = reading;
+        }
+        if (current is null) return;
+        try
+        {
+            await current.SendAsync(SuperviseProtocol.Command.Stop).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            // The pipe is already closed: supervise is ending.
+        }
+        try
+        {
+            await current.Exited.WaitAsync(grace ?? GracefulStop).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            current.Kill(); // supervise did not finish its helpers in time
+        }
+        // The reader owns the session's disposal: it ends once the output closes, and disposes it then.
+        await finished.ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
+
+    private async Task ReadAsync(ISuperviseSession reading)
+    {
+        string? unreadable = null;
+        var drained = reading.Exited.ContinueWith(_ => Task.Delay(exitDrain), TaskScheduler.Default).Unwrap();
+        try
+        {
+            while (true)
+            {
+                var next = reading.Output.ReadLineAsync();
+                if (await Task.WhenAny(next, drained).ConfigureAwait(false) != next) break; // supervise ended and its pipe stayed open
+                if (await next.ConfigureAwait(false) is not { } text) break;
+                if (text.Length == 0) continue;
+                unreadable ??= Apply(text);
+                if (unreadable is not null)
+                {
+                    // A line outside the contract means this supervise is not the one this app was built for.
+                    reading.Kill();
+                    break;
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // The pipe broke because supervise ended; the exit below says why.
+        }
+        var code = await reading.Exited.ConfigureAwait(false);
+        bool relaunch;
+        lock (gate)
+        {
+            if (ReferenceEquals(session, reading)) session = null;
+            helpers.Clear();
+            relaunch = wanted && !stopping;
+            if (stopping) Set(Startup.NotStarted, "");
+            else if (unreadable is not null) wanted = false; // a supervise this app does not understand is not started again
+            else Set(Startup.Failed, relaunch ? Restarting : $"The queue helpers stopped (exit code {code}).");
+            if (relaunch && unreadable is null) Schedule();
+        }
+        if (unreadable is not null) Set(Startup.Failed, unreadable);
+        await reading.DisposeAsync().ConfigureAwait(false);
+    }
+
+    // Applies one line; returns a sentence when the line is outside the contract.
+    private string? Apply(string text)
+    {
+        SuperviseLine line;
+        try
+        {
+            line = SuperviseProtocol.ParseLine(text);
+        }
+        catch (ContractException error)
+        {
+            return "Agent Queue received an answer from its helpers that it does not understand: " + error.Message;
+        }
+        lock (gate)
+        {
+            lines.Add(text);
+            if (lines.Count > 200) lines.RemoveAt(0);
+        }
+        switch (line.Type)
+        {
+            case "startup":
+                switch (line.State)
+                {
+                    case "starting": Set(Startup.Starting, "Starting…"); break;
+                    case "ready": Set(Startup.Ready, ""); break;
+                    default: Set(Startup.Failed, line.Message ?? "The queue could not start. Select Retry."); break;
+                }
+                break;
+            case "helper":
+                lock (gate) helpers[line.Helper!] = new HelperState(line.Phase!, line.Pid, line.Reason);
+                Changed?.Invoke();
+                break;
+        }
+        return null;
+    }
+
+    private void Set(Startup startup, string message)
+    {
+        lock (gate)
+        {
+            if (Startup == startup && Message == message) return;
+            (Startup, Message) = (startup, message);
+        }
+        Changed?.Invoke();
+    }
+}

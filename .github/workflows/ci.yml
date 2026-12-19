@@ -747,9 +747,65 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  windows-app-supervise:
+    name: Windows app supervisor acceptance (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Only main pushes save, and each job keeps exactly what it compiled.
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-windows-app-supervise-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-windows-app-supervise-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-windows-app-supervise-
+      - name: Parse-check the acceptance script
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app-supervise.ps1), [ref]$null, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
+      - name: Publish the app with test hooks
+        run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true -p:RestoreLockedMode=true -p:TestHooks=true --output windows/publish
+      # The helpers sit beside the app, as the installer will place them (ADR 0015). Untracked builds are build 0, as is the app.
+      - name: Build the Go helpers beside the app
+        run: |
+          go build -p 2 -trimpath -o windows/publish/agent-heavy.exe ./cmd/agent-heavy
+          go build -p 2 -trimpath -o windows/publish/agent-remote.exe ./cmd/agent-remote
+      - name: Start the real app, check the helpers, the lock-holder chain, and that killing the app stops them
+        shell: pwsh
+        run: ./scripts/test-windows-app-supervise.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app-supervise"
+      - name: Retain the supervisor evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-app-supervise-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-app-supervise/*
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, windows-tests, windows-app-tests, windows-app, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

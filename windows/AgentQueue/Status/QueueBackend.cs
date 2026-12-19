@@ -16,15 +16,57 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => client.ChangeAsync(command, cancellation);
 }
 
-/// <summary>A recorded status for the screenshots and the launch check. It changes nothing and says so.</summary>
+/// <summary>
+/// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
+/// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
+/// </summary>
 internal sealed class FixtureBackend(string path) : IQueueBackend
 {
+    private System.Text.Json.Nodes.JsonObject? state;
+
     public Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation)
     {
-        var raw = File.ReadAllText(path);
+        state ??= System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        var raw = state.ToJsonString();
         return Task.FromResult((SnapshotParser.Parse(raw, "status fixture"), raw));
     }
 
-    public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) =>
-        Task.FromResult("Showing a recorded queue. Nothing was changed.");
+    public async Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation)
+    {
+        await ReadStatusAsync(cancellation).ConfigureAwait(false);
+        if (command.Arguments is ["next", var id, "--json"] && int.TryParse(id, out var jobId)) return MoveToFront(jobId);
+        return "Showing a recorded queue. Nothing was changed.";
+    }
+
+    // The recorded jobs are in start order within their list; the first waiting job has no Run next, the others do.
+    private string MoveToFront(int jobId)
+    {
+        var jobs = state!["jobs"]!.AsArray();
+        var waiting = jobs.Where(j => (string?)j!["list"] == "waiting").ToList();
+        var job = waiting.First(j => (int)j!["id"]! == jobId)!;
+        var first = waiting[0]!;
+        if (ReferenceEquals(job, first)) return "Job #" + jobId + " is already first.";
+        var firstIndex = jobs.IndexOf(first);
+        // The two swap their Run next states: the job now first has none to offer, and the one it passed gains it.
+        (job["actions"]!["next"], first["actions"]!["next"]) = (first["actions"]!["next"]!.DeepClone(), job["actions"]!["next"]!.DeepClone());
+        jobs.Remove(job);
+        jobs.Insert(firstIndex, job);
+        var position = 1;
+        foreach (var node in jobs.Where(j => (string?)j!["list"] == "waiting")) node!["queuePosition"] = position++;
+        return $"Job #{jobId} moved to the front of its lane.";
+    }
 }
+
+#if TEST_HOOKS
+/// <summary>A queue that has not answered yet, for the startup captures: the page shows "Connecting to queue".</summary>
+internal sealed class PendingBackend : IQueueBackend
+{
+    public async Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation)
+    {
+        await Task.Delay(Timeout.Infinite, cancellation).ConfigureAwait(false);
+        throw new InvalidOperationException("unreachable: the delay only ends by cancellation");
+    }
+
+    public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => Task.FromResult("");
+}
+#endif
