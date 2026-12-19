@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Dunky13/agent-job-queue/internal/appservices"
+	"github.com/Dunky13/agent-job-queue/internal/backend"
 	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
 	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
@@ -168,7 +169,13 @@ func writePrivate(path string, value any) error {
 	return replaceFile(name, path)
 }
 
-func readPrivate(path string, target any) error {
+func readPrivate(path string, target any) error { return readPrivateJSON(path, target, true) }
+
+// readPrivateLenient ignores keys it does not know. The record a service writes is read by every
+// build, including an older one that must still find and stop a newer writer's service.
+func readPrivateLenient(path string, target any) error { return readPrivateJSON(path, target, false) }
+
+func readPrivateJSON(path string, target any, strict bool) error {
 	data, err := readPrivateFile(path, 1<<20)
 	switch {
 	case errors.Is(err, paths.ErrUnsafe):
@@ -182,7 +189,9 @@ func readPrivate(path string, target any) error {
 		return errors.New("Invalid remote settings")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
 	return decoder.Decode(target)
 }
 
@@ -242,6 +251,8 @@ type generationRecord struct {
 	Revision   string        `json:"revision"`
 	Supervisor processRecord `json:"supervisor"`
 	Gateway    string        `json:"gateway,omitempty"`
+	// Build is the serve process's embedded build, which the CLI probe compares with its own.
+	Build int `json:"build,omitempty"`
 }
 type childRecord struct {
 	PID        int    `json:"pid"`
@@ -266,6 +277,9 @@ type controller struct {
 	managedCommand   func([]string) ([]byte, error)
 	newCommand       func(context.Context, string, ...string) *exec.Cmd
 	installMigration bool
+	firewall         firewallControl
+	release          context.CancelFunc // ends a deadline extended for a prompt
+	lanCategory      networkCategory
 }
 
 func newController(p remotePaths, ctx context.Context) *controller {
@@ -274,6 +288,7 @@ func newController(p remotePaths, ctx context.Context) *controller {
 	c.bootFn = c.bootIdentity
 	c.serviceFn = c.serviceAction
 	c.reconcileFn = c.reconcileChildren
+	c.firewall = platformFirewall(ctx, p)
 	return c
 }
 
@@ -352,6 +367,11 @@ func (c *controller) lanAddress() (string, error) {
 		}
 		return ip.String(), nil
 	}
+	if runtime.GOOS != "darwin" {
+		ip, category, err := systemLAN(c.ctx)
+		c.lanCategory = category
+		return ip, err
+	}
 	interfaces := []string{}
 	route, err := c.command([]string{"/sbin/route", "-n", "get", "default"}, nil, 5*time.Second, false)
 	if err != nil {
@@ -380,7 +400,7 @@ func (c *controller) lanAddress() (string, error) {
 			return "", err
 		}
 		ip := net.ParseIP(strings.TrimSpace(string(output)))
-		if ip != nil && ip.To4() != nil && ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+		if privateLAN(ip) {
 			return ip.String(), nil
 		}
 	}
@@ -394,11 +414,14 @@ func (c *controller) allowedHosts() ([]string, error) {
 	}
 	hosts := []string{ip}
 	if !c.p.testing {
-		name, err := c.command([]string{"/usr/sbin/scutil", "--get", "LocalHostName"}, nil, 5*time.Second, false)
-		if err != nil {
-			return nil, err
+		value := systemHostName()
+		if runtime.GOOS == "darwin" {
+			name, err := c.command([]string{"/usr/sbin/scutil", "--get", "LocalHostName"}, nil, 5*time.Second, false)
+			if err != nil {
+				return nil, err
+			}
+			value = strings.TrimSpace(string(name))
 		}
-		value := strings.TrimSpace(string(name))
 		if localHostPattern.MatchString(value) {
 			hosts = append(hosts, strings.ToLower(value)+".local")
 		}
@@ -520,7 +543,7 @@ func (c *controller) lock(name string, nonblocking bool) (func(), error) {
 
 func (c *controller) generation() (*generationRecord, error) {
 	var record generationRecord
-	if err := readPrivate(c.p.pid, &record); errors.Is(err, os.ErrNotExist) {
+	if err := readPrivateLenient(c.p.pid, &record); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
@@ -844,6 +867,17 @@ func (c *controller) enable() error {
 	if err != nil {
 		return err
 	}
+	// Before phone access is recorded as on: a declined prompt leaves it off. An update's
+	// migration never asks for administrator rights.
+	if c.firewall != nil {
+		program, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := c.firewallStep(func() error { return c.firewall.ensure(program, settings.Port, !c.installMigration) }); err != nil {
+			return c.firewallFailure(settings, err)
+		}
+	}
 	settings.Enabled = true
 	settings.Hosts = hosts
 	if err := writePrivate(c.p.config, settings); err != nil {
@@ -867,7 +901,42 @@ func (c *controller) enable() error {
 			return errors.New("Remote access was enabled but its service did not become ready")
 		}
 	}
+	if notice := c.hostFirewallNotice(settings); notice != "" && !c.p.testing {
+		fmt.Fprintln(os.Stderr, notice)
+	}
+	if c.lanCategory == categoryOther {
+		// Phone access is on, but the firewall rule does not cover this network.
+		return writePrivate(c.p.errorFile, map[string]any{"error": publicNetworkNotice})
+	}
 	return removeIfExists(c.p.errorFile)
+}
+
+// firewallFailure leaves phone access off whatever configure or an earlier enable recorded, so
+// it never reads as on while its port is not allowed. An update has no one to tell and must not
+// fail, so it records the reason as the phone-access error and succeeds.
+func (c *controller) firewallFailure(settings *Settings, cause error) error {
+	settings.Enabled = false
+	if err := writePrivate(c.p.config, settings); err != nil {
+		return errors.Join(cause, err)
+	}
+	if err := c.stopOwnedService(); err != nil {
+		return errors.Join(cause, err)
+	}
+	if c.installMigration {
+		return writePrivate(c.p.errorFile, map[string]any{"error": cause.Error()})
+	}
+	return cause
+}
+
+// firewallStep runs a firewall change and gives the command back the time it took: the answer to
+// an administrator prompt is the user's time, not part of the lifecycle's deadline.
+func (c *controller) firewallStep(step func() error) error {
+	started := time.Now()
+	err := step()
+	if deadline, ok := c.ctx.Deadline(); ok {
+		c.ctx, c.release = context.WithDeadline(context.WithoutCancel(c.ctx), deadline.Add(time.Since(started)))
+	}
+	return err
 }
 
 func (c *controller) disable() error {
@@ -887,7 +956,28 @@ func (c *controller) disable() error {
 	if err := c.stopOwnedService(); err != nil {
 		return err
 	}
+	if c.firewall != nil {
+		if c.installMigration {
+			// An update never prompts and never erases a reason an earlier one recorded.
+			if err := c.firewall.remove(false); err != nil {
+				return c.noteForUpdate(err)
+			}
+			return nil
+		}
+		if err := c.firewallStep(func() error { return c.firewall.remove(true) }); err != nil {
+			return err
+		}
+	}
 	return removeIfExists(c.p.errorFile)
+}
+
+// noteForUpdate records why phone access is not as it should be, unless an earlier reason is
+// already recorded, and lets the update succeed.
+func (c *controller) noteForUpdate(cause error) error {
+	if _, err := os.Lstat(c.p.errorFile); err == nil {
+		return nil
+	}
+	return writePrivate(c.p.errorFile, map[string]any{"error": cause.Error()})
 }
 
 // migrate is invoked by the installer while Main holds control.lock. Read the
@@ -1441,7 +1531,7 @@ func (c *controller) supervisor() (result error) {
 		unlock()
 		return err
 	}
-	if err := writePrivate(c.p.pid, generationRecord{Token: token, Active: true, BootUUID: boot, Revision: revision(settings), Supervisor: own, Gateway: embeddedGateway}); err != nil {
+	if err := writePrivate(c.p.pid, generationRecord{Token: token, Active: true, BootUUID: boot, Revision: revision(settings), Supervisor: own, Gateway: embeddedGateway, Build: serveBuild()}); err != nil {
 		unlock()
 		return err
 	}
@@ -1658,6 +1748,11 @@ func defaultLifecycleContext() (context.Context, context.CancelFunc) {
 }
 
 func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]json.RawMessage) (*preparedConfiguration, error), lifecycleContext func() (context.Context, context.CancelFunc)) int {
+	arguments, marker, marked, markerErr := backend.TakeReexecMarker(arguments)
+	if markerErr != nil {
+		return printFailure(markerErr)
+	}
+	reexecArguments := arguments
 	if len(arguments) == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
 		fmt.Println(remoteUsage)
 		return 0
@@ -1695,6 +1790,9 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 	if p.installTesting && action != "status" {
 		return printFailure(errors.New("Installer test mode cannot change phone access"))
 	}
+	if err = newController(p, context.Background()).probeService(action, buildinfo.Number(), marked, marker, reexecArguments); err != nil {
+		return printFailure(err)
+	}
 	var prepared *preparedConfiguration
 	var preparationErr error
 	if action == "configure" {
@@ -1714,6 +1812,11 @@ func runMain(arguments []string, inputReader io.Reader, prepare func(map[string]
 		defer cancel()
 	}
 	c := newController(p, ctx)
+	defer func() {
+		if c.release != nil {
+			c.release()
+		}
+	}()
 	c.installMigration = action == "migrate"
 	switch action {
 	case "configure", "enable", "disable", "migrate":
