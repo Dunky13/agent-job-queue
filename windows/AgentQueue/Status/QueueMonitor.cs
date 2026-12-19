@@ -1,0 +1,84 @@
+using AgentQueue.Core.Cli;
+using AgentQueue.Core.Contract;
+using Microsoft.UI.Xaml;
+
+namespace AgentQueue.Status;
+
+/// <summary>
+/// Reads the queue on the UI thread's timer and keeps the last answer, so the Queue page, the notification-area
+/// icon and its tooltip all show the same snapshot. It announces a change only when what the page shows differs
+/// (as the Mac's <c>hasSameContent</c> does), so a redraw never costs the operator their keyboard focus. After a
+/// failed read the last snapshot stays, with the error. It reads every 2 seconds while the window is visible and
+/// every 10 seconds otherwise, as the Mac does.
+/// </summary>
+internal sealed class QueueMonitor(IQueueBackend backend)
+{
+    private static readonly TimeSpan VisibleInterval = TimeSpan.FromSeconds(2), HiddenInterval = TimeSpan.FromSeconds(10);
+    private readonly DispatcherTimer timer = new() { Interval = HiddenInterval };
+    private bool reading;
+    private string? fingerprint;
+
+    public Snapshot? Latest { get; private set; }
+    public string? Error { get; private set; }
+
+    /// <summary>The text of the last good answer, which the launch check edits to prove updates happen in place.</summary>
+    public string? LatestRaw { get; private set; }
+    public bool IsReading => reading;
+    public IQueueBackend Backend { get; } = backend;
+    public event Action? Changed;
+
+    /// <summary>True once a read has ended, in either a snapshot or an error; the launch check waits for it.</summary>
+    public bool HasOutcome => Latest is not null || Error is not null;
+
+    private bool windowVisible;
+
+    /// <summary>Whether the main window is showing; it sets how often the queue is read and lets the page stop its own timers while hidden.</summary>
+    public bool WindowVisible
+    {
+        get => windowVisible;
+        set
+        {
+            windowVisible = value;
+            timer.Interval = value ? VisibleInterval : HiddenInterval;
+            VisibilityChanged?.Invoke();
+        }
+    }
+
+    public event Action? VisibilityChanged;
+
+    public void Start()
+    {
+        timer.Tick += (_, _) => Fault.Run(RefreshAsync);
+        timer.Start();
+        // The first read starts now, not at the first tick; Changed reports its outcome, success or error.
+        Fault.Run(RefreshAsync);
+    }
+
+    public async Task RefreshAsync()
+    {
+        if (reading) return;
+        reading = true;
+        var previousError = Error;
+        var changed = false;
+        try
+        {
+            var (snapshot, raw) = await Backend.ReadStatusAsync(CancellationToken.None);
+            var next = SnapshotParser.Fingerprint(raw);
+            changed = next != fingerprint || Error is not null;
+            fingerprint = next;
+            Latest = snapshot;
+            LatestRaw = raw;
+            Error = null;
+        }
+        catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
+        {
+            changed = error.Message != previousError;
+            Error = error.Message;
+        }
+        finally
+        {
+            reading = false;
+        }
+        if (changed) Changed?.Invoke();
+    }
+}

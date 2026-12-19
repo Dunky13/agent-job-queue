@@ -1,0 +1,38 @@
+<Window
+    x:Class="AgentQueue.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Agent Queue">
+  <Window.SystemBackdrop>
+    <MicaBackdrop />
+  </Window.SystemBackdrop>
+  <Grid x:Name="Root">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <TitleBar
+        x:Name="AppTitleBar"
+        Grid.Row="0"
+        Title="Agent Queue"
+        IsBackButtonVisible="False"
+        IsPaneToggleButtonVisible="False" />
+    <InfoBar
+        x:Name="OverflowHint"
+        Grid.Row="1"
+        Severity="Informational"
+        IsOpen="False"
+        IsClosable="True"
+        Title="Find Agent Queue in the notification area"
+        Message="Windows may keep the Agent Queue icon behind the arrow at the left of the notification area. Drag it onto the taskbar to keep it in view." />
+    <NavigationView
+        x:Name="Navigation"
+        Grid.Row="2"
+        PaneDisplayMode="Auto"
+        IsBackButtonVisible="Collapsed"
+        IsSettingsVisible="False"
+        OpenPaneLength="260"
+        SelectionChanged="OnSelectionChanged" />
+  </Grid>
+</Window>

@@ -42,6 +42,47 @@
   <Thickness x:Key="AqSpace5">24</Thickness>
   <CornerRadius x:Key="AqRadiusS">6</CornerRadius>
   <CornerRadius x:Key="AqRadiusM">10</CornerRadius>
+  <Style x:Key="AqToneNeutralText" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />
+  </Style>
+  <Style x:Key="AqToneNeutralCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />
+  </Style>
+  <Style x:Key="AqToneNeutralStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />
+  </Style>
+  <Style x:Key="AqTonePositiveText" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{ThemeResource AqPositiveBrush}" />
+  </Style>
+  <Style x:Key="AqTonePositiveCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqPositiveBrush}" />
+  </Style>
+  <Style x:Key="AqTonePositiveStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqPositiveBrush}" />
+  </Style>
+  <Style x:Key="AqToneCautionText" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{ThemeResource AqCautionBrush}" />
+  </Style>
+  <Style x:Key="AqToneCautionCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqCautionBrush}" />
+  </Style>
+  <Style x:Key="AqToneCautionStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqCautionBrush}" />
+  </Style>
+  <Style x:Key="AqToneCriticalText" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{ThemeResource AqCriticalBrush}" />
+  </Style>
+  <Style x:Key="AqToneCriticalCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqCriticalBrush}" />
+  </Style>
+  <Style x:Key="AqToneCriticalStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqCriticalBrush}" />
+  </Style>
+  <Style x:Key="AqDestructiveButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+    <Setter Property="Background" Value="{ThemeResource AqDestructiveFillBrush}" />
+    <Setter Property="Foreground" Value="{ThemeResource AqDestructiveTextOnBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AqDestructiveFillBrush}" />
+  </Style>
   <x:Double x:Key="AqPanelWidth">360</x:Double>
   <x:Double x:Key="AqContentWidth">720</x:Double>
   <x:Double x:Key="AqMotionDurationMs">250</x:Double>

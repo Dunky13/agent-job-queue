@@ -1,0 +1,194 @@
+using System.Runtime.InteropServices;
+using static AgentQueue.Tray.NativeMethods;
+
+namespace AgentQueue.Tray;
+
+/// <summary>What the icon's menu can ask the app to do (the Mac's status item menu, without its update lines).</summary>
+internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3 }
+
+/// <summary>
+/// The notification-area icon, on <c>Shell_NotifyIcon</c> with version 4 callbacks. It owns a hidden top-level
+/// window (message-only windows get no <c>TaskbarCreated</c> broadcast) that receives the icon's events, the
+/// taskbar being recreated, and theme changes. The menu words are the Mac's.
+/// </summary>
+internal sealed class TrayIcon : IDisposable
+{
+    private const uint CallbackMessage = WM_APP + 1;
+    private const uint IconId = 1, RetryTimerId = 1, RetryMilliseconds = 2000, WM_TIMER = 0x113;
+
+    private readonly WndProc procedure;
+    private readonly string className = "AgentQueueTrayWindow";
+    private readonly uint taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+    private readonly Action<TrayCommand> onCommand;
+    private readonly Action themeChanged;
+    private readonly Action<Exception> onFault;
+    private IntPtr hwnd, icon;
+    private string tooltip = "Agent Queue";
+    private string state = "idle";
+    private bool disposed;
+
+    public TrayIcon(Action<TrayCommand> onCommand, Action themeChanged, Action<Exception> onFault)
+    {
+        this.onCommand = onCommand;
+        this.themeChanged = themeChanged;
+        this.onFault = onFault;
+        procedure = Handle;
+        var windowClass = new WndClassEx
+        {
+            cbSize = (uint)Marshal.SizeOf<WndClassEx>(),
+            lpfnWndProc = procedure,
+            hInstance = GetModuleHandleW(null),
+            lpszClassName = className,
+        };
+        if (RegisterClassExW(ref windowClass) == 0) throw new InvalidOperationException("Could not register the notification-area window: " + Marshal.GetLastWin32Error());
+        hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, className, "Agent Queue notification area", WS_POPUP, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, windowClass.hInstance, IntPtr.Zero);
+        if (hwnd == IntPtr.Zero) throw new InvalidOperationException("Could not create the notification-area window: " + Marshal.GetLastWin32Error());
+        Add();
+    }
+
+    /// <summary>Whether Windows accepted the icon. False means no taskbar was running; it is added again when one starts.</summary>
+    public bool IsAdded { get; private set; }
+
+    /// <summary>The icon's screen rectangle, which only exists once the shell has placed it (it may sit in the overflow).</summary>
+    public (int Left, int Top, int Right, int Bottom)? Bounds()
+    {
+        var id = new NotifyIconIdentifier { cbSize = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), hWnd = hwnd, uID = IconId };
+        return Shell_NotifyIconGetRect(ref id, out var rect) == 0 ? (rect.Left, rect.Top, rect.Right, rect.Bottom) : null;
+    }
+
+    public void Update(string markState, string text)
+    {
+        if (disposed) return;
+        state = markState;
+        tooltip = text.Length > 127 ? text[..127] : text;
+        Ensure(NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+    }
+
+    private NotifyIconData Data(uint flags)
+    {
+        var previous = icon;
+        icon = MarkIcon.Create(state, MarkIcon.SmallIconSize(), darkGlyph: MarkIcon.TaskbarIsLight());
+        if (previous != IntPtr.Zero) _ = DestroyIcon(previous);
+        return new NotifyIconData
+        {
+            cbSize = (uint)Marshal.SizeOf<NotifyIconData>(),
+            hWnd = hwnd,
+            uID = IconId,
+            uFlags = flags,
+            uCallbackMessage = CallbackMessage,
+            hIcon = icon,
+            szTip = tooltip,
+            szInfo = "",
+            szInfoTitle = "",
+        };
+    }
+
+    private void Add() => Ensure(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+
+    // Brings the icon to the current glyph and tooltip whatever its state: modify it if the shell has it, else add it.
+    // Trying the modify first means a transient failure can never leave a retry adding an icon that already exists.
+    private void Ensure(uint flags)
+    {
+        var data = Data(flags);
+        if (Shell_NotifyIcon(NIM_MODIFY, ref data))
+        {
+            IsAdded = true;
+            _ = KillTimer(hwnd, (UIntPtr)RetryTimerId);
+            return;
+        }
+        data = Data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+        IsAdded = Shell_NotifyIcon(NIM_ADD, ref data);
+        if (!IsAdded)
+        {
+            // The taskbar may not be ready yet (it was just recreated, or the display scale changed); try again.
+            _ = SetTimer(hwnd, (UIntPtr)RetryTimerId, RetryMilliseconds, IntPtr.Zero);
+            return;
+        }
+        _ = KillTimer(hwnd, (UIntPtr)RetryTimerId);
+        data.uTimeoutOrVersion = NOTIFYICON_VERSION_4;
+        _ = Shell_NotifyIcon(NIM_SETVERSION, ref data);
+    }
+
+    // An exception must not cross back into Windows from a window procedure: it would end the process without a word.
+    private IntPtr Handle(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam)
+    {
+        try
+        {
+            return Dispatch(window, message, wParam, lParam);
+        }
+        catch (Exception error)
+        {
+            onFault(error);
+            return IntPtr.Zero;
+        }
+    }
+
+    private IntPtr Dispatch(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam)
+    {
+        if (disposed) return DefWindowProcW(window, message, wParam, lParam);
+        if (message == taskbarCreated)
+        {
+            Add();
+            return IntPtr.Zero;
+        }
+        if (message == WM_TIMER && wParam == (UIntPtr)RetryTimerId)
+        {
+            Add();
+            return IntPtr.Zero;
+        }
+        if (message == WM_SETTINGCHANGE)
+        {
+            Update(state, tooltip); // the taskbar theme may have changed
+            themeChanged();
+            return IntPtr.Zero;
+        }
+        if (message == CallbackMessage)
+        {
+            switch ((uint)((long)lParam & 0xFFFF))
+            {
+                case NIN_SELECT or NIN_KEYSELECT:
+                    onCommand(TrayCommand.OpenWindow); // the quick panel replaces this with the port
+                    break;
+                case WM_CONTEXTMENU:
+                    ShowMenu((short)((ulong)wParam & 0xFFFF), (short)(((ulong)wParam >> 16) & 0xFFFF));
+                    break;
+            }
+            return IntPtr.Zero;
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    private void ShowMenu(int x, int y)
+    {
+        var menu = CreatePopupMenu();
+        try
+        {
+            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, "Open Agent Queue");
+            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, "Settings…");
+            _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            // The Mac's quit explanation ("Quitting stops the queue...") joins this menu with the supervisor, which is
+            // what makes it true; until then Quit only ends the app.
+            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, "Quit Agent Queue");
+            // Without the foreground window the menu would not close when the user clicks elsewhere.
+            _ = SetForegroundWindow(hwnd);
+            var command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_NONOTIFY | TPM_RETURNCMD, x, y, 0, hwnd, IntPtr.Zero);
+            _ = PostMessageW(hwnd, WM_NULL, UIntPtr.Zero, IntPtr.Zero);
+            if (command != 0) onCommand((TrayCommand)command);
+        }
+        finally
+        {
+            _ = DestroyMenu(menu);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        var data = Data(0);
+        _ = Shell_NotifyIcon(NIM_DELETE, ref data);
+        if (icon != IntPtr.Zero) _ = DestroyIcon(icon);
+        if (hwnd != IntPtr.Zero) _ = DestroyWindow(hwnd);
+        hwnd = IntPtr.Zero;
+    }
+}

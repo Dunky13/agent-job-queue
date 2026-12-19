@@ -44,6 +44,20 @@ type tokenWebColors struct {
 	OrangeTint string `json:"orangeTint"`
 }
 
+// tokenFluent is one appearance's Fluent surfaces (WP8): the colors Windows draws text on.
+type tokenFluent struct {
+	Mica    string `json:"mica"`
+	MicaAlt string `json:"micaAlt"`
+	Acrylic string `json:"acrylic"`
+	Layer   string `json:"layer"`
+	Card    string `json:"card"`
+	Control string `json:"control"`
+}
+
+func (f tokenFluent) surfaces() []string {
+	return []string{f.Mica, f.MicaAlt, f.Acrylic, f.Layer, f.Card, f.Control}
+}
+
 type tokenText struct {
 	Positive      tokenPair `json:"positive"`
 	Caution       tokenPair `json:"caution"`
@@ -81,6 +95,12 @@ type designTokens struct {
 		Fill struct {
 			Primary     tokenFill `json:"primary"`
 			Destructive tokenFill `json:"destructive"`
+			// DestructiveStates are the fills while the pointer is over a destructive button and while it is pressed;
+			// textOn from Destructive is the text color on them too.
+			DestructiveStates struct {
+				Hover   tokenPair `json:"hover"`
+				Pressed tokenPair `json:"pressed"`
+			} `json:"destructiveStates"`
 		} `json:"fill"`
 	} `json:"color"`
 	Contrast struct {
@@ -93,6 +113,11 @@ type designTokens struct {
 			Dark  []string `json:"dark"`
 		} `json:"surfaces"`
 		SurfacesNote string `json:"surfacesNote"`
+		Fluent       struct {
+			Note  string      `json:"note"`
+			Light tokenFluent `json:"light"`
+			Dark  tokenFluent `json:"dark"`
+		} `json:"fluent"`
 	} `json:"contrast"`
 	Tone struct {
 		Neutral  string `json:"neutral"`
@@ -366,6 +391,9 @@ func (t *designTokens) validate() error {
 	for name, fill := range map[string]tokenFill{"primary": t.Color.Fill.Primary, "destructive": t.Color.Fill.Destructive} {
 		hex("color.fill."+name, fill.Light, fill.Dark, fill.TextOn)
 	}
+	for name, pair := range map[string]tokenPair{"hover": t.Color.Fill.DestructiveStates.Hover, "pressed": t.Color.Fill.DestructiveStates.Pressed} {
+		hex("color.fill.destructiveStates."+name, pair.Light, pair.Dark)
+	}
 	for _, tone := range [][2]string{{"neutral", t.Tone.Neutral}, {"positive", t.Tone.Positive}, {"caution", t.Tone.Caution}, {"critical", t.Tone.Critical}} {
 		if _, ok := t.textColor(tone[1]); !ok {
 			fail("tone %s names unknown text color %q", tone[0], tone[1])
@@ -379,6 +407,9 @@ func (t *designTokens) validate() error {
 			fail("contrast.surfaces.%s is empty", name)
 		}
 		hex("contrast.surfaces."+name, surfaces...)
+	}
+	for name, fluent := range map[string]tokenFluent{"light": t.Contrast.Fluent.Light, "dark": t.Contrast.Fluent.Dark} {
+		hex("contrast.fluent."+name, fluent.surfaces()...)
 	}
 	for name, web := range map[string]tokenWebColors{"light": t.Platform.Web.Light, "dark": t.Platform.Web.Dark} {
 		hex("platform.web."+name, web.Bg, web.Surface, web.Control, web.Line, web.Edge, web.Text, web.BlueTint, web.RedTint, web.OrangeTint)
@@ -526,11 +557,14 @@ func (t *designTokens) checkContrast() error {
 			failures = append(failures, fmt.Sprintf("%s %s on %s is %.2f:1, below %.1f:1", label, foreground, background, ratio, t.Contrast.Minimum))
 		}
 	}
+	// The Fluent surfaces are checked like the web ones: every text color against each, per appearance.
+	lightSurfaces := append(slices.Clone(t.Contrast.Surfaces.Light), t.Contrast.Fluent.Light.surfaces()...)
+	darkSurfaces := append(slices.Clone(t.Contrast.Surfaces.Dark), t.Contrast.Fluent.Dark.surfaces()...)
 	for _, c := range t.textColors() {
-		for _, surface := range t.Contrast.Surfaces.Light {
+		for _, surface := range lightSurfaces {
 			check("light "+c.Name, c.Light, surface)
 		}
-		for _, surface := range t.Contrast.Surfaces.Dark {
+		for _, surface := range darkSurfaces {
 			check("dark "+c.Name, c.Dark, surface)
 		}
 	}
@@ -552,6 +586,10 @@ func (t *designTokens) checkContrast() error {
 	for name, fill := range map[string]tokenFill{"primary": t.Color.Fill.Primary, "destructive": t.Color.Fill.Destructive} {
 		check("light "+name+" textOn", fill.TextOn, fill.Light)
 		check("dark "+name+" textOn", fill.TextOn, fill.Dark)
+	}
+	for name, pair := range map[string]tokenPair{"hover": t.Color.Fill.DestructiveStates.Hover, "pressed": t.Color.Fill.DestructiveStates.Pressed} {
+		check("light destructive "+name+" textOn", t.Color.Fill.Destructive.TextOn, pair.Light)
+		check("dark destructive "+name+" textOn", t.Color.Fill.Destructive.TextOn, pair.Dark)
 	}
 	if len(failures) > 0 {
 		sort.Strings(failures)
