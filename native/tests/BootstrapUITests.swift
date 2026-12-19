@@ -270,6 +270,32 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         return coordinator === launched.coordinator && launched.fixture.changes.isEmpty
     }
 
+    /// A helper start that failed shows its reason and Retry in the status item's menu, and nothing otherwise.
+    private func verifyHelperItems(_ controller: QueueMenuBarController) async throws {
+        let launches = HelperLaunchCounter()
+        let helpers = QueueHelperSupervisor(app: URL(fileURLWithPath: "/nonexistent.app"), environment: [:], probe: { false },
+            build: 1, buildOnDisk: { _, _ in 1 }, spawner: { _, _ in launches.count += 1; throw POSIXError(.ENOENT) })
+        controller.helpers = helpers
+        try await waitUntil("hidden helper items") { controller.helperStatus.isHidden && controller.helperRetry.isHidden }
+        helpers.receive(Data((#"{"type":"startup","state":"failed","message":"Agent Queue could not start: exited with code 125"}"# + "\n").utf8))
+        try await waitUntil("the failure in the menu") {
+            !controller.helperStatus.isHidden && !controller.helperRetry.isHidden
+                && controller.helperStatus.title == "Agent Queue could not start: exited with code 125"
+        }
+        try check(!controller.helperStatus.isEnabled && controller.helperRetry.title == "Retry", "A failed helper start shows its reason and Retry in the menu")
+        let long = "Agent Queue could not start: " + String(repeating: "x", count: 100)
+        helpers.receive(Data((#"{"type":"startup","state":"failed","message":"\#(long)"}"# + "\n").utf8))
+        try await waitUntil("the long reason") { controller.helperStatus.toolTip == long }
+        try check(controller.helperStatus.title.count == 60 && controller.helperStatus.title.hasSuffix("…") && long.hasPrefix(controller.helperStatus.title.dropLast()),
+            "A long reason is shortened in the menu and whole in its tooltip")
+        controller.menu.performActionForItem(at: controller.menu.index(of: controller.helperRetry))
+        try await waitUntil("the retry") { launches.count == 1 }
+        helpers.receive(Data((#"{"type":"startup","state":"ready"}"# + "\n").utf8))
+        try await waitUntil("the items to hide") { controller.helperStatus.isHidden && controller.helperRetry.isHidden }
+        try check(controller.helperStatus.isHidden, "The failure and Retry leave the menu once the helpers are ready")
+        controller.helpers = nil
+    }
+
     private func checkReady(_ delegate: AppDelegate, startup: QueueStartupMenuBarController, item: NSStatusItem) async throws {
         guard let coordinator = delegate.coordinator, let controller = coordinator.menuBarController else {
             throw ClientError.message("Ready menu missing")
@@ -280,6 +306,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
             delegate.applicationShouldTerminate(NSApp) == .terminateNow,
             "Readiness transfers the exact status item once, keeps default launch menu-bar-only and starts no helpers for fixtures")
         try check(delegate.bootstrap?.start() == nil, "Completed startup cannot create another controller")
+        try await verifyHelperItems(controller)
         // AppKit can report a visible status window while its first layout still
         // has zero height. Wait for a usable on-screen target before posting the
         // actual mouse event path, without moving the real pointer.
@@ -617,7 +644,7 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         let executor = BootstrapAutomaticSetupFixture(fixture)
         let fake = BootstrapFakeSpawner()
         let helpers = QueueHelperSupervisor(app: fixture.environment.app, stateDirectory: temporary.appendingPathComponent("state"),
-            environment: [:], probe: { false }, settingsDirectory: temporary.appendingPathComponent("settings"), spawner: fake.spawner)
+            environment: [:], probe: { false }, build: 0, buildOnDisk: { _, _ in 0 }, spawner: fake.spawner)
         var replies = 0
         let delegate = AppDelegate(environment: fixture.environment, terminationReply: { replies += 1 }, supervisor: helpers) { request, _ in
             try await executor.execute(request)
@@ -626,24 +653,24 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
         delegate.applicationDidFinishLaunching(notification)
         _ = try checkStartup(delegate)
         try await waitUntil { delegate.bootstrap?.phase == .complete }
-        try await waitUntil { Set(fake.launched) == [.queue, .resources, .remote] }
-        try check(delegate.supervisor === helpers && delegate.coordinator?.remoteStore.supervisor === helpers && fake.launched.count == 3,
-            "A completed managed launch starts the queue, resources and phone helpers without consulting any status")
+        try await waitUntil { fake.launchCount == 1 }
+        try check(delegate.supervisor === helpers && delegate.coordinator?.remoteStore.supervisor === helpers && fake.launchCount == 1
+            && fake.commands.isEmpty,
+            "A completed managed launch starts one `supervise` for the queue, resources and phone helpers without consulting any status")
         try check(delegate.applicationShouldTerminate(NSApp) == .terminateLater && replies == 0,
-            "Quit with supervised children defers termination")
-        try await waitUntil { fake.signals(.queue) == [SIGTERM] && fake.signals(.resources) == [SIGTERM] && fake.signals(.remote) == [SIGTERM] }
+            "Quit with a supervised helper defers termination")
+        try await waitUntil { fake.commands == [#"{"command":"stop"}"#] }
         try check(delegate.applicationShouldTerminate(NSApp) == .terminateLater && replies == 0 && delegate.setupWindow == nil,
-            "Repeated Quit waits for the same children and replies once")
+            "Repeated Quit waits for the same helper and replies once")
         fake.releaseExits()
         try await waitUntil { replies == 1 }
-        try check(replies == 1 && fake.launched.count == 3 && fake.signals(.queue) == [SIGTERM] && fake.signals(.resources) == [SIGTERM]
-            && fake.signals(.remote) == [SIGTERM] &&
+        try check(replies == 1 && fake.launchCount == 1 && fake.commands == [#"{"command":"stop"}"#] && fake.signals.isEmpty &&
             QueueHelper.Name.allCases.allSatisfy { helpers.state($0).phase == .stopped },
-            "Termination replies only after every child stopped, without SIGKILL or restarts")
+            "Termination replies only after `supervise` stopped, on the graceful stop alone: no signal and no restart")
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
-        try check(fake.signals(.queue) == [SIGTERM] && fake.signals(.resources) == [SIGTERM] && fake.signals(.remote) == [SIGTERM]
+        try check(fake.signals.isEmpty && fake.launchCount == 1
             && delegate.coordinator != nil && delegate.coordinator?.menuBarController == nil,
-            "The final exit hook adds no signals once the children are gone")
+            "The final exit hook adds no signals once the helper is gone")
         production = nil
     }
 
@@ -769,3 +796,5 @@ struct BootstrapUITests {
         withExtendedLifetime(delegate) { app.run() }
     }
 }
+
+private final class HelperLaunchCounter: @unchecked Sendable { var count = 0 }

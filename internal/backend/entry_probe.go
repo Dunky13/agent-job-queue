@@ -78,6 +78,8 @@ func (g *Gate) runsWithoutDaemon(command string, rest []string) bool {
 		documented = drainHolds(g)
 	case "status", "logs": // read-only, and agent-remote serve runs them while the daemon is down
 		documented = true
+	case "update-gate": // with no daemon there is nothing to prepare: the gate reports ready and the restart is the paused one of ADR 0005
+		documented = true
 	}
 	return documented && !daemonLockHeld(g)
 }

@@ -306,9 +306,10 @@ extension QueueClient.Command {
 
     // Queue. A snapshot is a discardable read; accepted changes keep the 25-second default.
     static let status = Self(arguments: ["status", "--json"], timeout: 8, cancellation: .discard)
-    // The update gate. Prepare waits up to 30 seconds for starting jobs; cancel resumes dispatch.
-    static let prepareUpdateRestart = Self(arguments: ["update-restart", "prepare", "--json"], timeout: 45)
-    static let cancelUpdateRestart = Self(arguments: ["update-restart", "cancel"])
+    // The update gate (`update-gate run` is the app's long-running child, QueueUpdateGateClient). Cancel resumes dispatch
+    // and releases a drain the flow began; release does only the latter, once the relaunched queue is up.
+    static func updateGateCancel(session: String) -> Self { .init(arguments: ["update-gate", "cancel", "--session", session]) }
+    static let updateGateRelease = Self(arguments: ["update-gate", "release"])
     // Accepted changes ask for --json and answer with the sentence to show.
     static func jobAction(_ action: String, id: Int) -> Self { .init(arguments: [action, String(id), "--json"]) }
     static let resume = Self(arguments: ["resume", "--json"])
@@ -349,10 +350,6 @@ extension QueueClient.Command {
         .init(arguments: ["profiles", operation, id, "--json"], input: payload, decodesStructuredErrors: true)
     }
 
-    // The Sparkle flow closes queue intake for a fixed 4 hours before it restarts the app, and releases only that drain.
-    static let drain = Self(arguments: ["drain", "--for", "4h"])
-    static let undrain = Self(arguments: ["undrain"])
-    static let undrainKeepPaused = Self(arguments: ["undrain", "--keep-paused"])
     /// The operator's Stop draining: the same command, asking for the sentence to show.
     static let undrainKeepPausedWithMessage = Self(arguments: ["undrain", "--keep-paused", "--json"])
 
