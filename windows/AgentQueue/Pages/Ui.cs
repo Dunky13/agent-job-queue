@@ -27,13 +27,9 @@ internal static class Ui
         return block;
     }
 
-    /// <summary>Secondary text in the tone color the contrast gate checks; a caption is 12 px.</summary>
-    public static TextBlock Secondary(string text, bool caption = true)
-    {
-        var block = Text(text, tone: Style("AqToneNeutralText"));
-        if (caption) block.FontSize = 12;
-        return block;
-    }
+    /// <summary>Secondary text in the tone color the contrast gate checks, at the caption size when asked.</summary>
+    public static TextBlock Secondary(string text, bool caption = true) =>
+        Text(text, tone: Style(caption ? "AqToneNeutralCaptionText" : "AqToneNeutralText"));
 
     /// <summary>
     /// Gives a button the destructive fill in every state. WinUI styles cannot carry resources, so the generated

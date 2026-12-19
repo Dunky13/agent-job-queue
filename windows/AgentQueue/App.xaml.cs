@@ -1,4 +1,3 @@
-using System.Security.Principal;
 using System.Text.Json;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Shell;
@@ -12,14 +11,13 @@ namespace AgentQueue;
 public partial class App : Application, IDisposable
 {
     private readonly StartupOptions options;
-    private Mutex? instance;
-    private EventWaitHandle? showRequested;
     private RegisteredWaitHandle? showWait;
     private MainWindow? window;
     private TrayIcon? tray;
     private QueueMonitor? monitor;
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, disposed, revisited;
+    private object? inPlace;
 
     public App()
     {
@@ -52,20 +50,6 @@ public partial class App : Application, IDisposable
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        // One app per user, across sessions: the names carry the user's SID. A second launch lets the first take
-        // the foreground, asks it to show its window, and ends.
-        var user = WindowsIdentity.GetCurrent().User!.Value;
-        instance = new Mutex(initiallyOwned: true, $@"Global\AgentQueue.Instance.{user}", out var first);
-        showRequested = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Global\AgentQueue.ShowWindow.{user}");
-        if (!first)
-        {
-            _ = NativeMethods.AllowSetForegroundWindow(-1);
-            showRequested.Set();
-            Dispose();
-            Exit();
-            return;
-        }
-
         IQueueBackend backend = options.StatusFixture is { } fixture
             ? new FixtureBackend(fixture)
             : new CliBackend(new QueueClient(AppContext.BaseDirectory));
@@ -73,7 +57,7 @@ public partial class App : Application, IDisposable
         window = new MainWindow(monitor, options);
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         var queue = DispatcherQueue.GetForCurrentThread();
-        showWait = ThreadPool.RegisterWaitForSingleObject(showRequested, (_, _) => queue.TryEnqueue(() => window.Reveal()), null, Timeout.Infinite, executeOnlyOnce: false);
+        showWait = ThreadPool.RegisterWaitForSingleObject(SingleInstance.ShowRequested!, (_, _) => queue.TryEnqueue(() => window.Reveal()), null, Timeout.Infinite, executeOnlyOnce: false);
 
         monitor.Changed += OnQueueChanged;
         window.Reveal();
@@ -91,8 +75,8 @@ public partial class App : Application, IDisposable
         if (monitor is not null) monitor.Changed -= OnQueueChanged;
         showWait?.Unregister(null);
         tray?.Dispose();
-        showRequested?.Dispose();
-        instance?.Dispose();
+        SingleInstance.ShowRequested?.Dispose();
+        SingleInstance.Mutex?.Dispose();
         GC.SuppressFinalize(this);
     }
 
@@ -140,6 +124,10 @@ public partial class App : Application, IDisposable
                 return;
             }
             if (options.Revisit && (window.QueueLoads < 2 || !window.QueueListening)) return;
+#if TEST_HOOKS
+            if (options.Revisit && inPlace is null && window.ProveInPlaceUpdate() is { } proof)
+                inPlace = new { proof.Acquired, proof.SameRows, proof.FocusKept, proof.Updated };
+#endif
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
             var waiting = bounds is null || (options.Confirm is not null && popups == 0);
@@ -162,6 +150,7 @@ public partial class App : Application, IDisposable
                 ["errorBarOpen"] = window.ErrorBarOpen(),
                 ["queueLoads"] = window.QueueLoads,
                 ["queueListening"] = window.QueueListening,
+                ["inPlaceUpdate"] = inPlace,
                 ["error"] = monitor.Error,
             };
             File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));

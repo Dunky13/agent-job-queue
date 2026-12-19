@@ -118,6 +118,13 @@ internal static class NativeMethods
     public static extern bool DestroyIcon(IntPtr icon);
 
     [DllImport("user32.dll")]
+    public static extern UIntPtr SetTimer(IntPtr hwnd, UIntPtr id, uint milliseconds, IntPtr callback);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool KillTimer(IntPtr hwnd, UIntPtr id);
+
+    [DllImport("user32.dll")]
     public static extern uint GetDpiForSystem();
 
     [DllImport("user32.dll")]

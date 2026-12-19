@@ -14,7 +14,7 @@ internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3 }
 internal sealed class TrayIcon : IDisposable
 {
     private const uint CallbackMessage = WM_APP + 1;
-    private const uint IconId = 1;
+    private const uint IconId = 1, RetryTimerId = 1, RetryMilliseconds = 2000, WM_TIMER = 0x113;
 
     private readonly WndProc procedure;
     private readonly string className = "AgentQueueTrayWindow";
@@ -89,7 +89,13 @@ internal sealed class TrayIcon : IDisposable
     {
         var data = Data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
         IsAdded = Shell_NotifyIcon(NIM_ADD, ref data);
-        if (!IsAdded) return;
+        if (!IsAdded)
+        {
+            // The taskbar may not be ready yet (it was just recreated, or the display scale changed); try again.
+            _ = SetTimer(hwnd, (UIntPtr)RetryTimerId, RetryMilliseconds, IntPtr.Zero);
+            return;
+        }
+        _ = KillTimer(hwnd, (UIntPtr)RetryTimerId);
         data.uTimeoutOrVersion = NOTIFYICON_VERSION_4;
         _ = Shell_NotifyIcon(NIM_SETVERSION, ref data);
     }
@@ -112,6 +118,11 @@ internal sealed class TrayIcon : IDisposable
     {
         if (disposed) return DefWindowProcW(window, message, wParam, lParam);
         if (message == taskbarCreated)
+        {
+            Add();
+            return IntPtr.Zero;
+        }
+        if (message == WM_TIMER && (uint)wParam == RetryTimerId)
         {
             Add();
             return IntPtr.Zero;

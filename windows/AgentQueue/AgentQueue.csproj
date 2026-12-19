@@ -18,6 +18,9 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\AgentQueue.ico</ApplicationIcon>
+    <!-- The app has its own Main (Program.cs): it takes the single-instance lock before the XAML runtime starts. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <AnalysisMode>Default</AnalysisMode>
     <PublishTrimmed>false</PublishTrimmed>

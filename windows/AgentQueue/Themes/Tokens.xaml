@@ -45,10 +45,16 @@
   <Style x:Key="AqToneNeutralText" TargetType="TextBlock">
     <Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />
   </Style>
+  <Style x:Key="AqToneNeutralCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />
+  </Style>
   <Style x:Key="AqToneNeutralStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
     <Setter Property="Foreground" Value="{ThemeResource AqSecondaryTextBrush}" />
   </Style>
   <Style x:Key="AqTonePositiveText" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{ThemeResource AqPositiveBrush}" />
+  </Style>
+  <Style x:Key="AqTonePositiveCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
     <Setter Property="Foreground" Value="{ThemeResource AqPositiveBrush}" />
   </Style>
   <Style x:Key="AqTonePositiveStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
@@ -57,10 +63,16 @@
   <Style x:Key="AqToneCautionText" TargetType="TextBlock">
     <Setter Property="Foreground" Value="{ThemeResource AqCautionBrush}" />
   </Style>
+  <Style x:Key="AqToneCautionCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+    <Setter Property="Foreground" Value="{ThemeResource AqCautionBrush}" />
+  </Style>
   <Style x:Key="AqToneCautionStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
     <Setter Property="Foreground" Value="{ThemeResource AqCautionBrush}" />
   </Style>
   <Style x:Key="AqToneCriticalText" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{ThemeResource AqCriticalBrush}" />
+  </Style>
+  <Style x:Key="AqToneCriticalCaptionText" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
     <Setter Property="Foreground" Value="{ThemeResource AqCriticalBrush}" />
   </Style>
   <Style x:Key="AqToneCriticalStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">

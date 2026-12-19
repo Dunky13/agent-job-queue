@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,11 +261,11 @@ func TestTokensGoldenOutputs(t *testing.T) {
 	if !strings.Contains(string(files["windows/AgentQueue/Themes/Tokens.xaml"]), `<Style x:Key="AqTonePositiveStrongText" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">`) {
 		t.Error("Tokens.xaml lacks the strong tone styles")
 	}
-	if len(files) != 5+len(tokens.states()) {
+	if len(files) != 6+len(tokens.states()) {
 		t.Errorf("generated %d files", len(files))
 	}
 	for path, data := range files {
-		if !strings.Contains(string(data), tokenHeader) {
+		if !strings.HasSuffix(path, ".ico") && !strings.Contains(string(data), tokenHeader) { // a binary has no comment to carry it
 			t.Errorf("%s lacks the do-not-edit header", path)
 		}
 		if strings.HasSuffix(path, ".svg") || strings.HasSuffix(path, ".xaml") {
@@ -344,5 +346,69 @@ func TestStrokeRunMiterLimit(t *testing.T) {
 	}
 	if bevel := join(4); strings.Count(bevel, " L") != 2 {
 		t.Errorf("limit 4 should bevel this corner: %s", bevel)
+	}
+}
+
+func TestAppIconIsAPlatedMarkAtEveryWindowsSize(t *testing.T) {
+	tokens, err := parseTokens([]byte(readTokens(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := tokens.appIcon()
+	if len(data) < 22 || data[2] != 1 || data[3] != 0 {
+		t.Fatalf("not an ICO: % x", data[:6])
+	}
+	count := int(data[4])
+	if count != 6 {
+		t.Fatalf("%d images", count)
+	}
+	for i := 0; i < count; i++ {
+		entry := data[6+16*i:]
+		size := int(entry[0])
+		if size == 0 {
+			size = 256
+		}
+		length := int(entry[8]) | int(entry[9])<<8 | int(entry[10])<<16 | int(entry[11])<<24
+		offset := int(entry[12]) | int(entry[13])<<8 | int(entry[14])<<16 | int(entry[15])<<24
+		img, err := png.Decode(bytes.NewReader(data[offset : offset+length]))
+		if err != nil || img.Bounds().Dx() != size || img.Bounds().Dy() != size {
+			t.Fatalf("frame %d is not a %d px PNG: %v", i, size, err)
+		}
+		// The corner is outside the plate, and the plate color is the primary fill where the glyph is not.
+		if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+			t.Errorf("%d px: the corner is opaque", size)
+		}
+		if size == 256 {
+			r, g, b, _ := img.At(20, 128).RGBA()
+			if r>>8 != 0x00 || g>>8 != 0x58 || b>>8 != 0xB0 {
+				t.Errorf("256 px plate is %02x%02x%02x, want the primary fill 0058b0", r>>8, g>>8, b>>8)
+			}
+			var white int
+			for y := 0; y < 256; y++ {
+				for x := 0; x < 256; x++ {
+					if r, g, b, _ := img.At(x, y).RGBA(); r>>8 > 0xF0 && g>>8 > 0xF0 && b>>8 > 0xF0 {
+						white++
+					}
+				}
+			}
+			if white < 500 {
+				t.Errorf("the 256 px icon draws only %d white pixels of the mark", white)
+			}
+		}
+	}
+}
+
+func TestFlattenSVGPathMatchesTheMarkSVGs(t *testing.T) {
+	polygons := flattenSVGPath("M1.25 8 a0.75 0.75 0 1 0 1.5 0 a0.75 0.75 0 1 0 -1.5 0 Z M7.4 3.2 h1.2 v2.2 h-1.2 Z")
+	if len(polygons) != 2 {
+		t.Fatalf("%d polygons", len(polygons))
+	}
+	for _, p := range polygons[0] {
+		if d := math.Hypot(p[0]-2, p[1]-8); math.Abs(d-0.75) > 1e-6 {
+			t.Fatalf("a round cap point is %.4f from the center", d)
+		}
+	}
+	if !crossingsOdd(polygons[1:], 8, 4) || crossingsOdd(polygons[1:], 9, 4) {
+		t.Error("the hole rectangle does not cover exactly its area")
 	}
 }

@@ -99,6 +99,10 @@ public sealed partial class MainWindow : Window
 
     internal bool QueueListening => queuePage?.IsListening ?? false;
 
+#if TEST_HOOKS
+    internal (bool Acquired, bool SameRows, bool FocusKept, bool Updated)? ProveInPlaceUpdate() => queuePage?.ProveInPlaceUpdate();
+#endif
+
     /// <summary>Leaves the Queue page and comes back, which the launch check uses to prove a cached page keeps updating.</summary>
     internal void Revisit()
     {

@@ -25,6 +25,7 @@ func (t *designTokens) tokenFiles() map[string][]byte {
 		"windows/AgentQueue/Themes/Tokens.xaml":            []byte(t.xaml()),
 		"windows/AgentQueue/Themes/DestructiveButton.xaml": []byte(t.destructiveButtonXAML()),
 		"linux/data/tokens.css":                            []byte(t.gtkCSS()),
+		"windows/AgentQueue/Assets/AgentQueue.ico":         t.appIcon(),
 	}
 	for _, state := range t.states() {
 		files["design/mark/"+state.Name+".svg"] = []byte(t.svg(state))
@@ -195,6 +196,7 @@ func (t *designTokens) xaml() string {
 	// itself. Fluent has no destructive button style, so this one overrides the button resources its template reads.
 	for _, tone := range []struct{ Name, Color string }{{"Neutral", t.Tone.Neutral}, {"Positive", t.Tone.Positive}, {"Caution", t.Tone.Caution}, {"Critical", t.Tone.Critical}} {
 		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sText\" TargetType=\"TextBlock\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
+		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sCaptionText\" TargetType=\"TextBlock\" BasedOn=\"{StaticResource CaptionTextBlockStyle}\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
 		// The status word is bold on the Mac; the strong variant keeps the type ramp's weight and only changes the color.
 		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sStrongText\" TargetType=\"TextBlock\" BasedOn=\"{StaticResource BodyStrongTextBlockStyle}\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
 	}
@@ -253,18 +255,16 @@ func (t *designTokens) gtkCSS() string {
 	return b.String()
 }
 
-// svg draws one state as filled shapes only. GTK recolors a symbolic icon by filling its paths and
-// ignores strokes, so every stroke of the mark is converted to a filled outline.
-func (t *designTokens) svg(state namedState) string {
+// markPathData is the mark of a state as SVG path data: the union of every stroke shape (filled with the
+// nonzero rule) and the plate with its holes (filled even-odd).
+func (t *designTokens) markPathData(state namedState) (union []string, solid string) {
 	m := t.Mark
 	line := strokeStyle{m.StrokeWidth / 2, m.LineCap, m.LineJoin, m.MiterLimit}
 	dashed := strokeStyle{m.StrokeWidth / 2, m.DashedLineCap, m.LineJoin, m.MiterLimit}
-	var union []string
 	for _, layer := range m.Layers {
 		p, _ := parseMarkPath(layer)
 		union = append(union, strokeRun(p.points, false, line)...)
 	}
-	var solid string
 	if state.Plate == "outline" {
 		p, _ := parseMarkPath(m.PlateOutline)
 		if state.Dashed {
@@ -281,6 +281,14 @@ func (t *designTokens) svg(state namedState) string {
 			solid += " " + holesPath(t.holes(state.Holes))
 		}
 	}
+	return union, solid
+}
+
+// svg draws one state as filled shapes only. GTK recolors a symbolic icon by filling its paths and
+// ignores strokes, so every stroke of the mark is converted to a filled outline.
+func (t *designTokens) svg(state namedState) string {
+	m := t.Mark
+	union, solid := t.markPathData(state)
 	var b strings.Builder
 	fmt.Fprintf(&b, "<!-- %s -->\n", tokenHeader)
 	fmt.Fprintf(&b, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%s\" height=\"%s\" viewBox=\"0 0 %s %s\">\n", num(m.Grid), num(m.Grid), num(m.Grid), num(m.Grid))

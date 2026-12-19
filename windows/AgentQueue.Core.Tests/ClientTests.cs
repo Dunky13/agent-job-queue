@@ -54,7 +54,7 @@ public sealed class ClientTests : IDisposable
     [Fact]
     public async Task AChangeReturnsGosSentence()
     {
-        var client = Client(new ProcessResult(0, "{\"message\": \"Job #12 moved to the front of its lane.\"}"), out var runner);
+        var client = Client(new ProcessResult(0, Repository.Fixture("action-result.json")), out var runner);
         Assert.Equal("Job #12 moved to the front of its lane.", await client.ChangeAsync(QueueCommand.JobAction("next", 12)));
         Assert.Equal(["next", "12", "--json"], runner.Arguments);
     }
@@ -74,8 +74,8 @@ public sealed class ClientTests : IDisposable
     public async Task StructuredErrorsAreDecodedOnlyWhenAsked()
     {
         var command = QueueCommand.Status with { DecodesStructuredErrors = true };
-        var client = Client(new ProcessResult(1, "{\"error\": \"Group unavailable\"}"), out _);
-        Assert.Equal("Group unavailable", (await Assert.ThrowsAsync<ClientException>(() => client.RunAsync(command))).Message);
+        var client = Client(new ProcessResult(1, Repository.Fixture("controller-error.json")), out _);
+        Assert.Equal("Invalid workload profile operation", (await Assert.ThrowsAsync<ClientException>(() => client.RunAsync(command))).Message);
         Assert.Contains("error", (await Assert.ThrowsAsync<ClientException>(() => client.RunAsync(QueueCommand.Status))).Message, StringComparison.Ordinal);
     }
 

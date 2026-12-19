@@ -20,6 +20,9 @@ internal sealed class QueueMonitor(IQueueBackend backend)
 
     public Snapshot? Latest { get; private set; }
     public string? Error { get; private set; }
+
+    /// <summary>The text of the last good answer, which the launch check edits to prove updates happen in place.</summary>
+    public string? LatestRaw { get; private set; }
     public bool IsReading => reading;
     public IQueueBackend Backend { get; } = backend;
     public event Action? Changed;
@@ -53,6 +56,7 @@ internal sealed class QueueMonitor(IQueueBackend backend)
             changed = next != fingerprint || Error is not null;
             fingerprint = next;
             Latest = snapshot;
+            LatestRaw = raw;
             Error = null;
         }
         catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
