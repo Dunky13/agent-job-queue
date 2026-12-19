@@ -44,23 +44,34 @@ function Build-Of([string]$Directory) { (& (Join-Path $Directory 'agent-heavy.ex
 function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filter '*.old-*.exe' -ErrorAction SilentlyContinue) }
 
 # Runs an installer or uninstaller to its end and returns its exit code. A run that does not end is killed and fails the case.
-function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [System.Management.Automation.PSCredential]$Credential, [int]$Seconds = 240) {
+# $Account runs it as that local user through a scheduled task, the way a service would: Start-Process -Credential gives a
+# program no usable window station, and the installer exits before it logs anything.
+function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [hashtable]$Account, [int]$Seconds = 240) {
   $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$Log") + $Arguments
-  $parameters = @{ FilePath = $Path; ArgumentList = $all; PassThru = $true; WindowStyle = 'Hidden'; WorkingDirectory = $(if ($Credential) { 'C:\aq-install-test' } else { $Output }) }
-  if ($Credential) { $parameters.Credential = $Credential; $parameters.LoadUserProfile = $true }
-  $process = Start-Process @parameters
+  if ($Account) {
+    $task = 'aq-' + [guid]::NewGuid().ToString('N')
+    $action = New-ScheduledTaskAction -Execute $Path -Argument ($all -join ' ') -WorkingDirectory (Split-Path -Parent $Path)
+    Register-ScheduledTask -TaskName $task -Action $action -User ".\$($Account.Name)" -Password $Account.Password -RunLevel Limited | Out-Null
+    try {
+      $before = (Get-ScheduledTaskInfo -TaskName $task).LastRunTime
+      Start-ScheduledTask -TaskName $task
+      Wait-Until { $info = Get-ScheduledTaskInfo -TaskName $task; (Get-ScheduledTask -TaskName $task).State -eq 'Ready' -and $info.LastRunTime -ne $before -and $info.LastRunTime -gt [DateTime]'2000-01-01' } $Seconds "$Path to finish as $($Account.Name)"
+      return (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
+    } finally {
+      Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+    }
+  }
+  $process = Start-Process -FilePath $Path -ArgumentList $all -PassThru -WindowStyle Hidden -WorkingDirectory $Output
   if (-not $process.WaitForExit($Seconds * 1000)) {
     Stop-Process -Id $process.Id -Force
     throw "$Path did not finish in $Seconds s. Log: $(Get-Content -Raw $Log -ErrorAction SilentlyContinue)"
   }
-  # A process started under other credentials may not expose its exit code; the case then judges by the files it left.
-  if ($null -eq $process.ExitCode) { return 0 }
   return $process.ExitCode
 }
 
 function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
 
-function Uninstall([string]$Directory, [string]$Log, $Credential) {
+function Uninstall([string]$Directory, [string]$Log, [hashtable]$Credential) {
   $remover = Join-Path $Directory 'unins000.exe'
   Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
   $code = Invoke-Setup $remover @() $Log $Credential
@@ -84,12 +95,13 @@ Write-Host "Installers: $($installers.Values -join ', ')"
 # --- 1. A standard user installs, updates and uninstalls. -------------------------------------------------------------
 Write-Host '=== standard user'
 $accountName = 'aqinstall'
-$secret = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force
+$password = [guid]::NewGuid().ToString('N') + 'aA1!'
+$secret = ConvertTo-SecureString $password -AsPlainText -Force
 if (Get-LocalUser -Name $accountName -ErrorAction SilentlyContinue) { Remove-LocalUser -Name $accountName }
 New-LocalUser -Name $accountName -Password $secret -AccountNeverExpires -PasswordNeverExpires | Out-Null
 Add-LocalGroupMember -Group 'Users' -Member $accountName -ErrorAction SilentlyContinue
 Assert-That (-not (Get-LocalGroupMember -Group 'Administrators' | Where-Object { $_.Name -like "*\$accountName" })) 'The test account is an administrator.'
-$credential = [pscredential]::new(".\$accountName", $secret)
+$credential = @{ Name = $accountName; Password = $password }
 # The account must be able to reach the installers and write its logs, and the runner's work directory may not allow that.
 $shared = 'C:\aq-install-test'
 New-Item -ItemType Directory -Force -Path $shared | Out-Null
@@ -100,11 +112,6 @@ foreach ($build in 1, 2) {
   Copy-Item $installers[$build] $standardSetups[$build]
 }
 $standardLogs = $shared
-$probe = Join-Path $shared 'whoami.txt'
-$check = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', "whoami > `"$probe`" 2>&1") -Credential $credential -LoadUserProfile -WorkingDirectory $shared -PassThru -WindowStyle Hidden
-Assert-That ($check.WaitForExit(60000)) 'The test account could not run a program.'
-Assert-That (Test-Path $probe) 'The test account could not write beside the installers.'
-Write-Host "The test account runs as: $((Get-Content $probe) -join ' ')"
 $userDir = $null
 try {
   $code = Invoke-Setup $standardSetups[1] @() (Join-Path $standardLogs 'standard-1.log') $credential
