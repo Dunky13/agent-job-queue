@@ -973,10 +973,32 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	}
 	pgid, _ := integer(j.worker["pgid"])
 	e = signalProcessGroup(pgid, sig)
+	if e == nil && sig == syscall.SIGKILL {
+		killStragglers(pgid)
+	}
 	if errors.Is(e, syscall.ESRCH) {
 		return nil
 	}
 	return e
+}
+
+// killStragglers repeats a verified SIGKILL in the background until the group is
+// gone. The kernel delivers the first signal to the members it sees, and a
+// leader that has not yet died can fork one more child into the group, which then
+// outlives the leader. A later verification needs a recorded member, so it would
+// refuse to touch that child. Each repeat that succeeds proves the group still
+// exists, so its id cannot have been reused and the signal reaches the same job.
+// The first error (gone, or only zombies left) or the deadline ends the sweep.
+func killStragglers(pgid int) {
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+			if signalProcessGroup(pgid, syscall.SIGKILL) != nil {
+				return
+			}
+		}
+	}()
 }
 func (d *queueDaemon) tick() error {
 	sweepWorkerGroups()
