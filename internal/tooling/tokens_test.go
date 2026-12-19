@@ -228,6 +228,10 @@ func TestTokensGoldenOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := tokens.tokenFiles()
+	if got := string(files["linux/data/tokens.css"]); !strings.Contains(got, ".aq-dark .aq-tone-neutral { color: @aq_secondary_text_dark; }") ||
+		!strings.Contains(got, ".aq-light button.destructive-action { background-color: @aq_destructive_fill_light; color: @aq_destructive_text_on_light; }") {
+		t.Errorf("linux/data/tokens.css lacks the tone and destructive rules:\n%s", got)
+	}
 	for path, want := range map[string]string{
 		"remote/static/tokens.css":                 "    --red: #ffa29b;\n    --red-tint: #452a2a;",
 		"native/Components/Tokens.generated.swift": `case .paused: State(plate: .solid, dashed: false, holes: Mark.pausedHoles)`,

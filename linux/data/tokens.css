@@ -17,3 +17,16 @@
 @define-color aq_primary_text_on_dark #FFFFFF;
 @define-color aq_destructive_fill_dark #B81212;
 @define-color aq_destructive_text_on_dark #FFFFFF;
+
+.aq-light .aq-tone-neutral { color: @aq_secondary_text_light; }
+.aq-light .aq-tone-positive { color: @aq_positive_light; }
+.aq-light .aq-tone-caution { color: @aq_caution_light; }
+.aq-light .aq-tone-critical { color: @aq_critical_light; }
+.aq-light .aq-link { color: @aq_link_light; }
+.aq-light button.destructive-action { background-color: @aq_destructive_fill_light; color: @aq_destructive_text_on_light; }
+.aq-dark .aq-tone-neutral { color: @aq_secondary_text_dark; }
+.aq-dark .aq-tone-positive { color: @aq_positive_dark; }
+.aq-dark .aq-tone-caution { color: @aq_caution_dark; }
+.aq-dark .aq-tone-critical { color: @aq_critical_dark; }
+.aq-dark .aq-link { color: @aq_link_dark; }
+.aq-dark button.destructive-action { background-color: @aq_destructive_fill_dark; color: @aq_destructive_text_on_dark; }

@@ -12,7 +12,7 @@ These hold on every shell, including the web dashboard where it has the feature:
 - **Platform words.** Copy names the platform only where it must. Off macOS, Go and the shells replace "this Mac" and "the Mac" with "this computer" and "the computer", "macOS" with "Windows" or the Linux desktop, and "For this macOS account" with "For this Windows account" or "For this Linux account". The current macOS strings include the page subtitles (`WindowCoordinator.swift`), "Listed while the Mac is short of memory or CPU" (`native/System/SystemSection.swift`) and "For this macOS account" (`native/Settings/AgentIntegration.swift`).
 - **Status words and tones** come from Go ([ADR 0014](../adr/0014-shell-policy-in-go.md)): `statusWord`, `tone`, `mark` and the tray count line. No shell computes them.
 - **Action state** (visible, enabled, reason, confirmation) and result messages come from Go.
-- **Colors.** Tone colors and destructive fills come from [`design/tokens.json`](../../design/tokens.json). Secondary text and link colors also come from the tokens, as an explicit exception to following the platform, because the platform defaults measured below 4.5:1 on the app's surfaces (see the comments in `native/Components/Theme.swift`). The contrast check uses the web surfaces in `tokens.json` as stand-ins until the Windows and Linux scaffolds (WP8, WP9) measure their real Fluent and libadwaita surfaces, light and dark, and add them to the token file so the same check covers them. Every other color (window, surfaces, accent, controls) is the platform's own. In a high-contrast setting the platform's colors replace all token colors: Windows `SystemColor*` resources in contrast themes, and libadwaita's high-contrast colors.
+- **Colors.** Tone colors and destructive fills come from [`design/tokens.json`](../../design/tokens.json). Secondary text and link colors also come from the tokens, as an explicit exception to following the platform, because the platform defaults measured below 4.5:1 on the app's surfaces (see the comments in `native/Components/Theme.swift`). The contrast check uses the web surfaces in `tokens.json` and the libadwaita surfaces the Linux scaffold (WP9) measured, light and dark; the Windows scaffold (WP8) adds its Fluent surfaces so the same check covers them. Every other color (window, surfaces, accent, controls) is the platform's own. In a high-contrast setting the platform's colors replace all token colors: Windows `SystemColor*` resources in contrast themes, and libadwaita's high-contrast colors.
 - **The mark** and its five states (idle, running, paused, draining, attention) come from the token geometry; see [icon consistency](../icon-consistency.md).
 - **The click rule** from [ADR 0008](../adr/0008-single-window-app-shell.md): a row click opens detail; actions are trailing buttons, context menu items and keys.
 - **Copy.** Glossary words in user-facing text ([GLOSSARY.md](../../GLOSSARY.md)); button labels and confirmations are identical apart from platform terms ("menu bar" on macOS, "notification area" on Windows, "tray" on Linux; "log in" on macOS and Linux, "sign in" on Windows).
@@ -56,7 +56,7 @@ Platform guidelines: [Apple HIG](https://developer.apple.com/design/human-interf
 
 - `space` (4, 8, 12, 16, 24) and `radius` (6, 10), and `layout` (`panelWidth` 360, `contentWidth` 720).
 - `color.text`: `positive`, `caution`, `critical`, `secondaryText` and `link`, each with light and dark sRGB values. `color.fill.primary` and `color.fill.destructive`: each fill and the text color on it (`textOn`).
-- `contrast`: the 4.5:1 minimum, the reference surfaces (the web surfaces for now, Fluent and libadwaita surfaces from WP8 and WP9), and the rule: each text color is checked against every reference surface of its appearance (the web `bg`, `surface` and `control` must be among them, and `platform.web.text` is checked against them) and, for link, critical and caution, against the web tint it sits on; each fill is checked by its `textOn` against the fill.
+- `contrast`: the 4.5:1 minimum, the reference surfaces (the web surfaces, the libadwaita surfaces from WP9, and the Fluent surfaces from WP8), and the rule: each text color is checked against every reference surface of its appearance (the web `bg`, `surface` and `control` must be among them, and `platform.web.text` is checked against them) and, for link, critical and caution, against the web tint it sits on; each fill is checked by its `textOn` against the fill.
 - `tone`: which text color each Go `tone` uses.
 - `motion`: 250 ms with a cubic-bezier easing and no motion under each platform's reduce-motion setting. macOS keeps its `snappy` spring of that duration; Windows uses the easing as a `KeySpline`; GTK uses a timed animation with the nearest easing; the web uses the `cubic-bezier`.
 - `mark`: the 16-unit grid, stroke width, round line caps and joins, butt caps for the dashed plate, the miter limit (10, the macOS default), SVG path data for the two layers, the plate outline and the solid plate, the dash, the even-odd holes for paused and attention, and which parts each state uses. This replaces the hand-written geometry in `QueueBrand.swift` as the source.
@@ -71,10 +71,10 @@ A Go generator in `internal/tooling` (`tokens.go`), run as `go run ./cmd/queue-t
 | `native/Components/Tokens.generated.swift` | macOS: `Theme` and `QueueBrand` read it |
 | `remote/static/tokens.css` | Dashboard: custom properties, light and `prefers-color-scheme: dark` |
 | `windows/AgentQueue/Themes/Tokens.xaml` | Windows: a `ResourceDictionary` with `ThemeDictionaries` for Light, Dark and HighContrast (the last mapping to `SystemColor*`), `Thickness` and `CornerRadius` values, and mark `Geometry` path strings |
-| `linux/data/tokens.css` | Linux: GTK CSS `@define-color` values for light and dark, loaded through `GtkCssProvider` and skipped in high contrast |
+| `linux/data/tokens.css` | Linux: GTK CSS `@define-color` values for light and dark, and the `.aq-tone-*`, `.aq-link` and destructive-button rules under `.aq-light` and `.aq-dark`; the app loads it through `GtkCssProvider` and sets neither class in high contrast |
 | `design/mark/*.svg` | Mark per state as filled shapes only (GTK recolors a symbolic icon by fill and ignores strokes), used for the Linux symbolic icons and as the input for Windows `.ico` rendering |
 
-Generated files carry a header naming the source and the command. The Windows and Linux paths are placeholders until their scaffolds fix the directory layout.
+Generated files carry a header naming the source and the command. The Linux path is fixed by WP9 (`linux/`); the Windows path stays a placeholder until its scaffold fixes the layout.
 
 ### 3.3 Drift check
 
@@ -97,16 +97,16 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 
 | Feature | macOS | Windows | Linux | Evidence |
 |---|---|---|---|---|
-| Supervisor and helpers | done (Swift; moves to `supervise`) | planned (`supervise`) | planned (`supervise`) | |
+| Supervisor and helpers | done (Swift; moves to `supervise`) | planned (`supervise`) | planned (`supervise`) |  Linux: seam only (`linux/src/supervisor.rs`), waits for WP6b |
 | Lifecycle (quit, crash and force-quit stop helpers; jobs survive) | done | planned (lifeline pipe and Job Object) | planned (lifeline pipe) | |
-| Status icon | done | planned (notification area) | planned (StatusNotifierItem; background mode without a host) | |
+| Status icon | done | planned (notification area) | planned (StatusNotifierItem; background mode without a host) |  Linux scaffold (WP9): ksni tray and background mode in `linux/src/tray.rs`; real-desktop checks NOT PERFORMED (section 4.1) |
 | Status icon menu (Install Update, update-waiting line, quit explanation) | done | planned | planned (tray menu) | |
 | Quick panel | done | planned (flyout) | n.a.: D2 gives Linux a tray menu instead | |
 | Startup states ("Starting…", failures, Retry, Stop waiting) | done | planned | planned (tray menu or notification) | |
-| Main window shell (sidebar, inspector) | done | planned | planned | |
+| Main window shell (sidebar, inspector) | done | planned | planned |  Linux scaffold (WP9): `linux/tests/gtk.rs` checks the nine pages and the Settings heading; no inspector yet |
 | Keyboard shortcuts and app commands | done | planned | planned | |
 | Single instance and reopen | done | planned | planned | |
-| Queue page | done | planned | planned | |
+| Queue page | done | planned | planned |  Linux scaffold (WP9): `linux/tests/gtk.rs` renders `queue.json` with Go's words and action state; no job detail yet |
 | Job detail and log | done | planned | planned | |
 | File reveal | done | planned | planned | |
 | Clipboard copy | done | planned | planned | |
@@ -126,13 +126,30 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Legacy LaunchAgents and pre-Go migration ([ADR 0011](../adr/0011-pre-go-installs-reinstall.md)) | done | n.a.: no earlier Windows install exists | n.a.: no earlier Linux install exists | |
 | Accessibility (screen reader, keyboard, contrast settings) | done | planned | planned | |
 | Web dashboard served by phone access | done | planned | planned | |
-| CLI (`agent-heavy`, `agent-remote`) | done | planned | planned | |
+| CLI (`agent-heavy`, `agent-remote`) | done | planned | planned |  Linux client (WP9): `linux/tests/client.rs` and `linux/tests/contract.rs` |
 | Queue daemon | done | planned | planned | |
 | Resource monitor | done (Mach and libproc) | planned | planned (`/proc`, PSI) | |
 | Ownership and census | done | planned (PID plus creation time, named Job Objects) | planned (`/proc` identity) | |
 | Remote networking (LAN addresses, certificates) | done | planned | planned | |
 | Packaging | done (DMG, ZIP) | planned (per-user installer, rename before copy) | planned (deb, rpm, AUR) | |
 | Screenshots, light and dark | done | planned | planned | |
+
+### 4.1 Linux scaffold (WP9)
+
+- **Layout.** The app is the Rust crate `linux/` (package `agent-queue`, application id `io.went.AgentQueue`): gtk4-rs 0.10 and libadwaita-rs 0.8 with the `v1_5` feature, so libadwaita 1.5 is the floor, and ksni 0.3 for the tray. `linux/data/tokens.css` is generated; `linux/tests/` holds the contract, client and GTK tests. CI job `linux-app` builds, lints (`cargo clippy -D warnings`, `cargo fmt --check`) and tests it on Ubuntu 24.04 (libadwaita 1.5), Debian 13, current Fedora and Arch, and feeds `ci-required`. `scripts/test-linux-app.sh TARGET` runs the same checks locally in a container.
+- **Accent.** The app sets no accent color. libadwaita 1.6 and later follow the system accent themselves and 1.5 has none, so the rule is carried by the library and pinned by `linux/tests/gtk.rs`, which sets `ADW_DEBUG_ACCENT_COLOR=pink` and requires `accent_bg_color` to be pink on 1.6 or later and the default blue on 1.5.
+- **Measured surfaces.** The libadwaita window, view, headerbar, sidebar, secondary sidebar, popover, dialog and dark card colors, light and dark, were read through `Gtk.StyleContext.lookup_color` with `AdwStyleManager` forced light and dark on libadwaita 1.5.0 (Ubuntu 24.04) and 1.7.6 (Debian 13); they are in `contrast.surfaces`, so the existing check covers them.
+- **Build value.** Decided in [ADR 0014](../adr/0014-shell-policy-in-go.md) (the Rust app's build): `AGENT_QUEUE_BUILD` at compile time, compared with `agent-heavy version --build`.
+- **Not in the scaffold.** The supervisor child (lifeline, kill-on-death, build pinning) waits for WP6b: `linux/src/supervisor.rs` is the seam and refuses visibly. Learning, System and the Settings pages are placeholders. The tray has no update line yet (WP13).
+- **Manual checklist, all NOT PERFORMED.** Each needs a real desktop session; none ran for this scaffold.
+
+| Check | Status |
+|---|---|
+| KDE Plasma: the icon appears, the mark follows `queue.mark`, a primary click opens the window, the menu lists counts, top jobs, Open window, Settings…, the quit explanation and Quit | NOT PERFORMED |
+| Ubuntu (GNOME with the AppIndicator extension): same as KDE | NOT PERFORMED |
+| Stock Fedora GNOME: no icon; the app runs in background mode; closing the window keeps it running; a failed job or an attention state sends a notification; a second launch opens the window | NOT PERFORMED |
+| Quit from the tray stops the app and leaves running jobs alone | NOT PERFORMED |
+| The accent follows the system accent on libadwaita 1.6 or later in a real session | NOT PERFORMED |
 
 ## 5. Work packages
 

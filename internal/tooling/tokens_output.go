@@ -236,6 +236,17 @@ func (t *designTokens) gtkCSS() string {
 			fmt.Fprintf(&b, "@define-color aq_%s_fill_%s %s;\n@define-color aq_%s_text_on_%s %s;\n", fill.Name, appearance, pick(fill.Light, fill.Dark), fill.Name, appearance, strings.ToUpper(fill.TextOn))
 		}
 	}
+	// Tone, link and destructive rules. The app puts aq-light or aq-dark on its windows from
+	// AdwStyleManager, and neither class in a high-contrast setting, so these rules then stay off.
+	// Every other color stays the platform's own.
+	b.WriteString("\n")
+	for _, appearance := range []string{"light", "dark"} {
+		for _, tone := range []struct{ Name, Color string }{{"neutral", t.Tone.Neutral}, {"positive", t.Tone.Positive}, {"caution", t.Tone.Caution}, {"critical", t.Tone.Critical}} {
+			fmt.Fprintf(&b, ".aq-%s .aq-tone-%s { color: @aq_%s_%s; }\n", appearance, tone.Name, snake(tone.Color), appearance)
+		}
+		fmt.Fprintf(&b, ".aq-%s .aq-link { color: @aq_link_%s; }\n", appearance, appearance)
+		fmt.Fprintf(&b, ".aq-%s button.destructive-action { background-color: @aq_destructive_fill_%s; color: @aq_destructive_text_on_%s; }\n", appearance, appearance, appearance)
+	}
 	return b.String()
 }
 

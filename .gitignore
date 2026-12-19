@@ -19,3 +19,5 @@ graphify-out/*
 *.sqlite*
 .env*
 !.env.example
+linux/target/
+.linux-app-cache/

@@ -1,0 +1,382 @@
+//! The JSON `agent-heavy status --json` prints, mirrored from `internal/wire/status.go` and
+//! `policy.go`. Every struct refuses unknown fields and every field without a Go `omitempty` is
+//! required, so a changed contract fails visibly instead of rendering half a queue.
+//! Words, tones, marks and action state are Go's (ADR 0014); nothing here derives them.
+
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Snapshot {
+    pub jobs: Vec<Job>,
+    #[serde(default)]
+    pub lanes: Option<Vec<Lane>>,
+    #[serde(default)]
+    pub plugins: Option<Vec<Plugin>>,
+    pub queue: Queue,
+    #[serde(default)]
+    pub scheduler: Option<Scheduler>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Queue {
+    #[serde(default)]
+    pub actions: Option<QueueActions>,
+    pub active_text: String,
+    #[serde(default)]
+    pub drain_error: Option<String>,
+    #[serde(default)]
+    pub drain_until: Option<String>,
+    pub legacy_occupied: bool,
+    pub limit: Option<i64>,
+    pub mark: String,
+    pub paused_by_restart: bool,
+    #[serde(default)]
+    pub paused_text: Option<String>,
+    pub recent_failures: i64,
+    pub running: i64,
+    pub status: String,
+    pub status_word: String,
+    pub tone: String,
+    pub waiting: i64,
+}
+
+/// A command or a lease. The lease keys are present only on a lease.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Job {
+    pub actions: JobActions,
+    pub branch: String,
+    pub can_cancel: bool,
+    pub can_reorder: bool,
+    pub can_start: bool,
+    pub directory: String,
+    pub executable: String,
+    pub exit_code: Option<i64>,
+    pub finished_at: Option<String>,
+    pub icon: String,
+    pub id: i64,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub lane: Option<String>,
+    pub list: String,
+    pub log_path: String,
+    pub phase: String,
+    pub phase_text: String,
+    pub priority: i64,
+    pub project: String,
+    pub queue_position: Option<i64>,
+    #[serde(default)]
+    pub resources: Option<Resources>,
+    pub started_at: Option<String>,
+    pub state: String,
+    pub status_word: String,
+    pub submitted_at: Option<String>,
+    pub tags: Vec<Tag>,
+    pub title: String,
+    pub tone: String,
+    pub wait_detail: String,
+    pub wait_inline: bool,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub granted_at: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub meta: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub owner_alive: Option<bool>,
+    #[serde(default)]
+    pub owner_pid: Option<i64>,
+    #[serde(default)]
+    pub position: Option<i64>,
+    #[serde(default)]
+    pub queued_at: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub renewed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tag {
+    pub accent: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirm {
+    pub action: String,
+    pub body: String,
+    pub decline: String,
+    pub title: String,
+}
+
+/// One control: `visible` says whether to show it, `enabled` whether it may be used.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    #[serde(default)]
+    pub confirm: Option<Confirm>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub visible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobActions {
+    pub cancel: Action,
+    pub last: Action,
+    pub next: Action,
+    pub start: Action,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice<T> {
+    pub enabled: bool,
+    pub label: String,
+    pub value: T,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChoiceAction<T> {
+    pub choices: Vec<Choice<T>>,
+    #[serde(default)]
+    pub confirm: Option<Confirm>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub visible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrainAction {
+    pub choices: Vec<Choice<i64>>,
+    #[serde(default)]
+    pub confirm: Option<Confirm>,
+    pub effect: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    pub visible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueActions {
+    pub drain: DrainAction,
+    pub limit: ChoiceAction<i64>,
+    pub resume: Action,
+    pub scheduling: ChoiceAction<String>,
+    pub undrain: Action,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resources {
+    pub decision: Option<Decision>,
+    #[serde(default)]
+    pub learning: Option<Learning>,
+    pub observed: Option<Observation>,
+    pub prediction: Prediction,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub allowed: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Learning {
+    #[serde(default)]
+    pub features: Option<Vec<String>>,
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub operation: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Observation {
+    pub complete: bool,
+    pub cpu_cores: f64,
+    pub cpu_seconds: f64,
+    pub duration_seconds: f64,
+    pub memory_bytes: f64,
+    pub peak_memory_bytes: f64,
+    pub samples: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Prediction {
+    pub confidence: String,
+    pub cpu_cores: f64,
+    pub duration_seconds: Option<f64>,
+    #[serde(default)]
+    pub family_samples: Option<f64>,
+    pub memory_bytes: f64,
+    pub samples: f64,
+    pub source: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Scheduler {
+    pub available: bool,
+    pub brake: Option<Brake>,
+    #[serde(default)]
+    pub brake_state: Option<BrakeState>,
+    pub floor_over_headroom: bool,
+    #[serde(default)]
+    pub headroom: Option<Headroom>,
+    #[serde(default)]
+    pub hogs: Option<Vec<Hog>>,
+    pub host: Option<Host>,
+    pub mode: String,
+    pub notes: Vec<Note>,
+    #[serde(default)]
+    pub over_headroom: Option<String>,
+    #[serde(default)]
+    pub over_headroom_text: Option<String>,
+    #[serde(default)]
+    pub over_headroom_values: Option<OverHeadroomValues>,
+    #[serde(default)]
+    pub pressure: Option<Pressure>,
+    pub reason: String,
+    pub summary: String,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Brake {
+    pub engaged: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrakeState {
+    pub detail: String,
+    pub tone: String,
+    pub word: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pressure {
+    pub tone: String,
+    pub word: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OverHeadroomValues {
+    pub cpu_idle_share: f64,
+    pub memory_free_bytes: f64,
+    pub memory_free_share: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Headroom {
+    pub cpu_label: String,
+    pub cpu_share: f64,
+    pub memory_label: String,
+    pub memory_share: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub detail: String,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Hog {
+    pub category: String,
+    pub cpu_cores: f64,
+    pub memory_bytes: f64,
+    pub name: String,
+    pub processes: i64,
+    #[serde(default)]
+    pub suggestion: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Host {
+    pub available_memory_bytes: f64,
+    #[serde(default)]
+    pub complete: Option<bool>,
+    pub cpu_busy_cores: f64,
+    pub cpu_cores: f64,
+    pub disk_free_bytes: f64,
+    pub machine: String,
+    pub memory_pressure: String,
+    pub sampled_at: f64,
+    pub swap_in_bytes_per_second: f64,
+    pub swap_out_bytes_per_second: f64,
+    pub swap_used_bytes: f64,
+    pub total_memory_bytes: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Lane {
+    pub concurrency: Option<i64>,
+    pub held: i64,
+    pub label: String,
+    pub name: String,
+    pub plugin: Option<String>,
+    pub priority: i64,
+    #[serde(default)]
+    pub removed: Option<bool>,
+    pub running: i64,
+    pub shares_limit: bool,
+    pub waiting: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plugin {
+    pub error: Option<String>,
+    pub lanes: Vec<String>,
+    pub loaded: bool,
+    pub name: String,
+    pub warning: Option<String>,
+}
+
+/// What an action command prints with `--json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionResult {
+    pub message: String,
+}
+
+/// The structured error `{"error": ...}` a failed command prints with `--json`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Failure {
+    pub error: String,
+}

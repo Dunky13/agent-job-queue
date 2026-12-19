@@ -321,6 +321,48 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  linux-app:
+    name: Linux app (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # native is Ubuntu 24.04 with libadwaita 1.5, the minimum; the others are containers.
+        target: [native, debian:13, fedora:latest, archlinux:latest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: GTK 4, libadwaita and a virtual display
+        if: matrix.target == 'native'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb xauth dbus
+      # Only main pushes save, and each job keeps exactly what it compiled.
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            .linux-app-cache
+            linux/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-linux-app-${{ matrix.target }}-${{ hashFiles('linux/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-app-${{ matrix.target }}-${{ hashFiles('linux/Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-app-${{ matrix.target }}-
+      - name: Format, lint and test the app on ${{ matrix.target }}
+        run: bash scripts/test-linux-app.sh '${{ matrix.target }}'
+      - name: Save the Cargo cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            .linux-app-cache
+            linux/target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   windows-tests:
     name: Windows tests (${{ matrix.os }}, ${{ matrix.scope }})
     strategy:
@@ -684,7 +726,7 @@ jobs:
 
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, windows-tests, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, windows-tests, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
