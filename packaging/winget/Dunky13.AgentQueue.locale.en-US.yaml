@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: Dunky13.AgentQueue
+PackageVersion: 0.0.0
+PackageLocale: en-US
+Publisher: Marc Went
+PublisherUrl: https://github.com/Dunky13
+PublisherSupportUrl: https://github.com/Dunky13/agent-job-queue/issues
+PackageName: Agent Queue
+PackageUrl: https://github.com/Dunky13/agent-job-queue
+License: MIT
+LicenseUrl: https://github.com/Dunky13/agent-job-queue/blob/main/LICENSE
+ShortDescription: One queue for the heavy builds and tests that coding agents start.
+Description: Agent Queue runs the expensive commands of many coding agents one after another, so they stop fighting over one machine. It installs per user and needs no administrator rights.
+Tags:
+- agents
+- build
+- queue
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

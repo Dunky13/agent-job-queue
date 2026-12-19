@@ -187,6 +187,8 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		"windows-app-tests":     {"dotnet test windows/AgentQueue.Core.Tests"},
 		"windows-app":           {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
 		"windows-app-supervise": {"go build -p 2 -trimpath -o windows/publish/agent-heavy.exe ./cmd/agent-heavy", "./scripts/test-windows-app-supervise.ps1"},
+		"windows-installer":     {"./scripts/test-windows-installer.ps1"},
+		"windows-winget":        {"./scripts/test-winget-manifest.ps1"},
 		"tooling-tests":         {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"native-tests":          {"bash scripts/test-native.sh"},
 		"native-ui":             {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
@@ -226,7 +228,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
 	}
 	// The Windows app builds and launches on the hosted image the support floor names for new work.
-	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise"} {
+	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise", "windows-installer", "windows-winget"} {
 		if workflow.Jobs[name].RunsOn != "windows-2025" {
 			t.Errorf("%s must run on windows-2025: %s", name, workflow.Jobs[name].RunsOn)
 		}

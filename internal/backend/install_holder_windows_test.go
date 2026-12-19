@@ -39,6 +39,23 @@ func init() {
 			os.Exit(2)
 		}
 		waitForStop()
+	case "app-ends":
+		// The old app quits first; its supervise is still ending when the installer renames the images.
+		child := exec.Command(filepath.Join(directory, "agent-heavy.exe"), "supervise")
+		child.Env = append(os.Environ(), chainRoleVariable+"=supervise")
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	case "spawner":
+		// The old app: it starts the daemon's image and ends, which is what the daemon's parent has done by the time
+		// the installer renames the image.
+		child := exec.Command(filepath.Join(directory, "agent-heavy.exe"))
+		child.Env = append(os.Environ(), chainRoleVariable+"=helper")
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
 	case "supervise":
 		child := exec.Command(filepath.Join(directory, "agent-remote.exe"))
 		child.Env = append(os.Environ(), chainRoleVariable+"=helper")

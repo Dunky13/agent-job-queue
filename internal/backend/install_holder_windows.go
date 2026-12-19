@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"unsafe"
 
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
@@ -14,7 +15,8 @@ import (
 
 // The Windows chain of ADR 0014, decision 8: the app, `agent-heavy supervise` and the helper, each read from the
 // image path the process runs and its creation time, never from a name. The installer's `.old-<random>.exe` rename
-// (ADR 0015) is not accepted here; WP12 adds that case with the installer that makes it.
+// (ADR 0015) never makes a holder owned: installWindowsHolderState tells such a holder, an old daemon that is still
+// exiting, from an unowned one, so setup can wait for its lock to clear.
 
 func init() {
 	parentIsOlder = func(parentStart, childStart string) bool {
@@ -129,3 +131,66 @@ func installProcessStart(pid int) (string, error) { return winproc.Birth(pid) }
 // installProcessUnlinked is false: a Windows process has no unlinked-image form, and the Linux rule that uses it is
 // not enabled here.
 func installProcessUnlinked(int) bool { return false }
+
+// oldImagePattern is the name the installer gives a helper's image before it writes the new one (ADR 0015).
+var oldImagePattern = map[string]*regexp.Regexp{
+	"agent-heavy":  regexp.MustCompile(`(?i)^agent-heavy\.old-[a-z0-9]+\.exe$`),
+	"agent-remote": regexp.MustCompile(`(?i)^agent-remote\.old-[a-z0-9]+\.exe$`),
+}
+
+// runsRenamedImage says whether pid runs a renamed image of helper in the recorded installation directory.
+func runsRenamedImage(directory, helper string, pid int) bool {
+	pattern, known := oldImagePattern[helper]
+	if !known {
+		return false
+	}
+	executable, err := readProcessExecutable(pid)
+	return err == nil && samePath(filepath.Dir(executable), directory) && pattern.MatchString(filepath.Base(executable))
+}
+
+// processIsGone says whether the process that noted start for pid no longer exists as that process: its id is free, or
+// the id now names a process that started later (a reused id).
+func processIsGone(pid int, childStart string) bool {
+	start, err := readProcessStart(pid)
+	return err != nil || !parentIsOlder(start, childStart)
+}
+
+// installWindowsHolderState classifies one lock holder against the installation in directory. It is owned when the
+// real chain of the installation runs it (nil error, not exiting). It is exiting when it runs a renamed image of the
+// recorded program in the recorded directory and nothing of the old app's chain above it is left: its app quit before
+// the installer renamed the image, so its parent is gone, or is the old `supervise` whose own parent is gone. An
+// exiting holder is never owned: setup waits for its lock to clear and then refuses (ADR 0014). Any other holder is
+// refused with the reason, including a renamed image whose old app still runs.
+func installWindowsHolderState(directory, helper string, pid int) (exiting bool, err error) {
+	refusal := installAppOwnsHolder(directory, helper, pid)
+	if refusal == nil {
+		return false, nil
+	}
+	if !runsRenamedImage(directory, helper, pid) {
+		return false, refusal
+	}
+	start, err := readProcessStart(pid)
+	if err != nil {
+		return false, fmt.Errorf("holder %d cannot be read: %w", pid, err)
+	}
+	parent, err := readProcessParent(pid)
+	if err != nil {
+		return false, fmt.Errorf("holder %d has no readable parent: %w", pid, err)
+	}
+	if processIsGone(parent, start) {
+		return true, nil
+	}
+	// The old supervise outlives its app only for the moment the lifeline takes to close, so it is also an exiting link.
+	if runsRenamedImage(directory, "agent-heavy", parent) {
+		if arguments, err := readProcessArguments(parent); err == nil && len(arguments) == 2 && arguments[1] == "supervise" {
+			superviseStart, err := readProcessStart(parent)
+			if err != nil {
+				return false, fmt.Errorf("parent %d of holder %d cannot be read: %w", parent, pid, err)
+			}
+			if app, err := readProcessParent(parent); err == nil && (app <= 1 || processIsGone(app, superviseStart)) {
+				return true, nil
+			}
+		}
+	}
+	return false, fmt.Errorf("holder %d runs a renamed image while its old app is still running: %w", pid, refusal)
+}

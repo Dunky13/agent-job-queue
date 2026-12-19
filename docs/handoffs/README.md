@@ -106,3 +106,4 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP6b: supervise, the update gate and setup next in Go](wp6b-supervise-update-gate.md)
 - [WP9: Linux app scaffold](wp9-linux-app-scaffold.md)
 - [WP8 supervisor follow-up](wp8-supervisor.md)
+- [WP12: Windows packaging](wp12-windows-packaging.md)

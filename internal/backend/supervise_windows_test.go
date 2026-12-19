@@ -175,6 +175,52 @@ func TestWindowsSuperviseRunsTheHelpersAndStopsOnCommand(t *testing.T) {
 	winUntil(t, 20*time.Second, "the daemon to be gone", func() bool { return !pidRunning(queue.PID) && daemonLockFree(q.gate) })
 }
 
+// Acceptance (spec WP6b and WP12): a daemon still running from the image the installer renamed is adopted by the new
+// app's supervise, never duplicated.
+func TestWindowsSuperviseAdoptsADaemonRunningFromARenamedImage(t *testing.T) {
+	q := newWinQueue(t, false)
+	directory := filepath.Join(q.root, "install")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.ReadFile(q.exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heavy := filepath.Join(directory, "agent-heavy.exe")
+	if err = os.WriteFile(heavy, image, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := q.startDaemon(heavy)
+	// The installer's step: rename the running image, then write the new build under the original name.
+	renamed := filepath.Join(directory, "agent-heavy.old-5d41402a.exe")
+	if err = os.Rename(heavy, renamed); err != nil {
+		t.Fatalf("the running daemon's image was not renamable: %v", err)
+	}
+	if err = os.WriteFile(heavy, image, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if executable, execErr := installProcessExecutable(old.pid); execErr != nil || !samePath(executable, renamed) {
+		t.Fatalf("the old daemon runs %q, %v; want %q", executable, execErr, renamed)
+	}
+	q.exe = heavy // the new app's supervise runs the new image
+	s := q.supervise()
+	s.until(helperPhase(helperQueue, phaseAdopted), "adoption of the old daemon")
+	s.until(func(l superviseLine) bool { return l.Type == "startup" && l.State == "ready" }, "the ready state")
+	for _, line := range s.history {
+		if line.Helper == helperQueue && line.Phase == phaseRunning {
+			t.Fatalf("a second daemon was started beside the exiting one: %+v", line)
+		}
+	}
+	report, err := q.gate.QueueControl("build", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := integer(report["pid"]); got != old.pid || !pidRunning(old.pid) {
+		t.Fatalf("the answering daemon is %d, not the old one %d", got, old.pid)
+	}
+}
+
 // Acceptance: killing the app makes every helper exit while queue jobs keep running.
 func TestWindowsKillingTheAppEndsEveryHelperWhileJobsKeepRunning(t *testing.T) {
 	q := newWinQueue(t, false)
