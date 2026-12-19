@@ -632,6 +632,16 @@ func TryLock(f *os.File) (unlock func(), busy bool, err error) {
 	return func() { _ = windows.UnlockFileEx(handle, 0, 1, 0, region()) }, false, nil
 }
 
+// Lock takes the same exclusive lock as TryLock, waiting for its holder instead of failing at once.
+func Lock(f *os.File) (unlock func(), err error) {
+	handle := windows.Handle(f.Fd())
+	region := func() *windows.Overlapped { return &windows.Overlapped{OffsetHigh: lockOffset} }
+	if err = windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, region()); err != nil {
+		return nil, err
+	}
+	return func() { _ = windows.UnlockFileEx(handle, 0, 1, 0, region()) }, nil
+}
+
 // KnownFolder resolves a folder through SHGetKnownFolderPath, never an environment variable.
 func KnownFolder(id *windows.KNOWNFOLDERID) (string, error) {
 	return windows.KnownFolderPath(id, windows.KF_FLAG_DEFAULT)

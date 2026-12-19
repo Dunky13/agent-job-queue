@@ -5,7 +5,8 @@ package backend
 import (
 	"os"
 	"path/filepath"
-	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/winsec"
 )
 
 // daemonLockFree is true only when no daemon holds the queue's lifetime lock. A missing lock file is free; an
@@ -29,8 +30,8 @@ func daemonLockFree(g *Gate) bool {
 	return true
 }
 
-// updateGateLock serialises the update flow's drain operations across processes (see update_gate_unix.go). LockFileEx
-// has a try form only here, so it polls briefly; every holder keeps the lock for a few file operations.
+// updateGateLock serialises the update flow's drain operations across processes (see update_gate_unix.go) with a
+// blocking LockFileEx lock; every holder keeps it for a few file operations.
 func updateGateLock(g *Gate) (func(), error) {
 	if err := g.Prepare(); err != nil {
 		return nil, err
@@ -39,15 +40,10 @@ func updateGateLock(g *Gate) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	for {
-		unlock, busy, err := tryLock(file)
-		if err == nil {
-			return func() { unlock(); file.Close() }, nil
-		}
-		if !busy {
-			file.Close()
-			return nil, err
-		}
-		time.Sleep(25 * time.Millisecond)
+	unlock, err := winsec.Lock(file)
+	if err != nil {
+		file.Close()
+		return nil, err
 	}
+	return func() { unlock(); file.Close() }, nil
 }

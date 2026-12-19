@@ -308,7 +308,7 @@ extension QueueClient.Command {
     static let status = Self(arguments: ["status", "--json"], timeout: 8, cancellation: .discard)
     // The update gate (`update-gate run` is the app's long-running child, QueueUpdateGateClient). Cancel resumes dispatch
     // and releases a drain the flow began; release does only the latter, once the relaunched queue is up.
-    static let updateGateCancel = Self(arguments: ["update-gate", "cancel"])
+    static func updateGateCancel(session: String) -> Self { .init(arguments: ["update-gate", "cancel", "--session", session]) }
     static let updateGateRelease = Self(arguments: ["update-gate", "release"])
     // Accepted changes ask for --json and answer with the sentence to show.
     static func jobAction(_ action: String, id: Int) -> Self { .init(arguments: [action, String(id), "--json"]) }

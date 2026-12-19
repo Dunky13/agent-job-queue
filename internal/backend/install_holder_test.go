@@ -174,3 +174,38 @@ func TestHolderChainDeletedSuffixNeedsAnUnlinkedExecutable(t *testing.T) {
 		t.Fatal("(deleted) was accepted without the Linux rule")
 	}
 }
+
+// Every process of the chain has its start time read before anything else about it, so a pid recycled between the
+// reads shows up as a different start time.
+func TestHolderChainReadsEachStartTimeFirst(t *testing.T) {
+	var order []string
+	saved := [4]any{readProcessStart, readProcessExecutable, readProcessParent, readProcessArguments}
+	t.Cleanup(func() {
+		readProcessStart, readProcessExecutable = saved[0].(func(int) (string, error)), saved[1].(func(int) (string, error))
+		readProcessParent, readProcessArguments = saved[2].(func(int) (int, error)), saved[3].(func(int) ([]string, error))
+	})
+	programs := map[int]string{10: "/heavy", 20: "/heavy", 30: "/app"}
+	parents := map[int]int{10: 20, 20: 30, 30: 2}
+	readProcessStart = func(pid int) (string, error) { order = append(order, fmt.Sprintf("start %d", pid)); return "1", nil }
+	readProcessExecutable = func(pid int) (string, error) {
+		order = append(order, fmt.Sprintf("exe %d", pid))
+		return programs[pid], nil
+	}
+	readProcessParent = func(pid int) (int, error) { return parents[pid], nil }
+	readProcessArguments = func(int) ([]string, error) { return []string{"agent-heavy", "supervise"}, nil }
+	if err := (installHolderChain{app: "/app", heavy: "/heavy", remote: "/remote"}).owns("agent-heavy", 10); err != nil {
+		t.Fatal(err)
+	}
+	first := map[string]int{}
+	for i, step := range order {
+		if _, seen := first[step]; !seen {
+			first[step] = i
+		}
+	}
+	for _, pid := range []int{10, 20, 30} {
+		start, exe := first[fmt.Sprintf("start %d", pid)], first[fmt.Sprintf("exe %d", pid)]
+		if _, read := first[fmt.Sprintf("exe %d", pid)]; !read || start > exe {
+			t.Fatalf("process %d: its executable was read before its start time: %v", pid, order)
+		}
+	}
+}

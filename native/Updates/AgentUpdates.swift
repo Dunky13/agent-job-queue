@@ -175,6 +175,8 @@ enum QueueUpdateWait: Equatable, Sendable {
 struct QueueUpdateGateRun: Sendable {
     let lines: AsyncStream<QueueUpdateGateLine>
     let ended: @Sendable () async -> Void
+    /// SIGKILL for a run that does not end when asked to.
+    var kill: @Sendable () -> Void = {}
 }
 
 /// One line of the update gate's progress channel, `agent-heavy update-gate run --json` (ADR 0014, decision 7).
@@ -193,12 +195,15 @@ struct QueueUpdateGateLine: Decodable, Equatable, Sendable {
 final class QueueUpdateGateClient {
     /// One run of `update-gate run --json`: its progress lines, ending when the process does. Cancelling the
     /// consuming task ends the process, which leaves the drain for `cancel` to release.
-    typealias Runner = @Sendable () -> QueueUpdateGateRun
+    /// The session names the update flow it belongs to, so a cancel for an earlier one never touches a newer one's drain.
+    typealias Runner = @Sendable (_ session: String) -> QueueUpdateGateRun
 
     private let run: Runner
     private let retryAfter: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
-    private var ended: (@Sendable () async -> Void)?
+    private let endGrace: Duration
+    private var current: QueueUpdateGateRun?
+    private var session = ""
     private let command: @Sendable (QueueClient.Command) async throws -> Data
     private var install: (() -> Void)?
     private var installed = false
@@ -209,10 +214,11 @@ final class QueueUpdateGateClient {
     var changed: @MainActor (QueueUpdateWait?) -> Void = { _ in }
 
     init(run: @escaping Runner, command: @escaping @Sendable (QueueClient.Command) async throws -> Data,
-         retryAfter: Duration = .seconds(60), sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+         retryAfter: Duration = .seconds(60), endGrace: Duration = .seconds(5), sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.run = run
         self.command = command
         self.retryAfter = retryAfter
+        self.endGrace = endGrace
         self.sleep = sleep
     }
 
@@ -221,6 +227,7 @@ final class QueueUpdateGateClient {
     func postpone(_ install: @escaping () -> Void) {
         stop()
         self.install = install
+        session = UUID().uuidString
         start()
     }
 
@@ -229,15 +236,31 @@ final class QueueUpdateGateClient {
     /// app releases the drain.
     func sessionEnded(failed: Bool) {
         guard install != nil || (installed && failed) else { return }
-        // The cancel waits for the run to be gone: a run still alive could drain again behind the cancel's release.
-        let ended = self.ended
+        // The cancel waits for the run to be gone: a run still alive could drain again behind the cancel's release. The
+        // wait is bounded: the run is asked to end (stop), then killed, and the cancel is sent either way.
+        let run = current
+        let session = session
         stop()
-        let command = command
+        let command = command, grace = endGrace
         Task {
-            await ended?()
-            do { _ = try await command(.updateGateCancel) } catch {
+            if let run, !(await Self.ends(run.ended, within: grace)) {
+                run.kill()
+                _ = await Self.ends(run.ended, within: grace)
+            }
+            do { _ = try await command(.updateGateCancel(session: session)) } catch {
                 NSLog("Agent Queue could not cancel the update restart; dispatch resumes on its own after ten minutes: %@", error.localizedDescription)
             }
+        }
+    }
+
+    /// True when `ended` returned within `limit`.
+    private static func ends(_ ended: @escaping @Sendable () async -> Void, within limit: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await ended(); return true }
+            group.addTask { try? await Task.sleep(for: limit); return false }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
         }
     }
 
@@ -253,15 +276,15 @@ final class QueueUpdateGateClient {
         generation += 1
         let mine = generation
         // The first run starts now, not when the task is first scheduled, so a newer session always finds it started.
-        var first: QueueUpdateGateRun? = run()
-        ended = first?.ended
+        var first: QueueUpdateGateRun? = run(session)
+        current = first
         task = Task { [weak self] in
             // A run that ends without being ready is shown and started again, never left holding Sparkle's block.
             while let self, !Task.isCancelled {
-                let current = first ?? run()
+                let attempt = first ?? run(session)
                 first = nil
-                ended = current.ended
-                for await line in current.lines {
+                current = attempt
+                for await line in attempt.lines {
                     guard !Task.isCancelled else { return }
                     switch line.phase {
                     case "waiting": wait = .refused
@@ -291,10 +314,10 @@ final class QueueUpdateGateClient {
 
     /// The real gate: `update-gate run --json` of the bundled `agent-heavy`, a child of the app on its own lifeline.
     nonisolated static func process(app: URL, environment: [String: String]) -> Runner {
-        {
+        { session in
             let (lines, continuation) = AsyncStream<QueueUpdateGateLine>.makeStream()
             let (exits, exited) = AsyncStream<Void>.makeStream()
-            let run = QueueUpdateGateRun(lines: lines, ended: { for await _ in exits {} })
+            var run = QueueUpdateGateRun(lines: lines, ended: { for await _ in exits {} })
             guard let lifeline = QueueHelper.Lifeline.make(), let descriptor = lifeline.readEnd, let output = QueueHelper.pipePair() else {
                 continuation.finish()
                 exited.finish()
@@ -303,7 +326,7 @@ final class QueueUpdateGateClient {
             let scrubbed = QueueHelper.childEnvironment(from: environment)
                 .merging([QueueHelper.lifelineVariable: String(QueueHelper.lifelineDescriptor)]) { _, new in new }
             var launch = QueueHelper.Launch(executable: app.appendingPathComponent("Contents/MacOS/agent-heavy"),
-                                            arguments: ["update-gate", "run", "--json"], environment: scrubbed, log: nil, lifeline: descriptor)
+                                            arguments: ["update-gate", "run", "--json", "--session", session], environment: scrubbed, log: nil, lifeline: descriptor)
             launch.output = output.write
             let child: QueueHelper.Child
             do {
@@ -321,6 +344,7 @@ final class QueueUpdateGateClient {
                 return run
             }
             close(output.write)
+            run.kill = { child.signal(SIGKILL) }
             let handle = FileHandle(fileDescriptor: output.read, closeOnDealloc: true)
             let buffer = LineBuffer()
             handle.readabilityHandler = { handle in

@@ -7,6 +7,14 @@ import (
 	"path/filepath"
 )
 
+// The reads the chain makes, as variables so a test can watch their order.
+var (
+	readProcessStart      = installProcessStart
+	readProcessExecutable = installProcessExecutable
+	readProcessParent     = installProcessParent
+	readProcessArguments  = installProcessArguments
+)
+
 // installHolderChain is where each link of the ownership chain app, `agent-heavy supervise`, helper must
 // have been executed from (ADR 0014, decision 8). A shell starts supervise and supervise starts every
 // helper, so a lock holder is the app's own only when its parent is that supervise and supervise's
@@ -70,7 +78,7 @@ func (c installHolderChain) owns(helper string, pid int) error {
 		return err
 	}
 	for _, before := range seen {
-		if after, err := installProcessStart(before.pid); err != nil || after != before.start {
+		if after, err := readProcessStart(before.pid); err != nil || after != before.start {
 			return fmt.Errorf("process %d changed while its ownership was checked", before.pid)
 		}
 	}
@@ -83,10 +91,11 @@ type processStart struct {
 }
 
 func (c installHolderChain) walk(helper string, pid int, seen *[]processStart) error {
-	note := func(pid int) error {
-		start, err := installProcessStart(pid)
+	// A process is noted before anything else is read about it, so a pid recycled mid-check shows as a different start time.
+	note := func(pid int, label string) error {
+		start, err := readProcessStart(pid)
 		if err != nil {
-			return fmt.Errorf("process %d has no readable start time: %w", pid, err)
+			return fmt.Errorf("%s cannot be read: %w", label, err)
 		}
 		*seen = append(*seen, processStart{pid, start})
 		return nil
@@ -95,46 +104,46 @@ func (c installHolderChain) walk(helper string, pid int, seen *[]processStart) e
 	if helper == "agent-remote" {
 		recorded = c.remote
 	}
-	executable, err := installProcessExecutable(pid)
+	if err := note(pid, fmt.Sprintf("holder %d", pid)); err != nil {
+		return err
+	}
+	executable, err := readProcessExecutable(pid)
 	if err != nil {
 		return fmt.Errorf("holder %d cannot be read: %w", pid, err)
 	} else if !c.matches(pid, executable, recorded) {
 		return fmt.Errorf("holder %d runs %s", pid, executable)
 	}
-	if err := note(pid); err != nil {
-		return err
-	}
-	supervise, err := installProcessParent(pid)
+	supervise, err := readProcessParent(pid)
 	if err != nil {
 		return fmt.Errorf("holder %d has no readable parent: %w", pid, err)
 	} else if supervise <= 1 {
 		return fmt.Errorf("holder %d has parent %d", pid, supervise)
 	}
-	executable, err = installProcessExecutable(supervise)
+	if err := note(supervise, fmt.Sprintf("parent %d of holder %d", supervise, pid)); err != nil {
+		return err
+	}
+	executable, err = readProcessExecutable(supervise)
 	if err != nil {
 		return fmt.Errorf("parent %d of holder %d cannot be read: %w", supervise, pid, err)
 	} else if !c.matches(supervise, executable, c.heavy) {
 		return fmt.Errorf("parent %d of holder %d runs %s", supervise, pid, executable)
 	}
-	if err := note(supervise); err != nil {
-		return err
-	}
-	arguments, err := installProcessArguments(supervise)
+	arguments, err := readProcessArguments(supervise)
 	if err != nil {
 		return fmt.Errorf("arguments of parent %d of holder %d cannot be read: %w", supervise, pid, err)
 	} else if len(arguments) != 2 || arguments[1] != "supervise" {
 		return fmt.Errorf("parent %d of holder %d is not agent-heavy supervise", supervise, pid)
 	}
-	app, err := installProcessParent(supervise)
+	app, err := readProcessParent(supervise)
 	if err != nil {
 		return fmt.Errorf("supervise %d of holder %d has no readable parent: %w", supervise, pid, err)
 	} else if app <= 1 {
 		return fmt.Errorf("supervise %d of holder %d has parent %d", supervise, pid, app)
 	}
-	if err := note(app); err != nil {
+	if err := note(app, fmt.Sprintf("app %d of holder %d", app, pid)); err != nil {
 		return err
 	}
-	executable, err = installProcessExecutable(app)
+	executable, err = readProcessExecutable(app)
 	if err != nil {
 		return fmt.Errorf("app %d of holder %d cannot be read: %w", app, pid, err)
 	} else if !c.matches(app, executable, c.app) {

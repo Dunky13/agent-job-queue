@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"syscall"
 	"time"
@@ -46,6 +47,8 @@ type updateGateLine struct {
 type updateDrainRecord struct {
 	until     time.Time
 	wasPaused bool
+	// session names the update session that began it, so a cancel for an earlier session never touches a newer one's.
+	session string
 }
 
 func updateDrainMarker(g *Gate) string { return filepath.Join(g.State, "update-drain.json") }
@@ -55,6 +58,8 @@ func updateDrainMarker(g *Gate) string { return filepath.Join(g.State, "update-d
 type updateDrain struct {
 	g   *Gate
 	now func() time.Time
+	// session is this flow's session, recorded in its marker.
+	session string
 	// paused reports whether the queue is paused now, which needs the daemon.
 	paused func() (bool, error)
 }
@@ -74,7 +79,7 @@ func newUpdateDrain(g *Gate) *updateDrain {
 // marker is none.
 func (d *updateDrain) record() *updateDrainRecord {
 	marker := updateDrainMarker(d.g)
-	if info, err := os.Lstat(filepath.Dir(marker)); err != nil || !info.IsDir() || !ownedByCurrentUser(info) || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
+	if info, err := lstat(filepath.Dir(marker)); err != nil || !info.IsDir() || !ownedByCurrentUser(info) || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
 		return nil
 	}
 	raw, err := readPrivateFile(marker, 4096)
@@ -87,11 +92,12 @@ func (d *updateDrain) record() *updateDrainRecord {
 	}
 	text, okUntil := value["drainUntil"].(string)
 	paused, okPaused := value["wasPaused"].(bool)
+	session, okSession := value["session"].(string)
 	until, parseErr := time.Parse(time.RFC3339, text)
-	if len(value) != 2 || !okUntil || !okPaused || parseErr != nil || !until.After(d.now()) {
+	if len(value) != 3 || !okUntil || !okPaused || !okSession || parseErr != nil || !until.After(d.now()) {
 		return nil
 	}
-	return &updateDrainRecord{until, paused}
+	return &updateDrainRecord{until, paused, session}
 }
 
 // decodeStrictObject is decodeObject that also refuses a repeated top-level key, which the decoder
@@ -162,7 +168,7 @@ func (d *updateDrain) tryBegin() error {
 	if err := WritePrivate(drainPath(d.g), Object{"until": until.Format(time.RFC3339)}); err != nil {
 		return err
 	}
-	return WritePrivate(updateDrainMarker(d.g), Object{"drainUntil": until.Format(time.RFC3339), "wasPaused": paused})
+	return WritePrivate(updateDrainMarker(d.g), Object{"drainUntil": until.Format(time.RFC3339), "wasPaused": paused, "session": d.session})
 }
 
 // keepClosed keeps this flow's drain closed while the update waits. False when it was lifted before its
@@ -203,6 +209,10 @@ func (d *updateDrain) release(log io.Writer) {
 	if unlock, err := updateGateLock(d.g); err == nil {
 		defer unlock()
 	}
+	d.releaseLocked(log)
+}
+
+func (d *updateDrain) releaseLocked(log io.Writer) {
 	ours := d.record()
 	d.removeMarker()
 	if ours == nil {
@@ -222,10 +232,10 @@ func (d *updateDrain) release(log io.Writer) {
 
 // updatePrepareAttempt is one prepare, with its own session: a give-up cancels its session for good on the
 // daemon, so a retry that reused it would be refused for ever.
-func updatePrepareAttempt(control func(string, Object) (Object, error), wait time.Duration) (bool, error) {
+func updatePrepareAttempt(ctx context.Context, control func(string, Object) (Object, error), wait time.Duration) (bool, error) {
 	session := token()
 	var out bytes.Buffer
-	if _, err := prepareUntilReady(func(op string) (Object, error) { return control(op, Object{"session": session}) }, wait, &out); err != nil {
+	if _, err := prepareUntilReadyContext(ctx, func(op string) (Object, error) { return control(op, Object{"session": session}) }, wait, &out); err != nil {
 		return false, err
 	}
 	result, err := decodeObject(bytes.TrimSpace(out.Bytes()))
@@ -241,7 +251,7 @@ type updateGate struct {
 	g     *Gate
 	drain *updateDrain
 	// prepare asks the daemon to prepare a restart; nil error means ready.
-	prepare func() (adoptable bool, err error)
+	prepare func(context.Context) (adoptable bool, err error)
 	// daemonless reports that no daemon holds the queue's lock.
 	daemonless func() bool
 	// sleep waits out a retry and returns early with an error when ctx ends.
@@ -254,7 +264,9 @@ func newUpdateGate(g *Gate, emit func(updateGateLine)) *updateGate {
 	return &updateGate{
 		g: g, drain: newUpdateDrain(g), emit: emit, log: os.Stderr,
 		daemonless: func() bool { return daemonLockFree(g) },
-		prepare:    func() (bool, error) { return updatePrepareAttempt(g.QueueControl, updatePrepareWait) },
+		prepare: func(ctx context.Context) (bool, error) {
+			return updatePrepareAttempt(ctx, g.QueueControl, updatePrepareWait)
+		},
 		sleep: func(ctx context.Context, d time.Duration) error {
 			timer := time.NewTimer(d)
 			defer timer.Stop()
@@ -278,8 +290,9 @@ func (u *updateGate) run(ctx context.Context) error {
 		return nil
 	}
 	u.drain.begin(ctx, u.log)
+	lifted := false
 	for ctx.Err() == nil {
-		adoptable, err := u.prepare()
+		adoptable, err := u.prepare(ctx)
 		if err == nil {
 			u.emit(updateGateLine{Phase: "ready", Adoptable: &adoptable})
 			return nil
@@ -293,14 +306,33 @@ func (u *updateGate) run(ctx context.Context) error {
 		if u.sleep(ctx, updateGateRetry) != nil {
 			break
 		}
-		// A lapsed drain closes again; one lifted on purpose stays open.
-		u.drain.keepClosed(ctx, u.log)
+		// A lapsed drain closes again; one lifted on purpose stays open for the rest of the session.
+		if !lifted && !u.drain.keepClosed(ctx, u.log) {
+			lifted = true
+		}
 	}
 	u.emit(updateGateLine{Phase: "cancelled"})
 	return errors.New("The update gate was cancelled")
 }
 
-const updateGateUsage = "Usage: agent-heavy update-gate run [--json] | cancel | release"
+const updateGateUsage = "Usage: agent-heavy update-gate run [--json] [--session ID] | cancel [--session ID] | release"
+
+var updateGateSessionPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// updateGateOptions reads [--json] [--session ID] after the command word.
+func updateGateOptions(args []string, json bool) (session string, ok bool) {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case json && args[i] == "--json":
+		case args[i] == "--session" && i+1 < len(args) && updateGateSessionPattern.MatchString(args[i+1]):
+			session = args[i+1]
+			i++
+		default:
+			return "", false
+		}
+	}
+	return session, true
+}
 
 // UpdateGateMain is the shell's gate: run before the updater relaunches, cancel when the session ended
 // without a relaunch, release once the relaunched queue is up.
@@ -310,12 +342,14 @@ func UpdateGateMain(g *Gate, args []string) (int, error) {
 	}
 	switch args[0] {
 	case "run":
-		if len(args) > 2 || (len(args) == 2 && args[1] != "--json") {
+		session, ok := updateGateOptions(args[1:], true)
+		if !ok {
 			return 125, usageError(updateGateUsage)
 		}
-		// The shell ends the run with SIGTERM or its lifeline, and either one cancels it.
+		// The shell ends the run with SIGTERM or its lifeline, and either one cancels it, including a control call in flight.
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		g.controlContext = ctx
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 		lifeline.Notify(signals)
@@ -329,22 +363,40 @@ func UpdateGateMain(g *Gate, args []string) (int, error) {
 		}()
 		encoder := json.NewEncoder(os.Stdout)
 		gate := newUpdateGate(g, func(line updateGateLine) { _ = encoder.Encode(line) })
+		gate.drain.session = session
 		if err := gate.run(ctx); err != nil {
 			return 1, err
 		}
 		return 0, nil
-	case "cancel", "release":
-		if len(args) != 1 {
+	case "cancel":
+		session, ok := updateGateOptions(args[1:], false)
+		if !ok {
 			return 125, usageError(updateGateUsage)
 		}
 		drain := newUpdateDrain(g)
-		if args[0] == "cancel" && !daemonLockFree(g) {
+		// Under the drain lock, so no run of this or another session drains in between.
+		unlock, err := updateGateLock(g)
+		if err != nil {
+			return 125, err
+		}
+		defer unlock()
+		if ours := drain.record(); ours != nil && session != "" && ours.session != session {
+			// A newer session has begun its own drain: this cancel belongs to one that is gone.
+			return 0, nil
+		}
+		if !daemonLockFree(g) {
 			// Dispatch resumes on its own after ten minutes if this cannot be told, so it is reported, not fatal.
 			if _, err := g.QueueControl("cancel-restart", Object{"session": ""}); err != nil {
 				fmt.Fprintln(os.Stderr, "agent-heavy: could not cancel the update restart; dispatch resumes on its own after ten minutes:", err)
 			}
 		}
-		drain.release(os.Stderr)
+		drain.releaseLocked(os.Stderr)
+		return 0, nil
+	case "release":
+		if len(args) != 1 {
+			return 125, usageError(updateGateUsage)
+		}
+		newUpdateDrain(g).release(os.Stderr)
 		return 0, nil
 	}
 	return 125, usageError(updateGateUsage)

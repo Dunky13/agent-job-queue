@@ -103,7 +103,7 @@ struct UpdateTests {
         try QueueUpdatePolicy.requireCompleteInstallation(incomplete: false)
         let sparkleHost = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
         let (idleLines, idle) = AsyncStream<QueueUpdateGateLine>.makeStream()
-        let gate = QueueUpdateGateClient(run: { QueueUpdateGateRun(lines: idleLines, ended: {}) }, command: command)
+        let gate = QueueUpdateGateClient(run: { _ in QueueUpdateGateRun(lines: idleLines, ended: {}) }, command: command)
         let delegate = QueueUpdaterDelegate(gate: gate, installationIncomplete: { environment.installIncomplete })
         var delegateRefused = false
         do { try delegate.updater(sparkleHost.updater, mayPerform: .updates) } catch { delegateRefused = true }
@@ -152,16 +152,25 @@ struct UpdateTests {
             private var continuations: [AsyncStream<QueueUpdateGateLine>.Continuation] = []
             private var ends: [AsyncStream<Void>.Continuation] = []
             private var terminated = 0
+            private var killed = 0
+            private(set) var sessions: [String] = []
+            /// A run that ignores the request to end: only its kill ends it.
+            var stubborn = false
             init(_ journal: Journal) { self.journal = journal }
             var started: Int { lock.withLock { continuations.count } }
             var cancelled: Int { lock.withLock { terminated } }
+            var kills: Int { lock.withLock { killed } }
             var runner: QueueUpdateGateClient.Runner {
-                {
+                { session in
                     let (lines, continuation) = AsyncStream<QueueUpdateGateLine>.makeStream()
                     let (ending, end) = AsyncStream<Void>.makeStream()
-                    self.lock.withLock { self.continuations.append(continuation); self.ends.append(end) }
+                    self.lock.withLock { self.continuations.append(continuation); self.ends.append(end); self.sessions.append(session) }
                     continuation.onTermination = { _ in self.lock.withLock { self.terminated += 1 } }
-                    return QueueUpdateGateRun(lines: lines, ended: { for await _ in ending {} })
+                    return QueueUpdateGateRun(lines: lines, ended: { for await _ in ending {} }, kill: {
+                        self.lock.withLock { self.killed += 1 }
+                        self.journal.add("killed")
+                        end.finish()
+                    })
                 }
             }
             func say(_ phase: String, run: Int? = nil) {
@@ -178,15 +187,15 @@ struct UpdateTests {
                 lock.withLock { run.map { ends[$0] } ?? ends.last }?.finish()
             }
         }
-        func makeGate() -> (gate: QueueUpdateGateClient, runs: Runs, journal: Journal, waits: WaitLog) {
+        func makeGate(grace: Duration = .seconds(5)) -> (gate: QueueUpdateGateClient, runs: Runs, journal: Journal, waits: WaitLog) {
             let journal = Journal(), waits = WaitLog()
             let runs = Runs(journal)
             let journaled: @Sendable (QueueClient.Command) async throws -> Data = { journal.add($0.arguments.joined(separator: " ")); return Data() }
-            let gate = QueueUpdateGateClient(run: runs.runner, command: journaled, retryAfter: .zero, sleep: { _ in })
+            let gate = QueueUpdateGateClient(run: runs.runner, command: journaled, retryAfter: .zero, endGrace: grace, sleep: { _ in })
             gate.changed = { waits.add($0) }
             return (gate, runs, journal, waits)
         }
-        let cancelCall = "update-gate cancel"
+        func cancelLine(_ runs: Runs) -> String { "update-gate cancel --session \(runs.sessions.last ?? "")" }
         nonisolated(unsafe) var installs = 0
 
         var run = makeGate()
@@ -203,7 +212,7 @@ struct UpdateTests {
             "The newest postponed relaunch installs once, when the gate is ready, and the earlier block never runs")
         run.runs.say("ready")
         run.gate.sessionEnded(failed: false)
-        try check(installs == 1 && run.journal.count(cancelCall) == 0,
+        try check(installs == 1 && run.journal.count(cancelLine(run.runs)) == 0,
             "A second ready line cannot install twice, and the app quitting for the install does not cancel the restart")
 
         // A refused prepare shows the wait until the gate is ready.
@@ -232,8 +241,8 @@ struct UpdateTests {
         run.gate.sessionEnded(failed: true)
         try await until("the gate to be stopped") { run.runs.cancelled == 1 }
         run.runs.end()
-        try await until("the cancel") { run.journal.count(cancelCall) == 1 }
-        try check(run.journal.all == ["ended", cancelCall] && run.gate.wait == nil && run.gate.task == nil && installs == 0,
+        try await until("the cancel") { run.journal.count(cancelLine(run.runs)) == 1 }
+        try check(run.journal.all == ["ended", cancelLine(run.runs)] && run.runs.kills == 0 && run.gate.wait == nil && run.gate.task == nil && installs == 0,
             "A failed session stops the gate, cancels only after the run is gone, clears the wait and installs nothing")
 
         // A failed install after the block ran takes the same way back.
@@ -245,8 +254,31 @@ struct UpdateTests {
         try await until("the install") { installs == 1 }
         run.runs.end()
         run.gate.sessionEnded(failed: true)
-        try await until("the cancel") { run.journal.count(cancelCall) == 1 }
+        try await until("the cancel") { run.journal.count(cancelLine(run.runs)) == 1 }
         try check(installs == 1, "A session that fails after the install block ran cancels the restart too")
+
+        // A run that does not end when asked is killed after a bounded wait, and the cancel is sent either way, for
+        // the session it belongs to, so a wedged gate can never leave the drain in place.
+        run = makeGate(grace: .milliseconds(50))
+        installs = 0
+        run.gate.postpone { installs += 1 }
+        try await until("the gate") { run.runs.started == 1 }
+        let firstSession = run.runs.sessions[0]
+        run.gate.sessionEnded(failed: true)
+        try await until("the kill") { run.runs.kills == 1 }
+        try await until("the cancel") { run.journal.count("update-gate cancel --session \(firstSession)") == 1 }
+        try check(run.journal.all == ["killed", "update-gate cancel --session \(firstSession)"] && !firstSession.isEmpty,
+            "A run that will not end is killed after the grace, and the cancel then names the session the run was started for")
+        // Overlapping sessions: each run, and each cancel, carries its own session.
+        run = makeGate(grace: .milliseconds(50))
+        run.gate.postpone {}
+        try await until("the first gate") { run.runs.started == 1 }
+        run.gate.sessionEnded(failed: true)
+        run.gate.postpone {}
+        try await until("the second gate") { run.runs.started == 2 }
+        try check(run.runs.sessions[0] != run.runs.sessions[1], "Overlapping sessions get different session names")
+        try await until("the first cancel") { run.journal.count("update-gate cancel --session \(run.runs.sessions[0])") == 1 }
+        try check(run.journal.count("update-gate cancel --session \(run.runs.sessions[1])") == 0, "The cancel of an earlier session names the earlier session")
 
         // A run that ends without being ready is shown and started again; it never leaves Sparkle's block held.
         run = makeGate()
@@ -289,6 +321,7 @@ struct UpdateTests {
         [ "$1 $2 $3" = "update-gate run --json" ] || exit 64
         trap 'echo terminated > "$(dirname "$0")/gate.end"; exit 143' TERM
         if ( : <&3 ) 2>/dev/null; then echo open > "$(dirname "$0")/lifeline"; fi
+        echo "$*" > "$(dirname "$0")/args"
         echo '{"phase":"draining"}'
         echo '{"phase":"waiting","message":"Update ready: waiting for starting jobs before it restarts"}'
         echo $$ > "$(dirname "$0")/gate.pid"
@@ -299,7 +332,7 @@ struct UpdateTests {
         let runner = QueueUpdateGateClient.process(app: scratch.appendingPathComponent("Gate.app"), environment: ["HOME": scratch.path, "FOO": "bar"])
         var seen: [String] = []
         let waitingRun = Task {
-            for await line in runner().lines {
+            for await line in runner("sess-1").lines {
                 seen.append(line.phase)
                 if seen.count == 2 { return }
             }
@@ -309,14 +342,14 @@ struct UpdateTests {
             "The real gate's lines arrive in order, and it runs on a lifeline of the app's")
         try await until("the first gate to be terminated") { FileManager.default.fileExists(atPath: gateApp.appendingPathComponent("gate.end").path) }
         try FileManager.default.removeItem(at: gateApp.appendingPathComponent("gate.end"))
-        let terminatedRun = Task { for await _ in runner().lines { break } }
+        let terminatedRun = Task { for await _ in runner("sess-2").lines { break } }
         await terminatedRun.value
         try await until("the abandoned gate to be terminated") { FileManager.default.fileExists(atPath: gateApp.appendingPathComponent("gate.end").path) }
-        try check(FileManager.default.fileExists(atPath: gateApp.appendingPathComponent("gate.end").path),
-            "Ending the session ends the gate process")
+        try check((try? String(contentsOf: gateApp.appendingPathComponent("args"), encoding: .utf8)) == "update-gate run --json --session sess-2\n",
+            "Ending the session ends the gate process, which was started for its session")
         try "".write(to: gateApp.appendingPathComponent("finish"), atomically: true, encoding: .utf8)
         var finished: [String] = []
-        let finishedRun = runner()
+        let finishedRun = runner("sess-3")
         for await line in finishedRun.lines { finished.append(line.phase) }
         await finishedRun.ended()
         try check(finished == ["draining", "waiting", "ready"], "A gate that finishes ends its stream after ready")
@@ -371,7 +404,7 @@ struct UpdateTests {
                 let command = QueueClient.Command.setup($0)
                 return command.timeout == 330 && command.cancellation == .retain
             }, "Native mutation and malformed arguments cannot inherit discardable read budgets")
-        try check(QueueClient.Command.status.timeout == 8 && QueueClient.Command.updateGateCancel.arguments == ["update-gate", "cancel"] &&
+        try check(QueueClient.Command.status.timeout == 8 && QueueClient.Command.updateGateCancel(session: "s-1").arguments == ["update-gate", "cancel", "--session", "s-1"] &&
             QueueClient.Command.updateGateRelease.arguments == ["update-gate", "release"] &&
             QueueClient.Command.jobAction("cancel", id: 1).timeout == 25 &&
             QueueClient.Command.remoteStatus.timeout == 8 &&

@@ -267,3 +267,13 @@ func TestWindowsUpdateGateWithNoDaemonAndSetupNext(t *testing.T) {
 		t.Fatalf("setup next on Windows: %v %q %q", err, nextOut.String(), nextErr.String())
 	}
 }
+
+func TestWindowsSetupNextUsageErrorsAreNotTheUnavailableAnswer(t *testing.T) {
+	q := newWinQueue(t, false)
+	next := exec.Command(q.exe, "setup", "next", "--yaml")
+	next.Env = q.environment
+	err := next.Run()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+		t.Fatalf("a bad setup next command line: %v", err)
+	}
+}

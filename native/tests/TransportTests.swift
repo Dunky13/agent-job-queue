@@ -291,7 +291,7 @@ struct TransportTests {
             ("limit", .limit(3), queue(["limit", "3", "--json"])),
             ("scheduling", .scheduling(.adaptive), queue(["scheduling", SchedulingMode.adaptive.rawValue, "--json"])),
             ("version", .version, queue(["version", "--json"])),
-            ("update gate cancel", .updateGateCancel, queue(["update-gate", "cancel"])),
+            ("update gate cancel", .updateGateCancel(session: "s-1"), queue(["update-gate", "cancel", "--session", "s-1"])),
             ("update gate release", .updateGateRelease, queue(["update-gate", "release"])),
             ("stop draining", .undrainKeepPausedWithMessage, queue(["undrain", "--keep-paused", "--json"])),
             ("agents status", .agentsStatus, queue(["agents", "status", "--json"])),

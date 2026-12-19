@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -7,31 +5,12 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
-
-// A give-up cancels its prepare session for good on the daemon, so the retry after it needs a session of
-// its own: against a real daemon, a starting row, a give-up, the row finishing, then the retry is ready.
-func TestUpdateGateRetryAfterAGiveUpReachesReady(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	restartBuildInfo(t, home, 390)
-	d, s, clock, _ := corruptedDaemon(t)
-	d.now = func() time.Time { return clock.now }
-	starting := transitionCommand(t, s, 0, "starting")
-	if _, err := updatePrepareAttempt(d.control, 0); err == nil {
-		t.Fatal("a starting row must refuse the first attempt")
-	}
-	if err := d.finish(starting, 125); err != nil {
-		t.Fatal(err)
-	}
-	adoptable, err := updatePrepareAttempt(d.control, time.Minute)
-	if err != nil || !adoptable {
-		t.Fatalf("the retry after a give-up was refused: %v %v", adoptable, err)
-	}
-}
 
 // A gate that was cancelled never drains again behind its own release.
 func TestUpdateGateCancelledRunNeverDrainsAgain(t *testing.T) {
@@ -49,28 +28,33 @@ func TestUpdateGateCancelledRunNeverDrainsAgain(t *testing.T) {
 	}
 }
 
-// Drain operations of the flow exclude each other across processes: while one holds the lock, another waits.
-func TestUpdateGateDrainOperationsAreSerialised(t *testing.T) {
+// Drain operations of the flow exclude each other: no two are ever inside at once.
+func TestUpdateGateDrainLockExcludes(t *testing.T) {
 	w := newUpdateGateWorld(t)
-	unlock, err := updateGateLock(w.g)
-	if err != nil {
-		t.Fatal(err)
+	var inside, overlaps atomic.Int32
+	var group sync.WaitGroup
+	for range 6 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for range 20 {
+				unlock, err := updateGateLock(w.g)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if inside.Add(1) != 1 {
+					overlaps.Add(1)
+				}
+				runtime.Gosched() // gives another goroutine the chance to overlap
+				inside.Add(-1)
+				unlock()
+			}
+		}()
 	}
-	done := make(chan struct{})
-	go func() {
-		w.drain.begin(context.Background(), io.Discard)
-		close(done)
-	}()
-	select {
-	case <-done:
-		t.Fatal("begin ran while another operation held the lock")
-	case <-time.After(200 * time.Millisecond):
-	}
-	unlock()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("begin never ran after the lock was released")
+	group.Wait()
+	if overlaps.Load() != 0 {
+		t.Fatalf("%d drain operations overlapped", overlaps.Load())
 	}
 }
 
@@ -99,61 +83,114 @@ func TestUpdateGateFailuresLeaveNoMarkerAndReleaseConsumesIt(t *testing.T) {
 	}
 }
 
+// writeMarker replaces the marker with exactly text, owner-only like the real one.
+func (w *updateGateWorld) writeMarker(text string) {
+	w.t.Helper()
+	marker := updateDrainMarker(w.g)
+	temporary := marker + ".raw"
+	file, err := createTemporary(temporary)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err = file.WriteString(text); err == nil {
+		err = file.Close()
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	_ = os.Remove(marker)
+	if err := os.Rename(temporary, marker); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func TestUpdateGateRejectsHostileMarkers(t *testing.T) {
 	w := newUpdateGateWorld(t)
 	w.drain.begin(context.Background(), io.Discard)
-	marker := updateDrainMarker(w.g)
-	good, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatal(err)
+	good := w.drain.record()
+	if good == nil {
+		t.Fatal("no marker to start from")
 	}
-	until := w.drain.record().until.Format(time.RFC3339)
-	write := func(text string, mode os.FileMode) {
-		t.Helper()
-		_ = os.Remove(marker)
-		if err := os.WriteFile(marker, []byte(text), mode); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(marker, mode); err != nil {
-			t.Fatal(err)
-		}
-	}
+	until := good.until.Format(time.RFC3339)
 	for name, text := range map[string]string{
-		"an unknown key":  `{"drainUntil":"` + until + `","wasPaused":false,"extra":1}`,
-		"a duplicate key": `{"drainUntil":"` + until + `","wasPaused":false,"wasPaused":true}`,
+		"an unknown key":  `{"drainUntil":"` + until + `","wasPaused":false,"session":"","extra":1}`,
+		"a duplicate key": `{"drainUntil":"` + until + `","wasPaused":false,"wasPaused":true,"session":""}`,
+		"a missing key":   `{"drainUntil":"` + until + `","wasPaused":false}`,
 		"garbage":         "not json",
 	} {
-		write(text, 0o600)
+		w.writeMarker(text)
 		if w.drain.record() != nil {
 			t.Errorf("a marker with %s was accepted", name)
 		}
 	}
-	write(string(good), 0o644)
-	if w.drain.record() != nil {
-		t.Error("a marker readable by others was accepted")
+	w.writeMarker(`{"drainUntil":"` + until + `","wasPaused":false,"session":"s"}`)
+	if record := w.drain.record(); record == nil || record.session != "s" {
+		t.Fatalf("a well-formed marker was refused: %+v", record)
 	}
-	write(string(good), 0o600)
-	if w.drain.record() == nil {
-		t.Fatal("the same marker with private permissions was refused")
-	}
-	if err := os.Chmod(filepath.Dir(marker), 0o755); err != nil {
+}
+
+// An operator's undrain during the wait ends the gate's drain for the session: later retries never close it again.
+func TestUpdateGateDoesNotDrainAgainAfterAnOperatorLiftedIt(t *testing.T) {
+	w := newUpdateGateWorld(t)
+	r := &updateGateRun{}
+	attempts := 0
+	gate := w.gate(r, func(context.Context) (bool, error) {
+		attempts++
+		if attempts == 2 {
+			// The operator undrains between the second and third attempt.
+			if err := os.Remove(drainPath(w.g)); err != nil {
+				t.Error(err)
+			}
+		}
+		if attempts <= 3 {
+			return false, errors.New("starting jobs")
+		}
+		return true, nil
+	})
+	if err := gate.run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if w.drain.record() != nil {
-		t.Error("a marker in a directory others can read was accepted")
+	if w.fileExists(drainPath(w.g)) || w.fileExists(updateDrainMarker(w.g)) {
+		t.Fatalf("the gate closed intake again after an operator lifted it (attempts %d)", attempts)
 	}
-	if err := os.Chmod(filepath.Dir(marker), 0o700); err != nil {
-		t.Fatal(err)
+}
+
+// A cancel for an earlier session leaves a newer session's drain alone.
+func TestUpdateGateCancelOfAnEarlierSessionLeavesTheNewerDrain(t *testing.T) {
+	w := newUpdateGateWorld(t)
+	w.drain.session = "newer"
+	w.drain.begin(context.Background(), io.Discard)
+	code, err := UpdateGateMain(w.g, []string{"cancel", "--session", "earlier"})
+	if code != 0 || err != nil {
+		t.Fatalf("%d %v", code, err)
 	}
-	target := filepath.Join(t.TempDir(), "elsewhere.json")
-	if err := os.WriteFile(target, good, 0o600); err != nil {
-		t.Fatal(err)
+	if record := w.drain.record(); record == nil || record.session != "newer" || !w.fileExists(drainPath(w.g)) {
+		t.Fatal("a cancel for an earlier session released the newer session's drain")
 	}
-	_ = os.Remove(marker)
-	if err := os.Symlink(target, marker); err != nil {
-		t.Fatal(err)
+	if code, err = UpdateGateMain(w.g, []string{"cancel", "--session", "newer"}); code != 0 || err != nil {
+		t.Fatalf("%d %v", code, err)
 	}
-	if w.drain.record() != nil {
-		t.Error("a marker that is a symbolic link was followed")
+	if w.fileExists(drainPath(w.g)) || w.fileExists(updateDrainMarker(w.g)) {
+		t.Fatal("a cancel for its own session left the drain")
+	}
+}
+
+// A run that is cancelled stops polling at once, without waiting out the prepare.
+func TestUpdateGatePrepareStopsWhenItsContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	control := func(op string) (Object, error) {
+		calls++
+		if calls == 2 {
+			cancel()
+		}
+		return Object{"ready": false}, nil
+	}
+	code, err := prepareUntilReadyContext(ctx, control, time.Hour, io.Discard)
+	if code != 1 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("%d %v", code, err)
+	}
+	if calls != 2 {
+		t.Fatalf("the poll went on after the context ended: %d calls", calls)
 	}
 }

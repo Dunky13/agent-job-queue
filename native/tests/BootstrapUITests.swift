@@ -283,6 +283,11 @@ final class BootstrapUIFixtureDelegate: NSObject, NSApplicationDelegate {
                 && controller.helperStatus.title == "Agent Queue could not start: exited with code 125"
         }
         try check(!controller.helperStatus.isEnabled && controller.helperRetry.title == "Retry", "A failed helper start shows its reason and Retry in the menu")
+        let long = "Agent Queue could not start: " + String(repeating: "x", count: 100)
+        helpers.receive(Data((#"{"type":"startup","state":"failed","message":"\#(long)"}"# + "\n").utf8))
+        try await waitUntil("the long reason") { controller.helperStatus.toolTip == long }
+        try check(controller.helperStatus.title.count == 60 && controller.helperStatus.title.hasSuffix("…") && long.hasPrefix(controller.helperStatus.title.dropLast()),
+            "A long reason is shortened in the menu and whole in its tooltip")
         controller.menu.performActionForItem(at: controller.menu.index(of: controller.helperRetry))
         try await waitUntil("the retry") { launches.count == 1 }
         helpers.receive(Data((#"{"type":"startup","state":"ready"}"# + "\n").utf8))

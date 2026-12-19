@@ -193,7 +193,8 @@ final class QueueMenuBarController: NSObject, QueueSurface {
                 guard let self else { return }
                 var reason: String?
                 if case .failed(let text) = startup { reason = text }
-                helperStatus.title = reason ?? ""
+                // The menu shows the start of the reason; the whole of it is the tooltip.
+                helperStatus.title = reason.map { $0.count > 60 ? String($0.prefix(59)) + "…" : $0 } ?? ""
                 helperStatus.toolTip = reason
                 helperStatus.isHidden = reason == nil
                 helperRetry.isHidden = reason == nil
