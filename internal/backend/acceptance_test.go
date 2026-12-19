@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -233,7 +231,7 @@ func daemonAcceptance(t *testing.T) *daemonFixture {
 // puts under root; nil means this test binary.
 func daemonAcceptanceImage(t *testing.T, install func(root string) string) *daemonFixture {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "queue-go-")
+	root, err := os.MkdirTemp(shortTempRoot(), "queue-go-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +276,7 @@ func daemonAcceptanceImage(t *testing.T, install func(root string) string) *daem
 	daemon.Env = envList(environment)
 	daemon.Stdout = log
 	daemon.Stderr = log
-	ownProcessGroup(daemon)
+	ownTestProcess(daemon)
 	if err = daemon.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +367,7 @@ func (f *daemonFixture) cliWithStdin(stdin *os.File, args ...string) *queueClien
 	}
 	client.command.Stdout = &client.out
 	client.command.Stderr = &client.errors
-	ownProcessGroup(client.command)
+	ownTestProcess(client.command)
 	if err = client.command.Start(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -419,7 +417,7 @@ func (f *daemonFixture) waitJobs(n int) {
 func TestRealDaemonLiteralArgumentsEnvironmentAndExit(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.environment = append(f.environment, "QUEUE_LITERAL=private-value", "GOMAXPROCS=1", "GOMEMLIMIT=256MiB", "GOGC=75")
-	client := f.launch("/bin/sh", "-c", "printf '%s\\n' \"$PWD\" \"$QUEUE_LITERAL\" \"$1\" \"$GOMAXPROCS,$GOMEMLIMIT,$GOGC\"; exit 7", "fixture", "literal $HOME `id`; space")
+	client := f.launch(testShell, "-c", "printf '%s\\n' \"$PWD\" \"$QUEUE_LITERAL\" \"$1\" \"$GOMAXPROCS,$GOMEMLIMIT,$GOGC\"; exit 7", "fixture", "literal $HOME `id`; space")
 	expected := f.root + "\nprivate-value\nliteral $HOME `id`; space\n1,256MiB,75\n"
 	if output := client.wait(t, 7); output != expected {
 		t.Fatalf("literal forwarding: %q", output)
@@ -438,7 +436,7 @@ func TestRealDaemonConcurrentSubmittersRemainExclusive(t *testing.T) {
 	f := daemonAcceptance(t)
 	clients := []*queueClient{}
 	for i := 0; i < 8; i++ {
-		clients = append(clients, f.launch("/bin/sh", "-c", "mkdir active || exit 91; sleep 0.08; rmdir active"))
+		clients = append(clients, f.launch(testShell, "-c", "mkdir active || exit 91; sleep 0.08; rmdir active"))
 	}
 	for _, client := range clients {
 		client.wait(t, 0)
@@ -450,44 +448,15 @@ func TestRealDaemonLargeFinalOutputAndStdinEOF(t *testing.T) {
 	if output := client.wait(t, 0); len(output) != 150000 {
 		t.Fatal("truncated final output", len(output))
 	}
-	client = f.launch("/bin/sh", "-c", "if read -r value; then echo unexpected; exit 90; else echo EOF; fi")
+	client = f.launch(testShell, "-c", "if read -r value; then echo unexpected; exit 90; else echo EOF; fi")
 	if output := client.wait(t, 0); output != "EOF\n" {
 		t.Fatal(output)
 	}
 }
-func TestRealDaemonLegacyOwnerAndWaitingCancellation(t *testing.T) {
-	f := daemonAcceptance(t)
-	if err := os.Mkdir(f.gate.Slot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	owner := filepath.Join(f.gate.Slot, "owner")
-	if err := os.WriteFile(owner, []byte("external"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	first := f.launch("/bin/sh", "-c", "echo ran > first-ran")
-	second := f.launch("/bin/sh", "-c", "echo forbidden > second-ran")
-	f.waitJobs(2)
-	if err := second.command.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	second.wait(t, 143)
-	if _, err := os.Stat(filepath.Join(f.root, "first-ran")); !os.IsNotExist(err) {
-		t.Fatal("ran before external owner released")
-	}
-	if _, err := os.Stat(filepath.Join(f.root, "second-ran")); !os.IsNotExist(err) {
-		t.Fatal("cancelled waiter executed")
-	}
-	body, _ := os.ReadFile(owner)
-	if string(body) != "external" {
-		t.Fatal("changed external owner")
-	}
-	os.Remove(owner)
-	os.Remove(f.gate.Slot)
-	first.wait(t, 0)
-}
+
 func TestRealDaemonCallerDeathDoesNotReleaseWork(t *testing.T) {
 	f := daemonAcceptance(t)
-	client := f.launch("/bin/sh", "-c", "echo started > started; sleep 0.5; echo done > done")
+	client := f.launch(testShell, "-c", "echo started > started; sleep 0.5; echo done > done")
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "started")); return err == nil })
 	if err := client.command.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -501,7 +470,7 @@ func TestRealDaemonCallerDeathDoesNotReleaseWork(t *testing.T) {
 }
 func TestRealDaemonCancellationRemovesDescendants(t *testing.T) {
 	f := daemonAcceptance(t)
-	client := f.launch("/bin/sh", "-c", "trap 'exit 130' INT HUP; sleep 60 & child=$!; echo $child > child; wait")
+	client := f.launch(testShell, "-c", "trap 'exit 130' INT HUP; sleep 60 & child=$!; echo $child > child; wait")
 	var child int
 	fixtureUntil(t, 8*time.Second, func() bool {
 		body, err := os.ReadFile(filepath.Join(f.root, "child"))
@@ -531,7 +500,7 @@ func TestRealDaemonCancellationRemovesDescendants(t *testing.T) {
 // has ended. It must not kill the worker before it publishes the real status.
 func TestRealDaemonWorkerSurvivesInterruptsWhilePublishing(t *testing.T) {
 	f := daemonAcceptance(t)
-	client := f.launch("/bin/sh", "-c", `trap '' INT; echo $PPID > worker; while [ ! -f go ]; do sleep .01; done; exit 7`)
+	client := f.launch(testShell, "-c", `trap '' INT; echo $PPID > worker; while [ ! -f go ]; do sleep .01; done; exit 7`)
 	var worker int
 	f.untilClientRuns(client, 8*time.Second, func() bool {
 		body, err := os.ReadFile(filepath.Join(f.root, "worker"))
@@ -554,7 +523,7 @@ func TestRealDaemonWorkerSurvivesInterruptsWhilePublishing(t *testing.T) {
 }
 func TestRealDaemonBackgroundChildCannotOutliveLease(t *testing.T) {
 	f := daemonAcceptance(t)
-	client := f.launch("/bin/sh", "-c", "sleep 60 & echo $! > background; echo final")
+	client := f.launch(testShell, "-c", "sleep 60 & echo $! > background; echo final")
 	if output := client.wait(t, 0); output != "final\n" {
 		t.Fatal(output)
 	}
@@ -572,11 +541,11 @@ func TestRealDaemonBackgroundChildCannotOutliveLease(t *testing.T) {
 }
 func TestRealDaemonLimitAndStartOverrideIsolation(t *testing.T) {
 	f := daemonAcceptance(t)
-	first := f.launch("/bin/sh", "-c", "echo started > first; while [ ! -f release ]; do sleep 0.1; done")
+	first := f.launch(testShell, "-c", "echo started > first; while [ ! -f release ]; do sleep 0.1; done")
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "first")); return err == nil })
-	second := f.launch("/bin/sh", "-c", "trap 'exit 130' INT HUP; echo started > second; while [ ! -f release ]; do sleep 0.1; done")
+	second := f.launch(testShell, "-c", "trap 'exit 130' INT HUP; echo started > second; while [ ! -f release ]; do sleep 0.1; done")
 	f.waitJobs(2)
-	third := f.launch("/bin/sh", "-c", "echo started > third")
+	third := f.launch(testShell, "-c", "echo started > third")
 	f.waitJobs(3)
 	var secondID, thirdID int
 	snapshot, err := f.gate.Snapshot()
@@ -633,7 +602,7 @@ func TestRealDaemonLimitAndStartOverrideIsolation(t *testing.T) {
 
 func TestRealDaemonLimitPreservesPausedJobAndQueue(t *testing.T) {
 	f := daemonAcceptance(t)
-	client := f.launch("/bin/sh", "-c", "echo started > paused; while [ ! -f release ]; do sleep 0.1; done")
+	client := f.launch(testShell, "-c", "echo started > paused; while [ ! -f release ]; do sleep 0.1; done")
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "paused")); return err == nil })
 	ids := f.taskIDs()
 	if len(ids) != 1 {
@@ -679,9 +648,9 @@ func TestRealDaemonLimitPreservesPausedJobAndQueue(t *testing.T) {
 
 func TestRealDaemonPausedQueuePassesCommandsThrough(t *testing.T) {
 	f := daemonAcceptance(t)
-	running := f.launch("/bin/sh", "-c", "echo started > started; while [ ! -e release ]; do sleep 0.05; done")
+	running := f.launch(testShell, "-c", "echo started > started; while [ ! -e release ]; do sleep 0.05; done")
 	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("started") })
-	queued := f.launch("/bin/sh", "-c", "echo $AGENT_HEAVY_ACTIVE > queued-ran; exit 3")
+	queued := f.launch(testShell, "-c", "echo $AGENT_HEAVY_ACTIVE > queued-ran; exit 3")
 	f.waitJobs(2)
 	runningID, queuedID := -1, -1
 	for _, id := range f.taskIDs() {
@@ -709,7 +678,7 @@ func TestRealDaemonPausedQueuePassesCommandsThrough(t *testing.T) {
 	if !f.fileExists("queued-ran") || !strings.Contains(queued.errors.String(), "was withdrawn, running this command outside the queue") {
 		t.Fatalf("queued caller did not pass through: %q", queued.errors.String())
 	}
-	direct := f.launch("/bin/sh", "-c", "exit 5")
+	direct := f.launch(testShell, "-c", "exit 5")
 	direct.wait(t, 5)
 	if !strings.Contains(direct.errors.String(), "the queue is paused; running this command outside the queue") || len(f.taskIDs()) != 2 {
 		t.Fatalf("new caller did not pass through: %q %v", direct.errors.String(), f.taskIDs())
@@ -735,11 +704,11 @@ func mustTask(t *testing.T, g *Gate, id int) Object {
 
 func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 	f := daemonAcceptance(t)
-	first := f.launch("/bin/sh", "-c", "echo started > crash-started; sleep 60")
+	first := f.launch(testShell, "-c", "echo started > crash-started; sleep 60")
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "crash-started")); return err == nil })
 	f.waitJobs(1)
 	firstID := f.taskIDs()[0]
-	second := f.launch("/bin/sh", "-c", "echo forbidden > crash-forbidden")
+	second := f.launch(testShell, "-c", "echo forbidden > crash-forbidden")
 	f.waitJobs(2)
 	secondID := -1
 	for _, id := range f.taskIDs() {
@@ -784,7 +753,7 @@ func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 	restarted.Env = f.environment
 	restarted.Stdout = f.log
 	restarted.Stderr = f.log
-	ownProcessGroup(restarted)
+	ownTestProcess(restarted)
 	if err = restarted.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -802,7 +771,7 @@ func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 	}
 	// The restart chose this pause, not the operator: the waiter keeps waiting in
 	// the queue, a new caller queues behind it, and neither runs outside it.
-	third := f.launch("/bin/sh", "-c", "echo queued > crash-third")
+	third := f.launch(testShell, "-c", "echo queued > crash-third")
 	third.stderrHas(t, "paused itself after an unclean restart")
 	second.stderrHas(t, "paused itself after an unclean restart")
 	time.Sleep(time.Second)

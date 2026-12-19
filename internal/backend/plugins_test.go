@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -243,9 +241,9 @@ func TestPluginHookSafetyRefusesUnsafeHooks(t *testing.T) {
 	g := testGate(t)
 	manifest := `{"schemaVersion":1,"name":"hooks","lanes":[{"name":"qa","concurrency":1}],"hooks":{
   "lease.granted":["hooks/good","hooks/linked","hooks/writable","hooks/plain"],
-  "lease.released":["../escape","/bin/sh","hooks/../hooks/good","hooks/missing"]}}`
+  "lease.released":["../escape",testShell,"hooks/../hooks/good","hooks/missing"]}}`
 	directory := pluginFixture(t, g, "hooks", manifest, map[string]string{"hooks/good": "#!/bin/sh\n", "hooks/writable": "#!/bin/sh\n", "hooks/plain": "#!/bin/sh\n"})
-	if err := os.Symlink("/bin/sh", filepath.Join(directory, "hooks", "linked")); err != nil {
+	if err := os.Symlink(testShell, filepath.Join(directory, "hooks", "linked")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(filepath.Join(directory, "hooks", "writable"), 0o772); err != nil {

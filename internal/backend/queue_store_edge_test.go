@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -273,7 +271,7 @@ func TestQueueEdgeLostAcknowledgementReconcilesSameJobAndExecutesOnce(t *testing
 		return result, nil
 	}
 	marker := filepath.Join(f.root, "executed-once")
-	code, err := RunInLaneOnDrain(f.gate, []string{"/bin/sh", "-c", "printf x >> \"$1\"", "sh", marker}, "lost response", "", drainWait)
+	code, err := RunInLaneOnDrain(f.gate, []string{testShell, "-c", "printf x >> \"$1\"", "sh", marker}, "lost response", "", drainWait)
 	if err != nil || code != 0 {
 		t.Fatalf("lost acknowledgement not reconciled: code=%d err=%v", code, err)
 	}
@@ -301,7 +299,7 @@ func TestQueueEdgeDuplicateWorkerCannotClaimAlreadyRunningAttempt(t *testing.T) 
 	}
 	command := exec.CommandContext(ctx, executable, "execute-attempt", strconv.Itoa(j.id), j.token, j.attempt)
 	command.Env = envList(g.ControlEnv)
-	ownProcessGroup(command)
+	ownTestProcess(command)
 	output, err := command.CombinedOutput()
 	if err == nil || command.ProcessState == nil || command.ProcessState.ExitCode() != 125 || !strings.Contains(string(output), "Execution attempt is no longer authorized") {
 		t.Fatalf("duplicate worker result=%v output=%s", err, output)

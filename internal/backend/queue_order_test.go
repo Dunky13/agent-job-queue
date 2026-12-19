@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -12,7 +10,7 @@ import (
 
 func TestRealDaemonReorderingPreservesTiesAndHandlesLimits(t *testing.T) {
 	f := daemonAcceptance(t)
-	first := f.launch("/bin/sh", "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")
+	first := f.launch(testShell, "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")
 	fixtureUntil(t, 8*time.Second, func() bool {
 		_, err := os.Stat(filepath.Join(f.root, "ready"))
 		return err == nil
@@ -21,7 +19,7 @@ func TestRealDaemonReorderingPreservesTiesAndHandlesLimits(t *testing.T) {
 	queued := 1
 	launch := func(label string) (*queueClient, int) {
 		t.Helper()
-		client := f.launch("/bin/sh", "-c", `printf '%s\n' "$1" >> "$2"`, "fixture", label, orderPath)
+		client := f.launch(testShell, "-c", `printf '%s\n' "$1" >> "$2"`, "fixture", label, orderPath)
 		queued++
 		f.waitJobs(queued)
 		id := -1

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
-	"testing"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
@@ -21,54 +20,51 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// TestMain makes the test binary the agent-heavy program and the commands queued jobs run, as the Unix
-// harness does: the daemon starts its workers from os.Executable, which is this binary.
-func TestMain(m *testing.M) {
+// fixtureCommand runs the fixture commands the Windows tests start this binary as.
+func fixtureCommand(args []string) (int, bool) {
 	if os.Getenv("QUEUE_TEST_REQUIRE_STANDARD") != "" {
 		// A daemon started as a standard user must really be one, or its tests would prove nothing.
 		if err := wintest.CheckProcessIsStandard(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(9)
+			return 9, true
 		}
 	}
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "fixture-monitor":
-			os.Exit(fixtureMonitor(len(os.Args) > 2 && os.Args[2] == "standard"))
-		case "fixture-leader":
-			os.Exit(fixtureLeader())
-		case "fixture-idle":
-			time.Sleep(90 * time.Second)
-			os.Exit(0)
-		case "fixture-plain":
-			os.Exit(fixturePlain(os.Args[2]))
-		case "fixture-after-command":
-			os.Exit(fixtureAfterCommand())
-		case "fixture-hold":
-			os.Exit(fixtureHold(os.Args[2], len(os.Args) > 3 && os.Args[3] == "stubborn"))
-		case "fixture-breakaway":
-			os.Exit(fixtureBreakaway())
-		case "fixture-worker":
-			os.Exit(fixtureWorker())
-		case "fixture-wait":
-			_, _ = io.Copy(io.Discard, os.Stdin)
-			os.Exit(0)
-		case "fixture-app":
-			os.Exit(fixtureApp(os.Args[2]))
-		case "execute-attempt":
-			// The worker of a test that makes joining its group fail, which no environment variable can reach.
-			if state := os.Getenv("AGENT_HEAVY_STATE"); state != "" {
-				if _, err := os.Stat(filepath.Join(state, "test-refuse-join")); err == nil {
-					joinWorkerGroup = func() error { return errors.New("The queue job was refused: injected join failure") }
-				}
+	switch args[0] {
+	case "fixture-monitor":
+		return fixtureMonitor(len(args) > 1 && args[1] == "standard"), true
+	case "fixture-leader":
+		return fixtureLeader(), true
+	case "fixture-idle":
+		time.Sleep(90 * time.Second)
+		return 0, true
+	case "fixture-plain":
+		return fixturePlain(args[1]), true
+	case "fixture-after-command":
+		return fixtureAfterCommand(), true
+	case "fixture-hold":
+		return fixtureHold(args[1], len(args) > 2 && args[2] == "stubborn"), true
+	case "fixture-breakaway":
+		return fixtureBreakaway(), true
+	case "fixture-worker":
+		return fixtureWorker(), true
+	case "fixture-wait":
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return 0, true
+	case "fixture-app":
+		return fixtureApp(args[1]), true
+	case "execute-attempt":
+		// The worker of a test that makes joining its group fail, which no environment variable can reach.
+		if state := os.Getenv("AGENT_HEAVY_STATE"); state != "" {
+			if _, err := os.Stat(filepath.Join(state, "test-refuse-join")); err == nil {
+				joinWorkerGroup = func() error { return errors.New("The queue job was refused: injected join failure") }
 			}
-			os.Exit(Main(os.Args[1:]))
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "ctrl-break":
-			os.Exit(Main(os.Args[1:]))
 		}
 	}
-	os.Exit(m.Run())
+	return 0, false
 }
+
+// prepareTestProcess has nothing to set up on Windows: a new process gets its owner-only defaults from setPrivateUmask.
+func prepareTestProcess() {}
 
 // fixtureHold is a queued command: it records that it started, then waits for a break. A cooperative one
 // records the break and exits; a stubborn one swallows it, so only termination ends it.
@@ -236,3 +232,19 @@ func fixturePlain(dir string) int {
 	time.Sleep(60 * time.Second)
 	return 0
 }
+
+// testShell is the POSIX shell the fixtures run their scripts with. The hosted runners have the one Git for Windows ships,
+// found on PATH; a machine without it fails the tests that need it, with this name in the error.
+var testShell = func() string {
+	if path, err := exec.LookPath("sh"); err == nil {
+		return path
+	}
+	return "sh-not-found-on-PATH"
+}()
+
+// shortTempRoot is the root of private fixture directories: the default temporary directory, whose path is short enough
+// for a socket.
+func shortTempRoot() string { return "" }
+
+// ownTestProcess has nothing to do on Windows: a fixture process needs no group of its own.
+func ownTestProcess(*exec.Cmd) {}

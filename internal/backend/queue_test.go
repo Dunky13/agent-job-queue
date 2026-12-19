@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -17,39 +15,6 @@ import (
 	"time"
 )
 
-// testCleanups run after every test, for files shared by the whole test process.
-var testCleanups []func()
-
-func TestMain(m *testing.M) {
-	// Private queue fixtures execute this test binary as their controller. This
-	// exercises the real CLI and worker implementation without a nested build.
-	if len(os.Args) > 1 {
-		if strings.HasPrefix(os.Args[1], reexecFlag) {
-			os.Exit(Main(os.Args[1:]))
-		}
-		switch os.Args[1] {
-		case fixtureSupervisingApp:
-			os.Exit(fixtureSuperviseHelpers(os.Args[2], os.Args[3:]...))
-		case fixturePhoneService:
-			os.Exit(fixtureHoldPhoneService(os.Args[2]))
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "setup":
-			os.Exit(Main(os.Args[1:]))
-		}
-	}
-	syscall.Umask(0o077)
-	// A race-built binary that exits zero sleeps a second first, so goroutines
-	// still running can hit a race. Every fixture daemon, client and worker is
-	// such a child, so that wait dominated the real-daemon tests. Races already
-	// found still print and exit 66; this process reads GORACE only at start.
-	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	for _, cleanup := range testCleanups {
-		cleanup()
-	}
-	os.Exit(code)
-}
 func fakeQueue(t *testing.T, g *Gate, snapshot Object) {
 	t.Helper()
 	g.queueControl = func(operation string, payload Object) (Object, error) {
@@ -414,7 +379,7 @@ func TestDynamicMemberSnapshotPreservesReceipt(t *testing.T) {
 }
 func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
 	cmd := exec.Command("/bin/sleep", "10")
-	ownProcessGroup(cmd)
+	ownTestProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

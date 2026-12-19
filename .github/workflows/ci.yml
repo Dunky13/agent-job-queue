@@ -327,7 +327,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scope: [backend, other]
+        scope: [backend-1, backend-2, backend-3, other]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -104,7 +102,7 @@ func TestRealDaemonPATHDefaultsRelativeEntriesAndErrors(t *testing.T) {
 func TestRealDaemonPreservesRawUnixArgumentsAndEnvironment(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.environment = append(f.environment, "QUEUE_BYTES=env-\xfe", "QUEUE_FILE=environment-résultat")
-	output := f.launch("/bin/sh", "-c", `printf '%s' "$1" > "$2"; printf '%s' "$QUEUE_BYTES" > "$QUEUE_FILE"; printf '%s\000%s' "$1" "$QUEUE_BYTES"`, "fixture", "arg-\xff", "argument-résultat").wait(t, 0)
+	output := f.launch(testShell, "-c", `printf '%s' "$1" > "$2"; printf '%s' "$QUEUE_BYTES" > "$QUEUE_FILE"; printf '%s\000%s' "$1" "$QUEUE_BYTES"`, "fixture", "arg-\xff", "argument-résultat").wait(t, 0)
 	if output != "arg-\xff\x00env-\xfe" {
 		t.Fatalf("raw argument/environment bytes changed: %x", []byte(output))
 	}
@@ -162,7 +160,7 @@ func TestRealDaemonRawUnixDirectoryCannotAliasReplacementCharacter(t *testing.T)
 	raw := filepath.Join(f.root, "directory-\xff")
 	value := token()
 	path, _ := f.gate.PayloadPath(value)
-	if err := WriteJobPayload(path, Object{"token": value, "argv": []string{"/bin/sh", "-c", "printf forbidden > should-not-exist"}, "cwd": raw, "env": Object{}}); err != nil {
+	if err := WriteJobPayload(path, Object{"token": value, "argv": []string{testShell, "-c", "printf forbidden > should-not-exist"}, "cwd": raw, "env": Object{}}); err != nil {
 		t.Fatal(err)
 	}
 	added, err := f.gate.QueueControl("submit", Object{"token": value})

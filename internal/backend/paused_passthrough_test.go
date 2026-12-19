@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -88,7 +86,7 @@ func TestFollowRunsTheCommandWhenTheWithdrawReplyIsLost(t *testing.T) {
 	}
 	root := t.TempDir()
 	read := captureStreams(t)
-	code, err := followWithToken(g, 7, make(chan os.Signal), value, []string{"/bin/sh", "-c", `echo ran >> "$1/count"; exit 9`, "fixture", root})
+	code, err := followWithToken(g, 7, make(chan os.Signal), value, []string{testShell, "-c", `echo ran >> "$1/count"; exit 9`, "fixture", root})
 	_, stderr := read()
 	if code != 9 || err != nil || withdraws != 1 || readText(t, filepath.Join(root, "count")) != "ran\n" {
 		t.Fatalf("code=%d err=%v withdraws=%d stderr=%q", code, err, withdraws, stderr)
@@ -128,7 +126,7 @@ func TestFollowRunsAWithdrawnCommandReadFromTheStore(t *testing.T) {
 			}
 			root := t.TempDir()
 			read := captureStreams(t)
-			code, err := followWithToken(g, 7, signals, value, []string{"/bin/sh", "-c", `echo ran >> "$1/count"; exit 9`, "fixture", root})
+			code, err := followWithToken(g, 7, signals, value, []string{testShell, "-c", `echo ran >> "$1/count"; exit 9`, "fixture", root})
 			_, stderr := read()
 			_, statErr := os.Stat(filepath.Join(root, "count"))
 			if code != want || err != nil || interrupted != os.IsNotExist(statErr) {

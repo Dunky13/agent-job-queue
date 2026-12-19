@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -11,7 +9,7 @@ import (
 
 func TestJobPayloadPreservesUnixBytesAndLegacyJSON(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "payload.json")
-	argv := []string{"/bin/sh", "", "arg-\xff"}
+	argv := []string{testShell, "", "arg-\xff"}
 	cwd := "/directory-\xfe"
 	environment := Object{"BYTES": "value-\xfd", "EMPTY": "", "NAME-\xfc": "name-value-\xfb"}
 	content := Object{"token": token(), "argv": argv, "cwd": cwd, "env": environment, "task_id": 42, "resource_managed": true}
@@ -35,7 +33,7 @@ func TestJobPayloadPreservesUnixBytesAndLegacyJSON(t *testing.T) {
 	if err != nil || wire["argv"] != nil || wire["cwd"] != nil || wire["env"] != nil || obj(wire["execution_bytes"]) == nil {
 		t.Fatal("private encoding did not isolate execution bytes", wire, err)
 	}
-	legacy := Object{"token": token(), "argv": []string{"/bin/sh", "-c", "echo café 🙂"}, "cwd": "/fixture", "env": Object{"VALUE": "é"}, "task_id": 3}
+	legacy := Object{"token": token(), "argv": []string{testShell, "-c", "echo café 🙂"}, "cwd": "/fixture", "env": Object{"VALUE": "é"}, "task_id": 3}
 	mustWrite(t, path, legacy)
 	decoded, err := ReadJobPayload(path)
 	if err != nil || !jsonEqual(decoded, legacy) {
@@ -44,7 +42,7 @@ func TestJobPayloadPreservesUnixBytesAndLegacyJSON(t *testing.T) {
 }
 
 func validBytePayload() Object {
-	return Object{"version": 1, "argv": []string{base64.StdEncoding.EncodeToString([]byte("/bin/sh"))}, "cwd": base64.StdEncoding.EncodeToString([]byte("/fixture")), "env": []Object{{"name": "VkFMVUU=", "value": "dGV4dA=="}}}
+	return Object{"version": 1, "argv": []string{base64.StdEncoding.EncodeToString([]byte(testShell))}, "cwd": base64.StdEncoding.EncodeToString([]byte("/fixture")), "env": []Object{{"name": "VkFMVUU=", "value": "dGV4dA=="}}}
 }
 
 func TestJobPayloadRejectsMalformedByteSchema(t *testing.T) {
@@ -105,7 +103,7 @@ func TestJobPayloadRejectsMalformedByteSchema(t *testing.T) {
 func TestJobPayloadRetainsPrivateOwnershipChecks(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "payload.json")
-	content := Object{"argv": []string{"/bin/sh"}, "cwd": directory, "env": Object{}}
+	content := Object{"argv": []string{testShell}, "cwd": directory, "env": Object{}}
 	if err := WriteJobPayload(path, content); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +132,7 @@ func TestJobPayloadSchedulingAndDescriptionConsumers(t *testing.T) {
 	g := testGate(t)
 	value := token()
 	path, _ := g.PayloadPath(value)
-	argv := []string{"/bin/sh", "-c", "exit 0", "arg-\xff"}
+	argv := []string{testShell, "-c", "exit 0", "arg-\xff"}
 	environment := map[string]string{"VALUE": "env-\xfe"}
 	if err := WriteJobPayload(path, Object{"token": value, "task_id": 0, "argv": argv, "cwd": g.State, "env": environment, "label": "Validation batch", "explicit_label": false}); err != nil {
 		t.Fatal(err)

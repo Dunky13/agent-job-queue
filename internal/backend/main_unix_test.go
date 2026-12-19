@@ -1,0 +1,41 @@
+//go:build unix
+
+package backend
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+)
+
+// fixtureCommand runs the fixture commands the Unix install tests start this binary as.
+func fixtureCommand(args []string) (int, bool) {
+	switch args[0] {
+	case fixtureSupervisingApp:
+		return fixtureSuperviseHelpers(args[1], args[2:]...), true
+	case fixturePhoneService:
+		return fixtureHoldPhoneService(args[1]), true
+	}
+	return 0, false
+}
+
+func prepareTestProcess() {
+	syscall.Umask(0o077)
+	// A race-built binary that exits zero sleeps a second first, so goroutines
+	// still running can hit a race. Every fixture daemon, client and worker is
+	// such a child, so that wait dominated the real-daemon tests. Races already
+	// found still print and exit 66; this process reads GORACE only at start.
+	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
+		panic(err)
+	}
+}
+
+// testShell is the POSIX shell the fixtures run their scripts with.
+const testShell = "/bin/sh"
+
+// shortTempRoot is the root of private fixture directories, short enough for a socket path.
+func shortTempRoot() string { return "/tmp" }
+
+// ownTestProcess starts a fixture process in a process group of its own.
+func ownTestProcess(cmd *exec.Cmd) { ownProcessGroup(cmd) }
