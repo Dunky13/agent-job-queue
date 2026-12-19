@@ -155,3 +155,86 @@ func TestQueueSocketRestartNeverLooksUnsafe(t *testing.T) {
 	default:
 	}
 }
+
+// An operator's pause stays the operator's across an unclean restart, so a new
+// default-lane caller still runs outside the queue; the restart marks only a
+// queue it paused itself.
+func TestRealDaemonCrashKeepsAnOperatorPauseDeliberate(t *testing.T) {
+	f := daemonAcceptance(t)
+	if _, e := f.gate.QueueControl("pause", nil); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.daemon.Process.Kill(); e != nil {
+		t.Fatal(e)
+	}
+	_ = f.daemon.Wait()
+	queueRestartFixture(t, f)
+	snapshot, e := f.gate.Snapshot()
+	if group := obj(obj(snapshot["groups"])["default"]); e != nil || group["status"] != "Paused" || pausedByRestart(group) {
+		t.Fatalf("an operator pause must stay deliberate after a crash: %v %v", group, e)
+	}
+	direct := f.launch(testShell, "-c", "printf direct > direct-ran")
+	direct.wait(t, 0)
+	if !strings.Contains(direct.errors.String(), pausedNotice) || readText(t, filepath.Join(f.root, "direct-ran")) != "direct" {
+		t.Fatalf("a deliberate pause must pass the command through: %q", direct.errors.String())
+	}
+}
+func TestRealDaemonWorkerOutcomeSurvivesDaemonDeath(t *testing.T) {
+	f := daemonAcceptance(t)
+	client := f.launch(testShell, "-c", `printf attempt >> "$1"; while [ ! -f "$2" ]; do sleep .05; done; printf survived; exit 23`, "fixture", filepath.Join(f.root, "attempts"), filepath.Join(f.root, "release"))
+	fixtureUntil(t, 8*time.Second, func() bool { _, e := os.Stat(filepath.Join(f.root, "attempts")); return e == nil })
+	id := f.taskIDs()[0]
+	if e := f.daemon.Process.Kill(); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.daemon.Wait(); e == nil {
+		t.Fatal("daemon did not die")
+	}
+	// The caller waits for the daemon instead of reporting a failed job.
+	select {
+	case <-client.done:
+		t.Fatal("caller gave up during a short daemon outage")
+	case <-time.After(time.Second):
+	}
+	if e := os.WriteFile(filepath.Join(f.root, "release"), nil, 0600); e != nil {
+		t.Fatal(e)
+	}
+	fixtureUntil(t, 8*time.Second, func() bool {
+		s, e := openQueueStore(f.gate.State, false)
+		if e != nil {
+			return false
+		}
+		defer s.close()
+		j, e := s.job(id)
+		return e == nil && j.phase == "outcome" && j.outcome.Valid && j.outcome.Int64 == 23
+	})
+	queueRestartFixture(t, f)
+	fixtureUntil(t, 8*time.Second, func() bool { receipt, e := f.gate.Receipt(id); return e == nil && receipt == nil })
+	task, e := f.gate.Task(id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	state, details, e := TaskStatus(task)
+	if e != nil || state != "Done" {
+		t.Fatal(state, e)
+	}
+	code, e := ResultCode(details["result"])
+	if e != nil || code != 23 {
+		t.Fatal(code, e)
+	}
+	body, e := os.ReadFile(filepath.Join(f.root, "attempts"))
+	if e != nil || string(body) != "attempt" {
+		t.Fatalf("command replayed: %q %v", body, e)
+	}
+	snapshot, e := f.gate.Snapshot()
+	if e != nil || obj(obj(snapshot["groups"])["default"])["status"] != "Paused" {
+		t.Fatal("restart must pause", e)
+	}
+	output, e := os.ReadFile(f.gate.LogPath(id))
+	if e != nil || string(output) != "survived" {
+		t.Fatalf("final log lost %q %v", output, e)
+	}
+	if got := client.wait(t, 23); got != "survived" {
+		t.Fatalf("caller lost the job result: %q", got)
+	}
+}

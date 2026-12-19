@@ -940,3 +940,93 @@ func TestRetriedLeaseTokenKeepsItsLeaseDuringADrain(t *testing.T) {
 		t.Fatalf("new token: %v", err)
 	}
 }
+
+// The submit commits, its response is lost and a drain begins. Every policy must
+// find the committed job through its token, so the command runs in it once.
+func TestCommittedSubmitWithALostResponseAttachesOnce(t *testing.T) {
+	for _, policy := range []string{drainWait, drainFail, drainDirect} {
+		t.Run(policy, func(t *testing.T) {
+			f := daemonAcceptance(t)
+			g := proxySubmit(f, func(attempt int, payload Object) (Object, error) {
+				result, err := f.gate.QueueControl("submit", payload)
+				if attempt > 1 {
+					return result, err
+				}
+				if err != nil {
+					t.Errorf("commit: %v", err)
+				}
+				holdDrain(t, f.gate)
+				return nil, errQueueTransportUnavailable
+			})
+			stderr := captureStderr(t)
+			code, err := RunInLaneOnDrain(g, countedCommand(f.root), "", "", policy)
+			if code != 6 || err != nil {
+				t.Fatalf("code=%d err=%v", code, err)
+			}
+			if got := readText(t, filepath.Join(f.root, "count")); got != "run\n" {
+				t.Fatalf("executions: %q", got)
+			}
+			if ids := f.taskIDs(); len(ids) != 1 || strings.Contains(stderr.String(), "outside the queue") {
+				t.Fatalf("jobs=%v stderr=%q", ids, stderr.String())
+			}
+		})
+	}
+}
+func TestRealDaemonOnDrainDirectRunsOnceOutsideTheQueue(t *testing.T) {
+	f := daemonAcceptance(t)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.cli("drain").wait(t, 0)
+	script := `echo ran >> direct; echo "${AGENT_HEAVY_STATE-unset},$GOMAXPROCS,$GOMEMLIMIT,$GOGC,$AGENT_HEAVY_ACTIVE" > env
+echo ready > ready; while [ ! -f go ]; do sleep .05; done
+if read -r line; then echo "$line" > stdin; fi
+HOME="$2" "$1" run -- /usr/bin/true > nested.out 2>&1; echo $? > nested.code; exit 9`
+	// The pipe is empty while the caller checks its input, and holds data afterwards.
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	client := f.cliWithStdin(reader, "run", "--on-drain", "direct", "--", testShell, "-c", script, "fixture", executable, f.root)
+	_ = reader.Close()
+	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("ready") })
+	if _, err = writer.WriteString("data\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(f.root, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client.wait(t, 9)
+	if readText(t, filepath.Join(f.root, "direct")) != "ran\n" {
+		t.Fatal("the command did not run exactly once")
+	}
+	environment := strings.Split(strings.TrimSpace(readText(t, filepath.Join(f.root, "env"))), ",")
+	if len(environment) != 5 || environment[0] != "unset" || environment[1] != "2" || environment[2] != "512MiB" || environment[3] != "50" || !validToken(environment[4]) {
+		t.Fatalf("environment: %v", environment)
+	}
+	if f.fileExists("stdin") {
+		t.Fatalf("direct command read the caller's stdin: %q", readText(t, filepath.Join(f.root, "stdin")))
+	}
+	if readText(t, filepath.Join(f.root, "nested.code")) != "125\n" || !strings.Contains(readText(t, filepath.Join(f.root, "nested.out")), "Nested") {
+		t.Fatal("a nested agent-heavy must be refused inside a direct command")
+	}
+	if !strings.Contains(client.errors.String(), "outside the queue") {
+		t.Fatalf("no notice: %q", client.errors.String())
+	}
+	if len(f.taskIDs()) != 0 || len(leftovers(f.gate)) != 0 {
+		t.Fatalf("direct command appeared in the queue: %v %v", f.taskIDs(), leftovers(f.gate))
+	}
+	for _, test := range []struct {
+		argv []string
+		code int
+	}{{[]string{testShell, "-c", "kill -9 $$"}, 137}, {[]string{"/nonexistent/tool"}, 127}, {[]string{"/etc/hosts"}, 126}} {
+		f.launchOnDrain("direct", test.argv...).wait(t, test.code)
+	}
+	lane := f.cli("run", "--on-drain", "direct", "--lane", "qa", "--", testShell, "-c", "echo forbidden > lane-ran")
+	lane.wait(t, laneExitUsage)
+	if f.fileExists("lane-ran") || !strings.Contains(lane.errors.String(), "lanes protect exclusive resources") {
+		t.Fatalf("direct in a lane: %q", lane.errors.String())
+	}
+}

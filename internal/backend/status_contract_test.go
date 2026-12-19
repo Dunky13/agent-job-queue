@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -299,7 +300,17 @@ func TestStatusContractGolden(t *testing.T) {
 		// A Windows checkout may have converted the fixture's line endings.
 		got = bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n"))
 		if err != nil || !bytes.Equal(got, want) {
-			t.Errorf("%s is stale (%v). Regenerate it with: go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update", path, err)
+			t.Errorf("%s is stale (%v). Regenerate it with: go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update%s", path, err, firstDifference(got, want))
 		}
 	}
+}
+
+// firstDifference says where two fixtures part, so a stale fixture shows what changed.
+func firstDifference(got, want []byte) string {
+	at := 0
+	for at < len(got) && at < len(want) && got[at] == want[at] {
+		at++
+	}
+	window := func(b []byte) string { return string(b[max(0, at-60):min(len(b), at+60)]) }
+	return fmt.Sprintf("\nfirst difference at byte %d (lengths %d and %d):\n got: %q\nwant: %q", at, len(got), len(want), window(got), window(want))
 }
