@@ -133,7 +133,16 @@ const SCENARIOS: &[(&str, &str)] = &[
 fn scenario(name: &str) -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     let root = DIR.get_or_init(|| {
-        let root = std::env::temp_dir().join(format!("agent-queue-manager-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "agent-queue-manager-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        // Named by process id and time: a process id repeats from one container run to the next, and a cached
+        // temporary directory can still hold the last run's `launches` files, which would make a first launch
+        // look like a later one.
         for (name, script) in SCENARIOS {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();

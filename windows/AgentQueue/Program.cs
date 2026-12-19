@@ -51,7 +51,8 @@ internal static class SingleInstance
     {
         using var reader = new FileStream(LockPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         var fields = new StreamReader(reader).ReadToEnd().Split(' ');
-        if (fields.Length == 2 && int.TryParse(fields[0], out var pid) && int.TryParse(fields[1], out var session))
+        if (fields.Length == 2 && int.TryParse(fields[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid)
+            && int.TryParse(fields[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var session))
         {
             if (session != System.Diagnostics.Process.GetCurrentProcess().SessionId)
             {

@@ -1,6 +1,7 @@
 #if TEST_HOOKS
 using System.Text.Json;
 using AgentQueue.Core.Shell;
+using AgentQueue.Core.Supervision;
 using Microsoft.UI.Dispatching;
 
 namespace AgentQueue;
@@ -12,7 +13,33 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer;
+    private bool changeStarted;
+
+    private void ShowRecordedStartup(string state)
+    {
+        var failed = state == "failed";
+        var message = failed ? BuildPin.Refusal(8, 7)! : "Starting…";
+        var kind = failed ? Startup.Failed : Startup.Starting;
+        tray!.SetStartup(message, failed);
+        window!.ShowStartup(kind, message, () => Task.CompletedTask);
+    }
+
+    // What the quit proofs assert: how supervise ended (gracefully, or by force at the grace) and which processes were
+    // its helpers at the moment of quitting, re-read then, not taken from the startup report.
+    private static (int Supervise, int[] Helpers)? RecordHelpers(HelperSupervisor helpers) =>
+        (helpers.SuperviseProcessId, [.. helpers.Helpers.Values.Where(h => h.Pid is not null).Select(h => h.Pid!.Value)]);
+
+    private void RecordQuit((int Supervise, int[] Helpers)? alive, StopOutcome outcome)
+    {
+        if (options.SmokeReport is null) return;
+        File.WriteAllText(options.SmokeReport + ".quit", JsonSerializer.Serialize(new
+        {
+            Path = outcome.ToString().ToLowerInvariant(),
+            Supervise = alive?.Supervise ?? 0,
+            Helpers = alive?.Helpers ?? [],
+        }));
+    }
 
     private void StopSmokeReport() => smokeTimer?.Stop();
 
@@ -23,7 +50,18 @@ public partial class App
         smokeTimer.Interval = TimeSpan.FromMilliseconds(250);
         smokeTimer.Tick += (_, _) =>
         {
-            if (reported || monitor is null || tray is null || window is null || monitor.IsReading || !monitor.HasOutcome) return;
+            if (monitor is null || tray is null || window is null) return;
+            // The quit proofs end the app once the real queue is running a job: graceful, or forced by a grace of a few milliseconds.
+            // They run after the startup report, which is written as soon as the helpers are ready, so the timer keeps going.
+            if (options.QuitWhenJobRuns && Interlocked.CompareExchange(ref quitting, 0, 0) == 0
+                && monitor.Latest?.Jobs.Any(j => j.List == Core.Contract.JobList.Running && j.Kind == "command") == true)
+            {
+                Fault.Run(() => QuitAsync(options.QuitGraceMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null));
+                return;
+            }
+            if (reported) return;
+            // A recorded startup state has no queue answering behind it, so it does not wait for a read.
+            if (options.StartupFixture is null && (monitor.IsReading || !monitor.HasOutcome)) return;
             if (options.Revisit && !revisited)
             {
                 revisited = true;
@@ -32,12 +70,13 @@ public partial class App
             }
             if (options.Revisit && (window.QueueLoads < 2 || !window.QueueListening)) return;
             if (options.Revisit && !RunProofs()) return;
+            if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
             var waiting = bounds is null || (options.Confirm is not null && popups == 0);
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
-            smokeTimer.Stop();
+            if (!options.QuitWhenJobRuns) smokeTimer.Stop();
             var report = new Dictionary<string, object?>
             {
                 ["window"] = window.Title,
@@ -57,11 +96,30 @@ public partial class App
                 ["inPlaceUpdate"] = inPlace,
                 ["reorder"] = reorder,
                 ["elapsedTick"] = elapsedTick,
+                ["change"] = change,
+                ["hiddenTimer"] = hiddenTimer,
+                ["startup"] = supervisor?.Startup.ToString(),
+                ["startupMessage"] = supervisor?.Message,
+                ["startupDiagnostic"] = supervisor?.Diagnostic,
+                ["startupBar"] = window.StartupText,
+                ["superviseProcessId"] = supervisor?.SuperviseProcessId,
+                ["superviseConfined"] = supervisor?.SuperviseConfined,
+                ["statusLines"] = supervisor?.Lines,
+                ["helpers"] = supervisor?.Helpers.ToDictionary(h => h.Key, h => new { h.Value.Phase, h.Value.Pid, h.Value.Reason }),
                 ["error"] = monitor.Error,
             };
             File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));
+            // The menu is modal: it opens after the report, so a capture taken from outside shows it open.
+            if (options.OpenTrayMenu) tray.ShowMenuAtIcon();
         };
         smokeTimer.Start();
+        // A scenario that waits on the real queue leaves what the app saw of it, so a stall can be understood afterwards.
+        if (options.QuitWhenJobRuns && monitor is not null)
+            monitor.Changed += () => File.WriteAllText(options.SmokeReport + ".last", JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["error"] = monitor.Error,
+                ["jobs"] = monitor.Latest?.Jobs.Select(j => new { j.Id, List = j.List.ToString(), j.Kind, j.State }),
+            }));
     }
 
     // Runs the proofs in order, one per timer tick where they need the real timers to run in between. True when all are done.
@@ -75,6 +133,25 @@ public partial class App
         if (reorder is null && window!.ProveReorder() is { } moves)
         {
             reorder = new { moves.Swapped, moves.Promoted, moves.Removed, moves.Restored, moves.RowNames, moves.FocusKeptOnSwap, moves.FocusKeptOnPromote };
+            return false;
+        }
+        if (change is null)
+        {
+            // Through the real ChangeAsync: it is asynchronous, so the proof runs once and its result is waited for.
+            if (!changeStarted && window!.ProveChangeAsync() is { } proving)
+            {
+                changeStarted = true;
+                Fault.Run(async () =>
+                {
+                    var result = await proving;
+                    change = new { result.Acquired, result.NoticeShown, result.FocusKept };
+                });
+            }
+            return false;
+        }
+        if (hiddenTimer is null && window!.ProveHiddenTimer() is { } hidden)
+        {
+            hiddenTimer = new { hidden.StoppedWhenHidden, hidden.RunningWhenShown };
             return false;
         }
         // The elapsed proof moves the clock and waits for the page's own one-second timer to act on it.

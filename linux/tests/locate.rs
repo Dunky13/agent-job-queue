@@ -6,7 +6,13 @@ use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn only_the_file_beside_the_app_or_the_debug_override_is_found() {
-    let dir = std::env::temp_dir().join(format!("agent-queue-locate-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "agent-queue-locate-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let controller = dir.join("agent-heavy");
     std::fs::write(&controller, "#!/bin/sh\n").unwrap();

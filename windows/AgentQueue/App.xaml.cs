@@ -1,5 +1,7 @@
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Shell;
+using AgentQueue.Core.Supervision;
+using AgentQueue.Supervision;
 using AgentQueue.Status;
 using AgentQueue.Tray;
 using Microsoft.UI.Dispatching;
@@ -13,7 +15,9 @@ public partial class App : Application, IDisposable
     private MainWindow? window;
     private TrayIcon? tray;
     private QueueMonitor? monitor;
+    private HelperSupervisor? supervisor;
     private bool disposed;
+    private bool monitorStarted;
 
     public App()
     {
@@ -49,6 +53,9 @@ public partial class App : Application, IDisposable
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
             ? new FixtureBackend(fixture)
+#if TEST_HOOKS
+            : options.StartupFixture is not null ? new PendingBackend()
+#endif
             : new CliBackend(new QueueClient(AppContext.BaseDirectory));
         monitor = new QueueMonitor(backend);
         window = new MainWindow(monitor, options);
@@ -58,8 +65,24 @@ public partial class App : Application, IDisposable
 
         monitor.Changed += OnQueueChanged;
         window.Reveal();
-        if (options.StatusFixture is null) window.ShowOverflowHintOnce();
-        monitor.Start();
+        if (options.StatusFixture is null && options.StartupFixture is null)
+        {
+            window.ShowOverflowHintOnce();
+            // The old images the installer renamed go once nothing runs them (ADR 0015); a running one stays for later, and
+            // none goes while an installer runs, whose rollback renames them back.
+            _ = Task.Run(() => InstallerLock.Run(() => OldImages.Clean(AppContext.BaseDirectory)), CancellationToken.None);
+            // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
+            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner());
+            supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
+            Fault.Run(() => supervisor.StartAsync());
+        }
+        // With helpers to supervise, the first read waits for supervise to report Ready or Failed: before that no daemon
+        // answers, and the read would only show a "Cannot load the queue" error under the Starting bar.
+        if (supervisor is null) StartMonitor();
+#if TEST_HOOKS
+        // A recorded startup state for the screenshots: the same bar and menu line the real states show, with no helpers.
+        if (options.StartupFixture is { } recorded) ShowRecordedStartup(recorded);
+#endif
 #if TEST_HOOKS
         if (options.SmokeReport is not null) StartSmokeReport(queue);
 #endif
@@ -89,19 +112,63 @@ public partial class App : Application, IDisposable
             case TrayCommand.Settings:
                 window?.ShowPage("general");
                 break;
+            case TrayCommand.Retry:
+                if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
+                break;
             case TrayCommand.Quit:
-                // Stopping the helpers on quit arrives with the supervisor (WP6b). Running jobs are not the app's to stop.
-                Dispose();
-                Exit();
+                Fault.Run(() => QuitAsync(null));
                 break;
         }
+    }
+
+    private int quitting;
+
+    // The helpers stop gracefully (supervise ends them, within its own bounds); running jobs are not the app's to stop. Quit
+    // twice, or Quit from the menu and a hook, is one quit.
+    private async Task QuitAsync(TimeSpan? grace)
+    {
+        if (Interlocked.Exchange(ref quitting, 1) == 1) return;
+#if TEST_HOOKS
+        var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
+#endif
+        if (supervisor is { } stopping)
+        {
+#if TEST_HOOKS
+            RecordQuit(alive, await stopping.StopAsync(grace));
+#else
+            await stopping.StopAsync(grace);
+#endif
+        }
+        Dispose();
+        Exit();
+    }
+
+    // The helpers' startup: the tray menu's line and Retry, the window's bar, and the tooltip while they are not ready.
+    private void OnSupervisorChanged()
+    {
+        if (supervisor is not { } helpers || tray is null) return;
+        var failed = helpers.Startup == Startup.Failed;
+        tray.SetStartup(helpers.Startup is Startup.Starting or Startup.Failed ? helpers.Message : "", failed);
+        window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);
+        if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
+        OnQueueChanged();
+    }
+
+    // Failed starts it too: an orphan daemon may still answer, and the error then says why the queue is unreachable.
+    private void StartMonitor()
+    {
+        if (monitorStarted || monitor is null) return;
+        monitorStarted = true;
+        monitor.Start();
     }
 
     // The tooltip and the mark come from Go's words: the queue's mark, status word and count line.
     private void OnQueueChanged()
     {
         if (tray is null || monitor is null) return;
-        if (monitor.Latest is { } snapshot)
+        if (supervisor is { Startup: Startup.Starting or Startup.Failed } starting)
+            tray.Update(starting.Startup == Startup.Failed ? "attention" : "idle", $"Agent Queue, {starting.Message}");
+        else if (monitor.Latest is { } snapshot)
             tray.Update(snapshot.Queue.Mark.ToString().ToLowerInvariant(), $"Agent Queue, {snapshot.Queue.StatusWord}. {snapshot.Queue.ActiveText}");
         else if (monitor.Error is not null)
             tray.Update("attention", "Agent Queue cannot reach the queue.");

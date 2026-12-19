@@ -1,0 +1,60 @@
+[
+  {
+    "type": "startup",
+    "state": "starting",
+    "message": "Starting the queue…"
+  },
+  {
+    "type": "helper",
+    "helper": "queue",
+    "phase": "starting"
+  },
+  {
+    "type": "helper",
+    "helper": "queue",
+    "phase": "running",
+    "pid": 4242
+  },
+  {
+    "type": "helper",
+    "helper": "resources",
+    "phase": "adopted"
+  },
+  {
+    "type": "helper",
+    "helper": "remote",
+    "phase": "waiting-to-restart"
+  },
+  {
+    "type": "helper",
+    "helper": "remote",
+    "phase": "failed",
+    "reason": "agent-remote.exe on disk is build 7 but the running supervisor is build 8; run the update gate and restart Agent Queue instead"
+  },
+  {
+    "type": "helper",
+    "helper": "queue",
+    "phase": "stopping"
+  },
+  {
+    "type": "helper",
+    "helper": "queue",
+    "phase": "stopped"
+  },
+  {
+    "type": "startup",
+    "state": "ready"
+  },
+  {
+    "type": "startup",
+    "state": "failed",
+    "message": "The queue could not start."
+  },
+  {
+    "type": "error",
+    "message": "Unknown command \"x\""
+  },
+  {
+    "type": "stopped"
+  }
+]

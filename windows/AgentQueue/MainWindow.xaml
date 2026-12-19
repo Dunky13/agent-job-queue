@@ -10,6 +10,7 @@
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
     <TitleBar
@@ -19,8 +20,17 @@
         IsBackButtonVisible="False"
         IsPaneToggleButtonVisible="False" />
     <InfoBar
-        x:Name="OverflowHint"
+        x:Name="StartupBar"
         Grid.Row="1"
+        IsOpen="False"
+        IsClosable="False">
+      <InfoBar.ActionButton>
+        <Button x:Name="StartupRetry" Content="Retry" Click="OnStartupRetry" />
+      </InfoBar.ActionButton>
+    </InfoBar>
+    <InfoBar
+        x:Name="OverflowHint"
+        Grid.Row="2"
         Severity="Informational"
         IsOpen="False"
         IsClosable="True"
@@ -28,7 +38,7 @@
         Message="Windows may keep the Agent Queue icon behind the arrow at the left of the notification area. Drag it onto the taskbar to keep it in view." />
     <NavigationView
         x:Name="Navigation"
-        Grid.Row="2"
+        Grid.Row="3"
         PaneDisplayMode="Auto"
         IsBackButtonVisible="Collapsed"
         IsSettingsVisible="False"
