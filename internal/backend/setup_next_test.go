@@ -74,14 +74,25 @@ func TestSetupNextCommand(t *testing.T) {
 		err := command.Run()
 		return out.String(), errs.String(), err
 	}
-	out, errs, err := run("next", "--json")
-	if err != nil {
-		t.Fatalf("%v %s", err, errs)
+	// Each platform takes exactly what its decision needs: macOS the bundle its preflight inspects, others nothing.
+	next := []string{"next", "--json"}
+	other := []string{"next", "--json", "--app-bundle", "/Applications/Agent Queue.app"}
+	if runtime.GOOS == "darwin" {
+		next, other = other, next
+	}
+	if _, _, err := run(other...); err == nil {
+		t.Fatalf("setup %v was accepted", other)
+	}
+	if runtime.GOOS != "darwin" {
+		out, errs, err := run(next...)
+		var result setupNextResult
+		if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.Action != setupNone {
+			t.Fatalf("%s %s %v", out, errs, err)
+		}
 	}
 	var result setupNextResult
-	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Action != setupNone {
-		t.Fatalf("%s %v", out, err)
-	}
+	var out, errs string
+	var err error
 	// Setup's marker for an installation that has not finished.
 	data := filepath.Join(w.home, ".local/share/agent-heavy")
 	if err := os.MkdirAll(data, 0o700); err != nil {
@@ -90,13 +101,13 @@ func TestSetupNextCommand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(data, "install-in-progress.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, errs, err = run("next", "--json"); err != nil {
+	if out, errs, err = run(next...); err != nil {
 		t.Fatalf("%v %s", err, errs)
 	}
 	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Action != setupInstall || !strings.Contains(result.Reason, "incomplete installation") {
 		t.Fatalf("%s %v", out, err)
 	}
-	for _, args := range [][]string{{"next"}, {"next", "--yaml"}, {"next", "--json", "--app-bundle"}, {"later", "--json"}} {
+	for _, args := range [][]string{{"next"}, {"next", "--yaml"}, {"next", "--json", "--app-bundle"}, {"next", "--json", "extra"}, {"later", "--json"}} {
 		if _, _, err := run(args...); err == nil {
 			t.Fatalf("setup %v was accepted", args)
 		} else if exit := (&exec.ExitError{}); !errors.As(err, &exit) || exit.ExitCode() != 2 {

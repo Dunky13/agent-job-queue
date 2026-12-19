@@ -2,7 +2,11 @@ package backend
 
 import (
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,6 +124,7 @@ type superviseFixture struct {
 	reachable atomic.Bool
 	phone     atomic.Bool
 	pinErr    error // guarded by mu
+	pinFunc   func(helperName) error
 	done      chan struct{}
 	stubborn  bool
 }
@@ -143,6 +148,9 @@ func newSuperviseFixture(t *testing.T) *superviseFixture {
 		},
 		reachable: f.reachable.Load,
 		pin: func(name helperName) error {
+			if f.pinFunc != nil {
+				return f.pinFunc(name)
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if name != helperRemote {
@@ -170,6 +178,19 @@ func (f *superviseFixture) start() {
 			f.t.Error("the supervisor did not stop")
 		}
 	})
+}
+
+// sync returns once the engine has handled everything posted so far and no probe or pin is still running, so a
+// test that asserts "nothing more happens" is not racing the engine.
+func (f *superviseFixture) sync() {
+	f.t.Helper()
+	done := make(chan struct{})
+	f.engine.post(barrierEvent{done})
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		f.t.Fatal("the supervisor did not settle")
+	}
 }
 
 func (f *superviseFixture) count(name helperName) int {
@@ -273,6 +294,7 @@ func TestSuperviseRestartThrottleIsMeasuredFromTheStart(t *testing.T) {
 	}
 	f.until(helperPhase(helperResources, phaseWaiting), "the throttle wait")
 	f.clock.Advance(9 * time.Second)
+	f.sync()
 	if f.count(helperResources) != 1 {
 		t.Fatal("a helper restarted before its throttle boundary")
 	}
@@ -334,6 +356,7 @@ func TestSuperviseAdoptsADaemonThatIsAlreadyServing(t *testing.T) {
 	f.until(helperPhase(helperResources, phaseRunning), "the scheduler, which needs no probe")
 	// Adoption is looked at again every throttle interval, and the daemon is started once nobody serves.
 	f.clock.Advance(10 * time.Second)
+	f.sync()
 	if f.count(helperQueue) != 0 {
 		t.Fatal("a serving daemon was duplicated after a re-probe")
 	}
@@ -373,6 +396,7 @@ func TestSupervisePhoneAccessFollowsCommandsAndSettings(t *testing.T) {
 		t.Fatal("the phone service was not asked to stop")
 	}
 	f.clock.Advance(time.Minute)
+	f.sync()
 	if f.count(helperRemote) != 2 {
 		t.Fatal("a stopped phone service was restarted")
 	}
@@ -387,6 +411,7 @@ func TestSupervisePhoneAccessFollowsCommandsAndSettings(t *testing.T) {
 	f.child(helperRemote, 2).exit(superviseExit{})
 	f.until(helperPhase(helperRemote, phaseStopped), "the clean exit")
 	f.clock.Advance(time.Minute)
+	f.sync()
 	if f.count(helperRemote) != 3 {
 		t.Fatal("a service that exited 0 with phone access off was restarted")
 	}
@@ -431,6 +456,7 @@ func TestSuperviseRefusesAChangedBuildAtEveryLaunch(t *testing.T) {
 		return l.Helper == helperRemote && l.Phase == phaseFailed && strings.Contains(l.Reason, "build 10")
 	}, "the refused relaunch")
 	f.clock.Advance(time.Minute)
+	f.sync()
 	if f.count(helperRemote) != 1 {
 		t.Fatalf("a changed build was relaunched: %d launches", f.count(helperRemote))
 	}
@@ -538,5 +564,80 @@ func TestParseSuperviseCommand(t *testing.T) {
 		if err != nil || command.Command != want.Command || (want.Enabled == nil) != (command.Enabled == nil) || (want.Enabled != nil && *want.Enabled != *command.Enabled) {
 			t.Errorf("%s: %+v, %v", line, command, err)
 		}
+	}
+}
+
+func TestSuperviseRetryWithNothingToRetryLeavesStartupAlone(t *testing.T) {
+	f := newSuperviseFixture(t)
+	f.start()
+	f.until(helperPhase(helperQueue, phaseRunning), "the daemon")
+	f.reachable.Store(true)
+	f.until(func(l superviseLine) bool { return l.Type == "startup" && l.State == "ready" }, "ready")
+	f.fresh()
+	f.engine.post(commandEvent{superviseCommand{Command: "retry"}})
+	f.sync()
+	f.superviseLines.mu.Lock()
+	defer f.superviseLines.mu.Unlock()
+	for _, line := range f.history[f.from:] {
+		if line.Type == "startup" {
+			t.Fatalf("a retry with every helper running moved startup to %+v", line)
+		}
+	}
+}
+
+// Reading a build runs a program, so a stop is never queued behind it.
+func TestSuperviseStopIsNotQueuedBehindASlowBuildCheck(t *testing.T) {
+	f := newSuperviseFixture(t)
+	release := make(chan struct{})
+	f.phone.Store(true)
+	f.pinFunc = func(helperName) error { <-release; return nil }
+	f.start()
+	f.engine.post(commandEvent{superviseCommand{Command: "stop"}})
+	f.until(func(l superviseLine) bool { return l.Type == "stopped" }, "the stop while the pin check runs")
+	close(release)
+}
+
+func TestSuperviseCommandLineTooLongIsRefusedNotTakenForEndOfInput(t *testing.T) {
+	f := newSuperviseFixture(t)
+	f.start()
+	f.until(helperPhase(helperQueue, phaseRunning), "the daemon")
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	go f.engine.readCommands(reader)
+	if _, err := io.WriteString(writer, strings.Repeat("x", 10000)+"\n"+`{"command":"retry"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	f.until(func(l superviseLine) bool { return l.Type == "error" && strings.Contains(l.Message, "too long") }, "the refusal")
+	f.sync()
+	f.superviseLines.mu.Lock()
+	defer f.superviseLines.mu.Unlock()
+	for _, line := range f.history {
+		if line.Type == "stopped" {
+			t.Fatal("a long line ended the command channel and stopped everything")
+		}
+	}
+}
+
+func TestSuperviseHostPinRefusesChangedBuildsByPlatform(t *testing.T) {
+	dir := t.TempDir()
+	script := func(name string, build int) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+strconv.Itoa(build)+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	self, remote := script("agent-heavy", 7), script("agent-remote", 7)
+	if err := superviseHostPin("darwin", self, remote, 8)(helperQueue); err == nil || !strings.Contains(err.Error(), "build 7") {
+		t.Fatalf("a replaced agent-heavy was launched on macOS: %v", err)
+	}
+	if err := superviseHostPin("linux", self, remote, 8)(helperQueue); err != nil {
+		t.Fatalf("Linux helpers run the running image and need no pin: %v", err)
+	}
+	if err := superviseHostPin("linux", self, remote, 8)(helperRemote); err == nil {
+		t.Fatal("a replaced agent-remote was launched")
+	}
+	if err := superviseHostPin("darwin", self, remote, 7)(helperQueue); err != nil {
+		t.Fatal(err)
 	}
 }

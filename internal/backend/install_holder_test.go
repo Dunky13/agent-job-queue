@@ -6,8 +6,10 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +74,29 @@ func TestHolderChainFollowsAppSuperviseHelper(t *testing.T) {
 	if err := chain.owns("agent-heavy", daemon); err != nil {
 		t.Fatalf("the app's own daemon is not owned: %v", err)
 	}
+	// The daemon's own worker is the same program with the daemon as its parent, not `supervise`.
+	started, release := filepath.Join(w.home, "started"), filepath.Join(w.home, "release")
+	job := w.command(nil, "run", "--", "/bin/sh", "-c", `touch "$1"; while [ ! -f "$2" ]; do sleep .05; done`, "fixture", started, release)
+	if err := job.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600); _ = job.Wait() })
+	fixtureUntil(t, 30*time.Second, func() bool { _, err := os.Stat(started); return err == nil })
+	worker := 0
+	if out, err := exec.Command("pgrep", "-P", strconv.Itoa(daemon)).Output(); err == nil {
+		for _, field := range strings.Fields(string(out)) {
+			pid, _ := strconv.Atoi(field)
+			if exe, err := installProcessExecutable(pid); err == nil && exe == chain.heavy {
+				worker = pid
+			}
+		}
+	}
+	if worker == 0 {
+		t.Fatal("no worker of the daemon found")
+	}
+	if err := chain.owns("agent-heavy", worker); err == nil || !strings.Contains(err.Error(), "is not agent-heavy supervise") {
+		t.Fatalf("a worker of the daemon passed for a helper of supervise: %v", err)
+	}
 	for name, test := range map[string]struct {
 		chain installHolderChain
 		pid   int
@@ -123,5 +148,29 @@ func TestHolderChainFollowsAppSuperviseHelper(t *testing.T) {
 	other.app = filepath.Join(dir, "Elsewhere")
 	if err := other.owns("agent-heavy", daemon); err == nil {
 		t.Fatal("a deleted app was accepted for a path it was not recorded as")
+	}
+}
+
+// The " (deleted)" text names an unlinked file, not a file that happens to carry the text in its name.
+func TestHolderChainDeletedSuffixNeedsAnUnlinkedExecutable(t *testing.T) {
+	chain := installLinuxChain("/usr/bin/agent-queue")
+	if chain.heavy != "/usr/bin/agent-heavy" || chain.remote != "/usr/bin/agent-remote" || !chain.deletedOK {
+		t.Fatalf("the Linux chain is not the package's: %+v", chain)
+	}
+	// This test binary runs from a file that still has a name.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain.heavy = self
+	if chain.matches(os.Getpid(), self+" (deleted)", self) {
+		t.Fatal("a still-linked executable was accepted as deleted")
+	}
+	if !chain.matches(os.Getpid(), self, self) {
+		t.Fatal("the recorded path itself was refused")
+	}
+	chain.deletedOK = false
+	if chain.matches(os.Getpid(), self+" (deleted)", self) {
+		t.Fatal("(deleted) was accepted without the Linux rule")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -72,3 +73,18 @@ func installProcessArguments(pid int) ([]string, error) {
 	}
 	return arguments, nil
 }
+
+// installProcessStart is the process's start time, which together with its pid names it.
+func installProcessStart(pid int) (string, error) {
+	info, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil {
+		return "", err
+	}
+	if int(info.Proc.P_pid) != pid {
+		return "", errors.New("process is gone")
+	}
+	return fmt.Sprintf("%d.%d", info.Proc.P_starttime.Sec, info.Proc.P_starttime.Usec), nil
+}
+
+// installProcessUnlinked is false here: the " (deleted)" form belongs to Linux's executable links.
+func installProcessUnlinked(int) bool { return false }

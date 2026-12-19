@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -64,31 +65,78 @@ func newUpdateDrain(g *Gate) *updateDrain {
 		if err != nil {
 			return false, err
 		}
-		return defaultGroup(snapshot)["status"] == "Paused", nil
+		// Only a queue known to be running is resumed on release: any other status counts as paused.
+		return defaultGroup(snapshot)["status"] != "Running", nil
 	}}
 }
 
 // record is the recorded drain while it can still be live. A missing, unreadable, foreign or lapsed
 // marker is none.
 func (d *updateDrain) record() *updateDrainRecord {
-	value, err := ReadPrivate(updateDrainMarker(d.g))
+	marker := updateDrainMarker(d.g)
+	if info, err := os.Lstat(filepath.Dir(marker)); err != nil || !info.IsDir() || !ownedByCurrentUser(info) || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
+		return nil
+	}
+	raw, err := readPrivateFile(marker, 4096)
 	if err != nil {
 		return nil
 	}
-	raw, okUntil := value["drainUntil"].(string)
+	value, err := decodeStrictObject(raw)
+	if err != nil {
+		return nil
+	}
+	text, okUntil := value["drainUntil"].(string)
 	paused, okPaused := value["wasPaused"].(bool)
-	until, parseErr := time.Parse(time.RFC3339, raw)
+	until, parseErr := time.Parse(time.RFC3339, text)
 	if len(value) != 2 || !okUntil || !okPaused || parseErr != nil || !until.After(d.now()) {
 		return nil
 	}
 	return &updateDrainRecord{until, paused}
 }
 
+// decodeStrictObject is decodeObject that also refuses a repeated top-level key, which the decoder
+// would silently resolve to the last one.
+func decodeStrictObject(raw []byte) (Object, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, errors.New("Expected a JSON object")
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || seen[name] {
+			return nil, errors.New("Duplicate or invalid key")
+		}
+		seen[name] = true
+		var skip json.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return nil, err
+		}
+	}
+	return decodeObject(raw)
+}
+
 func (d *updateDrain) removeMarker() { _ = os.Remove(updateDrainMarker(d.g)) }
 
 // begin closes intake and records it. A failed drain is reported and the update proceeds: the drain only
 // protects callers.
-func (d *updateDrain) begin(log io.Writer) {
+func (d *updateDrain) begin(ctx context.Context, log io.Writer) {
+	unlock, err := updateGateLock(d.g)
+	if err != nil {
+		fmt.Fprintln(log, "agent-heavy: the update drain failed, continuing:", err)
+		return
+	}
+	defer unlock()
+	d.beginLocked(ctx, log)
+}
+
+// beginLocked does nothing once ctx ended: a gate that was cancelled must not drain again behind its
+// own release, which holds the same lock.
+func (d *updateDrain) beginLocked(ctx context.Context, log io.Writer) {
+	if ctx.Err() != nil {
+		return
+	}
 	if err := d.tryBegin(); err != nil {
 		fmt.Fprintln(log, "agent-heavy: the update drain failed, continuing:", err)
 	}
@@ -120,10 +168,18 @@ func (d *updateDrain) tryBegin() error {
 // keepClosed keeps this flow's drain closed while the update waits. False when it was lifted before its
 // expiry: someone undrained on purpose, so the marker goes and intake stays open. A lapsed or
 // never-taken drain is begun again.
-func (d *updateDrain) keepClosed(log io.Writer) bool {
+func (d *updateDrain) keepClosed(ctx context.Context, log io.Writer) bool {
+	unlock, err := updateGateLock(d.g)
+	if err != nil {
+		return true
+	}
+	defer unlock()
+	if ctx.Err() != nil {
+		return true
+	}
 	ours := d.record()
 	if ours == nil {
-		d.begin(log)
+		d.beginLocked(ctx, log)
 		return true
 	}
 	live, draining, err := drainUntil(d.g)
@@ -144,6 +200,9 @@ func (d *updateDrain) keepClosed(log io.Writer) bool {
 // release is one attempt per relaunch: the marker goes either way, and an unreleased drain expires on
 // its own. Only a queue known to be running is resumed; a paused one stays paused.
 func (d *updateDrain) release(log io.Writer) {
+	if unlock, err := updateGateLock(d.g); err == nil {
+		defer unlock()
+	}
 	ours := d.record()
 	d.removeMarker()
 	if ours == nil {
@@ -159,6 +218,22 @@ func (d *updateDrain) release(log io.Writer) {
 	if _, err := UndrainMain(d.g, args); err != nil {
 		fmt.Fprintln(log, "agent-heavy: the update drain could not be released; it expires on its own:", err)
 	}
+}
+
+// updatePrepareAttempt is one prepare, with its own session: a give-up cancels its session for good on the
+// daemon, so a retry that reused it would be refused for ever.
+func updatePrepareAttempt(control func(string, Object) (Object, error), wait time.Duration) (bool, error) {
+	session := token()
+	var out bytes.Buffer
+	if _, err := prepareUntilReady(func(op string) (Object, error) { return control(op, Object{"session": session}) }, wait, &out); err != nil {
+		return false, err
+	}
+	result, err := decodeObject(bytes.TrimSpace(out.Bytes()))
+	if err != nil {
+		return false, err
+	}
+	adoptable, _ := result["adoptable"].(bool)
+	return adoptable, nil
 }
 
 // updateGate is the retry loop. Everything outside the process is injected.
@@ -179,22 +254,7 @@ func newUpdateGate(g *Gate, emit func(updateGateLine)) *updateGate {
 	return &updateGate{
 		g: g, drain: newUpdateDrain(g), emit: emit, log: os.Stderr,
 		daemonless: func() bool { return daemonLockFree(g) },
-		prepare: func() (bool, error) {
-			var out bytes.Buffer
-			_, err := prepareUntilReady(func(op string) (Object, error) {
-				// The session is this process's own, so its late polls cannot outlive a cancel from another.
-				return g.QueueControl(op, Object{"session": updateGateSession})
-			}, updatePrepareWait, &out)
-			if err != nil {
-				return false, err
-			}
-			result, err := decodeObject(bytes.TrimSpace(out.Bytes()))
-			if err != nil {
-				return false, err
-			}
-			adoptable, _ := result["adoptable"].(bool)
-			return adoptable, nil
-		},
+		prepare:    func() (bool, error) { return updatePrepareAttempt(g.QueueControl, updatePrepareWait) },
 		sleep: func(ctx context.Context, d time.Duration) error {
 			timer := time.NewTimer(d)
 			defer timer.Stop()
@@ -208,9 +268,6 @@ func newUpdateGate(g *Gate, emit func(updateGateLine)) *updateGate {
 	}
 }
 
-// updateGateSession names the one prepare session of this process.
-var updateGateSession = token()
-
 // run returns nil once the restart is prepared. With no daemon there is nothing to prepare and no marker
 // is written, so the next daemon takes the paused restart of ADR 0005 and re-adopts what still runs.
 func (u *updateGate) run(ctx context.Context) error {
@@ -220,7 +277,7 @@ func (u *updateGate) run(ctx context.Context) error {
 		u.emit(updateGateLine{Phase: "ready", Adoptable: &no, Message: "No queue daemon is running, so the restarted queue starts paused and re-adopts running jobs."})
 		return nil
 	}
-	u.drain.begin(u.log)
+	u.drain.begin(ctx, u.log)
 	for ctx.Err() == nil {
 		adoptable, err := u.prepare()
 		if err == nil {
@@ -237,7 +294,7 @@ func (u *updateGate) run(ctx context.Context) error {
 			break
 		}
 		// A lapsed drain closes again; one lifted on purpose stays open.
-		u.drain.keepClosed(u.log)
+		u.drain.keepClosed(ctx, u.log)
 	}
 	u.emit(updateGateLine{Phase: "cancelled"})
 	return errors.New("The update gate was cancelled")

@@ -29,7 +29,7 @@ func TestMain(m *testing.M) {
 		}
 		switch os.Args[1] {
 		case fixtureSupervisingApp:
-			os.Exit(fixtureSuperviseHelpers(os.Args[2], os.Args[3:]...))
+			os.Exit(fixtureSuperviseHelpers(os.Args[2]))
 		case fixturePhoneService:
 			os.Exit(fixtureHoldPhoneService(os.Args[2]))
 		case "serve":

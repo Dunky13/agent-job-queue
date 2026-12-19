@@ -36,13 +36,61 @@ func installAppOwnsHolder(app, helper string, pid int) error {
 	return installBundleChain(app).owns(helper, pid)
 }
 
-func (c installHolderChain) matches(actual, recorded string) bool {
-	return actual == recorded || (c.deletedOK && actual == recorded+" (deleted)")
+// installLinuxPackageBin is where the packages place agent-heavy and agent-remote (ADR 0016).
+const installLinuxPackageBin = "/usr/bin"
+
+// installLinuxChain is the Linux chain: the helpers are the package's files, and the app is the executable the
+// Linux app (WP9) records for itself. After an upgrade replaced the files the running processes' links read
+// " (deleted)", which is accepted for these recorded paths alone.
+func installLinuxChain(app string) installHolderChain {
+	return installHolderChain{
+		app:       app,
+		heavy:     filepath.Join(installLinuxPackageBin, "agent-heavy"),
+		remote:    filepath.Join(installLinuxPackageBin, "agent-remote"),
+		deletedOK: true,
+	}
+}
+
+// matches compares the executable link of pid with the recorded path. The " (deleted)" form is accepted only when
+// the process really runs an unlinked file: a file literally named "<path> (deleted)" is another file.
+func (c installHolderChain) matches(pid int, actual, recorded string) bool {
+	if actual == recorded {
+		return true
+	}
+	return c.deletedOK && actual == recorded+" (deleted)" && installProcessUnlinked(pid)
 }
 
 // owns fails closed: any evidence it cannot read, and any process that does not match, leaves the
 // holder unowned, and the error says which.
 func (c installHolderChain) owns(helper string, pid int) error {
+	// A pid can be recycled while the chain is read, so each process must be the same one at the end as at the start.
+	var seen []processStart
+	err := c.walk(helper, pid, &seen)
+	if err != nil {
+		return err
+	}
+	for _, before := range seen {
+		if after, err := installProcessStart(before.pid); err != nil || after != before.start {
+			return fmt.Errorf("process %d changed while its ownership was checked", before.pid)
+		}
+	}
+	return nil
+}
+
+type processStart struct {
+	pid   int
+	start string
+}
+
+func (c installHolderChain) walk(helper string, pid int, seen *[]processStart) error {
+	note := func(pid int) error {
+		start, err := installProcessStart(pid)
+		if err != nil {
+			return fmt.Errorf("process %d has no readable start time: %w", pid, err)
+		}
+		*seen = append(*seen, processStart{pid, start})
+		return nil
+	}
 	recorded := c.heavy
 	if helper == "agent-remote" {
 		recorded = c.remote
@@ -50,8 +98,11 @@ func (c installHolderChain) owns(helper string, pid int) error {
 	executable, err := installProcessExecutable(pid)
 	if err != nil {
 		return fmt.Errorf("holder %d cannot be read: %w", pid, err)
-	} else if !c.matches(executable, recorded) {
+	} else if !c.matches(pid, executable, recorded) {
 		return fmt.Errorf("holder %d runs %s", pid, executable)
+	}
+	if err := note(pid); err != nil {
+		return err
 	}
 	supervise, err := installProcessParent(pid)
 	if err != nil {
@@ -62,8 +113,11 @@ func (c installHolderChain) owns(helper string, pid int) error {
 	executable, err = installProcessExecutable(supervise)
 	if err != nil {
 		return fmt.Errorf("parent %d of holder %d cannot be read: %w", supervise, pid, err)
-	} else if !c.matches(executable, c.heavy) {
+	} else if !c.matches(supervise, executable, c.heavy) {
 		return fmt.Errorf("parent %d of holder %d runs %s", supervise, pid, executable)
+	}
+	if err := note(supervise); err != nil {
+		return err
 	}
 	arguments, err := installProcessArguments(supervise)
 	if err != nil {
@@ -77,10 +131,13 @@ func (c installHolderChain) owns(helper string, pid int) error {
 	} else if app <= 1 {
 		return fmt.Errorf("supervise %d of holder %d has parent %d", supervise, pid, app)
 	}
+	if err := note(app); err != nil {
+		return err
+	}
 	executable, err = installProcessExecutable(app)
 	if err != nil {
 		return fmt.Errorf("app %d of holder %d cannot be read: %w", app, pid, err)
-	} else if !c.matches(executable, c.app) {
+	} else if !c.matches(app, executable, c.app) {
 		return fmt.Errorf("app %d of holder %d runs %s", app, pid, executable)
 	}
 	return nil

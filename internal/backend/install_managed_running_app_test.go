@@ -29,7 +29,7 @@ const fixturePhoneService = "fixture-phone-service"
 // fixtureSuperviseHelpers stands in for the menu bar app: it starts the bundle's real
 // `agent-heavy supervise` with a lifeline and a command channel it keeps open, as the app does,
 // and stops it before it exits. Supervise starts the helpers.
-func fixtureSuperviseHelpers(helper string, phone ...string) int {
+func fixtureSuperviseHelpers(helper string) int {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
 	supervise := exec.Command(helper, "supervise")
@@ -38,16 +38,20 @@ func fixtureSuperviseHelpers(helper string, phone ...string) int {
 	if err != nil {
 		return 1
 	}
-	if _, err := lifeline.Attach(supervise); err != nil {
+	// Held until supervise is gone: a collected Parent would close the write end and end supervise early.
+	life, err := lifeline.Attach(supervise)
+	if err != nil {
 		return 1
 	}
 	if err := supervise.Start(); err != nil {
 		return 1
 	}
+	life.Started()
 	fmt.Printf("supervise %d\n", supervise.Process.Pid)
 	<-stop
 	_, _ = io.WriteString(commands, "{\"command\":\"stop\"}\n")
 	_ = supervise.Wait()
+	life.Close()
 	return 0
 }
 
@@ -140,12 +144,8 @@ func (a *runningApp) environment() []string {
 func (a *runningApp) start(t *testing.T) {
 	t.Helper()
 	i := a.installer
-	arguments := []string{fixtureSupervisingApp, a.helper}
 	remote := filepath.Join(i.state, "remote")
-	if a.phone {
-		arguments = append(arguments, filepath.Join(i.app, "Contents/MacOS/agent-remote"), remote)
-	}
-	a.process = exec.Command(filepath.Join(i.app, "Contents/MacOS/AgentQueue"), arguments...)
+	a.process = exec.Command(filepath.Join(i.app, "Contents/MacOS/AgentQueue"), fixtureSupervisingApp, a.helper)
 	a.process.Env = a.environment()
 	if a.phone {
 		// Supervise runs this stand-in for agent-remote when remote.json turns phone access on.

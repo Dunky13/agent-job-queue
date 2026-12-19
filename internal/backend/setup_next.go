@@ -88,12 +88,17 @@ func decideSetupNext(ctx context.Context, f setupFacts) (setupNextResult, error)
 	return result, nil
 }
 
-const setupNextUsage = "Usage: agent-heavy setup next --json [--app-bundle ABSOLUTE_APP_PATH]"
+const setupNextUsage = "Usage: agent-heavy setup next --json (macOS: setup next --json --app-bundle ABSOLUTE_APP_PATH)"
 
 // setupNext is `agent-heavy setup next --json`. It reads, and changes nothing. Only macOS has a preflight
 // today, which needs the app bundle's path.
 func setupNext(args []string) int {
-	if len(args) < 2 || args[0] != "next" || args[1] != "--json" || (len(args) != 2 && (len(args) != 4 || args[2] != "--app-bundle")) {
+	// macOS needs the bundle its preflight inspects; no other platform has a preflight to give it to.
+	wanted := 2
+	if runtime.GOOS == "darwin" {
+		wanted = 4
+	}
+	if len(args) != wanted || args[0] != "next" || args[1] != "--json" || (wanted == 4 && args[2] != "--app-bundle") {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", setupNextUsage)
 		return exitUsage
 	}
@@ -104,7 +109,7 @@ func setupNext(args []string) int {
 		_, statErr := os.Lstat(filepath.Join(location.Data, "install-in-progress.json"))
 		facts.incomplete = statErr == nil
 	}
-	if len(args) == 4 && runtime.GOOS == "darwin" {
+	if wanted == 4 {
 		options := installOptions{app: args[3]}
 		if !integrationValidPath(options.app) || filepath.Clean(options.app) != options.app {
 			fmt.Fprintln(os.Stderr, "agent-heavy:", setupNextUsage)

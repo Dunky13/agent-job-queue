@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,6 +213,14 @@ type probeEvent struct {
 	slot    *superviseSlot
 	adopted bool
 }
+type pinEvent struct {
+	slot *superviseSlot
+	err  error
+}
+
+// barrierEvent is answered once the engine has handled everything posted before it and no probe or pin is
+// still running, so a test can assert that nothing more will happen.
+type barrierEvent struct{ done chan struct{} }
 type reachEvent struct{}
 type commandEvent struct{ command superviseCommand }
 type settingsEvent struct{}
@@ -227,6 +236,9 @@ type supervisor struct {
 	startup  string
 	reaching bool
 	final    func()
+	// async counts the probes and pin checks in flight; barriers wait for it to reach zero.
+	async    int
+	barriers []chan struct{}
 }
 
 func newSupervisor(opts superviseOptions) *supervisor {
@@ -286,6 +298,10 @@ func (s *supervisor) run() {
 			}
 		case probeEvent:
 			s.probed(event)
+		case pinEvent:
+			s.pinned(event)
+		case barrierEvent:
+			s.barriers = append(s.barriers, event.done)
 		case reachEvent:
 			s.reaching = false
 			s.setStartup("ready", "Agent Queue is running.")
@@ -302,6 +318,12 @@ func (s *supervisor) run() {
 			s.opts.emit(superviseLine{Type: "error", Message: "A helper did not stop after it was killed"})
 			s.opts.emit(superviseLine{Type: "stopped"})
 			return
+		}
+		if s.async == 0 {
+			for _, done := range s.barriers {
+				close(done)
+			}
+			s.barriers = nil
 		}
 		if s.shutting && !s.anyChild() {
 			if s.final != nil {
@@ -366,12 +388,14 @@ func (s *supervisor) attempt(slot *superviseSlot) {
 		return
 	}
 	slot.probing = true
+	s.async++
 	go func() { s.post(probeEvent{slot, s.opts.reachable()}) }()
 }
 
 func (s *supervisor) probed(event probeEvent) {
 	slot := event.slot
 	slot.probing = false
+	s.async--
 	if !slot.wanted || s.shutting || slot.stopping || slot.child != nil {
 		return
 	}
@@ -404,14 +428,34 @@ func (s *supervisor) watchReach() {
 	}()
 }
 
+// launch checks the pin off the engine goroutine, since reading a build runs a program, so a stop is never
+// queued behind it; pinned finishes the launch.
 func (s *supervisor) launch(slot *superviseSlot) {
 	slot.lastStart, slot.started = s.opts.clock.Now(), true
-	if s.opts.pin != nil {
-		if err := s.opts.pin(slot.name); err != nil {
-			s.failed(slot, err.Error())
-			return
-		}
+	if s.opts.pin == nil {
+		s.spawn(slot)
+		return
 	}
+	slot.probing = true
+	s.async++
+	go func() { s.post(pinEvent{slot, s.opts.pin(slot.name)}) }()
+}
+
+func (s *supervisor) pinned(event pinEvent) {
+	slot := event.slot
+	slot.probing = false
+	s.async--
+	if !slot.wanted || s.shutting || slot.stopping || slot.child != nil {
+		return
+	}
+	if event.err != nil {
+		s.failed(slot, event.err.Error())
+		return
+	}
+	s.spawn(slot)
+}
+
+func (s *supervisor) spawn(slot *superviseSlot) {
 	s.helper(slot, phaseStarting, "")
 	child, err := s.opts.spawn(superviseLaunch{name: slot.name, log: slot.name.logPath()})
 	if err != nil {
@@ -509,14 +553,19 @@ func (s *supervisor) command(command superviseCommand) {
 		if s.shutting {
 			return
 		}
-		s.setStartup("starting", "Starting Agent Queue…")
+		retried := false
 		for _, slot := range s.slots {
 			// Retry ends a throttle wait and a failed state; it never touches a running helper.
 			if slot.wanted && slot.child == nil && !slot.probing {
+				retried = true
 				s.disarm(slot)
 				slot.started = false
 				s.attempt(slot)
 			}
+		}
+		// Startup says "starting" only when something is starting again: otherwise nothing would ever end it.
+		if retried {
+			s.setStartup("starting", "Starting Agent Queue…")
 		}
 	case "phone-access":
 		remote := s.slots[helperRemote]
@@ -565,15 +614,30 @@ func (w *superviseStatusWriter) emit(line superviseLine) {
 
 // readSuperviseCommands turns stdin lines into events. End of input means the app closed its end.
 func (s *supervisor) readCommands(in io.Reader) {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 0, 4096), 4096)
-	for scanner.Scan() {
-		command, err := parseSuperviseCommand(scanner.Bytes())
-		if err != nil {
-			s.opts.emit(superviseLine{Type: "error", Message: err.Error()})
+	reader := bufio.NewReaderSize(in, 4096)
+	for {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// A line this long is no command: refuse it and skip the rest of it, never mistaking it for the end of input.
+			s.opts.emit(superviseLine{Type: "error", Message: "The command line is too long"})
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = reader.ReadSlice('\n')
+			}
+			if err != nil {
+				break
+			}
 			continue
 		}
-		s.post(commandEvent{command})
+		if text := bytes.TrimSpace(line); len(text) > 0 {
+			if command, parseErr := parseSuperviseCommand(text); parseErr != nil {
+				s.opts.emit(superviseLine{Type: "error", Message: parseErr.Error()})
+			} else {
+				s.post(commandEvent{command})
+			}
+		}
+		if err != nil {
+			break
+		}
 	}
 	s.post(stopEvent{})
 }
@@ -629,6 +693,8 @@ func SuperviseMain(g *Gate, args []string) (int, error) {
 		phoneAccess: func() bool { return phoneAccessEnabled(settings) },
 		emit:        out.emit,
 	})
+	// The app can die with a status line unread: the write then fails instead of ending supervise before it stops its helpers.
+	signal.Ignore(syscall.SIGPIPE)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
 	lifeline.Notify(signals)

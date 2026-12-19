@@ -17,12 +17,14 @@ import (
 
 // updateGateWorld is a gate over private state whose daemon is a script of answers.
 type updateGateWorld struct {
-	t      *testing.T
-	g      *Gate
-	drain  *updateDrain
-	paused bool
-	calls  []string
-	now    time.Time
+	t                      *testing.T
+	g                      *Gate
+	drain                  *updateDrain
+	paused                 bool
+	status                 string
+	snapshotErr, resumeErr error
+	calls                  []string
+	now                    time.Time
 }
 
 func newUpdateGateWorld(t *testing.T) *updateGateWorld {
@@ -31,10 +33,19 @@ func newUpdateGateWorld(t *testing.T) *updateGateWorld {
 	w := &updateGateWorld{t: t, g: g, now: time.Now().UTC().Truncate(time.Second)}
 	g.queueControl = func(operation string, payload Object) (Object, error) {
 		w.calls = append(w.calls, operation)
+		if operation == "resume" && w.resumeErr != nil {
+			return nil, w.resumeErr
+		}
 		if operation == "snapshot" {
 			status := "Running"
 			if w.paused {
 				status = "Paused"
+			}
+			if w.status != "" {
+				status = w.status
+			}
+			if w.snapshotErr != nil {
+				return nil, w.snapshotErr
 			}
 			return Object{"groups": Object{"default": Object{"status": status}}}, nil
 		}
@@ -72,7 +83,7 @@ func (w *updateGateWorld) fileExists(path string) bool {
 
 func TestUpdateGateDrainIsBegunRecordedAndReleased(t *testing.T) {
 	w := newUpdateGateWorld(t)
-	w.drain.begin(io.Discard)
+	w.drain.begin(context.Background(), io.Discard)
 	until, draining, err := drainUntil(w.g)
 	if err != nil || !draining {
 		t.Fatalf("no drain: %v %v", draining, err)
@@ -96,7 +107,7 @@ func TestUpdateGateDrainIsBegunRecordedAndReleased(t *testing.T) {
 func TestUpdateGateReleaseKeepsAQueueThatWasPaused(t *testing.T) {
 	w := newUpdateGateWorld(t)
 	w.paused = true
-	w.drain.begin(io.Discard)
+	w.drain.begin(context.Background(), io.Discard)
 	if record := w.drain.record(); record == nil || !record.wasPaused {
 		t.Fatalf("marker %+v", record)
 	}
@@ -116,7 +127,7 @@ func TestUpdateGateNeverReleasesAnOperatorsDrain(t *testing.T) {
 	if err := WritePrivate(drainPath(w.g), Object{"until": until.Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)
 	}
-	w.drain.begin(io.Discard)
+	w.drain.begin(context.Background(), io.Discard)
 	if w.fileExists(updateDrainMarker(w.g)) {
 		t.Fatal("the gate claimed a drain it did not begin")
 	}
@@ -126,12 +137,12 @@ func TestUpdateGateNeverReleasesAnOperatorsDrain(t *testing.T) {
 	}
 	// A drain the gate began that the operator replaced is theirs from then on.
 	w2 := newUpdateGateWorld(t)
-	w2.drain.begin(io.Discard)
+	w2.drain.begin(context.Background(), io.Discard)
 	replacement := drainExpiry(w2.now, 8*time.Hour)
 	if err := WritePrivate(drainPath(w2.g), Object{"until": replacement.Format(time.RFC3339)}); err != nil {
 		t.Fatal(err)
 	}
-	if !w2.drain.keepClosed(io.Discard) || w2.fileExists(updateDrainMarker(w2.g)) {
+	if !w2.drain.keepClosed(context.Background(), io.Discard) || w2.fileExists(updateDrainMarker(w2.g)) {
 		t.Fatal("a replaced drain stayed the gate's")
 	}
 	w2.drain.release(io.Discard)
@@ -142,21 +153,21 @@ func TestUpdateGateNeverReleasesAnOperatorsDrain(t *testing.T) {
 
 func TestUpdateGateKeepClosedFollowsTheDrain(t *testing.T) {
 	w := newUpdateGateWorld(t)
-	w.drain.begin(io.Discard)
+	w.drain.begin(context.Background(), io.Discard)
 	// Lifted on purpose: intake stays open and the marker goes.
 	if err := os.Remove(drainPath(w.g)); err != nil {
 		t.Fatal(err)
 	}
-	if w.drain.keepClosed(io.Discard) {
+	if w.drain.keepClosed(context.Background(), io.Discard) {
 		t.Fatal("a drain lifted on purpose was closed again")
 	}
 	if w.fileExists(updateDrainMarker(w.g)) || w.fileExists(drainPath(w.g)) {
 		t.Fatal("keepClosed brought the drain back")
 	}
 	// Lapsed: closed again.
-	w.drain.begin(io.Discard)
+	w.drain.begin(context.Background(), io.Discard)
 	w.lapse()
-	if !w.drain.keepClosed(io.Discard) {
+	if !w.drain.keepClosed(context.Background(), io.Discard) {
 		t.Fatal("a lapsed drain was left open")
 	}
 	if record := w.drain.record(); record == nil || !record.until.After(w.now) {

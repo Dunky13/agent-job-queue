@@ -2,11 +2,14 @@
 
 package backend
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
-// setupNext on Windows is decided by the installer and the app's own first run (ADR 0015); the Windows
-// work package that owns them adds the decision here.
+// setupNext on Windows is not available yet: the installer and the app's first run (ADR 0015) decide, and
+// saying "none" would tell a shell that setup is complete. It fails instead, so no shell can mistake it.
 func setupNext(args []string) int {
-	fmt.Println(`{"schemaVersion":1,"action":"none"}`)
-	return 0
+	fmt.Fprintln(os.Stderr, "agent-heavy: setup next is not available on Windows yet")
+	return 125
 }

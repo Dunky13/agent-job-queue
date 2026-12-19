@@ -67,3 +67,27 @@ func installProcessArguments(pid int) ([]string, error) {
 	}
 	return arguments, nil
 }
+
+// installProcessStart is the process's start time in clock ticks since boot, which together with its pid names it.
+func installProcessStart(pid int) (string, error) {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return "", err
+	}
+	stat, err := census.ParseStat(raw)
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatUint(stat.StartTicks, 10), nil
+}
+
+// installProcessUnlinked is true when the file pid runs has no name left: its executable link then reads
+// " (deleted)" because of that, not because some file carries the text in its name.
+func installProcessUnlinked(pid int) bool {
+	info, err := os.Stat("/proc/" + strconv.Itoa(pid) + "/exe")
+	if err != nil {
+		return false
+	}
+	status, ok := info.Sys().(*syscall.Stat_t)
+	return ok && status.Nlink == 0
+}

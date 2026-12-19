@@ -475,3 +475,48 @@ func TestSuperviseNeverLaunchesAPhoneServiceWhoseBuildChanged(t *testing.T) {
 		t.Fatalf("a changed build was relaunched: %d launches", launches())
 	}
 }
+
+// The app can die before it reads a status line: the write fails with EPIPE instead of killing supervise with
+// SIGPIPE before it has stopped its helpers.
+func TestSuperviseStopsItsHelpersWhenTheAppStoppedReadingItsStatus(t *testing.T) {
+	w := newSuperviseWorld(t)
+	cmd := w.command(nil, "supervise")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, err := lifeline.Attach(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	life.Started()
+	reader := bufio.NewReader(stdout)
+	if _, err = reader.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 30*time.Second, func() bool { return w.locked("queue-daemon.lock") })
+	stdout.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	_ = stdin.Close() // end of the command channel is the graceful stop; the status it writes has no reader
+	select {
+	case err = <-done:
+		if err != nil {
+			t.Fatalf("supervise ended badly (SIGPIPE?): %v", err)
+		}
+	case <-time.After(60 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("supervise did not stop")
+	}
+	life.Close()
+	if !w.free("queue-daemon.lock") {
+		t.Fatal("the daemon outlived supervise")
+	}
+}

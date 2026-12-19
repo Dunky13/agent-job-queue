@@ -118,12 +118,11 @@ func newSuperviseHost(g *Gate) (func(superviseLaunch) (superviseChild, error), f
 	}
 	environment := superviseEnvironment(g)
 	own := buildinfo.Number()
-	pin := func(name helperName) error {
-		if name != helperRemote {
-			return nil // agent-heavy helpers run this process's own image (ADR 0014, decision 9)
-		}
-		return superviseCheckBuild(remote, own)
+	self, err := os.Executable()
+	if err != nil {
+		return nil, nil, err
 	}
+	pin := superviseHostPin(runtime.GOOS, self, remote, own)
 	spawn := func(launch superviseLaunch) (superviseChild, error) {
 		var cmd *exec.Cmd
 		if launch.name == helperRemote {
@@ -166,4 +165,19 @@ func newSuperviseHost(g *Gate) (func(superviseLaunch) (superviseChild, error), f
 		return child, nil
 	}
 	return spawn, pin, nil
+}
+
+// superviseHostPin is which launches are refused for a changed build: agent-remote always, and agent-heavy
+// wherever its helpers run the file on disk, which an update may have replaced under this supervisor. On Linux
+// they run this process's own image (ADR 0014, decision 9), so there is nothing to compare.
+func superviseHostPin(goos, self, remote string, own int) func(helperName) error {
+	return func(name helperName) error {
+		switch {
+		case name == helperRemote:
+			return superviseCheckBuild(remote, own)
+		case goos == "linux":
+			return nil
+		}
+		return superviseCheckBuild(self, own)
+	}
 }
