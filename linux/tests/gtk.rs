@@ -3,12 +3,14 @@
 
 use adw::prelude::*;
 use agent_queue::client::parse_status;
-use agent_queue::model::{List, Tone};
+use agent_queue::model::{Job, List, Snapshot, Tone};
 use agent_queue::pages::{Page, SETTINGS_HEADING};
 use agent_queue::style;
-use agent_queue::ui::{Shell, Source};
+use agent_queue::ui::{RowReport, Shell, Source};
 use gtk::glib;
+use serde_json::Value;
 use std::path::Path;
+use std::rc::Rc;
 
 fn fixture() -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json"))
@@ -50,17 +52,16 @@ fn main() {
     shell.window.present();
     shell.render(parse_status(&fixture()).expect("fixture parses"));
 
-    // 1. All nine pages in order, with the Settings heading between Systems and General.
+    // 1. All nine pages in order, and the Settings heading.
     let mut rows = Vec::new();
     labels(shell.sidebar.upcast_ref(), &mut rows);
-    let expected: Vec<String> = Page::SECTIONS
-        .iter()
+    // The heading is the header of the General row, so it is a child of the list after the rows.
+    let expected: Vec<String> = Page::all()
         .map(|p| p.title())
         .chain([SETTINGS_HEADING])
-        .chain(Page::SETTINGS.iter().map(|p| p.title()))
         .map(String::from)
         .collect();
-    assert_eq!(rows, expected, "sidebar rows");
+    assert_eq!(rows, expected, "sidebar rows, then the heading");
 
     // 2. The Queue page shows Go's words from the fixture.
     let mut words = Vec::new();
@@ -198,17 +199,197 @@ fn main() {
     }
     assert!(next.is_sensitive(), "the action is back when it ended");
 
-    // 9. The Settings heading is announced as a heading and skipped by the keyboard.
-    let heading = shell
-        .sidebar
-        .row_at_index(3)
-        .expect("the Settings heading row");
-    assert!(!heading.is_focusable() && !heading.is_selectable());
+    // 9. The Settings heading is a header of the General row, announced as a heading.
+    let general = shell.sidebar.row_at_index(3).expect("the General row");
+    let heading = general.header().expect("the Settings heading");
+    assert_eq!(heading.accessible_role(), gtk::AccessibleRole::Heading);
     assert_eq!(
-        heading.child().expect("a label").accessible_role(),
-        gtk::AccessibleRole::Heading
+        heading
+            .downcast_ref::<gtk::Label>()
+            .expect("a label")
+            .label(),
+        SETTINGS_HEADING
     );
-    println!("ok: 9 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    assert!(shell.sidebar.row_at_index(2).unwrap().header().is_none());
+    // The keyboard goes from System straight to General: the heading is no stop of its own.
+    let system = shell.sidebar.row_at_index(2).expect("the System row");
+    system.grab_focus();
+    shell.sidebar.emit_by_name::<()>(
+        "move-cursor",
+        &[&gtk::MovementStep::DisplayLines, &1_i32, &false, &false],
+    );
+    assert!(
+        shell
+            .sidebar
+            .row_at_index(3)
+            .expect("the General row")
+            .has_focus(),
+        "the keyboard goes from System to General"
+    );
+
+    // 10. Rows follow Go's reading through every kind of change, with the right group, buttons and confirmations.
+    queue_changes(&shell);
+
+    println!("ok: 10 GTK checks on libadwaita 1.{minor}, accent {accent}");
+}
+
+fn visible_labels(job: &Job) -> Vec<String> {
+    let a = &job.actions;
+    [
+        ("Run next", &a.next),
+        ("Move to end", &a.last),
+        ("Start now", &a.start),
+        ("Cancel", &a.cancel),
+    ]
+    .into_iter()
+    .filter(|(_, action)| action.visible)
+    .map(|(label, _)| label.to_string())
+    .collect()
+}
+
+/// Renders `value` and checks every row against it: the right group and position, the widget really inside
+/// that group, the visible buttons and the Cancel confirmation as Go published them, and no row left over.
+fn render_and_check(shell: &Rc<Shell>, value: &Value, what: &str) {
+    let bytes = value.to_string().into_bytes();
+    shell.render(parse_status(&bytes).expect("the edited reading parses"));
+    let snapshot: Snapshot = parse_status(&bytes).unwrap();
+    let report = shell.row_report();
+    assert_eq!(report.len(), snapshot.jobs.len(), "{what}: one row per job");
+    for (group, list) in [List::Running, List::Waiting, List::Finished]
+        .into_iter()
+        .enumerate()
+    {
+        let want: Vec<&Job> = snapshot
+            .jobs
+            .iter()
+            .filter(|job| job.list == list)
+            .collect();
+        let got: Vec<&RowReport> = report.iter().filter(|row| row.group == group).collect();
+        assert_eq!(
+            got.iter().map(|row| row.id).collect::<Vec<_>>(),
+            want.iter().map(|job| job.id).collect::<Vec<_>>(),
+            "{what}: group {group} lists the jobs in Go's order"
+        );
+        for (row, job) in got.iter().zip(&want) {
+            assert!(
+                row.inside_group,
+                "{what}: job {} is inside its group",
+                job.id
+            );
+            assert_eq!(row.title, job.title, "{what}: title of job {}", job.id);
+            assert_eq!(
+                row.buttons,
+                visible_labels(job),
+                "{what}: buttons of job {}",
+                job.id
+            );
+            if job.actions.cancel.visible {
+                assert_eq!(
+                    row.cancel_confirm.as_deref(),
+                    job.actions
+                        .cancel
+                        .confirm
+                        .as_ref()
+                        .map(|c| c.title.as_str()),
+                    "{what}: Cancel of job {} asks the confirmation Go gave",
+                    job.id
+                );
+            }
+        }
+    }
+}
+
+fn button_of(shell: &Shell, label: &str, nth: usize) -> gtk::Button {
+    row_buttons(shell.window.upcast_ref())
+        .into_iter()
+        .filter(|b| b.label().is_some_and(|l| l == label))
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {label} button number {nth}"))
+}
+
+fn queue_changes(shell: &Rc<Shell>) {
+    let fresh = || -> Value { serde_json::from_slice(&fixture()).unwrap() };
+    let job = |value: &Value, list: &str| -> usize {
+        value["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|j| j["list"] == list)
+            .unwrap()
+    };
+
+    // A waiting job starts: it moves to Running, and a second render of the same reading changes nothing.
+    let mut started = fresh();
+    render_and_check(shell, &started, "the fixture");
+    let index = job(&started, "waiting");
+    started["jobs"][index]["list"] = "running".into();
+    started["jobs"][index]["state"] = "running".into();
+    started["jobs"][index]["statusWord"] = "Running".into();
+    started["jobs"][index]["tone"] = "positive".into();
+    render_and_check(shell, &started, "a waiting job started");
+    render_and_check(shell, &started, "the same reading again");
+    // The moved row's Cancel keeps the confirmation (a stale row would have passed none to the dialog).
+    assert!(
+        shell
+            .row_report()
+            .iter()
+            .filter(|r| r.group == 0)
+            .all(|r| r.cancel_confirm.is_some())
+    );
+
+    // Two running jobs swap places: the group is rebuilt from the same widgets and focus stays on its button.
+    let mut reordered = started;
+    let running: Vec<usize> = reordered["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j["list"] == "running")
+        .map(|(i, _)| i)
+        .collect();
+    let focused = button_of(shell, "Cancel", 0);
+    focused.grab_focus();
+    reordered["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .swap(running[0], running[1]);
+    render_and_check(shell, &reordered, "two running jobs swapped");
+    assert!(
+        focused.has_focus(),
+        "focus stays on the button whose row moved"
+    );
+
+    // A new job finishes: Finished is newest first, so it leads the list; the other groups keep their focus.
+    let mut finished = fresh();
+    render_and_check(shell, &finished, "the fixture again");
+    let kept = button_of(shell, "Cancel", 0);
+    kept.grab_focus();
+    let mut newest = finished["jobs"][job(&finished, "finished")].clone();
+    newest["id"] = 90.into();
+    newest["title"] = "Newest".into();
+    let at = job(&finished, "finished");
+    finished["jobs"].as_array_mut().unwrap().insert(at, newest);
+    render_and_check(shell, &finished, "a new job finished");
+    assert!(
+        kept.has_focus(),
+        "focus in Running survives a new finished job"
+    );
+
+    // A new waiting job goes in front of the focused one: the Waiting group is rebuilt and focus comes back.
+    let mut waiting = fresh();
+    render_and_check(shell, &waiting, "the fixture a third time");
+    let start_now = button_of(shell, "Start now", 0);
+    start_now.grab_focus();
+    let at = job(&waiting, "waiting");
+    let mut earlier = waiting["jobs"][at].clone();
+    earlier["id"] = 91.into();
+    earlier["title"] = "Earlier".into();
+    waiting["jobs"].as_array_mut().unwrap().insert(at, earlier);
+    render_and_check(shell, &waiting, "a waiting job joined in front");
+    assert!(
+        start_now.has_focus(),
+        "focus returns to the button after its group was rebuilt"
+    );
 }
 
 fn pump() {

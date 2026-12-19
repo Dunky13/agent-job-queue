@@ -60,9 +60,26 @@ struct ActionButton {
 
 struct JobRow {
     row: adw::ActionRow,
+    /// The index into `GROUPS` of the group this row's widget is in.
+    group: Cell<usize>,
     word: gtk::Label,
     tone: Cell<Tone>,
     actions: Vec<ActionButton>,
+}
+
+/// What one Queue row shows, for the tests that check a render against Go's reading.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RowReport {
+    pub id: i64,
+    pub title: String,
+    /// The index into the Running, Waiting, Finished groups the row sits in.
+    pub group: usize,
+    /// Whether the row's widget really is inside that group's widget.
+    pub inside_group: bool,
+    /// The labels of the visible action buttons, in order.
+    pub buttons: Vec<String>,
+    /// The confirmation title the Cancel button would ask, if it has one.
+    pub cancel_confirm: Option<String>,
 }
 
 pub struct Shell {
@@ -103,7 +120,17 @@ impl Shell {
         for page in Page::SECTIONS {
             sidebar.append(&page_row(page));
         }
-        sidebar.append(&heading_row());
+        // The Settings heading is the header of its first row: GTK's cursor and Tab skip headers, and a
+        // screen reader announces the label as a heading.
+        let heading = heading_label();
+        let first_setting = Page::SETTINGS[0].title();
+        sidebar.set_header_func(move |row, _| {
+            row.set_header(if row.widget_name() == first_setting {
+                Some(&heading)
+            } else {
+                None::<&gtk::Label>
+            });
+        });
         for page in Page::SETTINGS {
             sidebar.append(&page_row(page));
         }
@@ -304,6 +331,38 @@ impl Shell {
         self.refreshing.get()
     }
 
+    /// The rows as the window holds them, group by group in display order.
+    pub fn row_report(&self) -> Vec<RowReport> {
+        let rows = self.rows.borrow();
+        let orders = self.orders.borrow();
+        let mut report = Vec::new();
+        for (group, order) in orders.iter().enumerate() {
+            for id in order {
+                let row = &rows[id];
+                let parent = row.row.ancestor(adw::PreferencesGroup::static_type());
+                report.push(RowReport {
+                    id: *id,
+                    title: row.row.title().to_string(),
+                    group,
+                    inside_group: parent.as_ref()
+                        == Some(self.groups[group].upcast_ref::<gtk::Widget>()),
+                    buttons: row
+                        .actions
+                        .iter()
+                        .filter(|entry| entry.button.is_visible())
+                        .filter_map(|entry| entry.button.label().map(|l| l.to_string()))
+                        .collect(),
+                    cancel_confirm: row.actions[3]
+                        .confirm
+                        .borrow()
+                        .as_ref()
+                        .map(|c| c.0.clone()),
+                });
+            }
+        }
+        report
+    }
+
     /// How many status reads this window has started; a test reads it to see reads coalesce.
     pub fn reads_started(&self) -> u32 {
         self.reads.get()
@@ -350,45 +409,81 @@ impl Shell {
         set_tone(&self.word, None, queue.tone);
         self.word.set_label(&queue.status_word);
         self.counts.set_label(&queue.active_text);
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         let mut rows = self.rows.borrow_mut();
         let mut orders = self.orders.borrow_mut();
-        for (index, (list, _, _)) in GROUPS.iter().enumerate() {
-            let group = &self.groups[index];
-            let jobs: Vec<&Job> = snapshot.jobs.iter().filter(|j| j.list == *list).collect();
-            let wanted: Vec<i64> = jobs.iter().map(|job| job.id).collect();
-            // Rows that left this list go; the rest keep their widgets.
-            for id in orders[index].iter().filter(|id| !wanted.contains(id)) {
-                if let Some(gone) = rows.remove(id) {
-                    group.remove(&gone.row);
-                }
-            }
-            let kept: Vec<i64> = orders[index]
+        let wanted: Vec<Vec<&Job>> = GROUPS
+            .iter()
+            .map(|(list, _, _)| snapshot.jobs.iter().filter(|j| j.list == *list).collect())
+            .collect();
+        let group_of = |id: i64| {
+            wanted
                 .iter()
-                .copied()
-                .filter(|id| wanted.contains(id))
-                .collect();
-            // New jobs at the end keep every existing widget where it is; a reorder rebuilds the list.
-            let in_order = wanted.starts_with(&kept);
-            if !in_order {
-                for id in &kept {
-                    if let Some(row) = rows.get(id) {
-                        group.remove(&row.row);
+                .position(|jobs| jobs.iter().any(|j| j.id == id))
+        };
+        // First every row that is gone, or in another list now, leaves its group; only then does any
+        // group add rows. A row that changes list is the same widget, taken out of one group and put
+        // into the next, so nothing is removed after it was added.
+        let known: Vec<(i64, usize)> = rows
+            .iter()
+            .map(|(id, row)| (*id, row.group.get()))
+            .collect();
+        for (id, group) in known {
+            match group_of(id) {
+                None => {
+                    if let Some(gone) = rows.remove(&id) {
+                        self.groups[group].remove(&gone.row);
                     }
                 }
+                Some(now) if now != group => {
+                    self.groups[group].remove(&rows[&id].row);
+                    rows.get_mut(&id).expect("the row is known").group.set(now);
+                    orders[group].retain(|kept| *kept != id);
+                }
+                Some(_) => {}
             }
-            let present: Vec<i64> = if in_order { kept } else { Vec::new() };
-            for job in &jobs {
-                let row = rows.entry(job.id).or_insert_with(|| self.new_row(job));
-                self.update_row(row, job);
-                if !present.contains(&job.id) {
-                    group.add(&row.row);
+        }
+        for (index, jobs) in wanted.iter().enumerate() {
+            let group = &self.groups[index];
+            let ids: Vec<i64> = jobs.iter().map(|job| job.id).collect();
+            // Rows already in this group that no longer lead the list in the same order mean a reorder
+            // (a job moved, or a new finished job came first): the group is rebuilt from the same widgets.
+            let present: Vec<i64> = orders[index]
+                .iter()
+                .copied()
+                .filter(|id| rows.get(id).is_some_and(|r| r.group.get() == index))
+                .collect();
+            let in_order = ids.starts_with(&present);
+            if !in_order {
+                for id in &present {
+                    group.remove(&rows[id].row);
                 }
             }
-            orders[index] = wanted;
+            let placed = if in_order { present.len() } else { 0 };
+            for (position, job) in jobs.iter().enumerate() {
+                let row = rows
+                    .entry(job.id)
+                    .or_insert_with(|| self.new_row(job, index));
+                self.update_row(row, job);
+                if position >= placed {
+                    group.add(&row.row);
+                }
+                row.group.set(index);
+            }
+            orders[index] = ids;
             group.set_visible(!jobs.is_empty());
         }
         drop((rows, orders));
         self.apply_sensitivity();
+        // A rebuilt group puts the same widgets back; focus returns to the one that had it.
+        if let Some(focused) = focus {
+            if gtk::prelude::GtkWindowExt::focus(&self.window).as_ref() != Some(&focused)
+                && focused.is_visible()
+                && focused.root().is_some()
+            {
+                focused.grab_focus();
+            }
+        }
         if let Some(hook) = self.on_reading.borrow().as_ref() {
             hook(self.last.borrow().as_ref(), &snapshot);
         }
@@ -411,7 +506,7 @@ impl Shell {
         self.error_banner.set_revealed(true);
     }
 
-    fn new_row(self: &Rc<Self>, job: &Job) -> JobRow {
+    fn new_row(self: &Rc<Self>, job: &Job, group: usize) -> JobRow {
         let row = adw::ActionRow::builder()
             .use_markup(false)
             .title_lines(0)
@@ -454,6 +549,7 @@ impl Shell {
         }
         JobRow {
             row,
+            group: Cell::new(group),
             word,
             tone: Cell::new(Tone::Neutral),
             actions,
@@ -584,14 +680,7 @@ fn set_tone(label: &gtk::Label, previous: Option<Tone>, tone: Tone) {
 }
 
 fn index_of(page: Page) -> i32 {
-    let position = Page::all().position(|p| p == page).unwrap_or(0);
-    // The Settings heading row sits between the sections and the settings pages.
-    i32::try_from(if Page::SECTIONS.contains(&page) {
-        position
-    } else {
-        position + 1
-    })
-    .unwrap_or(0)
+    i32::try_from(Page::all().position(|p| p == page).unwrap_or(0)).unwrap_or(0)
 }
 
 fn page_row(page: Page) -> gtk::ListBoxRow {
@@ -609,21 +698,16 @@ fn page_row(page: Page) -> gtk::ListBoxRow {
         .build()
 }
 
-/// The Settings heading: a label the screen reader announces as a heading, which the keyboard skips.
-fn heading_row() -> gtk::ListBoxRow {
-    let label = gtk::Label::builder()
+/// The Settings heading: a label announced as a heading.
+fn heading_label() -> gtk::Label {
+    gtk::Label::builder()
         .label(SETTINGS_HEADING)
         .xalign(0.0)
         .margin_top(12)
         .margin_bottom(4)
+        .margin_start(12)
         .accessible_role(gtk::AccessibleRole::Heading)
         .css_classes(["heading", style::tone_class(Tone::Neutral).as_str()])
-        .build();
-    gtk::ListBoxRow::builder()
-        .child(&label)
-        .selectable(false)
-        .activatable(false)
-        .focusable(false)
         .build()
 }
 

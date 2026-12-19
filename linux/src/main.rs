@@ -8,10 +8,11 @@ use agent_queue::tray::{self, AgentTray, Event, Summary};
 use agent_queue::ui::{Shell, Source};
 use agent_queue::{APP_ID, style};
 use gtk::{gio, glib};
-use ksni::blocking::{Handle, TrayMethods};
+use ksni::blocking::TrayMethods;
 use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 /// How often the window and the tray read the queue.
@@ -23,7 +24,9 @@ const RESTART_THROTTLE: Duration = Duration::from_secs(10);
 #[derive(Default)]
 struct App {
     shell: RefCell<Option<Rc<Shell>>>,
-    tray: RefCell<Option<Handle<AgentTray>>>,
+    /// The tray lives on its own thread, because every D-Bus call to it can block.
+    tray: RefCell<Option<mpsc::Sender<TrayCommand>>>,
+    tray_state: Cell<TrayState>,
     supervisor: RefCell<Option<Supervisor>>,
     summary: RefCell<Summary>,
     /// The startup text already shown, so a failure that lasts is told once, not on every update.
@@ -34,9 +37,8 @@ struct App {
 impl App {
     /// Pushes the current summary to the tray, which renders it as its menu.
     fn publish(&self) {
-        if let Some(handle) = self.tray.borrow().as_ref() {
-            let summary = self.summary.borrow().clone();
-            handle.update(|t| t.summary = summary);
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            let _ = tray.send(TrayCommand::Summary(self.summary.borrow().clone()));
         }
     }
 
@@ -49,9 +51,14 @@ impl App {
         if let Some(shell) = self.shell.borrow().as_ref() {
             shell.window.set_visible(false);
         }
-        match self.supervisor.borrow().as_ref() {
-            Some(supervisor) => supervisor.quit(),
-            None => app.quit(),
+        // Without a supervisor, or with one whose thread is gone, no `Stopped` will come: end the app now.
+        if !self
+            .supervisor
+            .borrow()
+            .as_ref()
+            .is_some_and(Supervisor::quit)
+        {
+            app.quit();
         }
     }
 }
@@ -96,8 +103,14 @@ fn main() -> ExitCode {
     let ctx = Rc::new(App::default());
     let (events, inbox) = async_channel::unbounded::<Event>();
     let (updates, updates_inbox) = async_channel::unbounded::<Update>();
+    let (tray_ready, tray_ready_inbox) = async_channel::unbounded::<bool>();
     {
-        let (ctx, events, source) = (ctx.clone(), events.clone(), source.clone());
+        let (ctx, events, source, tray_ready) = (
+            ctx.clone(),
+            events.clone(),
+            source.clone(),
+            tray_ready.clone(),
+        );
         app.connect_startup(move |app| {
             style::install();
             match appearance.as_deref() {
@@ -136,8 +149,7 @@ fn main() -> ExitCode {
                 window.show(page);
             }
             *ctx.shell.borrow_mut() = Some(window.clone());
-            *ctx.tray.borrow_mut() = start_tray(&events).ok();
-            let background = ctx.tray.borrow().is_none();
+            *ctx.tray.borrow_mut() = Some(start_tray(&events, &tray_ready));
             let (hook_ctx, hook_app) = (ctx.clone(), app.clone());
             *window.on_reading.borrow_mut() = Some(Box::new(move |previous, next| {
                 let reading = Summary::of(next);
@@ -156,7 +168,7 @@ fn main() -> ExitCode {
                     );
                 }
                 hook_ctx.publish();
-                if background {
+                if hook_ctx.tray_state.get() == TrayState::Absent {
                     if let Some(notice) = notify::notice(previous, next) {
                         send_notification(&hook_app, &notice.title, &notice.body);
                     }
@@ -164,7 +176,7 @@ fn main() -> ExitCode {
             }));
             if let Source::Live(client) = &source {
                 // The helpers start on the supervisor's thread; nothing here waits for them.
-                *ctx.supervisor.borrow_mut() = Some(supervisor::start(
+                let (supervisor, _manager) = supervisor::start(
                     Settings {
                         client: client.clone(),
                         env: Vec::new(),
@@ -172,7 +184,8 @@ fn main() -> ExitCode {
                         own_build: buildinfo::embedded(),
                     },
                     updates.clone(),
-                ));
+                );
+                *ctx.supervisor.borrow_mut() = Some(supervisor);
             }
             window.refresh();
             let polled = window.clone();
@@ -180,6 +193,16 @@ fn main() -> ExitCode {
                 polled.refresh();
                 glib::ControlFlow::Continue
             });
+        });
+    }
+    {
+        // Whether a tray host took the icon: without one the app runs in background mode.
+        let ctx = ctx.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(up) = tray_ready_inbox.recv().await {
+                ctx.tray_state
+                    .set(if up { TrayState::Up } else { TrayState::Absent });
+            }
         });
     }
     {
@@ -196,13 +219,15 @@ fn main() -> ExitCode {
                             summary.can_stop_waiting = view.can_stop_waiting;
                         }
                         ctx.publish();
-                        if ctx.reported.replace(view.status.clone()) != view.status {
-                            if let Some(text) = &view.status {
+                        // Only a failure is told ("Starting…" is not news), and a failure that lasts once.
+                        let failure = view.status.clone().filter(|_| view.can_retry);
+                        if ctx.reported.replace(failure.clone()) != failure {
+                            if let Some(text) = &failure {
                                 eprintln!("agent-queue: {text}");
                                 if let Some(shell) = ctx.shell.borrow().as_ref() {
                                     shell.toast(text);
                                 }
-                                if ctx.tray.borrow().is_none() {
+                                if ctx.tray_state.get() == TrayState::Absent {
                                     send_notification(&app_handle, "Agent Queue", text);
                                 }
                             }
@@ -256,8 +281,8 @@ fn main() -> ExitCode {
         });
     }
     let status = app.run_with_args::<&str>(&[]);
-    if let Some(handle) = ctx.tray.borrow().as_ref() {
-        handle.shutdown();
+    if let Some(tray) = ctx.tray.borrow().as_ref() {
+        let _ = tray.send(TrayCommand::Shutdown);
     }
     status.into()
 }
@@ -268,17 +293,67 @@ fn send_notification(app: &adw::Application, title: &str, body: &str) {
     app.send_notification(Some("queue-state"), &notification);
 }
 
-/// Starts the tray, or says why it cannot: stock GNOME has no StatusNotifierHost, and the app then
-/// runs in background mode with notifications.
-fn start_tray(events: &async_channel::Sender<Event>) -> Result<Handle<AgentTray>, ksni::Error> {
-    let icon_dir = tray::install_icons().unwrap_or_default();
-    AgentTray {
-        events: events.clone(),
-        summary: Summary::default(),
-        icon_dir,
-    }
-    .spawn()
-    .inspect_err(|error| {
-        eprintln!("agent-queue: no tray ({error}); running in background mode with notifications");
-    })
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum TrayState {
+    /// The tray is still registering on the bus.
+    #[default]
+    Pending,
+    Up,
+    /// No StatusNotifierHost: background mode, with notifications.
+    Absent,
+}
+
+enum TrayCommand {
+    Summary(Summary),
+    Shutdown,
+}
+
+/// Runs the tray on its own thread, where its blocking D-Bus calls (registering, and waiting for the
+/// service on every update) cannot stall the window. `ready` says once whether a host took the icon:
+/// stock GNOME has none, and the app then runs in background mode with notifications.
+fn start_tray(
+    events: &async_channel::Sender<Event>,
+    ready: &async_channel::Sender<bool>,
+) -> mpsc::Sender<TrayCommand> {
+    let (commands, inbox) = mpsc::channel();
+    let (events, ready) = (events.clone(), ready.clone());
+    std::thread::spawn(move || {
+        let icon_dir = tray::install_icons().unwrap_or_default();
+        let started = AgentTray {
+            events,
+            summary: Summary::default(),
+            icon_dir,
+        }
+        .spawn();
+        let _ = ready.send_blocking(started.is_ok());
+        let handle = match started {
+            Ok(handle) => handle,
+            Err(error) => {
+                eprintln!(
+                    "agent-queue: no tray ({error}); running in background mode with notifications"
+                );
+                return;
+            }
+        };
+        while let Ok(command) = inbox.recv() {
+            match command {
+                TrayCommand::Summary(mut summary) => {
+                    // Only the newest summary matters; the ones queued behind a slow call are skipped.
+                    while let Ok(next) = inbox.try_recv() {
+                        match next {
+                            TrayCommand::Summary(newer) => summary = newer,
+                            TrayCommand::Shutdown => {
+                                let _ = handle.shutdown();
+                                return;
+                            }
+                        }
+                    }
+                    handle.update(|t| t.summary = summary);
+                }
+                TrayCommand::Shutdown => break,
+            }
+        }
+        let _ = handle.shutdown();
+    });
+    commands
 }

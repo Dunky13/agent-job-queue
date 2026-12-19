@@ -47,14 +47,18 @@ func installAppOwnsHolder(app, helper string, pid int) error {
 // installLinuxPackageBin is where the packages place agent-heavy and agent-remote (ADR 0016).
 const installLinuxPackageBin = "/usr/bin"
 
+// installLinuxBin is the directory the Linux chain names its files in. It is the package directory except in
+// a test, which points it at a private one holding the programs it runs.
+var installLinuxBin = installLinuxPackageBin
+
 // installLinuxChain is the Linux chain: the helpers are the package's files, and the app is the executable the
 // Linux app (WP9) records for itself. After an upgrade replaced the files the running processes' links read
 // " (deleted)", which is accepted for these recorded paths alone.
 func installLinuxChain(app string) installHolderChain {
 	return installHolderChain{
 		app:       app,
-		heavy:     filepath.Join(installLinuxPackageBin, "agent-heavy"),
-		remote:    filepath.Join(installLinuxPackageBin, "agent-remote"),
+		heavy:     filepath.Join(installLinuxBin, "agent-heavy"),
+		remote:    filepath.Join(installLinuxBin, "agent-remote"),
 		deletedOK: true,
 	}
 }
@@ -68,7 +72,7 @@ const installLinuxAppExecutable = installLinuxPackageBin + "/agent-queue"
 // package (WP11) calls this where the macOS path calls installAppOwnsHolder.
 func installLinuxAppOwnsHolder(app, helper string, pid int) error {
 	if app == "" {
-		app = installLinuxAppExecutable
+		app = filepath.Join(installLinuxBin, "agent-queue")
 	}
 	return installLinuxChain(app).owns(helper, pid)
 }

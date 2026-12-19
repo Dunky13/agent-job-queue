@@ -40,6 +40,7 @@ type linuxAppWorld struct {
 	heavy       string
 	appProcess  *exec.Cmd
 	replacement []byte
+	bin         string
 	appOutput   bytes.Buffer
 }
 
@@ -63,7 +64,23 @@ func startLinuxApp(t *testing.T) *linuxAppWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &linuxAppWorld{superviseWorld: newSuperviseWorld(t), heavy: heavy}
+	w := &linuxAppWorld{superviseWorld: newSuperviseWorld(t)}
+	// The backend test binary runs as agent-heavy under that name, in a private directory the chain can name.
+	w.bin = filepath.Join(w.home, "bin")
+	if err := os.MkdirAll(w.bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.heavy = filepath.Join(w.bin, "agent-heavy")
+	if err := os.Link(heavy, w.heavy); err != nil {
+		// Another file system (or a read-only one): a copy runs the same code under the same name.
+		raw, err := os.ReadFile(heavy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(w.heavy, raw, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The app runs from a private copy, so a test can replace the file as a package upgrade does.
 	installed := filepath.Join(w.home, "app")
 	if err := os.MkdirAll(installed, 0o700); err != nil {
@@ -76,7 +93,7 @@ func startLinuxApp(t *testing.T) *linuxAppWorld {
 	}
 	w.appProcess = exec.Command(w.app)
 	w.appProcess.Env = append(append([]string{}, w.env...),
-		"AGENT_QUEUE_HEAVY="+heavy, "DISPLAY="+os.Getenv("DISPLAY"), "XAUTHORITY="+os.Getenv("XAUTHORITY"), "XDG_RUNTIME_DIR="+w.home,
+		"AGENT_QUEUE_HEAVY="+w.heavy, "DISPLAY="+os.Getenv("DISPLAY"), "XAUTHORITY="+os.Getenv("XAUTHORITY"), "XDG_RUNTIME_DIR="+w.home,
 		"GSK_RENDERER=cairo", "GTK_A11Y=none", "DBUS_SESSION_BUS_ADDRESS="+os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
 	w.appProcess.Stdout, w.appProcess.Stderr = &w.appOutput, &w.appOutput
 	if err := w.appProcess.Start(); err != nil {
@@ -213,6 +230,22 @@ func (w *linuxAppWorld) parentOf(t *testing.T, pid int) int {
 		t.Fatal(fmt.Sprintf("process %d has no supervising parent", pid))
 	}
 	return parent
+}
+
+// The entry point Linux setup (WP11) will call accepts the real chain when the files are where it names them.
+func TestLinuxAppOwnsHolderAcceptsTheRealChain(t *testing.T) {
+	w := startLinuxApp(t)
+	daemon := w.daemonPID(t)
+	saved := installLinuxBin
+	t.Cleanup(func() { installLinuxBin = saved })
+	installLinuxBin = w.bin
+	// The app is named by its recorded path, or, with none, by the packaged name in the directory.
+	if err := installLinuxAppOwnsHolder(w.app, "agent-heavy", daemon); err != nil {
+		t.Fatalf("the real app's daemon was refused: %v", err)
+	}
+	if err := installLinuxAppOwnsHolder(filepath.Join(w.home, "elsewhere"), "agent-heavy", daemon); err == nil {
+		t.Fatal("a daemon was accepted under an app it does not run under")
+	}
 }
 
 // The entry point Linux setup (WP11) will call refuses a process that is not the packaged chain, and an

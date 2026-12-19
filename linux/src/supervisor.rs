@@ -22,7 +22,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
@@ -428,21 +429,30 @@ enum Msg {
 }
 
 #[derive(Clone)]
-pub struct Handle(mpsc::Sender<Msg>);
+pub struct Handle {
+    messages: mpsc::Sender<Msg>,
+    /// Set before Quit is sent, so a launch that is mid-check when Quit arrives still sees it.
+    quitting: Arc<AtomicBool>,
+}
 
 impl Handle {
     pub fn retry(&self) {
-        let _ = self.0.send(Msg::Control(Control::Retry));
+        let _ = self.messages.send(Msg::Control(Control::Retry));
     }
     pub fn stop_waiting(&self) {
-        let _ = self.0.send(Msg::Control(Control::StopWaiting));
+        let _ = self.messages.send(Msg::Control(Control::StopWaiting));
     }
     pub fn phone_access(&self, enabled: bool) {
-        let _ = self.0.send(Msg::Control(Control::PhoneAccess(enabled)));
+        let _ = self
+            .messages
+            .send(Msg::Control(Control::PhoneAccess(enabled)));
     }
-    /// Stops the helpers and ends the manager; `Update::Stopped` follows. Nothing launches after it.
-    pub fn quit(&self) {
-        let _ = self.0.send(Msg::Quit);
+    /// Stops the helpers and ends the manager; `Update::Stopped` follows and nothing launches after
+    /// this call. False when the manager is already gone, so no `Stopped` will come and the caller
+    /// must end the app itself.
+    pub fn quit(&self) -> bool {
+        self.quitting.store(true, Ordering::SeqCst);
+        self.messages.send(Msg::Quit).is_ok()
     }
 }
 
@@ -451,6 +461,7 @@ struct Manager {
     updates: async_channel::Sender<Update>,
     inbox: mpsc::Receiver<Msg>,
     outbox: mpsc::Sender<Msg>,
+    quitting: Arc<AtomicBool>,
     running: Option<Supervise>,
     generation: u64,
     last_start: Option<Instant>,
@@ -465,14 +476,22 @@ struct Manager {
 
 /// Starts the manager on its own thread. Every blocking step (the build check, reading the status
 /// channel, the graceful stop) happens there, so the window's main loop never waits on one.
-pub fn start(settings: Settings, updates: async_channel::Sender<Update>) -> Handle {
+pub fn start(
+    settings: Settings,
+    updates: async_channel::Sender<Update>,
+) -> (Handle, thread::JoinHandle<()>) {
     let (outbox, inbox) = mpsc::channel();
-    let handle = Handle(outbox.clone());
+    let quitting = Arc::new(AtomicBool::new(false));
+    let handle = Handle {
+        messages: outbox.clone(),
+        quitting: quitting.clone(),
+    };
     let mut manager = Manager {
         settings,
         updates,
         inbox,
         outbox,
+        quitting,
         running: None,
         generation: 0,
         last_start: None,
@@ -482,26 +501,24 @@ pub fn start(settings: Settings, updates: async_channel::Sender<Update>) -> Hand
         state: State::default(),
         last_view: None,
     };
-    thread::spawn(move || manager.run());
-    handle
+    let thread = thread::spawn(move || manager.run());
+    (handle, thread)
 }
 
 impl Manager {
     fn run(&mut self) {
         loop {
+            // The manager holds a sender itself (`outbox`), so its inbox never disconnects.
             let message = match self.due.filter(|_| self.running.is_none() && self.wanted) {
-                Some(due) => match self
+                Some(due) => self
                     .inbox
                     .recv_timeout(due.saturating_duration_since(Instant::now()))
-                {
-                    Ok(message) => Some(message),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                },
-                None => match self.inbox.recv() {
-                    Ok(message) => Some(message),
-                    Err(_) => break,
-                },
+                    .ok(),
+                None => Some(
+                    self.inbox
+                        .recv()
+                        .expect("the manager holds a sender of its own inbox"),
+                ),
             };
             match message {
                 None => self.attempt(),
@@ -522,7 +539,6 @@ impl Manager {
                 Some(_) => {}
             }
         }
-        // The app's side of the channel is gone: dropping `running` closes the lifeline.
     }
 
     fn control(&mut self, control: Control) {
@@ -577,10 +593,15 @@ impl Manager {
     fn attempt(&mut self) {
         self.due = None;
         // The pin runs before every attempt, the first start and every relaunch.
-        match Gate::of(
+        let gate = Gate::of(
             self.settings.own_build,
             self.settings.client.build_on_disk(),
-        ) {
+        );
+        // The check can take seconds, and Quit can arrive meanwhile: nothing launches after it.
+        if self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        match gate {
             Gate::Unreadable => {
                 self.last_start = Some(Instant::now());
                 self.failure = Some(UNREADABLE_BUILD.to_string());

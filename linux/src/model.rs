@@ -155,6 +155,7 @@ pub struct Queue {
     pub paused_text: Option<String>,
     pub recent_failures: i64,
     pub running: i64,
+    /// Go's open state name for the queue; the shell shows `status_word` and the `mark`.
     pub status: String,
     pub status_word: String,
     pub tone: Tone,
@@ -182,6 +183,7 @@ pub struct Job {
     pub lane: Option<String>,
     pub list: List,
     pub log_path: String,
+    /// The daemon's own wording, open-ended; the shell shows `status_word` and never reads this.
     pub phase: String,
     pub phase_text: String,
     pub priority: i64,
@@ -190,6 +192,8 @@ pub struct Job {
     #[serde(default)]
     pub resources: Option<Resources>,
     pub started_at: Option<String>,
+    /// The daemon's state name (queued, running, done, held, ...): Go's open vocabulary, which the shell
+    /// does not interpret (words, tones and actions are Go's).
     pub state: String,
     pub status_word: String,
     pub submitted_at: Option<String>,
@@ -283,6 +287,7 @@ pub struct DrainAction {
     pub choices: Vec<Choice<i64>>,
     #[serde(default)]
     pub confirm: Option<Confirm>,
+    /// A sentence for the drain choice, shown as it is.
     pub effect: String,
     pub enabled: bool,
     #[serde(default)]
@@ -450,6 +455,7 @@ pub struct Host {
     pub cpu_cores: f64,
     pub disk_free_bytes: f64,
     pub machine: String,
+    /// The host's own word (normal, warning, ...); Go publishes the shown `pressure` beside it.
     pub memory_pressure: String,
     pub sampled_at: f64,
     pub swap_in_bytes_per_second: f64,

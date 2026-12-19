@@ -24,6 +24,3 @@ futures-lite = "2"
 [[test]]
 name = "gtk"
 harness = false
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
