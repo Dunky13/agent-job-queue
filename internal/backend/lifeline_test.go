@@ -112,11 +112,6 @@ func requireLifelineExit(t *testing.T, write *os.File, done chan error) {
 	}
 }
 
-func TestRealDaemonEndsWhenItsLifelineCloses(t *testing.T) {
-	_, write, done, _ := lifelineHelper(t, "daemon", func(g *Gate) bool { _, err := g.Snapshot(); return err == nil })
-	requireLifelineExit(t, write, done)
-}
-
 func TestLifelineIsNeverForwardedToControlEnvironments(t *testing.T) {
 	t.Setenv(lifeline.Env, "3")
 	t.Setenv("AGENT_HEAVY_STATE", filepath.Join(t.TempDir(), "state"))

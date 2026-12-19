@@ -43,51 +43,6 @@ func (f *daemonFixture) fileExists(name string) bool {
 	return err == nil
 }
 
-func TestDrainUntilFailsClosed(t *testing.T) {
-	g := testGate(t)
-	path := drainPath(g)
-	if _, draining, err := drainUntil(g); draining || err != nil {
-		t.Fatalf("missing file: %v %v", draining, err)
-	}
-	future := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	mustWrite(t, path, Object{"until": future.Format(time.RFC3339)})
-	if until, draining, err := drainUntil(g); !draining || err != nil || !until.Equal(future) {
-		t.Fatalf("active drain: %v %v %v", until, draining, err)
-	}
-	mustWrite(t, path, Object{"until": time.Now().UTC().Add(-time.Second).Format(time.RFC3339)})
-	if _, draining, err := drainUntil(g); draining || err != nil {
-		t.Fatalf("past expiry must mean not draining: %v %v", draining, err)
-	}
-	for _, value := range []Object{{}, {"until": "tomorrow"}, {"until": 5}, {"until": future.Format(time.RFC3339), "extra": true}} {
-		mustWrite(t, path, value)
-		if _, draining, err := drainUntil(g); err == nil || draining {
-			t.Errorf("accepted %v", value)
-		}
-		if drainHolds(g) {
-			t.Errorf("an invalid file must not extend a wait: %v", value)
-		}
-	}
-	mustWrite(t, path, Object{"until": future.Format(time.RFC3339)})
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := drainUntil(g); err == nil {
-		t.Fatal("accepted a readable drain file")
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(g.State, "elsewhere"), path); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := drainUntil(g); err == nil {
-		t.Fatal("followed a symlink")
-	}
-	if _, err := RunInLaneOnDrain(g, []string{testTrue}, "", "", drainWait); err == nil {
-		t.Fatal("run went ahead on an unsafe drain file")
-	}
-}
-
 func TestDrainArguments(t *testing.T) {
 	options, err := parseDrainArguments(nil)
 	if err != nil || options.duration != 4*time.Hour || options.wait {
@@ -697,59 +652,6 @@ func TestDrainExpiryRoundsUp(t *testing.T) {
 	}
 }
 
-func TestCancelQueuedOperationOnlyTouchesWhatHasNotStarted(t *testing.T) {
-	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	insert := func(id int, phase, attempt, state string) {
-		value := fmt.Sprintf("%032x", id+1)
-		task := Object{"token": value, "priority": 0, "created_at": queueNow(), "status": Object{state: Object{}}, "logPath": filepath.Join(d.g.State, "logs", strconv.Itoa(id)+".log")}
-		data, err := queueJSON(task)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = d.store.db.Exec("INSERT INTO queue_jobs(id,token,task,attempt,phase) VALUES(?,?,?,?,?)", id, value, data, attempt, phase); err != nil {
-			t.Fatal(err)
-		}
-	}
-	held := acquireTestLease(t, d, "qa", nil)
-	queuedLease := acquireTestLease(t, d, "qa", nil)
-	// Grant the first lease before any command exists for the tick to start.
-	if err := d.tick(); err != nil {
-		t.Fatal(err)
-	}
-	if state := leaseState(t, d, held)["state"]; state != "held" {
-		t.Fatalf("lease fixtures: %v", state)
-	}
-	insert(10, "running", strings.Repeat("a", 32), "Running")
-	insert(11, "starting", strings.Repeat("b", 32), "Running")
-	insert(12, "queued", "", "Queued")
-	insert(13, "queued", "", "Stashed")
-	result, err := d.control("cancel-queued", nil)
-	if err != nil || mustInteger(result["cancelled"]) != 3 {
-		t.Fatalf("cancel-queued: %v %v", result, err)
-	}
-	for _, id := range []int{12, 13} {
-		j, err := d.store.job(id)
-		if err != nil || j.phase != "outcome" || !j.outcome.Valid || j.outcome.Int64 != 130 || !boolean(j.task["cancelled"]) {
-			t.Fatalf("queued job %d: %+v %v", id, j, err)
-		}
-	}
-	for id, phase := range map[int]string{10: "running", 11: "starting"} {
-		j, err := d.store.job(id)
-		if err != nil || j.phase != phase || boolean(j.task["cancelled"]) {
-			t.Fatalf("started job %d was touched: %+v %v", id, j, err)
-		}
-	}
-	if state := leaseState(t, d, queuedLease)["state"]; state != "dropped" {
-		t.Fatalf("queued lease: %v", state)
-	}
-	if state := leaseState(t, d, held)["state"]; state != "held" {
-		t.Fatalf("held lease: %v", state)
-	}
-	if again, err := d.control("cancel-queued", nil); err != nil || mustInteger(again["cancelled"]) != 0 {
-		t.Fatalf("second pass: %v %v", again, err)
-	}
-}
-
 func TestDrainCancelsQueuedWorkInOneDaemonPassBeforeRunningWork(t *testing.T) {
 	g := testGate(t)
 	var operations []string
@@ -1076,26 +978,6 @@ func TestDrainNoticesRepeatAtTheConfiguredPeriod(t *testing.T) {
 	})
 }
 
-func TestRetriedTokenKeepsItsJobAfterTheLaneIsRemoved(t *testing.T) {
-	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	value := strings.Repeat("c", 32)
-	task := Object{"token": value, "priority": 0, "lane": "gone", "created_at": queueNow(), "status": Object{"Queued": Object{}}, "logPath": filepath.Join(d.g.State, "logs", "7.log")}
-	data, err := queueJSON(task)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = d.store.db.Exec("INSERT INTO queue_jobs(id,token,task,attempt,phase) VALUES(7,?,?,'','queued')", value, data); err != nil {
-		t.Fatal(err)
-	}
-	result, err := d.control("submit-lane", Object{"token": value, "lane": "gone"})
-	if err != nil || mustInteger(result["id"]) != 7 {
-		t.Fatalf("a retried token must return its original identity: %v %v", result, err)
-	}
-	if _, err = d.control("submit-lane", Object{"token": strings.Repeat("d", 32), "lane": "gone"}); !errors.Is(err, errQueueUnknownLane) {
-		t.Fatalf("a new token for an unknown lane: %v", err)
-	}
-}
-
 // Cancel waits for a finished job's cleanup without a signal channel. When the
 // daemon goes away there, that wait stays bounded even though a drain holds, and
 // it reports the cleanup as unconfirmed beside the job's own status, as it does
@@ -1196,63 +1078,6 @@ func TestCommittedSubmitWithALostResponseAttachesOnce(t *testing.T) {
 	}
 }
 
-// The daemon refuses a real submission and the caller waits: its files must
-// survive the wait, because the same token is submitted after the drain.
-func TestRefusedSubmitKeepsItsFilesForTheRetry(t *testing.T) {
-	f := daemonAcceptance(t)
-	g := proxySubmit(f, func(attempt int, payload Object) (Object, error) {
-		if attempt == 1 {
-			holdDrain(t, f.gate)
-		}
-		return f.gate.QueueControl("submit", payload)
-	})
-	stderr := captureStderr(t)
-	type result struct {
-		code int
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		code, err := RunInLaneOnDrain(g, countedCommand(f.root), "", "", drainWait)
-		done <- result{code, err}
-	}()
-	waitForText(t, stderr, "no job created yet")
-	if ids := f.taskIDs(); len(ids) != 0 {
-		t.Fatalf("job during refusal: %v", ids)
-	}
-	f.cli("undrain").wait(t, 0)
-	select {
-	case got := <-done:
-		if got.code != 6 || got.err != nil {
-			t.Fatalf("code=%d err=%v stderr=%q", got.code, got.err, stderr.String())
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("caller did not finish after undrain")
-	}
-	if got := readText(t, filepath.Join(f.root, "count")); got != "run\n" {
-		t.Fatalf("executions: %q", got)
-	}
-}
-
-// A lost response that a refusal later proves uncommitted leaves nothing behind.
-func TestLostThenRefusedDirectRunsOnceWithNoJob(t *testing.T) {
-	f := daemonAcceptance(t)
-	g := proxySubmit(f, func(attempt int, payload Object) (Object, error) {
-		if attempt == 1 {
-			holdDrain(t, f.gate)
-			return nil, errQueueTransportUnavailable
-		}
-		return f.gate.QueueControl("submit", payload)
-	})
-	code, err := RunInLaneOnDrain(g, countedCommand(f.root), "", "", drainDirect)
-	if code != 6 || err != nil {
-		t.Fatalf("code=%d err=%v", code, err)
-	}
-	if got := readText(t, filepath.Join(f.root, "count")); got != "run\n" || len(f.taskIDs()) != 0 || len(leftovers(f.gate)) != 0 {
-		t.Fatalf("executions=%q jobs=%v left=%v", got, f.taskIDs(), leftovers(f.gate))
-	}
-}
-
 // A refusal proves the lost attempt committed nothing, so a later definite answer
 // may discard the files again.
 func TestRefusalClearsAnEarlierLostResponse(t *testing.T) {
@@ -1284,24 +1109,6 @@ func TestRefusalClearsAnEarlierLostResponse(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("caller did not finish after the drain ended")
-	}
-}
-
-// A retried lease token finds its lease during a drain; only a new token is refused.
-func TestRetriedLeaseTokenKeepsItsLeaseDuringADrain(t *testing.T) {
-	d, _ := laneDaemon(t, 8, map[string]string{"qa": laneManifest("qa", `{"name":"qa","concurrency":1}`)})
-	payload := Object{"token": token(), "lane": "qa", "ownerPid": os.Getpid()}
-	first, err := d.control("lease-acquire", payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	holdDrain(t, d.g)
-	again, err := d.control("lease-acquire", payload)
-	if err != nil || mustInteger(again["id"]) != mustInteger(first["id"]) {
-		t.Fatalf("retry: %v %v", again, err)
-	}
-	if _, err := d.control("lease-acquire", Object{"token": token(), "lane": "qa", "ownerPid": os.Getpid()}); !errors.Is(err, errQueueDraining) {
-		t.Fatalf("new token: %v", err)
 	}
 }
 

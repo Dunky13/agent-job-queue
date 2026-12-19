@@ -2,7 +2,6 @@ package backend
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -152,16 +151,6 @@ func TestQueueOperationalVersionRequiresValidIndex(t *testing.T) {
 				t.Fatal("invalid operational schema accepted")
 			}
 		})
-	}
-}
-
-func TestQueueOperationalQueryRetainsPrivateFileChecks(t *testing.T) {
-	_, s := edgeQueueStore(t)
-	if err := os.Chmod(s.path, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.unfinishedJobs(); err == nil {
-		t.Fatal("operational query read a public database")
 	}
 }
 

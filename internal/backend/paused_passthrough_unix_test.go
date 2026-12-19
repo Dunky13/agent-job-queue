@@ -1,0 +1,61 @@
+//go:build unix
+
+package backend
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestWithdrawEndsOnlyItsCallersWaitingDefaultJobOfAPausedQueue(t *testing.T) {
+	d, _ := laneDaemon(t, 1, nil)
+	control := func(op string, payload Object) (Object, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.control(op, payload)
+	}
+	scopedRow(t, d, 1, "queued", Object{"Queued": Object{"enqueued_at": "2026-10-01T10:00:00Z"}})
+	scopedTask(t, d, 2, "queued", Object{"lane": "qa", "status": Object{"Queued": Object{"enqueued_at": "2026-10-01T10:00:00Z"}}})
+	scopedTask(t, d, 3, "queued", Object{"kind": "lease", "lane": "qa", "status": Object{"Queued": Object{"enqueued_at": "2026-10-01T10:00:00Z"}}})
+	scopedRow(t, d, 4, "running", Object{"Running": Object{"start": "2026-10-01T10:00:00Z"}})
+	scopedRow(t, d, 5, "queued", Object{"Stashed": Object{"enqueue_at": nil}})
+	withdraw := func(id int, value string) error {
+		_, err := control("withdraw", Object{"id": id, "token": value})
+		return err
+	}
+	own := func(id int) string { return fmt.Sprintf("%032d", id) }
+	if err := withdraw(1, own(1)); err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Fatal("a running queue let a job be withdrawn", err)
+	}
+	if _, err := control("pause", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []struct {
+		name  string
+		id    int
+		token string
+	}{{"another caller's token", 1, own(2)}, {"a lane job", 2, own(2)}, {"a lease", 3, own(3)}, {"a started job", 4, own(4)}, {"an unknown job", 9, own(9)}} {
+		if err := withdraw(refused.id, refused.token); err == nil {
+			t.Fatalf("%s was withdrawn", refused.name)
+		}
+	}
+	for _, id := range []int{1, 5} {
+		if err := withdraw(id, own(id)); err != nil {
+			t.Fatal(id, err)
+		}
+		j, err := d.store.job(id)
+		name, _, statusErr := TaskStatus(j.task)
+		if err != nil || statusErr != nil || name != "Done" || !boolean(j.task["withdrawn"]) || !boolean(j.task["cancelled"]) {
+			t.Fatalf("job %d after withdraw: %+v %v", id, j, err)
+		}
+		if err = withdraw(id, own(id)); err == nil {
+			t.Fatalf("job %d was withdrawn twice", id)
+		}
+	}
+	for _, id := range []int{2, 3, 4} {
+		if j, err := d.store.job(id); err != nil || boolean(j.task["withdrawn"]) || boolean(j.task["cancelled"]) {
+			t.Fatalf("refused job %d changed: %+v %v", id, j, err)
+		}
+	}
+}

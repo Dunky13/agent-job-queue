@@ -242,3 +242,6 @@ func noteGroupLeader(int, any) {}
 
 // invalidPathError is false on Unix, where an argument that is no path fails as missing, not a directory or too long.
 func invalidPathError(error) bool { return false }
+
+// statIdentity is the device and inode number of the file at path, whose os.Stat result is info.
+func statIdentity(_ string, info os.FileInfo) (uint64, uint64) { return fileIdentity(info) }

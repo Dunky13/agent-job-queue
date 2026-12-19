@@ -166,8 +166,8 @@ func profileFingerprint(path string) (any, error) {
 	hash := sha256.Sum256(data)
 	return []any{"file", hex.EncodeToString(hash[:])}, nil
 }
-func profileStatIdentity(info os.FileInfo) (uint64, uint64) {
-	return fileIdentity(info)
+func profileStatIdentity(path string, info os.FileInfo) (uint64, uint64) {
+	return statIdentity(path, info)
 }
 func profileToolchain(argv []string, cwd string, env map[string]string) ([]any, error) {
 	selected := argv[0]
@@ -215,7 +215,7 @@ func profileToolchain(argv []string, cwd string, env map[string]string) ([]any, 
 	if e != nil {
 		return nil, fmt.Errorf("Cannot inspect the workload toolchain")
 	}
-	dev, ino := profileStatIdentity(info)
+	dev, ino := profileStatIdentity(resolved, info)
 	return []any{resolved, dev, ino, info.Size(), info.ModTime().UnixNano()}, nil
 }
 
@@ -300,7 +300,7 @@ func IdentifyWorkload(argv []string, cwd string, env map[string]string) (Object,
 		if e != nil {
 			return nil, fmt.Errorf("Cannot identify the Git repository")
 		}
-		dev, ino := profileStatIdentity(info)
+		dev, ino := profileStatIdentity(common, info)
 		repository = []any{"git", dev, ino}
 		rev := profileGit(directory, "rev-parse", "HEAD")
 		if rev != "" {

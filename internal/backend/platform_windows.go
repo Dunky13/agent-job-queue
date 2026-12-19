@@ -145,8 +145,11 @@ const (
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
 func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
 
-// shortcut: fail-closed stub, replace with a Job Object in the Windows port
-func ownSession(cmd *exec.Cmd) { cmd.Err = errWindows }
+// ownSession starts a command that runs outside the queue in a process group of its own, so a CTRL_BREAK meant for
+// the caller does not reach it. Windows has no session to leave.
+func ownSession(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+}
 
 // setPrivateUmask makes new files and directories owner-only, which Windows has no umask for.
 func setPrivateUmask() {
@@ -156,9 +159,12 @@ func setPrivateUmask() {
 	}
 }
 
-// shortcut: fail-closed stub, replace with GetProcessTimes and PeakWorkingSetSize in the Windows port
+// resourceFigures is the command's CPU seconds from its exit times. Windows keeps no peak resident size in the exit
+// usage, so the peak is 0, which the resource learning reads as unmeasured and fills from its sampled peaks.
+// shortcut: no peak memory at exit, replace with a handle-based GetProcessMemoryInfo read before the process is reaped.
 func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {
-	return 0, 0, errWindows
+	ticks := func(t syscall.Filetime) float64 { return float64(uint64(t.HighDateTime)<<32|uint64(t.LowDateTime)) / 1e7 }
+	return ticks(usage.KernelTime) + ticks(usage.UserTime), 0, nil
 }
 
 // readPrivateFile reads a private file through the handle-based seams.
@@ -228,4 +234,14 @@ func invalidPathError(err error) bool {
 		}
 	}
 	return false
+}
+
+// statIdentity is the volume serial number and file index of the file at path. os.Stat does not return them on
+// Windows, and zeros would make every repository look like the same one.
+func statIdentity(path string, info os.FileInfo) (uint64, uint64) {
+	volume, index, err := winsec.FileID(path)
+	if err != nil {
+		return fileIdentity(info)
+	}
+	return volume, index
 }

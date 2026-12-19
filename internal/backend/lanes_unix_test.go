@@ -155,3 +155,59 @@ func TestRealDaemonAdaptiveLeasesUseLaneReservations(t *testing.T) {
 	acceptanceRelease(t, release)
 	client.wait(t, 0)
 }
+func TestRealDaemonBrokenPluginsLeaveDefaultLaneWorking(t *testing.T) {
+	f := daemonAcceptance(t)
+	f.writePlugin("typo", `{"schemaVersion":1,"name":"typo","lanes":[{"name":"qa","concurency":1}]}`)
+	f.writePlugin("duplicate", `{"schemaVersion":1,"name":"duplicate","name":"duplicate","lanes":[{"name":"dup","concurrency":1}]}`)
+	f.writePlugin("reserved", `{"schemaVersion":1,"name":"reserved","lanes":[{"name":"default","concurrency":8}]}`)
+	f.writePlugin("collide-a", `{"schemaVersion":1,"name":"collide-a","lanes":[{"name":"same","concurrency":1}]}`)
+	f.writePlugin("collide-b", `{"schemaVersion":1,"name":"collide-b","lanes":[{"name":"same","concurrency":2}]}`)
+	f.writePlugin("writable", `{"schemaVersion":1,"name":"writable","lanes":[{"name":"open","concurrency":1}]}`)
+	if err := os.Chmod(filepath.Join(pluginRoot(f.gate), "writable", "plugin.json"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(f.root, "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "plugin.json"), []byte(`{"schemaVersion":1,"name":"linked","lanes":[{"name":"linked","concurrency":1}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(pluginRoot(f.gate), "linked")); err != nil {
+		t.Fatal(err)
+	}
+	result := f.reloadPlugins()
+	plugins := list(result["plugins"])
+	if len(plugins) != 7 {
+		t.Fatalf("plugins: %v", plugins)
+	}
+	for _, raw := range plugins {
+		plugin := obj(raw)
+		if plugin["error"] == nil {
+			t.Errorf("plugin %v loaded without an error: %v", plugin["name"], plugin)
+		}
+	}
+	lanes := list(result["lanes"])
+	if len(lanes) != 1 || obj(lanes[0])["name"] != defaultLaneName {
+		t.Fatalf("a broken plugin added a lane: %v", lanes)
+	}
+	client := f.launch(testShell, "-c", "echo default works")
+	if output := client.wait(t, 0); !strings.Contains(output, "default works") {
+		t.Fatalf("default lane output: %q", output)
+	}
+	status, err := StatusData(f.gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Plugins) != 7 || len(status.Lanes) != 1 {
+		t.Fatalf("status plugins and lanes: %v %v", status.Plugins, status.Lanes)
+	}
+	if code, _ := f.lane("acquire", "same", "--owner-pid", strconv.Itoa(os.Getpid())); code != laneExitUsage {
+		t.Fatalf("acquired a disabled colliding lane: %d", code)
+	}
+	unknown := f.launchLane("open", testTrue)
+	unknown.wait(t, laneExitUsage)
+	if !strings.Contains(unknown.errors.String(), "available lanes: default") {
+		t.Fatalf("unknown lane message: %q", unknown.errors.String())
+	}
+}
