@@ -3,7 +3,7 @@
 # signature and a package with a bad or missing signature, and install from the good repository, which proves the
 # refusals are the signatures' doing. Throwaway keys are generated here, the real key is never used.
 # Usage: scripts/test-linux-repo.sh IMAGE   (IMAGE must be pinned by digest in CI; apt for Debian and Ubuntu, dnf for the rest)
-# Runs on an Ubuntu host with docker, apt-utils, createrepo-c, rpm, gnupg and python3.
+# Runs on an Ubuntu host with docker, curl, apt-utils, createrepo-c, rpm, gnupg and python3.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 [[ $# -eq 1 ]] || { echo 'Usage: test-linux-repo.sh IMAGE' >&2; exit 2; }
@@ -40,7 +40,7 @@ contents:
     type: tree
 YAML
 mkdir -p "$work/packages"
-(cd "$work" && go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2 package --config nfpm.yaml --packager "$format" --target packages/)
+(cd "$work" && "$(bash "$root/scripts/nfpm.sh")" package --config nfpm.yaml --packager "$format" --target packages/)
 
 sign() { SIGNING_KEY_FILE=$work/keys/$1/private.asc bash "$repo" "${2/dnf/rpm}" "$work/packages" "$work/build-$1"; }
 sign good "$client"; sign other "$client"

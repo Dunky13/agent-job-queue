@@ -11,6 +11,8 @@ dist=${1:-$root/dist/linux}
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'build-linux.sh runs on native Linux x86_64 only' >&2; exit 1; }
 version=${VERSION:-$(cat "$root/VERSION")}
 build=${BUILD:-$(cd "$root" && go run -p 2 ./cmd/queue-build-info --version "$version" --field build)}
+# A pull request build has no release build number (0): number it by the CI run, which is never published.
+[[ $build != 0 ]] || build=${GITHUB_RUN_NUMBER:-0}
 [[ $build =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid build number: %s\n' "$build" >&2; exit 1; }
 date=$(git -C "$root" log -1 --format=%cs 2>/dev/null) || date=$(date -u +%F)
 tree="$dist/tree"
