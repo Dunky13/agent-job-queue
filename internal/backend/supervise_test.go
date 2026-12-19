@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -619,6 +620,9 @@ func TestSuperviseCommandLineTooLongIsRefusedNotTakenForEndOfInput(t *testing.T)
 }
 
 func TestSuperviseHostPinRefusesChangedBuildsByPlatform(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("its stand-in programs are POSIX shell scripts")
+	}
 	dir := t.TempDir()
 	script := func(name string, build int) string {
 		path := filepath.Join(dir, name)

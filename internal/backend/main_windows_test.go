@@ -31,6 +31,14 @@ func TestMain(m *testing.M) {
 			os.Exit(9)
 		}
 	}
+	// A stand-in agent-remote on disk prints the build its directory's "build" file names, so a test can change it.
+	if len(os.Args) == 3 && os.Args[1] == "version" && os.Args[2] == "--build" {
+		self, _ := os.Executable()
+		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(self), "build")); err == nil {
+			fmt.Print(string(raw))
+			os.Exit(0)
+		}
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "fixture-monitor":
@@ -52,6 +60,15 @@ func TestMain(m *testing.M) {
 			os.Exit(fixtureWorker())
 		case "fixture-wait":
 			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
+		case "serve":
+			// A stand-in agent-remote: it records that it was launched, next to its own file, and waits.
+			self, _ := os.Executable()
+			if f, err := os.OpenFile(filepath.Join(filepath.Dir(self), "launches"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+				fmt.Fprintln(f, "launched")
+				f.Close()
+			}
+			time.Sleep(10 * time.Minute)
 			os.Exit(0)
 		case "fixture-supervising-app":
 			os.Exit(fixtureSupervisingApp(os.Args[2]))

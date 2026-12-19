@@ -216,12 +216,7 @@ func TestWindowsKillingTheAppEndsEveryHelperWhileJobsKeepRunning(t *testing.T) {
 func TestWindowsSuperviseNeverLaunchesAPhoneServiceWhoseBuildChanged(t *testing.T) {
 	q := newWinQueue(t, false)
 	dir := t.TempDir()
-	remote := filepath.Join(dir, "agent-remote.cmd")
-	script := "@echo off\r\nif \"%1\"==\"version\" (type \"%~dp0build\" & exit /b 0)\r\n" +
-		"if \"%1\"==\"serve\" (echo launched>>\"%~dp0launches\" & ping -n 600 127.0.0.1 >nul)\r\n"
-	if err := os.WriteFile(remote, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	remote := copyExecutable(t, dir, "agent-remote.exe")
 	setBuild := func(build string) {
 		if err := os.WriteFile(filepath.Join(dir, "build"), []byte(build+"\r\n"), 0o600); err != nil {
 			t.Fatal(err)
