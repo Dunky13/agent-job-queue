@@ -92,11 +92,11 @@ for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
   [[ -e $file ]] || fail "$file is missing after the install"
 done
 case $kind in
-  deb) dpkg-deb -f "/dist/packages/agent-queue_${version}-${build}_amd64.deb" Depends | grep -q 'libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)' || fail 'the deb lost its GTK 4.14 and libadwaita 1.5 floors' ;;
-  rpm) rpm -qp --requires "/dist/packages/agent-queue-${version}-${build}.x86_64.rpm" | grep -q 'libadwaita >= 1.5' || fail 'the rpm lost its libadwaita 1.5 floor' ;;
+  deb) grep -q 'libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)' < <(dpkg-deb -f "/dist/packages/agent-queue_${version}-${build}_amd64.deb" Depends) || fail 'the deb lost its GTK 4.14 and libadwaita 1.5 floors' ;;
+  rpm) grep -q 'libadwaita >= 1.5' < <(rpm -qp --requires "/dist/packages/agent-queue-${version}-${build}.x86_64.rpm") || fail 'the rpm lost its libadwaita 1.5 floor' ;;
 esac
 # The release agent-heavy is linked against libc dynamically (cgo), so the passwd lookup can reach SSSD and homed.
-ldd /usr/bin/agent-heavy | grep -q 'libc\.so' || fail 'agent-heavy is not dynamically linked, so it was built without cgo'
+grep -q 'libc\.so' < <(ldd /usr/bin/agent-heavy) || fail 'agent-heavy is not dynamically linked, so it was built without cgo'
 as_user agent-heavy version >/dev/null
 
 step 'Launch under a virtual display'
