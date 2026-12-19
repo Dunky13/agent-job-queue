@@ -174,6 +174,8 @@ type rules struct {
 	id    string
 	read  func(script string) ([]byte, error)
 	write func(script string) error
+	// longPath turns an 8.3 short name into the long path, which the firewall requires; nil keeps the path.
+	longPath func(string) (string, error)
 }
 
 func (r *rules) list(program string) ([]firewallRule, error) {
@@ -206,6 +208,13 @@ func (r *rules) state(program string, port int) (ok bool, err error) {
 }
 
 func (r *rules) ensure(program string, port int, prompt bool) error {
+	if r.longPath != nil {
+		long, err := r.longPath(program)
+		if err != nil {
+			return err
+		}
+		program = long
+	}
 	if ok, err := r.state(program, port); err != nil || ok {
 		return err
 	}

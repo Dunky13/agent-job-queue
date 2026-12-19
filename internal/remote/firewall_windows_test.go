@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,8 +26,21 @@ func TestWindowsFirewallRealRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := "AgentQueue.Test." + hex.EncodeToString(random[:])
-	program := filepath.Join(t.TempDir(), "Agent Queue test", "agent remote.exe")
+	// The runner's temporary directory has an 8.3 short name (RUNNER~1); the rule needs the long path.
+	directory := filepath.Join(t.TempDir(), "Agent Queue test")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(directory, "agent remote.exe")
+	if err := os.WriteFile(program, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	rules := newWindowsRules(context.Background(), id, 0)
+	long, err := rules.longPath(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program = long
 	t.Cleanup(func() { _ = rules.remove() })
 
 	if err := rules.ensure(program, 28743, true); err != nil {

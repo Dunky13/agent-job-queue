@@ -36,6 +36,18 @@ func newWindowsRules(ctx context.Context, id string, owner windows.Handle) *rule
 		id:    id,
 		read:  func(script string) ([]byte, error) { return powershellOutput(ctx, script) },
 		write: func(script string) error { return powershellElevated(ctx, owner, script) },
+		longPath: func(path string) (string, error) {
+			name, err := windows.UTF16PtrFromString(path)
+			if err != nil {
+				return "", err
+			}
+			buffer := make([]uint16, windows.MAX_LONG_PATH)
+			n, err := windows.GetLongPathName(name, &buffer[0], uint32(len(buffer)))
+			if err != nil || n == 0 || int(n) > len(buffer) {
+				return "", fmt.Errorf("Cannot resolve the long path of %s: %w", path, err)
+			}
+			return windows.UTF16ToString(buffer[:n]), nil
+		},
 	}
 }
 
