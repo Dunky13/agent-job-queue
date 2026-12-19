@@ -23,7 +23,12 @@ internal sealed class QueueMonitor(IQueueBackend backend)
     {
         timer.Tick += async (_, _) => await RefreshAsync();
         timer.Start();
+        // The first read starts now, not at the first tick; Changed reports its outcome, success or error.
+        _ = RefreshAsync();
     }
+
+    /// <summary>True once a read has ended, in either a snapshot or an error; the launch check waits for it.</summary>
+    public bool HasOutcome => Latest is not null || Error is not null;
 
     public async Task RefreshAsync()
     {
@@ -35,7 +40,7 @@ internal sealed class QueueMonitor(IQueueBackend backend)
             Latest = await Backend.ReadStatusAsync(CancellationToken.None);
             Error = null;
         }
-        catch (Exception error) when (error is ClientException or ContractException)
+        catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
         {
             Error = error.Message;
         }

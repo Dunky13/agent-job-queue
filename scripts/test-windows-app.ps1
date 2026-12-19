@@ -16,6 +16,7 @@ New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Output = Resolve-Path $Output
 
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -27,6 +28,18 @@ public static class Native {
 '@
 
 Write-Host ('explorer processes: ' + @(Get-Process explorer -ErrorAction SilentlyContinue).Count)
+
+# A failed check still captures whatever is on screen, so the artifact shows what the app drew.
+function Save-Screen([string]$Name) {
+  $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+  try {
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+    $graphics.Dispose()
+    $bitmap.Save((Join-Path $Output "$Name-failed.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally { $bitmap.Dispose() }
+}
 
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog) {
   $report = Join-Path $Output "$Name.json"
@@ -64,6 +77,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog) {
       $graphics.Dispose()
       $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     } finally { $bitmap.Dispose() }
+  } catch {
+    Save-Screen $Name
+    throw
   } finally {
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
   }

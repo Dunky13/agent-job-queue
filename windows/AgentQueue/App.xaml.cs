@@ -113,7 +113,7 @@ public partial class App : Application, IDisposable
         smokeTimer.Interval = TimeSpan.FromMilliseconds(250);
         smokeTimer.Tick += (_, _) =>
         {
-            if (reported || monitor is null || tray is null || window is null || monitor.IsReading) return;
+            if (reported || monitor is null || tray is null || window is null || monitor.IsReading || !monitor.HasOutcome) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
             var waiting = bounds is null || (options.Confirm is not null && popups == 0);
