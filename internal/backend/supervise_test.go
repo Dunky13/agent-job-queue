@@ -492,6 +492,8 @@ func TestSuperviseStopsGracefullyThenForcibly(t *testing.T) {
 	for _, name := range helperNames {
 		f.until(helperPhase(name, phaseStopping), "the stop of "+string(name))
 	}
+	// The stopping line is emitted before the engine signals the child, so wait for the engine to finish the stop.
+	f.sync()
 	for _, name := range helperNames {
 		if f.child(name, 0).terminated.Load() != 1 || f.child(name, 0).killed.Load() != 0 {
 			t.Fatalf("%s: terminated %d killed %d", name, f.child(name, 0).terminated.Load(), f.child(name, 0).killed.Load())
