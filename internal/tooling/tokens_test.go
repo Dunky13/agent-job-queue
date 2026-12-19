@@ -2,6 +2,8 @@ package tooling
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"image/png"
@@ -9,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -410,5 +413,21 @@ func TestFlattenSVGPathMatchesTheMarkSVGs(t *testing.T) {
 	}
 	if !crossingsOdd(polygons[1:], 8, 4) || crossingsOdd(polygons[1:], 9, 4) {
 		t.Error("the hole rectangle does not cover exactly its area")
+	}
+}
+
+// The icon is generated on arm64 and amd64 (a Mac and a Linux CI runner) and `tokens --check` compares bytes. Go
+// fuses multiply-adds on arm64 only, so any float rounding in the rasterizer would make the two disagree; this
+// pins the output. After an intended change to the mark, the tokens or the rasterizer, run
+// `go run ./cmd/queue-tool tokens` and update the digest from the failure message.
+func TestAppIconBytesAreIdenticalOnEveryPlatform(t *testing.T) {
+	tokens, err := parseTokens([]byte(readTokens(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(tokens.appIcon())
+	const want = "be910e5bfc551be45d38d4c5b913cbbac1fc11f338d8f8a3e2f33806777a8aef"
+	if got := hex.EncodeToString(sum[:]); got != want {
+		t.Errorf("the icon digest on %s/%s is %s, want %s", runtime.GOOS, runtime.GOARCH, got, want)
 	}
 }

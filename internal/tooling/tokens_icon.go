@@ -25,18 +25,33 @@ func (t *designTokens) appIcon() []byte {
 	plate := hexColor(t.Color.Fill.Primary.Light)
 	glyph := hexColor(t.Color.Fill.Primary.TextOn)
 
+	// Bit-identical output on every platform is part of the contract (`tokens --check` runs on arm64 and amd64):
+	// Go fuses a multiply and an add into one rounding on arm64 and not on amd64, and the math package's
+	// trigonometry differs in its last bit with it. So geometry is quantized to a binary grid fine enough to be
+	// invisible (1/65536 px) and coarse enough that every product and sum below is exact in float64, whatever
+	// the instruction set, and coverage and color are integers.
 	sizes := []int{16, 24, 32, 48, 64, 256}
 	frames := make([][]byte, len(sizes))
 	for i, size := range sizes {
 		img := image.NewNRGBA(image.Rect(0, 0, size, size))
 		const sub = 4
 		n := float64(size)
-		pad := n * 0.16
-		scale := (n - 2*pad) / t.Mark.Grid
-		radius := n * 0.22
+		pad := quantize(float64(n * 0.16))
+		scale := float64(n-float64(2*pad)) / t.Mark.Grid
+		radius := quantize(float64(n * 0.22))
+		fit := func(polygons [][]point) [][]point {
+			out := make([][]point, len(polygons))
+			for j, polygon := range polygons {
+				for _, p := range polygon {
+					out[j] = append(out[j], point{quantize(float64(pad + float64(p[0]*scale))), quantize(float64(pad + float64(p[1]*scale)))})
+				}
+			}
+			return out
+		}
+		glyphNonZero, glyphEvenOdd := fit(nonzero), fit(evenOdd)
 		for y := 0; y < size; y++ {
 			for x := 0; x < size; x++ {
-				var plateHits, glyphHits int
+				plateHits, glyphHits := 0, 0
 				for sy := 0; sy < sub; sy++ {
 					for sx := 0; sx < sub; sx++ {
 						px, py := float64(x)+(float64(sx)+0.5)/sub, float64(y)+(float64(sy)+0.5)/sub
@@ -44,8 +59,7 @@ func (t *designTokens) appIcon() []byte {
 							continue
 						}
 						plateHits++
-						gx, gy := (px-pad)/scale, (py-pad)/scale
-						if windingNonZero(nonzero, gx, gy) || crossingsOdd(evenOdd, gx, gy) {
+						if windingNonZero(glyphNonZero, px, py) || crossingsOdd(glyphEvenOdd, px, py) {
 							glyphHits++
 						}
 					}
@@ -53,14 +67,10 @@ func (t *designTokens) appIcon() []byte {
 				if plateHits == 0 {
 					continue
 				}
-				total := float64(sub * sub)
-				cover := float64(glyphHits) / float64(plateHits)
-				img.SetNRGBA(x, y, color.NRGBA{
-					R: uint8(math.Round(float64(plate[0])*(1-cover) + float64(glyph[0])*cover)),
-					G: uint8(math.Round(float64(plate[1])*(1-cover) + float64(glyph[1])*cover)),
-					B: uint8(math.Round(float64(plate[2])*(1-cover) + float64(glyph[2])*cover)),
-					A: uint8(math.Round(255 * float64(plateHits) / total)),
-				})
+				blend := func(back, front uint8) uint8 {
+					return uint8((int(back)*(plateHits-glyphHits) + int(front)*glyphHits + plateHits/2) / plateHits)
+				}
+				img.SetNRGBA(x, y, color.NRGBA{blend(plate[0], glyph[0]), blend(plate[1], glyph[1]), blend(plate[2], glyph[2]), uint8((255*plateHits + sub*sub/2) / (sub * sub))})
 			}
 		}
 		var frame bytes.Buffer
@@ -96,10 +106,13 @@ func hexColor(hex string) [3]uint8 {
 	return [3]uint8{uint8(v >> 16), uint8(v >> 8), uint8(v)}
 }
 
+// quantize rounds to a multiple of 1/65536, a binary fraction, so later arithmetic on it is exact.
+func quantize(v float64) float64 { return math.Round(v*65536) / 65536 }
+
 func insideRounded(x, y, size, radius float64) bool {
 	cx, cy := math.Min(math.Max(x, radius), size-radius), math.Min(math.Max(y, radius), size-radius)
 	dx, dy := x-cx, y-cy
-	return dx*dx+dy*dy <= radius*radius
+	return float64(dx*dx)+float64(dy*dy) <= float64(radius*radius)
 }
 
 // windingNonZero reports whether the nonzero rule fills the point.
@@ -107,7 +120,7 @@ func windingNonZero(polygons [][]point, x, y float64) bool {
 	winding := 0
 	forEachEdge(polygons, func(a, b point) {
 		if (a[1] <= y) != (b[1] <= y) {
-			cross := (b[0]-a[0])*(y-a[1]) - (x-a[0])*(b[1]-a[1])
+			cross := float64((b[0]-a[0])*(y-a[1])) - float64((x-a[0])*(b[1]-a[1]))
 			if b[1] > a[1] && cross > 0 {
 				winding++
 			} else if b[1] <= a[1] && cross < 0 {
@@ -118,11 +131,16 @@ func windingNonZero(polygons [][]point, x, y float64) bool {
 	return winding != 0
 }
 
-// crossingsOdd reports whether the even-odd rule fills the point.
+// crossingsOdd reports whether the even-odd rule fills the point. The comparison is the cross-multiplied form of
+// x < a.x + (y-a.y)*(b.x-a.x)/(b.y-a.y), which has no division to round.
 func crossingsOdd(polygons [][]point, x, y float64) bool {
 	odd := false
 	forEachEdge(polygons, func(a, b point) {
-		if (a[1] <= y) != (b[1] <= y) && x < a[0]+(y-a[1])*(b[0]-a[0])/(b[1]-a[1]) {
+		if (a[1] <= y) == (b[1] <= y) {
+			return
+		}
+		left, right := float64((x-a[0])*(b[1]-a[1])), float64((y-a[1])*(b[0]-a[0]))
+		if (b[1] > a[1] && left < right) || (b[1] < a[1] && left > right) {
 			odd = !odd
 		}
 	})
