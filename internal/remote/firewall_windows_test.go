@@ -30,7 +30,8 @@ func TestWindowsFirewallRealRules(t *testing.T) {
 	t.Cleanup(func() { _ = rules.remove() })
 
 	if err := rules.ensure(program, 28743, true); err != nil {
-		t.Fatalf("add: %v", err)
+		diagnosis, _ := powershellOutput(context.Background(), "whoami /groups | Select-String 'Mandatory Label'; (Get-Service MpsSvc).Status; Get-NetFirewallProfile | ForEach-Object { $_.Name + '=' + $_.Enabled }")
+		t.Fatalf("add: %v\ndiagnosis: %s", err, diagnosis)
 	}
 	found, err := rules.list(program)
 	if err != nil || len(found) != 1 || !found[0].matches(program, 28743) {
