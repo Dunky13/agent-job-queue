@@ -69,7 +69,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     Assert-That (-not $result.errorBarOpen) 'the Queue page shows an error.'
     Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq 3) 'the Queue page did not read the fixture.'
     Assert-That ($result.renderedRows -eq 3) "the Queue page drew $($result.renderedRows) job rows, expected 3."
-    if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' }
+    Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
+    if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' } else { Assert-That ($result.openPopups -eq 0) "a popup is open: $($result.openPopups)." }
     if ($Revisit) {
       Assert-That ($result.queueLoads -ge 2 -and [bool]$result.queueListening) "the Queue page is not listening after leaving and returning (loads $($result.queueLoads))."
       $update = $result.inPlaceUpdate
@@ -84,10 +85,31 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$moves.Promoted) 'promoting a waiting job to Running did not move its row.'
       Assert-That ([bool]$moves.Removed) 'removing a waiting job did not remove its row.'
       Assert-That ([bool]$moves.Restored) 'the page did not return to the recorded status.'
+      Assert-That ([bool]$moves.FocusKeptOnSwap) 'the keyboard did not stay with the job whose row was swapped.'
+      Assert-That ([bool]$moves.FocusKeptOnPromote) 'the keyboard did not follow the job promoted to Running.'
       $tick = $result.elapsedTick
       Assert-That ($null -ne $tick) 'the elapsed-time proof did not run.'
       Assert-That ([bool]$tick.Ticked) 'a running job''s elapsed time did not advance when the clock did.'
       Assert-That ([bool]$tick.Restored) 'the elapsed time did not return when the clock did.'
+      Assert-That ($tick.Timer -ge 2) "the page's own timer ticked $($tick.Timer) times, expected at least 2."
+      # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      $byName = @{}; foreach ($list in @($uia)) { $byName[$list.name] = $list }
+      foreach ($expected in @(
+          @{ list = 'Running jobs'; items = @('Build API and run unit tests, Running') },
+          @{ list = 'Waiting jobs'; items = @('Run browser tests, Waiting', 'Typecheck client, Waiting') })) {
+        $list = $byName[$expected.list]
+        Assert-That ($null -ne $list) "UI Automation has no List named '$($expected.list)': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+        $items = @($list.items)
+        Assert-That ($items.Count -eq $expected.items.Count) "the '$($expected.list)' List has $($items.Count) ListItems, expected $($expected.items.Count)."
+        for ($i = 0; $i -lt $items.Count; $i++) {
+          Assert-That ($items[$i].type -eq 'ControlType.ListItem') "an item of '$($expected.list)' is $($items[$i].type), not a ListItem."
+          Assert-That ($items[$i].name -eq $expected.items[$i]) "item $($i + 1) of '$($expected.list)' is named '$($items[$i].name)', expected '$($expected.items[$i])'."
+          Assert-That ($items[$i].position -eq $i + 1 -and $items[$i].size -eq $items.Count) "item $($i + 1) of '$($expected.list)' reports position $($items[$i].position) of $($items[$i].size)."
+        }
+      }
       $names = @($moves.RowNames -split '\|')
       Assert-That ($names.Count -eq 3 -and -not ($names | Where-Object { [string]::IsNullOrWhiteSpace($_) })) "rows have no accessible name: '$($moves.RowNames)'."
       Assert-That ($names -contains 'Build API and run unit tests, Running') "the running row's name is not its title and status word: '$($moves.RowNames)'."

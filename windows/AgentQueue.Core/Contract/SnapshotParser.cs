@@ -19,6 +19,9 @@ public static class SnapshotParser
             if (present is not (0 or 10))
                 throw new ContractException($"The {what} does not match the queue contract: job {(int?)job["id"]} has {present} of the 10 lease members.");
         }
+        // A job id names one job; two with the same id would make a shell's keyed rows ambiguous.
+        var duplicate = snapshot.Jobs.GroupBy(j => j.Id).FirstOrDefault(g => g.Count() > 1);
+        if (duplicate is not null) throw new ContractException($"The {what} does not match the queue contract: job {duplicate.Key} appears {duplicate.Count()} times.");
         return snapshot;
     }
 

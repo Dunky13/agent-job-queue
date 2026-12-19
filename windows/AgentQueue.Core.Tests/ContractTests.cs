@@ -149,6 +149,18 @@ public class ParserTests
     }
 
     [Fact]
+    public void ADuplicateJobIdIsRefused()
+    {
+        var json = Edit(root =>
+        {
+            var jobs = root["jobs"]!.AsArray();
+            jobs.Add(jobs[0]!.DeepClone());
+        });
+        var error = Assert.Throws<ContractException>(() => SnapshotParser.Parse(json, "status"));
+        Assert.Contains("appears 2 times", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ALeaseHasAllItsMembersOrNone()
     {
         Assert.NotNull(SnapshotParser.Parse(Repository.Fixture("queue.json"), "status"));

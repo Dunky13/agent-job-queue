@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
 
@@ -86,21 +87,27 @@ internal sealed class QueuePage : UserControl
         elapsed.Tick += (_, _) =>
         {
             foreach (var row in rows.Values) row.Tick();
+#if TEST_HOOKS
+            elapsedTicks++;
+            AdvanceElapsedProof();
+#endif
         };
         // The window caches this page, so it listens while it is on screen and draws what it missed when it returns.
         Loaded += (_, _) =>
         {
-            elapsed.Start();
+            monitor.VisibilityChanged += UpdateElapsedTimer;
             monitor.Changed += Apply;
             listening = true;
             Loads++;
+            UpdateElapsedTimer();
             Apply();
         };
         Unloaded += (_, _) =>
         {
-            elapsed.Stop();
+            monitor.VisibilityChanged -= UpdateElapsedTimer;
             monitor.Changed -= Apply;
             listening = false;
+            UpdateElapsedTimer();
         };
     }
 
@@ -109,6 +116,54 @@ internal sealed class QueuePage : UserControl
     public bool IsListening => listening;
     public int RenderedRows => running.Items.Count + waiting.Items.Count + finished.Items.Count;
     public bool ShowsError => monitor.Error is not null || (notice.IsOpen && notice.Severity == InfoBarSeverity.Error);
+
+    // The elapsed-time timer runs only while the page is on screen and the window is showing: Hide() to the tray
+    // raises no Unloaded, so the window's visibility is what stops it.
+    private sealed record FocusMemory(int Id, int[] Neighbours);
+
+    private JobRowView? RowContaining(DependencyObject? element)
+    {
+        for (var node = element; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is JobRowView row) return row;
+        }
+        return null;
+    }
+
+    // Which job's row holds the keyboard, and the jobs beside it, so focus can follow the job when its row moves.
+    private FocusMemory? CaptureFocus()
+    {
+        if (XamlRoot is null || RowContaining(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject) is not { } row) return null;
+        var items = new[] { running, waiting, finished }.First(section => section.Items.Contains(row)).Items;
+        var at = items.IndexOf(row);
+        var near = new List<int>();
+        if (at + 1 < items.Count) near.Add(items[at + 1].Job.Id);
+        if (at > 0) near.Add(items[at - 1].Job.Id);
+        return new FocusMemory(row.Job.Id, [.. near]);
+    }
+
+    // After a change the acted-on job's row may have moved, been replaced in another section or gone; the keyboard goes
+    // to it wherever it is, else to its neighbour, so it never falls to the window.
+    private bool RestoreFocus(FocusMemory? memory)
+    {
+        if (memory is null) return false;
+        foreach (var id in new[] { memory.Id }.Concat(memory.Neighbours))
+        {
+            foreach (var row in rows.Values.Where(r => r.Job.Id == id))
+            {
+                if (row.FocusFirstButton()) return true;
+            }
+        }
+        return false;
+    }
+
+    private bool FocusIsIn(JobRowView row) => XamlRoot is not null && ReferenceEquals(RowContaining(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject), row);
+
+    private void UpdateElapsedTimer()
+    {
+        if (listening && monitor.WindowVisible) elapsed.Start();
+        else elapsed.Stop();
+    }
 
     private void Apply()
     {
@@ -216,7 +271,7 @@ internal sealed class QueuePage : UserControl
                 section.Items.Insert(i, row);
                 section.Rows.Children.Insert(i, row);
             }
-            row.SetPosition(i + 1, jobs.Count);
+            row.SetPosition(i + 1, total ?? jobs.Count);
         }
     }
 
@@ -235,6 +290,7 @@ internal sealed class QueuePage : UserControl
     private async Task ChangeAsync(QueueCommand command, ActionState state, bool destructive = false, Job? job = null)
     {
         if (changing) return;
+        var focus = CaptureFocus();
         if (state.Confirm is { } confirm && !await ConfirmAsync(confirm, destructive, job)) return;
         changing = true;
         ShowNotice(InfoBarSeverity.Informational, "Updating queue…");
@@ -252,6 +308,7 @@ internal sealed class QueuePage : UserControl
         }
         await monitor.RefreshAsync();
         Apply();
+        RestoreFocus(focus);
     }
 
     // The Mac's confirmation names the job it is about: its title, project and branch, and "Job #102 · Waiting".
@@ -347,10 +404,11 @@ internal sealed class QueuePage : UserControl
     /// <summary>
     /// The launch check's proof that rows survive what "Run next" and the daemon do to a list: two waiting jobs
     /// swap places (the same two row views, reordered), one is promoted to Running (its row moves sections), and
-    /// one is removed. An exception from any of them would end the app through <see cref="Fault"/>, so reaching the
-    /// end is itself part of the proof.
+    /// one is removed. The keyboard is on the acted-on row before the swap and before the promotion, and the
+    /// restore step the real change path uses must put it back on that job. An exception from any step would end
+    /// the app through <see cref="Fault"/>, so reaching the end is itself part of the proof.
     /// </summary>
-    internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames) ProveReorder()
+    internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames, bool FocusKeptOnSwap, bool FocusKeptOnPromote) ProveReorder()
     {
         var raw = monitor.LatestRaw ?? throw new InvalidOperationException("No status to edit.");
         var edit = System.Text.Json.Nodes.JsonNode.Parse(raw)!.AsObject();
@@ -359,10 +417,12 @@ internal sealed class QueuePage : UserControl
         var (firstId, secondId) = ((int)waitingNodes[0]!["id"]!, (int)waitingNodes[1]!["id"]!);
         var firstRow = rows[(JobList.Waiting, firstId)];
         var secondRow = rows[(JobList.Waiting, secondId)];
-        string Order(SectionView section) => string.Join(",", section.Items.Select(r => r.Job.Id));
-        bool Consistent(SectionView section) => section.Rows.Children.Cast<UIElement>().SequenceEqual(section.Items);
+        static int[] Ids(SectionView section) => section.Items.Select(r => r.Job.Id).ToArray();
+        static bool Consistent(SectionView section) => section.Rows.Children.Cast<UIElement>().SequenceEqual(section.Items);
 
-        // 1. swap the two waiting jobs
+        // 1. swap the two waiting jobs, with the keyboard on the first
+        var focusAcquired = firstRow.FocusFirstButton();
+        var memory = CaptureFocus();
         var (a, b) = (waitingNodes[0]!, waitingNodes[1]!);
         var (positionA, positionB) = (a["queuePosition"]?.DeepClone(), b["queuePosition"]?.DeepClone());
         var (indexA, indexB) = (jobs.IndexOf(a), jobs.IndexOf(b));
@@ -373,10 +433,14 @@ internal sealed class QueuePage : UserControl
         jobs.Insert(Math.Min(indexA, indexB), b);
         jobs.Insert(Math.Max(indexA, indexB), a);
         Apply(SnapshotParser.Parse(edit.ToJsonString(), "swapped status"));
-        var swapped = Order(waiting) == $"{secondId},{firstId}" && ReferenceEquals(rows[(JobList.Waiting, firstId)], firstRow)
+        RestoreFocus(memory);
+        var swapped = Ids(waiting).SequenceEqual([secondId, firstId]) && ReferenceEquals(rows[(JobList.Waiting, firstId)], firstRow)
             && ReferenceEquals(rows[(JobList.Waiting, secondId)], secondRow) && Consistent(waiting);
+        var keptOnSwap = focusAcquired && memory is not null && FocusIsIn(firstRow);
 
-        // 2. promote the job now first to Running
+        // 2. promote the job now first to Running, with the keyboard on it
+        var promotedAcquired = secondRow.FocusFirstButton();
+        memory = CaptureFocus();
         b["list"] = "running";
         b["state"] = "running";
         b["queuePosition"] = null;
@@ -384,8 +448,9 @@ internal sealed class QueuePage : UserControl
         b["tone"] = "positive";
         b["icon"] = "running";
         Apply(SnapshotParser.Parse(edit.ToJsonString(), "promoted status"));
-        var promoted = Order(running).Contains(secondId.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            && Order(waiting) == firstId.ToString(CultureInfo.InvariantCulture) && Consistent(running) && Consistent(waiting);
+        RestoreFocus(memory);
+        var promoted = Ids(running).Contains(secondId) && Ids(waiting).SequenceEqual([firstId]) && Consistent(running) && Consistent(waiting);
+        var keptOnPromote = promotedAcquired && memory is not null && rows.TryGetValue((JobList.Running, secondId), out var promotedRow) && FocusIsIn(promotedRow);
 
         // 3. remove the remaining waiting job
         jobs.Remove(a);
@@ -395,29 +460,49 @@ internal sealed class QueuePage : UserControl
         Apply(monitor.Latest);
         var restored = RenderedRows == monitor.Latest!.Jobs.Count && Consistent(running) && Consistent(waiting) && Consistent(finished);
         var names = string.Join("|", rows.Values.Select(r => r.AccessibleName));
-        return (swapped, promoted, removed, restored, names);
+        return (swapped, promoted, removed, restored, names, keptOnSwap, keptOnPromote);
     }
 
-    /// <summary>The launch check's proof that a running job's elapsed time moves: the clock is advanced and one tick must change the text.</summary>
-    internal (bool Ticked, bool Restored) ProveElapsedTick()
+    private int elapsedTicks, elapsedPhase, elapsedProofStartTicks;
+    private string elapsedBefore = "";
+    private Func<DateTimeOffset> elapsedClock = () => DateTimeOffset.Now;
+    private bool elapsedTicked, elapsedRestored;
+
+    /// <summary>
+    /// Starts the proof that a running job's elapsed time moves by the page's own timer: the clock jumps five
+    /// seconds and the next real tick of the one-second timer must change the text. The following tick, after the
+    /// clock is put back, must change it back. <see cref="ElapsedProofResult"/> is empty until both have happened.
+    /// </summary>
+    internal bool StartElapsedProof()
     {
         var row = rows.First(r => r.Key.List == JobList.Running).Value;
-        var original = Clock.Now;
-        var before = row.DetailText;
-        try
+        elapsedBefore = row.DetailText;
+        elapsedClock = Clock.Now;
+        Clock.Now = () => elapsedClock().AddSeconds(5);
+        elapsedProofStartTicks = elapsedTicks;
+        elapsedPhase = 1;
+        return true;
+    }
+
+    private void AdvanceElapsedProof()
+    {
+        if (elapsedPhase is 0 or 3) return;
+        var text = rows.First(r => r.Key.List == JobList.Running).Value.DetailText;
+        if (elapsedPhase == 1)
         {
-            Clock.Now = () => original().AddSeconds(5);
-            row.Tick();
-            var ticked = row.DetailText != before;
-            Clock.Now = original;
-            row.Tick();
-            return (ticked, row.DetailText == before);
+            elapsedTicked = text != elapsedBefore;
+            Clock.Now = elapsedClock;
+            elapsedPhase = 2;
         }
-        finally
+        else
         {
-            Clock.Now = original;
+            elapsedRestored = text == elapsedBefore;
+            elapsedPhase = 3;
         }
     }
+
+    internal (bool Ticked, bool Restored, int Timer)? ElapsedProofResult() =>
+        elapsedPhase == 3 ? (elapsedTicked, elapsedRestored, elapsedTicks - elapsedProofStartTicks) : null;
 #endif
 
     private sealed class SectionView
@@ -447,7 +532,7 @@ internal sealed class QueuePage : UserControl
             Empty.Children.Add(EmptyMessage);
             Root.Children.Add(Empty);
 
-            Rows = Ui.Column(Ui.Space(2));
+            Rows = new JobListPanel { Orientation = Orientation.Vertical, Spacing = Ui.Space(2) };
             AutomationProperties.SetName(Rows, title + " jobs");
             Root.Children.Add(Rows);
 
@@ -460,7 +545,7 @@ internal sealed class QueuePage : UserControl
         public TextBlock EmptyTitle { get; }
         public TextBlock EmptyMessage { get; }
         public StackPanel Empty { get; }
-        public StackPanel Rows { get; }
+        public JobListPanel Rows { get; }
         public HyperlinkButton Fold { get; }
         public List<JobRowView> Items { get; } = [];
     }

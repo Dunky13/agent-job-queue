@@ -185,7 +185,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		"linux-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
 		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'", "bash scripts/test-go-windows-clock.sh '${{ matrix.scope }}'"},
 		"windows-app-tests":  {"dotnet test windows/AgentQueue.Core.Tests"},
-		"windows-app":        {"dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
+		"windows-app":        {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
 		"tooling-tests":      {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"native-tests":       {"bash scripts/test-native.sh"},
 		"native-ui":          {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},

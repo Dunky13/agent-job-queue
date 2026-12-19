@@ -102,9 +102,11 @@ public sealed partial class MainWindow : Window
 #if TEST_HOOKS
     internal (bool Acquired, bool SameRows, bool FocusKept, bool Updated)? ProveInPlaceUpdate() => queuePage?.ProveInPlaceUpdate();
 
-    internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames)? ProveReorder() => queuePage?.ProveReorder();
+    internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames, bool FocusKeptOnSwap, bool FocusKeptOnPromote)? ProveReorder() => queuePage?.ProveReorder();
 
-    internal (bool Ticked, bool Restored)? ProveElapsedTick() => queuePage?.ProveElapsedTick();
+    internal bool StartElapsedProof() => queuePage?.StartElapsedProof() ?? false;
+
+    internal (bool Ticked, bool Restored, int Timer)? ElapsedProofResult() => queuePage?.ElapsedProofResult();
 #endif
 
     /// <summary>Leaves the Queue page and comes back, which the launch check uses to prove a cached page keeps updating.</summary>

@@ -3,6 +3,7 @@ using AgentQueue.Core.Contract;
 using AgentQueue.Core.Shell;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -84,6 +85,8 @@ internal sealed class JobRowView : UserControl
 
     public Job Job { get; private set; }
 
+    protected override AutomationPeer OnCreateAutomationPeer() => new JobRowPeer(this);
+
     /// <summary>The row's detail line as text, which the launch check compares across an update.</summary>
     public string DetailText => string.Concat(detail.Children.OfType<TextBlock>().Select(b => b.Text + " "));
 
@@ -132,12 +135,13 @@ internal sealed class JobRowView : UserControl
         AutomationProperties.SetName(this, $"{Job.Title}, {Job.StatusWord}");
         AutomationProperties.SetPositionInSet(this, index);
         AutomationProperties.SetSizeOfSet(this, count);
-        AutomationProperties.SetLocalizedControlType(this, "job");
     }
 
     public string AccessibleName => AutomationProperties.GetName(this);
 
-    public bool FocusFirstButton() => new[] { next, start, cancel }.First(b => b.Visibility == Visibility.Visible && b.IsEnabled).Focus(FocusState.Programmatic);
+    /// <summary>Puts the keyboard on the row's first available button; false when it has none to take it.</summary>
+    public bool FocusFirstButton() =>
+        new[] { next, start, cancel }.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)?.Focus(FocusState.Programmatic) ?? false;
 
     public void Update(Job job, bool actionsEnabled)
     {

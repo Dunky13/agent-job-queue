@@ -711,7 +711,10 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
-      - name: Publish the self-contained WinUI app
+      # The shipped app is built without the launch-check hooks, which the published test build below keeps.
+      - name: Build the release app without test hooks
+        run: dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true
+      - name: Publish the self-contained WinUI app with test hooks
         run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true -p:RestoreLockedMode=true -p:TestHooks=true --output windows/publish
       - name: Launch the app, check its window and notification-area icon, capture light and dark
         shell: pwsh

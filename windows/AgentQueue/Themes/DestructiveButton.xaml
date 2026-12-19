@@ -16,12 +16,12 @@
       <SolidColorBrush x:Key="ButtonBackground" Color="#FFB81212" />
       <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
       <SolidColorBrush x:Key="ButtonBorderBrush" Color="#FFB81212" />
-      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FF9E0F0F" />
+      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFC62020" />
       <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
-      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#FF9E0F0F" />
-      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FF850D0D" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#FFC62020" />
+      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFA31010" />
       <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FFFFFFFF" />
-      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#FF850D0D" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#FFA31010" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="HighContrast">
       <SolidColorBrush x:Key="ButtonBackground" Color="{ThemeResource SystemColorButtonFaceColor}" />

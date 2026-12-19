@@ -30,10 +30,21 @@ internal sealed class QueueMonitor(IQueueBackend backend)
     /// <summary>True once a read has ended, in either a snapshot or an error; the launch check waits for it.</summary>
     public bool HasOutcome => Latest is not null || Error is not null;
 
+    private bool windowVisible;
+
+    /// <summary>Whether the main window is showing; it sets how often the queue is read and lets the page stop its own timers while hidden.</summary>
     public bool WindowVisible
     {
-        set => timer.Interval = value ? VisibleInterval : HiddenInterval;
+        get => windowVisible;
+        set
+        {
+            windowVisible = value;
+            timer.Interval = value ? VisibleInterval : HiddenInterval;
+            VisibilityChanged?.Invoke();
+        }
     }
+
+    public event Action? VisibilityChanged;
 
     public void Start()
     {

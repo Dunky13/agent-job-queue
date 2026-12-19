@@ -1,4 +1,3 @@
-using System.Text.Json;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Shell;
 using AgentQueue.Status;
@@ -14,9 +13,7 @@ public partial class App : Application, IDisposable
     private MainWindow? window;
     private TrayIcon? tray;
     private QueueMonitor? monitor;
-    private DispatcherQueueTimer? smokeTimer;
-    private bool reported, disposed, revisited;
-    private object? inPlace, reorder, elapsedTick;
+    private bool disposed;
 
     public App()
     {
@@ -63,7 +60,9 @@ public partial class App : Application, IDisposable
         window.Reveal();
         if (options.StatusFixture is null) window.ShowOverflowHintOnce();
         monitor.Start();
+#if TEST_HOOKS
         if (options.SmokeReport is not null) StartSmokeReport(queue);
+#endif
     }
 
     /// <summary>Removes the notification-area icon and releases the single-instance handles; the app calls it before every exit.</summary>
@@ -71,7 +70,9 @@ public partial class App : Application, IDisposable
     {
         if (disposed) return;
         disposed = true;
-        smokeTimer?.Stop();
+#if TEST_HOOKS
+        StopSmokeReport();
+#endif
         if (monitor is not null) monitor.Changed -= OnQueueChanged;
         tray?.Dispose();
         SingleInstance.Release();
@@ -104,61 +105,5 @@ public partial class App : Application, IDisposable
             tray.Update(snapshot.Queue.Mark.ToString().ToLowerInvariant(), $"Agent Queue, {snapshot.Queue.StatusWord}. {snapshot.Queue.ActiveText}");
         else if (monitor.Error is not null)
             tray.Update("attention", "Agent Queue cannot reach the queue.");
-    }
-
-    // The launch check: once the first read has an outcome and the shell has placed the icon, write what exists.
-    private void StartSmokeReport(DispatcherQueue queue)
-    {
-        var started = DateTime.UtcNow;
-        smokeTimer = queue.CreateTimer();
-        smokeTimer.Interval = TimeSpan.FromMilliseconds(250);
-        smokeTimer.Tick += (_, _) =>
-        {
-            if (reported || monitor is null || tray is null || window is null || monitor.IsReading || !monitor.HasOutcome) return;
-            if (options.Revisit && !revisited)
-            {
-                revisited = true;
-                window.Revisit();
-                return;
-            }
-            if (options.Revisit && (window.QueueLoads < 2 || !window.QueueListening)) return;
-#if TEST_HOOKS
-            if (options.Revisit && inPlace is null && window.ProveInPlaceUpdate() is { } proof)
-                inPlace = new { proof.Acquired, proof.SameRows, proof.FocusKept, proof.Updated };
-            if (options.Revisit && inPlace is not null && reorder is null && window.ProveReorder() is { } moves)
-                reorder = new { moves.Swapped, moves.Promoted, moves.Removed, moves.Restored, moves.RowNames };
-            if (options.Revisit && reorder is not null && elapsedTick is null && window.ProveElapsedTick() is { } tick)
-                elapsedTick = new { tick.Ticked, tick.Restored };
-#endif
-            var bounds = tray.Bounds();
-            var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0);
-            if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
-            reported = true;
-            smokeTimer.Stop();
-            var report = new Dictionary<string, object?>
-            {
-                ["window"] = window.Title,
-                ["pages"] = AppDestination.All.Count,
-                ["navigationItems"] = window.NavigationItemCount(),
-                ["page"] = options.Page ?? "queue",
-                ["trayIconAdded"] = tray.IsAdded,
-                ["trayIconBounds"] = bounds is { } b ? new[] { b.Left, b.Top, b.Right, b.Bottom } : null,
-                ["overflowHintShown"] = window.OverflowHintVisible,
-                ["openPopups"] = popups,
-                ["queueStatusWord"] = monitor.Latest?.Queue.StatusWord,
-                ["jobs"] = monitor.Latest?.Jobs.Count,
-                ["renderedRows"] = window.RenderedJobRows(),
-                ["errorBarOpen"] = window.ErrorBarOpen(),
-                ["queueLoads"] = window.QueueLoads,
-                ["queueListening"] = window.QueueListening,
-                ["inPlaceUpdate"] = inPlace,
-                ["reorder"] = reorder,
-                ["elapsedTick"] = elapsedTick,
-                ["error"] = monitor.Error,
-            };
-            File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));
-        };
-        smokeTimer.Start();
     }
 }

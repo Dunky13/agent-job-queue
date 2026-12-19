@@ -1,0 +1,94 @@
+#if TEST_HOOKS
+using System.Text.Json;
+using AgentQueue.Core.Shell;
+using Microsoft.UI.Dispatching;
+
+namespace AgentQueue;
+
+// The launch check's side of the app: only a test-hook build has it. Once the first read has an outcome and the
+// shell has placed the icon, the app runs its proofs on the Queue page and writes what it saw to a report file
+// that scripts/test-windows-app.ps1 asserts. A release build has none of this.
+public partial class App
+{
+    private DispatcherQueueTimer? smokeTimer;
+    private bool reported, revisited, elapsedStarted;
+    private object? inPlace, reorder, elapsedTick;
+
+    private void StopSmokeReport() => smokeTimer?.Stop();
+
+    private void StartSmokeReport(DispatcherQueue queue)
+    {
+        var started = DateTime.UtcNow;
+        smokeTimer = queue.CreateTimer();
+        smokeTimer.Interval = TimeSpan.FromMilliseconds(250);
+        smokeTimer.Tick += (_, _) =>
+        {
+            if (reported || monitor is null || tray is null || window is null || monitor.IsReading || !monitor.HasOutcome) return;
+            if (options.Revisit && !revisited)
+            {
+                revisited = true;
+                window.Revisit();
+                return;
+            }
+            if (options.Revisit && (window.QueueLoads < 2 || !window.QueueListening)) return;
+            if (options.Revisit && !RunProofs()) return;
+            var bounds = tray.Bounds();
+            var popups = window.OpenPopups();
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0);
+            if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
+            reported = true;
+            smokeTimer.Stop();
+            var report = new Dictionary<string, object?>
+            {
+                ["window"] = window.Title,
+                ["pages"] = AppDestination.All.Count,
+                ["navigationItems"] = window.NavigationItemCount(),
+                ["page"] = options.Page ?? "queue",
+                ["trayIconAdded"] = tray.IsAdded,
+                ["trayIconBounds"] = bounds is { } b ? new[] { b.Left, b.Top, b.Right, b.Bottom } : null,
+                ["overflowHintShown"] = window.OverflowHintVisible,
+                ["openPopups"] = popups,
+                ["queueStatusWord"] = monitor.Latest?.Queue.StatusWord,
+                ["jobs"] = monitor.Latest?.Jobs.Count,
+                ["renderedRows"] = window.RenderedJobRows(),
+                ["errorBarOpen"] = window.ErrorBarOpen(),
+                ["queueLoads"] = window.QueueLoads,
+                ["queueListening"] = window.QueueListening,
+                ["inPlaceUpdate"] = inPlace,
+                ["reorder"] = reorder,
+                ["elapsedTick"] = elapsedTick,
+                ["error"] = monitor.Error,
+            };
+            File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));
+        };
+        smokeTimer.Start();
+    }
+
+    // Runs the proofs in order, one per timer tick where they need the real timers to run in between. True when all are done.
+    private bool RunProofs()
+    {
+        if (inPlace is null && window!.ProveInPlaceUpdate() is { } proof)
+        {
+            inPlace = new { proof.Acquired, proof.SameRows, proof.FocusKept, proof.Updated };
+            return false;
+        }
+        if (reorder is null && window!.ProveReorder() is { } moves)
+        {
+            reorder = new { moves.Swapped, moves.Promoted, moves.Removed, moves.Restored, moves.RowNames, moves.FocusKeptOnSwap, moves.FocusKeptOnPromote };
+            return false;
+        }
+        // The elapsed proof moves the clock and waits for the page's own one-second timer to act on it.
+        if (!elapsedStarted)
+        {
+            elapsedStarted = window!.StartElapsedProof();
+            return false;
+        }
+        if (elapsedTick is null)
+        {
+            if (window!.ElapsedProofResult() is { } tick) elapsedTick = new { tick.Ticked, tick.Restored, tick.Timer };
+            return false;
+        }
+        return true;
+    }
+}
+#endif
