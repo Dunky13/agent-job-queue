@@ -286,7 +286,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [debian:13, fedora:latest]
+        # Pinned by digest so the userland under test changes only by review. Bump with each Fedora release.
+        image:
+          - debian:13@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
+          - fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
         scope: [core-1, core-2, core-3, https]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -309,6 +312,20 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ runner.arch }}-linux-distro-${{ matrix.image }}-${{ matrix.scope }}-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-${{ runner.arch }}-linux-distro-${{ matrix.image }}-${{ matrix.scope }}-
+      # A registry stall must fail fast and by name instead of burning the job timeout.
+      - name: Pull ${{ matrix.image }}
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          for attempt in 1 2 3; do
+            echo "Pulling $IMAGE (attempt $attempt of 3)"
+            if timeout 180 docker pull "$IMAGE"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Could not pull $IMAGE after 3 attempts of 180 seconds each."
+          exit 1
       # The toolchain and the kernel are the runner's; the container supplies the distribution's libc and procps.
       - name: Go runtime partitions with race detection on ${{ matrix.image }}
         run: bash scripts/test-go-linux-container.sh '${{ matrix.image }}' '${{ matrix.scope }}'
