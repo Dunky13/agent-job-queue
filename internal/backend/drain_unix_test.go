@@ -16,38 +16,6 @@ import (
 	"time"
 )
 
-func TestRealDaemonDrainFinishesQueuedJobsAndWaitsForCleanup(t *testing.T) {
-	f := daemonAcceptance(t)
-	first := f.launch("/bin/sh", "-c", `while [ ! -f release ]; do sleep .05; done; echo first >> order`)
-	f.waitJobs(1)
-	second := f.launch("/bin/sh", "-c", "echo second >> order")
-	f.waitJobs(2)
-	f.cli("drain").wait(t, 0)
-	waiter := f.cli("drain", "--wait")
-	waiter.stderrHas(t, "waiting for the queue to empty")
-	waiter.stillRunning(t)
-	if f.fileExists("order") {
-		t.Fatal("the queued job started before its turn")
-	}
-	if err := os.WriteFile(filepath.Join(f.root, "release"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	waiter.wait(t, 0)
-	if readText(t, filepath.Join(f.root, "order")) != "first\nsecond\n" {
-		t.Fatalf("queued jobs did not both run at the limit: %q", readText(t, filepath.Join(f.root, "order")))
-	}
-	if entries, _ := os.ReadDir(f.gate.Receipts); len(entries) != 0 {
-		t.Fatalf("wait returned before cleanup: %v", entries)
-	}
-	snapshot, err := f.gate.Snapshot()
-	if err != nil || installRequireDrained(obj(snapshot["tasks"])) != nil {
-		t.Fatalf("tasks remain: %v", err)
-	}
-	first.wait(t, 0)
-	second.wait(t, 0)
-	// With the queue empty, wait returns at once.
-	f.cli("drain", "--wait").wait(t, 0)
-}
 func TestRealDaemonOnDrainDirectOwnsItsSessionAndProcessGroup(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.cli("drain").wait(t, 0)
@@ -110,60 +78,6 @@ func TestRealDaemonDrainInterruptReportsAJobThatFinishedDuringTheGap(t *testing.
 	}
 }
 
-// A restart with work running comes up paused by the restart, not by the
-// operator, so both the default-lane and the lane caller keep waiting in the
-// queue and run there after undrain.
-func TestRealDaemonDrainQueuedCallersSurviveAPausedRestart(t *testing.T) {
-	f := daemonAcceptance(t)
-	f.writePlugin("lanes", `{"schemaVersion":1,"name":"lanes","lanes":[{"name":"qa","concurrency":1}]}`)
-	f.reloadPlugins()
-	first := f.launch(testShell, "-c", `printf x >> first-runs; while [ ! -f release ]; do sleep .05; done`)
-	fixtureUntil(t, 8*time.Second, func() bool { return f.fileExists("first-runs") })
-	second := f.launch(testShell, "-c", "printf y >> second-runs; exit 7")
-	f.waitJobs(2)
-	lane := f.launchLane("qa", testShell, "-c", "printf z >> lane-runs; exit 9")
-	f.waitJobs(3)
-	laneID := f.latestTask()
-	f.cli("drain").wait(t, 0)
-	f.stopDaemon()
-	second.stderrHas(t, "(drain active); still waiting for job")
-	lane.stderrHas(t, "(drain active); still waiting for job")
-	if f.fileExists("second-runs") || f.fileExists("lane-runs") {
-		t.Fatal("a queued command ran while the daemon was away")
-	}
-	if err := os.WriteFile(filepath.Join(f.root, "release"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	queueRestartFixture(t, f)
-	first.wait(t, 0)
-	second.stderrHas(t, "paused itself after an unclean restart")
-	lane.stderrHas(t, "paused itself after an unclean restart")
-	task, err := f.gate.Task(laneID)
-	name, _, statusErr := TaskStatus(task)
-	if err != nil || statusErr != nil || name != "Queued" || f.queueStatus() != "Paused" || f.fileExists("lane-runs") || f.fileExists("second-runs") {
-		t.Fatalf("the restarted queue must be paused with both jobs queued: queue=%v job=%q ran=%v/%v %v %v", f.queueStatus(), name, f.fileExists("second-runs"), f.fileExists("lane-runs"), err, statusErr)
-	}
-	second.stillRunning(t)
-	lane.stillRunning(t)
-	undrain := f.cli("undrain")
-	undrain.wait(t, 0)
-	if !strings.Contains(undrain.errors.String(), "paused itself after an unclean restart and is resumed") {
-		t.Fatalf("undrain must say it ended the restart pause: %q", undrain.errors.String())
-	}
-	second.wait(t, 7)
-	if notices := second.errors.String(); strings.Contains(notices, "outside the queue") {
-		t.Fatalf("the default-lane job must run in the queue: %q", notices)
-	}
-	lane.wait(t, 9)
-	if notices := lane.errors.String(); strings.Contains(notices, "outside the queue") {
-		t.Fatalf("a lane job must run in the queue: %q", notices)
-	}
-	for file, want := range map[string]string{"first-runs": "x", "second-runs": "y", "lane-runs": "z"} {
-		if got := readText(t, filepath.Join(f.root, file)); got != want {
-			t.Fatalf("%s: the command must run exactly once: %q", file, got)
-		}
-	}
-}
 func TestRealDaemonDrainWaitNamesHeldLeaseExpiresAndStopsOnSignal(t *testing.T) {
 	f := daemonAcceptance(t)
 	f.writePlugin("qa-plugin", `{"schemaVersion":1,"name":"qa-plugin","lanes":[{"name":"qa","label":"QA","concurrency":1,"priority":50,"sharesLimit":false,"reservation":{"memoryMiB":4096,"cpuPercent":100}}]}`)

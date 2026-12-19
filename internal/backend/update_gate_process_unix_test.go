@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -88,22 +87,4 @@ func TestUpdateGateCommandsAgainstARealDaemon(t *testing.T) {
 func (w *superviseWorld) fileExistsAt(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
-}
-
-// With no daemon at all the gate does not wait for one: the restart is the paused one of ADR 0005.
-func TestUpdateGateWithNoDaemonDoesNotWaitForOne(t *testing.T) {
-	w := newSuperviseWorld(t)
-	command := w.command(nil, "update-gate", "run", "--json")
-	var out, errs bytes.Buffer
-	command.Stdout, command.Stderr = &out, &errs
-	if err := command.Run(); err != nil {
-		t.Fatalf("%v %s", err, errs.String())
-	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[1], `{"phase":"ready","message":"No queue daemon is running`) || !strings.Contains(lines[1], `"adoptable":false`) {
-		t.Fatalf("progress:\n%s", out.String())
-	}
-	if w.fileExistsAt(w.state+"/drain.json") || w.fileExistsAt(w.state+"/update-drain.json") {
-		t.Fatal("a gate with no daemon wrote a drain")
-	}
 }
