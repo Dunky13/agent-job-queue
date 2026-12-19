@@ -20,6 +20,21 @@ contents:
   - src: ./tree
     dst: /
     type: tree
+  # The licenses sit where each format expects them: Debian policy's copyright file, and the rpm's %license files.
+  - src: ./licenses/usr/share/licenses/agent-queue/LICENSE
+    dst: /usr/share/doc/agent-queue/copyright
+    packager: deb
+  - src: ./licenses/usr/share/licenses/agent-queue/THIRD-PARTY-NOTICES.md
+    dst: /usr/share/doc/agent-queue/THIRD-PARTY-NOTICES.md
+    packager: deb
+  - src: ./licenses/usr/share/licenses/agent-queue/LICENSE
+    dst: /usr/share/licenses/agent-queue/LICENSE
+    type: license
+    packager: rpm
+  - src: ./licenses/usr/share/licenses/agent-queue/THIRD-PARTY-NOTICES.md
+    dst: /usr/share/licenses/agent-queue/THIRD-PARTY-NOTICES.md
+    type: license
+    packager: rpm
 # The floors are the minimums ADR 0013 sets: GTK 4.14 and libadwaita 1.5 (Ubuntu 24.04).
 overrides:
   deb:

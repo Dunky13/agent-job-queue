@@ -1,7 +1,7 @@
 #!/bin/bash
 # Inside the container (scripts/test-linux-package.sh): install, launch, upgrade and remove the real package,
 # as its package manager does, with the app running as an unprivileged user under a virtual display.
-# Usage: test-linux-package-inner.sh deb|rpm|arch      Mounted: /dist (the build output), /out (the AUR files, arch only)
+# Usage: test-linux-package-inner.sh deb|rpm|arch      Mounted: /src (this checkout) and /dist (the build output)
 set -euo pipefail
 kind=$1
 build=$(sed -n 's/^BUILD=//p' /dist/build.env)
@@ -50,18 +50,23 @@ case $kind in
   arch)
     pacman -Syu --noconfirm --needed base-devel namcap xorg-server-xvfb xorg-xauth dbus procps-ng util-linux shadow >/dev/null ;;
 esac
-[[ $kind != arch ]] || licenses=/usr/share/licenses/agent-queue-bin
+licensefile=$licenses/LICENSE
+[[ $kind != arch ]] || { licenses=/usr/share/licenses/agent-queue-bin; licensefile=$licenses/LICENSE; }
+# Debian policy's copyright file lives in the package's doc directory.
+[[ $kind != deb ]] || { licenses=/usr/share/doc/agent-queue; licensefile=$licenses/copyright; }
 useradd -m -d "$home" -s /bin/bash "$user"
 uid=$(id -u "$user")
 # The daemon socket is at the fixed per-user path (ADR 0016); a login session has it, so the test makes it.
 install -d -m 0700 -o "$user" "/run/user/$uid"
 
+# The one file a glob names; a pull request build's version differs from a release's, so names are not rebuilt here.
+only() { [[ $# -eq 1 && -e $1 ]] || fail "expected exactly one package, got: $*"; printf '%s\n' "$1"; }
 package() { # install or upgrade to build $1; the next build is in packages-next
   local dir=/dist/packages
   [[ $1 == "$build" ]] || dir=/dist/packages-next
   case $kind in
-    deb) apt-get install -y -qq --no-install-recommends "$dir/agent-queue_${version}-$1_amd64.deb" >/dev/null ;;
-    rpm) dnf install -y -q "$dir/agent-queue-${version}-$1.x86_64.rpm" >/dev/null ;;
+    deb) apt-get install -y -qq --no-install-recommends "$(only "$dir"/agent-queue_*.deb)" >/dev/null ;;
+    rpm) dnf install -y -q "$(only "$dir"/agent-queue-*.rpm)" >/dev/null ;;
     arch) pacman -U --noconfirm "/build/$1/agent-queue-bin-${version}-$1-x86_64.pkg.tar.zst" >/dev/null ;;
   esac
 }
@@ -81,40 +86,52 @@ if [[ $kind == arch ]]; then
   # namcap errors fail the check; its warnings are shown.
   namcap "/build/$build/PKGBUILD" "/build/$build/"*.pkg.tar.zst | tee /tmp/namcap.log
   ! grep -E ' E: ' /tmp/namcap.log || fail 'namcap reported errors'
-  cp "/build/$build/PKGBUILD" "/build/$build/.SRCINFO" /out/
 fi
 
 step "Install build $build"
 package "$build"
 for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
   /usr/share/applications/io.went.AgentQueue.desktop /usr/share/metainfo/io.went.AgentQueue.metainfo.xml \
-  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png $licenses/LICENSE; do
+  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png $licensefile; do
   [[ -e $file ]] || fail "$file is missing after the install"
 done
 case $kind in
-  deb) grep -q 'libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)' < <(dpkg-deb -f "/dist/packages/agent-queue_${version}-${build}_amd64.deb" Depends) || fail 'the deb lost its GTK 4.14 and libadwaita 1.5 floors' ;;
-  rpm) grep -q 'libadwaita >= 1.5' < <(rpm -qp --requires "/dist/packages/agent-queue-${version}-${build}.x86_64.rpm") || fail 'the rpm lost its libadwaita 1.5 floor' ;;
+  deb) grep -q 'libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)' < <(dpkg-deb -f "$(only /dist/packages/*.deb)" Depends) || fail 'the deb lost its GTK 4.14 and libadwaita 1.5 floors' ;;
+  rpm)
+    requires=$(rpm -qp --requires "$(only /dist/packages/*.rpm)")
+    grep -q 'gtk4 >= 4.14' <<<"$requires" || fail 'the rpm lost its GTK 4.14 floor'
+    grep -q 'libadwaita >= 1.5' <<<"$requires" || fail 'the rpm lost its libadwaita 1.5 floor'
+    # The license is marked as one, not just placed.
+    grep -q "$licenses/LICENSE" < <(rpm -qL agent-queue) || fail 'the rpm does not mark LICENSE as a license file' ;;
 esac
 # The release agent-heavy is linked against libc dynamically (cgo), so the passwd lookup can reach SSSD and homed.
 grep -q 'libc\.so' < <(ldd /usr/bin/agent-heavy) || fail 'agent-heavy is not dynamically linked, so it was built without cgo'
 as_user agent-heavy version >/dev/null
 
-step 'Launch under a virtual display'
+launch_app() {
 if [[ $headless == weston ]]; then
-  as_user env XDG_RUNTIME_DIR="/run/user/$uid" weston --backend=headless --socket=aq-test >/tmp/weston.log 2>&1 &
-  until_true 'weston to open its socket' 30 test -S "/run/user/$uid/aq-test"
+  pgrep -u "$user" -x weston >/dev/null || {
+    as_user env XDG_RUNTIME_DIR="/run/user/$uid" weston --backend=headless --socket=aq-test >/tmp/weston.log 2>&1 &
+    until_true 'weston to open its socket' 30 test -S "/run/user/$uid/aq-test"
+  }
   as_user env XDG_RUNTIME_DIR="/run/user/$uid" GDK_BACKEND=wayland WAYLAND_DISPLAY=aq-test GSK_RENDERER=cairo GTK_A11Y=none dbus-run-session -- agent-queue >/tmp/app.log 2>&1 &
 else
   as_user env GSK_RENDERER=cairo GTK_A11Y=none dbus-run-session -- xvfb-run -a agent-queue >/tmp/app.log 2>&1 &
 fi
+}
 app_running() { pgrep -u "$user" -x agent-queue >/dev/null; }
 supervise_pid() { pgrep -u "$user" -f '/usr/bin/agent-heavy supervise' | head -n 1; }
 queue_up() { as_user agent-heavy status --json >/dev/null 2>&1; }
-until_true 'the app to start' 60 app_running
-until_true 'supervise to start' 60 supervise_pid
-until_true 'the queue to answer' 60 queue_up
-app=$(pgrep -u "$user" -x agent-queue | head -n 1)
-supervise=$(supervise_pid)
+started() {
+  until_true 'the app to start' 60 app_running
+  until_true 'supervise to start' 60 supervise_pid
+  until_true 'the queue to answer' 60 queue_up
+  app=$(pgrep -u "$user" -x agent-queue | head -n 1)
+  supervise=$(supervise_pid)
+}
+step 'Launch under a virtual display'
+launch_app
+started
 [[ $(ps -o ppid= -p "$supervise" | tr -d ' ') == "$app" ]] || fail 'supervise is not the app'"'"'s child'
 [[ -s $home/.local/state/agent-heavy/paths.json ]] || fail 'the first setup did not write the paths record'
 # Go's holder check accepts the app, supervise, helper chain from the packaged files.
@@ -130,11 +147,20 @@ kill -0 "$supervise" || fail 'the upgrade ended supervise'
 exe=$(runuser -u "$user" -- readlink "/proc/$supervise/exe") || fail "cannot read /proc/$supervise/exe"
 [[ $exe == '/usr/bin/agent-heavy (deleted)' ]] || fail "supervise $supervise runs [$exe], not [/usr/bin/agent-heavy (deleted)]"
 as_user agent-heavy setup >/dev/null || fail 'setup refused the chain after the files were replaced (deleted rule)'
+queue_up || fail 'the queue stopped answering after the upgrade'
 
 step 'Quit the app: every helper ends with it'
 kill -TERM "$app"
 none_left() { ! pgrep -u "$user" -f 'agent-(queue|heavy|remote)' >/dev/null; }
 until_true 'the app and every helper to end' 60 none_left
+
+step "Relaunch build $next"
+launch_app
+started
+[[ $(runuser -u "$user" -- readlink "/proc/$supervise/exe") == /usr/bin/agent-heavy ]] || fail 'the relaunched supervise does not run the new file'
+as_user agent-heavy setup >/dev/null || fail 'setup refused the relaunched chain'
+kill -TERM "$app"
+until_true 'the relaunched app and every helper to end' 60 none_left
 
 step 'Remove'
 case $kind in

@@ -16,7 +16,6 @@ case ${image%%@*} in
   archlinux:*) kind=arch ;;
   *) printf 'Unsupported image: %s\n' "$image" >&2; exit 2 ;;
 esac
-mkdir -p "$dist/aur"
 # --init keeps the test off PID 1. A systemd-less container has no login session: the script creates what one provides.
-docker run --rm --init -v "$root":/src:ro -v "$dist":/dist:ro -v "$dist/aur":/out \
+docker run --rm --init -v "$root":/src:ro -v "$dist":/dist:ro \
   "$image" bash -euo pipefail /src/scripts/test-linux-package-inner.sh "$kind"
