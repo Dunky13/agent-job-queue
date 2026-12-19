@@ -2,7 +2,7 @@
 //! attention state, so the app sends a notification when one appears (spec section 2).
 //! The words are Go's; this only decides when the state is new.
 
-use crate::model::Snapshot;
+use crate::model::{Mark, Snapshot};
 
 /// What the notification says.
 #[derive(Debug, PartialEq, Eq)]
@@ -15,7 +15,7 @@ pub struct Notice {
 /// The first reading never notifies: it only records what was already true.
 pub fn notice(previous: Option<&Snapshot>, next: &Snapshot) -> Option<Notice> {
     let previous = previous?;
-    let attention = next.queue.mark == "attention" && previous.queue.mark != "attention";
+    let attention = next.queue.mark == Mark::Attention && previous.queue.mark != Mark::Attention;
     let failed = next.queue.recent_failures > previous.queue.recent_failures;
     (attention || failed).then(|| Notice {
         title: "Agent Queue".into(),

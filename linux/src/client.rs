@@ -99,22 +99,24 @@ impl Client {
         }
     }
 
-    /// The `agent-heavy` next to this app, as the packages install both in `/usr/bin` (ADR 0016),
-    /// or else the first one on `PATH`.
+    /// The `agent-heavy` next to this app, where the packages install both (ADR 0016, `/usr/bin`). There
+    /// is no search of `PATH`: the holder check names the packaged paths, so another file is not ours.
+    /// A debug build, which only a developer or a test runs, also honors `AGENT_QUEUE_HEAVY`.
     pub fn locate() -> Result<Self, ClientError> {
+        let named = if cfg!(debug_assertions) {
+            std::env::var_os("AGENT_QUEUE_HEAVY").map(PathBuf::from)
+        } else {
+            None
+        };
         let beside = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("agent-heavy")));
-        let on_path = std::env::var_os("PATH")
+        named
             .into_iter()
-            .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-            .map(|dir| dir.join("agent-heavy"));
-        beside
-            .into_iter()
-            .chain(on_path)
+            .chain(beside)
             .find(|candidate| candidate.is_file())
             .map(Self::new)
-            .ok_or_else(|| ClientError::Unavailable("agent-heavy is not installed. Install Agent Queue again with your package manager.".into()))
+            .ok_or_else(|| ClientError::Unavailable("agent-heavy is not installed next to Agent Queue. Install Agent Queue again with your package manager.".into()))
     }
 
     pub fn executable(&self) -> &Path {

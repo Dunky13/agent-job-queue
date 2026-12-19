@@ -13,17 +13,18 @@
 //! * **Commands.** One JSON object per line on standard input.
 
 use crate::buildinfo::{self, Pinned};
-use crate::client::Client;
+use crate::client::{Client, ClientError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
 /// The descriptor `supervise` reads its lifeline from, and the variable that names it.
@@ -92,7 +93,7 @@ pub enum Line {
     Error {
         message: String,
     },
-    Stopped,
+    Stopped {},
 }
 
 /// Parses one status line, refusing anything the protocol does not define.
@@ -123,7 +124,7 @@ impl State {
                 self.startup = Some((*state, message.clone().unwrap_or_default()))
             }
             Line::Error { message } => self.last_error = Some(message.clone()),
-            Line::Stopped => self.stopped = true,
+            Line::Stopped {} => self.stopped = true,
         }
     }
 
@@ -182,6 +183,53 @@ impl Control {
     }
 }
 
+/// The longest status line read; the Mac caps it at 64 KiB too.
+const LINE_LIMIT: usize = 65_536;
+
+/// The Mac's sentences for the app's own startup failures (`AgentSupervisor.swift`), without paths.
+pub const UNREADABLE_BUILD: &str =
+    "The build of the helpers on disk cannot be read, so they were not started. Trying again.";
+pub const STOPPED_UNEXPECTEDLY: &str =
+    "Agent Queue's helpers stopped unexpectedly. Restarting them.";
+
+pub fn changed_build(on_disk: u32, own: u32) -> String {
+    format!(
+        "The helpers on disk are build {on_disk} but this app is build {own}. Quit and reopen Agent Queue so the update can finish."
+    )
+}
+
+fn could_not_start(error: &std::io::Error) -> String {
+    format!(
+        "Agent Queue could not start its helpers (error {}).",
+        error.raw_os_error().unwrap_or(libc::EIO)
+    )
+}
+
+/// What the build check before a launch decides (ADR 0014, decision 8).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gate {
+    Launch,
+    /// The build on disk could not be read right now: try again at the throttle's pace.
+    Unreadable,
+    /// An update replaced the files: never launch; Quit and reopen, or Retry, tries again.
+    Changed {
+        on_disk: u32,
+        own: u32,
+    },
+}
+
+impl Gate {
+    pub fn of(own: u32, on_disk: Result<u32, ClientError>) -> Self {
+        match on_disk {
+            Err(_) => Gate::Unreadable,
+            Ok(on_disk) if buildinfo::compare(own, on_disk) == Pinned::Changed => {
+                Gate::Changed { on_disk, own }
+            }
+            Ok(_) => Gate::Launch,
+        }
+    }
+}
+
 /// A running `agent-heavy supervise` and the app's end of its lifeline.
 pub struct Supervise {
     child: Option<Child>,
@@ -191,23 +239,14 @@ pub struct Supervise {
 }
 
 impl Supervise {
-    /// Checks the build, then starts `supervise` with the lifeline. Status lines arrive on the
-    /// returned channel, already decoded; a line that does not decode arrives as an error string.
-    /// `env` adds variables for the child, such as a private state directory in tests.
-    pub fn start(
+    /// Starts `supervise` with the lifeline and returns its status channel. The build check is the
+    /// caller's (`Gate`), before every attempt. `env` adds variables for the child, such as a private
+    /// state directory in tests.
+    pub fn spawn(
         client: &Client,
         env: &[(String, String)],
-    ) -> Result<(Self, async_channel::Receiver<Result<Line, String>>), SupervisorError> {
-        let on_disk = client
-            .build_on_disk()
-            .map_err(|e| SupervisorError(format!("Cannot check the installed build: {e}")))?;
-        if buildinfo::compare(buildinfo::embedded(), on_disk) == Pinned::Changed {
-            return Err(SupervisorError(
-                "Agent Queue was updated. Restart to finish the update.".into(),
-            ));
-        }
-        let (read, write) = lifeline_pipe()
-            .map_err(|e| SupervisorError(format!("Cannot create the lifeline: {e}")))?;
+    ) -> std::io::Result<(Self, ChildStdout)> {
+        let (read, write) = lifeline_pipe()?;
         let read_fd = std::os::fd::AsRawFd::as_raw_fd(&read);
         let mut command = Command::new(client.executable());
         command
@@ -234,39 +273,20 @@ impl Supervise {
                 Ok(())
             });
         }
-        let mut child = command.spawn().map_err(|e| {
-            SupervisorError(format!(
-                "Could not start {} supervise: {e}",
-                client.executable().display()
-            ))
-        })?;
+        let mut child = command.spawn()?;
         drop(read);
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| SupervisorError("supervise has no status channel".into()))?;
+            .ok_or_else(|| std::io::Error::other("supervise has no status channel"))?;
         let commands = child.stdin.take();
-        let (sender, receiver) = async_channel::unbounded();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let item = match line {
-                    Ok(text) => decode_line(&text),
-                    Err(e) => Err(format!(
-                        "The helper supervisor's status channel failed: {e}"
-                    )),
-                };
-                if sender.send_blocking(item).is_err() {
-                    break;
-                }
-            }
-        });
         Ok((
             Self {
                 child: Some(child),
                 commands,
                 lifeline: Some(write),
             },
-            receiver,
+            stdout,
         ))
     }
 
@@ -282,6 +302,19 @@ impl Supervise {
         writeln!(pipe, "{}", control.encode())
             .and_then(|()| pipe.flush())
             .map_err(|e| SupervisorError(format!("Could not send {control:?}: {e}")))
+    }
+
+    /// Closes only the lifeline, as a crash or a SIGKILL of the app does, leaving the command channel
+    /// open so that nothing but the lifeline can be what stops `supervise`.
+    pub fn close_lifeline(&mut self) {
+        self.lifeline = None;
+    }
+
+    /// Waits for `supervise` to exit, which also reaps it, and says whether it did within `limit`.
+    pub fn wait_exit(&mut self, limit: Duration) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.wait_timeout(limit), Ok(Some(_))))
     }
 
     /// Quit: asks for the graceful stop, waits for it, and ends the child if it does not finish.
@@ -325,6 +358,284 @@ fn lifeline_pipe() -> std::io::Result<(OwnedFd, File)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
 }
 
+/// Reads one status line of at most `LINE_LIMIT` bytes. A longer line is discarded through its newline
+/// and reported, so one hostile line neither fills memory nor ends the channel.
+pub fn read_line(reader: &mut impl BufRead) -> std::io::Result<Option<Result<String, String>>> {
+    let mut buffer = Vec::new();
+    if reader
+        .by_ref()
+        .take(LINE_LIMIT as u64 + 1)
+        .read_until(b'\n', &mut buffer)?
+        == 0
+    {
+        return Ok(None);
+    }
+    if buffer.last() != Some(&b'\n') && buffer.len() > LINE_LIMIT {
+        let mut skipped = Vec::new();
+        loop {
+            skipped.clear();
+            let count = reader.by_ref().take(8192).read_until(b'\n', &mut skipped)?;
+            if count == 0 || skipped.last() == Some(&b'\n') {
+                break;
+            }
+        }
+        return Ok(Some(Err(format!(
+            "The helper supervisor sent a status line over {} KiB.",
+            LINE_LIMIT / 1024
+        ))));
+    }
+    if buffer.last() == Some(&b'\n') {
+        buffer.pop();
+    }
+    Ok(Some(String::from_utf8(buffer).map_err(|_| {
+        "The helper supervisor sent a status line that is not UTF-8.".to_string()
+    })))
+}
+
+// ---- The manager: starts supervise, relaunches it, and keeps the app's view of it. ----
+
+#[derive(Clone)]
+pub struct Settings {
+    pub client: Client,
+    pub env: Vec<(String, String)>,
+    /// The least time between two starts of `supervise`, as the Mac's ten seconds.
+    pub throttle: Duration,
+    pub own_build: u32,
+}
+
+/// What the tray and the window show of the supervisor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct View {
+    pub status: Option<String>,
+    pub can_retry: bool,
+    pub can_stop_waiting: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    View(View),
+    /// An `error` line: a command `supervise` refused.
+    Error(String),
+    /// Quit finished: helpers are stopped and nothing will launch again.
+    Stopped,
+}
+
+enum Msg {
+    Control(Control),
+    Quit,
+    Line(u64, Result<Line, String>),
+    Exited(u64),
+}
+
+#[derive(Clone)]
+pub struct Handle(mpsc::Sender<Msg>);
+
+impl Handle {
+    pub fn retry(&self) {
+        let _ = self.0.send(Msg::Control(Control::Retry));
+    }
+    pub fn stop_waiting(&self) {
+        let _ = self.0.send(Msg::Control(Control::StopWaiting));
+    }
+    pub fn phone_access(&self, enabled: bool) {
+        let _ = self.0.send(Msg::Control(Control::PhoneAccess(enabled)));
+    }
+    /// Stops the helpers and ends the manager; `Update::Stopped` follows. Nothing launches after it.
+    pub fn quit(&self) {
+        let _ = self.0.send(Msg::Quit);
+    }
+}
+
+struct Manager {
+    settings: Settings,
+    updates: async_channel::Sender<Update>,
+    inbox: mpsc::Receiver<Msg>,
+    outbox: mpsc::Sender<Msg>,
+    running: Option<Supervise>,
+    generation: u64,
+    last_start: Option<Instant>,
+    /// When the next launch is due; None while one runs or none is wanted.
+    due: Option<Instant>,
+    wanted: bool,
+    /// An app-side failure (build, spawn, unexpected exit); it outranks the status channel's startup line.
+    failure: Option<String>,
+    state: State,
+    last_view: Option<View>,
+}
+
+/// Starts the manager on its own thread. Every blocking step (the build check, reading the status
+/// channel, the graceful stop) happens there, so the window's main loop never waits on one.
+pub fn start(settings: Settings, updates: async_channel::Sender<Update>) -> Handle {
+    let (outbox, inbox) = mpsc::channel();
+    let handle = Handle(outbox.clone());
+    let mut manager = Manager {
+        settings,
+        updates,
+        inbox,
+        outbox,
+        running: None,
+        generation: 0,
+        last_start: None,
+        due: Some(Instant::now()),
+        wanted: true,
+        failure: None,
+        state: State::default(),
+        last_view: None,
+    };
+    thread::spawn(move || manager.run());
+    handle
+}
+
+impl Manager {
+    fn run(&mut self) {
+        loop {
+            let message = match self.due.filter(|_| self.running.is_none() && self.wanted) {
+                Some(due) => match self
+                    .inbox
+                    .recv_timeout(due.saturating_duration_since(Instant::now()))
+                {
+                    Ok(message) => Some(message),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                },
+                None => match self.inbox.recv() {
+                    Ok(message) => Some(message),
+                    Err(_) => break,
+                },
+            };
+            match message {
+                None => self.attempt(),
+                Some(Msg::Quit) => {
+                    self.wanted = false;
+                    self.due = None;
+                    if let Some(running) = self.running.take() {
+                        running.stop();
+                    }
+                    let _ = self.updates.send_blocking(Update::Stopped);
+                    return;
+                }
+                Some(Msg::Control(control)) => self.control(control),
+                Some(Msg::Line(generation, line)) if generation == self.generation => {
+                    self.line(line)
+                }
+                Some(Msg::Exited(generation)) if generation == self.generation => self.exited(),
+                Some(_) => {}
+            }
+        }
+        // The app's side of the channel is gone: dropping `running` closes the lifeline.
+    }
+
+    fn control(&mut self, control: Control) {
+        if let Some(running) = self.running.as_mut() {
+            if let Err(error) = running.send(control) {
+                eprintln!("agent-queue: {error}");
+            }
+        } else if control == Control::Retry {
+            // An app-side failure has no `supervise` to ask: Retry tries the launch now.
+            self.wanted = true;
+            self.due = Some(Instant::now());
+        }
+    }
+
+    fn line(&mut self, line: Result<Line, String>) {
+        match line {
+            Ok(Line::Error { message }) => {
+                eprintln!("agent-queue: the helper supervisor refused a command: {message}");
+                let _ = self.updates.send_blocking(Update::Error(message));
+            }
+            Ok(line) => {
+                self.state.apply(&line);
+                self.publish();
+            }
+            Err(text) => {
+                eprintln!("agent-queue: {text}");
+                let _ = self.updates.send_blocking(Update::Error(text));
+            }
+        }
+    }
+
+    fn exited(&mut self) {
+        // Dropping reaps the child. Its helpers ended with it, so it is relaunched after the throttle,
+        // measured from its own start.
+        self.running = None;
+        self.state = State::default();
+        if self.wanted {
+            self.failure = Some(STOPPED_UNEXPECTEDLY.to_string());
+            self.schedule();
+        }
+        self.publish();
+    }
+
+    /// The next launch is due a throttle after the previous start.
+    fn schedule(&mut self) {
+        self.due = Some(
+            self.last_start
+                .map_or_else(Instant::now, |start| start + self.settings.throttle),
+        );
+    }
+
+    fn attempt(&mut self) {
+        self.due = None;
+        // The pin runs before every attempt, the first start and every relaunch.
+        match Gate::of(
+            self.settings.own_build,
+            self.settings.client.build_on_disk(),
+        ) {
+            Gate::Unreadable => {
+                self.last_start = Some(Instant::now());
+                self.failure = Some(UNREADABLE_BUILD.to_string());
+                self.schedule();
+            }
+            Gate::Changed { on_disk, own } => {
+                // A real mismatch waits for the update to finish: Retry, or the next launch, tries again.
+                self.wanted = false;
+                self.failure = Some(changed_build(on_disk, own));
+            }
+            Gate::Launch => self.launch(),
+        }
+        self.publish();
+    }
+
+    fn launch(&mut self) {
+        self.last_start = Some(Instant::now());
+        match Supervise::spawn(&self.settings.client, &self.settings.env) {
+            Err(error) => {
+                self.failure = Some(could_not_start(&error));
+                self.schedule();
+            }
+            Ok((supervise, stdout)) => {
+                self.generation += 1;
+                self.failure = None;
+                self.state = State::default();
+                self.running = Some(supervise);
+                let (generation, outbox) = (self.generation, self.outbox.clone());
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(stdout);
+                    while let Ok(Some(text)) = read_line(&mut reader) {
+                        let line = text.and_then(|text| decode_line(&text));
+                        if outbox.send(Msg::Line(generation, line)).is_err() {
+                            return;
+                        }
+                    }
+                    let _ = outbox.send(Msg::Exited(generation));
+                });
+            }
+        }
+    }
+
+    fn publish(&mut self) {
+        let view = View {
+            status: self.failure.clone().or_else(|| self.state.status_line()),
+            can_retry: self.failure.is_some() || self.state.failed(),
+            can_stop_waiting: self.failure.is_none() && self.state.stopping(),
+        };
+        if self.last_view.as_ref() != Some(&view) {
+            self.last_view = Some(view.clone());
+            let _ = self.updates.send_blocking(Update::View(view));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,13 +652,17 @@ mod tests {
                 reason: None
             }
         );
-        assert_eq!(decode_line(r#"{"type":"stopped"}"#).unwrap(), Line::Stopped);
+        assert_eq!(
+            decode_line(r#"{"type":"stopped"}"#).unwrap(),
+            Line::Stopped {}
+        );
         assert!(decode_line(r#"{"type":"startup","state":"failed","message":"x"}"#).is_ok());
         for bad in [
             r#"{"type":"helper","helper":"queue","phase":"running","surprise":1}"#,
             r#"{"type":"helper","helper":"nobody","phase":"running"}"#,
             r#"{"type":"helper","helper":"queue","phase":"napping"}"#,
             r#"{"type":"unknown"}"#,
+            r#"{"type":"stopped","extra":1}"#,
             "not json",
         ] {
             assert!(decode_line(bad).is_err(), "{bad}");
@@ -390,5 +705,48 @@ mod tests {
             r#"{"command":"phone-access","enabled":true}"#
         );
         assert_eq!(Control::Stop.encode(), r#"{"command":"stop"}"#);
+    }
+
+    #[test]
+    fn the_build_gate_decides_before_every_launch() {
+        let unreadable = || Err(ClientError::Contract("x".into()));
+        assert_eq!(Gate::of(7, Ok(7)), Gate::Launch);
+        assert_eq!(
+            Gate::of(0, Ok(9)),
+            Gate::Launch,
+            "an untracked app never compares"
+        );
+        assert_eq!(Gate::of(7, Ok(8)), Gate::Changed { on_disk: 8, own: 7 });
+        assert_eq!(Gate::of(7, unreadable()), Gate::Unreadable);
+    }
+
+    #[test]
+    fn startup_sentences_are_the_macs_and_name_no_path() {
+        for text in [
+            UNREADABLE_BUILD,
+            STOPPED_UNEXPECTEDLY,
+            &changed_build(8, 7),
+            &could_not_start(&std::io::Error::from_raw_os_error(2)),
+        ] {
+            assert!(!text.contains('/'), "{text}");
+        }
+        assert_eq!(
+            could_not_start(&std::io::Error::from_raw_os_error(2)),
+            "Agent Queue could not start its helpers (error 2)."
+        );
+    }
+
+    #[test]
+    fn a_status_line_over_the_limit_is_discarded_and_the_next_one_still_reads() {
+        let mut input = Vec::new();
+        input.extend(std::iter::repeat_n(b'x', LINE_LIMIT + 10));
+        input.extend(b"\n{\"type\":\"stopped\"}\n");
+        let mut reader = std::io::Cursor::new(input);
+        assert!(read_line(&mut reader).unwrap().unwrap().is_err());
+        assert_eq!(
+            read_line(&mut reader).unwrap().unwrap().unwrap(),
+            r#"{"type":"stopped"}"#
+        );
+        assert!(read_line(&mut reader).unwrap().is_none());
     }
 }

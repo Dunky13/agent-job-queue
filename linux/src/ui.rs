@@ -2,14 +2,18 @@
 //! page renders Go's status as it is; the other pages are placeholders in `AdwPreferencesPage`s.
 //! Click rule (ADR 0008): actions are trailing buttons; each one's visibility, state and
 //! confirmation text come from Go's action state.
+//!
+//! Refreshing is single-flight and updates rows in place by job id, so a read that lands while a
+//! row has focus never replaces the row, and a screen reader keeps its place.
 
 use crate::client::{Client, ClientError, parse_status};
-use crate::model::{Job, Snapshot};
+use crate::model::{Job, List, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
 use crate::style;
 use adw::prelude::*;
 use gtk::glib;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Where status comes from: the real controller, or a recorded reading for screenshots and tests.
@@ -34,6 +38,33 @@ pub type ReadingHook = Box<dyn Fn(Option<&Snapshot>, &Snapshot)>;
 /// A confirmation's title, body, decline and accept words, all Go's.
 type Confirmation = (String, String, String, String);
 
+/// The four row actions, in the order the Mac lists them: command, visible label, accessible label.
+const ROW_ACTIONS: [(&str, &str, &str); 4] = [
+    ("next", "Run next", "Run job {} next"),
+    ("last", "Move to end", "Move job {} to end"),
+    ("start", "Start now", "Start job {} now"),
+    ("cancel", "Cancel", "Cancel job {}"),
+];
+
+const GROUPS: [(List, &str, &str); 3] = [
+    (List::Running, "Running", ""),
+    (List::Waiting, "Waiting", "In start order"),
+    (List::Finished, "Finished", "Newest first"),
+];
+
+struct ActionButton {
+    button: gtk::Button,
+    enabled: Cell<bool>,
+    confirm: RefCell<Option<Confirmation>>,
+}
+
+struct JobRow {
+    row: adw::ActionRow,
+    word: gtk::Label,
+    tone: Cell<Tone>,
+    actions: Vec<ActionButton>,
+}
+
 pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
@@ -41,9 +72,24 @@ pub struct Shell {
     stack: gtk::Stack,
     content: adw::NavigationPage,
     toasts: adw::ToastOverlay,
-    queue_box: gtk::Box,
+    banner: adw::Banner,
+    summary: gtk::Box,
+    word: gtk::Label,
+    counts: gtk::Label,
+    groups: Vec<adw::PreferencesGroup>,
+    error_page: adw::StatusPage,
+    error_banner: adw::Banner,
+    rows: RefCell<HashMap<i64, JobRow>>,
+    orders: RefCell<Vec<Vec<i64>>>,
     source: Source,
     last: RefCell<Option<Snapshot>>,
+    refreshing: Cell<bool>,
+    refresh_again: Cell<bool>,
+    reads: Cell<u32>,
+    /// A job action is in flight: every action is off until it ends.
+    busy: Cell<bool>,
+    /// The last read failed: the rows shown are the last received, and their actions are off.
+    offline: Cell<bool>,
     /// Told of each reading with the one before it: the tray and the notifications follow it.
     pub on_reading: RefCell<Option<ReadingHook>>,
 }
@@ -62,6 +108,18 @@ impl Shell {
             sidebar.append(&page_row(page));
         }
         let sidebar_bar = adw::HeaderBar::new();
+        // The only visible Quit in background mode, where there is no tray.
+        let menu = gtk::gio::Menu::new();
+        menu.append(Some("Settings…"), Some("app.settings"));
+        menu.append(Some("Quit"), Some("app.quit"));
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .menu_model(&menu)
+            .primary(true)
+            .tooltip_text("Main menu")
+            .build();
+        menu_button.update_property(&[gtk::accessible::Property::Label("Main menu")]);
+        sidebar_bar.pack_end(&menu_button);
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_top_bar(&sidebar_bar);
         sidebar_view.set_content(Some(
@@ -75,7 +133,6 @@ impl Shell {
             .child(&sidebar_view)
             .build();
 
-        let stack = gtk::Stack::new();
         let queue_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)
@@ -84,6 +141,41 @@ impl Shell {
             .margin_start(12)
             .margin_end(12)
             .build();
+        let banner = adw::Banner::new("");
+        let word = gtk::Label::builder().css_classes(["title-3"]).build();
+        let counts = gtk::Label::builder()
+            .css_classes([style::tone_class(Tone::Neutral)])
+            .build();
+        let summary = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .visible(false)
+            .build();
+        summary.append(&word);
+        summary.append(&counts);
+        let error_page = adw::StatusPage::builder()
+            .icon_name("network-offline-symbolic")
+            .title("Cannot load the queue")
+            .description("Use Refresh to reconnect to agent-heavy.")
+            .visible(false)
+            .build();
+        let error_banner = adw::Banner::new("");
+        queue_box.append(&banner);
+        queue_box.append(&error_banner);
+        queue_box.append(&summary);
+        queue_box.append(&error_page);
+        let groups: Vec<adw::PreferencesGroup> = GROUPS
+            .iter()
+            .map(|(_, title, note)| {
+                let group = adw::PreferencesGroup::builder()
+                    .title(*title)
+                    .description(*note)
+                    .visible(false)
+                    .build();
+                queue_box.append(&group);
+                group
+            })
+            .collect();
         let queue_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(
@@ -93,6 +185,7 @@ impl Shell {
                     .build(),
             )
             .build();
+        let stack = gtk::Stack::new();
         stack.add_named(&queue_scroll, Some(Page::Queue.title()));
         for page in Page::all().filter(|page| *page != Page::Queue) {
             stack.add_named(&placeholder(page), Some(page.title()));
@@ -147,9 +240,22 @@ impl Shell {
             stack,
             content,
             toasts,
-            queue_box,
+            banner,
+            summary,
+            word,
+            counts,
+            groups,
+            error_page,
+            error_banner,
+            rows: RefCell::default(),
+            orders: RefCell::new(vec![Vec::new(); GROUPS.len()]),
             source,
             last: RefCell::new(None),
+            refreshing: Cell::new(false),
+            refresh_again: Cell::new(false),
+            reads: Cell::new(0),
+            busy: Cell::new(false),
+            offline: Cell::new(false),
             on_reading: RefCell::new(None),
         });
         let weak = Rc::downgrade(&shell);
@@ -194,8 +300,24 @@ impl Shell {
         self.last.borrow()
     }
 
-    /// Reads status off the main thread and renders it.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing.get()
+    }
+
+    /// How many status reads this window has started; a test reads it to see reads coalesce.
+    pub fn reads_started(&self) -> u32 {
+        self.reads.get()
+    }
+
+    /// Reads status off the main thread and renders it. Only one read is ever in flight: a request
+    /// that arrives meanwhile is remembered and served by one more read when the first ends, so
+    /// readings render in the order they were taken.
     pub fn refresh(self: &Rc<Self>) {
+        if self.refreshing.replace(true) {
+            self.refresh_again.set(true);
+            return;
+        }
+        self.reads.set(self.reads.get() + 1);
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || source.read()).await;
@@ -204,55 +326,69 @@ impl Shell {
                 Ok(Err(error)) => shell.render_error(&error.to_string()),
                 Err(_) => shell.render_error("The status reader stopped unexpectedly."),
             }
+            shell.refreshing.set(false);
+            if shell.refresh_again.replace(false) {
+                shell.refresh();
+            }
         });
     }
 
-    /// Renders one reading.
+    /// Renders one reading in place: rows are reused by job id, so focus survives.
     pub fn render(self: &Rc<Self>, snapshot: Snapshot) {
-        clear(&self.queue_box);
+        self.offline.set(false);
+        self.error_banner.set_revealed(false);
+        self.error_page.set_visible(false);
         let queue = &snapshot.queue;
-        if let Some(text) = queue.paused_text.as_deref() {
-            let banner = adw::Banner::new(text);
-            banner.set_revealed(true);
-            self.queue_box.append(&banner);
+        match queue.paused_text.as_deref() {
+            Some(text) => {
+                self.banner.set_title(text);
+                self.banner.set_revealed(true);
+            }
+            None => self.banner.set_revealed(false),
         }
-        let summary = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
-            .build();
-        let word = gtk::Label::builder()
-            .label(&queue.status_word)
-            .css_classes(["title-3".to_string(), style::tone_class(&queue.tone)])
-            .build();
-        let counts = gtk::Label::builder()
-            .label(&queue.active_text)
-            .css_classes(["dim-label"])
-            .build();
-        summary.append(&word);
-        summary.append(&counts);
-        self.queue_box.append(&summary);
-        for (list, title, note) in [
-            ("running", "Running", ""),
-            ("waiting", "Waiting", "In start order"),
-            ("finished", "Finished", "Newest first"),
-        ] {
-            let jobs: Vec<&Job> = snapshot
-                .jobs
+        self.summary.set_visible(true);
+        set_tone(&self.word, None, queue.tone);
+        self.word.set_label(&queue.status_word);
+        self.counts.set_label(&queue.active_text);
+        let mut rows = self.rows.borrow_mut();
+        let mut orders = self.orders.borrow_mut();
+        for (index, (list, _, _)) in GROUPS.iter().enumerate() {
+            let group = &self.groups[index];
+            let jobs: Vec<&Job> = snapshot.jobs.iter().filter(|j| j.list == *list).collect();
+            let wanted: Vec<i64> = jobs.iter().map(|job| job.id).collect();
+            // Rows that left this list go; the rest keep their widgets.
+            for id in orders[index].iter().filter(|id| !wanted.contains(id)) {
+                if let Some(gone) = rows.remove(id) {
+                    group.remove(&gone.row);
+                }
+            }
+            let kept: Vec<i64> = orders[index]
                 .iter()
-                .filter(|job| job.list == list)
+                .copied()
+                .filter(|id| wanted.contains(id))
                 .collect();
-            if jobs.is_empty() {
-                continue;
+            // New jobs at the end keep every existing widget where it is; a reorder rebuilds the list.
+            let in_order = wanted.starts_with(&kept);
+            if !in_order {
+                for id in &kept {
+                    if let Some(row) = rows.get(id) {
+                        group.remove(&row.row);
+                    }
+                }
             }
-            let group = adw::PreferencesGroup::builder()
-                .title(title)
-                .description(note)
-                .build();
-            for job in jobs {
-                group.add(&self.job_row(job));
+            let present: Vec<i64> = if in_order { kept } else { Vec::new() };
+            for job in &jobs {
+                let row = rows.entry(job.id).or_insert_with(|| self.new_row(job));
+                self.update_row(row, job);
+                if !present.contains(&job.id) {
+                    group.add(&row.row);
+                }
             }
-            self.queue_box.append(&group);
+            orders[index] = wanted;
+            group.set_visible(!jobs.is_empty());
         }
+        drop((rows, orders));
+        self.apply_sensitivity();
         if let Some(hook) = self.on_reading.borrow().as_ref() {
             hook(self.last.borrow().as_ref(), &snapshot);
         }
@@ -260,71 +396,116 @@ impl Shell {
     }
 
     fn render_error(&self, message: &str) {
-        clear(&self.queue_box);
-        let status = adw::StatusPage::builder()
-            .icon_name("network-offline-symbolic")
-            .title("Cannot load the queue")
-            .description("Use Refresh to reconnect to agent-heavy.")
-            .build();
-        self.queue_box.append(&status);
-        let banner = adw::Banner::new(message);
-        banner.set_revealed(true);
-        self.queue_box.append(&banner);
+        if self.last.borrow().is_some() {
+            // The rows stay as last received, with their actions off, as on the Mac.
+            self.offline.set(true);
+            self.error_banner.set_title(&format!(
+                "{message} Showing the last received queue. Actions are disabled."
+            ));
+            self.error_banner.set_revealed(true);
+            self.apply_sensitivity();
+            return;
+        }
+        self.error_page.set_visible(true);
+        self.error_banner.set_title(message);
+        self.error_banner.set_revealed(true);
     }
 
-    fn job_row(self: &Rc<Self>, job: &Job) -> adw::ActionRow {
+    fn new_row(self: &Rc<Self>, job: &Job) -> JobRow {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title_lines(0)
+            .build();
+        let word = gtk::Label::builder().valign(gtk::Align::Center).build();
+        row.add_suffix(&word);
+        let mut actions = Vec::new();
+        for (command, label, spoken) in ROW_ACTIONS {
+            let button = gtk::Button::builder()
+                .label(label)
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            button.update_property(&[gtk::accessible::Property::Label(
+                &spoken.replace("{}", &job.id.to_string()),
+            )]);
+            let entry = ActionButton {
+                button: button.clone(),
+                enabled: Cell::new(false),
+                confirm: RefCell::new(None),
+            };
+            let (weak, id) = (Rc::downgrade(self), job.id);
+            button.connect_clicked(move |button| {
+                let Some(shell) = weak.upgrade() else { return };
+                let confirm = shell
+                    .rows
+                    .borrow()
+                    .get(&id)
+                    .and_then(|row| {
+                        row.actions
+                            .iter()
+                            .find(|a| &a.button == button)
+                            .map(|a| a.confirm.borrow().clone())
+                    })
+                    .flatten();
+                shell.act(button, command, id, confirm, command == "cancel");
+            });
+            row.add_suffix(&button);
+            actions.push(entry);
+        }
+        JobRow {
+            row,
+            word,
+            tone: Cell::new(Tone::Neutral),
+            actions,
+        }
+    }
+
+    fn update_row(&self, row: &JobRow, job: &Job) {
         let tags: Vec<&str> = job.tags.iter().map(|tag| tag.text.as_str()).collect();
         let detail = if job.wait_detail.is_empty() {
             tags.join(" · ")
         } else {
             format!("{} · {}", job.wait_detail, tags.join(" · "))
         };
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&job.title))
-            .subtitle(glib::markup_escape_text(&detail))
-            .build();
-        let word = gtk::Label::builder()
-            .label(&job.status_word)
-            .valign(gtk::Align::Center)
-            .css_classes([style::tone_class(&job.tone)])
-            .build();
-        row.add_suffix(&word);
-        for (command, label, action) in [
-            ("next", "Run next", &job.actions.next),
-            ("last", "Move to end", &job.actions.last),
-            ("start", "Start now", &job.actions.start),
-            ("cancel", "Cancel", &job.actions.cancel),
-        ] {
-            if !action.visible {
-                continue;
-            }
-            let button = gtk::Button::builder()
-                .label(label)
-                .valign(gtk::Align::Center)
-                .css_classes(["flat"])
-                .sensitive(action.enabled)
-                .build();
-            if let Some(reason) = action.reason.as_deref().filter(|reason| !reason.is_empty()) {
-                button.set_tooltip_text(Some(reason));
-            }
-            let (shell, id, confirm) = (
-                Rc::clone(self),
-                job.id,
-                action.confirm.as_ref().map(|c| {
-                    (
-                        c.title.clone(),
-                        c.body.clone(),
-                        c.decline.clone(),
-                        c.action.clone(),
-                    )
-                }),
-            );
-            button.connect_clicked(move |button| {
-                shell.act(button, command, id, confirm.clone(), command == "cancel")
+        row.row.set_title(&job.title);
+        row.row.set_subtitle(&detail);
+        set_tone(&row.word, Some(row.tone.replace(job.tone)), job.tone);
+        row.word.set_label(&job.status_word);
+        let states = [
+            &job.actions.next,
+            &job.actions.last,
+            &job.actions.start,
+            &job.actions.cancel,
+        ];
+        for (entry, action) in row.actions.iter().zip(states) {
+            entry.button.set_visible(action.visible);
+            entry.enabled.set(action.enabled);
+            entry
+                .button
+                .set_tooltip_text(action.reason.as_deref().filter(|reason| !reason.is_empty()));
+            *entry.confirm.borrow_mut() = action.confirm.as_ref().map(|c| {
+                (
+                    c.title.clone(),
+                    c.body.clone(),
+                    c.decline.clone(),
+                    c.action.clone(),
+                )
             });
-            row.add_suffix(&button);
         }
-        row
+    }
+
+    fn apply_sensitivity(&self) {
+        let allowed = !self.busy.get() && !self.offline.get();
+        for row in self.rows.borrow().values() {
+            for entry in &row.actions {
+                entry.button.set_sensitive(allowed && entry.enabled.get());
+            }
+        }
+    }
+
+    /// Whether row actions are off because one is in flight or the last read failed.
+    pub fn actions_locked(&self) -> bool {
+        self.busy.get() || self.offline.get()
     }
 
     /// Sends one job action, asking first when Go gave it a confirmation.
@@ -336,6 +517,9 @@ impl Shell {
         confirm: Option<Confirmation>,
         destructive: bool,
     ) {
+        if self.actions_locked() {
+            return;
+        }
         let Some((title, body, decline, accept)) = confirm else {
             self.send(command, id);
             return;
@@ -364,6 +548,8 @@ impl Shell {
     }
 
     fn send(self: &Rc<Self>, command: &'static str, id: i64) {
+        self.busy.set(true);
+        self.apply_sensitivity();
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || match source {
@@ -378,9 +564,23 @@ impl Shell {
                 Ok(Err(error)) => shell.toast(&error.to_string()),
                 Err(_) => shell.toast("The action stopped unexpectedly."),
             }
+            shell.busy.set(false);
+            shell.apply_sensitivity();
             shell.refresh();
         });
     }
+}
+
+/// Puts the token class for `tone` on a label and takes the previous one off.
+fn set_tone(label: &gtk::Label, previous: Option<Tone>, tone: Tone) {
+    if let Some(previous) = previous {
+        label.remove_css_class(&style::tone_class(previous));
+    } else {
+        for tone in [Tone::Neutral, Tone::Positive, Tone::Caution, Tone::Critical] {
+            label.remove_css_class(&style::tone_class(tone));
+        }
+    }
+    label.add_css_class(&style::tone_class(tone));
 }
 
 fn index_of(page: Page) -> i32 {
@@ -409,18 +609,21 @@ fn page_row(page: Page) -> gtk::ListBoxRow {
         .build()
 }
 
+/// The Settings heading: a label the screen reader announces as a heading, which the keyboard skips.
 fn heading_row() -> gtk::ListBoxRow {
     let label = gtk::Label::builder()
         .label(SETTINGS_HEADING)
         .xalign(0.0)
         .margin_top(12)
         .margin_bottom(4)
-        .css_classes(["heading", "dim-label"])
+        .accessible_role(gtk::AccessibleRole::Heading)
+        .css_classes(["heading", style::tone_class(Tone::Neutral).as_str()])
         .build();
     gtk::ListBoxRow::builder()
         .child(&label)
         .selectable(false)
         .activatable(false)
+        .focusable(false)
         .build()
 }
 
@@ -435,10 +638,4 @@ fn placeholder(page: Page) -> adw::PreferencesPage {
     let preferences = adw::PreferencesPage::new();
     preferences.add(&group);
     preferences
-}
-
-fn clear(container: &gtk::Box) {
-    while let Some(child) = container.first_child() {
-        container.remove(&child);
-    }
 }

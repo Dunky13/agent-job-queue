@@ -80,7 +80,7 @@ impl Page {
         match self {
             Page::Queue => "view-list-symbolic",
             Page::Learning => "document-properties-symbolic",
-            Page::System => "utilities-system-monitor-symbolic",
+            Page::System => "computer-symbolic",
             Page::General => "preferences-system-symbolic",
             Page::Scheduling => "preferences-system-time-symbolic",
             Page::Agents => "utilities-terminal-symbolic",

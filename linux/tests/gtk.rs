@@ -3,6 +3,7 @@
 
 use adw::prelude::*;
 use agent_queue::client::parse_status;
+use agent_queue::model::{List, Tone};
 use agent_queue::pages::{Page, SETTINGS_HEADING};
 use agent_queue::style;
 use agent_queue::ui::{Shell, Source};
@@ -76,32 +77,31 @@ fn main() {
             "queue page lacks {want:?}: {words:?}"
         );
     }
-    let mut buttons = Vec::new();
-    collect_buttons(shell.window.upcast_ref(), &mut buttons);
-    // Go decides which actions each row shows: one button per visible action, in Go's order.
+    // Go decides which actions each row shows: one visible button per visible action, in the rows' order
+    // (Running, Waiting, Finished) and the Mac's action order.
+    let buttons: Vec<String> = row_buttons(shell.window.upcast_ref())
+        .iter()
+        .filter_map(|button| button.label().map(|l| l.to_string()))
+        .collect();
     let mut expected_buttons = Vec::new();
-    for job in &snapshot.jobs {
-        let a = &job.actions;
-        for (label, action) in [
-            ("Run next", &a.next),
-            ("Move to end", &a.last),
-            ("Start now", &a.start),
-            ("Cancel", &a.cancel),
-        ] {
-            if action.visible {
-                expected_buttons.push(label.to_string());
+    for list in [List::Running, List::Waiting, List::Finished] {
+        for job in snapshot.jobs.iter().filter(|job| job.list == list) {
+            let a = &job.actions;
+            for (label, action) in [
+                ("Run next", &a.next),
+                ("Move to end", &a.last),
+                ("Start now", &a.start),
+                ("Cancel", &a.cancel),
+            ] {
+                if action.visible {
+                    expected_buttons.push(label.to_string());
+                }
             }
         }
     }
-    let rows_in_order = |names: &[String]| {
-        let mut sorted = names.to_vec();
-        sorted.sort();
-        sorted
-    };
     assert_eq!(
-        rows_in_order(&buttons),
-        rows_in_order(&expected_buttons),
-        "row buttons follow Go's visible actions"
+        buttons, expected_buttons,
+        "row buttons follow Go's visible actions in order"
     );
 
     // 3. Every page opens and its title follows.
@@ -111,8 +111,9 @@ fn main() {
 
     // 4. Tone colors come from the tokens, light and dark.
     let probe = gtk::Label::builder()
-        .css_classes([style::tone_class("critical")])
+        .css_classes([style::tone_class(Tone::Critical)])
         .build();
+    let original = shell.window.content().expect("the split view");
     shell.window.set_content(Some(&probe));
     for (scheme, class, want) in [
         (adw::ColorScheme::ForceLight, "aq-light", "#B81212"),
@@ -128,17 +129,91 @@ fn main() {
     // 5. The accent: system on libadwaita 1.6 or later, default on 1.5.
     let accent = rgb(&lookup(&probe, "accent_bg_color"));
     let minor = adw::minor_version();
-    match style::accent_source(minor) {
-        style::Accent::System => assert_eq!(
-            accent, "#D56199",
-            "libadwaita 1.{minor} follows the system accent"
-        ),
-        style::Accent::Default => assert_eq!(
-            accent, "#3584E4",
-            "libadwaita 1.{minor} keeps the default accent"
-        ),
+    let want = if minor >= 6 { "#D56199" } else { "#3584E4" };
+    assert_eq!(accent, want, "libadwaita 1.{minor} accent");
+
+    // 6. A refresh updates rows in place: the focused button is the same widget and keeps focus.
+    shell.window.set_content(Some(&original));
+    pump();
+    let mapped = shell.window.is_mapped();
+    assert!(mapped, "the window is shown");
+    let focus_target = row_buttons(shell.window.upcast_ref())
+        .into_iter()
+        .find(|b| b.label().is_some_and(|l| l == "Cancel"))
+        .expect("a Cancel button");
+    focus_target.grab_focus();
+    shell.render(parse_status(&fixture()).unwrap());
+    pump();
+    assert!(focus_target.has_focus(), "focus survives a refresh");
+    let after = row_buttons(shell.window.upcast_ref())
+        .into_iter()
+        .find(|b| b.label().is_some_and(|l| l == "Cancel"))
+        .unwrap();
+    assert_eq!(
+        after, focus_target,
+        "the row's widgets are reused, not rebuilt"
+    );
+
+    // 7. Reads are single-flight: requests that arrive during a read are served by one more read.
+    let before = shell.reads_started();
+    for _ in 0..5 {
+        shell.refresh();
     }
-    println!("ok: 5 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    assert_eq!(
+        shell.reads_started() - before,
+        1,
+        "five requests start one read"
+    );
+    while shell.is_refreshing() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert_eq!(
+        shell.reads_started() - before,
+        2,
+        "and the coalesced requests start exactly one more"
+    );
+
+    // 8. While an action is in flight every action is off, and they come back when it ends. The queue fixture
+    // has no enabled action without a confirmation, so this step shows the Mac capture fixture, which does.
+    let with_moves = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../docs/screenshots/native-fixture.json"),
+    )
+    .expect("capture fixture");
+    shell.render(parse_status(&with_moves).expect("the capture fixture parses"));
+    let next = row_buttons(shell.window.upcast_ref())
+        .into_iter()
+        .find(|b| b.label().is_some_and(|l| l == "Run next") && b.is_sensitive())
+        .expect("an enabled Run next in the fixture");
+    next.emit_clicked();
+    assert!(shell.actions_locked(), "an action is in flight");
+    assert!(
+        row_buttons(shell.window.upcast_ref())
+            .iter()
+            .all(|b| !b.is_sensitive()),
+        "every row action is off while one runs"
+    );
+    while shell.actions_locked() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert!(next.is_sensitive(), "the action is back when it ended");
+
+    // 9. The Settings heading is announced as a heading and skipped by the keyboard.
+    let heading = shell
+        .sidebar
+        .row_at_index(3)
+        .expect("the Settings heading row");
+    assert!(!heading.is_focusable() && !heading.is_selectable());
+    assert_eq!(
+        heading.child().expect("a label").accessible_role(),
+        gtk::AccessibleRole::Heading
+    );
+    println!("ok: 9 GTK checks on libadwaita 1.{minor}, accent {accent}");
+}
+
+fn pump() {
+    let context = glib::MainContext::default();
+    while context.iteration(false) {}
 }
 
 fn lookup(widget: &gtk::Label, name: &str) -> gtk::gdk::RGBA {
@@ -149,15 +224,22 @@ fn lookup(widget: &gtk::Label, name: &str) -> gtk::gdk::RGBA {
         .unwrap_or_else(|| panic!("{name} is not defined"))
 }
 
-fn collect_buttons(widget: &gtk::Widget, out: &mut Vec<String>) {
+/// The visible row action buttons, in widget order.
+fn row_buttons(widget: &gtk::Widget) -> Vec<gtk::Button> {
+    let mut out = Vec::new();
+    collect(widget, &mut out);
+    out
+}
+
+fn collect(widget: &gtk::Widget, out: &mut Vec<gtk::Button>) {
     if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-        if let Some(label) = button.label() {
-            out.push(label.to_string());
+        if button.label().is_some() && button.is_visible() {
+            out.push(button.clone());
         }
     }
     let mut child = widget.first_child();
     while let Some(c) = child {
-        collect_buttons(&c, out);
+        collect(&c, out);
         child = c.next_sibling();
     }
 }

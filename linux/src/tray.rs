@@ -3,7 +3,7 @@
 //! **Open window**, Settings…, the quit explanation and **Quit**. With no tray host, which is stock
 //! GNOME, `spawn` fails and the app runs in background mode with notifications instead.
 
-use crate::model::Snapshot;
+use crate::model::{List, Mark, Snapshot};
 use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Category, Status, Tray};
 
@@ -23,7 +23,7 @@ const TOP_JOBS: usize = 3;
 /// The words the tray shows, all from Go's status.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Summary {
-    pub mark: String,
+    pub mark: Mark,
     pub status_word: String,
     pub active_text: String,
     /// Running jobs first, then waiting ones: "<title> · <status word>".
@@ -37,13 +37,13 @@ pub struct Summary {
 
 impl Summary {
     pub fn of(snapshot: &Snapshot) -> Self {
-        let listed = |list: &'static str| snapshot.jobs.iter().filter(move |job| job.list == list);
+        let listed = |list: List| snapshot.jobs.iter().filter(move |job| job.list == list);
         Self {
-            mark: snapshot.queue.mark.clone(),
+            mark: snapshot.queue.mark,
             status_word: snapshot.queue.status_word.clone(),
             active_text: snapshot.queue.active_text.clone(),
-            jobs: listed("running")
-                .chain(listed("waiting"))
+            jobs: listed(List::Running)
+                .chain(listed(List::Waiting))
                 .take(TOP_JOBS)
                 .map(|job| format!("{} · {}", job.title, job.status_word))
                 .collect(),
@@ -67,8 +67,8 @@ impl AgentTray {
 }
 
 /// The icon name for a mark state; the files are `design/mark/<state>.svg`.
-pub fn icon_name(mark: &str) -> String {
-    format!("agent-queue-{mark}-symbolic")
+pub fn icon_name(mark: Mark) -> String {
+    format!("agent-queue-{}-symbolic", mark.name())
 }
 
 impl Tray for AgentTray {
@@ -85,7 +85,7 @@ impl Tray for AgentTray {
     }
 
     fn status(&self) -> Status {
-        if self.summary.mark == "attention" {
+        if self.summary.mark == Mark::Attention {
             Status::NeedsAttention
         } else {
             Status::Active
@@ -93,11 +93,7 @@ impl Tray for AgentTray {
     }
 
     fn icon_name(&self) -> String {
-        icon_name(if self.summary.mark.is_empty() {
-            "idle"
-        } else {
-            &self.summary.mark
-        })
+        icon_name(self.summary.mark)
     }
 
     fn icon_theme_path(&self) -> String {
@@ -155,24 +151,35 @@ impl Tray for AgentTray {
     }
 }
 
-/// Writes the five symbolic mark icons where the tray can find them, and returns the directory.
-/// The files are the generator's `design/mark/*.svg`, embedded at build time.
+/// Writes the five symbolic mark icons where the tray can find them, flat in a directory only this user
+/// can enter, and returns it. Without `XDG_RUNTIME_DIR` there is no private place for them, so none
+/// are written and the tray uses the icon names the packages install (ADR 0016).
 pub fn install_icons() -> std::io::Result<String> {
-    const ICONS: [(&str, &str); 5] = [
-        ("idle", include_str!("../../design/mark/idle.svg")),
-        ("running", include_str!("../../design/mark/running.svg")),
-        ("paused", include_str!("../../design/mark/paused.svg")),
-        ("draining", include_str!("../../design/mark/draining.svg")),
-        ("attention", include_str!("../../design/mark/attention.svg")),
+    use std::os::unix::fs::DirBuilderExt;
+    const ICONS: [(Mark, &str); 5] = [
+        (Mark::Idle, include_str!("../../design/mark/idle.svg")),
+        (Mark::Running, include_str!("../../design/mark/running.svg")),
+        (Mark::Paused, include_str!("../../design/mark/paused.svg")),
+        (
+            Mark::Draining,
+            include_str!("../../design/mark/draining.svg"),
+        ),
+        (
+            Mark::Attention,
+            include_str!("../../design/mark/attention.svg"),
+        ),
     ];
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
-    let root = runtime.join("agent-queue-icons");
-    let dir = root.join("hicolor/scalable/status");
-    std::fs::create_dir_all(&dir)?;
-    for (state, svg) in ICONS {
-        std::fs::write(dir.join(format!("{}.svg", icon_name(state))), svg)?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR is not set"))?;
+    let dir = std::path::Path::new(&runtime).join("agent-queue-icons");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    for (mark, svg) in ICONS {
+        std::fs::write(dir.join(format!("{}.svg", icon_name(mark))), svg)?;
     }
-    Ok(root.to_string_lossy().into_owned())
+    Ok(dir.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -181,6 +188,6 @@ mod tests {
 
     #[test]
     fn icon_names_follow_the_mark_state() {
-        assert_eq!(icon_name("attention"), "agent-queue-attention-symbolic");
+        assert_eq!(icon_name(Mark::Attention), "agent-queue-attention-symbolic");
     }
 }

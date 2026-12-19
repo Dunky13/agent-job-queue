@@ -1,28 +1,34 @@
 use adw::prelude::*;
+use agent_queue::buildinfo;
 use agent_queue::client::Client;
 use agent_queue::notify;
 use agent_queue::pages::Page;
-use agent_queue::supervisor::{Control, State, Supervise};
+use agent_queue::supervisor::{self, Handle as Supervisor, Settings, Update};
 use agent_queue::tray::{self, AgentTray, Event, Summary};
 use agent_queue::ui::{Shell, Source};
 use agent_queue::{APP_ID, style};
 use gtk::{gio, glib};
 use ksni::blocking::{Handle, TrayMethods};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// How often the window and the tray read the queue.
 const POLL_SECONDS: u32 = 2;
+/// The least time between two starts of `supervise`, as on the Mac.
+const RESTART_THROTTLE: Duration = Duration::from_secs(10);
 
 /// Everything the main thread shares: the window, the tray, the helper supervisor and what it said.
 #[derive(Default)]
 struct App {
     shell: RefCell<Option<Rc<Shell>>>,
     tray: RefCell<Option<Handle<AgentTray>>>,
-    supervise: RefCell<Option<Supervise>>,
+    supervisor: RefCell<Option<Supervisor>>,
     summary: RefCell<Summary>,
-    state: RefCell<State>,
+    /// The startup text already shown, so a failure that lasts is told once, not on every update.
+    reported: RefCell<Option<String>>,
+    quitting: Cell<bool>,
 }
 
 impl App {
@@ -34,12 +40,19 @@ impl App {
         }
     }
 
-    fn supervisor_changed(&self) {
-        let state = self.state.borrow();
-        let mut summary = self.summary.borrow_mut();
-        summary.startup = state.status_line();
-        summary.can_retry = state.failed();
-        summary.can_stop_waiting = state.stopping();
+    /// Quit: the window goes at once, the helpers stop on the supervisor's own thread, and the
+    /// application ends when it says it is done. Queue jobs are not helpers and keep running.
+    fn quit(&self, app: &adw::Application) {
+        if self.quitting.replace(true) {
+            return;
+        }
+        if let Some(shell) = self.shell.borrow().as_ref() {
+            shell.window.set_visible(false);
+        }
+        match self.supervisor.borrow().as_ref() {
+            Some(supervisor) => supervisor.quit(),
+            None => app.quit(),
+        }
     }
 }
 
@@ -82,6 +95,7 @@ fn main() -> ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     let ctx = Rc::new(App::default());
     let (events, inbox) = async_channel::unbounded::<Event>();
+    let (updates, updates_inbox) = async_channel::unbounded::<Update>();
     {
         let (ctx, events, source) = (ctx.clone(), events.clone(), source.clone());
         app.connect_startup(move |app| {
@@ -98,10 +112,20 @@ fn main() -> ExitCode {
             // The app keeps running after its window closes; only Quit ends it.
             std::mem::forget(app.hold());
             let quit = gio::SimpleAction::new("quit", None);
-            let quitting = app.clone();
-            quit.connect_activate(move |_, _| quitting.quit());
+            let (quit_ctx, quit_app) = (ctx.clone(), app.clone());
+            quit.connect_activate(move |_, _| quit_ctx.quit(&quit_app));
             app.add_action(&quit);
+            let settings = gio::SimpleAction::new("settings", None);
+            let settings_ctx = ctx.clone();
+            settings.connect_activate(move |_, _| {
+                if let Some(shell) = settings_ctx.shell.borrow().as_ref() {
+                    shell.show(Page::General);
+                    shell.window.present();
+                }
+            });
+            app.add_action(&settings);
             app.set_accels_for_action("app.quit", &["<Control>q"]);
+            app.set_accels_for_action("app.settings", &["<Control>comma"]);
             app.set_accels_for_action("window.close", &["<Control>w"]);
 
             let window = Shell::new(app, source.clone());
@@ -139,7 +163,16 @@ fn main() -> ExitCode {
                 }
             }));
             if let Source::Live(client) = &source {
-                start_supervisor(&ctx, client, app, background);
+                // The helpers start on the supervisor's thread; nothing here waits for them.
+                *ctx.supervisor.borrow_mut() = Some(supervisor::start(
+                    Settings {
+                        client: client.clone(),
+                        env: Vec::new(),
+                        throttle: RESTART_THROTTLE,
+                        own_build: buildinfo::embedded(),
+                    },
+                    updates.clone(),
+                ));
             }
             window.refresh();
             let polled = window.clone();
@@ -150,11 +183,38 @@ fn main() -> ExitCode {
         });
     }
     {
-        // Quit stops the helpers gracefully; running queue jobs are not helpers and keep running.
-        let ctx = ctx.clone();
-        app.connect_shutdown(move |_| {
-            if let Some(supervise) = ctx.supervise.borrow_mut().take() {
-                supervise.stop();
+        // What the supervisor says: the tray's startup line, and each failure told once.
+        let (ctx, app_handle) = (ctx.clone(), app.clone());
+        glib::spawn_future_local(async move {
+            while let Ok(update) = updates_inbox.recv().await {
+                match update {
+                    Update::View(view) => {
+                        {
+                            let mut summary = ctx.summary.borrow_mut();
+                            summary.startup = view.status.clone();
+                            summary.can_retry = view.can_retry;
+                            summary.can_stop_waiting = view.can_stop_waiting;
+                        }
+                        ctx.publish();
+                        if ctx.reported.replace(view.status.clone()) != view.status {
+                            if let Some(text) = &view.status {
+                                eprintln!("agent-queue: {text}");
+                                if let Some(shell) = ctx.shell.borrow().as_ref() {
+                                    shell.toast(text);
+                                }
+                                if ctx.tray.borrow().is_none() {
+                                    send_notification(&app_handle, "Agent Queue", text);
+                                }
+                            }
+                        }
+                    }
+                    Update::Error(text) => {
+                        if let Some(shell) = ctx.shell.borrow().as_ref() {
+                            shell.toast(&text);
+                        }
+                    }
+                    Update::Stopped => app_handle.quit(),
+                }
             }
         });
     }
@@ -171,9 +231,17 @@ fn main() -> ExitCode {
                             shell.window.present();
                         }
                     }
-                    Event::Retry => control(&ctx, Control::Retry),
-                    Event::StopWaiting => control(&ctx, Control::StopWaiting),
-                    Event::Quit => app_handle.quit(),
+                    Event::Retry => {
+                        if let Some(supervisor) = ctx.supervisor.borrow().as_ref() {
+                            supervisor.retry();
+                        }
+                    }
+                    Event::StopWaiting => {
+                        if let Some(supervisor) = ctx.supervisor.borrow().as_ref() {
+                            supervisor.stop_waiting();
+                        }
+                    }
+                    Event::Quit => ctx.quit(&app_handle),
                 }
             }
         });
@@ -194,58 +262,10 @@ fn main() -> ExitCode {
     status.into()
 }
 
-fn control(ctx: &Rc<App>, command: Control) {
-    if let Some(supervise) = ctx.supervise.borrow_mut().as_mut() {
-        if let Err(error) = supervise.send(command) {
-            eprintln!("agent-queue: {error}");
-        }
-    }
-}
-
 fn send_notification(app: &adw::Application, title: &str, body: &str) {
     let notification = gio::Notification::new(title);
     notification.set_body(Some(body));
     app.send_notification(Some("queue-state"), &notification);
-}
-
-/// Starts `agent-heavy supervise` and follows its status channel: the tray shows "Starting…" or the
-/// failure with Retry, the window toasts failures, and background mode notifies.
-fn start_supervisor(ctx: &Rc<App>, client: &Client, app: &adw::Application, background: bool) {
-    let report = move |ctx: &Rc<App>, app: &adw::Application, text: &str| {
-        eprintln!("agent-queue: {text}");
-        ctx.summary.borrow_mut().startup = Some(text.to_string());
-        ctx.publish();
-        if let Some(shell) = ctx.shell.borrow().as_ref() {
-            shell.toast(text);
-        }
-        if background {
-            send_notification(app, "Agent Queue", text);
-        }
-    };
-    let (supervise, lines) = match Supervise::start(client, &[]) {
-        Ok(started) => started,
-        Err(error) => return report(ctx, app, &error.to_string()),
-    };
-    *ctx.supervise.borrow_mut() = Some(supervise);
-    let (ctx, app) = (ctx.clone(), app.clone());
-    glib::spawn_future_local(async move {
-        while let Ok(line) = lines.recv().await {
-            match line {
-                Ok(line) => {
-                    ctx.state.borrow_mut().apply(&line);
-                    let failed = ctx.state.borrow().failed();
-                    ctx.supervisor_changed();
-                    ctx.publish();
-                    if failed {
-                        if let Some(text) = ctx.state.borrow().status_line() {
-                            report(&ctx, &app, &text);
-                        }
-                    }
-                }
-                Err(text) => report(&ctx, &app, &text),
-            }
-        }
-    });
 }
 
 /// Starts the tray, or says why it cannot: stock GNOME has no StatusNotifierHost, and the app then

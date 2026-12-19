@@ -4,27 +4,11 @@
 //! against the minimum shows the default accent. Window, surface and control colors stay the
 //! platform's own, and in a high-contrast setting the token rules are switched off.
 
+use crate::model::Tone;
 use adw::prelude::*;
 use gtk::gdk;
 
 const TOKENS: &str = include_str!("../data/tokens.css");
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Accent {
-    /// libadwaita 1.6 or later: the accent follows the system setting.
-    System,
-    /// libadwaita 1.5: the default accent only.
-    Default,
-}
-
-/// Which accent the running libadwaita shows.
-pub fn accent_source(minor_version: u32) -> Accent {
-    if minor_version >= 6 {
-        Accent::System
-    } else {
-        Accent::Default
-    }
-}
 
 /// Loads the token CSS for the display. Call once, after GTK is initialized.
 pub fn install() {
@@ -62,20 +46,13 @@ pub fn follow_appearance(window: &impl IsA<gtk::Widget>) {
 }
 
 /// The CSS class for a Go tone ("neutral", "positive", "caution", "critical").
-pub fn tone_class(tone: &str) -> String {
-    format!("aq-tone-{tone}")
+pub fn tone_class(tone: Tone) -> String {
+    format!("aq-tone-{}", tone.name())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_system_accent_needs_libadwaita_1_6() {
-        assert_eq!(accent_source(5), Accent::Default);
-        assert_eq!(accent_source(6), Accent::System);
-        assert_eq!(accent_source(7), Accent::System);
-    }
 
     #[test]
     fn tokens_define_no_accent_and_no_hex_in_rules() {

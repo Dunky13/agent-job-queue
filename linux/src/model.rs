@@ -6,6 +6,123 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+/// How a shell colors a word (ADR 0014); Go publishes exactly these four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    Neutral,
+    Positive,
+    Caution,
+    Critical,
+}
+
+impl Tone {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tone::Neutral => "neutral",
+            Tone::Positive => "positive",
+            Tone::Caution => "caution",
+            Tone::Critical => "critical",
+        }
+    }
+}
+
+/// The queue's icon state; it names `design/mark/<state>.svg`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    #[default]
+    Idle,
+    Running,
+    Paused,
+    Draining,
+    Attention,
+}
+
+impl Mark {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mark::Idle => "idle",
+            Mark::Running => "running",
+            Mark::Paused => "paused",
+            Mark::Draining => "draining",
+            Mark::Attention => "attention",
+        }
+    }
+}
+
+/// Which of the three lists a job belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum List {
+    Running,
+    Waiting,
+    Finished,
+}
+
+/// The glyph a surface draws for a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Icon {
+    Running,
+    Paused,
+    Waiting,
+    Failed,
+    Succeeded,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SchedulingMode {
+    Adaptive,
+    Fixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    Unknown,
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PredictionSource {
+    Prior,
+    Variant,
+    Family,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Resource {
+    Memory,
+    Cpu,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HogCategory {
+    Containers,
+    Simulators,
+    Agents,
+    Browsers,
+    Ides,
+    Other,
+    Queue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Command,
+    Lease,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Snapshot {
@@ -32,7 +149,7 @@ pub struct Queue {
     pub drain_until: Option<String>,
     pub legacy_occupied: bool,
     pub limit: Option<i64>,
-    pub mark: String,
+    pub mark: Mark,
     pub paused_by_restart: bool,
     #[serde(default)]
     pub paused_text: Option<String>,
@@ -40,7 +157,7 @@ pub struct Queue {
     pub running: i64,
     pub status: String,
     pub status_word: String,
-    pub tone: String,
+    pub tone: Tone,
     pub waiting: i64,
 }
 
@@ -57,13 +174,13 @@ pub struct Job {
     pub executable: String,
     pub exit_code: Option<i64>,
     pub finished_at: Option<String>,
-    pub icon: String,
+    pub icon: Icon,
     pub id: i64,
     #[serde(default)]
-    pub kind: Option<String>,
+    pub kind: Option<Kind>,
     #[serde(default)]
     pub lane: Option<String>,
-    pub list: String,
+    pub list: List,
     pub log_path: String,
     pub phase: String,
     pub phase_text: String,
@@ -78,7 +195,7 @@ pub struct Job {
     pub submitted_at: Option<String>,
     pub tags: Vec<Tag>,
     pub title: String,
-    pub tone: String,
+    pub tone: Tone,
     pub wait_detail: String,
     pub wait_inline: bool,
     #[serde(default)]
@@ -227,14 +344,14 @@ pub struct Observation {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Prediction {
-    pub confidence: String,
+    pub confidence: Confidence,
     pub cpu_cores: f64,
     pub duration_seconds: Option<f64>,
     #[serde(default)]
     pub family_samples: Option<f64>,
     pub memory_bytes: f64,
     pub samples: f64,
-    pub source: String,
+    pub source: PredictionSource,
 }
 
 #[derive(Debug, Deserialize)]
@@ -250,10 +367,10 @@ pub struct Scheduler {
     #[serde(default)]
     pub hogs: Option<Vec<Hog>>,
     pub host: Option<Host>,
-    pub mode: String,
+    pub mode: SchedulingMode,
     pub notes: Vec<Note>,
     #[serde(default)]
-    pub over_headroom: Option<String>,
+    pub over_headroom: Option<Resource>,
     #[serde(default)]
     pub over_headroom_text: Option<String>,
     #[serde(default)]
@@ -276,14 +393,14 @@ pub struct Brake {
 #[serde(deny_unknown_fields)]
 pub struct BrakeState {
     pub detail: String,
-    pub tone: String,
+    pub tone: Tone,
     pub word: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pressure {
-    pub tone: String,
+    pub tone: Tone,
     pub word: String,
 }
 
@@ -314,7 +431,7 @@ pub struct Note {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Hog {
-    pub category: String,
+    pub category: HogCategory,
     pub cpu_cores: f64,
     pub memory_bytes: f64,
     pub name: String,

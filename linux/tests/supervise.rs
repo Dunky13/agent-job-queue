@@ -6,8 +6,11 @@
 //! (scripts/test-linux-app.sh builds it). A missing variable fails the test; nothing is skipped quietly.
 
 use agent_queue::client::Client;
-use agent_queue::supervisor::{Control, HelperName, Line, Phase, StartupState, State, Supervise};
+use agent_queue::supervisor::{
+    Control, HelperName, Line, Phase, StartupState, State, Supervise, decode_line, read_line,
+};
 use async_channel::Receiver;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -50,6 +53,25 @@ impl Drop for World {
         }
         let _ = std::fs::remove_dir_all(&self.home);
     }
+}
+
+/// Starts the real `supervise` and decodes its status channel on a thread, as the manager does.
+fn start(world: &World) -> (Supervise, Receiver<Result<Line, String>>) {
+    let (supervise, stdout) =
+        Supervise::spawn(&Client::new(heavy()), &world.env).expect("supervise starts");
+    let (sender, receiver) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        while let Ok(Some(text)) = read_line(&mut reader) {
+            if sender
+                .send_blocking(text.and_then(|text| decode_line(&text)))
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    (supervise, receiver)
 }
 
 /// The next status line, or None once `deadline` passes or the channel ends. Lines keep arriving
@@ -101,8 +123,7 @@ fn gone(pids: &[u32], what: &str) {
     }
 }
 
-fn helper_pid(state: &State, lines: &[Line], name: HelperName) -> u32 {
-    let _ = state;
+fn helper_pid(lines: &[Line], name: HelperName) -> u32 {
     lines
         .iter()
         .rev()
@@ -121,8 +142,7 @@ fn helper_pid(state: &State, lines: &[Line], name: HelperName) -> u32 {
 #[test]
 fn supervise_starts_the_helpers_reports_ready_and_stops_on_quit() {
     let world = World::new("quit");
-    let (supervise, lines) =
-        Supervise::start(&Client::new(heavy()), &world.env).expect("supervise starts");
+    let (supervise, lines) = start(&world);
     let mut state = State::default();
     let mut seen = Vec::new();
     let deadline = Instant::now() + WAIT;
@@ -143,8 +163,8 @@ fn supervise_starts_the_helpers_reports_ready_and_stops_on_quit() {
         "a ready queue shows no startup line"
     );
     let helpers = [
-        helper_pid(&state, &seen, HelperName::Queue),
-        helper_pid(&state, &seen, HelperName::Resources),
+        helper_pid(&seen, HelperName::Queue),
+        helper_pid(&seen, HelperName::Resources),
     ];
     let supervise_pid = supervise.pid();
     supervise.stop();
@@ -157,8 +177,7 @@ fn supervise_starts_the_helpers_reports_ready_and_stops_on_quit() {
 #[test]
 fn closing_the_lifeline_without_a_word_ends_supervise_and_every_helper() {
     let world = World::new("life");
-    let (supervise, lines) =
-        Supervise::start(&Client::new(heavy()), &world.env).expect("supervise starts");
+    let (mut supervise, lines) = start(&world);
     let mut state = State::default();
     let mut seen = Vec::new();
     let deadline = Instant::now() + WAIT;
@@ -175,19 +194,25 @@ fn closing_the_lifeline_without_a_word_ends_supervise_and_every_helper() {
     }
     let pids = [
         supervise.pid(),
-        helper_pid(&state, &seen, HelperName::Queue),
-        helper_pid(&state, &seen, HelperName::Resources),
+        helper_pid(&seen, HelperName::Queue),
+        helper_pid(&seen, HelperName::Resources),
     ];
-    // What a crash or a SIGKILL of the app does to the descriptor, without a stop command.
+    // What a crash or a SIGKILL of the app does to the descriptor. The command channel stays open and
+    // no stop command is sent, so the lifeline alone can be what ends supervise and its helpers.
+    supervise.close_lifeline();
+    // Waiting reaps supervise: a process that exited but was never waited for still answers signal 0.
+    assert!(
+        supervise.wait_exit(WAIT),
+        "the closed lifeline ends supervise"
+    );
+    gone(&pids[1..], "the closed lifeline ends supervise's helpers");
     drop(supervise);
-    gone(&pids, "the closed lifeline ends supervise and its helpers");
 }
 
 #[test]
 fn commands_reach_supervise_and_a_bad_one_is_an_error_line() {
     let world = World::new("cmd");
-    let (mut supervise, lines) =
-        Supervise::start(&Client::new(heavy()), &world.env).expect("supervise starts");
+    let (mut supervise, lines) = start(&world);
     let mut state = State::default();
     let _ = until(&lines, &mut state, "ready", |s| {
         matches!(s.startup, Some((StartupState::Ready, _)))

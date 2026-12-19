@@ -3,6 +3,7 @@
 //! output). A field Go adds or drops must break this test, not render half a queue.
 
 use agent_queue::client::parse_status;
+use agent_queue::model::{List, Tone};
 use serde_json::Value;
 use std::path::Path;
 
@@ -25,12 +26,8 @@ fn the_queue_fixture_parses_with_go_words_unchanged() {
     let snapshot = parse(&fixture("queue.json")).expect("queue.json");
     let first = &snapshot.jobs[0];
     assert_eq!(
-        (
-            first.status_word.as_str(),
-            first.tone.as_str(),
-            first.list.as_str()
-        ),
-        ("Running", "positive", "running")
+        (first.status_word.as_str(), first.tone, first.list),
+        ("Running", Tone::Positive, List::Running)
     );
     assert!(first.actions.cancel.visible && first.actions.cancel.enabled);
     assert_eq!(
@@ -89,4 +86,32 @@ fn a_field_go_drops_is_refused() {
 fn text_that_is_not_status_is_refused() {
     assert!(parse_status(b"not json").is_err());
     assert!(parse_status(b"{}").is_err());
+}
+
+#[test]
+fn a_value_outside_a_closed_vocabulary_is_a_visible_contract_error() {
+    for (path, value) in [
+        (vec!["queue", "tone"], "blue"),
+        (vec!["queue", "mark"], "sparkling"),
+        (vec!["jobs", "0", "list"], "elsewhere"),
+        (vec!["jobs", "0", "tone"], "loud"),
+        (vec!["jobs", "0", "icon"], "smiling"),
+        (vec!["scheduler", "mode"], "reckless"),
+        (
+            vec!["jobs", "0", "resources", "prediction", "confidence"],
+            "certain",
+        ),
+    ] {
+        let mut snapshot = fixture("queue.json");
+        let mut node = &mut snapshot;
+        for key in &path {
+            node = match key.parse::<usize>() {
+                Ok(index) => &mut node[index],
+                Err(_) => &mut node[*key],
+            };
+        }
+        *node = Value::String(value.into());
+        let error = parse(&snapshot).expect_err(&format!("{path:?} = {value}"));
+        assert!(error.contains(value), "{path:?}: {error}");
+    }
 }
