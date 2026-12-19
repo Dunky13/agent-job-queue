@@ -4,7 +4,7 @@ using static AgentQueue.Tray.NativeMethods;
 namespace AgentQueue.Tray;
 
 /// <summary>What the icon's menu can ask the app to do (the Mac's status item menu, without its update lines).</summary>
-internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3 }
+internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3, Retry = 4 }
 
 /// <summary>
 /// The notification-area icon, on <c>Shell_NotifyIcon</c> with version 4 callbacks. It owns a hidden top-level
@@ -14,6 +14,7 @@ internal enum TrayCommand { OpenWindow = 1, Settings = 2, Quit = 3 }
 internal sealed class TrayIcon : IDisposable
 {
     private const uint CallbackMessage = WM_APP + 1;
+    public const string QuitExplanation = "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.";
     private const uint IconId = 1, RetryTimerId = 1, RetryMilliseconds = 2000, WM_TIMER = 0x113;
 
     private readonly WndProc procedure;
@@ -26,6 +27,8 @@ internal sealed class TrayIcon : IDisposable
     private string tooltip = "Agent Queue";
     private string state = "idle";
     private bool disposed;
+    private string startupLine = "";
+    private bool canRetry;
 
     public TrayIcon(Action<TrayCommand> onCommand, Action themeChanged, Action<Exception> onFault)
     {
@@ -56,6 +59,12 @@ internal sealed class TrayIcon : IDisposable
         return Shell_NotifyIconGetRect(ref id, out var rect) == 0 ? (rect.Left, rect.Top, rect.Right, rect.Bottom) : null;
     }
 
+    /// <summary>Opens the context menu at the icon, as a right click would; the launch check captures it open.</summary>
+    public void ShowMenuAtIcon()
+    {
+        if (Bounds() is { } rect) ShowMenu((rect.Left + rect.Right) / 2, rect.Top);
+    }
+
     public void Update(string markState, string text)
     {
         if (disposed) return;
@@ -63,6 +72,9 @@ internal sealed class TrayIcon : IDisposable
         tooltip = text.Length > 127 ? text[..127] : text;
         Ensure(NIF_ICON | NIF_TIP | NIF_SHOWTIP);
     }
+
+    /// <summary>The helpers' startup line the menu shows above its items ("Starting…", or a failure), with Retry for a failure.</summary>
+    public void SetStartup(string line, bool retry) => (startupLine, canRetry) = (line, retry);
 
     private NotifyIconData Data(uint flags)
     {
@@ -163,11 +175,16 @@ internal sealed class TrayIcon : IDisposable
         var menu = CreatePopupMenu();
         try
         {
+            if (startupLine.Length > 0)
+            {
+                _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, startupLine);
+                if (canRetry) _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Retry, "Retry");
+                _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+            }
             _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, "Open Agent Queue");
             _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, "Settings…");
             _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
-            // The Mac's quit explanation ("Quitting stops the queue...") joins this menu with the supervisor, which is
-            // what makes it true; until then Quit only ends the app.
+            _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, QuitExplanation);
             _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, "Quit Agent Queue");
             // Without the foreground window the menu would not close when the user clicks elsewhere.
             _ = SetForegroundWindow(hwnd);
