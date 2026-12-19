@@ -356,6 +356,21 @@ func TestWindowsQueueCancelTerminatesACommandThatIgnoresTheBreak(t *testing.T) {
 	queueCancelTerminatesAStubbornCommand(t, false)
 }
 
+// A native process the command started is gone after the job is cancelled, as TestRealDaemonCancellationRemovesDescendants
+// shows on Unix; a Git Bash child escapes the job instead (#185).
+func TestWindowsQueueCancelRemovesDescendants(t *testing.T) {
+	q := newWinQueue(t, false)
+	q.startDaemon(q.exe)
+	q.hold("descendant")
+	q.waitStarted()
+	var child int
+	winUntil(t, 15*time.Second, "the descendant starting", func() bool { child = readPid(filepath.Join(q.marks, "descendant")); return child > 0 })
+	id := q.onlyTask()
+	q.cancel(id)
+	winUntil(t, 40*time.Second, "the descendant ending", func() bool { return !pidRunning(child) })
+	q.waitDone(id)
+}
+
 func queueCancelTerminatesAStubbornCommand(t *testing.T, standard bool) {
 	q := newWinQueue(t, standard)
 	q.startDaemon(q.exe)

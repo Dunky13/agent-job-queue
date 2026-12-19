@@ -52,7 +52,7 @@ func fixtureCommand(args []string) (int, bool) {
 	case "fixture-after-command":
 		return fixtureAfterCommand(), true
 	case "fixture-hold":
-		return fixtureHold(args[1], len(args) > 2 && args[2] == "stubborn"), true
+		return fixtureHold(args[1], len(args) > 2 && args[2] == "stubborn", len(args) > 2 && args[2] == "descendant"), true
 	case "fixture-breakaway":
 		return fixtureBreakaway(), true
 	case "fixture-worker":
@@ -89,9 +89,22 @@ func prepareTestProcess() {}
 
 // fixtureHold is a queued command: it records that it started, then waits for a break. A cooperative one
 // records the break and exits; a stubborn one swallows it, so only termination ends it.
-func fixtureHold(dir string, stubborn bool) int {
+func fixtureHold(dir string, stubborn, withDescendant bool) int {
 	interrupts := make(chan os.Signal, 8)
 	signal.Notify(interrupts, os.Interrupt)
+	if withDescendant {
+		exe, err := os.Executable()
+		if err != nil {
+			return 3
+		}
+		child := exec.Command(exe, "fixture-idle")
+		if err = child.Start(); err != nil {
+			return 3
+		}
+		if err = os.WriteFile(filepath.Join(dir, "descendant"), []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+			return 3
+		}
+	}
 	if err := os.WriteFile(filepath.Join(dir, "started"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 		return 3
 	}
