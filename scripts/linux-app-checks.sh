@@ -11,7 +11,8 @@ cd "$root/linux"
 
 printf 'libadwaita %s, GTK %s, %s\n' "$(pkg-config --modversion libadwaita-1)" "$(pkg-config --modversion gtk4)" "$(rustc --version)"
 cargo fmt --check
-cargo clippy -j 2 --locked --all-targets -- -D warnings
+# Warnings fail the build only on the pinned toolchain (AGENT_QUEUE_DENY_WARNINGS=1); elsewhere they are shown.
+cargo clippy -j 2 --locked --all-targets ${AGENT_QUEUE_DENY_WARNINGS:+-- -D warnings}
 # One session bus per run keeps GTK and the portal lookups from reaching the host's.
 # The software renderer needs no GL libraries, which a minimal image may lack, and no accessibility bus.
 export GSK_RENDERER=cairo GTK_A11Y=none
@@ -23,4 +24,4 @@ xvfb-run -a dbus-run-session -- cargo test -j 2 --locked
 export AGENT_QUEUE_APP_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/agent-queue"
 cd "$root/internal/backend"
 xvfb-run -a dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
-  -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxChainAcceptsTheRealApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
+  -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'

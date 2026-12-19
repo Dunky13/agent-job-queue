@@ -1,14 +1,14 @@
 #!/bin/bash
 # Build and test the Linux app on one distribution. Usage:
 #   test-linux-app.sh native                 on this machine, which already has the packages
-#   test-linux-app.sh debian:13|fedora:latest|archlinux:latest
+#   test-linux-app.sh debian:13|fedora:45|archlinux:latest   (each may carry @sha256:DIGEST)
 # The host needs Go (the CI job installs it). A container installs its own GTK 4, libadwaita, Xvfb and Rust, then runs the checks as the
 # checkout's owner, not as root.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $# -ne 1 ]]; then
-  printf 'Usage: %s native|debian:13|fedora:latest|archlinux:latest\n' "$0" >&2
+  printf 'Usage: %s native|debian:13|fedora:45|archlinux:latest\n' "$0" >&2
   exit 1
 fi
 image=$1
@@ -17,21 +17,28 @@ cache=${LINUX_APP_CACHE:-$PWD/.linux-app-cache}
 # agent-heavy and stands in for it in the acceptance tests (it alone takes a private HOME and state directory).
 mkdir -p "$cache/bin"
 CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go test -p 2 -c -o "$cache/bin/backend.test" ./internal/backend
+# Lints deny warnings only where the toolchain is the pinned one (linux/rust-toolchain.toml; Debian 13 ships the same
+# rustc), so a newer clippy on Fedora or Arch cannot fail a build with no code change. The acceptance tests must run.
+deny=
+[[ $image == native || ${image%%@*} == debian:13 ]] && deny=1
 if [[ $image == native ]]; then
-  AGENT_QUEUE_TEST_BIN="$cache/bin" exec bash scripts/linux-app-checks.sh
+  AGENT_QUEUE_TEST_BIN="$cache/bin" AGENT_QUEUE_DENY_WARNINGS=$deny AGENT_QUEUE_REQUIRE_APP=1 exec bash scripts/linux-app-checks.sh
 fi
-case "$image" in debian:13|fedora:latest|archlinux:latest) ;; *) printf 'Unsupported image: %s\n' "$image" >&2; exit 1 ;; esac
+# The image may carry a digest (CI pins them); the part before it picks the package manager.
+base=${image%%@*}
+slug=${base//[:\/]/-}
+case "$base" in debian:13|fedora:45|archlinux:latest) ;; *) printf 'Unsupported image: %s\n' "$image" >&2; exit 1 ;; esac
 
-mkdir -p "$cache/cargo" "$cache/target-${image//[:\/]/-}"
+mkdir -p "$cache/cargo" "$cache/target-$slug"
 
 # --init keeps the checks off PID 1. Package managers need root, so they run first; cargo and the
 # GTK tests drop to the checkout's owner.
-docker run --rm --init --tmpfs /tmp:size=256m,mode=1777 \
+docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
   -v "$PWD":/src \
   -v "$cache/cargo":/cargo \
   -v "$cache/bin":/heavybin:ro \
-  -v "$cache/target-${image//[:\/]/-}":/target \
-  -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+  -v "$cache/target-$slug":/target \
+  -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e AGENT_QUEUE_DENY_WARNINGS="$deny" \
   -w /src "$image" bash -euo pipefail -c '
     mkdir -p /target/apt/partial /target/dnf /target/pacman
     if command -v apt-get >/dev/null; then
@@ -49,6 +56,6 @@ docker run --rm --init --tmpfs /tmp:size=256m,mode=1777 \
     mkdir -p /target/tmp
     chown -R "$HOST_UID:$HOST_GID" /cargo /target
     exec setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --init-groups env \
-      HOME=/home/runner TMPDIR=/target/tmp CARGO_HOME=/cargo CARGO_TARGET_DIR=/target AGENT_QUEUE_TEST_BIN=/heavybin CARGO_INCREMENTAL=0 \
+      HOME=/home/runner TMPDIR=/target/tmp CARGO_HOME=/cargo CARGO_TARGET_DIR=/target AGENT_QUEUE_TEST_BIN=/heavybin AGENT_QUEUE_DENY_WARNINGS="$AGENT_QUEUE_DENY_WARNINGS" AGENT_QUEUE_REQUIRE_APP=1 CARGO_INCREMENTAL=0 \
       PATH=/usr/local/bin:/usr/bin:/bin bash scripts/linux-app-checks.sh
   '

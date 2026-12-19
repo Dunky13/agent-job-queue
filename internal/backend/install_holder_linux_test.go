@@ -36,22 +36,26 @@ func TestLinuxAppExecutableIsTheCrateName(t *testing.T) {
 // `supervise` with its lifeline, and supervise starts the daemon and the scheduler.
 type linuxAppWorld struct {
 	*superviseWorld
-	app        string
-	heavy      string
-	appProcess *exec.Cmd
-	appOutput  bytes.Buffer
+	app         string
+	heavy       string
+	appProcess  *exec.Cmd
+	replacement []byte
+	appOutput   bytes.Buffer
 }
 
 func startLinuxApp(t *testing.T) *linuxAppWorld {
 	t.Helper()
 	app := os.Getenv("AGENT_QUEUE_APP_BIN")
 	if app == "" {
+		if os.Getenv("AGENT_QUEUE_REQUIRE_APP") == "1" {
+			t.Fatal("AGENT_QUEUE_REQUIRE_APP is set, so the built Linux app must be named in AGENT_QUEUE_APP_BIN")
+		}
 		t.Skip("AGENT_QUEUE_APP_BIN names the built Linux app; the linux-app CI job sets it (scripts/test-linux-app.sh)")
 	}
 	if os.Getenv("DISPLAY") == "" {
 		t.Fatal("the Linux app needs a display; run under xvfb-run")
 	}
-	app, err := filepath.EvalSymlinks(app)
+	built, err := os.ReadFile(app)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,17 +63,20 @@ func startLinuxApp(t *testing.T) *linuxAppWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &linuxAppWorld{superviseWorld: newSuperviseWorld(t), app: app, heavy: heavy}
-	bin := filepath.Join(w.home, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
+	w := &linuxAppWorld{superviseWorld: newSuperviseWorld(t), heavy: heavy}
+	// The app runs from a private copy, so a test can replace the file as a package upgrade does.
+	installed := filepath.Join(w.home, "app")
+	if err := os.MkdirAll(installed, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(heavy, filepath.Join(bin, "agent-heavy")); err != nil {
+	w.app = filepath.Join(installed, "agent-queue")
+	w.replacement = built
+	if err := os.WriteFile(w.app, built, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	w.appProcess = exec.Command(app)
+	w.appProcess = exec.Command(w.app)
 	w.appProcess.Env = append(append([]string{}, w.env...),
-		"PATH="+bin+":"+os.Getenv("PATH"), "DISPLAY="+os.Getenv("DISPLAY"), "XAUTHORITY="+os.Getenv("XAUTHORITY"), "XDG_RUNTIME_DIR="+w.home,
+		"AGENT_QUEUE_HEAVY="+heavy, "DISPLAY="+os.Getenv("DISPLAY"), "XAUTHORITY="+os.Getenv("XAUTHORITY"), "XDG_RUNTIME_DIR="+w.home,
 		"GSK_RENDERER=cairo", "GTK_A11Y=none", "DBUS_SESSION_BUS_ADDRESS="+os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
 	w.appProcess.Stdout, w.appProcess.Stderr = &w.appOutput, &w.appOutput
 	if err := w.appProcess.Start(); err != nil {
@@ -120,6 +127,34 @@ func TestLinuxChainAcceptsTheRealApp(t *testing.T) {
 	}
 }
 
+// A package upgrade replaces the app's file while it runs, so its executable link reads "<path> (deleted)":
+// the chain still accepts it for the recorded path, and only because the Linux chain allows that suffix.
+func TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp(t *testing.T) {
+	w := startLinuxApp(t)
+	daemon := w.daemonPID(t)
+	chain := installLinuxChain(w.app)
+	chain.heavy = w.heavy
+	replacement := w.app + ".new"
+	if err := os.WriteFile(replacement, w.replacement, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, w.app); err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.Readlink("/proc/" + strconv.Itoa(w.appProcess.Process.Pid) + "/exe")
+	if err != nil || !strings.HasSuffix(link, " (deleted)") {
+		t.Fatalf("the running app's link is %q (%v), not a deleted file", link, err)
+	}
+	if err := chain.owns("agent-heavy", daemon); err != nil {
+		t.Fatalf("the daemon of an app whose file an upgrade replaced is not owned: %v", err)
+	}
+	strict := chain
+	strict.deletedOK = false
+	if err := strict.owns("agent-heavy", daemon); err == nil {
+		t.Fatal("a replaced app was accepted without the Linux (deleted) rule")
+	}
+}
+
 // Acceptance (spec WP9): killing the app stops every helper while queue jobs keep running.
 func TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning(t *testing.T) {
 	w := startLinuxApp(t)
@@ -135,13 +170,12 @@ func TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning(t *testing.T) {
 	}
 	jobDone := make(chan error, 1)
 	go func() { jobDone <- job.Wait() }()
+	// The queue client waits for a daemon that is gone, so it is ended here instead of waited for: what the
+	// test asserts is the worker's own state, not the client's.
 	t.Cleanup(func() {
 		_ = os.WriteFile(release, nil, 0o600)
-		select {
-		case <-jobDone:
-		case <-time.After(20 * time.Second):
-			_ = job.Process.Kill()
-		}
+		_ = job.Process.Kill()
+		<-jobDone
 	})
 	fixtureUntil(t, 60*time.Second, func() bool { _, err := os.Stat(started); return err == nil })
 	raw, err := os.ReadFile(pidFile)
@@ -179,4 +213,12 @@ func (w *linuxAppWorld) parentOf(t *testing.T, pid int) int {
 		t.Fatal(fmt.Sprintf("process %d has no supervising parent", pid))
 	}
 	return parent
+}
+
+// The entry point Linux setup (WP11) will call refuses a process that is not the packaged chain, and an
+// empty app means the packaged app.
+func TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain(t *testing.T) {
+	if err := installLinuxAppOwnsHolder("", "agent-heavy", os.Getpid()); err == nil {
+		t.Fatal("a test process was accepted as the packaged agent-heavy under the packaged app")
+	}
 }

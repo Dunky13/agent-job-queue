@@ -16,3 +16,7 @@ updates:
     directory: /
     patterns: ["*"]
     multi-ecosystem-group: dependencies
+  - package-ecosystem: cargo
+    directory: /linux
+    patterns: ["*"]
+    multi-ecosystem-group: dependencies
