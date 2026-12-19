@@ -144,7 +144,7 @@ func runNested(g *Gate, argv []string, lane, active string) (int, error) {
 			return 125, err
 		}
 		pgid, ok := integer(receipt["pgid"])
-		running = ok && pgid > 1 && inProcessGroup(pgid)
+		running = ok && pgid > 1 && inProcessGroup(pgid, receipt)
 	}
 	if !running {
 		return 125, errors.New("Nested agent-heavy outside a running queued job's process group would deadlock or bypass the queue; wrap the outer command once")

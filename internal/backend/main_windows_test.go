@@ -330,7 +330,10 @@ func startFixtureDaemon(cmd *exec.Cmd) (fixtureLifeline, error) {
 
 // stopFixtureDaemon closes the lifeline, which the daemon answers with its ordinary shutdown.
 func stopFixtureDaemon(f *daemonFixture) error {
-	f.lifeline.Close()
+	if f.lifeline != nil {
+		f.lifeline.Close()
+		f.lifeline = nil // closing again could close an unrelated handle that took the value
+	}
 	return nil
 }
 

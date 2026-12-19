@@ -713,10 +713,11 @@ func TestRealDaemonCrashRetainsOwnershipAndPausesRestart(t *testing.T) {
 	restarted.Stdout = f.log
 	restarted.Stderr = f.log
 	ownTestProcess(restarted)
-	if err = restarted.Start(); err != nil {
+	lifeline, err := startFixtureDaemon(restarted)
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.daemon = restarted
+	f.daemon, f.lifeline = restarted, lifeline
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := f.gate.Snapshot(); return err == nil })
 	snapshot, err := f.gate.Snapshot()
 	if err != nil {
