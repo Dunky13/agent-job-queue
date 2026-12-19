@@ -52,8 +52,10 @@ expected() {
     dnf-unsigned-metadata) echo 'repomd\.xml\.asc' ;;
     dnf-wrong-key-metadata) echo 'Signing key not found|Bad (PGP|GPG) signature|Missing key' ;;
     dnf-unsigned-package) echo 'not signed|Signature verification failed' ;;
-    dnf-wrong-key-package) echo 'Signature verification failed|Signing key not found|not signed' ;;
-    dnf-bad-package) echo 'Signature verification failed|Bad (PGP|GPG) signature|digest' ;;
+    # EL10's dnf: "The GPG keys listed ... are not correct for this package", then "GPG check FAILED".
+    dnf-wrong-key-package) echo 'not correct for this package|Signature verification failed|Signing key not found' ;;
+    # EL10's dnf rejects the altered rpm while opening it under gpgcheck: "Problem opening package", then "GPG check FAILED".
+    dnf-bad-package) echo 'Problem opening package|Signature verification failed|Bad (PGP|GPG) signature|digest' ;;
     *) echo "no expected reason for $client-$1" >&2; return 1 ;;
   esac
 }
