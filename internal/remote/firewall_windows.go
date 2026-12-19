@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -60,6 +62,48 @@ const powershellRestricted = "Windows PowerShell could not manage the firewall (
 // error, so an unreadable firewall is never mistaken for an empty one.
 var clixmlError = regexp.MustCompile(`<S S="Error">([^<]*)</S>`)
 
+// powershellCommand runs PowerShell under a copy of this process's token whose default DACL lets
+// SYSTEM and administrators use the objects it creates. The service itself sets an owner-only
+// default (winsec.PrivateDefaults) that children inherit, and with it the WMI provider host, which
+// runs as SYSTEM, cannot open the client's objects: NetSecurity then fails with "Provider load
+// failure" and "Access denied".
+func powershellCommand(ctx context.Context, program string, arguments []string) (*exec.Cmd, func(), error) {
+	var own windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &own); err != nil {
+		return nil, nil, err
+	}
+	defer own.Close()
+	var duplicate windows.Token
+	if err := windows.DuplicateTokenEx(own, windows.MAXIMUM_ALLOWED, nil, windows.SecurityImpersonation, windows.TokenPrimary, &duplicate); err != nil {
+		return nil, nil, err
+	}
+	user, err := own.GetTokenUser()
+	if err != nil {
+		duplicate.Close()
+		return nil, nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		duplicate.Close()
+		return nil, nil, err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		duplicate.Close()
+		return nil, nil, err
+	}
+	defaults := struct{ DefaultDacl *windows.ACL }{dacl}
+	err = windows.SetTokenInformation(duplicate, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&defaults)), uint32(unsafe.Sizeof(defaults)))
+	runtime.KeepAlive(sd)
+	if err != nil {
+		duplicate.Close()
+		return nil, nil, err
+	}
+	cmd := exec.CommandContext(ctx, program, arguments...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(duplicate)}
+	return cmd, func() { duplicate.Close() }, nil
+}
+
 // withStderr adds what PowerShell said to a failed exit, so the cause is not just a status.
 func withStderr(err error) error {
 	var exit *exec.ExitError
@@ -88,7 +132,12 @@ func powershellOutput(ctx context.Context, script string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	output, err := exec.CommandContext(ctx, program, powershellArguments(script)...).Output()
+	cmd, closeToken, err := powershellCommand(ctx, program, powershellArguments(script))
+	if err != nil {
+		return nil, err
+	}
+	defer closeToken()
+	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", powershellRestricted, withStderr(err))
 	}
@@ -107,7 +156,12 @@ func powershellElevated(ctx context.Context, owner windows.Handle, script string
 	}
 	arguments := powershellArguments(script)
 	if windows.GetCurrentProcessToken().IsElevated() {
-		if _, err := exec.CommandContext(ctx, program, arguments...).Output(); err != nil {
+		cmd, closeToken, err := powershellCommand(ctx, program, arguments)
+		if err != nil {
+			return err
+		}
+		defer closeToken()
+		if _, err := cmd.Output(); err != nil {
 			return fmt.Errorf("%s: %w", powershellRestricted, withStderr(err))
 		}
 		return nil
