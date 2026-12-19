@@ -69,7 +69,7 @@ public partial class App : Application, IDisposable
             window.ShowOverflowHintOnce();
             // The old images the installer renamed go once nothing runs them (ADR 0015); a running one stays for later, and
             // none goes while an installer runs, whose rollback renames them back.
-            _ = Task.Run(() => { if (!InstallerLock.IsHeld()) OldImages.Clean(AppContext.BaseDirectory); }, CancellationToken.None);
+            _ = Task.Run(() => InstallerLock.Run(() => OldImages.Clean(AppContext.BaseDirectory)), CancellationToken.None);
             // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
             supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner());
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
@@ -125,7 +125,17 @@ public partial class App : Application, IDisposable
     private async Task QuitAsync(TimeSpan? grace)
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
-        if (supervisor is { } stopping) await stopping.StopAsync(grace);
+#if TEST_HOOKS
+        var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
+#endif
+        if (supervisor is { } stopping)
+        {
+#if TEST_HOOKS
+            RecordQuit(alive, await stopping.StopAsync(grace));
+#else
+            await stopping.StopAsync(grace);
+#endif
+        }
         Dispose();
         Exit();
     }

@@ -28,7 +28,6 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
                 CreateNoWindow = true,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(executable) ?? "",
             };
             start.ArgumentList.Add("supervise");
@@ -37,15 +36,17 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
             // Without the job the lifeline would be the only guard: that is a failure to start, shown, not a debug line.
             Native.AssignToJob(job, process);
             Native.Close(read); // the child has its own copy; the write end stays here
-            process.ErrorDataReceived += (_, _) => { /* supervise logs to its own files; nothing on stderr is the app's to show */ };
-            process.BeginErrorReadLine();
+            read = IntPtr.Zero;
+            // Standard error is not redirected (supervise logs to its own files): a redirected stream that something else
+            // holds open would also hold up the wait for the process to exit, which must depend on the process alone.
             return new Session(process, job, write);
         }
         catch
         {
             // Only the process just started: it has no children yet, and a tree kill must never reach a queue job.
             if (process is { HasExited: false }) process.Kill(entireProcessTree: false);
-            Native.Close(read);
+            process?.Dispose();
+            if (read != IntPtr.Zero) Native.Close(read);
             Native.Close(write);
             Native.Close(job);
             throw;
@@ -110,6 +111,9 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
             Native.Close(job);
             try { await exited.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
             catch (TimeoutException) { /* the process is not ending; the handles are closed regardless */ }
+            // The streams go before the process: nothing may read or write them once the handles are closed.
+            process.StandardInput.Dispose();
+            process.StandardOutput.Dispose();
             process.Dispose();
             sending.Dispose();
         }

@@ -27,7 +27,7 @@ PR: Dunky13/agent-job-queue#179 (the follow-up to #174). Spec: [cross-platform d
 | 2 Path search hijack | Windows skips empty `Path` entries, strips quotes, and treats `/`, `\` and `:` in a command as a path; Unix is unchanged. Tests on both. |
 | 3 No automatic recovery | `HelperSupervisor` restarts `supervise` ten seconds after its previous start (an unreadable build, or `supervise` ending), with the Mac's sentences; a build that really differs waits for the update. Tests with a fake clock. |
 | 4 Acceptance proof gaps | Three scenarios (kill, Quit, forced Quit); the helpers are re-listed right before the kill; the report carries `superviseConfined` (`IsProcessInJob`) and the status lines; a failed `AssignProcessToJobObject` makes the launch fail visibly; logs and diagnostics are saved on every run. |
-| Found by the acceptance runs | The resource scheduler exited 125 under supervise (`Cannot safely access resource history`): its history database was opened through a bare drive path, so `profiles_collection.go`, `profiles_store.go` and `queue_identity.go` now use `sqlitePath`. A Quit hung because a surviving queue worker inherits supervise's output pipe and keeps it open: the status reader gives up two seconds after supervise exits (`ExitDrain`), as the Mac bounds its own. A queue job's `Path` lookup failed (Windows spells it `Path`; item 2). |
+| Found by the acceptance runs | The resource scheduler exited 125 under supervise (`Cannot safely access resource history`): its history database was opened through a bare drive path, so `profiles_collection.go`, `profiles_store.go` and `queue_identity.go` now use `sqlitePath`. The Quit scenario first failed because the launch check's own timer had stopped at the startup report, so the quit hook never saw the job (08e579d4 fixed that). The status reader also gives up two seconds after supervise exits (`ExitDrain`), as the Mac bounds its own drain; that bound is parity, not the fix. What makes the exit depend on the process alone is not redirecting supervise's standard error. (An earlier version of this note and of the commit message for fc2d1513 blamed a surviving worker holding the pipe; CI history does not support that.) A queue job's `Path` lookup failed (Windows spells it `Path`; item 2). |
 | 5 Holder parent-age race | The walk compares the start times it noted (`parentIsOlder`). |
 | 6 Inheritable write end | The pipe is made non-inheritable; only the read end is then marked. |
 | 7 Session lifetimes | The reader owns disposal; the exit code is read when the process ends; a second Stop is the same stop. |
@@ -35,8 +35,20 @@ PR: Dunky13/agent-job-queue#179 (the follow-up to #174). Spec: [cross-platform d
 | 9 Launch after Quit | Checked after the build is read. |
 | 10 The fixture backend moved nothing | It applies Run next; the real `ChangeAsync` path moves the focused row to the front and the proof asserts the row, the sentence and the focus, then puts the queue back. |
 | 11 Evidence wording | Tray menu captures added; the Mac images are labelled "Mac reference, different state"; the Startup states row is "planned" until Stop waiting. |
-| 12 Old images vs an aborted install | The app skips cleanup while the installer's named mutex exists (ADR 0015). |
+| 12 Old images vs an aborted install | The app takes the installer's named mutex with a zero-timeout wait around its cleanup and skips it when it cannot (ADR 0015); the test holds the mutex on another thread. |
 | Nits | Ordinal case-insensitive path comparison; per-type strict status lines and no nulls; the hidden-timer proof uses the real hide step; the old-image test locks a file. |
+
+## Review round 2 (independent review of 17918805)
+
+| Finding | Closed by |
+|---|---|
+| 1 Quit-hang diagnosis | Corrected above and in the PR body; `Exited` depends on the process handle alone (standard error is not redirected); the drain is kept as Mac parity with an honest comment. |
+| 2 Quit and forced pass even if the app crashes | The scripts assert exit code 0, no `crash.log`, the recorded way supervise ended (`graceful` or `forced`) and the helpers re-read at quit time. |
+| 3 Installer lock check-then-act | `InstallerLock.Run` holds the mutex around the cleanup; access denied and an abandoned mutex are handled; ADR 0015 records the other-session scope. |
+| 4 Retry undoing a Quit | Refused once a stop has begun; test. |
+| 5 Two `sqlitePath` sites without tests | `TestWindowsProfileStoreConnectionOpensItsHistoryByFileURI`, `TestWindowsQueueStoreOpensReadOnlyByFileURI`. |
+| 6 Launch-failure sentence | The Mac's, with the cause in `Diagnostic`; ADR 0014 records the fatal job-assignment policy. |
+| Nits | A failed launch disposes its process and closes the read end once; the session disposes its streams; a test that the walk rejects a reused parent id; the tray-menu capture waits for the menu window and fails if it never opens; the stale scheduler comment; `lastStart` is set after the build check as on the Mac; the explicit `.` rule is in the `searchDirectories` comment. |
 
 ## Remaining work
 

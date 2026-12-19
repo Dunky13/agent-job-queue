@@ -35,6 +35,9 @@ public interface ISuperviseLauncher
 
 public enum Startup { NotStarted, Starting, Ready, Failed }
 
+/// <summary>How a stop ended: with nothing to stop, after <c>supervise</c> finished its helpers, or by force at the grace.</summary>
+public enum StopOutcome { NotRunning, Graceful, Forced }
+
 /// <summary>A helper as <c>supervise</c> last reported it: its phase, its pid while running, and why when it failed.</summary>
 public sealed record HelperState(string Phase, int? Pid, string? Reason);
 
@@ -51,13 +54,14 @@ public sealed class HelperSupervisor : IAsyncDisposable
     public static readonly TimeSpan Throttle = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// How long the status channel is read after <c>supervise</c> has exited. A queue job's worker left supervise's job on
-    /// purpose but inherited its output pipe, so the pipe may never close while the job runs; what it still holds is read,
-    /// and the rest is given up (the Mac bounds this the same way).
+    /// How long the status channel is read after <c>supervise</c> has exited, for Mac parity (it bounds its drain the same
+    /// way): whatever lines are still in the pipe are read, and the rest is given up. It is a bound, not the fix for a hang:
+    /// the exit itself is the process handle's, because standard error is not redirected.
     /// </summary>
     public static readonly TimeSpan ExitDrain = TimeSpan.FromSeconds(2);
 
     private const string Unreadable = "The build of the helpers on disk cannot be read, so they were not started. Trying again.";
+    private const string CouldNotPrepare = "Agent Queue could not prepare to start its helpers."; // the Mac's sentence; the cause is in Diagnostic
     private const string Restarting = "Agent Queue's helpers stopped unexpectedly. Restarting them.";
 
     private readonly TimeSpan exitDrain;
@@ -75,7 +79,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private CancellationTokenSource? waiting;
     private DateTimeOffset? lastStart;
     private bool wanted, stopping, attempting;
-    private Task? stop;
+    private Task<StopOutcome>? stop;
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
         Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null)
@@ -98,6 +102,9 @@ public sealed class HelperSupervisor : IAsyncDisposable
     {
         get { lock (gate) return new Dictionary<string, HelperState>(helpers); }
     }
+
+    /// <summary>What went wrong when the helpers could not be prepared, for the log and the launch check (the sentence shown is the Mac's).</summary>
+    public string Diagnostic { get; private set; } = "";
 
     /// <summary>The status lines received since the last launch, for diagnosis.</summary>
     public IReadOnlyList<string> Lines
@@ -142,7 +149,6 @@ public sealed class HelperSupervisor : IAsyncDisposable
             attempting = true;
             waiting?.Cancel();
             waiting = null;
-            lastStart = now();
             Set(Startup.Starting, "Starting…");
         }
         try
@@ -160,6 +166,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
             var refusal = BuildPin.Refusal(onDisk, ownBuild);
             lock (gate)
             {
+                lastStart = now(); // as the Mac: measured from after the build was read, whether or not it was readable
                 // A stop that began while the build was being read wins: nothing launches after Quit.
                 if (!wanted || stopping) return;
                 if (refusal is not null)
@@ -179,7 +186,10 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 }
                 catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
                 {
-                    Set(Startup.Failed, "Agent Queue could not start its helpers: " + error.Message);
+                    // Launching can fail for lack of the job (a failed AssignProcessToJobObject is fatal here: without it only the
+                    // lifeline would guard supervise) and is tried again at the throttle's pace.
+                    Diagnostic = error.Message;
+                    Set(Startup.Failed, CouldNotPrepare);
                     Schedule();
                 }
             }
@@ -217,6 +227,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
         ISuperviseSession? current;
         lock (gate)
         {
+            if (stop is not null) return; // a Retry must not undo a Quit that has begun
             current = session;
             if (current is null)
             {
@@ -249,7 +260,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
     /// The graceful stop: <c>supervise</c> finishes its helpers, then ends. A <c>supervise</c> that does not end within
     /// the grace is ended with its job, and nothing else. Running jobs are not the app's to stop. Safe to call twice.
     /// </summary>
-    public Task StopAsync(TimeSpan? grace = null)
+    public Task<StopOutcome> StopAsync(TimeSpan? grace = null)
     {
         lock (gate)
         {
@@ -258,7 +269,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
         }
     }
 
-    private async Task StopCoreAsync(TimeSpan? grace)
+    private async Task<StopOutcome> StopCoreAsync(TimeSpan? grace)
     {
         ISuperviseSession? current;
         Task finished;
@@ -271,7 +282,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
             current = session;
             finished = reading;
         }
-        if (current is null) return;
+        if (current is null) return StopOutcome.NotRunning;
+        var outcome = StopOutcome.Graceful;
         try
         {
             await current.SendAsync(SuperviseProtocol.Command.Stop).ConfigureAwait(false);
@@ -287,9 +299,11 @@ public sealed class HelperSupervisor : IAsyncDisposable
         catch (TimeoutException)
         {
             current.Kill(); // supervise did not finish its helpers in time
+            outcome = StopOutcome.Forced;
         }
         // The reader owns the session's disposal: it ends once the output closes, and disposes it then.
         await finished.ConfigureAwait(false);
+        return outcome;
     }
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);

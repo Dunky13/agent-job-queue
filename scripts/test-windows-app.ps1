@@ -25,6 +25,11 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+public static class Menus { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string className, string windowName); }
+'@
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
 public static class Native {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT rect, int size);
@@ -35,6 +40,14 @@ public static class Native {
 Write-Host ('explorer processes: ' + @(Get-Process explorer -ErrorAction SilentlyContinue).Count)
 
 # A failed check still captures whatever is on screen, so the artifact shows what the app drew.
+function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$Failure) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while (-not (& $Condition)) {
+    if ((Get-Date) -gt $deadline) { throw $Failure }
+    Start-Sleep -Milliseconds 200
+  }
+}
+
 function Save-Screen([string]$Name) {
   $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
@@ -135,7 +148,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     }
     if ($TrayMenu) {
       # The menu is open and modal: capture the whole screen, where it stands over the taskbar.
-      Start-Sleep -Milliseconds 1500
+      Wait-Until { [Menus]::FindWindowW('#32768', $null) -ne [IntPtr]::Zero } 15 "${Name}: the notification-area menu never opened"
       Save-Screen $Name
       Move-Item -Force (Join-Path $Output "$Name-failed.png") (Join-Path $Output "$Name.png")
       return

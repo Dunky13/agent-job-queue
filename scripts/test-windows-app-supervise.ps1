@@ -18,6 +18,7 @@ $heavy = Join-Path $directory 'agent-heavy.exe'
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Output = Resolve-Path $Output
 $state = Join-Path $env:LOCALAPPDATA 'agent-heavy'
+$crashLog = Join-Path $env:LOCALAPPDATA 'AgentQueue\app\crash.log' # where an unhandled app failure is written
 
 function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$Failure) {
   $deadline = (Get-Date).AddSeconds($Seconds)
@@ -38,7 +39,7 @@ function Save-Diagnostics([string]$Label) {
     Get-ChildItem $state -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName (Join-Path $Output "$Label-$($_.Name)") -ErrorAction SilentlyContinue }
   }
   & $heavy status --json *> (Join-Path $Output "$Label-status.txt")
-  # The scheduler helper exits with code 125 under supervise; run it alone to see what it says.
+  # The scheduler helper, run alone for a few seconds: it must stay up (it once exited 125 here), and says why if it does not.
   $scheduler = Start-Process -FilePath $heavy -ArgumentList 'scheduler' -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Output "$Label-scheduler.out.txt") -RedirectStandardError (Join-Path $Output "$Label-scheduler.err.txt")
   if (-not $scheduler.WaitForExit(10000)) { Stop-Process -Id $scheduler.Id -Force -ErrorAction SilentlyContinue } else { "exit code $($scheduler.ExitCode)" | Out-File (Join-Path $Output "$Label-scheduler.exit.txt") }
   Get-Process | Where-Object { $_.ProcessName -match 'agent|ping' } | Select-Object Id, ProcessName, StartTime | Out-File (Join-Path $Output "$Label-processes.txt")
@@ -50,12 +51,12 @@ function Stop-Everything {
   Wait-Until { -not (Get-Process AgentQueue, agent-heavy, agent-remote, ping -ErrorAction SilentlyContinue) } 30 'processes of an earlier scenario remain'
 }
 
-function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsItself) {
+function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsItself, [string]$ExpectedPath = '') {
   Write-Host "=== $Name"
   Stop-Everything
   if (Test-Path $state) { Remove-Item -Recurse -Force $state }
   $report = Join-Path $Output "supervise-$Name.json"
-  Remove-Item -ErrorAction SilentlyContinue $report
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.quit", $crashLog
   $first = $Name -eq 'kill'
   # The installer's renamed images, which the app removes at launch once nothing runs them.
   $old = @('agent-heavy.old-ci1a.exe', 'agent-remote.old-ci2b.exe') | ForEach-Object { Join-Path $directory $_ }
@@ -97,13 +98,22 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     # The helpers are supervise's children as they stand right before the app ends (a restart may have replaced one).
     if ($AppEndsItself) {
       Wait-Until { $app.HasExited } 60 'the app did not quit by itself'
+      # A quit that crashed would also end the helpers (the job closes) and leave the job running, so the end is checked:
+      # a clean exit, no crash log, and the way supervise ended, which the app recorded with the helpers it saw at that moment.
+      Assert-That ($app.ExitCode -eq 0) "the app quit with exit code $($app.ExitCode), not 0."
+      Assert-That (-not (Test-Path $crashLog)) "the app wrote a crash log: $(Get-Content -Raw $crashLog)"
+      Assert-That (Test-Path "$report.quit") 'the app recorded no quit.'
+      $quit = Get-Content -Raw "$report.quit" | ConvertFrom-Json
+      Assert-That ($quit.Path -eq $ExpectedPath) "supervise ended '$($quit.Path)', expected '$ExpectedPath'."
+      Assert-That ([int]$quit.Supervise -eq $superviseId) 'the quit recorded another supervise.'
+      $helperIds = @($quit.Helpers | ForEach-Object { [int]$_ })
+      Assert-That ($helperIds.Count -ge 1) 'the quit recorded no helpers alive at that moment.'
     } else {
       $helperIds = Children $superviseId
       Assert-That ($helperIds.Count -ge 1) 'supervise has no helpers right before the kill.'
       Stop-Process -Id $app.Id -Force # TerminateProcess: no shutdown code runs
       $app.WaitForExit()
     }
-    if ($AppEndsItself) { $helperIds = @($result.helpers.PSObject.Properties | ForEach-Object { $_.Value.Pid } | Where-Object { $_ }) }
     $everyHelper = @($superviseId) + $helperIds
     Wait-Until { -not (Alive $everyHelper) } 60 "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_).ProcessName + ' ' + $_ }) -join ', ')"
     Write-Host "supervise $superviseId and helpers $($helperIds -join ', ') are gone."
@@ -118,8 +128,8 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
 
 try {
   Invoke-Scenario 'kill' @() $false
-  Invoke-Scenario 'quit' @('--quit-when-job-runs') $true
-  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true
+  Invoke-Scenario 'quit' @('--quit-when-job-runs') $true 'graceful'
+  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced'
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything

@@ -25,6 +25,22 @@ public partial class App
         window!.ShowStartup(kind, message, () => Task.CompletedTask);
     }
 
+    // What the quit proofs assert: how supervise ended (gracefully, or by force at the grace) and which processes were
+    // its helpers at the moment of quitting, re-read then, not taken from the startup report.
+    private (int Supervise, int[] Helpers)? RecordHelpers(HelperSupervisor helpers) =>
+        (helpers.SuperviseProcessId, [.. helpers.Helpers.Values.Where(h => h.Pid is not null).Select(h => h.Pid!.Value)]);
+
+    private void RecordQuit((int Supervise, int[] Helpers)? alive, StopOutcome outcome)
+    {
+        if (options.SmokeReport is null) return;
+        File.WriteAllText(options.SmokeReport + ".quit", JsonSerializer.Serialize(new
+        {
+            Path = outcome.ToString().ToLowerInvariant(),
+            Supervise = alive?.Supervise ?? 0,
+            Helpers = alive?.Helpers ?? [],
+        }));
+    }
+
     private void StopSmokeReport() => smokeTimer?.Stop();
 
     private void StartSmokeReport(DispatcherQueue queue)
@@ -84,6 +100,7 @@ public partial class App
                 ["hiddenTimer"] = hiddenTimer,
                 ["startup"] = supervisor?.Startup.ToString(),
                 ["startupMessage"] = supervisor?.Message,
+                ["startupDiagnostic"] = supervisor?.Diagnostic,
                 ["startupBar"] = window.StartupText,
                 ["superviseProcessId"] = supervisor?.SuperviseProcessId,
                 ["superviseConfined"] = supervisor?.SuperviseConfined,

@@ -247,6 +247,30 @@ public sealed class SupervisorTests
     }
 
     [Fact]
+    public async Task ARetryCannotUndoAQuitThatHasBegun()
+    {
+        var launcher = new FakeLauncher();
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token));
+        await supervisor.StartAsync();
+        Assert.Equal(StopOutcome.Graceful, await supervisor.StopAsync());
+        await supervisor.RetryAsync();
+        Assert.Single(launcher.Launched); // no second supervise after Quit
+        Assert.NotEqual(Startup.Starting, supervisor.Startup);
+    }
+
+    [Fact]
+    public async Task AStopSaysWhetherItWasGracefulOrForced()
+    {
+        var launcher = new FakeLauncher();
+        var graceful = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"));
+        Assert.Equal(StopOutcome.NotRunning, await graceful.StopAsync());
+        var stubborn = new HelperSupervisor("C:\\Agent Queue", 7, new SingleLauncher(new StubbornSession()), new BuildRunner("7\n"));
+        await stubborn.StartAsync();
+        Assert.Equal(StopOutcome.Forced, await stubborn.StopAsync(TimeSpan.FromMilliseconds(20)));
+    }
+
+    // The bound is parity with the Mac's drain. It is not what ends a Quit: that is the process handle's exit.
+    [Fact]
     public async Task AStopFinishesEvenWhenASurvivingWorkerKeepsTheStatusPipeOpen()
     {
         var session = new OpenPipeSession();
@@ -369,7 +393,8 @@ public sealed class SupervisorTests
         var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new ThrowingLauncher(), new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token));
         await supervisor.StartAsync();
         Assert.Equal(Startup.Failed, supervisor.Startup);
-        Assert.Contains("could not start its helpers", supervisor.Message, StringComparison.Ordinal);
+        Assert.Equal("Agent Queue could not prepare to start its helpers.", supervisor.Message);
+        Assert.Contains("could not join the app's job", supervisor.Diagnostic, StringComparison.Ordinal);
         await supervisor.StopAsync();
     }
 
@@ -413,10 +438,29 @@ public sealed class SupervisorTests
     public void NoImageIsCleanedWhileAnInstallerHoldsItsMutex()
     {
         var name = @"Local\AgentQueue.Test." + Guid.NewGuid().ToString("N");
-        Assert.False(InstallerLock.IsHeld(name));
-        using (new Mutex(false, name)) Assert.True(InstallerLock.IsHeld(name));
-        Assert.False(InstallerLock.IsHeld(name));
         Assert.StartsWith(@"Local\", InstallerLock.Name, StringComparison.Ordinal);
+        var ran = false;
+        Assert.True(InstallerLock.Run(() => ran = true, name)); // nothing holds it: the work runs
+        Assert.True(ran);
+        // An installer owns the mutex on its own thread (a mutex belongs to the thread that took it) while the app tries.
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var installer = new Thread(() =>
+        {
+            using var mutex = new Mutex(false, name);
+            mutex.WaitOne();
+            held.Set();
+            release.Wait();
+            mutex.ReleaseMutex();
+        });
+        installer.Start();
+        held.Wait();
+        ran = false;
+        Assert.False(InstallerLock.Run(() => ran = true, name));
+        Assert.False(ran);
+        release.Set();
+        installer.Join();
+        Assert.True(InstallerLock.Run(() => ran = true, name)); // the installer finished: cleanup may run again
     }
 
     [Fact]

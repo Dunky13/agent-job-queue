@@ -63,7 +63,7 @@ These follow from the decisions above and from D1 to D3; they are implementation
 
 ### The installer's lock (WP8 supervisor)
 
-- The installer holds the named mutex `Local\AgentQueue.Installer` from before it renames the helpers' executables until it has finished or rolled back. The app removes `agent-heavy.old-*.exe` and `agent-remote.old-*.exe` at launch only while that mutex does not exist, because an aborted install renames those files back (`InstallerLock`). WP12 takes the mutex; until the installer exists nothing holds it and the app cleans as usual. A file still running is never deleted (Windows refuses), and waits for a later launch.
+- The installer holds the named mutex `Local\AgentQueue.Installer` from before it renames the helpers' executables until it has finished or rolled back. The app takes the same mutex, with a zero-timeout wait, only around its cleanup and skips the cleanup when it cannot take it (`InstallerLock.Run`), so neither side can start while the other is inside. An installer that runs in another session of the same user is out of scope: the mutex is per session, as the per-user installer is. The app removes `agent-heavy.old-*.exe` and `agent-remote.old-*.exe` at launch only while that mutex does not exist, because an aborted install renames those files back (`InstallerLock`). WP12 takes the mutex; until the installer exists nothing holds it and the app cleans as usual. A file still running is never deleted (Windows refuses), and waits for a later launch.
 
 ## Consequences
 
