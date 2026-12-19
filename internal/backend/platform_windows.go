@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"testing"
 
 	"github.com/Dunky13/agent-job-queue/internal/paths"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
@@ -126,7 +127,16 @@ func connectionLost(err error) bool {
 // protectDirectory is chmod 0700: an inheritable owner-only DACL.
 func protectDirectory(path string) error { return winsec.ProtectDirectory(path) }
 
-func homeDirectory() (string, error) { return winsec.Home() }
+// homeDirectory is the Known Folder home. A test binary may name another with AGENT_HEAVY_TEST_HOME, as paths.Home lets
+// one use $HOME on Unix; testing.Testing is false in every release binary, so the override is unreachable there.
+func homeDirectory() (string, error) {
+	if testing.Testing() {
+		if home := os.Getenv("AGENT_HEAVY_TEST_HOME"); home != "" {
+			return home, nil
+		}
+	}
+	return winsec.Home()
+}
 
 func defaultStateDirectory(string) (string, error) {
 	folder, err := winsec.LocalAppData()

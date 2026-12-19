@@ -142,7 +142,7 @@ func restartFixture(t *testing.T, build int) *daemonFixture {
 	f := daemonAcceptance(t)
 	f.stopDaemon()
 	home := filepath.Join(f.root, "home")
-	f.environment = append(slices.DeleteFunc(slices.Clone(f.environment), func(s string) bool { return strings.HasPrefix(s, "HOME=") }), "HOME="+home, "USERPROFILE="+home)
+	f.environment = append(slices.DeleteFunc(slices.Clone(f.environment), func(s string) bool { return strings.HasPrefix(s, "HOME=") }), "HOME="+home, "AGENT_HEAVY_TEST_HOME="+home)
 	restartBuildInfo(t, home, build)
 	// The daemon records its paths under the home it is given, so the directories it expects are there.
 	for _, dir := range []string{".local/state/agent-heavy", ".config/agent-heavy"} {
