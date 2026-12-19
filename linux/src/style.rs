@@ -10,6 +10,14 @@ use gtk::gdk;
 
 const TOKENS: &str = include_str!("../data/tokens.css");
 
+/// The Queue page's own rules, in the window's and libadwaita's colors only: no hex value and no token color, so the
+/// platform's palette and high contrast apply. Tone colors come from the token classes.
+const CHROME: &str = "
+.aq-tag { padding: 1px 7px; border-radius: 999px; background-color: alpha(currentColor, 0.1); }
+.aq-tag-accent { background-color: alpha(@accent_bg_color, 0.3); color: @window_fg_color; }
+.aq-job-row.aq-selected { background-color: alpha(@accent_bg_color, 0.15); }
+";
+
 /// Loads the token CSS for the display. Call once, after GTK is initialized.
 pub fn install() {
     let Some(display) = gdk::Display::default() else {
@@ -20,6 +28,13 @@ pub fn install() {
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    let chrome = gtk::CssProvider::new();
+    chrome.load_from_string(CHROME);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &chrome,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 }
@@ -57,6 +72,7 @@ mod tests {
     #[test]
     fn tokens_define_no_accent_and_no_hex_in_rules() {
         assert!(!TOKENS.contains("accent_"), "the app never sets an accent");
+        assert!(!CHROME.contains('#'), "the chrome rules name no hex value");
         for rule in TOKENS.lines().filter(|line| line.starts_with('.')) {
             assert!(
                 !rule.contains('#'),

@@ -7,11 +7,15 @@
 //! row has focus never replaces the row, and a screen reader keeps its place.
 
 use crate::client::{Client, ClientError, parse_status};
+use crate::desktop::{self, Request};
+use crate::detail::{Detail, Hooks};
 use crate::model::{Job, List, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
+use crate::rows::{Confirmation, JobRow, ROW_ACTIONS};
 use crate::style;
+use crate::words::{self, Clock};
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -35,37 +39,11 @@ impl Source {
 /// Told of each reading with the one before it.
 pub type ReadingHook = Box<dyn Fn(Option<&Snapshot>, &Snapshot)>;
 
-/// A confirmation's title, body, decline and accept words, all Go's.
-type Confirmation = (String, String, String, String);
-
-/// The four row actions, in the order the Mac lists them: command, visible label, accessible label.
-const ROW_ACTIONS: [(&str, &str, &str); 4] = [
-    ("next", "Run next", "Run job {} next"),
-    ("last", "Move to end", "Move job {} to end"),
-    ("start", "Start now", "Start job {} now"),
-    ("cancel", "Cancel", "Cancel job {}"),
-];
-
 const GROUPS: [(List, &str, &str); 3] = [
     (List::Running, "Running", ""),
     (List::Waiting, "Waiting", "In start order"),
     (List::Finished, "Finished", "Newest first"),
 ];
-
-struct ActionButton {
-    button: gtk::Button,
-    enabled: Cell<bool>,
-    confirm: RefCell<Option<Confirmation>>,
-}
-
-struct JobRow {
-    row: adw::ActionRow,
-    /// The index into `GROUPS` of the group this row's widget is in.
-    group: Cell<usize>,
-    word: gtk::Label,
-    tone: Cell<Tone>,
-    actions: Vec<ActionButton>,
-}
 
 /// What one Queue row shows, read from the widget tree, for the tests that check a render against Go's reading.
 #[doc(hidden)]
@@ -81,7 +59,24 @@ pub struct RowReport {
     pub buttons: Vec<String>,
     /// The confirmation title the Cancel button would ask, if it has one.
     pub cancel_confirm: Option<String>,
+    /// The detail line, the tags, the waiting position shown in place of the glyph, and whether the fold shows the row.
+    pub detail: String,
+    pub tags: Vec<String>,
+    pub position: Option<String>,
+    pub shown: bool,
 }
+
+/// What an empty list says: a symbol, what is missing and how it fills (the Mac's `EmptyState`).
+struct Empty {
+    widget: gtk::Box,
+    icon: gtk::Image,
+    title: gtk::Label,
+    message: gtk::Label,
+    snippet: gtk::Box,
+}
+
+/// The command a new person runs through the queue, which the Running list offers to copy.
+const SNIPPET: &str = "agent-heavy run -- <command>";
 
 pub struct Shell {
     pub window: adw::ApplicationWindow,
@@ -95,6 +90,17 @@ pub struct Shell {
     word: gtk::Label,
     counts: gtk::Label,
     groups: Vec<adw::PreferencesGroup>,
+    group_counts: Vec<gtk::Label>,
+    empties: Vec<Empty>,
+    /// Past a few waiting jobs the rest fold away, so Finished and its failures stay in reach.
+    fold: gtk::Button,
+    show_all_waiting: Cell<bool>,
+    /// The selected job's detail, in the window's inspector.
+    inspector: adw::OverlaySplitView,
+    detail: Rc<Detail>,
+    selected: Cell<Option<i64>>,
+    /// A test replaces how the desktop is asked; the window's own carries the requests out.
+    desktop_hook: RefCell<Option<desktop::Handler>>,
     /// The list box inside each group: rows are sorted in place by Go's order, never detached to reorder.
     lists: Vec<gtk::ListBox>,
     ranks: Vec<Rc<RefCell<HashMap<i64, usize>>>>,
@@ -201,15 +207,33 @@ impl Shell {
         queue_box.append(&error_banner);
         queue_box.append(&summary);
         queue_box.append(&error_page);
+        let me: Rc<RefCell<std::rc::Weak<Shell>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
+        let fold = gtk::Button::builder()
+            .css_classes(["link", "aq-link", "caption"])
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
         let mut groups = Vec::new();
+        let mut group_counts = Vec::new();
+        let mut empties = Vec::new();
         let mut lists = Vec::new();
         let mut ranks = Vec::new();
-        for (_, title, note) in GROUPS {
+        for (index, (_, title, note)) in GROUPS.into_iter().enumerate() {
             let group = adw::PreferencesGroup::builder()
                 .title(title)
                 .description(note)
-                .visible(false)
                 .build();
+            let count = gtk::Label::builder()
+                .label("0")
+                .css_classes([
+                    "caption",
+                    "numeric",
+                    style::tone_class(Tone::Neutral).as_str(),
+                ])
+                .valign(gtk::Align::Center)
+                .build();
+            count.update_property(&[gtk::accessible::Property::Label(&format!("{title} jobs"))]);
+            group.set_header_suffix(Some(&count));
             let list = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
                 .css_classes(["boxed-list"])
@@ -231,8 +255,15 @@ impl Shell {
                 label.push(gtk::accessible::Property::Description(note));
             }
             list.update_property(&label);
+            let empty = build_empty(&me);
+            list.set_placeholder(Some(&empty.widget));
             group.add(&list);
+            if index == 1 {
+                group.add(&fold);
+            }
             queue_box.append(&group);
+            group_counts.push(count);
+            empties.push(empty);
             groups.push(group);
             lists.push(list);
             ranks.push(rank);
@@ -253,6 +284,44 @@ impl Shell {
         }
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&stack));
+        let detail = Detail::new(Hooks {
+            done: Box::new({
+                let me = me.clone();
+                move || {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.close_detail();
+                    }
+                }
+            }),
+            open_log: Box::new({
+                let me = me.clone();
+                move |path| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.desktop(Request::Open(path));
+                    }
+                }
+            }),
+            learning: Box::new({
+                let me = me.clone();
+                move |_id| {
+                    // The learned workload's own page comes with the Learning pages; until then its page opens.
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.show(Page::Learning);
+                    }
+                }
+            }),
+        });
+        let inspector = adw::OverlaySplitView::builder()
+            .content(&toasts)
+            .sidebar(&detail.widget)
+            .sidebar_position(gtk::PackType::End)
+            .show_sidebar(false)
+            .enable_hide_gesture(false)
+            .enable_show_gesture(false)
+            .min_sidebar_width(360.0)
+            .max_sidebar_width(520.0)
+            .sidebar_width_fraction(0.4)
+            .build();
         let refresh = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Refresh")
@@ -263,7 +332,7 @@ impl Shell {
         content_bar.pack_end(&refresh);
         let content_view = adw::ToolbarView::new();
         content_view.add_top_bar(&content_bar);
-        content_view.set_content(Some(&toasts));
+        content_view.set_content(Some(&inspector));
         let content = adw::NavigationPage::builder()
             .title(Page::Queue.title())
             .child(&content_view)
@@ -306,6 +375,14 @@ impl Shell {
             word,
             counts,
             groups,
+            group_counts,
+            empties,
+            fold,
+            show_all_waiting: Cell::new(false),
+            inspector,
+            detail,
+            selected: Cell::new(None),
+            desktop_hook: RefCell::new(None),
             lists,
             ranks,
             error_page,
@@ -320,6 +397,46 @@ impl Shell {
             busy: Cell::new(false),
             offline: Cell::new(false),
             on_reading: RefCell::new(None),
+        });
+        *me.borrow_mut() = Rc::downgrade(&shell);
+        // A row opens its detail (Enter, Space or a click); the trailing buttons keep their own clicks.
+        for list in &shell.lists {
+            let weak = Rc::downgrade(&shell);
+            list.connect_row_activated(move |_, row| {
+                if let (Some(shell), Ok(id)) = (weak.upgrade(), row.widget_name().parse::<i64>()) {
+                    shell.open_detail(id);
+                }
+            });
+        }
+        let weak = Rc::downgrade(&shell);
+        shell.fold.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.show_all_waiting.set(!shell.show_all_waiting.get());
+                shell.apply_fold();
+            }
+        });
+        // Escape closes the detail, as Done does; with no detail open it goes on to whatever else wants it.
+        let escape = gtk::ShortcutController::new();
+        let weak = Rc::downgrade(&shell);
+        escape.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::CallbackAction::new(move |_, _| match weak.upgrade() {
+                Some(shell) if shell.inspector.shows_sidebar() => {
+                    shell.close_detail();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            })),
+        ));
+        shell.window.add_controller(escape);
+        // The elapsed time of running jobs moves every second.
+        let weak = Rc::downgrade(&shell);
+        glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+            Some(shell) => {
+                shell.tick();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
         });
         let weak = Rc::downgrade(&shell);
         shell.sidebar.connect_row_selected(move |_, row| {
@@ -385,22 +502,63 @@ impl Shell {
                 visible_buttons(widget.upcast_ref(), &mut buttons);
                 report.push(RowReport {
                     id,
-                    title: row.row.title().to_string(),
+                    title: row.title_text(),
                     group,
                     inside_group: widget
                         .ancestor(adw::PreferencesGroup::static_type())
                         .as_ref()
                         == Some(self.groups[group].upcast_ref::<gtk::Widget>()),
                     buttons,
-                    cancel_confirm: row.actions[3]
+                    cancel_confirm: row.actions[2]
                         .confirm
                         .borrow()
                         .as_ref()
                         .map(|c| c.0.clone()),
+                    detail: row.detail_text(),
+                    tags: row.tag_texts(),
+                    position: row.glyph_shows_position(),
+                    shown: widget.is_visible(),
                 });
             }
         }
         report
+    }
+
+    /// What each list shows when it is empty: the title, the sentence and whether the command to copy shows.
+    #[doc(hidden)]
+    pub fn empty_texts(&self) -> Vec<(String, String, bool)> {
+        self.empties
+            .iter()
+            .map(|e| {
+                (
+                    e.title.label().to_string(),
+                    e.message.label().to_string(),
+                    e.snippet.is_visible(),
+                )
+            })
+            .collect()
+    }
+
+    /// The Running list's button that copies the command.
+    #[doc(hidden)]
+    pub fn copy_button(&self) -> Option<gtk::Button> {
+        self.empties[0]
+            .snippet
+            .last_child()
+            .and_then(|w| w.downcast().ok())
+    }
+
+    /// The fold's words while it shows.
+    #[doc(hidden)]
+    pub fn fold_label(&self) -> Option<String> {
+        self.fold
+            .is_visible()
+            .then(|| self.fold.label().unwrap_or_default().to_string())
+    }
+
+    #[doc(hidden)]
+    pub fn fold_button(&self) -> gtk::Button {
+        self.fold.clone()
     }
 
     /// How many job actions this window has sent.
@@ -437,8 +595,49 @@ impl Shell {
         });
     }
 
+    /// The time the rows speak with: the real clock, or a test's.
+    fn with_clock<R>(now: f64, body: impl FnOnce(&Clock) -> R) -> R {
+        let clock = Clock {
+            now,
+            parse: &words::parse_time,
+            finished: &words::finished_text,
+        };
+        body(&clock)
+    }
+
+    fn now() -> f64 {
+        glib::real_time() as f64 / 1_000_000.0
+    }
+
+    /// Moves every running job's elapsed time on; the second tick of the window's clock.
+    pub fn tick(&self) {
+        self.tick_at(Self::now());
+    }
+
+    /// `tick` at a given time, for the tests.
+    #[doc(hidden)]
+    pub fn tick_at(&self, now: f64) {
+        let last = self.last.borrow();
+        let Some(snapshot) = last.as_ref() else {
+            return;
+        };
+        let rows = self.rows.borrow();
+        Self::with_clock(now, |clock| {
+            for job in snapshot.jobs.iter().filter(|job| job.list == List::Running) {
+                if let Some(row) = rows.get(&job.id) {
+                    row.update_detail(job, clock);
+                }
+            }
+        });
+    }
+
     /// Renders one reading in place: rows are reused by job id, so focus survives.
     pub fn render(self: &Rc<Self>, snapshot: Snapshot) {
+        self.render_at(snapshot, Self::now());
+    }
+
+    #[doc(hidden)]
+    pub fn render_at(self: &Rc<Self>, snapshot: Snapshot, now: f64) {
         self.offline.set(false);
         self.error_banner.set_revealed(false);
         self.error_page.set_visible(false);
@@ -459,7 +658,7 @@ impl Shell {
         // and given back after the rows are placed: to the same widget if its row moved to another list, to
         // the neighbouring row if its row is gone.
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
-        let holds = |row: &adw::ActionRow| {
+        let holds = |row: &gtk::ListBoxRow| {
             focus
                 .as_ref()
                 .is_some_and(|f| f == row.upcast_ref::<gtk::Widget>() || f.is_ancestor(row))
@@ -497,6 +696,8 @@ impl Shell {
                                 None::<&gtk::Widget>,
                             );
                         }
+                        // The menu is parented to its row, and a parent must let it go before it is dropped.
+                        gone.menu.unparent();
                         self.lists[group].remove(&gone.row);
                     }
                 }
@@ -512,27 +713,31 @@ impl Shell {
                 Some(_) => {}
             }
         }
-        for (index, jobs) in wanted.iter().enumerate() {
-            let list = &self.lists[index];
-            for job in jobs {
-                let row = rows
-                    .entry(job.id)
-                    .or_insert_with(|| self.new_row(job, index));
-                self.update_row(row, job);
-                if row.row.parent().as_ref() != Some(list.upcast_ref::<gtk::Widget>()) {
-                    list.append(&row.row);
+        Self::with_clock(now, |clock| {
+            for (index, jobs) in wanted.iter().enumerate() {
+                let list = &self.lists[index];
+                for job in jobs {
+                    let row = rows
+                        .entry(job.id)
+                        .or_insert_with(|| self.new_row(job, index));
+                    row.update(job, clock);
+                    if row.row.parent().as_ref() != Some(list.upcast_ref::<gtk::Widget>()) {
+                        list.append(&row.row);
+                    }
+                    row.group.set(index);
                 }
-                row.group.set(index);
+                *self.ranks[index].borrow_mut() = jobs
+                    .iter()
+                    .enumerate()
+                    .map(|(rank, job)| (job.id, rank))
+                    .collect();
+                list.invalidate_sort();
+                self.group_counts[index].set_label(&jobs.len().to_string());
             }
-            *self.ranks[index].borrow_mut() = jobs
-                .iter()
-                .enumerate()
-                .map(|(rank, job)| (job.id, rank))
-                .collect();
-            list.invalidate_sort();
-            self.groups[index].set_visible(!jobs.is_empty());
-        }
+        });
         drop(rows);
+        self.update_empties(&snapshot);
+        self.apply_fold_for(&snapshot);
         self.apply_sensitivity();
         if let Some((id, widget)) = moved_focus {
             if !(widget.is_visible() && widget.grab_focus()) {
@@ -545,10 +750,172 @@ impl Shell {
                 next.grab_focus();
             }
         }
+        if let Some(id) = self.selected.get() {
+            if let Some(job) = snapshot.jobs.iter().find(|job| job.id == id) {
+                self.detail.show(job);
+            }
+        }
+        self.apply_selection();
         if let Some(hook) = self.on_reading.borrow().as_ref() {
             hook(self.last.borrow().as_ref(), &snapshot);
         }
         *self.last.borrow_mut() = Some(snapshot);
+    }
+
+    /// Each list says what it lacks, in the Mac's words; Running tells a paused queue from an idle one.
+    fn update_empties(&self, snapshot: &Snapshot) {
+        let paused = snapshot
+            .queue
+            .actions
+            .as_ref()
+            .is_some_and(|actions| actions.resume.enabled);
+        let waiting_empty = !snapshot.jobs.iter().any(|job| job.list == List::Waiting);
+        let (running, waiting, finished) = (&self.empties[0], &self.empties[1], &self.empties[2]);
+        let (icon, title, message) = if paused {
+            (
+                "media-playback-pause-symbolic",
+                "Queue paused",
+                "Resume the queue to start waiting jobs.",
+            )
+        } else if waiting_empty {
+            (
+                "media-playback-start-symbolic",
+                "Nothing running",
+                "Agents add heavy commands by running them through the queue:",
+            )
+        } else {
+            (
+                "media-playback-start-symbolic",
+                "Nothing running",
+                "Waiting jobs start when the queue has room.",
+            )
+        };
+        running.icon.set_icon_name(Some(icon));
+        running.title.set_label(title);
+        running.message.set_label(message);
+        running.snippet.set_visible(!paused && waiting_empty);
+        for (empty, icon, title, message) in [
+            (
+                waiting,
+                "preferences-system-time-symbolic",
+                "Nothing waiting",
+                "Jobs wait here while the queue is full or paused.",
+            ),
+            (
+                finished,
+                "object-select-symbolic",
+                "Nothing finished yet",
+                "Jobs appear here with their outcome once they end.",
+            ),
+        ] {
+            empty.icon.set_icon_name(Some(icon));
+            empty.title.set_label(title);
+            empty.message.set_label(message);
+            empty.snippet.set_visible(false);
+        }
+    }
+
+    /// The first few waiting jobs show; the rest are behind the fold's button.
+    fn apply_fold_for(&self, snapshot: &Snapshot) {
+        let count = snapshot
+            .jobs
+            .iter()
+            .filter(|job| job.list == List::Waiting)
+            .count();
+        let all = self.show_all_waiting.get();
+        let rows = self.rows.borrow();
+        for (rank, job) in snapshot
+            .jobs
+            .iter()
+            .filter(|job| job.list == List::Waiting)
+            .enumerate()
+        {
+            if let Some(row) = rows.get(&job.id) {
+                row.row.set_visible(all || rank < WAITING_PREVIEW);
+            }
+        }
+        self.fold.set_visible(count > WAITING_PREVIEW);
+        self.fold.set_label(&if all {
+            words::SHOW_FEWER.to_string()
+        } else {
+            words::more_waiting(count.saturating_sub(WAITING_PREVIEW))
+        });
+    }
+
+    fn apply_fold(&self) {
+        if let Some(snapshot) = self.last.borrow().as_ref() {
+            self.apply_fold_for(snapshot);
+        }
+    }
+
+    fn apply_selection(&self) {
+        let selected = self.selected.get();
+        for (id, row) in self.rows.borrow().iter() {
+            if selected == Some(*id) {
+                row.row.add_css_class("aq-selected");
+            } else {
+                row.row.remove_css_class("aq-selected");
+            }
+        }
+    }
+
+    /// Shows the job's detail in the inspector.
+    pub fn open_detail(&self, id: i64) {
+        self.selected.set(Some(id));
+        if let Some(job) = self
+            .last
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.jobs.iter().find(|job| job.id == id))
+        {
+            self.detail.show(job);
+        }
+        self.inspector.set_show_sidebar(true);
+        self.apply_selection();
+    }
+
+    /// Done: the inspector closes and focus goes back to the row that opened it.
+    pub fn close_detail(&self) {
+        let id = self.selected.take();
+        self.inspector.set_show_sidebar(false);
+        self.apply_selection();
+        if let Some(row) = id.and_then(|id| self.rows.borrow().get(&id).map(|r| r.row.clone())) {
+            row.grab_focus();
+        }
+    }
+
+    /// The job the inspector shows, if it is open.
+    #[doc(hidden)]
+    pub fn detail_open(&self) -> Option<i64> {
+        self.inspector
+            .shows_sidebar()
+            .then(|| self.selected.get())
+            .flatten()
+    }
+
+    #[doc(hidden)]
+    pub fn detail(&self) -> &Rc<Detail> {
+        &self.detail
+    }
+
+    /// Replaces how the desktop is asked, so a test sees the requests instead of a file manager opening.
+    #[doc(hidden)]
+    pub fn set_desktop(&self, handler: desktop::Handler) {
+        *self.desktop_hook.borrow_mut() = Some(handler);
+    }
+
+    /// Asks the desktop: open a file, show it in the file manager, copy text.
+    pub fn desktop(self: &Rc<Self>, request: Request) {
+        if let Some(handler) = self.desktop_hook.borrow().as_ref() {
+            handler(request);
+            return;
+        }
+        let shell = Rc::downgrade(self);
+        desktop::perform(self.window.upcast_ref(), request, move |text| {
+            if let Some(shell) = shell.upgrade() {
+                shell.toast(&text);
+            }
+        });
     }
 
     fn render_error(&self, message: &str) {
@@ -568,89 +935,168 @@ impl Shell {
     }
 
     fn new_row(self: &Rc<Self>, job: &Job, group: usize) -> JobRow {
-        let row = adw::ActionRow::builder()
-            .use_markup(false)
-            .title_lines(0)
-            .build();
-        // The sort function finds the row's rank by this name.
-        row.set_widget_name(&job.id.to_string());
-        let word = gtk::Label::builder().valign(gtk::Align::Center).build();
-        row.add_suffix(&word);
-        let mut actions = Vec::new();
-        for (command, label, spoken) in ROW_ACTIONS {
-            let button = gtk::Button::builder()
-                .label(label)
-                .valign(gtk::Align::Center)
-                .css_classes(["flat"])
-                .build();
-            button.update_property(&[gtk::accessible::Property::Label(
-                &spoken.replace("{}", &job.id.to_string()),
-            )]);
-            let entry = ActionButton {
-                button: button.clone(),
-                enabled: Cell::new(false),
-                confirm: RefCell::new(None),
-            };
+        let row = JobRow::new(job, group);
+        for (entry, (command, _, _)) in row.actions.iter().zip(ROW_ACTIONS) {
             let (weak, id) = (Rc::downgrade(self), job.id);
-            button.connect_clicked(move |button| {
-                let Some(shell) = weak.upgrade() else { return };
-                let confirm = shell
+            entry.button.connect_clicked(move |button| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.run_job_action(button, command, id);
+                }
+            });
+        }
+        let (weak, id) = (Rc::downgrade(self), job.id);
+        row.open_log.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.open_log_of(id);
+            }
+        });
+        // The context menu: a secondary click, a long press, the Menu key or Shift+F10.
+        for name in [
+            "details", "learning", "log", "next", "last", "start", "cancel",
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let (weak, id) = (Rc::downgrade(self), job.id);
+            action.connect_activate(move |_, _| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.menu_action(name, id);
+                }
+            });
+            row.menu_actions.add_action(&action);
+        }
+        let click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        let (weak, id) = (Rc::downgrade(self), job.id);
+        click.connect_pressed(move |gesture, _, x, y| {
+            if let Some(shell) = weak.upgrade() {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                shell.popup_menu(id, Some((x, y)));
+            }
+        });
+        row.row.add_controller(click);
+        let press = gtk::GestureLongPress::new();
+        let (weak, id) = (Rc::downgrade(self), job.id);
+        press.connect_pressed(move |_, x, y| {
+            if let Some(shell) = weak.upgrade() {
+                shell.popup_menu(id, Some((x, y)));
+            }
+        });
+        row.row.add_controller(press);
+        let keys = gtk::ShortcutController::new();
+        for trigger in ["Menu", "<Shift>F10"] {
+            let (weak, id) = (Rc::downgrade(self), job.id);
+            keys.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string(trigger),
+                Some(gtk::CallbackAction::new(move |_, _| {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.popup_menu(id, None);
+                    }
+                    glib::Propagation::Stop
+                })),
+            ));
+        }
+        row.row.add_controller(keys);
+        row
+    }
+
+    /// Pops the row's menu up, built from Go's action state now: only the actions Go shows are in it.
+    pub fn popup_menu(&self, id: i64, at: Option<(f64, f64)>) {
+        let last = self.last.borrow();
+        let Some(job) = last
+            .as_ref()
+            .and_then(|snapshot| snapshot.jobs.iter().find(|job| job.id == id))
+        else {
+            return;
+        };
+        let rows = self.rows.borrow();
+        let Some(row) = rows.get(&id) else { return };
+        let menu = job_menu(job);
+        let locked = self.actions_locked();
+        for name in ["next", "last", "start", "cancel"] {
+            if let Some(action) = row
+                .menu_actions
+                .lookup_action(name)
+                .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+            {
+                action.set_enabled(!locked);
+            }
+        }
+        row.menu.set_menu_model(Some(&menu));
+        row.menu.set_pointing_to(
+            at.map(|(x, y)| gdk::Rectangle::new(x as i32, y as i32, 1, 1))
+                .as_ref(),
+        );
+        row.menu.popup();
+    }
+
+    /// The labels of the context menu's items, in order, for the tests.
+    #[doc(hidden)]
+    pub fn menu_labels(&self, id: i64) -> Vec<String> {
+        let last = self.last.borrow();
+        last.as_ref()
+            .and_then(|snapshot| snapshot.jobs.iter().find(|job| job.id == id))
+            .map(|job| menu_item_labels(&job_menu(job)))
+            .unwrap_or_default()
+    }
+
+    /// Runs what a menu item says for job `id`.
+    #[doc(hidden)]
+    pub fn menu_action(self: &Rc<Self>, name: &str, id: i64) {
+        match name {
+            "details" => self.open_detail(id),
+            "learning" => self.show(Page::Learning),
+            "log" => self.open_log_of(id),
+            "next" | "last" | "start" | "cancel" => {
+                let command: &'static str = match name {
+                    "next" => "next",
+                    "last" => "last",
+                    "start" => "start",
+                    _ => "cancel",
+                };
+                let from = self
                     .rows
                     .borrow()
                     .get(&id)
-                    .and_then(|row| {
-                        row.actions
-                            .iter()
-                            .find(|a| &a.button == button)
-                            .map(|a| a.confirm.borrow().clone())
-                    })
-                    .flatten();
-                shell.act(button, command, id, confirm, command == "cancel");
-            });
-            row.add_suffix(&button);
-            actions.push(entry);
-        }
-        JobRow {
-            row,
-            group: Cell::new(group),
-            word,
-            tone: Cell::new(Tone::Neutral),
-            actions,
+                    .map(|row| row.row.clone().upcast::<gtk::Widget>());
+                if let Some(from) = from {
+                    self.run_job_action(&from, command, id);
+                }
+            }
+            _ => {}
         }
     }
 
-    fn update_row(&self, row: &JobRow, job: &Job) {
-        let tags: Vec<&str> = job.tags.iter().map(|tag| tag.text.as_str()).collect();
-        let detail = if job.wait_detail.is_empty() {
-            tags.join(" · ")
-        } else {
-            format!("{} · {}", job.wait_detail, tags.join(" · "))
-        };
-        row.row.set_title(&job.title);
-        row.row.set_subtitle(&detail);
-        set_tone(&row.word, Some(row.tone.replace(job.tone)), job.tone);
-        row.word.set_label(&job.status_word);
-        let states = [
-            &job.actions.next,
-            &job.actions.last,
-            &job.actions.start,
-            &job.actions.cancel,
-        ];
-        for (entry, action) in row.actions.iter().zip(states) {
-            entry.button.set_visible(action.visible);
-            entry.enabled.set(action.enabled);
-            entry
-                .button
-                .set_tooltip_text(action.reason.as_deref().filter(|reason| !reason.is_empty()));
-            *entry.confirm.borrow_mut() = action.confirm.as_ref().map(|c| {
-                (
-                    c.title.clone(),
-                    c.body.clone(),
-                    c.decline.clone(),
-                    c.action.clone(),
-                )
-            });
+    fn open_log_of(self: &Rc<Self>, id: i64) {
+        let path = self
+            .last
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.jobs.iter().find(|job| job.id == id))
+            .map(|job| job.log_path.clone())
+            .filter(|path| !path.is_empty());
+        if let Some(path) = path {
+            self.desktop(Request::Open(path.into()));
         }
+    }
+
+    /// Sends the action with Go's confirmation for job `id`, read from the latest reading.
+    fn run_job_action(
+        self: &Rc<Self>,
+        from: &impl IsA<gtk::Widget>,
+        command: &'static str,
+        id: i64,
+    ) {
+        let confirm = self.rows.borrow().get(&id).and_then(|row| {
+            let at = match command {
+                "next" => 0,
+                "start" => 1,
+                "cancel" => 2,
+                // Move to end has no button and no confirmation.
+                _ => return None,
+            };
+            row.actions[at].confirm.borrow().clone()
+        });
+        self.act(from, command, id, confirm, command == "cancel");
     }
 
     fn apply_sensitivity(&self) {
@@ -670,7 +1116,7 @@ impl Shell {
     /// Sends one job action, asking first when Go gave it a confirmation.
     fn act(
         self: &Rc<Self>,
-        from: &gtk::Button,
+        from: &impl IsA<gtk::Widget>,
         command: &'static str,
         id: i64,
         confirm: Option<Confirmation>,
@@ -730,6 +1176,119 @@ impl Shell {
             shell.busy.set(false);
             shell.refresh();
         });
+    }
+}
+
+/// How many waiting jobs show before the fold (the Mac's `QueueJobList.waitingPreview`).
+const WAITING_PREVIEW: usize = 5;
+
+/// The row's context menu in the Mac's order and words: Show details, Open learned workload, Open log, then the actions
+/// Go shows.
+fn job_menu(job: &Job) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let first = gio::Menu::new();
+    first.append(Some("Show details"), Some("job.details"));
+    if job.resources.as_ref().is_some_and(|r| r.learning.is_some()) {
+        first.append(Some("Open learned workload"), Some("job.learning"));
+    }
+    if !job.log_path.is_empty() {
+        first.append(Some("Open log"), Some("job.log"));
+    }
+    menu.append_section(None, &first);
+    let second = gio::Menu::new();
+    for (visible, label, action) in [
+        (job.actions.next.visible, "Run next", "job.next"),
+        (job.actions.last.visible, "Move to end", "job.last"),
+        (job.actions.start.visible, "Start now…", "job.start"),
+        (job.actions.cancel.visible, "Cancel job…", "job.cancel"),
+    ] {
+        if visible {
+            second.append(Some(label), Some(action));
+        }
+    }
+    if second.n_items() > 0 {
+        menu.append_section(None, &second);
+    }
+    menu
+}
+
+fn menu_item_labels(menu: &gio::Menu) -> Vec<String> {
+    let mut labels = Vec::new();
+    for section in 0..menu.n_items() {
+        if let Some(links) = menu.item_link(section, "section") {
+            for item in 0..links.n_items() {
+                if let Some(label) = links.item_attribute_value(item, "label", None) {
+                    labels.push(label.get::<String>().unwrap_or_default());
+                }
+            }
+        }
+    }
+    labels
+}
+
+/// What one empty list shows: a symbol, a title, a sentence and, for Running, the command to copy.
+fn build_empty(me: &Rc<RefCell<std::rc::Weak<Shell>>>) -> Empty {
+    let icon = gtk::Image::builder()
+        .pixel_size(16)
+        .valign(gtk::Align::Start)
+        .css_classes([style::tone_class(Tone::Neutral).as_str()])
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    let title = gtk::Label::builder()
+        .css_classes(["heading"])
+        .xalign(0.0)
+        .build();
+    let message = gtk::Label::builder()
+        .css_classes(["caption", style::tone_class(Tone::Neutral).as_str()])
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    let command = gtk::Label::builder()
+        .label(SNIPPET)
+        .css_classes(["caption", "monospace"])
+        .selectable(true)
+        .build();
+    let copy = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .css_classes(["flat", "circular"])
+        .tooltip_text("Copy command")
+        .build();
+    copy.update_property(&[gtk::accessible::Property::Label("Copy command")]);
+    let me = me.clone();
+    copy.connect_clicked(move |_| {
+        if let Some(shell) = me.borrow().upgrade() {
+            shell.desktop(Request::Copy(SNIPPET.to_string()));
+        }
+    });
+    let snippet = gtk::Box::builder()
+        .spacing(4)
+        .halign(gtk::Align::Start)
+        .build();
+    snippet.append(&command);
+    snippet.append(&copy);
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .hexpand(true)
+        .build();
+    text.append(&title);
+    text.append(&message);
+    text.append(&snippet);
+    let widget = gtk::Box::builder()
+        .spacing(12)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    widget.append(&icon);
+    widget.append(&text);
+    Empty {
+        widget,
+        icon,
+        title,
+        message,
+        snippet,
     }
 }
 

@@ -25,3 +25,15 @@ export AGENT_QUEUE_APP_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/agent-queue"
 cd "$root/internal/backend"
 xvfb-run -a dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
+
+# Parity evidence (WP10): the Queue page and a job's detail, light and dark, from the Mac's capture fixture shifted to
+# now (the fixture the committed Mac screenshot shows). Only when a destination is named; CI uploads the PNGs.
+if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
+  mkdir -p "$AGENT_QUEUE_SCREENSHOTS"
+  for appearance in light dark; do
+    xvfb-run -a dbus-run-session -- "$AGENT_QUEUE_APP_BIN" --fixture "$AGENT_QUEUE_TEST_BIN/fixture.json" \
+      --appearance "$appearance" --screenshot "$AGENT_QUEUE_SCREENSHOTS/linux-queue-$appearance.png"
+    xvfb-run -a dbus-run-session -- "$AGENT_QUEUE_APP_BIN" --fixture "$AGENT_QUEUE_TEST_BIN/fixture.json" \
+      --appearance "$appearance" --select 101 --screenshot "$AGENT_QUEUE_SCREENSHOTS/linux-job-detail-$appearance.png"
+  done
+fi

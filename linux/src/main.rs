@@ -69,15 +69,18 @@ fn main() -> ExitCode {
     // They exist for the screenshots and the tests; everything else is a normal launch.
     let mut args = std::env::args().skip(1);
     let (mut fixture, mut page, mut appearance) = (None, None, None);
+    let (mut screenshot, mut select) = (None, None);
     while let Some(arg) = args.next() {
         let value = args.next();
         match (arg.as_str(), value) {
             ("--fixture", Some(value)) => fixture = Some(value),
             ("--page", Some(value)) => page = Some(value),
             ("--appearance", Some(value)) => appearance = Some(value),
+            ("--screenshot", Some(value)) => screenshot = Some(value),
+            ("--select", Some(value)) => select = value.parse::<i64>().ok(),
             _ => {
                 eprintln!(
-                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --page TITLE, --appearance light|dark"
+                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID"
                 );
                 return ExitCode::from(2);
             }
@@ -188,6 +191,16 @@ fn main() -> ExitCode {
                 *ctx.supervisor.borrow_mut() = Some(supervisor);
             }
             window.refresh();
+            if let (Some(path), Source::Fixture(_)) = (screenshot.clone(), &source) {
+                let quit_app = app.clone();
+                agent_queue::capture::when_ready(window.clone(), path, select, move |outcome| {
+                    if let Err(error) = outcome {
+                        eprintln!("agent-queue: screenshot failed: {error}");
+                        std::process::exit(1);
+                    }
+                    quit_app.quit();
+                });
+            }
             let polled = window.clone();
             glib::timeout_add_seconds_local(POLL_SECONDS, move || {
                 polled.refresh();

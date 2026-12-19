@@ -410,7 +410,19 @@ jobs:
             exit 1
           fi
       - name: Format, lint and test the app, and run the real-app acceptance tests, on ${{ matrix.distro.name }}
+        env:
+          # The fixture screenshots, light and dark: the Linux half of the parity evidence for the Queue page.
+          SCREENSHOTS: ${{ runner.temp }}/linux-screenshots/${{ strategy.job-index }}
         run: bash scripts/test-linux-app.sh '${{ matrix.distro.image }}'
+      # The Mac's committed capture of the same fixture sits beside them, so the two are compared at the same state.
+      - name: Pair the Mac's capture
+        run: cp docs/screenshots/mac-queue.png "$RUNNER_TEMP/linux-screenshots/${{ strategy.job-index }}/mac-queue.png"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-screenshots-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/linux-screenshots/${{ strategy.job-index }}
+          if-no-files-found: error
+          retention-days: 14
       - name: Save the Cargo cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
