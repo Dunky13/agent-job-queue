@@ -121,7 +121,7 @@ internal sealed class QueuePage : UserControl
     // raises no Unloaded, so the window's visibility is what stops it.
     private sealed record FocusMemory(int Id, int[] Neighbours);
 
-    private JobRowView? RowContaining(DependencyObject? element)
+    private static JobRowView? RowContaining(DependencyObject? element)
     {
         for (var node = element; node is not null; node = VisualTreeHelper.GetParent(node))
         {
