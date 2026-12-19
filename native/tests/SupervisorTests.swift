@@ -4,12 +4,14 @@ import Foundation
 private typealias Helper = QueueHelper
 private typealias Supervisor = QueueHelperSupervisor
 
-/// Records launches and lets a test decide when and how each fake child exits. It never
-/// starts a process or signals a real pid.
+/// Records launches and lets a test decide when each fake `supervise` exits and what it says. It starts no
+/// process and signals no real pid. It keeps its own copies of the descriptors the app hands the child, as a
+/// real child would, so a test reads the app's commands and writes status lines.
 private final class FakeSpawner: @unchecked Sendable {
     struct Record {
         let launch: Helper.Launch
-        let at: ContinuousClock.Instant
+        let input: Int32
+        var output: Int32
         var signals: [Int32] = []
         var onExit: (@Sendable (Helper.Exit) -> Void)?
     }
@@ -18,19 +20,15 @@ private final class FakeSpawner: @unchecked Sendable {
     private var records: [Record] = []
     private var failures = 0
     private var ignoresTerm = false
-    private var nextPid: Int32 = 70_000
 
     var spawner: Helper.Spawner {
-        { launch, onExit in
-            try self.begin(launch, onExit)
-        }
+        { launch, onExit in try self.begin(launch, onExit) }
     }
 
     func failNext(_ count: Int = 1) { lock.withLock { failures = count } }
     func ignoreTerm(_ value: Bool) { lock.withLock { ignoresTerm = value } }
     var launches: [Record] { lock.withLock { records } }
-    func launches(_ name: Helper.Name) -> [Record] { launches.filter { $0.launch.name == name } }
-    func count(_ name: Helper.Name) -> Int { launches(name).count }
+    var count: Int { launches.count }
 
     private func begin(_ launch: Helper.Launch, _ onExit: @escaping @Sendable (Helper.Exit) -> Void) throws -> Helper.Child {
         let index: Int = try lock.withLock {
@@ -38,11 +36,11 @@ private final class FakeSpawner: @unchecked Sendable {
                 failures -= 1
                 throw POSIXError(.ENOENT)
             }
-            records.append(Record(launch: launch, at: .now, onExit: onExit))
-            nextPid += 1
+            // The app closes its copies of the child's ends once this returns.
+            records.append(Record(launch: launch, input: dup(launch.input ?? -1), output: dup(launch.output ?? -1), onExit: onExit))
             return records.count - 1
         }
-        let pid = lock.withLock { 70_000 + Int32(index) + 1 }
+        let pid = 70_000 + Int32(index) + 1
         return Helper.Child(pid: pid, signal: { signal in
             let callback: (@Sendable (Helper.Exit) -> Void)? = self.lock.withLock {
                 self.records[index].signals.append(signal)
@@ -51,17 +49,59 @@ private final class FakeSpawner: @unchecked Sendable {
                 return self.records[index].onExit
             }
             callback?(.signal(signal))
+            self.closeOutput(index)
         })
     }
 
-    /// Ends the most recent fake child of `name` as if it exited by itself.
-    func finish(_ name: Helper.Name, _ exit: Helper.Exit) {
-        let callback: (@Sendable (Helper.Exit) -> Void)? = lock.withLock {
-            guard let index = records.lastIndex(where: { $0.launch.name == name && $0.onExit != nil }) else { return nil }
-            defer { records[index].onExit = nil }
-            return records[index].onExit
+    /// The commands the app has written to the last child so far, one string per line.
+    func commands(_ index: Int? = nil) -> [String] {
+        let record = lock.withLock { index.map { records[$0] } ?? records.last }
+        guard let record else { return [] }
+        var data = Data()
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        let flags = fcntl(record.input, F_GETFL)
+        _ = fcntl(record.input, F_SETFL, flags | O_NONBLOCK)
+        while true {
+            let n = read(record.input, &bytes, bytes.count)
+            if n <= 0 { break }
+            data.append(contentsOf: bytes[0..<n])
         }
-        callback?(exit)
+        let key = ObjectIdentifier(self)
+        _ = key
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+    }
+
+    /// Writes a status line, as `supervise` does on its standard output.
+    func say(_ line: String, to index: Int? = nil) {
+        let record = lock.withLock { index.map { records[$0] } ?? records.last }
+        guard let record else { return }
+        let data = Array((line + "\n").utf8)
+        _ = write(record.output, data, data.count)
+    }
+
+    /// Ends the most recent fake child as if it exited by itself.
+    func finish(_ exit: Helper.Exit) {
+        let ended: (index: Int, callback: (@Sendable (Helper.Exit) -> Void)?)? = lock.withLock {
+            guard let index = records.lastIndex(where: { $0.onExit != nil }) else { return nil }
+            defer { records[index].onExit = nil }
+            return (index, records[index].onExit)
+        }
+        guard let ended else { return }
+        ended.callback?(exit)
+        closeOutput(ended.index)
+    }
+
+    /// The child is gone, so nothing holds its end of the status pipe any more.
+    private func closeOutput(_ index: Int) {
+        let descriptor = lock.withLock { () -> Int32 in
+            defer { records[index].output = -1 }
+            return records[index].output
+        }
+        if descriptor >= 0 { close(descriptor) }
+    }
+
+    func closeAll() {
+        lock.withLock { records.forEach { close($0.input); if $0.output >= 0 { close($0.output) } } }
     }
 }
 
@@ -135,45 +175,50 @@ private func seconds(_ duration: Duration) -> Double {
     Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
 }
 
+private func lineData(_ text: String) -> Data { Data((text + "\n").utf8) }
+
 private func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+
 
 private func mode(_ url: URL) -> mode_t? {
     var info = stat()
-    return stat(url.path, &info) == 0 ? info.st_mode & 0o777 : nil
+    return lstat(url.path, &info) == 0 ? info.st_mode & 0o7777 : nil
 }
 
-private func size(_ url: URL) -> Int { (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? -1 }
-
+/// A stand-in `agent-heavy` the supervisor runs for real: it answers `version --build`, `status`, and as `supervise`
+/// it says what its mode files tell it to, records what it was given, and follows the app's commands.
 private let helperScript = """
 #!/bin/sh
 d=$(dirname "$0")
-if [ "$1" = status ]; then
-  code=$(cat "$d/status.code" 2>/dev/null || echo 1)
-  [ "$code" = hang ] && exec /bin/sleep 600
-  exit "$code"
-fi
-echo "$$" >> "$d/$1.runs"
-env > "$d/$1.env"
-echo "$0 $*" > "$d/$1.args"
-n=$(cat "$d/leak" 2>/dev/null)
-if [ -n "$n" ]; then
-  if ( : >&"$n" ) 2>/dev/null; then echo leaked; else echo clean; fi > "$d/$1.fd"
-fi
-if [ -e "$d/fds" ]; then
-  # Descriptors above 2 other than the shell's own script descriptor (255).
-  /usr/sbin/lsof -a -p "$$" -d 3-1000 -Ff 2>/dev/null | /usr/bin/grep '^f[0-9]' | /usr/bin/tr -d f | /usr/bin/grep -vx 255 | /usr/bin/tr '\\n' ' ' > "$d/$1.fds.tmp"
-  echo "done" >> "$d/$1.fds.tmp"
-  mv "$d/$1.fds.tmp" "$d/$1.fds"
-fi
-echo "hello from $1"
-case "$(cat "$d/$1.mode" 2>/dev/null)" in
-  exit0) exit 0 ;;
-  exit3) exit 3 ;;
-  selfkill) kill -9 $$ ;;
-  lifeline) trap '' TERM; echo ready > "$d/$1.ready"; cat <&3 > /dev/null; echo eof > "$d/$1.eof"; exit 0 ;;
-  ignoreterm) trap '' TERM; echo ready > "$d/$1.ready"; while :; do /bin/sleep 0.05; done ;;
-  *) exec /bin/sleep 600 ;;
+case "$1" in
+  version) cat "$d/build"; exit 0 ;;
+  status) exit "$(cat "$d/status.code" 2>/dev/null || echo 1)" ;;
+  supervise) ;;
+  *) exit 64 ;;
 esac
+echo "$$" >> "$d/supervise.runs"
+env > "$d/supervise.env"
+echo "$0 $*" > "$d/supervise.args"
+if ( : <&3 ) 2>/dev/null; then echo open > "$d/lifeline.state"; else echo none > "$d/lifeline.state"; fi
+case "$(cat "$d/supervise.mode" 2>/dev/null)" in
+  exit3) exit 3 ;;
+  ignore) trap '' TERM; echo ready > "$d/supervise.ready"; while :; do /bin/sleep 0.05; done ;;
+esac
+# The lifeline closing ends it, as it ends supervise: this is the second line behind the stop command.
+( cat <&3 > /dev/null; echo eof > "$d/supervise.eof"; kill "$$" ) &
+echo '{"type":"startup","state":"starting","message":"Starting Agent Queue…"}'
+echo '{"type":"helper","helper":"queue","phase":"running","pid":4242}'
+echo '{"type":"helper","helper":"remote","phase":"running","pid":4243}'
+echo '{"type":"startup","state":"ready"}'
+echo ready > "$d/supervise.ready"
+while IFS= read -r line; do
+  echo "$line" >> "$d/commands"
+  case "$line" in
+    *'"stop"'*) echo '{"type":"stopped"}'; exit 0 ;;
+    *'"enabled":false'*) echo '{"type":"helper","helper":"remote","phase":"stopped"}' ;;
+  esac
+done
+exit 0
 """
 
 @MainActor
@@ -184,7 +229,7 @@ private final class Fixture {
     let state: URL
     let throttle: Duration
 
-    init(throttle: Duration = .milliseconds(300)) throws {
+    init(throttle: Duration = .milliseconds(300), build: Int = 0) throws {
         root = URL(fileURLWithPath: try FileManager.default.url(
             for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: FileManager.default.temporaryDirectory, create: true
         ).path).resolvingSymlinksInPath()
@@ -193,33 +238,33 @@ private final class Fixture {
         state = root.appendingPathComponent("state/agent-heavy")
         self.throttle = throttle
         try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
-        for name in ["agent-heavy", "agent-remote"] {
-            let url = macOS.appendingPathComponent(name)
-            try helperScript.write(to: url, atomically: true, encoding: .utf8)
-            chmod(url.path, 0o755)
-        }
+        let url = macOS.appendingPathComponent("agent-heavy")
+        try helperScript.write(to: url, atomically: true, encoding: .utf8)
+        chmod(url.path, 0o755)
+        setBuild(build)
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
     func file(_ name: String) -> URL { macOS.appendingPathComponent(name) }
-    func setMode(_ subcommand: String, _ value: String) { try? value.write(to: file("\(subcommand).mode"), atomically: true, encoding: .utf8) }
-    func runs(_ subcommand: String) -> [String] { text(file("\(subcommand).runs")).split(separator: "\n").map(String.init) }
+    func setBuild(_ build: Int) { try? "\(build)\n".write(to: file("build"), atomically: true, encoding: .utf8) }
+    func setMode(_ value: String) { try? value.write(to: file("supervise.mode"), atomically: true, encoding: .utf8) }
+    var runs: [String] { text(file("supervise.runs")).split(separator: "\n").map(String.init) }
 
     var environment: [String: String] {
         ["HOME": root.path, "USER": "tester", "LOGNAME": "tester", "TMPDIR": "/tmp/", "LANG": "C", "PATH": "/evil/bin",
          "AGENT_HEAVY_HOME": "/nowhere", "AGENT_REMOTE_PORT": "1", "AGENT_QUEUE_TEST": "1", "FOO": "bar"]
     }
 
-    func real(probe: Helper.Probe? = { false }) -> Supervisor {
-        Supervisor(app: app, stateDirectory: state, environment: environment, throttle: throttle, probe: probe,
-                   settingsDebounce: .milliseconds(100))
+    /// A supervisor over the stand-in script: real pipes, a real lifeline and a real process.
+    func real(build: Int = 0, probe: Helper.Probe? = { false }) -> Supervisor {
+        Supervisor(app: app, stateDirectory: state, environment: environment, throttle: throttle, probe: probe, build: build)
     }
 
-    func fake(_ spawner: FakeSpawner, restartClock: Supervisor.RestartClock = .init(),
+    func fake(_ spawner: FakeSpawner, restartClock: Supervisor.RestartClock = .init(), build: Int = 0,
+              onDisk: @escaping @Sendable (URL, [String: String]) async -> Int? = { _, _ in 0 },
               probe: @escaping Helper.Probe = { false }) -> Supervisor {
         Supervisor(app: app, stateDirectory: state, environment: environment, throttle: throttle,
-                   restartClock: restartClock, probe: probe,
-                   settingsDebounce: .milliseconds(100), spawner: spawner.spawner)
+                   restartClock: restartClock, probe: probe, build: build, buildOnDisk: onDisk, spawner: spawner.spawner)
     }
 }
 
@@ -227,8 +272,8 @@ private final class Fixture {
 struct SupervisorTests {
     @MainActor static func main() async throws {
         setvbuf(stdout, nil, _IOLBF, 0)
-        func scenario(throttle: Duration = .milliseconds(300), _ body: (Fixture) async throws -> Void) async throws {
-            let fixture = try Fixture(throttle: throttle)
+        func scenario(throttle: Duration = .milliseconds(300), build: Int = 0, _ body: (Fixture) async throws -> Void) async throws {
+            let fixture = try Fixture(throttle: throttle, build: build)
             defer { fixture.cleanup() }
             try await body(fixture)
         }
@@ -240,582 +285,242 @@ struct SupervisorTests {
             "AGENT_HEAVY_HOME": "/y", "AGENT_REMOTE_TOKEN": "z", "SSH_AUTH_SOCK": "/s", "DYLD_INSERT_LIBRARIES": "/lib",
         ])
         try check(scrubbed == ["HOME": "/Users/x", "USER": "x", "LOGNAME": "x", "TMPDIR": "/var/t/", "LANG": "en_NL.UTF-8",
-                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"], "environment is an allowlist with a fixed PATH")
+                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"], "children get an allowlisted environment and a fixed PATH")
         try check(Helper.childEnvironment(from: [:]) == ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"], "absent variables are not invented")
         try check(Helper.Exit(waitStatus: 0) == .code(0) && Helper.Exit(waitStatus: 3 << 8) == .code(3)
-                  && Helper.Exit(waitStatus: 9) == .signal(9) && Helper.Exit(waitStatus: 15) == .signal(15), "wait status decoding")
-        try check(Helper.Name.queue.executable == "agent-heavy" && Helper.Name.resources.arguments == ["scheduler"]
-                  && Helper.Name.remote.executable == "agent-remote" && Helper.Name.remote.logPath == "remote/service.log",
-                  "process definitions mirror the launchd plists")
+                  && Helper.Exit(waitStatus: SIGKILL) == .signal(SIGKILL), "wait statuses decode")
+        try check(String(decoding: Helper.SuperviseCommand.retry.line, as: UTF8.self) == #"{"command":"retry"}"# + "\n"
+                  && String(decoding: Helper.SuperviseCommand.stop.line, as: UTF8.self) == #"{"command":"stop"}"# + "\n"
+                  && String(decoding: Helper.SuperviseCommand.stopWaiting.line, as: UTF8.self) == #"{"command":"stop-waiting"}"# + "\n"
+                  && String(decoding: Helper.SuperviseCommand.phoneAccess(true).line, as: UTF8.self) == #"{"command":"phone-access","enabled":true}"# + "\n"
+                  && String(decoding: Helper.SuperviseCommand.phoneAccess(false).line, as: UTF8.self) == #"{"command":"phone-access","enabled":false}"# + "\n",
+                  "commands are the JSON lines supervise reads")
+        try check(Supervisor.ownBuild(bundle: Bundle(path: "/nonexistent") ?? .main) >= 0, "a missing bundle build is untracked, not an error")
 
-        // Launch shape with a fake spawner.
+        // A command written to a child that already exited fails; it never ends the app with SIGPIPE.
+        if let pair = Helper.pipePair() {
+            close(pair.read)
+            let written = write(pair.write, "x", 1)
+            try check(written == -1 && errno == EPIPE, "a write to a closed command pipe reports EPIPE and raises no signal")
+            close(pair.write)
+        } else {
+            throw TestFailure(message: "no pipe")
+        }
+
+        // The status channel: lines build helper and startup state, partial lines wait, unreadable lines are ignored.
         try await scenario { f in
-            let spawner = FakeSpawner()
-            let supervisor = f.fake(spawner)
-            supervisor.start()
-            _ = await eventually { spawner.launches.count == 2 }
-            try check(spawner.count(.queue) == 1 && spawner.count(.resources) == 1 && spawner.count(.remote) == 0,
-                      "start launches queue and resources but not remote")
-            let queue = spawner.launches(.queue)[0].launch, resources = spawner.launches(.resources)[0].launch
-            try check(queue.executable == f.file("agent-heavy") && queue.name.executable == "agent-heavy" && queue.arguments == ["daemon"],
-                      "queue runs agent-heavy daemon")
-            try check(resources.executable == f.file("agent-heavy") && resources.arguments == ["scheduler"], "resources runs agent-heavy scheduler")
-            try check(queue.log == f.state.appendingPathComponent("daemon.log")
-                      && resources.log == f.state.appendingPathComponent("resources.log"), "log files live in the state directory")
-            try check(queue.environment["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin" && queue.environment["FOO"] == nil
-                      && queue.environment.keys.filter { $0.hasPrefix("AGENT_") } == ["AGENT_QUEUE_LIFELINE"]
-                      && queue.environment["HOME"] == f.root.path,
-                      "launch environment is scrubbed apart from the lifeline variable")
-            let lifelineDescriptors = spawner.launches.compactMap(\.launch.lifeline)
-            try check(queue.environment["AGENT_QUEUE_LIFELINE"] == "3" && resources.environment["AGENT_QUEUE_LIFELINE"] == "3"
-                      && lifelineDescriptors.count == 2 && lifelineDescriptors[0] == lifelineDescriptors[1] && lifelineDescriptors[0] >= 10
-                      && fcntl(lifelineDescriptors[0], F_GETFD) & FD_CLOEXEC != 0,
-                      "children share one close-on-exec lifeline read end, announced as descriptor 3")
-            supervisor.start(.remote)
-            _ = await eventually { spawner.count(.remote) == 1 }
-            let remote = spawner.launches(.remote)[0].launch
-            try check(remote.executable == f.file("agent-remote") && remote.name.executable == "agent-remote" && remote.arguments == ["serve"]
-                      && remote.log == f.state.appendingPathComponent("remote/service.log"), "remote runs agent-remote serve on demand")
-            try check(supervisor.state(.queue).phase == .running(pid: 70_001), "state exposes the running pid")
-            await supervisor.stopAll(grace: .seconds(1))
-            try check(fcntl(lifelineDescriptors[0], F_GETFD) == -1, "stopAll closes the lifeline")
-        }
-
-        // Restart policy: a loaded executor can observe an exit after its throttle expires.
-        // Record transitions synchronously; the separate clock test checks exact launch spacing.
-        for observationDelay in [0.0, 0.35] {
-            try await scenario { f in
-                let spawner = FakeSpawner()
-                let supervisor = f.fake(spawner)
-                var changes = 0
-                var waitingExits: [Helper.Exit] = []
-                supervisor.onChange = { [weak supervisor] in
-                    changes += 1
-                    guard let supervisor else { return }
-                    if supervisor.state(.queue).phase == .waiting, let exit = supervisor.state(.queue).lastExit {
-                        waitingExits.append(exit)
-                    }
-                }
-                supervisor.start()
-                _ = await eventually { spawner.launches.count == 2 }
-                spawner.finish(.queue, .code(0))
-                await sleep(observationDelay)
-                _ = await eventually { spawner.count(.queue) == 2 }
-                try check(spawner.count(.queue) == 2 && spawner.count(.resources) == 1 && supervisor.state(.queue).lastExit == .code(0),
-                          "queue restarts after exit 0, such as an external SIGTERM")
-                try check(waitingExits.contains(.code(0)),
-                          "queue exit 0 publishes its waiting transition before restart (observation delay \(observationDelay)s)")
-                try check(changes > 0, "state changes are announced")
-                spawner.finish(.queue, .signal(SIGTERM))
-                _ = await eventually { spawner.count(.queue) == 3 }
-                try check(spawner.count(.queue) == 3, "queue restarts after an external SIGTERM")
-                supervisor.start()
-                await sleep(0.1)
-                try check(spawner.count(.queue) == 3, "start does not duplicate a running queue")
-
-                // In the delayed case the helper has already outlived the throttle;
-                // immediate restart is correct, even before this test observes its exit.
-                await sleep(observationDelay)
-                spawner.finish(.queue, .code(1))
-                await sleep(observationDelay)
-                _ = await eventually { spawner.count(.queue) == 4 }
-                try check(spawner.count(.queue) == 4 && supervisor.state(.queue).lastExit == .code(1),
-                          "queue restarts after a non-zero exit")
-                try check(waitingExits.contains(.code(1)),
-                          "non-zero queue exit publishes its waiting transition before restart (observation delay \(observationDelay)s)")
-                spawner.finish(.queue, .signal(SIGSEGV))
-                _ = await eventually { spawner.count(.queue) == 5 }
-                try check(spawner.count(.queue) == 5 && supervisor.state(.queue).lastExit == .signal(SIGSEGV), "queue restarts after signal death")
-
-                spawner.finish(.resources, .code(0))
-                _ = await eventually { spawner.count(.resources) == 2 }
-                try check(spawner.count(.resources) == 2, "resources restarts even after exit 0")
-                spawner.finish(.resources, .code(7))
-                _ = await eventually { spawner.count(.resources) == 3 }
-                try check(spawner.count(.resources) == 3, "resources restarts after failure")
-                await supervisor.stopAll(grace: .seconds(1))
+            let supervisor = f.fake(FakeSpawner())
+            var changes = 0
+            supervisor.onChange = { changes += 1 }
+            supervisor.receive(Data(#"{"type":"helper","helper":"queue","phase":"running","pid":77}"#.utf8))
+            try check(supervisor.state(.queue).phase == .stopped, "a line without its newline is not a line yet")
+            supervisor.receive(Data("\n{\"type\":\"helper\",\"helper\":\"resources\",\"phase\":\"failed\",\"reason\":\"exited with code 1\"}\nnot json\n".utf8))
+            try check(supervisor.state(.queue).phase == .running(pid: 77)
+                      && supervisor.state(.resources).phase == .failed("exited with code 1"), "helper phases are kept")
+            supervisor.receive(lineData(#"{"type":"helper","helper":"remote","phase":"waiting-to-restart"}"#))
+            supervisor.receive(lineData(#"{"type":"helper","helper":"queue","phase":"adopted"}"#))
+            try check(supervisor.state(.remote).phase == .waiting && supervisor.state(.queue).phase == .adopted,
+                      "waiting and adopted phases are accepted")
+            // A line this build does not understand is refused whole, never half-read.
+            for hostile in [#"{"type":"helper","helper":"queue","phase":"failed","extra":1}"#,
+                            #"{"type":"helper","helper":"queue","phase":"running"}"#,
+                            #"{"type":"helper","helper":"queue","phase":"stopped","pid":7}"#,
+                            #"{"type":"helper","helper":"queue","phase":"sleeping"}"#,
+                            #"{"type":"helper","helper":"nobody","phase":"stopped"}"#,
+                            #"{"type":"startup","state":"maybe"}"#, #"{"type":"mystery"}"#,
+                            #"{"type":"helper","helper":"queue","phase":"failed","reason":3}"#] {
+                supervisor.receive(lineData(hostile))
             }
+            try check(supervisor.state(.queue).phase == .adopted && supervisor.startup == .notStarted,
+                      "unknown keys, types, helpers, phases and states, and a running phase without its pid, are refused")
+            supervisor.receive(lineData(#"{"type":"startup","state":"starting"}"#))
+            try check(supervisor.startup == .starting, "the startup state follows")
+            supervisor.receive(lineData(#"{"type":"startup","state":"failed","message":"Agent Queue could not start."}"#))
+            try check(supervisor.startup == .failed("Agent Queue could not start."), "a startup failure carries its message")
+            supervisor.receive(lineData(#"{"type":"startup","state":"ready"}"#))
+            try check(supervisor.startup == .ready && changes >= 5, "ready follows, and every change is announced")
+
         }
 
-        // Throttle: measured from the start, not the exit.
+        // Launch shape against a real process: arguments, environment, lifeline, status and commands.
+        try await scenario { f in
+            let supervisor = f.real()
+            supervisor.startAll()
+            try check(await eventually { supervisor.startup == .ready && supervisor.state(.queue).phase == .running(pid: 4242) },
+                      "status lines from a real supervise reach the app")
+            try check(f.runs.count == 1 && text(f.file("supervise.args")).hasSuffix("agent-heavy supervise\n"),
+                      "the bundle's agent-heavy runs once as `supervise`")
+            let environment = text(f.file("supervise.env"))
+            try check(environment.contains("AGENT_QUEUE_LIFELINE=3\n") && environment.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin\n")
+                      && !environment.contains("FOO=") && !environment.contains("AGENT_HEAVY_HOME") && !environment.contains("AGENT_REMOTE_PORT"),
+                      "supervise gets the allowlisted environment and its lifeline, never the app's own variables")
+            try check(text(f.file("lifeline.state")) == "open\n", "the lifeline is open on descriptor 3")
+            try check(mode(f.state.appendingPathComponent("supervise.log")) == 0o600, "supervise's own errors go to a private log")
+            supervisor.start(.remote)
+            try check(await eventually { text(f.file("commands")).contains(#"{"command":"phone-access","enabled":true}"#) },
+                      "phone access on is a command")
+            await supervisor.stop(.remote)
+            try check(text(f.file("commands")).contains(#"{"command":"phone-access","enabled":false}"#)
+                      && supervisor.state(.remote).phase == .stopped, "phone access off is a command and stop waits for the service to stop")
+            let before = f.runs
+            await supervisor.stopAll()
+            try check(text(f.file("commands")).contains(#"{"command":"stop"}"#) && f.runs == before
+                      && !alive(Int32(before[0]) ?? 0), "stopAll asks for the graceful stop, waits for it, and never restarts")
+            try check(Name.allCases.allSatisfy { supervisor.state($0).phase == .stopped }, "every helper reads stopped afterwards")
+        }
+
+        // The lifeline ends supervise when the app goes away, without a stop command.
+        try await scenario { f in
+            let supervisor = f.real()
+            supervisor.startAll()
+            _ = await eventually { supervisor.startup == .ready }
+            let pid = Int32(f.runs.first ?? "") ?? 0
+            supervisor.terminateRemaining()
+            try check(await eventually { text(f.file("supervise.eof")) == "eof\n" && !alive(pid) },
+                      "ending the app's lifeline ends supervise, as a crash or force quit would")
+            try check(f.runs.count == 1, "terminateRemaining never starts anything")
+        }
+
+        // A supervise that ignores the stop command and SIGTERM is killed after the grace periods.
+        try await scenario { f in
+            f.setMode("ignore")
+            let supervisor = f.real()
+            supervisor.startAll()
+            _ = await eventually { text(f.file("supervise.ready")) == "ready\n" }
+            let pid = Int32(f.runs.first ?? "") ?? 0
+            await supervisor.stopAll(grace: .milliseconds(200), escalation: .milliseconds(200))
+            try check(await eventually { !alive(pid) }, "a supervise that ignores the stop and SIGTERM is killed")
+        }
+
+        // Build pinning: the app refuses to launch supervise from a changed build.
+        try await scenario(build: 7) { f in
+            let supervisor = f.real(build: 8)
+            supervisor.startAll()
+            try check(await eventually { if case .failed = supervisor.startup { true } else { false } },
+                      "a changed build on disk is reported")
+            guard case .failed(let reason) = supervisor.startup else { throw TestFailure(message: "no failure") }
+            try check(reason.contains("build 7") && reason.contains("build 8") && reason.contains("Quit and reopen"),
+                      "the report says both builds and what to do")
+            await sleep(0.3)
+            try check(f.runs.isEmpty, "supervise was never launched from a changed build")
+            f.setBuild(8)
+            supervisor.retry()
+            try check(await eventually { f.runs.count == 1 && supervisor.startup == .ready }, "once the builds match, Retry launches it")
+            await supervisor.stopAll()
+        }
+
+        // A supervise that fails to launch, or dies, is relaunched after the throttle measured from its start.
         try await scenario(throttle: .milliseconds(500)) { f in
             let spawner = FakeSpawner()
             let clock = ManualRestartClock()
-            let supervisor = f.fake(spawner, restartClock: clock.clock)
-            supervisor.start(.remote)
-            _ = await eventually { spawner.count(.remote) == 1 }
-            spawner.finish(.remote, .code(1))
-            try check(await eventually { clock.pending == 1 }, "a fast failure schedules its remaining throttle")
-            try check(clock.requests == [.milliseconds(500)], "fast failures wait from the previous start")
-            clock.advance(.milliseconds(499))
-            await Task.yield()
-            try check(spawner.count(.remote) == 1, "a helper cannot restart before its throttle boundary")
-            clock.advance(.milliseconds(1))
-            _ = await eventually { spawner.count(.remote) == 2 }
-            try check(spawner.count(.remote) == 2, "a helper restarts at its throttle boundary")
-            clock.advance(.milliseconds(600))
-            spawner.finish(.remote, .code(1))
-            _ = await eventually { spawner.count(.remote) == 3 }
-            try check(spawner.count(.remote) == 3 && clock.requests.count == 1 && clock.pending == 0,
-                      "a child that outlived the throttle restarts without another timer")
-            await supervisor.stopAll(grace: .seconds(1))
+            let onDiskBuild = Flag(true)
+            let supervisor = f.fake(spawner, restartClock: clock.clock, onDisk: { _, _ in onDiskBuild.value ? 0 : 9 })
+            supervisor.startAll()
+            try check(await eventually { spawner.count == 1 }, "startAll launches supervise once")
+            try check(spawner.launches[0].launch.arguments == ["supervise"]
+                      && spawner.launches[0].launch.executable == f.file("agent-heavy")
+                      && spawner.launches[0].launch.lifeline != nil
+                      && spawner.launches[0].launch.input != nil && spawner.launches[0].launch.output != nil,
+                      "supervise runs from the bundle with a lifeline and both pipes")
+            spawner.finish(.code(1))
+            try check(await eventually { clock.pending == 1 }, "an early exit schedules the rest of the throttle")
+            try check(clock.requests.count == 1 && clock.requests[0] <= .milliseconds(500), "measured from the start, not the exit")
+            await sleep(0.1)
+            try check(spawner.count == 1, "supervise is not relaunched before its throttle boundary")
+            clock.advance(.milliseconds(500))
+            try check(await eventually { spawner.count == 2 }, "supervise is relaunched at the boundary")
+            // A changed build on disk is neither launched nor relaunched.
+            onDiskBuild.value = false
+            spawner.finish(.signal(SIGSEGV))
+            try check(await eventually { clock.pending == 1 }, "the second exit also waits out the throttle")
+            clock.advance(.milliseconds(500))
+            try check(await eventually { if case .failed = supervisor.startup { true } else { false } }, "the relaunch is refused")
+            await sleep(0.1)
+            try check(spawner.count == 2, "a changed build is never relaunched")
+            spawner.closeAll()
+        }
+
+        // A build that cannot be read right now is tried again at the throttle's pace, and says so.
+        try await scenario(throttle: .milliseconds(500)) { f in
+            let spawner = FakeSpawner()
+            let clock = ManualRestartClock()
+            let reads = Flag(false)
+            let supervisor = f.fake(spawner, restartClock: clock.clock, onDisk: { _, _ in reads.value ? 0 : nil })
+            supervisor.startAll()
+            try check(await eventually { if case .failed(let reason) = supervisor.startup { reason.contains("cannot be read") } else { false } },
+                      "an unreadable build is reported")
+            try check(await eventually { clock.pending == 1 }, "and retried after the throttle")
+            reads.value = true
+            clock.advance(.milliseconds(500))
+            try check(await eventually { spawner.count == 1 }, "supervise starts once the build can be read")
+            spawner.closeAll()
+        }
+
+        // supervise's last lines survive its exit: the reader runs to end of file.
+        try await scenario { f in
+            let spawner = FakeSpawner()
+            let supervisor = f.fake(spawner)
+            var seen: [QueueHelperSupervisor.Startup] = []
+            let observation = supervisor.$startup.sink { seen.append($0) }
+            supervisor.startAll()
+            _ = await eventually { spawner.count == 1 }
+            spawner.say(#"{"type":"startup","state":"ready"}"#)
+            spawner.finish(.code(1))
+            try check(await eventually { seen.contains(.ready) }, "a status line written just before supervise exited is still read")
+            observation.cancel()
+            spawner.closeAll()
         }
 
         // Spawn failures are retried after the throttle.
-        try await scenario { f in
+        try await scenario(throttle: .milliseconds(100)) { f in
             let spawner = FakeSpawner()
             spawner.failNext()
             let supervisor = f.fake(spawner)
-            supervisor.start(.resources)
-            _ = await eventually { supervisor.state(.resources).lastExit == .launchFailed(ENOENT) }
-            try check(supervisor.state(.resources).lastExit == .launchFailed(ENOENT), "spawn failure is recorded even if its retry has already run")
-            _ = await eventually { spawner.count(.resources) == 1 }
-            try check(spawner.count(.resources) == 1, "spawn failure is retried")
-            await supervisor.stopAll(grace: .seconds(1))
+            supervisor.startAll()
+            try check(await eventually { spawner.count == 1 }, "a failed spawn is retried")
+            try check(supervisor.startup != .notStarted, "and reported")
+            spawner.closeAll()
         }
 
         // Lifeline exhaustion must never leave an unsupervised child behind.
-        try await scenario { f in
+        try await scenario(throttle: .milliseconds(100)) { f in
             let spawner = FakeSpawner()
-            var canCreateLifeline = false
-            let supervisor = Supervisor(app: f.app, stateDirectory: f.state, environment: f.environment,
-                                        throttle: f.throttle, probe: { false },
-                                        makeLifeline: { canCreateLifeline ? Helper.Lifeline.make() : nil },
-                                        spawner: spawner.spawner)
-            supervisor.start(.resources)
-            _ = await eventually { supervisor.state(.resources).lastExit != nil || spawner.count(.resources) > 0 }
-            try check(spawner.count(.resources) == 0 && supervisor.state(.resources).lastExit == .launchFailed(EIO),
-                      "a missing lifeline records a launch failure without spawning a helper")
-            canCreateLifeline = true
-            _ = await eventually { spawner.count(.resources) == 1 }
-            try check(spawner.launches(.resources).first?.launch.lifeline != nil,
-                      "lifeline creation is retried before a helper can start")
-            await supervisor.stopAll(grace: .seconds(1))
-        }
-
-        // Remote: on demand, stoppable, clean exit disables it.
-        try await scenario { f in
-            let spawner = FakeSpawner()
-            let supervisor = f.fake(spawner)
-            supervisor.start()
+            var attempts = 0
+            let supervisor = Supervisor(app: f.app, stateDirectory: f.state, environment: f.environment, throttle: .milliseconds(100), probe: { false },
+                                        buildOnDisk: { _, _ in 0 }, makeLifeline: { attempts += 1; return nil }, spawner: spawner.spawner)
+            supervisor.startAll()
             await sleep(0.4)
-            try check(spawner.count(.remote) == 0 && supervisor.state(.remote).phase == .stopped, "remote is not started automatically")
-            supervisor.start(.remote)
-            _ = await eventually { spawner.count(.remote) == 1 }
-            spawner.finish(.remote, .code(0))
-            try check(await eventually { supervisor.state(.remote).phase == .stopped }, "remote exit 0 stops it")
-            await sleep(0.8)
-            try check(spawner.count(.remote) == 1 && supervisor.state(.remote).phase == .stopped, "remote exit 0 means disabled; no restart")
-            supervisor.start(.remote)
-            _ = await eventually { spawner.count(.remote) == 2 }
-            try check(spawner.count(.remote) == 2, "start(.remote) enables it again")
-            spawner.finish(.remote, .code(2))
-            _ = await eventually { spawner.count(.remote) == 3 }
-            try check(spawner.count(.remote) == 3, "remote restarts after a failure")
-            await supervisor.stop(.remote)
-            try check(spawner.launches(.remote)[2].signals == [SIGTERM] && supervisor.state(.remote).phase == .stopped, "stop(.remote) sends SIGTERM")
-            await sleep(0.8)
-            try check(spawner.count(.remote) == 3 && spawner.count(.queue) == 1, "stopped remote is not restarted and others are unaffected")
-            supervisor.start(.remote)
-            _ = await eventually { spawner.count(.remote) == 4 }
-            try check(spawner.count(.remote) == 4, "remote can be started after stop")
-            await supervisor.stopAll(grace: .seconds(1))
+            try check(spawner.count == 0 && attempts >= 1, "without a lifeline nothing is spawned, and it is tried again")
+            try check({ if case .failed = supervisor.startup { true } else { false } }(), "and the failure is reported")
         }
 
-        // startAll and the phone access settings watch.
+        // Stop with fake children: the command, then SIGTERM, then SIGKILL; an app that quits starts nothing.
         try await scenario { f in
             let spawner = FakeSpawner()
+            spawner.ignoreTerm(true)
             let supervisor = f.fake(spawner)
             supervisor.startAll()
-            _ = await eventually { spawner.launches.count == 3 }
-            try check(spawner.count(.queue) == 1 && spawner.count(.resources) == 1 && spawner.count(.remote) == 1,
-                      "startAll starts the phone service without consulting any status")
-            spawner.finish(.remote, .code(0))
-            _ = await eventually { supervisor.state(.remote).phase == .stopped }
-            let config = f.root.appendingPathComponent(".config")
-            let directory = config.appendingPathComponent("agent-heavy")
-            let settings = directory.appendingPathComponent("remote.json")
-            func write(_ text: String) throws { try text.write(to: settings, atomically: true, encoding: .utf8) }
-            await sleep(0.3)
-            try check(!FileManager.default.fileExists(atPath: config.path) && spawner.count(.remote) == 1,
-                      "watching creates no directories")
-            try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
-            await sleep(0.4)
-            try check(spawner.count(.remote) == 1, "an unrelated parent change starts nothing")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try write(#"{"enabled": false}"#)
-            await sleep(0.5)
-            try check(spawner.count(.remote) == 1, "settings that leave phone access off start nothing")
-            try write(#"{"enabled": true, "port": 8743}"#)
-            _ = await eventually { spawner.count(.remote) == 2 }
-            try check(spawner.count(.remote) == 2, "a terminal enable starts the phone service while the app runs")
-            try write(#"{"enabled": true, "port": 8744}"#)
-            await sleep(0.5)
-            try check(spawner.count(.remote) == 2, "a running phone service is not started twice")
-            spawner.finish(.remote, .code(0))
-            _ = await eventually { spawner.count(.remote) == 3 }
-            try check(spawner.count(.remote) == 3, "enabled phone access restarts after reconfiguration outlasts the settings debounce")
-            try write(#"{"enabled": false}"#)
-            spawner.finish(.remote, .code(0))
-            _ = await eventually { supervisor.state(.remote).phase == .stopped }
-            try FileManager.default.removeItem(at: directory)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try write(#"{"enabled": true}"#)
-            _ = await eventually { spawner.count(.remote) == 4 }
-            try check(spawner.count(.remote) == 4, "a replaced settings directory is watched again")
-            try write(#"{"enabled": false}"#)
-            spawner.finish(.remote, .code(0))
-            _ = await eventually { supervisor.state(.remote).phase == .stopped }
-            try write("{not json")
-            await sleep(0.5)
-            try check(spawner.count(.remote) == 4, "unreadable settings count as off")
-            await supervisor.stopAll(grace: .seconds(1))
-            try write(#"{"enabled": true}"#)
-            await sleep(0.5)
-            try check(spawner.count(.remote) == 4, "nothing is watched or started after stopAll")
-        }
-        try await scenario { f in
-            let spawner = FakeSpawner()
-            let supervisor = f.fake(spawner)
-            supervisor.start()
-            supervisor.terminateRemaining()
-            supervisor.watchRemoteSettings()
-            let directory = f.root.appendingPathComponent(".config/agent-heavy")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try #"{"enabled": true}"#.write(to: directory.appendingPathComponent("remote.json"), atomically: true, encoding: .utf8)
-            await sleep(0.5)
-            try check(spawner.count(.remote) == 0, "terminateRemaining ends the watch for good")
+            _ = await eventually { spawner.count == 1 }
+            await supervisor.stopAll(grace: .milliseconds(100), escalation: .milliseconds(100))
+            try check(spawner.launches[0].signals == [SIGTERM, SIGKILL], "stopAll escalates from the command to SIGTERM to SIGKILL")
+            try check(spawner.commands().contains(#"{"command":"stop"}"#), "the graceful stop is a command")
+            supervisor.startAll()
+            await sleep(0.2)
+            try check(spawner.count == 1, "nothing starts after a stop")
+            spawner.closeAll()
         }
 
-        // Adopt-if-running.
+        // Reachability.
         try await scenario { f in
-            let spawner = FakeSpawner()
             let serving = Flag(true)
-            let clock = ManualRestartClock()
-            let supervisor = f.fake(spawner, restartClock: clock.clock, probe: serving.probe)
-            supervisor.start()
-            _ = await eventually { spawner.count(.resources) == 1 && supervisor.state(.queue).phase == .adopted }
-            try check(spawner.count(.queue) == 0 && supervisor.state(.queue).phase == .adopted, "a serving daemon is adopted, not duplicated")
-            try check(spawner.count(.resources) == 1, "the scheduler needs no probe")
-            // Each throttle interval advanced by hand must produce exactly one more probe.
-            for _ in 0..<3 {
-                let before = serving.calls
-                try check(await eventually { clock.pending == 1 }, "adoption waits out the throttle before re-probing")
-                try check(serving.calls == before && clock.requests.last == f.throttle,
-                          "the re-probe is scheduled exactly one throttle interval out")
-                clock.advance(f.throttle)
-                try check(await eventually { serving.calls == before + 1 }, "adoption is re-probed every throttle interval")
-            }
-            try check(spawner.count(.queue) == 0, "re-probing an adopted daemon never spawns another")
-            try check(await eventually { clock.pending == 1 }, "adoption keeps a re-probe pending")
-            serving.value = false
-            clock.advance(f.throttle)
-            _ = await eventually { spawner.count(.queue) == 1 }
-            try check(spawner.count(.queue) == 1 && supervisor.state(.queue).phase == .running(pid: 70_000 + Int32(spawner.launches.count)),
-                      "the daemon is spawned once the probe fails")
-            serving.value = true
-            spawner.finish(.queue, .code(1))
-            _ = await eventually { supervisor.state(.queue).phase == .adopted }
-            try check(spawner.count(.queue) == 1, "a crashed child whose replacement already serves is adopted")
+            let supervisor = f.fake(FakeSpawner(), probe: serving.probe)
             try check(await supervisor.waitUntilQueueReachable(timeout: .seconds(1)), "reachable when the probe succeeds")
             serving.value = false
             let begin = ContinuousClock.now
             try check(!(await supervisor.waitUntilQueueReachable(timeout: .milliseconds(500))) && seconds(begin.duration(to: .now)) >= 0.5,
                       "unreachable after the timeout")
-            await supervisor.stopAll(grace: .seconds(1))
         }
-
-        // stopAll.
-        try await scenario { f in
-            let spawner = FakeSpawner()
-            let supervisor = f.fake(spawner)
-            supervisor.start()
-            supervisor.start(.remote)
-            _ = await eventually { spawner.launches.count == 3 }
-            await supervisor.stopAll()
-            try check(spawner.launches.allSatisfy { $0.signals == [SIGTERM] }, "stopAll sends SIGTERM only when children exit")
-            try check(Helper.Name.allCases.allSatisfy { supervisor.state($0).phase == .stopped }, "everything is stopped")
-            await sleep(0.8)
-            supervisor.start()
-            supervisor.start(.remote)
-            await sleep(0.5)
-            try check(spawner.launches.count == 3, "nothing starts after stopAll")
-            await supervisor.stopAll()
-            try check(spawner.launches.allSatisfy { $0.signals == [SIGTERM] }, "stopAll is idempotent")
-        }
-        try await scenario { f in
-            let spawner = FakeSpawner()
-            let supervisor = f.fake(spawner)
-            supervisor.start()
-            supervisor.start(.remote)
-            _ = await eventually { spawner.launches.count == 3 }
-            supervisor.terminateRemaining()
-            try check(spawner.launches.allSatisfy { $0.signals == [SIGTERM] }, "terminateRemaining signals every live child synchronously")
-            _ = await eventually { Helper.Name.allCases.allSatisfy { supervisor.state($0).phase == .stopped } }
-            supervisor.terminateRemaining()
-            supervisor.start()
-            await sleep(0.5)
-            try check(spawner.launches.count == 3 && spawner.launches.allSatisfy { $0.signals == [SIGTERM] },
-                      "terminateRemaining is idempotent and nothing starts afterwards")
-        }
-        try await scenario { f in
-            let spawner = FakeSpawner()
-            let clock = ManualRestartClock()
-            let supervisor = f.fake(spawner, restartClock: clock.clock)
-            supervisor.start()
-            _ = await eventually { spawner.launches.count == 2 }
-            spawner.finish(.queue, .code(1))
-            try check(await eventually { clock.pending == 1 }, "queue failure has a controlled pending restart")
-            await supervisor.stopAll()
-            try check(await eventually { clock.pending == 0 }, "stopAll cancels its pending restart timer")
-            clock.advance(.seconds(1))
-            await Task.yield()
-            try check(spawner.count(.queue) == 1, "a pending restart is cancelled by stopAll")
-        }
-        try await scenario { f in
-            let spawner = FakeSpawner()
-            spawner.ignoreTerm(true)
-            let supervisor = f.fake(spawner)
-            supervisor.start()
-            _ = await eventually { spawner.launches.count == 2 }
-            let begin = ContinuousClock.now
-            await supervisor.stopAll(grace: .milliseconds(500))
-            try check(seconds(begin.duration(to: .now)) >= 0.5 && spawner.launches.allSatisfy { $0.signals == [SIGTERM, SIGKILL] },
-                      "survivors get SIGKILL after the grace period")
-            await sleep(0.8)
-            try check(spawner.launches.count == 2, "killed children are not restarted")
-        }
-
-        // Real posix_spawn path with fake helper scripts.
-        try await scenario { f in
-            // Above 3, which a child legitimately has open as its lifeline.
-            let plain = open("/dev/null", O_RDONLY)
-            let leaked = fcntl(plain, F_DUPFD, 20)
-            close(plain)
-            defer { close(leaked) }
-            try String(leaked).write(to: f.file("leak"), atomically: true, encoding: .utf8)
-            let supervisor = f.real()
-            supervisor.start()
-            _ = await eventually {
-                f.runs("daemon").count == 1 && f.runs("scheduler").count == 1 && !text(f.file("daemon.fd")).isEmpty
-                    && !text(f.state.appendingPathComponent("daemon.log")).isEmpty && !text(f.state.appendingPathComponent("resources.log")).isEmpty
-            }
-            guard case .running(let pid) = supervisor.state(.queue).phase else { throw TestFailure(message: "queue is running") }
-            try check(Int32(f.runs("daemon")[0]) == pid, "state reports the real child pid")
-            try check(text(f.file("daemon.args")).hasSuffix("agent-heavy daemon\n") && text(f.file("scheduler.args")).hasSuffix("agent-heavy scheduler\n"),
-                      "helpers receive their subcommand")
-            let environment = Set(text(f.file("daemon.env")).split(separator: "\n").map(String.init))
-            try check(environment.filter { $0.hasPrefix("AGENT_") } == ["AGENT_QUEUE_LIFELINE=3"] && !environment.contains("FOO=bar")
-                      && environment.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin"),
-                      "real child has only the lifeline AGENT_ variable and a fixed PATH")
-            try check(environment.contains("HOME=\(f.root.path)") && environment.contains("USER=tester") && environment.contains("LOGNAME=tester")
-                      && environment.contains("TMPDIR=/tmp/") && environment.contains("LANG=C"), "real child keeps the launchd-style variables")
-            try check(getsid(pid) != getsid(0) && getsid(pid) == pid && getpgid(pid) == pid, "child runs in its own session")
-            try check(text(f.file("daemon.fd")) == "clean\n", "inherited descriptors are closed")
-            try check(mode(f.state) == 0o700 && mode(f.state.appendingPathComponent("daemon.log")) == 0o600
-                      && mode(f.state.appendingPathComponent("resources.log")) == 0o600, "state directory 0700 and logs 0600")
-            try check(text(f.state.appendingPathComponent("daemon.log")) == "hello from daemon\n"
-                      && text(f.state.appendingPathComponent("resources.log")) == "hello from scheduler\n", "stdout and stderr go to the log")
-            supervisor.start(.remote)
-            _ = await eventually { f.runs("serve").count == 1 }
-            try check(mode(f.state.appendingPathComponent("remote/service.log")) == 0o600 && mode(f.state.appendingPathComponent("remote")) == 0o700,
-                      "remote log lives in its own private directory")
-            await supervisor.stopAll(grace: .seconds(2))
-            try check(!alive(pid), "stopAll ends the real child")
-        }
-        try await scenario { f in
-            f.setMode("daemon", "exit0")
-            f.setMode("scheduler", "exit0")
-            f.setMode("serve", "exit3")
-            let supervisor = f.real()
-            supervisor.start()
-            supervisor.start(.remote)
-            _ = await eventually {
-                f.runs("daemon").count >= 2 && supervisor.state(.queue).lastExit == .code(0)
-                    && f.runs("scheduler").count >= 2
-                    && f.runs("serve").count >= 2 && supervisor.state(.remote).lastExit == .code(3)
-            }
-            try check(f.runs("daemon").count >= 2 && supervisor.state(.queue).lastExit == .code(0), "real queue restarts after exit 0")
-            try check(f.runs("scheduler").count >= 2, "real scheduler restarts after exit 0")
-            try check(supervisor.state(.remote).lastExit == .code(3) && f.runs("serve").count >= 2, "real remote restarts after exit 3")
-            f.setMode("serve", "exit0")
-            let before = f.runs("serve").count
-            _ = await eventually { supervisor.state(.remote).lastExit == .code(0) }
-            await sleep(0.9)
-            try check(supervisor.state(.remote).phase == .stopped && f.runs("serve").count <= before + 1, "real remote exit 0 is not restarted")
-            f.setMode("daemon", "selfkill")
-            let daemonRuns = f.runs("daemon").count
-            _ = await eventually { supervisor.state(.queue).lastExit == .signal(SIGKILL) && f.runs("daemon").count > daemonRuns }
-            try check(supervisor.state(.queue).lastExit == .signal(SIGKILL) && f.runs("daemon").count > daemonRuns, "real signal death restarts the queue")
-            await supervisor.stopAll(grace: .seconds(2))
-        }
-        try await scenario { f in
-            f.setMode("daemon", "ignoreterm")
-            let supervisor = f.real()
-            supervisor.start()
-            _ = await eventually { !text(f.file("daemon.ready")).isEmpty && f.runs("scheduler").count == 1 }
-            guard case .running(let stubborn) = supervisor.state(.queue).phase, case .running(let polite) = supervisor.state(.resources).phase else {
-                throw TestFailure(message: "children are running")
-            }
-            let begin = ContinuousClock.now
-            await supervisor.stopAll(grace: .milliseconds(600))
-            try check(seconds(begin.duration(to: .now)) >= 0.6 && !alive(stubborn) && !alive(polite), "real stopAll escalates to SIGKILL")
-            try check(supervisor.state(.queue).lastExit == .signal(SIGKILL) && supervisor.state(.resources).lastExit == .signal(SIGTERM),
-                      "cooperative child gets SIGTERM, stubborn child SIGKILL")
-            await sleep(0.8)
-            try check(f.runs("daemon").count == 1 && f.runs("scheduler").count == 1, "real children are not restarted after stopAll")
-            await supervisor.stopAll()
-            try check(true, "stopAll twice is harmless")
-        }
-        try await scenario { f in
-            // A group signal to the app must not reach the helpers: ours sit in their own session.
-            let supervisor = f.real()
-            supervisor.start(.resources)
-            _ = await eventually { f.runs("scheduler").count == 1 }
-            guard case .running(let pid) = supervisor.state(.resources).phase else { throw TestFailure(message: "scheduler is running") }
-            try check(getpgid(pid) != getpgid(0), "child is outside the app's process group")
-            await supervisor.stopAll(grace: .seconds(2))
-        }
-
-        // Lifeline: the child's only extra descriptor is fd 3, and it ends when the app's end closes.
-        try await scenario { f in
-            try "1".write(to: f.file("fds"), atomically: true, encoding: .utf8)
-            f.setMode("daemon", "lifeline")
-            f.setMode("scheduler", "lifeline")
-            let supervisor = f.real()
-            supervisor.start()
-            _ = await eventually {
-                !text(f.file("daemon.ready")).isEmpty && !text(f.file("scheduler.ready")).isEmpty
-                    && !text(f.file("daemon.fds")).isEmpty && !text(f.file("scheduler.fds")).isEmpty
-            }
-            let environment = Set(text(f.file("daemon.env")).split(separator: "\n").map(String.init))
-            try check(environment.contains("AGENT_QUEUE_LIFELINE=3"), "the child is told its lifeline is descriptor 3")
-            try check(text(f.file("daemon.fds")) == "3 done\n"
-                      && text(f.file("scheduler.fds")) == "3 done\n",
-                      "descriptor 3 is the only extra descriptor, and it is open")
-            await sleep(0.4)
-            try check(!FileManager.default.fileExists(atPath: f.file("daemon.eof").path)
-                      && !FileManager.default.fileExists(atPath: f.file("scheduler.eof").path), "no end-of-file while the app holds its end")
-            await supervisor.stopAll(grace: .seconds(3))
-            try check(supervisor.state(.queue).lastExit == .code(0) && supervisor.state(.resources).lastExit == .code(0)
-                      && FileManager.default.fileExists(atPath: f.file("daemon.eof").path)
-                      && FileManager.default.fileExists(atPath: f.file("scheduler.eof").path),
-                      "children that ignore SIGTERM still exit cleanly on end-of-file when the write end closes")
-        }
-        try await scenario { f in
-            f.setMode("daemon", "lifeline")
-            var supervisor: Supervisor? = f.real()
-            supervisor?.start(.queue)
-            _ = await eventually { !text(f.file("daemon.ready")).isEmpty }
-            await sleep(0.3)
-            try check(!FileManager.default.fileExists(atPath: f.file("daemon.eof").path), "a live supervisor keeps the child waiting")
-            supervisor = nil
-            _ = await eventually { FileManager.default.fileExists(atPath: f.file("daemon.eof").path) }
-            try check(FileManager.default.fileExists(atPath: f.file("daemon.eof").path),
-                      "a supervisor that goes away without any stopAll still ends its children")
-        }
-        try await scenario { f in
-            // Short-lived children of the app, such as the CLI, must not inherit either end.
-            try "1".write(to: f.file("fds"), atomically: true, encoding: .utf8)
-            f.setMode("daemon", "lifeline")
-            let supervisor = f.real()
-            supervisor.start(.queue)
-            _ = await eventually { !text(f.file("daemon.ready")).isEmpty }
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", "/usr/sbin/lsof -a -p $$ -d 3-1000 -Ff 2>/dev/null | /usr/bin/grep -vx f255; echo done"]
-            let output = Pipe()
-            process.standardOutput = output
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            try check(String(decoding: data, as: UTF8.self) == "done\n", "a Foundation Process child inherits neither end of the lifeline")
-            let status = await Helper.run(f.file("agent-heavy"), arguments: ["status"], environment: Helper.childEnvironment(from: f.environment),
-                                          timeout: .seconds(3))
-            try check(status == .code(1) && text(f.file("status.code")).isEmpty, "the status probe runs without a lifeline")
-            await supervisor.stopAll(grace: .seconds(2))
-        }
-
-        // Logs.
-        try await scenario { f in
-            try FileManager.default.createDirectory(at: f.state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let big = f.state.appendingPathComponent("daemon.log")
-            try Data(repeating: 0x61, count: 2 << 20).write(to: big)
-            chmod(big.path, 0o644)
-            let small = f.state.appendingPathComponent("resources.log")
-            try "older output\n".write(to: small, atomically: true, encoding: .utf8)
-            let supervisor = f.real()
-            supervisor.start()
-            _ = await eventually { f.runs("daemon").count == 1 && f.runs("scheduler").count == 1 }
-            try check(await eventually { text(big).hasSuffix("hello from daemon\n") && text(small).hasSuffix("hello from scheduler\n") },
-                      "both helpers write their greeting")
-            try check(size(big) < 1 << 20 && text(big).hasSuffix("hello from daemon\n") && mode(big) == 0o600, "an oversized log is truncated and made private")
-            try check(text(small) == "older output\nhello from scheduler\n", "a small log is appended to")
-            await supervisor.stopAll(grace: .seconds(2))
-        }
-        try await scenario { f in
-            try FileManager.default.createDirectory(at: f.state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let target = f.root.appendingPathComponent("victim")
-            try "keep".write(to: target, atomically: true, encoding: .utf8)
-            try FileManager.default.createSymbolicLink(at: f.state.appendingPathComponent("daemon.log"), withDestinationURL: target)
-            let supervisor = f.real()
-            supervisor.start()
-            _ = await eventually { f.runs("daemon").count == 1 && f.runs("scheduler").count == 1 }
-            try check(f.runs("daemon").count == 1 && text(target) == "keep", "a symlinked log is never followed, and the start still happens")
-            await supervisor.stopAll(grace: .seconds(2))
-        }
-        try await scenario { f in
-            try FileManager.default.createDirectory(at: f.state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            chmod(f.state.path, 0o777)
-            let supervisor = f.real()
-            supervisor.start()
-            _ = await eventually { f.runs("daemon").count == 1 && f.runs("scheduler").count == 1 }
-            try check(f.runs("daemon").count == 1 && !FileManager.default.fileExists(atPath: f.state.appendingPathComponent("daemon.log").path),
-                      "an unsafe log directory falls back to /dev/null without failing the start")
-            await supervisor.stopAll(grace: .seconds(2))
-        }
-        try await scenario { f in
-            let supervisor = Supervisor(app: f.app, stateDirectory: URL(fileURLWithPath: "/dev/null/nowhere"), environment: f.environment,
-                                        throttle: f.throttle, probe: { false })
-            supervisor.start(.resources)
-            _ = await eventually { f.runs("scheduler").count == 1 }
-            try check(f.runs("scheduler").count == 1, "an unavailable log directory does not fail the start")
-            await supervisor.stopAll(grace: .seconds(2))
-        }
-
-        // Real probe and adoption.
-        try await scenario { f in
-            let probe = Helper.statusProbe(app: f.app, environment: f.environment, timeout: .milliseconds(600))
-            try String("0").write(to: f.file("status.code"), atomically: true, encoding: .utf8)
-            try check(await probe(), "status exit 0 means a daemon is serving")
-            try String("1").write(to: f.file("status.code"), atomically: true, encoding: .utf8)
-            try check(!(await probe()), "status exit 1 means none is")
-            try String("hang").write(to: f.file("status.code"), atomically: true, encoding: .utf8)
-            let begin = ContinuousClock.now
-            try check(!(await probe()) && seconds(begin.duration(to: .now)) < 3, "a hanging status call times out as unreachable")
-            let missing = Helper.statusProbe(app: f.root.appendingPathComponent("missing.app"), environment: f.environment)
-            try check(!(await missing()), "a missing helper is unreachable")
-
-            let supervisor = f.real(probe: Helper.statusProbe(app: f.app, environment: f.environment, timeout: .seconds(2)))
-            try String("0").write(to: f.file("status.code"), atomically: true, encoding: .utf8)
-            supervisor.start()
-            _ = await eventually { supervisor.state(.queue).phase == .adopted && f.runs("scheduler").count == 1 }
-            await sleep(0.4)
-            try check(f.runs("daemon").isEmpty && supervisor.state(.queue).phase == .adopted, "real adoption never starts a second daemon")
-            try String("1").write(to: f.file("status.code"), atomically: true, encoding: .utf8)
-            _ = await eventually { f.runs("daemon").count == 1 }
-            try check(f.runs("daemon").count == 1, "the daemon starts once the real probe fails")
-            await supervisor.stopAll(grace: .seconds(2))
-
-            let waiter = f.real(probe: Helper.statusProbe(app: f.app, environment: f.environment, timeout: .seconds(2)))
-            try String("1").write(to: f.file("status.code"), atomically: true, encoding: .utf8)
-            Task {
-                await sleep(0.5)
-                try? String("0").write(to: f.file("status.code"), atomically: true, encoding: .utf8)
-            }
-            try check(await waiter.waitUntilQueueReachable(timeout: .seconds(5)), "waiting succeeds as soon as the queue answers")
-        }
-
-        print("PASS \(passedChecks.load(ordering: .relaxed)) supervisor checks; no real helper or user state touched")
     }
 }
+
+private typealias Name = QueueHelper.Name

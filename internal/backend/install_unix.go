@@ -979,34 +979,41 @@ func installReportFailure(output io.Writer, err error) {
 
 const installTestLayoutRequired = "Installer test mode requires a private test home: HOME must be \"User With Spaces\" in a canonical agent-queue-install-test-* folder, AGENT_QUEUE_INSTALL_TEST_TOOLS must be its tools sibling, and all three folders must be yours with mode 0700"
 
-func InstallMain(args []string) int {
-	options, optionErr := installParseOptions(args)
-	if optionErr != nil {
-		fmt.Fprintln(os.Stderr, optionErr)
-		return exitUsage
-	}
+// installFromOptions is the installer for the current user, in test mode only inside a private test layout.
+func installFromOptions(options installOptions) (*installer, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || !integrationValidPath(home) {
-		fmt.Fprintln(os.Stderr, "Installer requires an absolute user home directory")
-		return 1
+		return nil, errors.New("Installer requires an absolute user home directory")
 	}
 	path := ToolPath
 	testing := os.Getenv("AGENT_QUEUE_INSTALL_TEST_MODE") == "1"
 	if testing {
 		tools := os.Getenv("AGENT_QUEUE_INSTALL_TEST_TOOLS")
 		if !integrationValidPath(tools) {
-			fmt.Fprintln(os.Stderr, "Installer test tools must name an absolute directory")
-			return 1
+			return nil, errors.New("Installer test tools must name an absolute directory")
 		}
 		if !installPrivateTestLayout(home, tools) {
-			fmt.Fprintln(os.Stderr, installTestLayoutRequired)
-			return 1
+			return nil, errors.New(installTestLayoutRequired)
 		}
 		path = tools + string(os.PathListSeparator) + path
 	}
 	install := &installer{home: home, root: filepath.Join(home, ".local/share/agent-heavy"), state: filepath.Join(home, ".local/state/agent-heavy"), config: filepath.Join(home, ".config/agent-heavy"), launch: filepath.Join(home, "Library/LaunchAgents"), app: options.app, path: path, testing: testing, unregisterServices: options.unregisterServices}
 	if testing {
 		install.selectTestLifecycle()
+	}
+	return install, nil
+}
+
+func InstallMain(args []string) int {
+	options, optionErr := installParseOptions(args)
+	if optionErr != nil {
+		fmt.Fprintln(os.Stderr, optionErr)
+		return exitUsage
+	}
+	install, err := installFromOptions(options)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1057,6 +1064,6 @@ func InstallMain(args []string) int {
 		return 0
 	}
 	fmt.Println("Installed Agent Queue. Your queue is private; manage optional phone access in settings.")
-	fmt.Printf("CLI: %s\n", filepath.Join(home, ".local/bin/agent-heavy"))
+	fmt.Printf("CLI: %s\n", filepath.Join(install.home, ".local/bin/agent-heavy"))
 	return 0
 }
