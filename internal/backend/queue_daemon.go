@@ -87,7 +87,7 @@ func listenQueueSocket(path string) (*net.UnixListener, error) {
 	}
 	listener.SetUnlinkOnClose(false)
 	if e = os.Chmod(staging, 0600); e == nil {
-		e = os.Rename(staging, path)
+		e = replaceFile(staging, path) // retried on Windows, where a scanner can hold the new socket briefly
 	}
 	if e != nil {
 		listener.Close()

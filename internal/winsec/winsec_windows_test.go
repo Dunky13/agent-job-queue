@@ -219,6 +219,48 @@ func TestReplaceWhileReaderHoldsTarget(t *testing.T) {
 	}
 }
 
+// A scanner that has just opened the new file without FILE_SHARE_DELETE blocks the open for DELETE;
+// Replace waits it out. The holder closes on Replace's first pause, so no real time passes.
+func TestReplaceWaitsOutAHolderOfTheSource(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target")
+	next := filepath.Join(directory, "next")
+	if err := os.WriteFile(next, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := 0
+	release := func() {
+		if waited++; waited == 1 {
+			_ = windows.CloseHandle(holder)
+		}
+	}
+	defer func() {
+		if waited == 0 {
+			_ = windows.CloseHandle(holder)
+		}
+	}()
+	old := pause
+	pause = release
+	defer func() { pause = old }()
+	if err = Replace(next, target); err != nil {
+		t.Fatalf("replacing a file a scanner holds without FILE_SHARE_DELETE: %v", err)
+	}
+	if waited != 1 {
+		t.Fatalf("Replace waited %d times, want once", waited)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+		t.Fatalf("target after replace: %q %v", data, err)
+	}
+}
+
 func TestSQLitePath(t *testing.T) {
 	for path, want := range map[string]string{`C:\state\queue.sqlite3`: "/C:/state/queue.sqlite3", `C:\a\..\queue.sqlite3`: "/C:/queue.sqlite3"} {
 		if got, err := SQLitePath(path); err != nil || got != want {
