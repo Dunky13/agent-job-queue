@@ -30,6 +30,17 @@ function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) 
 $old = @('agent-heavy.old-ci1a.exe', 'agent-remote.old-ci2b.exe') | ForEach-Object { Join-Path $directory $_ }
 $old | ForEach-Object { Set-Content -Path $_ -Value 'old image' }
 
+# What a failure needs to be understood from the artifact: the helpers' own logs, the state tree and what the CLI says.
+function Save-Diagnostics([string]$Label) {
+  $state = Join-Path $env:LOCALAPPDATA 'agent-heavy'
+  if (Test-Path $state) {
+    Get-ChildItem $state -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName, Length, Mode | Out-File (Join-Path $Output "$Label-state-tree.txt")
+    Get-ChildItem $state -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName (Join-Path $Output "$Label-$($_.Name)") -ErrorAction SilentlyContinue }
+  }
+  & $heavy status --json *> (Join-Path $Output "$Label-status.txt")
+  Get-Process | Where-Object { $_.ProcessName -match 'agent|ping' } | Select-Object Id, ProcessName, StartTime | Out-File (Join-Path $Output "$Label-processes.txt")
+}
+
 $app = Start-Process -FilePath $exe -ArgumentList @('--smoke-report', $report, '--await-startup') -PassThru
 $cleanup = @($app.Id)
 try {
@@ -72,6 +83,9 @@ try {
   Assert-That ([bool](Get-Process -Id $ping[0].Id -ErrorAction SilentlyContinue)) 'the queue job ended with the app.'
   Write-Host "the queue job (ping $($ping[0].Id)) is still running."
   Write-Host 'Supervisor acceptance passed.'
+} catch {
+  Save-Diagnostics 'failure'
+  throw
 } finally {
   Get-Process ping -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   foreach ($id in $cleanup) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }

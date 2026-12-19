@@ -74,7 +74,11 @@ func TestWindowsProcessReadersDescribeThisProcess(t *testing.T) {
 }
 
 func TestWindowsHolderChainFollowsAppSuperviseHelper(t *testing.T) {
-	directory := t.TempDir()
+	// Not t.TempDir: the three images stay locked until their processes see the stop file, so removal is retried.
+	directory, err := os.MkdirTemp("", "agent-queue-chain")
+	if err != nil {
+		t.Fatal(err)
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +100,12 @@ func TestWindowsHolderChainFollowsAppSuperviseHelper(t *testing.T) {
 	t.Cleanup(func() {
 		_ = os.WriteFile(filepath.Join(directory, "stop"), nil, 0o600)
 		_ = app.Wait()
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if os.RemoveAll(directory) == nil {
+				return
+			}
+		}
+		t.Errorf("the chain's images in %s were still in use after the stop file", directory)
 	})
 	var pid int
 	deadline := time.Now().Add(30 * time.Second)
