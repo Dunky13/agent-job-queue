@@ -266,11 +266,15 @@ fn quit_while_a_relaunch_is_pending_cancels_it() {
 
 #[test]
 fn quit_during_the_build_check_launches_nothing() {
-    // A hang here must not wait for the CI timeout.
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(60));
-        eprintln!("quit_during_the_build_check_launches_nothing hung");
-        std::process::exit(2);
+    // A hang here must not wait for the CI timeout; the end of the test cancels the watchdog.
+    let (done, watching) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if watching.recv_timeout(Duration::from_secs(60))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("quit_during_the_build_check_launches_nothing hung");
+            std::process::exit(2);
+        }
     });
     let dir = scenario("slow");
     for name in ["at-check", "release"] {
@@ -302,9 +306,13 @@ fn quit_during_the_build_check_launches_nothing() {
         b"go\n",
     )
     .unwrap();
+    // Not `finish()`: the manager may already have returned, and a second quit() then reports it.
+    run.until("quit", |u| *u == Update::Stopped);
+    run.thread.join().expect("the manager thread ends cleanly");
     assert_eq!(
-        run.finish(),
+        launches(&run.dir),
         0,
         "a launch must not follow the check that Quit interrupted"
     );
+    drop(done);
 }

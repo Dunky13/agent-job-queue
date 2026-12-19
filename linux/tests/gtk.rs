@@ -311,6 +311,9 @@ fn button_of(shell: &Shell, label: &str, nth: usize) -> gtk::Button {
 }
 
 fn queue_changes(shell: &Rc<Shell>) {
+    // Earlier checks leave General selected; with the Queue page hidden none of its widgets is mapped.
+    shell.show(Page::Queue);
+    pump();
     let fresh = || -> Value { serde_json::from_slice(&fixture()).unwrap() };
     let job = |value: &Value, list: &str| -> usize {
         value["jobs"]
@@ -405,8 +408,7 @@ fn queue_changes(shell: &Rc<Shell>) {
         "focus stays on the button through a swap"
     );
 
-    // The focused row changes list: it is detached, which is the one case focus cannot stay on the button.
-    // GTK puts it on the new list, inside the window, so the keyboard goes on from there and is not lost.
+    // The focused row changes list: its row is detached, and focus is handed to the same button.
     let mut moving = fresh();
     render_and_check(shell, &moving, "the fixture a fourth time");
     let focused_start = button_of(shell, "Start now", 0);
@@ -416,11 +418,44 @@ fn queue_changes(shell: &Rc<Shell>) {
     moving["jobs"][at]["state"] = "running".into();
     render_and_check(shell, &moving, "the focused job started");
     frames(&shell.window, 3);
+    assert!(
+        focused_start.has_focus(),
+        "focus stays on the button of a row that changed list; it is on {:?}",
+        gtk::prelude::GtkWindowExt::focus(&shell.window)
+    );
+
+    // The focused row is removed: focus goes to its neighbouring row, not to the first widget of the window.
+    let mut removed = fresh();
+    let at = job(&removed, "waiting");
+    let mut before = removed["jobs"][at].clone();
+    before["id"] = 92.into();
+    before["title"] = "Neighbour".into();
+    removed["jobs"].as_array_mut().unwrap().insert(at, before);
+    render_and_check(shell, &removed, "a neighbour joined the waiting list");
+    let held = button_of(shell, "Start now", 1);
+    held.grab_focus();
+    let gone = removed["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|j| j["id"] == 2)
+        .unwrap();
+    removed["jobs"].as_array_mut().unwrap().remove(gone);
+    render_and_check(shell, &removed, "the focused job left");
+    frames(&shell.window, 3);
     let landed =
         gtk::prelude::GtkWindowExt::focus(&shell.window).expect("focus is not lost to nothing");
-    assert!(
-        landed.is::<gtk::ListBox>(),
-        "focus lands on a list, not outside the window: {landed:?}"
+    let row = landed.ancestor(adw::ActionRow::static_type()).or_else(|| {
+        landed
+            .downcast_ref::<adw::ActionRow>()
+            .map(|r| r.clone().upcast())
+    });
+    assert_eq!(
+        row.and_then(|r| r.downcast::<adw::ActionRow>().ok())
+            .map(|r| r.title().to_string())
+            .as_deref(),
+        Some("Neighbour"),
+        "focus goes to the neighbouring row: {landed:?}"
     );
 
     // Jobs finish: Running to Finished and Waiting to Finished, and a finished job leaves the list.

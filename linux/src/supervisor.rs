@@ -412,6 +412,26 @@ pub struct View {
     pub can_stop_waiting: bool,
 }
 
+impl View {
+    /// The failure to tell now, if any, remembering what was told in `reported`. A failure is told once per
+    /// text: "Starting…" between two crashes of a loop does not make the same failure news again, and only a
+    /// healthy view (no status, no Retry) lets it be told again.
+    pub fn failure_to_tell(&self, reported: &mut Option<String>) -> Option<String> {
+        let failure = self.status.clone().filter(|_| self.can_retry);
+        match failure {
+            None if self.status.is_none() => {
+                *reported = None;
+                None
+            }
+            Some(text) if reported.as_ref() != Some(&text) => {
+                *reported = Some(text.clone());
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     View(View),
@@ -649,7 +669,9 @@ impl Manager {
     fn publish(&mut self) {
         let view = View {
             status: self.failure.clone().or_else(|| self.state.status_line()),
-            can_retry: self.failure.is_some() || self.state.failed(),
+            // Retry asks a running `supervise` only when it reported the failure; the app's own failure has
+            // nothing to ask while a new `supervise` is starting.
+            can_retry: (self.failure.is_some() && self.running.is_none()) || self.state.failed(),
             can_stop_waiting: self.failure.is_none() && self.state.stopping(),
         };
         if self.last_view.as_ref() != Some(&view) {
@@ -728,6 +750,36 @@ mod tests {
             r#"{"command":"phone-access","enabled":true}"#
         );
         assert_eq!(Control::Stop.encode(), r#"{"command":"stop"}"#);
+    }
+
+    #[test]
+    fn a_crash_loop_is_told_once_and_a_healthy_start_lets_it_be_told_again() {
+        let view = |status: Option<&str>, can_retry| View {
+            status: status.map(String::from),
+            can_retry,
+            can_stop_waiting: false,
+        };
+        let crash = view(Some(STOPPED_UNEXPECTEDLY), true);
+        let mut reported = None;
+        assert_eq!(
+            crash.failure_to_tell(&mut reported).as_deref(),
+            Some(STOPPED_UNEXPECTEDLY)
+        );
+        assert_eq!(
+            view(Some("Starting…"), false).failure_to_tell(&mut reported),
+            None
+        );
+        assert_eq!(
+            crash.failure_to_tell(&mut reported),
+            None,
+            "the same failure after Starting… is not news"
+        );
+        assert_eq!(view(None, false).failure_to_tell(&mut reported), None);
+        assert_eq!(
+            crash.failure_to_tell(&mut reported).as_deref(),
+            Some(STOPPED_UNEXPECTEDLY),
+            "after a healthy view it is"
+        );
     }
 
     #[test]

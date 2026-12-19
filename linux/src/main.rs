@@ -219,25 +219,16 @@ fn main() -> ExitCode {
                             summary.can_stop_waiting = view.can_stop_waiting;
                         }
                         ctx.publish();
-                        // Only a failure is told, once per text. "Starting…" is not news and does not reset
-                        // that: a crash loop alternates it with the failure, and only a healthy view
-                        // (no status and no Retry) lets the same failure be told again.
-                        let failure = view.status.clone().filter(|_| view.can_retry);
-                        if failure.is_none() && view.status.is_none() {
-                            ctx.reported.replace(None);
-                        } else if failure.is_some()
-                            && ctx.reported.borrow().as_ref() != failure.as_ref()
-                        {
-                            *ctx.reported.borrow_mut() = failure.clone();
-                            if let Some(text) = &failure {
-                                eprintln!("agent-queue: {text}");
-                                if let Some(shell) = ctx.shell.borrow().as_ref() {
-                                    shell.toast(text);
-                                }
-                                // Until a tray host has taken the icon, nothing else shows it.
-                                if ctx.tray_state.get() != TrayState::Up {
-                                    send_notification(&app_handle, "Agent Queue", text);
-                                }
+                        // Only a failure is told, once per text (View::failure_to_tell).
+                        let told = view.failure_to_tell(&mut ctx.reported.borrow_mut());
+                        if let Some(text) = told {
+                            eprintln!("agent-queue: {text}");
+                            if let Some(shell) = ctx.shell.borrow().as_ref() {
+                                shell.toast(&text);
+                            }
+                            // Until a tray host has taken the icon, nothing else shows it.
+                            if ctx.tray_state.get() != TrayState::Up {
+                                send_notification(&app_handle, "Agent Queue", &text);
                             }
                         }
                     }

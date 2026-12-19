@@ -226,6 +226,11 @@ impl Shell {
                 };
                 rank_of(a).cmp(&rank_of(b)).into()
             });
+            let mut label = vec![gtk::accessible::Property::Label(title)];
+            if !note.is_empty() {
+                label.push(gtk::accessible::Property::Description(note));
+            }
+            list.update_property(&label);
             group.add(&list);
             queue_box.append(&group);
             groups.push(group);
@@ -449,6 +454,18 @@ impl Shell {
         set_tone(&self.word, None, queue.tone);
         self.word.set_label(&queue.status_word);
         self.counts.set_label(&queue.active_text);
+        // A row that holds focus and is detached would have GTK move focus after the next frame, from wherever
+        // its parent is then, over any grab made earlier. So the window focus is cleared before the detach
+        // and given back after the rows are placed: to the same widget if its row moved to another list, to
+        // the neighbouring row if its row is gone.
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let holds = |row: &adw::ActionRow| {
+            focus
+                .as_ref()
+                .is_some_and(|f| f == row.upcast_ref::<gtk::Widget>() || f.is_ancestor(row))
+        };
+        let mut moved_focus: Option<(i64, gtk::Widget)> = None;
+        let mut neighbour: Option<gtk::Widget> = None;
         let mut rows = self.rows.borrow_mut();
         let wanted: Vec<Vec<&Job>> = GROUPS
             .iter()
@@ -469,13 +486,28 @@ impl Shell {
             match group_of(id) {
                 None => {
                     if let Some(gone) = rows.remove(&id) {
+                        if holds(&gone.row) {
+                            let at = gone.row.index();
+                            neighbour = self.lists[group]
+                                .row_at_index(at + 1)
+                                .or_else(|| self.lists[group].row_at_index(at - 1))
+                                .map(|row| row.upcast::<gtk::Widget>());
+                            gtk::prelude::GtkWindowExt::set_focus(
+                                &self.window,
+                                None::<&gtk::Widget>,
+                            );
+                        }
                         self.lists[group].remove(&gone.row);
                     }
                 }
                 Some(now) if now != group => {
-                    // The one case a row is detached: a job that started or finished is in another list now.
-                    // GTK then puts focus on that list, and the keyboard goes on from there.
-                    self.lists[group].remove(&rows[&id].row);
+                    // The one case a live row is detached: a job that started or finished is in another list now.
+                    let row = &rows[&id].row;
+                    if holds(row) {
+                        moved_focus = focus.clone().map(|f| (id, f));
+                        gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+                    }
+                    self.lists[group].remove(row);
                 }
                 Some(_) => {}
             }
@@ -502,6 +534,17 @@ impl Shell {
         }
         drop(rows);
         self.apply_sensitivity();
+        if let Some((id, widget)) = moved_focus {
+            if !(widget.is_visible() && widget.grab_focus()) {
+                if let Some(row) = self.rows.borrow().get(&id) {
+                    row.row.grab_focus();
+                }
+            }
+        } else if let Some(next) = neighbour {
+            if next.parent().is_some() {
+                next.grab_focus();
+            }
+        }
         if let Some(hook) = self.on_reading.borrow().as_ref() {
             hook(self.last.borrow().as_ref(), &snapshot);
         }
