@@ -247,7 +247,9 @@ func prepareUntilReadyContext(ctx context.Context, control func(op string) (Obje
 			return 1, errors.New("The update restart was cancelled; dispatch resumed")
 		}
 		adopting, _ = result["adopting"].(bool)
-		if time.Now().After(deadline) {
+		// Reaching the deadline ends the wait: with a zero wait the clock may not have ticked since the deadline was set,
+		// as on Windows, whose clock is coarser than the call.
+		if !time.Now().Before(deadline) {
 			if cancelErr := cancelAfterRefusal(control); cancelErr != nil {
 				return 1, cancelErr
 			}
