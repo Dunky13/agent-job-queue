@@ -51,7 +51,7 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [hashta
   if ($Account) {
     $task = 'aq-' + [guid]::NewGuid().ToString('N')
     $action = New-ScheduledTaskAction -Execute $Path -Argument ($all -join ' ') -WorkingDirectory (Split-Path -Parent $Path)
-    Register-ScheduledTask -TaskName $task -Action $action -User ".\$($Account.Name)" -Password $Account.Password -RunLevel Limited | Out-Null
+    Register-ScheduledTask -TaskName $task -Action $action -User "$env:COMPUTERNAME\$($Account.Name)" -Password $Account.Password -RunLevel Limited | Out-Null
     try {
       $before = (Get-ScheduledTaskInfo -TaskName $task).LastRunTime
       Start-ScheduledTask -TaskName $task
