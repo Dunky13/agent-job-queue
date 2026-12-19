@@ -62,6 +62,10 @@ These follow from the decisions above and from D1 to D3; they are implementation
 - **Notifications.** Windows App SDK app notifications (`AppNotificationManager`) work for unpackaged apps ([app notifications quickstart](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-quickstart)). Reference the full Windows App SDK package: a self-contained app referencing only the WinUI package failed to register them ([WindowsAppSDK#6071](https://github.com/microsoft/WindowsAppSDK/issues/6071)).
 - **Start at sign-in.** [`StartupTask`](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.startuptask) needs package identity, so the app writes its own value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at the app's executable in the install directory. Windows lets the user disable that entry in Settings and Task Manager, so the switch reads the user's choice back rather than assuming its own write is in effect. Windows copy says "sign in", not "log in".
 
+### The installer's lock (WP8 supervisor)
+
+- The installer holds the named mutex `Local\AgentQueue.Installer` from before it renames the helpers' executables until it has finished or rolled back. The app takes the same mutex, with a zero-timeout wait, only around its cleanup and skips the cleanup when it cannot take it (`InstallerLock.Run`), so neither side can start while the other is inside. An installer that runs in another session of the same user is out of scope: the mutex is per session, as the per-user installer is. The app removes `agent-heavy.old-*.exe` and `agent-remote.old-*.exe` at launch only while that mutex does not exist, because an aborted install renames those files back (`InstallerLock`). WP12 takes the mutex; until the installer exists nothing holds it and the app cleans as usual. A file still running is never deleted (Windows refuses), and waits for a later launch.
+
 ## Consequences
 
 - One feed format and Pages pipeline for macOS and Windows; the Pages tool gains Ed25519 signing for the Windows feed and verifies two feed formats.

@@ -173,7 +173,7 @@ func (s *ProfileStore) connection(write bool, fn func(profileSQL) error) error {
 	}
 	uriPath, e := sqlitePath(s.path)
 	if e != nil {
-		return fmt.Errorf("Cannot safely access resource history")
+		return fmt.Errorf("Cannot safely access resource history: %w", e)
 	}
 	u := url.URL{Scheme: "file", Path: uriPath}
 	query := u.Query()

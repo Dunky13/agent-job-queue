@@ -1,4 +1,5 @@
 using AgentQueue.Core.Shell;
+using AgentQueue.Core.Supervision;
 using AgentQueue.Pages;
 using AgentQueue.Status;
 using Microsoft.UI.Xaml;
@@ -41,8 +42,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (_, closing) =>
         {
             closing.Cancel = true;
-            AppWindow.Hide();
-            monitor.WindowVisible = false;
+            HideToTray();
         };
     }
 
@@ -59,6 +59,29 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private Func<Task>? retryStartup;
+
+    /// <summary>
+    /// The helpers' startup, as <c>supervise</c> reports it: "Starting…" while they come up, and a failure with its reason
+    /// and Retry (the Mac shows the same in its status item menu). Nothing shows once they are ready.
+    /// </summary>
+    internal void ShowStartup(Startup state, string message, Func<Task> retry)
+    {
+        retryStartup = retry;
+        StartupBar.IsOpen = state is Startup.Starting or Startup.Failed;
+        StartupBar.Severity = state == Startup.Failed ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
+        StartupBar.Message = message;
+        StartupRetry.Visibility = state == Startup.Failed ? Visibility.Visible : Visibility.Collapsed;
+        StartupBar.Visibility = StartupBar.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal string StartupText => StartupBar.IsOpen ? StartupBar.Message : "";
+
+    private void OnStartupRetry(object sender, RoutedEventArgs args)
+    {
+        if (retryStartup is { } retry) Fault.Run(retry);
+    }
+
     /// <summary>Opens a page by its id, as the notification-area menu's Settings does.</summary>
     internal void ShowPage(string id)
     {
@@ -71,6 +94,13 @@ public sealed partial class MainWindow : Window
         var item = new NavigationViewItem { Content = page.Title, Tag = page.Id, Icon = new FontIcon { Glyph = page.Glyph } };
         AutomationProperties.SetName(item, page.Title);
         return item;
+    }
+
+    // What closing the window does, and what the launch check's hidden-timer proof does too.
+    internal void HideToTray()
+    {
+        AppWindow.Hide();
+        monitor.WindowVisible = false;
     }
 
     /// <summary>Shows the window and brings it forward, as a second launch and the icon's Open do.</summary>
@@ -103,6 +133,13 @@ public sealed partial class MainWindow : Window
     internal (bool Acquired, bool SameRows, bool FocusKept, bool Updated)? ProveInPlaceUpdate() => queuePage?.ProveInPlaceUpdate();
 
     internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames, bool FocusKeptOnSwap, bool FocusKeptOnPromote)? ProveReorder() => queuePage?.ProveReorder();
+
+    internal Task<(bool Acquired, bool NoticeShown, bool FocusKept)>? ProveChangeAsync() => queuePage?.ProveChangeAsync();
+
+    // The same two steps closing the window and the tray's Open take.
+    internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
+        HideToTray,
+        Reveal);
 
     internal bool StartElapsedProof() => queuePage?.StartElapsedProof() ?? false;
 

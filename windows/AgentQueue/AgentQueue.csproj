@@ -33,6 +33,14 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
     <PackageReference Include="System.Drawing.Common" />
   </ItemGroup>
+  <PropertyGroup>
+    <!-- The build the app compares with the build `agent-heavy version` reports with its build flag (ADR 0014 decision 8). A release build passes
+         -p:AgentQueueBuild=N, the same N linked into the Go binaries; an untracked build is 0, as in Go. -->
+    <AgentQueueBuild Condition="'$(AgentQueueBuild)' == ''">0</AgentQueueBuild>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="AgentQueueBuild" Value="$(AgentQueueBuild)" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\AgentQueue.Core\AgentQueue.Core.csproj" />
   </ItemGroup>

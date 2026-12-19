@@ -179,17 +179,18 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		}
 	}
 	for name, commands := range map[string][]string{
-		"commit-policy":      {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
-		"tokens":             {"go run -p 2 ./cmd/queue-tool tokens --check"},
-		"macos-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
-		"linux-tests":        {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
-		"windows-tests":      {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'", "bash scripts/test-go-windows-clock.sh '${{ matrix.scope }}'"},
-		"windows-app-tests":  {"dotnet test windows/AgentQueue.Core.Tests"},
-		"windows-app":        {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
-		"tooling-tests":      {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
-		"native-tests":       {"bash scripts/test-native.sh"},
-		"native-ui":          {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
-		"cross-platform-vet": {"bash scripts/cross-vet.sh"},
+		"commit-policy":         {"go run -p 2 ./cmd/queue-tool check-commits", `--github-repository "$GITHUB_REPOSITORY"`},
+		"tokens":                {"go run -p 2 ./cmd/queue-tool tokens --check"},
+		"macos-tests":           {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"linux-tests":           {"bash scripts/test-go-runtime.sh '${{ matrix.scope }}'"},
+		"windows-tests":         {"bash scripts/test-go-windows.sh '${{ matrix.scope }}'", "bash scripts/test-go-windows-clock.sh '${{ matrix.scope }}'"},
+		"windows-app-tests":     {"dotnet test windows/AgentQueue.Core.Tests"},
+		"windows-app":           {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
+		"windows-app-supervise": {"go build -p 2 -trimpath -o windows/publish/agent-heavy.exe ./cmd/agent-heavy", "./scripts/test-windows-app-supervise.ps1"},
+		"tooling-tests":         {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
+		"native-tests":          {"bash scripts/test-native.sh"},
+		"native-ui":             {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
+		"cross-platform-vet":    {"bash scripts/cross-vet.sh"},
 	} {
 		for _, command := range commands {
 			found := false
@@ -225,7 +226,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
 	}
 	// The Windows app builds and launches on the hosted image the support floor names for new work.
-	for _, name := range []string{"windows-app-tests", "windows-app"} {
+	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise"} {
 		if workflow.Jobs[name].RunsOn != "windows-2025" {
 			t.Errorf("%s must run on windows-2025: %s", name, workflow.Jobs[name].RunsOn)
 		}

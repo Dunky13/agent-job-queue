@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 )
 
@@ -19,19 +18,14 @@ type executableHooks struct{ prepare, started, waited func(*exec.Cmd) }
 // starts, Wait's result is final, including command exit codes 126 and 127.
 func runExecutableObserved(argv []string, cwd string, environment map[string]string, stdout, stderr io.Writer, hooks *executableHooks) error {
 	candidates := []string{argv[0]}
-	if !strings.ContainsRune(argv[0], os.PathSeparator) {
-		path, present := environment["PATH"]
-		if !present {
-			path = "/bin:/usr/bin"
-		}
+	if !hasPathSeparator(argv[0]) {
 		candidates = nil
-		for _, directory := range strings.Split(path, string(os.PathListSeparator)) {
-			// Preserve empty entries and symlink/.. traversal. filepath.Join would
-			// clean those paths before the kernel can resolve them relative to cwd.
-			if directory == "" {
-				directory = "."
+		for _, directory := range searchDirectories(searchPath(environment)) {
+			// Preserve symlink/.. traversal. filepath.Join would clean those paths before
+			// the kernel can resolve them relative to cwd.
+			for _, name := range searchNames(environment, argv[0]) {
+				candidates = append(candidates, directory+string(os.PathSeparator)+name)
 			}
-			candidates = append(candidates, directory+string(os.PathSeparator)+argv[0])
 		}
 	}
 	var firstError, lastError error
@@ -66,6 +60,10 @@ func runExecutableObserved(argv []string, cwd string, environment map[string]str
 	}
 	if firstError != nil {
 		return firstError
+	}
+	if lastError == nil {
+		// No candidate at all: a Path with no directory in it, as Windows leaves after dropping empty entries.
+		return &exec.Error{Name: argv[0], Err: exec.ErrNotFound}
 	}
 	return lastError
 }
