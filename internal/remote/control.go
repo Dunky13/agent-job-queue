@@ -41,7 +41,7 @@ const fixtureToolPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 const label = "io.went.agent-remote"
 const username = "agent"
 const defaultPort = 8743
-const remoteUsage = "Usage: agent-remote status [--json] | configure | enable | disable | serve"
+const remoteUsage = "Usage: agent-remote status [--json] | configure | enable | disable | serve | version --build"
 
 // Settings is the durable, backwards-compatible remote configuration. Passwords
 // use bcrypt hashes and are never accepted through command line arguments.
@@ -1697,6 +1697,12 @@ func (c *controller) supervisor() (result error) {
 
 // Main is the standalone remote controller entrypoint.
 func Main(arguments []string) int {
+	// What a launcher compares with its own build before it starts `serve` (ADR 0014, decision 8): the
+	// number linked into this file, never one read from disk. It needs nothing else, so it runs first.
+	if len(arguments) == 2 && arguments[0] == "version" && arguments[1] == "--build" {
+		fmt.Println(buildinfo.Number())
+		return 0
+	}
 	// First, before anything can spawn a process: see internal/lifeline.
 	lifeline.Adopt(len(arguments) > 0 && arguments[0] == "serve")
 	return runMain(arguments, os.Stdin, prepareConfiguration, defaultLifecycleContext)
