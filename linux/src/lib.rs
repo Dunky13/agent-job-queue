@@ -7,6 +7,7 @@ pub mod client;
 pub mod model;
 pub mod notify;
 pub mod pages;
+pub mod setup;
 pub mod style;
 pub mod supervisor;
 pub mod tray;

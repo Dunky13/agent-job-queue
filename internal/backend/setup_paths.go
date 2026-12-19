@@ -24,6 +24,14 @@ func SetupMain(args []string) int {
 		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
 		return 125
 	}
+	state, err := paths.StateOr(location.State)
+	if err == nil {
+		err = setupGuard(state)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agent-heavy:", err)
+		return 125
+	}
 	fmt.Printf("State: %s\nData: %s\nConfig: %s\n", location.State, location.Data, filepath.Join(location.Config, "pueue.yml"))
 	return 0
 }

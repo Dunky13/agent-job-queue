@@ -304,7 +304,7 @@ func (install *installer) managedHeldByApp(ctx context.Context, app, lock, helpe
 	var relisted []int
 	relistedOK := false
 	for _, pid := range holders {
-		refusal := installAppOwnsHolder(app, helper, pid)
+		refusal := install.appOwnsHolder(app, helper, pid)
 		if refusal == nil {
 			owned++
 			continue
@@ -318,7 +318,7 @@ func (install *installer) managedHeldByApp(ctx context.Context, app, lock, helpe
 				if slices.Contains(holders, added) {
 					continue
 				}
-				if err := installAppOwnsHolder(app, helper, added); err != nil {
+				if err := install.appOwnsHolder(app, helper, added); err != nil {
 					return err
 				}
 				owned++
@@ -336,6 +336,14 @@ func (install *installer) managedHeldByApp(ctx context.Context, app, lock, helpe
 		return errors.New("no holder found")
 	}
 	return nil
+}
+
+// appOwnsHolder picks the chain of the platform setup runs on.
+func (install *installer) appOwnsHolder(app, helper string, pid int) error {
+	if install.linuxChain {
+		return installLinuxAppOwnsHolder(app, helper, pid)
+	}
+	return installAppOwnsHolder(app, helper, pid)
 }
 
 // managedRunningAppDrained asks the running daemon, because removal may only quit
