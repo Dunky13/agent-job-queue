@@ -116,13 +116,14 @@ func portCovers(list string, port int) bool {
 	return false
 }
 
-// blocks is an enabled inbound Block rule for the program that applies to TCP on the port on
-// private networks. Block beats Allow, and Windows makes one when a user cancels its "blocked some
+// blocks is an enabled inbound Block rule, for the program or for any program, that applies to TCP
+// on the port on private networks. Block beats Allow, and Windows makes one when a user cancels its "blocked some
 // features" dialog.
 func (r firewallRule) blocks(program string, port int) bool {
 	profile, protocol := strings.ToLower(r.Profile), strings.ToLower(r.Protocol)
+	anyProgram := r.Program == "" || strings.EqualFold(r.Program, "Any")
 	return strings.EqualFold(r.Enabled, "True") && strings.EqualFold(r.Direction, "Inbound") && strings.EqualFold(r.Action, "Block") &&
-		samePath(r.Program, program) && (strings.Contains(profile, "private") || profile == "any" || profile == "all") &&
+		(anyProgram || samePath(r.Program, program)) && (strings.Contains(profile, "private") || profile == "any" || profile == "all") &&
 		(protocol == "tcp" || protocol == "any" || protocol == "") && portCovers(r.LocalPort, port)
 }
 
@@ -157,13 +158,14 @@ const (
 // scriptPrelude runs before anything of the module's. An elevated PowerShell otherwise autoloads
 // the cmdlets through PSModulePath, whose first entry is the user's own writable module
 // directory, so the search path is pinned to the system's and the module imported from there, and
-// every cmdlet is then called module-qualified.
+// every cmdlet is then called module-qualified. Nothing before the pin is a command at all: even
+// Join-Path would be found through the user's PATH and PSModulePath.
 const scriptPrelude = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 4 }
 try {
-  $env:PSModulePath = Join-Path $PSHOME 'Modules'
-  Import-Module (Join-Path $PSHOME 'Modules\NetSecurity\NetSecurity.psd1')
+  $env:PSModulePath = "$PSHOME\Modules"
+  Import-Module "$PSHOME\Modules\NetSecurity\NetSecurity.psd1"
 } catch { exit 2 }
 function Ignore-Missing($failures) { foreach ($failure in $failures) { if ($failure.CategoryInfo.Category -ne 'ObjectNotFound') { throw $failure } } }
 `
@@ -194,7 +196,8 @@ Ignore-Missing $stored
 if ($program -ne '') {
   foreach ($rule in @(NetSecurity\Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue -ErrorVariable blocking)) {
     $app = $rule | NetSecurity\Get-NetFirewallApplicationFilter
-    if ([Environment]::ExpandEnvironmentVariables([string]$app.Program) -ieq $program) { $found[$rule.Name] = $rule }
+    $named = [Environment]::ExpandEnvironmentVariables([string]$app.Program)
+    if ($named -ieq $program -or $named -ieq 'Any' -or $named -eq '') { $found[$rule.Name] = $rule }
   }
   Ignore-Missing $blocking
 }

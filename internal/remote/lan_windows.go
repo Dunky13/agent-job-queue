@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -45,6 +46,8 @@ func virtualInterface(entry net.Interface) bool {
 // interfaceCategories is the network category of each connected interface, from PowerShell's
 // connection profiles. Failing to read it only loses the ranking.
 func interfaceCategories(ctx context.Context) map[int]networkCategory {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	output, err := powershellOutput(ctx, `$env:PSModulePath = Join-Path $PSHOME 'Modules'
 NetConnection\Get-NetConnectionProfile | ForEach-Object { [string]$_.InterfaceIndex + '=' + [string]$_.NetworkCategory }`)
 	if err != nil {
@@ -57,11 +60,18 @@ NetConnection\Get-NetConnectionProfile | ForEach-Object { [string]$_.InterfaceIn
 		if !found || err != nil {
 			continue
 		}
-		if category == "Private" {
+		switch category {
+		case "Private":
 			categories[number] = categoryPrivate
-		} else {
-			categories[number] = categoryOther
+		case "DomainAuthenticated":
+			categories[number] = categoryDomain
+		default:
+			categories[number] = categoryPublic
 		}
 	}
 	return categories
 }
+
+// rejectsDefaultRoute is any adapter that is neither Ethernet nor Wi-Fi: Wintun and WireGuard
+// (type 53) carry no point-to-point flag, so a full-tunnel VPN would otherwise pass as the LAN.
+func rejectsDefaultRoute(_ net.Interface, virtual bool) bool { return virtual }

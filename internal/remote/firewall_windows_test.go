@@ -83,3 +83,18 @@ func TestWindowsFirewallRealRules(t *testing.T) {
 		t.Fatalf("still there: %+v %v", report, err)
 	}
 }
+
+func TestWindowsFirewallExitCodesAreExplained(t *testing.T) {
+	if got := describeExit(exitCmdlet, true); !strings.Contains(got, "could not be read") {
+		t.Errorf("a failed read: %q", got)
+	}
+	if got := describeExit(exitCmdlet, false); !strings.Contains(got, "refused the change") {
+		t.Errorf("a failed change: %q", got)
+	}
+	if got := describeExit(exitRestricted, true); !strings.Contains(got, "AppLocker") {
+		t.Errorf("restricted language: %q", got)
+	}
+	if describeExit(1, true) != "" {
+		t.Error("an exit code of PowerShell's own was explained as ours")
+	}
+}

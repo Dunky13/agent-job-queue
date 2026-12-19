@@ -34,6 +34,8 @@ func TestWindowsFirewallInstallScriptShape(t *testing.T) {
 	}
 }
 
+var allowedBeforeThePin = regexp.MustCompile(`^(\$ErrorActionPreference = 'Stop'|\$ProgressPreference = 'SilentlyContinue'|if \(\$ExecutionContext\.SessionState\.LanguageMode -ne 'FullLanguage'\) \{ exit 4 \}|try \{)$`)
+
 // An elevated PowerShell must not load a module from a directory the user can write: every script
 // pins the module path to the system's, imports the module from there, and calls its cmdlets by
 // their module-qualified names. Its failures end in distinct exit codes, since it cannot print them.
@@ -44,8 +46,8 @@ func TestWindowsFirewallScriptsDoNotTrustTheUsersModules(t *testing.T) {
 	bare := regexp.MustCompile(`(^|[^\\\w-])((?:Get|New|Remove|Set)-NetFirewall\w+|Get-NetConnectionProfile)`)
 	for name, text := range map[string]string{"install": install, "remove": remove, "read": read} {
 		for _, want := range []string{
-			`$env:PSModulePath = Join-Path $PSHOME 'Modules'`,
-			`Import-Module (Join-Path $PSHOME 'Modules\NetSecurity\NetSecurity.psd1')`,
+			`$env:PSModulePath = "$PSHOME\Modules"`,
+			`Import-Module "$PSHOME\Modules\NetSecurity\NetSecurity.psd1"`,
 			`LanguageMode -ne 'FullLanguage') { exit 4 }`,
 			`} catch { exit 2 }`,
 			`exit 3 }`,
@@ -54,8 +56,17 @@ func TestWindowsFirewallScriptsDoNotTrustTheUsersModules(t *testing.T) {
 				t.Errorf("%s script lacks %q", name, want)
 			}
 		}
-		if strings.Index(text, "PSModulePath") > strings.Index(text, "Import-Module") || strings.Index(text, "Import-Module") > strings.Index(text, "NetSecurity\\") {
-			t.Errorf("%s script uses a cmdlet before the module path is pinned", name)
+		// Everything before the pin is a variable assignment, a language-mode test or the start of the
+		// try block: not a command, since a command would be found through the user's own PATH and
+		// module directory in the elevated process.
+		before, _, _ := strings.Cut(text, "$env:PSModulePath")
+		for _, line := range strings.Split(strings.TrimSpace(before), "\n") {
+			if !allowedBeforeThePin.MatchString(strings.TrimSpace(line)) {
+				t.Errorf("%s script runs %q before the module path is pinned", name, line)
+			}
+		}
+		if strings.Index(text, "Import-Module") > strings.Index(text, "NetSecurity\\") {
+			t.Errorf("%s script uses a cmdlet before the module is imported", name)
 		}
 		if found := bare.FindStringSubmatch(text); found != nil {
 			t.Errorf("%s script calls %s without its module", name, found[2])
@@ -78,6 +89,9 @@ func TestWindowsFirewallReadScriptNeverReadsAFailureAsNoRule(t *testing.T) {
 		if !strings.Contains(read+scriptPrelude, want) {
 			t.Errorf("read script lacks %q", want)
 		}
+	}
+	if !strings.Contains(read, `-ieq 'Any' -or $named -eq ''`) {
+		t.Error("the reader drops Block rules that name no program")
 	}
 	if strings.Contains(read, "SilentlyContinue)") && !strings.Contains(read, "-ErrorVariable") {
 		t.Error("an error is silenced without being collected")
