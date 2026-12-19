@@ -124,6 +124,15 @@ impl Client {
     }
 
     pub fn run(&self, command: &Command) -> Result<Vec<u8>, ClientError> {
+        self.run_with(command, &[])
+    }
+
+    /// Like `run`, with variables added to the child's environment (a private state directory in tests).
+    pub fn run_with(
+        &self,
+        command: &Command,
+        env: &[(String, String)],
+    ) -> Result<Vec<u8>, ClientError> {
         if command
             .input
             .as_ref()
@@ -135,6 +144,7 @@ impl Client {
         }
         let mut child = Process::new(&self.executable)
             .args(&command.arguments)
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(if command.input.is_some() {
                 Stdio::piped()
             } else {
