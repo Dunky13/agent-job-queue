@@ -35,8 +35,23 @@ func openPrivate(path string, kind openKind) (*os.File, error) {
 	switch kind {
 	case openLockFile:
 		return winsec.Open(path, windows.GENERIC_READ|windows.GENERIC_WRITE, true)
-	case openAppendNonblock, openAppendNoFollow:
-		return winsec.Open(path, windows.FILE_APPEND_DATA, true)
+	case openAppendNoFollow:
+		return winsec.Open(path, windows.FILE_APPEND_DATA, true) // Writes land at the end of the file.
+	case openAppendNonblock:
+		// The handle goes to the queued program as its stdout. An msys or Cygwin program (Git Bash) exits with status 1
+		// on a handle that grants append access alone, so it also grants write access, which ends the kernel's
+		// write-at-end rule; the position starts at the end instead.
+		// shortcut: another opener's append is not seen by this handle's position, so a note it writes mid-run can be
+		// overwritten; the daemon's later notes use openAppendNoFollow, move them to the end with an offset write if that matters.
+		file, err := winsec.Open(path, windows.FILE_APPEND_DATA|windows.FILE_WRITE_DATA, true)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = file.Seek(0, io.SeekEnd); err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		return file, nil
 	}
 	return winsec.Open(path, windows.GENERIC_READ, false)
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -461,6 +462,9 @@ func TestProfileCollectionDescriptionBatchesRetainAllFamilies(t *testing.T) {
 func TestProfileCollectionRejectsReplacedFilesAndUnsafeSidecars(t *testing.T) {
 	for _, kind := range []string{"replacement", "symlink", "permissions", "sidecar", "directory"} {
 		t.Run(kind, func(t *testing.T) {
+			if runtime.GOOS == "windows" && (kind == "replacement" || kind == "symlink") {
+				t.Skip("a file the store holds open cannot be renamed on Windows, so it cannot be replaced under it")
+			}
 			store := fixtureProfileStore(t)
 			c := mustProfileCollection(t, store, collectionRequests(fixtureIdentity()))
 			var e error

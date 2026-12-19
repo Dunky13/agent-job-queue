@@ -80,7 +80,7 @@ func TestSettingsDefaultsGetAndSetRoundTrip(t *testing.T) {
 	if budget := headroomCPUBudget(host, saved); budget != 7.6 {
 		t.Fatalf("budget %v", budget)
 	}
-	info, e := os.Stat(resourceSettingsPath(g))
+	info, e := lstat(resourceSettingsPath(g))
 	if e != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("settings file must be private: %v %v", info, e)
 	}

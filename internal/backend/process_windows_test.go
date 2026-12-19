@@ -22,7 +22,6 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
-	"github.com/Dunky13/agent-job-queue/internal/winsec"
 	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
@@ -897,31 +896,34 @@ func TestWindowsGroupOfAReusedPIDIsNotTheStaleJobObject(t *testing.T) {
 	}
 }
 
-// A queued program built on msys or Cygwin (Git Bash's sh, bash, coreutils) writes to the job log like any other: the
-// handle the worker hands it must carry the access that runtime checks, or its output is lost without a word.
-func TestWindowsMsysProgramOutputReachesTheJobLog(t *testing.T) {
-	for name, open := range map[string]func(string) (*os.File, error){
-		"the job log as the queue opens it": func(path string) (*os.File, error) { return openPrivate(path, openAppendNonblock) },
-		"append and write data": func(path string) (*os.File, error) {
-			return winsec.Open(path, windows.FILE_APPEND_DATA|windows.FILE_WRITE_DATA, true)
-		},
-		"write data alone": func(path string) (*os.File, error) { return winsec.Open(path, windows.FILE_WRITE_DATA, true) },
-		"generic write":    func(path string) (*os.File, error) { return winsec.Open(path, windows.GENERIC_WRITE, true) },
+// A queued program writes to the job log through the handle the worker hands it as stdout and stderr, whatever runtime it
+// was built on: an msys or Cygwin program (Git Bash's sh) exits with status 1 on a handle that grants append access alone.
+// The output also lands after what the log already holds.
+func TestWindowsQueuedProgramOutputReachesTheJobLog(t *testing.T) {
+	for name, command := range map[string][]string{
+		"an msys program":  {testShell, "-c", "echo out; echo err >&2"},
+		"a native program": {"cmd", "/c", "echo out& echo err>&2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "job.log")
-			log, err := open(path)
+			if err := os.WriteFile(path, []byte("head\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			log, err := openPrivate(path, openAppendNonblock)
 			if err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(testShell, "-c", "echo out; echo err >&2")
+			cmd := exec.Command(command[0], command[1:]...)
 			cmd.Stdout, cmd.Stderr = log, log
 			runErr := cmd.Run()
 			_ = log.Close()
 			body, _ := os.ReadFile(path)
-			t.Logf("%s: run %v, log %q", name, runErr, body)
-			if !strings.Contains(string(body), "out") || !strings.Contains(string(body), "err") {
-				t.Errorf("the program's output did not reach the log: %q", body)
+			if runErr != nil {
+				t.Errorf("the program failed: %v (log %q)", runErr, body)
+			}
+			text := string(body)
+			if !strings.HasPrefix(text, "head\n") || !strings.Contains(text, "out") || !strings.Contains(text, "err") {
+				t.Errorf("the output did not land after the existing log: %q", body)
 			}
 		})
 	}

@@ -1394,7 +1394,7 @@ func TestRetriedLeaseTokenKeepsItsLeaseDuringADrain(t *testing.T) {
 
 func (f *daemonFixture) stopDaemon() {
 	f.t.Helper()
-	if err := f.daemon.Process.Signal(syscall.SIGTERM); err != nil {
+	if err := stopFixtureDaemon(f); err != nil {
 		f.t.Fatal(err)
 	}
 	if err := f.daemon.Wait(); err != nil {

@@ -150,3 +150,40 @@ func TestSignalFromAStaleRowAfterTheWorkerExited(t *testing.T) {
 	}
 	requireGroupNotSignalled(t, pgid, "a settled row")
 }
+
+// Only the attempt and worker that read the row may count as settled by it.
+func TestSettledAttemptKeysOnTheSameAttempt(t *testing.T) {
+	_, s, _, _ := corruptedDaemon(t)
+	worker, _ := orphanedWorker(t)
+	stale := runningWithWorker(t, s, 0, worker)
+	if _, settled, err := s.settledAttempt(stale); err != nil || settled {
+		t.Fatalf("a running row is not settled: %v %v", settled, err)
+	}
+	if err := s.recordOutcome(stale, 130); err != nil {
+		t.Fatal(err)
+	}
+	if _, settled, err := s.settledAttempt(stale); err != nil || !settled {
+		t.Fatalf("the same attempt published its outcome: %v %v", settled, err)
+	}
+	for name, change := range map[string]func(j *queueJob){
+		"token":   func(j *queueJob) { j.token = "other" },
+		"attempt": func(j *queueJob) { j.attempt = "other" },
+		"worker":  func(j *queueJob) { j.worker = Object{"pid": -1} },
+	} {
+		other := stale
+		change(&other)
+		if _, settled, err := s.settledAttempt(other); err != nil || settled {
+			t.Fatalf("a different %s must not count as settled: %v %v", name, settled, err)
+		}
+	}
+	outcome, err := s.job(stale.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.retire(outcome); err != nil {
+		t.Fatal(err)
+	}
+	if current, settled, err := s.settledAttempt(stale); err != nil || !settled || current.phase != "done" {
+		t.Fatalf("a retired row stays settled for its attempt: %v %v %v", current.phase, settled, err)
+	}
+}

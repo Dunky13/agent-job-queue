@@ -1,5 +1,7 @@
 //go:build unix
 
+// Unix only: it drives a real supervisor through Unix signals and process groups.
+
 package backend
 
 import (

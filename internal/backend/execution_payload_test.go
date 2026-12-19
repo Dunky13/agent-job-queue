@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -142,7 +143,7 @@ func TestJobPayloadSchedulingAndDescriptionConsumers(t *testing.T) {
 		t.Fatalf("scheduler did not recover the same raw-byte identity: got=%v expected=%v err=%v", identity, expected, err)
 	}
 	description, err := DescribeTask(g, Object{"token": value, "path": g.State, "label": "Validation batch"}, "queued")
-	if err != nil || description["title"] != "Validation batch" || description["executable"] != "sh" {
+	if err != nil || description["title"] != "Validation batch" || strings.TrimSuffix(text(description["executable"]), ".exe") != "sh" {
 		t.Fatalf("metadata fallback did not decode private byte payload: %v %v", description, err)
 	}
 }

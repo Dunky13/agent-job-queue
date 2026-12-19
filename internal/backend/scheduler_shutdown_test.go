@@ -66,6 +66,8 @@ func TestQueueControlCancellationClosesStalledPrivateConnection(t *testing.T) {
 	go func() { _, err := g.QueueControl("snapshot", nil); done <- err }()
 	select {
 	case <-received:
+	case err := <-done:
+		t.Fatalf("private RPC ended before it reached the stalled response: %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("private RPC did not reach its controlled stalled response")
 	}

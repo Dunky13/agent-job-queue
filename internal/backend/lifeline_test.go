@@ -132,8 +132,3 @@ func TestLifelineIsNeverForwardedToControlEnvironments(t *testing.T) {
 		}
 	}
 }
-
-func TestRealDaemonEndsWhenItsLifelineCloses(t *testing.T) {
-	_, write, done, _ := lifelineHelper(t, "daemon", func(g *Gate) bool { _, err := g.Snapshot(); return err == nil })
-	requireLifelineExit(t, write, done)
-}

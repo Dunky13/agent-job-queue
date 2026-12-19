@@ -286,3 +286,17 @@ func TestRealDaemonStartsWithCorruptedStartingRows(t *testing.T) {
 		t.Fatalf("lease row: %+v", j)
 	}
 }
+
+// A SIGKILL can miss a child forked while the kernel walks the group. The leader
+// and every recorded member are then gone, so verification would refuse a second
+// signal; the kill must leave nothing behind.
+func TestKillLeavesNoForkRaceStraggler(t *testing.T) {
+	d, _, _, _ := corruptedDaemon(t)
+	for i := range 150 {
+		worker, pgid, _ := liveWorkerRunning(t, `while :; do sleep 60 & done`)
+		if err := d.signal(queueJob{worker: worker}, syscall.SIGKILL); err != nil {
+			t.Fatalf("kill %d: %v", i, err)
+		}
+		fixtureUntil(t, 5*time.Second, func() bool { exists, err := GroupExists(pgid); return err == nil && !exists })
+	}
+}
