@@ -19,6 +19,10 @@ public sealed partial class MainWindow : Window
         this.monitor = monitor;
         this.options = options;
         InitializeComponent();
+        // Windows 11 caption: the title bar is part of the window's content, over the Mica backdrop.
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        SetWindowIcon();
         // The Mac's window size, but never larger than the display's work area (a hosted runner's display is small).
         var work = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
         var size = new Windows.Graphics.SizeInt32(Math.Min(1100, work.Width), Math.Min(760, work.Height));
@@ -37,6 +41,19 @@ public sealed partial class MainWindow : Window
             closing.Cancel = true;
             AppWindow.Hide();
         };
+    }
+
+    // The taskbar and Alt+Tab icon is the idle mark, drawn from the generated SVG in the app theme's glyph color.
+    private void SetWindowIcon()
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var dark = Application.Current.RequestedTheme == ApplicationTheme.Dark;
+        foreach (var (kind, size) in new[] { (0u, Tray.MarkIcon.SmallIconSize()), (1u, 32) })
+        {
+            // The window keeps the handle for its lifetime, so it is not destroyed here.
+            var icon = Tray.MarkIcon.Create("idle", size, darkGlyph: !dark);
+            _ = Tray.NativeMethods.SendMessageW(hwnd, Tray.NativeMethods.WM_SETICON, (UIntPtr)kind, icon);
+        }
     }
 
     private static NavigationViewItem Item(AppDestination page)

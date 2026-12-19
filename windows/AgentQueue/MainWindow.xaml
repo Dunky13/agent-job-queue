@@ -9,11 +9,18 @@
   <Grid x:Name="Root">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
+    <TitleBar
+        x:Name="AppTitleBar"
+        Grid.Row="0"
+        Title="Agent Queue"
+        IsBackButtonVisible="False"
+        IsPaneToggleButtonVisible="False" />
     <InfoBar
         x:Name="OverflowHint"
-        Grid.Row="0"
+        Grid.Row="1"
         Severity="Informational"
         IsOpen="False"
         IsClosable="True"
@@ -21,7 +28,7 @@
         Message="Windows may keep the Agent Queue icon behind the arrow at the left of the notification area. Drag it onto the taskbar to keep it in view." />
     <NavigationView
         x:Name="Navigation"
-        Grid.Row="1"
+        Grid.Row="2"
         PaneDisplayMode="Left"
         IsBackButtonVisible="Collapsed"
         IsSettingsVisible="False"
