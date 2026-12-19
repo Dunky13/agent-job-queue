@@ -20,11 +20,6 @@ func TestWindowsFirewallRealRules(t *testing.T) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		t.Skip("the real rule needs an elevated token, as the CI runner has")
 	}
-	// GitHub's Windows images leave the Windows Firewall service stopped, and the NetSecurity
-	// provider fails to load until it runs.
-	if out, err := powershellOutput(context.Background(), "$ErrorActionPreference='Stop'; Set-Service MpsSvc -StartupType Manual; Start-Service MpsSvc"); err != nil {
-		t.Fatalf("cannot start the Windows Firewall service: %v %s", err, out)
-	}
 	var random [6]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		t.Fatal(err)
