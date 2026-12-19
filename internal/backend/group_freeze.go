@@ -48,7 +48,7 @@ func freezeGroup(pgid int, verify func() groupVerdict) groupVerdict {
 		}
 		states, err := processGroupStates(pgid)
 		if err != nil {
-			thawGroup(pgid, verify)
+			// Not thawed here: the group may be one the user paused, which only the caller can tell.
 			return groupVerdict{false, err}
 		}
 		identities, stopped := []string{}, true
@@ -70,10 +70,11 @@ func freezeGroup(pgid int, verify func() groupVerdict) groupVerdict {
 	return verdict
 }
 
-// thawGroup continues a group that freezeGroup stopped, only while it still
-// verifies; one that does not is not ours to signal.
-func thawGroup(pgid int, verify func() groupVerdict) {
-	if verdict := verify(); verdict.owned && verdict.err == nil {
+// thawGroup continues a group that freezeGroup stopped, only on a verdict that
+// verified it; a group that did not is not ours to signal. The caller has checked
+// that the user did not pause the job.
+func thawGroup(pgid int, verdict groupVerdict) {
+	if verdict.owned && verdict.err == nil {
 		_ = signalProcessGroup(pgid, sigCont)
 	}
 }

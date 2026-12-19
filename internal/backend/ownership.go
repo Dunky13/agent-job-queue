@@ -517,6 +517,10 @@ func removeMissing(path string) error {
 	}
 	return err
 }
+
+// cleanupTermWait is how long Cleanup waits for a group to end after SIGTERM before it kills it.
+var cleanupTermWait = 2 * time.Second
+
 func Cleanup(g *Gate, id int) error {
 	if id < 0 {
 		return errors.New("Task ID must be nonnegative")
@@ -554,14 +558,16 @@ func Cleanup(g *Gate, id int) error {
 	for _, step := range []struct {
 		sig  syscall.Signal
 		wait time.Duration
-	}{{syscall.SIGTERM, 2 * time.Second}, {syscall.SIGKILL, 4 * time.Second}} {
+	}{{syscall.SIGTERM, cleanupTermWait}, {syscall.SIGKILL, 4 * time.Second}} {
 		verify := func() groupVerdict {
 			owned, err := VerifyGroupIdentity(marker)
 			return groupVerdict{owned, err}
 		}
-		verdict := verify()
+		var verdict groupVerdict
 		if step.sig == syscall.SIGKILL {
 			verdict = freezeGroup(pgid, verify)
+		} else {
+			verdict = verify()
 		}
 		owned, err := verdict.owned, verdict.err
 		if err != nil {

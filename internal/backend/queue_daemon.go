@@ -222,9 +222,13 @@ type queueDaemon struct {
 	rowVerdicts map[verdictKey]groupVerdict
 	// afterGather runs between a request's gather and its lock; tests land a change there.
 	afterGather func()
-	now         func() time.Time
-	reported    map[int]bool
-	logOutput   io.Writer
+	// afterThawVerify runs between a thaw's verification and its lock; tests land a pause there.
+	afterThawVerify func()
+	// startupChecked is set once verifyRows has run since the daemon started.
+	startupChecked bool
+	now            func() time.Time
+	reported       map[int]bool
+	logOutput      io.Writer
 	// restartUntil is set from prepare-restart until cancel or timeout; dispatch is paused meanwhile.
 	restartUntil time.Time
 	// restartSession names the prepare call that armed the restart; cancelledSession the one a cancel ended,
@@ -444,9 +448,12 @@ func ServeQueue(g *Gate) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			verdicts := d.verifyRows() // before d.mu: ps for rows adopted after a restart
+			verdicts, thaws := d.verifyRows() // before d.mu: ps for rows adopted after a restart
 			d.mu.Lock()
 			d.rowVerdicts = verdicts
+			for _, r := range thaws {
+				d.thawRow(r.job, r.verdict)
+			}
 			e = d.tick()
 			if e == nil && resuming {
 				resuming = false
@@ -979,7 +986,7 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	}
 	pgid, _ := integer(j.worker["pgid"])
 	e = signalProcessGroup(pgid, sig)
-	if sig == syscall.SIGKILL && d.pre != nil {
+	if sig == syscall.SIGKILL && d.pre != nil && (e == nil || errors.Is(e, syscall.ESRCH)) {
 		d.pre.killed = true // a frozen group that was killed needs no thaw
 	}
 	if errors.Is(e, syscall.ESRCH) {
@@ -994,10 +1001,20 @@ func (d *queueDaemon) freeze(marker Object) groupVerdict {
 	return freezeGroup(pgid, func() groupVerdict { return d.verifyOutside(marker) })
 }
 
-// thaw continues a group a request froze and then did not kill.
-func (d *queueDaemon) thaw(marker Object) {
-	pgid, _ := integer(marker["pgid"])
-	thawGroup(pgid, func() groupVerdict { return d.verifyOutside(marker) })
+// thawRow continues j's group after a freeze that no kill followed, or one a dead
+// daemon left behind. It runs under d.mu with a verdict gathered just before
+// locking, and only for the same attempt the row still has: a job the user paused
+// meanwhile stays stopped.
+func (d *queueDaemon) thawRow(j queueJob, verdict groupVerdict) {
+	current, err := d.store.job(j.id)
+	if err != nil || verdictKeyOf(current) != verdictKeyOf(j) {
+		return
+	}
+	if name, _, statusErr := TaskStatus(current.task); statusErr != nil || name == "Paused" {
+		return
+	}
+	pgid, _ := integer(j.worker["pgid"])
+	thawGroup(pgid, verdict)
 }
 func (d *queueDaemon) tick() error {
 	sweepWorkerGroups()
