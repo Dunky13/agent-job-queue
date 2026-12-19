@@ -502,7 +502,7 @@ jobs:
 
   linux-package-tests:
     name: Linux package (${{ matrix.distro.name }})
-    needs: linux-packages
+    needs: [linux-packages]
     strategy:
       fail-fast: false
       matrix:
