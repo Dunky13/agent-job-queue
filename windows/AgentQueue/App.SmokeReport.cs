@@ -93,6 +93,13 @@ public partial class App
             if (options.OpenTrayMenu) tray.ShowMenuAtIcon();
         };
         smokeTimer.Start();
+        // A scenario that waits on the real queue leaves what the app saw of it, so a stall can be understood afterwards.
+        if (options.QuitWhenJobRuns && monitor is not null)
+            monitor.Changed += () => File.WriteAllText(options.SmokeReport + ".last", JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["error"] = monitor.Error,
+                ["jobs"] = monitor.Latest?.Jobs.Select(j => new { j.Id, List = j.List.ToString(), j.Kind, j.State }),
+            }));
     }
 
     // Runs the proofs in order, one per timer tick where they need the real timers to run in between. True when all are done.

@@ -61,5 +61,9 @@ func runExecutableObserved(argv []string, cwd string, environment map[string]str
 	if firstError != nil {
 		return firstError
 	}
+	if lastError == nil {
+		// No candidate at all: a Path with no directory in it, as Windows leaves after dropping empty entries.
+		return &exec.Error{Name: argv[0], Err: exec.ErrNotFound}
+	}
 	return lastError
 }

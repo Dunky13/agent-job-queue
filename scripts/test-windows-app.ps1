@@ -49,7 +49,11 @@ function Save-Screen([string]$Name) {
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false) {
   $report = Join-Path $Output "$Name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
-  $process = Start-Process -FilePath $exe -ArgumentList (@($(if ($NoFixture) { @() } else { @('--status-fixture', $fixture) }) + @('--smoke-report', $report, '--fixed-now', $fixedNow) + $Arguments) -PassThru
+  $arguments = @()
+  if (-not $NoFixture) { $arguments += @('--status-fixture', $fixture) }
+  $arguments += @('--smoke-report', $report, '--fixed-now', $fixedNow)
+  $arguments += $Arguments
+  $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
   try {
     $deadline = (Get-Date).AddSeconds(90)
     while (-not (Test-Path $report)) {

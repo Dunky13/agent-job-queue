@@ -38,6 +38,9 @@ function Save-Diagnostics([string]$Label) {
     Get-ChildItem $state -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName (Join-Path $Output "$Label-$($_.Name)") -ErrorAction SilentlyContinue }
   }
   & $heavy status --json *> (Join-Path $Output "$Label-status.txt")
+  # The scheduler helper exits with code 125 under supervise; run it alone to see what it says.
+  $scheduler = Start-Process -FilePath $heavy -ArgumentList 'scheduler' -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Output "$Label-scheduler.out.txt") -RedirectStandardError (Join-Path $Output "$Label-scheduler.err.txt")
+  if (-not $scheduler.WaitForExit(10000)) { Stop-Process -Id $scheduler.Id -Force -ErrorAction SilentlyContinue } else { "exit code $($scheduler.ExitCode)" | Out-File (Join-Path $Output "$Label-scheduler.exit.txt") }
   Get-Process | Where-Object { $_.ProcessName -match 'agent|ping' } | Select-Object Id, ProcessName, StartTime | Out-File (Join-Path $Output "$Label-processes.txt")
 }
 
