@@ -183,3 +183,8 @@ func responsiblePID(int) int { return 0 }
 
 // processApp is "" on Windows: the hog list has no app attribution there yet.
 func processApp(int) string { return "" }
+
+// resourceProcessListing is the members of a worker's group, which on Windows is its Job Object.
+func resourceProcessListing(pgid int) ([]Object, error) {
+	return (&windowsResourceBackend{}).Members(pgid)
+}

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
@@ -295,3 +296,49 @@ func testProcessState(pid int) string {
 	}
 	return "R"
 }
+
+// fixtureLifeline is how a daemon started by a fixture is asked to stop: the app's lifeline, which closes when the app quits.
+type fixtureLifeline = *lifeline.Parent
+
+// startFixtureDaemon starts a fixture's daemon with a lifeline, which is also how it is stopped in order.
+func startFixtureDaemon(cmd *exec.Cmd) (fixtureLifeline, error) {
+	parent, err := lifeline.Attach(cmd)
+	if err != nil {
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		parent.Close()
+		return nil, err
+	}
+	parent.Started()
+	return parent, nil
+}
+
+// stopFixtureDaemon closes the lifeline, which the daemon answers with its ordinary shutdown.
+func stopFixtureDaemon(f *daemonFixture) error {
+	f.lifeline.Close()
+	return nil
+}
+
+// testPath is the PATH a fixture's commands get: the test's own, as the system's tools are on it already.
+func testPath(path string) string { return path }
+
+// diagnosticListing has no process table to print on Windows: ps does not exist and the daemon log, the job logs and the
+// queue snapshot say what the processes were doing.
+func diagnosticListing() (string, error) {
+	return "", errors.New("no ps on Windows; see the daemon and job logs")
+}
+
+// requestGoroutineDump does nothing on Windows, which has no signal that makes a Go program print its goroutines.
+func requestGoroutineDump(*exec.Cmd) {}
+
+// testChmod gives a path the access the mode names, which os.Chmod cannot on Windows (see wintest.SetMode).
+func testChmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := wintest.SetMode(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setTestMode is os.Chmod for fixtures: it gives a path the access the mode names, as os.Chmod cannot on Windows.
+func setTestMode(path string, mode os.FileMode) error { return wintest.SetMode(path, mode) }

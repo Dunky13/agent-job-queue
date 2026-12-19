@@ -252,3 +252,6 @@ func invalidPathError(error) bool { return false }
 
 // statIdentity is the device and inode number of the file at path, whose os.Stat result is info.
 func statIdentity(_ string, info os.FileInfo) (uint64, uint64) { return fileIdentity(info) }
+
+// replaceSocket puts the bound socket in place of a stale one in a single step, so there is no missing-path gap.
+func replaceSocket(staging, path string) error { return os.Rename(staging, path) }

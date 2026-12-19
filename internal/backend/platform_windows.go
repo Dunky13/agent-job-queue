@@ -5,6 +5,7 @@ package backend
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
 	"os/exec"
@@ -243,10 +244,22 @@ func invalidPathError(err error) bool {
 func statIdentity(path string, info os.FileInfo) (uint64, uint64) {
 	volume, index, err := winsec.FileID(path)
 	if err != nil {
-		return fileIdentity(info)
+		// Unknown identity must not make two files look the same: the path stands in, so nothing merges.
+		hash := fnv.New64a()
+		_, _ = hash.Write([]byte(path))
+		return hash.Sum64(), 0
 	}
 	return volume, index
 }
 
 // ignoreInterruptsBeforeNotify does nothing on Windows, for the reason ignoreInterruptsAfterCommand does not ignore.
 func ignoreInterruptsBeforeNotify() {}
+
+// replaceSocket puts the bound socket in place of a stale one. Windows refuses to rename over the socket file a
+// crashed daemon left (a reparse point), so the stale one is removed first: the daemon lock proves nobody serves it.
+func replaceSocket(staging, path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(staging, path)
+}

@@ -169,3 +169,12 @@ func TestQueueOperationalTickRetainsCompletedHistory(t *testing.T) {
 		t.Fatalf("tick changed retained history: %d %v", count, err)
 	}
 }
+func TestQueueOperationalQueryRetainsPrivateFileChecks(t *testing.T) {
+	_, s := edgeQueueStore(t)
+	if err := setTestMode(s.path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.unfinishedJobs(); err == nil {
+		t.Fatal("operational query read a public database")
+	}
+}

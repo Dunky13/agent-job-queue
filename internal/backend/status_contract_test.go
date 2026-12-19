@@ -301,8 +301,6 @@ func TestStatusContractGolden(t *testing.T) {
 			continue
 		}
 		got, err := os.ReadFile(path)
-		// A Windows checkout may have converted the fixture's line endings.
-		got = bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n"))
 		if err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%s is stale (%v). Regenerate it with: go test -p 2 ./internal/backend -run '^TestStatusContractGolden$' -update%s", path, err, firstDifference(got, want))
 		}

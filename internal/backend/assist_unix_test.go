@@ -55,7 +55,7 @@ func TestAssistCommands(t *testing.T) {
 	if command, preset, e = assistCommandOf(gemini); e != nil || preset || !slices.Equal(command, []string{harness, "--prompt", "$(rm -rf ~); echo pwned"}) {
 		t.Fatalf("user command: %v %v %v", e, preset, command)
 	}
-	if e = os.Chmod(harness, 0o600); e != nil {
+	if e = setTestMode(harness, 0o600); e != nil {
 		t.Fatal(e)
 	}
 	if _, _, e = assistCommandOf(gemini); e == nil {

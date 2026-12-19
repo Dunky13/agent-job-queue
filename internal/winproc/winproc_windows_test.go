@@ -1121,3 +1121,10 @@ func TestWindowsDescendantsIgnoreAProcessOlderThanTheRecordedLeader(t *testing.T
 		t.Fatalf("a process older than the recorded leader counted as its survivor: %v, %v", found, err)
 	}
 }
+
+// A birth that is not one fails the scan whether or not the PID has children: a corrupt record never reads as an empty group.
+func TestWindowsDescendantsRefuseARecordedBirthThatIsNotOne(t *testing.T) {
+	if _, err := Descendants(1<<30, "not a birth"); err == nil {
+		t.Fatal("a corrupt recorded birth was accepted")
+	}
+}

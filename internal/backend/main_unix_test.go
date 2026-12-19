@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"testing"
 )
 
 // fixtureCommand runs the fixture commands the Unix install tests start this binary as.
@@ -58,3 +59,35 @@ func testProcessState(pid int) string {
 	out, _ := exec.Command("/bin/ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	return strings.TrimSpace(string(out))
 }
+
+// fixtureLifeline is how a daemon started by a fixture is asked to stop where a signal cannot: nil on Unix.
+type fixtureLifeline interface{ Close() }
+
+// startFixtureDaemon starts a fixture's daemon. A Unix daemon needs nothing else.
+func startFixtureDaemon(cmd *exec.Cmd) (fixtureLifeline, error) { return nil, cmd.Start() }
+
+// stopFixtureDaemon asks the daemon to shut down in order, as an app that quits does.
+func stopFixtureDaemon(f *daemonFixture) error { return f.daemon.Process.Signal(syscall.SIGTERM) }
+
+// testPath is the PATH a fixture's commands get: the system's tools after the test's own.
+func testPath(path string) string { return path + ":" + ToolPath }
+
+// diagnosticListing is the process table a failed test reports.
+func diagnosticListing() (string, error) {
+	out, err := exec.Command("/bin/ps", "-axo", "pid,ppid,pgid,stat,etime,command").CombinedOutput()
+	return string(out), err
+}
+
+// requestGoroutineDump asks a process to print its goroutines, so a stuck state shows in its log.
+func requestGoroutineDump(cmd *exec.Cmd) { _ = cmd.Process.Signal(syscall.SIGQUIT) }
+
+// testChmod gives a path the mode, to make a safe file unsafe or an unsafe one safe.
+func testChmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setTestMode is os.Chmod for fixtures: it gives a path a POSIX mode.
+func setTestMode(path string, mode os.FileMode) error { return os.Chmod(path, mode) }

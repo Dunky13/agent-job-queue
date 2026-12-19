@@ -22,6 +22,7 @@ import (
 
 	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
+	"github.com/Dunky13/agent-job-queue/internal/winsec"
 	"github.com/Dunky13/agent-job-queue/internal/wintest"
 	"golang.org/x/sys/windows"
 )
@@ -893,5 +894,35 @@ func TestWindowsGroupOfAReusedPIDIsNotTheStaleJobObject(t *testing.T) {
 	if group, err := acquireGroup(child.Process.Pid); err == nil {
 		group.put()
 		t.Fatal("a PID whose Job Object carries another creation time was taken for its group")
+	}
+}
+
+// A queued program built on msys or Cygwin (Git Bash's sh, bash, coreutils) writes to the job log like any other: the
+// handle the worker hands it must carry the access that runtime checks, or its output is lost without a word.
+func TestWindowsMsysProgramOutputReachesTheJobLog(t *testing.T) {
+	for name, open := range map[string]func(string) (*os.File, error){
+		"the job log as the queue opens it": func(path string) (*os.File, error) { return openPrivate(path, openAppendNonblock) },
+		"append and write data": func(path string) (*os.File, error) {
+			return winsec.Open(path, windows.FILE_APPEND_DATA|windows.FILE_WRITE_DATA, true)
+		},
+		"write data alone": func(path string) (*os.File, error) { return winsec.Open(path, windows.FILE_WRITE_DATA, true) },
+		"generic write":    func(path string) (*os.File, error) { return winsec.Open(path, windows.GENERIC_WRITE, true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "job.log")
+			log, err := open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(testShell, "-c", "echo out; echo err >&2")
+			cmd.Stdout, cmd.Stderr = log, log
+			runErr := cmd.Run()
+			_ = log.Close()
+			body, _ := os.ReadFile(path)
+			t.Logf("%s: run %v, log %q", name, runErr, body)
+			if !strings.Contains(string(body), "out") || !strings.Contains(string(body), "err") {
+				t.Errorf("the program's output did not reach the log: %q", body)
+			}
+		})
 	}
 }

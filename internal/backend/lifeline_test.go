@@ -23,7 +23,11 @@ func lifelineHelper(t *testing.T, command string, ready func(g *Gate) bool) (*ex
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(root) })
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("the fixture directory was not removed: %v", err)
+		}
+	})
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +52,7 @@ func lifelineHelper(t *testing.T, command string, ready func(g *Gate) bool) (*ex
 	environment["AGENT_HEAVY_CONFIG"] = g.Config
 	environment["AGENT_HEAVY_STATE"] = g.State
 	environment["AGENT_HEAVY_LEGACY_SLOT"] = g.Slot
-	environment["PATH"] = environment["PATH"] + ":" + ToolPath
+	environment["PATH"] = testPath(environment["PATH"])
 	environment[lifeline.Env] = "3"
 	g.ControlEnv = environment
 	executable, err := os.Executable()
@@ -127,4 +131,9 @@ func TestLifelineIsNeverForwardedToControlEnvironments(t *testing.T) {
 			t.Fatal("a control environment carries the lifeline", entry)
 		}
 	}
+}
+
+func TestRealDaemonEndsWhenItsLifelineCloses(t *testing.T) {
+	_, write, done, _ := lifelineHelper(t, "daemon", func(g *Gate) bool { _, err := g.Snapshot(); return err == nil })
+	requireLifelineExit(t, write, done)
 }

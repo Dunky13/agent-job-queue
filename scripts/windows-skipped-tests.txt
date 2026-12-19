@@ -3,9 +3,6 @@
 # form at all sit behind a unix build tag instead of here.
 # Format: the test name, a tab, then the reason.
 # Fixtures that need a POSIX shell:
-TestWorkloadIdentityIgnoresAgentInvocationMetadata	its fixtures are POSIX sh scripts on a POSIX PATH
-TestWorkloadIdentityLinkedCheckoutPathsAndToolReplacement	its fixtures are POSIX sh scripts on a POSIX PATH
-TestWorkloadIdentityOptionalProvenanceAndExplicitGrouping	its fixtures are POSIX sh scripts on a POSIX PATH
 TestControllerRunnerPrivateStdinAndBoundedFailures	its controller fixture runs /bin/sh
 TestSignerReceivesKeyOnStdinNeverArgumentsOrEnvironment	its sign_update fixture is a POSIX sh script
 # shortcut: needs the Windows process model, remove when WP4b lands

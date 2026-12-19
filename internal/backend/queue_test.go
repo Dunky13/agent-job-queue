@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -29,8 +31,12 @@ func fakeQueue(t *testing.T, g *Gate, snapshot Object) {
 func testSnapshot(tasks Object) Object {
 	return Object{"tasks": tasks, "groups": Object{"default": Object{"status": "Running", "parallel_tasks": 1}}}
 }
+
+// fixtureBirth is a birth no process has, in the form a Windows census gives, so a fixture record parses.
+const fixtureBirth = "Thu Jan 1 00:00:01.0000000 1970"
+
 func marker(id int) Object {
-	return Object{"task_id": id, "token": fmt.Sprintf("%032x", id+1), "pgid": 2_000_000_000 + id, "pid": 2_000_000_000 + id, "boot_uuid": "fixture-boot", "initial_members": []Object{{"pid": 2_000_000_000 + id, "birth": "fixture-birth"}}, "members": []Object{{"pid": 2_000_000_000 + id, "birth": "fixture-birth"}}}
+	return Object{"task_id": id, "token": fmt.Sprintf("%032x", id+1), "pgid": 2_000_000_000 + id, "pid": 2_000_000_000 + id, "boot_uuid": "fixture-boot", "initial_members": []Object{{"pid": 2_000_000_000 + id, "birth": fixtureBirth}}, "members": []Object{{"pid": 2_000_000_000 + id, "birth": fixtureBirth}}}
 }
 
 func TestResultsRejectUnknownShapes(t *testing.T) {
@@ -462,5 +468,70 @@ func TestSubcommandHelpDoesNotReadQueueConfiguration(t *testing.T) {
 		if commandHelp(args) {
 			t.Fatalf("interpreted target or label as controller help: %v", args)
 		}
+	}
+}
+func TestReusedGroupBootIsNeverSignalled(t *testing.T) {
+	cmd := exec.Command(testSleep, "10")
+	ownTestProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	members, err := ProcessGroupMembers(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Object{"pgid": cmd.Process.Pid, "boot_uuid": "wrong-boot", "members": members}
+	if ok, err := VerifyGroupIdentity(m); ok || err == nil || !strings.Contains(err.Error(), "boot identity changed") {
+		t.Fatalf("accepted reused boot %v %v", ok, err)
+	}
+	if err = cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatal("signalled unrelated group", err)
+	}
+}
+
+func TestPrivateFilesRejectUnsafeInputs(t *testing.T) {
+	g := testGate(t)
+	path := filepath.Join(g.State, "private.json")
+	mustWrite(t, path, Object{"large": json.Number("9007199254740993")})
+	value, err := ReadPrivate(path)
+	if err != nil || value["large"] != json.Number("9007199254740993") {
+		t.Fatalf("numeric precision: %v %v", value, err)
+	}
+	if err = setTestMode(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadPrivate(path); err == nil {
+		t.Fatal("read public file")
+	}
+	if err = WritePrivate(path, Object{}); err == nil {
+		t.Fatal("replaced unsafe file")
+	}
+	if err = setTestMode(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(g.State, "symlink")
+	if err = os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadPrivate(link); err == nil {
+		t.Fatal("followed symlink")
+	}
+	if err = WritePrivate(link, Object{}); err == nil {
+		t.Fatal("replaced symlink")
+	}
+	for _, body := range []string{"null", "[]", "true", "{bad}", "{} {}"} {
+		if err = os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = ReadPrivate(path); err == nil {
+			t.Errorf("accepted %q", body)
+		}
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ReadPrivate(link); err == nil {
+		t.Fatal("accepted dangling symlink")
 	}
 }

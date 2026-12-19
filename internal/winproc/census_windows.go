@@ -86,6 +86,10 @@ func owner(process *Process, me *windows.SID) bool {
 // shortcut: a survivor whose parent chain is broken (its parent exited) is not reachable through live parents; replace with a
 // held Job Object handle that outlives the daemon when that gap matters.
 func Descendants(pid int, birth string) ([]int, error) {
+	recorded, err := BirthNanos(birth)
+	if err != nil {
+		return nil, err
+	}
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, err
@@ -101,12 +105,8 @@ func Descendants(pid int, birth string) ([]int, error) {
 		return nil, err
 	}
 	if len(table[pid]) == 0 {
-		// Nothing names this PID as a parent, so there is nothing to follow whatever the recorded birth says.
+		// Nothing names this PID as a parent, so there is nothing to follow.
 		return nil, nil
-	}
-	recorded, err := BirthNanos(birth)
-	if err != nil {
-		return nil, err
 	}
 	var impostor uint64
 	if holder, openErr := OpenProcess(pid, 0); openErr == nil {
