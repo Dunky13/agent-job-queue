@@ -34,6 +34,7 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
             start.ArgumentList.Add("supervise");
             start.Environment["AGENT_QUEUE_LIFELINE"] = read.ToInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
             process = Process.Start(start) ?? throw new InvalidOperationException("supervise did not start.");
+            // Without the job the lifeline would be the only guard: that is a failure to start, shown, not a debug line.
             Native.AssignToJob(job, process);
             Native.Close(read); // the child has its own copy; the write end stays here
             process.ErrorDataReceived += (_, _) => { /* supervise logs to its own files; nothing on stderr is the app's to show */ };
@@ -42,7 +43,8 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
         }
         catch
         {
-            process?.Kill(entireProcessTree: true);
+            // Only the process just started: it has no children yet, and a tree kill must never reach a queue job.
+            if (process is { HasExited: false }) process.Kill(entireProcessTree: false);
             Native.Close(read);
             Native.Close(write);
             Native.Close(job);
@@ -54,7 +56,9 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
     {
         private readonly Process process;
         private readonly IntPtr job, lifeline;
-        private bool closed;
+        private readonly SemaphoreSlim sending = new(1, 1);
+        private readonly Task<int> exited;
+        private int closed;
 
         public Session(Process process, IntPtr job, IntPtr lifeline)
         {
@@ -62,42 +66,52 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
             this.job = job;
             this.lifeline = lifeline;
             process.StandardInput.AutoFlush = true;
-            Exited = process.WaitForExitAsync().ContinueWith(_ => process.ExitCode, TaskScheduler.Default);
+            ProcessId = process.Id;
+            Confined = Native.InJob(job, process);
+            // The exit code is read as soon as the process ends, before anything can dispose it.
+            exited = process.WaitForExitAsync().ContinueWith(_ => process.ExitCode, TaskScheduler.Default);
         }
 
         public TextReader Output => process.StandardOutput;
 
-        public int ProcessId => process.Id;
+        public int ProcessId { get; }
 
-        public Task<int> Exited { get; }
+        public bool Confined { get; }
+
+        public Task<int> Exited => exited;
 
         public async Task SendAsync(string line)
         {
+            // One writer at a time: a double Retry or Quit must not interleave or write to a closed stream.
+            await sending.WaitAsync().ConfigureAwait(false);
             try
             {
                 await process.StandardInput.WriteAsync(line).ConfigureAwait(false);
             }
-            catch (IOException)
+            catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException)
             {
                 // supervise is ending and its input is gone; the status channel reports the rest.
             }
+            finally
+            {
+                sending.Release();
+            }
         }
 
-        public void Kill()
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { /* already gone */ }
-        }
+        // Ends supervise and the helpers still in the job, and nothing else. Process.Kill(entireProcessTree) walks the parent
+        // process ids and would reach the daemon's workers and their commands, which left the job on purpose.
+        public void Kill() => Native.Terminate(job);
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
-            if (closed) return ValueTask.CompletedTask;
-            closed = true;
-            // Closing the write end is supervise's graceful stop; closing the job kills whatever is left.
+            if (Interlocked.Exchange(ref closed, 1) == 1) return;
+            // Closing the write end is supervise's graceful stop; closing the job kills whatever is left in it.
             Native.Close(lifeline);
             Native.Close(job);
+            try { await exited.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+            catch (TimeoutException) { /* the process is not ending; the handles are closed regardless */ }
             process.Dispose();
-            return ValueTask.CompletedTask;
+            sending.Dispose();
         }
     }
 
@@ -146,6 +160,12 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+
         [DllImport("kernel32.dll")]
         private static extern bool CloseHandle(IntPtr handle);
 
@@ -167,17 +187,20 @@ internal sealed class WindowsSuperviseLauncher : ISuperviseLauncher
 
         public static void AssignToJob(IntPtr job, Process process)
         {
-            // Supervise joins its own kill-on-close job as well (internal/winproc), so a failure here leaves the lifeline
-            // and that job as the guards; it is reported, not fatal.
-            if (!AssignProcessToJobObject(job, process.Handle)) Debug.WriteLine("supervise could not join the app's job: " + Marshal.GetLastWin32Error());
+            if (!AssignProcessToJobObject(job, process.Handle)) throw new Win32Exception(Marshal.GetLastWin32Error(), "supervise could not join the app's job");
         }
+
+        public static bool InJob(IntPtr job, Process process) => IsProcessInJob(process.Handle, job, out var inside) && inside;
+
+        public static void Terminate(IntPtr job) => _ = TerminateJobObject(job, 1);
 
         public static void CreateLifeline(out IntPtr read, out IntPtr write)
         {
-            var attributes = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), Inherit = 1 };
+            // Neither end is inheritable when the pipe is made; then only the read end is marked, so the write end is never
+            // inheritable even for an instant (another thread's process start could otherwise carry it away).
+            var attributes = new SecurityAttributes { Length = Marshal.SizeOf<SecurityAttributes>(), Inherit = 0 };
             if (!CreatePipe(out read, out write, ref attributes, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            // Only the read end is handed down; a child holding the write end would keep the lifeline open.
-            if (!SetHandleInformation(write, HandleFlagInherit, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!SetHandleInformation(read, HandleFlagInherit, HandleFlagInherit)) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
     }
 }

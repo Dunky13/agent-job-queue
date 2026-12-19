@@ -492,7 +492,16 @@ internal sealed class QueuePage : UserControl
         var acquired = row.FocusFirstButton();
         notice.IsOpen = false;
         await ChangeAsync(QueueCommand.JobAction("next", job.Id), job.Actions.Next, false, job);
-        return (acquired, notice.IsOpen && notice.Message.Length > 0, FocusIsIn(rows[(JobList.Waiting, job.Id)]));
+        // The recorded backend applied Run next: the job's row moved to the front, lost its Run next button, and the
+        // keyboard followed it there through the restore step of ChangeAsync.
+        var moved = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == job.Id && ReferenceEquals(waiting.Items[0], row);
+        var message = notice.IsOpen && notice.Message.StartsWith("Job #", StringComparison.Ordinal);
+        var kept = FocusIsIn(row);
+        // Put the recorded queue back, by the same path, so the captures that follow show the fixture's own order.
+        var passed = monitor.Latest!.Jobs.First(j => j.List == JobList.Waiting && j.Id != job.Id && j.Actions.Next.Visible);
+        await ChangeAsync(QueueCommand.JobAction("next", passed.Id), passed.Actions.Next, false, passed);
+        var restored = waiting.Items.Count > 0 && waiting.Items[0].Job.Id == passed.Id;
+        return (acquired, message && moved && restored, kept);
     }
 
     /// <summary>Hides the window as closing it does, and says whether the elapsed timer stopped; then shows it and says whether it ran again.</summary>

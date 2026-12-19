@@ -59,6 +59,12 @@ internal sealed class TrayIcon : IDisposable
         return Shell_NotifyIconGetRect(ref id, out var rect) == 0 ? (rect.Left, rect.Top, rect.Right, rect.Bottom) : null;
     }
 
+    /// <summary>Opens the context menu at the icon, as a right click would; the launch check captures it open.</summary>
+    public void ShowMenuAtIcon()
+    {
+        if (Bounds() is { } rect) ShowMenu((rect.Left + rect.Right) / 2, rect.Top);
+    }
+
     public void Update(string markState, string text)
     {
         if (disposed) return;

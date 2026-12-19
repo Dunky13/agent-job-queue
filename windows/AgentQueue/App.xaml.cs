@@ -52,6 +52,9 @@ public partial class App : Application, IDisposable
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
             ? new FixtureBackend(fixture)
+#if TEST_HOOKS
+            : options.StartupFixture is not null ? new PendingBackend()
+#endif
             : new CliBackend(new QueueClient(AppContext.BaseDirectory));
         monitor = new QueueMonitor(backend);
         window = new MainWindow(monitor, options);
@@ -61,11 +64,12 @@ public partial class App : Application, IDisposable
 
         monitor.Changed += OnQueueChanged;
         window.Reveal();
-        if (options.StatusFixture is null)
+        if (options.StatusFixture is null && options.StartupFixture is null)
         {
             window.ShowOverflowHintOnce();
-            // The old images the installer renamed go once nothing runs them (ADR 0015); a running one stays for later.
-            _ = Task.Run(() => OldImages.Clean(AppContext.BaseDirectory), CancellationToken.None);
+            // The old images the installer renamed go once nothing runs them (ADR 0015); a running one stays for later, and
+            // none goes while an installer runs, whose rollback renames them back.
+            _ = Task.Run(() => { if (!InstallerLock.IsHeld()) OldImages.Clean(AppContext.BaseDirectory); }, CancellationToken.None);
             // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
             supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner());
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
@@ -109,15 +113,21 @@ public partial class App : Application, IDisposable
                 if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
                 break;
             case TrayCommand.Quit:
-                // The helpers stop gracefully (supervise ends them, within its own bounds); running jobs are not the app's to stop.
-                Fault.Run(async () =>
-                {
-                    if (supervisor is { } stopping) await stopping.StopAsync();
-                    Dispose();
-                    Exit();
-                });
+                Fault.Run(() => QuitAsync(null));
                 break;
         }
+    }
+
+    private int quitting;
+
+    // The helpers stop gracefully (supervise ends them, within its own bounds); running jobs are not the app's to stop. Quit
+    // twice, or Quit from the menu and a hook, is one quit.
+    private async Task QuitAsync(TimeSpan? grace)
+    {
+        if (Interlocked.Exchange(ref quitting, 1) == 1) return;
+        if (supervisor is { } stopping) await stopping.StopAsync(grace);
+        Dispose();
+        Exit();
     }
 
     // The helpers' startup: the tray menu's line and Retry, the window's bar, and the tooltip while they are not ready.

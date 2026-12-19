@@ -42,8 +42,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (_, closing) =>
         {
             closing.Cancel = true;
-            AppWindow.Hide();
-            monitor.WindowVisible = false;
+            HideToTray();
         };
     }
 
@@ -97,6 +96,13 @@ public sealed partial class MainWindow : Window
         return item;
     }
 
+    // What closing the window does, and what the launch check's hidden-timer proof does too.
+    internal void HideToTray()
+    {
+        AppWindow.Hide();
+        monitor.WindowVisible = false;
+    }
+
     /// <summary>Shows the window and brings it forward, as a second launch and the icon's Open do.</summary>
     internal void Reveal()
     {
@@ -132,11 +138,7 @@ public sealed partial class MainWindow : Window
 
     // The same two steps closing the window and the tray's Open take.
     internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
-        () =>
-        {
-            AppWindow.Hide();
-            monitor.WindowVisible = false;
-        },
+        HideToTray,
         Reveal);
 
     internal bool StartElapsedProof() => queuePage?.StartElapsedProof() ?? false;

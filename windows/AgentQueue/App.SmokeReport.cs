@@ -34,7 +34,15 @@ public partial class App
         smokeTimer.Interval = TimeSpan.FromMilliseconds(250);
         smokeTimer.Tick += (_, _) =>
         {
-            if (reported || monitor is null || tray is null || window is null || monitor.IsReading || !monitor.HasOutcome) return;
+            if (reported || monitor is null || tray is null || window is null) return;
+            // The quit proofs end the app once the real queue is running a job: graceful, or forced by a grace of a few milliseconds.
+            if (options.QuitWhenJobRuns && Interlocked.CompareExchange(ref quitting, 0, 0) == 0
+                && monitor.Latest?.Jobs.Any(j => j.List == Core.Contract.JobList.Running && j.Kind == "command") == true)
+            {
+                Fault.Run(() => QuitAsync(options.QuitGraceMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null));
+                return;
+            }
+            if (monitor.IsReading || (!monitor.HasOutcome && options.StartupFixture is null)) return;
             if (options.Revisit && !revisited)
             {
                 revisited = true;
@@ -75,10 +83,14 @@ public partial class App
                 ["startupMessage"] = supervisor?.Message,
                 ["startupBar"] = window.StartupText,
                 ["superviseProcessId"] = supervisor?.SuperviseProcessId,
+                ["superviseConfined"] = supervisor?.SuperviseConfined,
+                ["statusLines"] = supervisor?.Lines,
                 ["helpers"] = supervisor?.Helpers.ToDictionary(h => h.Key, h => new { h.Value.Phase, h.Value.Pid, h.Value.Reason }),
                 ["error"] = monitor.Error,
             };
             File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));
+            // The menu is modal: it opens after the report, so a capture taken from outside shows it open.
+            if (options.OpenTrayMenu) tray.ShowMenuAtIcon();
         };
         smokeTimer.Start();
     }

@@ -29,7 +29,22 @@ public static class SuperviseProtocol
     {
         var line = StrictJson.Parse<SuperviseLine>(json, "supervise status line");
         string? problem = null;
-        if (!Types.Contains(line.Type)) problem = $"unknown type \"{line.Type}\"";
+        // Go omits what a line does not use, so a null, and a member that does not belong to the line's type, is not Go's.
+        using (var document = System.Text.Json.JsonDocument.Parse(json))
+        {
+            var members = document.RootElement.EnumerateObject().ToList();
+            var allowed = line.Type switch
+            {
+                "helper" => new[] { "type", "helper", "phase", "pid", "reason" },
+                "startup" => ["type", "state", "message"],
+                "error" => ["type", "message"],
+                _ => ["type"],
+            };
+            if (members.Any(m => m.Value.ValueKind == System.Text.Json.JsonValueKind.Null)) problem = "a null member";
+            else if (members.Select(m => m.Name).FirstOrDefault(name => !allowed.Contains(name)) is { } stray) problem = $"member \"{stray}\" does not belong to a \"{line.Type}\" line";
+        }
+        if (problem is not null) { /* reported below */ }
+        else if (!Types.Contains(line.Type)) problem = $"unknown type \"{line.Type}\"";
         else if (line.Pid is <= 0) problem = "a pid that is not positive";
         else if (line.Type == "helper")
         {
