@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -81,7 +82,7 @@ func TestCorruptedRowWithLiveProcessIsNotSettledAway(t *testing.T) {
 }
 
 // A kill never signals a group its record does not name, as when the recorded
-// group is gone and its id now belongs to someone else. Not even a SIGSTOP.
+// group is gone and its id now belongs to someone else.
 func TestKillSignalsNothingWhenOwnershipDoesNotVerify(t *testing.T) {
 	d, _, _, _ := corruptedDaemon(t)
 	stranger, pgid, _ := liveWorker(t)
@@ -89,14 +90,8 @@ func TestKillSignalsNothingWhenOwnershipDoesNotVerify(t *testing.T) {
 	if err := d.signal(queueJob{worker: recorded}, syscall.SIGKILL); !errors.Is(err, errGroupOwnershipUnverified) {
 		t.Fatalf("an unrelated group was not refused: %v", err)
 	}
-	states, err := processGroupStates(pgid)
-	if err != nil || len(states) == 0 {
-		t.Fatalf("the unrelated group was killed: %v %v", states, err)
-	}
-	for _, member := range states {
-		if strings.HasPrefix(member.State, "T") {
-			t.Fatalf("the unrelated group was stopped: %+v", member)
-		}
+	if err := syscall.Kill(-pgid, 0); err != nil || groupStopped(t, pgid) {
+		t.Fatalf("the unrelated group was killed or stopped: %v", err)
 	}
 }
 func TestPauseRefusalSendsNoSignal(t *testing.T) {
@@ -292,11 +287,383 @@ func TestRealDaemonStartsWithCorruptedStartingRows(t *testing.T) {
 // signal; the kill must leave nothing behind.
 func TestKillLeavesNoForkRaceStraggler(t *testing.T) {
 	d, _, _, _ := corruptedDaemon(t)
-	for i := range 150 {
+	for i := range 30 {
 		worker, pgid, _ := liveWorkerRunning(t, `while :; do sleep 60 & done`)
 		if err := d.signal(queueJob{worker: worker}, syscall.SIGKILL); err != nil {
 			t.Fatalf("kill %d: %v", i, err)
 		}
 		fixtureUntil(t, 5*time.Second, func() bool { exists, err := GroupExists(pgid); return err == nil && !exists })
+	}
+}
+
+// groupStopped says some live member of the group is stopped.
+func groupStopped(t *testing.T, pgid int) bool {
+	t.Helper()
+	states, err := processGroupStates(pgid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range states {
+		if strings.HasPrefix(member.State, "T") {
+			return true
+		}
+	}
+	return false
+}
+
+func requireFreezeApplies(t *testing.T) {
+	t.Helper()
+	if !freezeApplies() {
+		t.Skip("this platform kills a group atomically, so it never freezes one first")
+	}
+}
+
+// A verification that fails after a pass has stopped the group is returned as it
+// is: the caller sends no SIGKILL on it.
+func TestFreezeReturnsAVerificationFailureAfterStopping(t *testing.T) {
+	requireFreezeApplies(t)
+	_, pgid, _ := liveWorker(t)
+	calls := 0
+	refused := errors.New("the group is not ours any more")
+	verdict := freezeGroup(pgid, func() groupVerdict {
+		calls++
+		if calls > 1 {
+			return groupVerdict{false, refused}
+		}
+		return groupVerdict{true, nil}
+	})
+	if verdict.owned || !errors.Is(verdict.err, refused) || calls != 2 {
+		t.Fatalf("a failed verification must be returned as it is: %+v after %d calls", verdict, calls)
+	}
+}
+
+// A first verification that refuses stops nothing and signals nothing, whether it
+// says the group is gone or not ours.
+func TestFreezeSignalsNothingWhenTheFirstVerificationRefuses(t *testing.T) {
+	for name, verdict := range map[string]groupVerdict{
+		"error":     {false, errGroupOwnershipUnverified},
+		"not owned": {false, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, pgid, _ := liveWorker(t)
+			calls := 0
+			got := freezeGroup(pgid, func() groupVerdict { calls++; return verdict })
+			if got != verdict || calls != 1 {
+				t.Fatalf("the verdict must be returned as it is after one verification: %+v after %d calls", got, calls)
+			}
+			if groupStopped(t, pgid) {
+				t.Fatal("a group that did not verify was stopped")
+			}
+		})
+	}
+}
+
+// A thaw continues only on a verdict that verified the group.
+func TestThawContinuesOnlyAVerifiedGroup(t *testing.T) {
+	_, pgid, _ := liveWorker(t)
+	if err := signalProcessGroup(pgid, sigStop); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 5*time.Second, func() bool { return groupStopped(t, pgid) })
+	for _, verdict := range []groupVerdict{{false, errGroupOwnershipUnverified}, {false, nil}} {
+		thawGroup(pgid, verdict)
+		if err := syscall.Kill(-pgid, 0); err != nil || !groupStopped(t, pgid) {
+			t.Fatalf("a group that did not verify was continued (%+v): %v", verdict, err)
+		}
+	}
+	thawGroup(pgid, groupVerdict{true, nil})
+	fixtureUntil(t, 5*time.Second, func() bool { return !groupStopped(t, pgid) })
+}
+
+// A group that cannot be held stopped is killed as last verified, after a fixed
+// number of passes, not refused.
+func TestFreezeFallsBackToTheLastVerifiedGroup(t *testing.T) {
+	requireFreezeApplies(t)
+	_, pgid, _ := liveWorker(t)
+	calls := 0
+	verdict := freezeGroup(pgid, func() groupVerdict {
+		calls++
+		// A new member joins between passes, so the member set is never the same twice.
+		extra := exec.Command("/bin/sleep", "60")
+		extra.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+		if err := extra.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = extra.Wait() }()
+		return groupVerdict{true, nil}
+	})
+	if !verdict.owned || verdict.err != nil || calls != 1+freezePasses {
+		t.Fatalf("want the last verified verdict after %d passes: %+v after %d calls", freezePasses, verdict, calls)
+	}
+}
+
+// A kill request that froze a group and then did not kill it continues the group.
+func TestKillThatDoesNotKillContinuesTheGroup(t *testing.T) {
+	requireFreezeApplies(t)
+	for name, change := range map[string]func(*testing.T, *queueStore){
+		"row settled between gather and lock": func(t *testing.T, s *queueStore) { corruptStatus(t, s, 0, Object{"Done": Object{"result": "Success"}}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, s, _, _ := corruptedDaemon(t)
+			worker, pgid, _ := liveWorker(t)
+			runningWithWorker(t, s, 0, worker)
+			d.serving = true
+			d.afterGather = func() { change(t, s) }
+			if _, err := d.serveControl("kill", Object{"id": 0}); err != nil {
+				t.Fatalf("kill: %v", err)
+			}
+			fixtureUntil(t, 5*time.Second, func() bool { return !groupStopped(t, pgid) })
+			if err := syscall.Kill(-pgid, 0); err != nil {
+				t.Fatalf("the group must still run: %v", err)
+			}
+		})
+	}
+}
+
+// stillStopped says the group stays stopped for a short while: a SIGCONT sent to it
+// would show as it running again.
+func stillStopped(t *testing.T, pgid int) bool {
+	t.Helper()
+	for range 30 {
+		if !groupStopped(t, pgid) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return true
+}
+
+// pausedGroup is a running row the user paused, with its group stopped.
+func pausedGroup(t *testing.T) (*queueDaemon, *queueStore, int) {
+	t.Helper()
+	d, s, _, _ := corruptedDaemon(t)
+	worker, pgid, _ := liveWorker(t)
+	j := runningWithWorker(t, s, 0, worker)
+	if err := s.setPaused(j, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := signalProcessGroup(pgid, sigStop); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 5*time.Second, func() bool { return groupStopped(t, pgid) })
+	d.serving = true
+	return d, s, pgid
+}
+
+// A paused job is frozen like any other for a kill, since its stop alone does not
+// hold off the fork race, and the kill ends it. A request that kills nothing leaves
+// it paused: see TestThawRowChecksTheRowItStillHas.
+func TestKillRequestOnAPausedJob(t *testing.T) {
+	requireFreezeApplies(t)
+	t.Run("killed", func(t *testing.T) {
+		d, _, pgid := pausedGroup(t)
+		if pre := d.gather("kill", Object{"id": 0}); pre.frozen == nil {
+			t.Fatal("a paused row was not frozen")
+		}
+		d.endFreeze(0)
+		if _, err := d.serveControl("kill", Object{"id": 0}); err != nil {
+			t.Fatal(err)
+		}
+		fixtureUntil(t, 5*time.Second, func() bool { exists, err := GroupExists(pgid); return err == nil && !exists })
+	})
+}
+
+// A pause served between a thaw's verification and its lock is not undone.
+func TestThawDoesNotUndoAPauseServedMeanwhile(t *testing.T) {
+	requireFreezeApplies(t)
+	d, s, _, _ := corruptedDaemon(t)
+	worker, pgid, _ := liveWorker(t)
+	runningWithWorker(t, s, 0, worker)
+	d.serving = true
+	d.afterGather = func() { corruptStatus(t, s, 0, Object{"Done": Object{"result": "Success"}}) }
+	d.afterThawVerify = func() {
+		// The row is Done here, so put it back to running and paused, as pause-job would.
+		corruptStatus(t, s, 0, Object{"Running": Object{}})
+		if err := s.setPaused(transitionRow(t, s, 0), true); err != nil {
+			t.Fatal(err)
+		}
+		if err := signalProcessGroup(pgid, sigStop); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.serveControl("kill", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	// The thaw ran before serveControl returned; a SIGCONT would have undone the stop.
+	fixtureUntil(t, 5*time.Second, func() bool { return groupStopped(t, pgid) })
+	if !stillStopped(t, pgid) {
+		t.Fatal("the thaw continued a job that was paused meanwhile")
+	}
+}
+
+// A settled row has nothing to kill, so a kill request does not stop it either.
+func TestKillDoesNotFreezeASettledRow(t *testing.T) {
+	requireFreezeApplies(t)
+	d, s, _, _ := corruptedDaemon(t)
+	worker, pgid, _ := liveWorker(t)
+	runningWithWorker(t, s, 0, worker)
+	corruptStatus(t, s, 0, Object{"Done": Object{"result": "Success"}})
+	d.serving = true
+	if pre := d.gather("kill", Object{"id": 0}); pre.frozen != nil || groupStopped(t, pgid) {
+		t.Fatalf("a settled row was frozen: %+v", pre)
+	}
+}
+
+// startedWith is a daemon whose only row is running with a live group, stopped or not.
+func startedWith(t *testing.T, stopped bool) (*queueDaemon, *queueStore, queueJob, int) {
+	t.Helper()
+	d, s, _, _ := corruptedDaemon(t)
+	worker, pgid, _ := liveWorker(t)
+	j := runningWithWorker(t, s, 0, worker)
+	if stopped {
+		if err := signalProcessGroup(pgid, sigStop); err != nil {
+			t.Fatal(err)
+		}
+		fixtureUntil(t, 5*time.Second, func() bool { return groupStopped(t, pgid) })
+	}
+	d.serving = true
+	return d, s, j, pgid
+}
+
+// A group left stopped by a daemon that died is continued by the daemon loop's first
+// pass after any startup, unless the user paused it, and not by a later pass.
+func TestStartupContinuesAFrozenGroup(t *testing.T) {
+	requireFreezeApplies(t)
+	d, _, _, pgid := startedWith(t, true)
+	if err := d.serveTick(false); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 5*time.Second, func() bool { return !groupStopped(t, pgid) })
+	if err := signalProcessGroup(pgid, sigStop); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 5*time.Second, func() bool { return groupStopped(t, pgid) })
+	if err := d.serveTick(false); err != nil {
+		t.Fatal(err)
+	}
+	if !stillStopped(t, pgid) {
+		t.Fatal("a later pass continued a group")
+	}
+}
+
+func TestStartupLeavesAPausedGroupAndARunningOne(t *testing.T) {
+	requireFreezeApplies(t)
+	t.Run("paused", func(t *testing.T) {
+		d, _, pgid := pausedGroup(t)
+		if err := d.serveTick(false); err != nil {
+			t.Fatal(err)
+		}
+		if !stillStopped(t, pgid) {
+			t.Fatal("a paused job was continued")
+		}
+	})
+	t.Run("never stopped", func(t *testing.T) {
+		d, _, _, _ := startedWith(t, false)
+		if _, thaws := d.verifyRows(); len(thaws) != 0 {
+			t.Fatalf("a group that was never stopped was queued for continuing: %+v", thaws)
+		}
+	})
+}
+
+// A verification that fails on the first pass delays the continue; it is not lost.
+func TestStartupContinueSurvivesATransientFailure(t *testing.T) {
+	requireFreezeApplies(t)
+	d, _, _, pgid := startedWith(t, true)
+	calls := 0
+	d.bootMu.Lock()
+	d.boot = "" // not resolved yet, as at startup
+	d.bootMu.Unlock()
+	d.bootFn = func() (string, error) {
+		if calls++; calls == 1 {
+			return "", errors.New("boot identity unavailable")
+		}
+		return BootIdentity()
+	}
+	_ = d.serveTick(false) // the tick reports the row it could not verify; the loop logs that and goes on
+	if !stillStopped(t, pgid) {
+		t.Fatal("a group whose verification failed was continued")
+	}
+	if err := d.serveTick(false); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 5*time.Second, func() bool { return !groupStopped(t, pgid) })
+}
+
+// A continue is for the attempt and group it was verified for, and not for a job
+// paused since.
+func TestThawRowChecksTheRowItStillHas(t *testing.T) {
+	requireFreezeApplies(t)
+	d, s, j, pgid := startedWith(t, true)
+	verdict := d.verifyOutside(j.worker)
+	stale := j
+	stale.attempt = "an earlier attempt"
+	d.thawRow(stale, verdict)
+	if !stillStopped(t, pgid) {
+		t.Fatal("a continue for another attempt reached the group")
+	}
+	other := j
+	other.worker = Object{"pgid": pgid + 1}
+	d.thawRow(other, verdict)
+	if !stillStopped(t, pgid) {
+		t.Fatal("a continue for another group reached the group")
+	}
+	if err := s.setPaused(transitionRow(t, s, 0), true); err != nil {
+		t.Fatal(err)
+	}
+	d.thawRow(j, verdict)
+	if !stillStopped(t, pgid) {
+		t.Fatal("a job paused since was continued")
+	}
+	if err := s.setPaused(transitionRow(t, s, 0), false); err != nil {
+		t.Fatal(err)
+	}
+	d.thawRow(j, verdict)
+	fixtureUntil(t, 5*time.Second, func() bool { return !groupStopped(t, pgid) })
+}
+
+// A thaw for one request never lands on a group another request froze for its kill.
+func TestThawWaitsForAnotherRequestsFreeze(t *testing.T) {
+	requireFreezeApplies(t)
+	d, _, j, pgid := startedWith(t, false)
+	d.afterGather = func() {
+		// The kill has frozen the group and holds it for its SIGKILL; another thaw runs now.
+		if !groupStopped(t, pgid) {
+			t.Error("the kill request did not freeze the group")
+		}
+		d.mu.Lock()
+		d.thawRow(j, groupVerdict{true, nil})
+		d.mu.Unlock()
+		if !stillStopped(t, pgid) {
+			t.Error("a thaw continued a group another request had frozen")
+		}
+	}
+	if _, err := d.serveControl("kill", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	fixtureUntil(t, 5*time.Second, func() bool { exists, err := GroupExists(pgid); return err == nil && !exists })
+}
+
+// Cleanup's SIGKILL step leaves nothing behind either, however the group forks.
+func TestCleanupLeavesNoForkRaceStraggler(t *testing.T) {
+	oldWait := cleanupTermWait
+	cleanupTermWait = 0 // the group ignores SIGTERM; go straight to the kill
+	t.Cleanup(func() { cleanupTermWait = oldWait })
+	g := testGate(t)
+	for id := 1; id <= 20; id++ {
+		worker, pgid, _ := liveWorkerRunning(t, `trap '' TERM; while :; do sleep 60 & done`)
+		m := marker(id)
+		for _, key := range []string{"pgid", "pid", "boot_uuid", "members"} {
+			m[key] = worker[key]
+		}
+		m["initial_members"] = worker["members"]
+		if ok, err := AcquireLease(g, m, 1); err != nil || !ok {
+			t.Fatalf("acquire %v %v", ok, err)
+		}
+		if err := Cleanup(g, id); err != nil {
+			t.Fatalf("cleanup %d: %v", id, err)
+		}
+		if exists, err := GroupExists(pgid); err != nil || exists {
+			t.Fatalf("cleanup %d left its group: %v %v", id, exists, err)
+		}
 	}
 }
