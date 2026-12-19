@@ -48,16 +48,12 @@ func freezeGroup(pgid int, verify func() groupVerdict) groupVerdict {
 		}
 		states, err := processGroupStates(pgid)
 		if err != nil {
-			// Not thawed here: the group may be one the user paused, which only the caller can tell.
-			return groupVerdict{false, err}
+			// Listing failed after the stop. The group verified just before it and is
+			// stopped, so it is killed as last verified, as after the passes run out;
+			// returning an error would leave it stopped and unkilled.
+			return verdict
 		}
-		identities, stopped := []string{}, true
-		for _, member := range states {
-			stopped = stopped && (census.IsZombie(member.State) || strings.HasPrefix(member.State, "T"))
-			identities = append(identities, fmt.Sprintf("%d@%s", member.PID, member.Birth))
-		}
-		sort.Strings(identities)
-		set := strings.Join(identities, ",")
+		set, stopped := membersStopped(states)
 		verdict = verify()
 		if stopped && set == previous {
 			return verdict
@@ -68,6 +64,18 @@ func freezeGroup(pgid int, verify func() groupVerdict) groupVerdict {
 		}
 	}
 	return verdict
+}
+
+// membersStopped names the members (pid and birth, sorted) and says every one is
+// stopped or a zombie.
+func membersStopped(states []groupState) (string, bool) {
+	identities, stopped := []string{}, true
+	for _, member := range states {
+		stopped = stopped && (census.IsZombie(member.State) || strings.HasPrefix(member.State, "T"))
+		identities = append(identities, fmt.Sprintf("%d@%s", member.PID, member.Birth))
+	}
+	sort.Strings(identities)
+	return strings.Join(identities, ","), stopped
 }
 
 // thawGroup continues a group that freezeGroup stopped, only on a verdict that

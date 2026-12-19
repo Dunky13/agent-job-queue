@@ -2,6 +2,8 @@ package backend
 
 import (
 	"errors"
+	"maps"
+	"slices"
 )
 
 // The daemon serves every request and its tick under d.mu, so nothing under that
@@ -75,6 +77,7 @@ func (d *queueDaemon) gather(op string, p Object) *queuePre {
 			if j, err := d.store.job(id); err == nil && j.worker != nil {
 				var verdict groupVerdict
 				if op == "kill" && freezeApplies() && killableRow(j) {
+					d.beginFreeze(j.id)
 					verdict = d.freeze(j.worker)
 					pre.frozen = &j
 				} else {
@@ -90,12 +93,31 @@ func (d *queueDaemon) gather(op string, p Object) *queuePre {
 	return pre
 }
 
+// beginFreeze and endFreeze count the requests that hold a job's group frozen, so
+// a thaw for another request never lands between a freeze and the kill it prepares.
+func (d *queueDaemon) beginFreeze(id int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.freezing == nil {
+		d.freezing = map[int]int{}
+	}
+	d.freezing[id]++
+}
+
+func (d *queueDaemon) endFreeze(id int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.freezing[id]--; d.freezing[id] <= 0 {
+		delete(d.freezing, id)
+	}
+}
+
 // killableRow is a job a kill will signal and freezing helps: not a lease, not
-// settled, with a process to stop, and not paused (already stopped, and a thaw
-// would undo the user's pause).
+// settled, with a process to stop. A paused one is frozen too, as its stop alone
+// does not hold off the fork race; the thaw leaves it paused.
 func killableRow(j queueJob) bool {
 	name, _, err := TaskStatus(j.task)
-	return err == nil && !taskIsLease(j.task) && name != "Done" && name != "Paused" && (j.phase == "starting" || j.phase == "running")
+	return err == nil && !taskIsLease(j.task) && name != "Done" && (j.phase == "starting" || j.phase == "running")
 }
 
 // workerVerdict is VerifyGroupIdentity for a job's worker, under d.mu.
@@ -170,33 +192,64 @@ type thawRow struct {
 	verdict groupVerdict
 }
 
-// verifyRows checks every such row outside d.mu, for the tick that follows. On the
-// first call after startup it also returns the rows to continue: a daemon that died
-// between freezing a group and killing it leaves the group stopped, and no running
-// row is stopped on purpose except a paused one.
+// verifyRows checks every such row outside d.mu, for the tick that follows. It
+// also returns the rows to continue after a startup: a daemon that died between
+// freezing a group and killing it leaves the group stopped. Only a running row
+// whose members are all stopped qualifies, and a row stays awaiting its check
+// until a verdict is conclusive, so a transient failure delays the thaw only.
 func (d *queueDaemon) verifyRows() (map[verdictKey]groupVerdict, []thawRow) {
 	d.mu.Lock()
 	jobs, err := d.store.unfinishedJobs()
 	var pending []queueJob
-	first := !d.startupChecked
-	d.startupChecked = true
 	if err == nil {
 		for _, j := range jobs {
 			if d.needsRowVerdict(j) {
 				pending = append(pending, j)
 			}
 		}
+		if !d.startupChecked && freezeApplies() {
+			d.awaitingThaw = map[int]bool{}
+			for _, j := range pending {
+				d.awaitingThaw[j.id] = true
+			}
+		}
+		d.startupChecked = true
+		for id := range d.awaitingThaw {
+			if !slices.ContainsFunc(pending, func(j queueJob) bool { return j.id == id }) {
+				delete(d.awaitingThaw, id) // settled or gone since
+			}
+		}
 	}
+	awaiting := maps.Clone(d.awaitingThaw)
 	d.mu.Unlock()
 	verdicts := map[verdictKey]groupVerdict{}
 	var thaws []thawRow
+	var decided []int
 	for _, j := range pending {
 		verdict := d.verifyOutside(j.worker)
 		verdicts[verdictKeyOf(j)] = verdict
-		if name, _, statusErr := TaskStatus(j.task); first && freezeApplies() && statusErr == nil && name != "Paused" && verdict.owned && verdict.err == nil {
+		if !awaiting[j.id] || verdict.err != nil {
+			continue
+		}
+		decided = append(decided, j.id)
+		if name, _, statusErr := TaskStatus(j.task); statusErr != nil || name == "Paused" || !verdict.owned {
+			continue
+		}
+		pgid, _ := integer(j.worker["pgid"])
+		states, listErr := processGroupStates(pgid)
+		if listErr != nil {
+			decided = decided[:len(decided)-1] // try again next tick
+			continue
+		}
+		if _, stopped := membersStopped(states); stopped && len(states) > 0 {
 			thaws = append(thaws, thawRow{j, verdict})
 		}
 	}
+	d.mu.Lock()
+	for _, id := range decided {
+		delete(d.awaitingThaw, id)
+	}
+	d.mu.Unlock()
 	return verdicts, thaws
 }
 
@@ -236,8 +289,11 @@ func (d *queueDaemon) serveControl(op string, p Object) (Object, error) {
 		result, e := d.controlOnce(op, p)
 		d.pre = nil
 		d.mu.Unlock()
-		if pre.frozen != nil && !pre.killed {
-			d.thawFrozen(*pre.frozen) // frozen for a kill that did not come: refused, settled or retried
+		if pre.frozen != nil {
+			d.endFreeze(pre.frozen.id)
+			if !pre.killed {
+				d.thawFrozen(*pre.frozen) // frozen for a kill that did not come: refused, settled or retried
+			}
 		}
 		if !errors.Is(e, errQueueChanged) {
 			return result, e

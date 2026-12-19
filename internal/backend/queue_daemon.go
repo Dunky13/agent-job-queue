@@ -224,8 +224,12 @@ type queueDaemon struct {
 	afterGather func()
 	// afterThawVerify runs between a thaw's verification and its lock; tests land a pause there.
 	afterThawVerify func()
-	// startupChecked is set once verifyRows has run since the daemon started.
+	// startupChecked is set once verifyRows has read the rows since the daemon started;
+	// awaitingThaw holds the running rows that check has not yet decided, and freezing
+	// counts the requests holding a job's group frozen. All three are guarded by mu.
 	startupChecked bool
+	awaitingThaw   map[int]bool
+	freezing       map[int]int
 	now            func() time.Time
 	reported       map[int]bool
 	logOutput      io.Writer
@@ -448,23 +452,32 @@ func ServeQueue(g *Gate) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			verdicts, thaws := d.verifyRows() // before d.mu: ps for rows adopted after a restart
-			d.mu.Lock()
-			d.rowVerdicts = verdicts
-			for _, r := range thaws {
-				d.thawRow(r.job, r.verdict)
-			}
-			e = d.tick()
-			if e == nil && resuming {
+			e = d.serveTick(resuming)
+			if e == nil {
 				resuming = false
-				d.finishAdoption()
 			}
-			d.mu.Unlock()
 			if e != nil {
 				fmt.Fprintln(os.Stderr, "agent-heavy daemon:", e)
 			}
 		}
 	}
+}
+
+// serveTick is one pass of the daemon loop: verify rows outside d.mu, then continue
+// groups a dead daemon left stopped and tick under it.
+func (d *queueDaemon) serveTick(resuming bool) error {
+	verdicts, thaws := d.verifyRows() // before d.mu: ps for rows adopted after a restart
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.rowVerdicts = verdicts
+	for _, r := range thaws {
+		d.thawRow(r.job, r.verdict)
+	}
+	e := d.tick()
+	if e == nil && resuming {
+		d.finishAdoption()
+	}
+	return e
 }
 func (d *queueDaemon) recover() error {
 	jobs, e := d.store.unfinishedJobs()
@@ -1006,6 +1019,9 @@ func (d *queueDaemon) freeze(marker Object) groupVerdict {
 // locking, and only for the same attempt the row still has: a job the user paused
 // meanwhile stays stopped.
 func (d *queueDaemon) thawRow(j queueJob, verdict groupVerdict) {
+	if d.freezing[j.id] > 0 {
+		return // another request holds the group frozen for its kill
+	}
 	current, err := d.store.job(j.id)
 	if err != nil || verdictKeyOf(current) != verdictKeyOf(j) {
 		return
