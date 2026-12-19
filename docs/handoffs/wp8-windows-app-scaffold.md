@@ -39,7 +39,7 @@ PR: Dunky13/agent-job-queue#174. Spec: [cross-platform desktop](../specs/cross-p
 
 0. The WP8 row stays open after merge for the supervisor, the VM launches, the setup lock holder and the `.old-*` cleanup at launch (WP12 assigns that to WP8).
 
-1. **Supervisor (blocked on #172, WP6b).** `IHelperSupervisor` in `AgentQueue.Core/Supervision` is the seam; `NotWiredSupervisor` stands in and `App.OnLaunched` does not yet start anything. When #172 merges, merge `origin/main`, then:
+1. **Supervisor (unblocked: #172, WP6b, has merged).** `IHelperSupervisor` in `AgentQueue.Core/Supervision` is the seam; `NotWiredSupervisor` stands in and `App.OnLaunched` does not yet start anything. This PR keeps the wiring out on purpose; the follow-up, on top of the merged `supervise`, is:
    - start `agent-heavy supervise` with the lifeline and a kill-on-close Job Object, following #172's ADR 0014 text and `internal/lifeline`;
    - add build pinning (refuse to launch `supervise` when `version --build` on disk differs from the app's build);
    - show its status channel in the icon's tooltip and menu ("Starting…", failures, Retry, Stop waiting);
@@ -51,7 +51,7 @@ PR: Dunky13/agent-job-queue#174. Spec: [cross-platform desktop](../specs/cross-p
 ## Next steps
 
 ```sh
-git fetch origin && git merge origin/main   # after #172 merges; signed, signed-off merge commit
+git fetch origin && git merge origin/main   # signed, signed-off merge commit; #172 is already in
 dotnet test windows/AgentQueue.Core.Tests    # portable, runs on macOS and Linux too
 GOTOOLCHAIN=go1.27.5 bash scripts/validate.sh
 ```
