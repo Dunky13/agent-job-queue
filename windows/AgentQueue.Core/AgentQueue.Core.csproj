@@ -3,5 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>AgentQueue.Core</RootNamespace>
+    <!-- The app restores this project for win-x64, so its lock file records that graph. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
 </Project>
