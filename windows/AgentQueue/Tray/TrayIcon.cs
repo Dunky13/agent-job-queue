@@ -15,20 +15,23 @@ internal sealed class TrayIcon : IDisposable
 {
     private const uint CallbackMessage = WM_APP + 1;
     private const uint IconId = 1;
-    public const string QuitExplanation = "Quitting stops the queue. Running jobs continue; the queue reopens paused if any were active.";
 
     private readonly WndProc procedure;
     private readonly string className = "AgentQueueTrayWindow";
     private readonly uint taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
     private readonly Action<TrayCommand> onCommand;
+    private readonly Action themeChanged;
+    private readonly Action<Exception> onFault;
     private IntPtr hwnd, icon;
     private string tooltip = "Agent Queue";
     private string state = "idle";
     private bool disposed;
 
-    public TrayIcon(Action<TrayCommand> onCommand)
+    public TrayIcon(Action<TrayCommand> onCommand, Action themeChanged, Action<Exception> onFault)
     {
         this.onCommand = onCommand;
+        this.themeChanged = themeChanged;
+        this.onFault = onFault;
         procedure = Handle;
         var windowClass = new WndClassEx
         {
@@ -55,6 +58,7 @@ internal sealed class TrayIcon : IDisposable
 
     public void Update(string markState, string text)
     {
+        if (disposed) return;
         state = markState;
         tooltip = text.Length > 127 ? text[..127] : text;
         var data = Data(NIF_ICON | NIF_TIP | NIF_SHOWTIP);
@@ -90,8 +94,23 @@ internal sealed class TrayIcon : IDisposable
         _ = Shell_NotifyIcon(NIM_SETVERSION, ref data);
     }
 
+    // An exception must not cross back into Windows from a window procedure: it would end the process without a word.
     private IntPtr Handle(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam)
     {
+        try
+        {
+            return Dispatch(window, message, wParam, lParam);
+        }
+        catch (Exception error)
+        {
+            onFault(error);
+            return IntPtr.Zero;
+        }
+    }
+
+    private IntPtr Dispatch(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam)
+    {
+        if (disposed) return DefWindowProcW(window, message, wParam, lParam);
         if (message == taskbarCreated)
         {
             Add();
@@ -100,6 +119,7 @@ internal sealed class TrayIcon : IDisposable
         if (message == WM_SETTINGCHANGE)
         {
             Update(state, tooltip); // the taskbar theme may have changed
+            themeChanged();
             return IntPtr.Zero;
         }
         if (message == CallbackMessage)
@@ -126,7 +146,8 @@ internal sealed class TrayIcon : IDisposable
             _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, "Open Agent Queue");
             _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, "Settings…");
             _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
-            _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, QuitExplanation);
+            // The Mac's quit explanation ("Quitting stops the queue...") joins this menu with the supervisor, which is
+            // what makes it true; until then Quit only ends the app.
             _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, "Quit Agent Queue");
             // Without the foreground window the menu would not close when the user clicks elsewhere.
             _ = SetForegroundWindow(hwnd);

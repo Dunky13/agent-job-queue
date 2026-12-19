@@ -1,0 +1,47 @@
+<!-- Generated from design/tokens.json by `go run ./cmd/queue-tool tokens`. Do not edit. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="ButtonBackground" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrush" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#FFB81212" />
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="ButtonBackground" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrush" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#FFB81212" />
+      <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#FFB81212" />
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="HighContrast">
+      <SolidColorBrush x:Key="ButtonBackground" Color="{ThemeResource SystemColorButtonFaceColor}" />
+      <SolidColorBrush x:Key="ButtonForeground" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="ButtonBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemColorButtonFaceColor}" />
+      <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorButtonFaceColor}" />
+      <SolidColorBrush x:Key="ButtonForegroundPressed" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="{ThemeResource SystemColorButtonFaceColor}" />
+      <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="{ThemeResource SystemColorButtonTextColor}" />
+      <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="{ThemeResource SystemColorButtonTextColor}" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

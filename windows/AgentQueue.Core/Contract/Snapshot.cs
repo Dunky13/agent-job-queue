@@ -4,15 +4,20 @@ namespace AgentQueue.Core.Contract;
 // nothing here derives one (ADR 0014). Members Go omits when empty are nullable and not required; members it
 // always writes are required, and a null is accepted only where Go writes a pointer.
 
-public static class Tone
-{
-    public const string Neutral = "neutral", Positive = "positive", Caution = "caution", Critical = "critical";
-}
+// Enum-like fields are enums, read by an exact-name converter (StrictEnumConverter): a value Go does not
+// define is a ContractException at the boundary, never a string the shell has to guess about. The sets mirror the
+// Swift enums in native/Client/QueueModels.swift.
+public enum Tone { Neutral, Positive, Caution, Critical }
 
-public static class MarkState
-{
-    public const string Idle = "idle", Running = "running", Paused = "paused", Draining = "draining", Attention = "attention";
-}
+public enum MarkState { Idle, Running, Paused, Draining, Attention }
+
+public enum JobList { Running, Waiting, Finished }
+
+public enum JobIcon { Running, Paused, Waiting, Failed, Succeeded, Stopped }
+
+public enum OverHeadroom { Memory, Cpu, Both }
+
+public enum SchedulingMode { Fixed, Adaptive }
 
 public sealed class Snapshot
 {
@@ -32,14 +37,14 @@ public sealed class QueueSummary
     public string? DrainUntil { get; init; }
     public required bool LegacyOccupied { get; init; }
     public required int? Limit { get; init; }
-    public required string Mark { get; init; }
+    public required MarkState Mark { get; init; }
     public required bool PausedByRestart { get; init; }
     public string? PausedText { get; init; }
     public required int RecentFailures { get; init; }
     public required int Running { get; init; }
     public required string Status { get; init; }
     public required string StatusWord { get; init; }
-    public required string Tone { get; init; }
+    public required Tone Tone { get; init; }
     public required int Waiting { get; init; }
 }
 
@@ -111,11 +116,11 @@ public sealed class Job
     public required string Executable { get; init; }
     public required int? ExitCode { get; init; }
     public required string? FinishedAt { get; init; }
-    public required string Icon { get; init; }
+    public required JobIcon Icon { get; init; }
     public required int Id { get; init; }
     public string? Kind { get; init; }
     public string? Lane { get; init; }
-    public required string List { get; init; }
+    public required JobList List { get; init; }
     public required string LogPath { get; init; }
     public required string Phase { get; init; }
     public required string PhaseText { get; init; }
@@ -129,7 +134,7 @@ public sealed class Job
     public required string? SubmittedAt { get; init; }
     public required List<Tag> Tags { get; init; }
     public required string Title { get; init; }
-    public required string Tone { get; init; }
+    public required Tone Tone { get; init; }
     public required string WaitDetail { get; init; }
     public required bool WaitInline { get; init; }
 
@@ -200,9 +205,9 @@ public sealed class Scheduler
     public Headroom? Headroom { get; init; }
     public List<Hog>? Hogs { get; init; }
     public required Host? Host { get; init; }
-    public required string Mode { get; init; }
+    public required SchedulingMode Mode { get; init; }
     public required List<Note> Notes { get; init; }
-    public string? OverHeadroom { get; init; }
+    public OverHeadroom? OverHeadroom { get; init; }
     public string? OverHeadroomText { get; init; }
     public OverHeadroomValues? OverHeadroomValues { get; init; }
     public Pressure? Pressure { get; init; }
@@ -220,13 +225,13 @@ public sealed class Brake
 public sealed class BrakeState
 {
     public required string Detail { get; init; }
-    public required string Tone { get; init; }
+    public required Tone Tone { get; init; }
     public required string Word { get; init; }
 }
 
 public sealed class Pressure
 {
-    public required string Tone { get; init; }
+    public required Tone Tone { get; init; }
     public required string Word { get; init; }
 }
 

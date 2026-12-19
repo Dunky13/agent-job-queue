@@ -20,9 +20,11 @@ public static class StrictJson
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         RespectNullableAnnotations = true,
         RespectRequiredConstructorParameters = true,
+        AllowDuplicateProperties = false,
         AllowTrailingCommas = false,
         ReadCommentHandling = JsonCommentHandling.Disallow,
         NumberHandling = JsonNumberHandling.Strict,
+        Converters = { new StrictEnumConverterFactory() },
     };
 
     public static T Parse<T>(string json, string what) where T : class
@@ -36,5 +38,29 @@ public static class StrictJson
         {
             throw new ContractException($"The {what} does not match the queue contract: {error.Message}", error);
         }
+    }
+}
+
+/// <summary>Reads an enum from its exact camelCase name. Integers, other cases and unknown names are refused.</summary>
+public sealed class StrictEnumConverterFactory : JsonConverterFactory
+{
+    public override bool CanConvert(Type typeToConvert) => typeToConvert.IsEnum;
+
+    public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options) =>
+        (JsonConverter)Activator.CreateInstance(typeof(StrictEnumConverter<>).MakeGenericType(typeToConvert))!;
+
+    private sealed class StrictEnumConverter<T> : JsonConverter<T> where T : struct, Enum
+    {
+        private static readonly Dictionary<string, T> Names = Enum.GetValues<T>().ToDictionary(v => JsonNamingPolicy.CamelCase.ConvertName(v.ToString()), v => v);
+
+        public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.String) throw new JsonException($"Expected one of {string.Join(", ", Names.Keys)} for {typeof(T).Name}.");
+            var text = reader.GetString()!;
+            return Names.TryGetValue(text, out var value) ? value : throw new JsonException($"\"{text}\" is not a {typeof(T).Name}; the contract defines {string.Join(", ", Names.Keys)}.");
+        }
+
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(JsonNamingPolicy.CamelCase.ConvertName(value.ToString()));
     }
 }

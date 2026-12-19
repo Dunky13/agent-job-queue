@@ -20,10 +20,11 @@ type markPath struct {
 // tokenFiles returns every generated file keyed by its repository path.
 func (t *designTokens) tokenFiles() map[string][]byte {
 	files := map[string][]byte{
-		"native/Components/Tokens.generated.swift": []byte(t.swift()),
-		"remote/static/tokens.css":                 []byte(t.webCSS()),
-		"windows/AgentQueue/Themes/Tokens.xaml":    []byte(t.xaml()),
-		"linux/data/tokens.css":                    []byte(t.gtkCSS()),
+		"native/Components/Tokens.generated.swift":         []byte(t.swift()),
+		"remote/static/tokens.css":                         []byte(t.webCSS()),
+		"windows/AgentQueue/Themes/Tokens.xaml":            []byte(t.xaml()),
+		"windows/AgentQueue/Themes/DestructiveButton.xaml": []byte(t.destructiveButtonXAML()),
+		"linux/data/tokens.css":                            []byte(t.gtkCSS()),
 	}
 	for _, state := range t.states() {
 		files["design/mark/"+state.Name+".svg"] = []byte(t.svg(state))
@@ -194,6 +195,8 @@ func (t *designTokens) xaml() string {
 	// itself. Fluent has no destructive button style, so this one overrides the button resources its template reads.
 	for _, tone := range []struct{ Name, Color string }{{"Neutral", t.Tone.Neutral}, {"Positive", t.Tone.Positive}, {"Caution", t.Tone.Caution}, {"Critical", t.Tone.Critical}} {
 		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sText\" TargetType=\"TextBlock\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
+		// The status word is bold on the Mac; the strong variant keeps the type ramp's weight and only changes the color.
+		fmt.Fprintf(&b, "  <Style x:Key=\"AqTone%sStrongText\" TargetType=\"TextBlock\" BasedOn=\"{StaticResource BodyStrongTextBlockStyle}\">\n    <Setter Property=\"Foreground\" Value=\"{ThemeResource Aq%sBrush}\" />\n  </Style>\n", tone.Name, upperFirst(tone.Color))
 	}
 	// Fluent has no destructive button style. The resting state takes the destructive fill; the template's own
 	// hover and pressed colors still apply, which keep their own contrast.
@@ -433,4 +436,36 @@ func dashRuns(poly []point, on, off float64) [][]point {
 		runs = append(runs, current)
 	}
 	return runs
+}
+
+// destructiveButtonXAML is a per-element resource dictionary for a button: WinUI styles cannot carry resources,
+// so a destructive button loads this as its own Resources and keeps its fill in every state. A style alone
+// (AqDestructiveButtonStyle) would turn the button grey when the pointer is over it or presses it.
+func (t *designTokens) destructiveButtonXAML() string {
+	var b strings.Builder
+	argb := func(v string) string { return "#FF" + strings.ToUpper(v[1:]) }
+	fill := t.Color.Fill.Destructive
+	fmt.Fprintf(&b, "<!-- %s -->\n", tokenHeader)
+	b.WriteString("<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\n  <ResourceDictionary.ThemeDictionaries>\n")
+	for _, theme := range []string{"Light", "Dark", "HighContrast"} {
+		fmt.Fprintf(&b, "    <ResourceDictionary x:Key=\"%s\">\n", theme)
+		back := argb(fill.Light)
+		if theme == "Dark" {
+			back = argb(fill.Dark)
+		}
+		color := func(hex, system string) string {
+			if theme == "HighContrast" {
+				return "{ThemeResource " + system + "}"
+			}
+			return hex
+		}
+		for _, state := range []string{"", "PointerOver", "Pressed", "Disabled"} {
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBackground%s\" Color=\"%s\" />\n", state, color(back, "SystemColorButtonFaceColor"))
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonForeground%s\" Color=\"%s\" />\n", state, color(argb(fill.TextOn), "SystemColorButtonTextColor"))
+			fmt.Fprintf(&b, "      <SolidColorBrush x:Key=\"ButtonBorderBrush%s\" Color=\"%s\" />\n", state, color(back, "SystemColorButtonTextColor"))
+		}
+		b.WriteString("    </ResourceDictionary>\n")
+	}
+	b.WriteString("  </ResourceDictionary.ThemeDictionaries>\n</ResourceDictionary>\n")
+	return b.String()
 }

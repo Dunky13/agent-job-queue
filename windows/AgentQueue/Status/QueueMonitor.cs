@@ -6,12 +6,17 @@ namespace AgentQueue.Status;
 
 /// <summary>
 /// Reads the queue on the UI thread's timer and keeps the last answer, so the Queue page, the notification-area
-/// icon and its tooltip all show the same snapshot. After a failed read the last snapshot stays, with the error.
+/// icon and its tooltip all show the same snapshot. It announces a change only when what the page shows differs
+/// (as the Mac's <c>hasSameContent</c> does), so a redraw never costs the operator their keyboard focus. After a
+/// failed read the last snapshot stays, with the error. It reads every 2 seconds while the window is visible and
+/// every 10 seconds otherwise, as the Mac does.
 /// </summary>
 internal sealed class QueueMonitor(IQueueBackend backend)
 {
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private static readonly TimeSpan VisibleInterval = TimeSpan.FromSeconds(2), HiddenInterval = TimeSpan.FromSeconds(10);
+    private readonly DispatcherTimer timer = new() { Interval = HiddenInterval };
     private bool reading;
+    private string? fingerprint;
 
     public Snapshot? Latest { get; private set; }
     public string? Error { get; private set; }
@@ -19,35 +24,46 @@ internal sealed class QueueMonitor(IQueueBackend backend)
     public IQueueBackend Backend { get; } = backend;
     public event Action? Changed;
 
-    public void Start()
-    {
-        timer.Tick += async (_, _) => await RefreshAsync();
-        timer.Start();
-        // The first read starts now, not at the first tick; Changed reports its outcome, success or error.
-        _ = RefreshAsync();
-    }
-
     /// <summary>True once a read has ended, in either a snapshot or an error; the launch check waits for it.</summary>
     public bool HasOutcome => Latest is not null || Error is not null;
+
+    public bool WindowVisible
+    {
+        set => timer.Interval = value ? VisibleInterval : HiddenInterval;
+    }
+
+    public void Start()
+    {
+        timer.Tick += (_, _) => Fault.Run(RefreshAsync);
+        timer.Start();
+        // The first read starts now, not at the first tick; Changed reports its outcome, success or error.
+        Fault.Run(RefreshAsync);
+    }
 
     public async Task RefreshAsync()
     {
         if (reading) return;
         reading = true;
-        Changed?.Invoke();
+        var previousError = Error;
+        var changed = false;
         try
         {
-            Latest = await Backend.ReadStatusAsync(CancellationToken.None);
+            var (snapshot, raw) = await Backend.ReadStatusAsync(CancellationToken.None);
+            var next = SnapshotParser.Fingerprint(raw);
+            changed = next != fingerprint || Error is not null;
+            fingerprint = next;
+            Latest = snapshot;
             Error = null;
         }
         catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
         {
+            changed = error.Message != previousError;
             Error = error.Message;
         }
         finally
         {
             reading = false;
         }
-        Changed?.Invoke();
+        if (changed) Changed?.Invoke();
     }
 }

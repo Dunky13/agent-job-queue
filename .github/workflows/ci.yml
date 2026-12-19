@@ -692,7 +692,7 @@ jobs:
           persist-credentials: false
       # The contract, CLI client and mark tests read the same fixtures the Swift and dashboard tests read.
       - name: Contract, client and mark tests (C#)
-        run: dotnet test windows/AgentQueue.Core.Tests --configuration Release
+        run: dotnet test windows/AgentQueue.Core.Tests --configuration Release --locked-mode
 
   windows-app:
     name: Windows app build and launch (windows-2025)
@@ -709,7 +709,7 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       - name: Publish the self-contained WinUI app
-        run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true --output windows/publish
+        run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true --locked-mode -p:TestHooks=true --output windows/publish
       - name: Launch the app, check its window and notification-area icon, capture light and dark
         shell: pwsh
         run: ./scripts/test-windows-app.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app"

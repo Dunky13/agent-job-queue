@@ -16,15 +16,8 @@ internal static class Ui
 
     public static CornerRadius Radius(string size) => (CornerRadius)Resources["AqRadius" + size];
 
-    /// <summary>The generated style of a Go tone. An unknown tone is a contract violation, shown, not guessed.</summary>
-    public static Style ToneStyle(string tone) => tone switch
-    {
-        Tone.Neutral => Style("AqToneNeutralText"),
-        Tone.Positive => Style("AqTonePositiveText"),
-        Tone.Caution => Style("AqToneCautionText"),
-        Tone.Critical => Style("AqToneCriticalText"),
-        _ => throw new ContractException($"The queue sent the tone \"{tone}\", which the contract does not define."),
-    };
+    /// <summary>The generated style of a Go tone, plain or bold (the status word is bold, as on the Mac).</summary>
+    public static Style ToneStyle(Tone tone, bool strong = false) => Style($"AqTone{tone}{(strong ? "Strong" : "")}Text");
 
     public static TextBlock Text(string text, string? styleKey = null, Style? tone = null)
     {
@@ -41,6 +34,13 @@ internal static class Ui
         if (caption) block.FontSize = 12;
         return block;
     }
+
+    /// <summary>
+    /// Gives a button the destructive fill in every state. WinUI styles cannot carry resources, so the generated
+    /// dictionary is loaded as the element's own; it follows the theme and the contrast themes.
+    /// </summary>
+    public static void MakeDestructive(FrameworkElement element) =>
+        element.Resources = new ResourceDictionary { Source = new Uri("ms-appx:///Themes/DestructiveButton.xaml") };
 
     public static StackPanel Column(double spacing) => new() { Orientation = Orientation.Vertical, Spacing = spacing };
 

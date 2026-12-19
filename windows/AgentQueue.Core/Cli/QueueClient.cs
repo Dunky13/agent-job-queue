@@ -25,8 +25,12 @@ public sealed class QueueClient(string installDirectory, IProcessRunner? runner 
         return result.Output;
     }
 
-    public async Task<Snapshot> StatusAsync(CancellationToken cancellation = default) =>
-        StrictJson.Parse<Snapshot>(await RunAsync(QueueCommand.Status, cancellation).ConfigureAwait(false), "queue status");
+    /// <summary>The parsed status and the text it came from, which the caller fingerprints to skip a redraw.</summary>
+    public async Task<(Snapshot Snapshot, string Raw)> StatusAsync(CancellationToken cancellation = default)
+    {
+        var raw = await RunAsync(QueueCommand.Status, cancellation).ConfigureAwait(false);
+        return (SnapshotParser.Parse(raw, "queue status"), raw);
+    }
 
     /// <summary>Runs an accepted change and returns the sentence Go wrote for it.</summary>
     public async Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation = default) =>

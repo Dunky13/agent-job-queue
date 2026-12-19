@@ -41,7 +41,7 @@ function Save-Screen([string]$Name) {
   } finally { $bitmap.Dispose() }
 }
 
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog) {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false) {
   $report = Join-Path $Output "$Name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
   $process = Start-Process -FilePath $exe -ArgumentList (@('--status-fixture', $fixture, '--smoke-report', $report) + $Arguments) -PassThru
@@ -86,7 +86,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog) {
 }
 
 foreach ($theme in 'light', 'dark') {
-  Invoke-Case "queue-$theme" @('--theme', $theme) $false
+  Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
 }
 Write-Host "Launch checks passed; evidence in $Output."

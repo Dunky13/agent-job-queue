@@ -5,7 +5,6 @@ namespace AgentQueue.Core.Tests;
 
 public class ContractTests
 {
-    private static readonly string[] Marks = [MarkState.Idle, MarkState.Running, MarkState.Paused, MarkState.Draining, MarkState.Attention];
     private static readonly int[] DrainMinutes = [30, 60, 120, 240];
 
     [Fact]
@@ -15,7 +14,8 @@ public class ContractTests
         Assert.Equal(4, snapshot.Jobs.Count);
         Assert.Equal("Running", snapshot.Jobs[0].StatusWord);
         Assert.Equal(Tone.Positive, snapshot.Jobs[0].Tone);
-        Assert.Equal("running", snapshot.Queue.Mark);
+        Assert.Equal(JobList.Running, snapshot.Jobs[0].List);
+        Assert.Equal(MarkState.Running, snapshot.Queue.Mark);
         Assert.Equal("1 running · 1 lease · 1 waiting", snapshot.Queue.ActiveText);
         Assert.True(snapshot.Jobs[0].Actions.Cancel.Visible);
         Assert.NotNull(snapshot.Jobs[0].Actions.Cancel.Confirm);
@@ -44,7 +44,7 @@ public class ContractTests
             names.Add(variant.Name);
             var snapshot = StrictJson.Parse<Snapshot>(variant.Value.GetRawText(), $"status variant {variant.Name}");
             Assert.False(string.IsNullOrEmpty(snapshot.Queue.StatusWord), variant.Name);
-            Assert.Contains(snapshot.Queue.Mark, Marks);
+            Assert.True(Enum.IsDefined(snapshot.Queue.Mark));
         }
         Assert.Equal(11, names.Count);
     }
@@ -111,5 +111,62 @@ public class ContractTests
     public void MalformedAnswersAreRefused(string json)
     {
         Assert.Throws<ContractException>(() => StrictJson.Parse<Snapshot>(json, "status"));
+    }
+}
+
+public class ParserTests
+{
+    private static string Edit(Action<System.Text.Json.Nodes.JsonObject> edit)
+    {
+        var root = System.Text.Json.Nodes.JsonNode.Parse(Repository.Fixture("queue.json"))!.AsObject();
+        edit(root);
+        return root.ToJsonString();
+    }
+
+    [Theory]
+    [InlineData("queue", "mark", "sleeping")]
+    [InlineData("queue", "tone", "Positive")]
+    [InlineData("queue", "tone", "purple")]
+    public void AnUnknownEnumValueIsRefusedAtTheBoundary(string section, string member, string value)
+    {
+        var json = Edit(root => root[section]!.AsObject()[member] = value);
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(json, "status"));
+    }
+
+    [Fact]
+    public void AJobWithAnUnknownListOrIconIsRefusedNotDropped()
+    {
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["jobs"]![0]!.AsObject()["list"] = "archived"), "status"));
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["jobs"]![0]!.AsObject()["icon"] = "sparkle"), "status"));
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["scheduler"]!.AsObject()["mode"] = 1), "status"));
+    }
+
+    [Fact]
+    public void ADuplicateMemberIsRefused()
+    {
+        var json = Repository.Fixture("queue.json").Replace("\"running\": 2,", "\"running\": 2, \"running\": 3,", StringComparison.Ordinal);
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(json, "status"));
+    }
+
+    [Fact]
+    public void ALeaseHasAllItsMembersOrNone()
+    {
+        Assert.NotNull(SnapshotParser.Parse(Repository.Fixture("queue.json"), "status"));
+        var json = Edit(root => root["jobs"]![1]!.AsObject().Remove("renewedAt"));
+        var error = Assert.Throws<ContractException>(() => SnapshotParser.Parse(json, "status"));
+        Assert.Contains("lease members", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheFingerprintIgnoresTheReadingTimeAndSchedulerMetrics()
+    {
+        var a = SnapshotParser.Fingerprint(Repository.Fixture("queue.json"));
+        var b = SnapshotParser.Fingerprint(Edit(root =>
+        {
+            root["updatedAt"] = "2030-01-01T00:00:00Z";
+            root["scheduler"]!["host"]!.AsObject()["cpuBusyCores"] = 7.5;
+        }));
+        Assert.Equal(a, b);
+        Assert.NotEqual(a, SnapshotParser.Fingerprint(Edit(root => root["queue"]!.AsObject()["running"] = 9)));
     }
 }

@@ -1,9 +1,12 @@
+using System.Globalization;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
 using AgentQueue.Core.Shell;
 using AgentQueue.Status;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
@@ -11,34 +14,56 @@ namespace AgentQueue.Pages;
 /// <summary>
 /// The Queue page: the queue's status word and counts, then Running, Waiting and Finished, in the Mac's order and
 /// words. Every word, tone and action state is Go's; this page only lays them out. A row has no click action yet
-/// (the inspector arrives with the job detail port); actions are trailing buttons, as ADR 0008 requires.
+/// (the inspector arrives with the job detail port); its actions are trailing buttons and a context menu, as
+/// ADR 0008 requires, with the Mac's labels.
 /// </summary>
 internal sealed class QueuePage : UserControl
 {
+    private const int WaitingPreview = 5;
     private static readonly AppDestination Destination = AppDestination.All[0];
     private readonly QueueMonitor monitor;
     private readonly StackPanel body = Ui.Column(Ui.Space(3));
     private readonly InfoBar notice = new() { IsClosable = true, IsOpen = false };
-    private bool confirmationShown;
     private readonly string? confirmationToShow;
+    private bool confirmationShown, changing, showsAllWaiting, listening;
+    private int renderedRows;
+
+    /// <summary>How many times the page has been shown, whether it is listening to the monitor now, and what it drew; the launch check reports them.</summary>
+    public int Loads { get; private set; }
+    public bool IsListening => listening;
+    public int RenderedRows => renderedRows;
+    public bool ShowsError => monitor.Error is not null || (notice.IsOpen && notice.Severity == InfoBarSeverity.Error);
 
     public QueuePage(QueueMonitor monitor, string? confirmationToShow)
     {
         this.monitor = monitor;
         this.confirmationToShow = confirmationToShow;
         body.Padding = new Thickness(Ui.Space(5));
-        body.Children.Add(notice);
         Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        monitor.Changed += Rebuild;
-        Unloaded += (_, _) => monitor.Changed -= Rebuild;
-        Rebuild();
+        // The window caches this page, so it listens while it is on screen and draws what it missed when it returns.
+        Loaded += (_, _) =>
+        {
+            monitor.Changed += Rebuild;
+            listening = true;
+            Loads++;
+            Rebuild();
+        };
+        Unloaded += (_, _) =>
+        {
+            monitor.Changed -= Rebuild;
+            listening = false;
+        };
     }
 
     private void Rebuild()
     {
         try
         {
+            var focused = FocusedKey();
+            body.Children.Clear();
+            renderedRows = 0;
             RebuildContent();
+            RestoreFocus(focused);
         }
         catch (ContractException error)
         {
@@ -46,13 +71,34 @@ internal sealed class QueuePage : UserControl
         }
     }
 
+    // A redraw keeps the keyboard where it was: controls with a Tag are found again by it.
+    private string? FocusedKey() => XamlRoot is null ? null : (FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement)?.Tag as string;
+
+    private void RestoreFocus(string? key)
+    {
+        if (key is null) return;
+        var found = Find(body, key);
+        _ = found?.Focus(FocusState.Programmatic);
+    }
+
+    private static Control? Find(DependencyObject root, string key)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Control { Tag: string tag } control && tag == key) return control;
+            if (Find(child, key) is { } nested) return nested;
+        }
+        return null;
+    }
+
     private void RebuildContent()
     {
-        while (body.Children.Count > 1) body.Children.RemoveAt(body.Children.Count - 1);
         var snapshot = monitor.Latest;
-        var refresh = Ui.Named(new Button { Content = "Refresh", IsEnabled = !monitor.IsReading }, "Refresh the queue");
-        refresh.Click += async (_, _) => await monitor.RefreshAsync();
+        var refresh = Ui.Named(new Button { Content = "Refresh", Tag = "refresh" }, "Refresh the queue");
+        refresh.Click += (_, _) => Fault.Run(monitor.RefreshAsync);
         body.Children.Add(PageScaffold.Header(Destination, refresh));
+        body.Children.Add(notice);
         if (monitor.Error is { } error)
         {
             body.Children.Add(new InfoBar
@@ -67,22 +113,21 @@ internal sealed class QueuePage : UserControl
         if (snapshot is null)
         {
             var waiting = Ui.Column(Ui.Space(2));
-            waiting.Children.Add(Ui.Text(monitor.IsReading ? "Connecting to queue" : "Cannot load the queue", "SubtitleTextBlockStyle"));
+            waiting.Children.Add(Ui.Text(monitor.HasOutcome ? "Cannot load the queue" : "Connecting to queue", "SubtitleTextBlockStyle"));
             waiting.Children.Add(Ui.Secondary("Use Refresh to reconnect to agent-heavy.", caption: false));
             body.Children.Add(waiting);
             return;
         }
 
-        var actionsEnabled = monitor.Error is null;
+        var actionsEnabled = monitor.Error is null && !changing;
         body.Children.Add(Summary(snapshot.Queue, actionsEnabled));
         if (snapshot.Queue.PausedText is { Length: > 0 } paused)
             body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, IsOpen = true, IsClosable = false, Message = paused });
-        if (snapshot.Queue.DrainError is { Length: > 0 } drainError)
-            body.Children.Add(new InfoBar { Severity = InfoBarSeverity.Error, IsOpen = true, IsClosable = false, Message = drainError });
+        if (snapshot.Queue.DrainError is { Length: > 0 } drainError) body.Children.Add(DrainErrorBar(drainError, snapshot.Queue.Actions?.Undrain, actionsEnabled));
 
-        var running = snapshot.Jobs.Where(j => j.List == "running").ToList();
-        var waitingJobs = snapshot.Jobs.Where(j => j.List == "waiting").ToList();
-        var finished = snapshot.Jobs.Where(j => j.List == "finished").ToList();
+        var running = snapshot.Jobs.Where(j => j.List == JobList.Running).ToList();
+        var waitingJobs = snapshot.Jobs.Where(j => j.List == JobList.Waiting).ToList();
+        var finished = snapshot.Jobs.Where(j => j.List == JobList.Finished).ToList();
         var paused2 = snapshot.Queue.Status == "paused";
 
         Section("Running", "", running, actionsEnabled,
@@ -101,19 +146,42 @@ internal sealed class QueuePage : UserControl
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var line = Ui.Row(Ui.Space(2));
-        var word = Ui.Text(queue.StatusWord, "BodyStrongTextBlockStyle", Ui.ToneStyle(queue.Tone));
-        line.Children.Add(word);
+        line.Children.Add(Ui.Text(queue.StatusWord, tone: Ui.ToneStyle(queue.Tone, strong: true)));
         line.Children.Add(Ui.Secondary(queue.ActiveText, caption: false));
         grid.Children.Add(line);
         if (queue.Actions?.Resume is { Visible: true } resume)
         {
-            var button = Ui.Named(new Button { Content = "Resume queue", IsEnabled = actionsEnabled && resume.Enabled, Style = Ui.Style("AccentButtonStyle") }, "Resume queue");
-            ToolTipService.SetToolTip(button, resume.Enabled ? null : resume.Reason);
-            button.Click += async (_, _) => await ChangeAsync(QueueCommand.Resume, resume);
+            var button = Ui.Named(new Button { Content = "Resume queue", IsEnabled = actionsEnabled && resume.Enabled, Style = Ui.Style("AccentButtonStyle"), Tag = "resume" }, "Resume queue");
+            ReasonFor(button, resume);
+            button.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.Resume, resume));
             Grid.SetColumn(button, 1);
             grid.Children.Add(button);
         }
         return grid;
+    }
+
+    private InfoBar DrainErrorBar(string message, ActionState? undrain, bool actionsEnabled)
+    {
+        var bar = new InfoBar { Severity = InfoBarSeverity.Error, IsOpen = true, IsClosable = false, Message = message };
+        if (undrain is { Visible: true })
+        {
+            var button = Ui.Named(new Button { Content = "Stop draining", IsEnabled = actionsEnabled && undrain.Enabled, Tag = "undrain" }, "Stop draining");
+            ReasonFor(button, undrain);
+            button.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.UndrainKeepPaused, undrain));
+            bar.ActionButton = button;
+        }
+        return bar;
+    }
+
+    // Go's reason a visible action is unavailable. A disabled button takes no focus and shows no tooltip, so the
+    // reason is also its help text, and the row prints it where it can be read.
+    private static void ReasonFor(Button button, ActionState state)
+    {
+        if (!state.Enabled && state.Reason is { Length: > 0 } reason)
+        {
+            AutomationProperties.SetHelpText(button, reason);
+            ToolTipService.SetToolTip(button, reason);
+        }
     }
 
     private void Section(string title, string subtitle, List<Job> jobs, bool actionsEnabled, string emptyTitle, string emptyMessage)
@@ -123,12 +191,12 @@ internal sealed class QueuePage : UserControl
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var heading = Ui.Text(title, "BodyStrongTextBlockStyle");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+        AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         header.Children.Add(heading);
         var sub = Ui.Secondary(subtitle);
         Grid.SetColumn(sub, 1);
         header.Children.Add(sub);
-        var count = Ui.Secondary(jobs.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var count = Ui.Secondary(jobs.Count.ToString(CultureInfo.InvariantCulture));
         Grid.SetColumn(count, 2);
         header.Children.Add(count);
         body.Children.Add(header);
@@ -140,34 +208,54 @@ internal sealed class QueuePage : UserControl
             body.Children.Add(empty);
             return;
         }
-        foreach (var job in jobs) body.Children.Add(JobRow(job, actionsEnabled));
+        // Past a few waiting jobs the rest fold away, so Finished and its failures stay in reach (the Mac's rule).
+        var shown = title == "Waiting" && !showsAllWaiting ? jobs.Take(WaitingPreview) : jobs;
+        foreach (var job in shown)
+        {
+            body.Children.Add(JobRow(job, actionsEnabled));
+            renderedRows++;
+        }
+        if (title == "Waiting" && jobs.Count > WaitingPreview)
+        {
+            var fold = new HyperlinkButton { Content = showsAllWaiting ? Words.ShowFewer : Words.MoreWaiting(jobs.Count - WaitingPreview), Tag = "fold" };
+            fold.Click += (_, _) =>
+            {
+                showsAllWaiting = !showsAllWaiting;
+                Rebuild();
+            };
+            body.Children.Add(fold);
+        }
     }
 
     private Border JobRow(Job job, bool actionsEnabled)
     {
-        var grid = new Grid { ColumnSpacing = Ui.Space(3), MinHeight = 48 };
+        var grid = new Grid { ColumnSpacing = Ui.Space(3) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Space(5)) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var text = Ui.Column(2);
-        var title = job.QueuePosition is { } position ? $"{position}. {job.Title}" : job.Title;
-        text.Children.Add(Ui.Text(title, "BodyStrongTextBlockStyle"));
-        var detail = string.Join(" · ", new[] { job.Project, job.Branch, job.WaitInline ? job.WaitDetail : job.PhaseText }.Where(s => s.Length > 0));
-        if (detail.Length > 0) text.Children.Add(Ui.Secondary(detail));
+        // The position of a waiting job, else the state's glyph; the status word carries the state, never the color alone.
+        UIElement lead = job.List == JobList.Waiting && job.QueuePosition is { } position
+            ? Ui.Named(Ui.Secondary(position.ToString(CultureInfo.InvariantCulture), caption: false), $"Position {position}")
+            : Glyph(job);
+        grid.Children.Add(lead);
+
+        var text = Ui.Column(Ui.Space(1));
+        text.Children.Add(Ui.Text(job.Title, "BodyStrongTextBlockStyle"));
+        text.Children.Add(DetailLine(job));
+        if (job.Tags.Count > 0) text.Children.Add(Tags(job));
+        foreach (var (label, state) in RowActions(job))
+        {
+            if (state is { Visible: true, Enabled: false, Reason: { Length: > 0 } reason }) text.Children.Add(Ui.Secondary($"{label}: {reason}"));
+        }
+        Grid.SetColumn(text, 1);
         grid.Children.Add(text);
-
-        var word = Ui.Text(job.StatusWord, "BodyStrongTextBlockStyle", Ui.ToneStyle(job.Tone));
-        word.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(word, 1);
-        grid.Children.Add(word);
 
         var buttons = Ui.Row(Ui.Space(2));
         buttons.VerticalAlignment = VerticalAlignment.Center;
-        AddAction(buttons, job, "next", "Run next", job.Actions.Next, actionsEnabled, destructive: false);
-        AddAction(buttons, job, "last", "Move to end", job.Actions.Last, actionsEnabled, destructive: false);
-        AddAction(buttons, job, "start", "Start now…", job.Actions.Start, actionsEnabled, destructive: false);
-        AddAction(buttons, job, "cancel", "Cancel job…", job.Actions.Cancel, actionsEnabled, destructive: true);
+        AddButton(buttons, job, "next", "Run next", job.Actions.Next, actionsEnabled, destructive: false);
+        AddButton(buttons, job, "start", "Start now", job.Actions.Start, actionsEnabled, destructive: false);
+        AddButton(buttons, job, "cancel", "Cancel", job.Actions.Cancel, actionsEnabled, destructive: true);
         Grid.SetColumn(buttons, 2);
         grid.Children.Add(buttons);
 
@@ -179,24 +267,141 @@ internal sealed class QueuePage : UserControl
             BorderThickness = new Thickness(1),
             Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"],
             BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+            ContextFlyout = RowMenu(job, actionsEnabled),
         };
+    }
+
+    private static TextBlock Glyph(Job job)
+    {
+        var glyph = job.Icon switch
+        {
+            JobIcon.Running => "\uE768",
+            JobIcon.Paused => "\uE769",
+            JobIcon.Waiting => "\uE916",
+            JobIcon.Failed => "\uE783",
+            JobIcon.Succeeded => "\uE73E",
+            JobIcon.Stopped => "\uE711",
+            _ => throw new ContractException($"The queue sent the icon {job.Icon}, which the page cannot draw."),
+        };
+        var block = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons"), Style = Ui.ToneStyle(job.Tone), VerticalAlignment = VerticalAlignment.Top };
+        AutomationProperties.SetAccessibilityView(block, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        return block;
+    }
+
+    // What the Mac's detail line says per section: the elapsed time and memory against the estimate for a running
+    // job, why a waiting job waits, and the outcome with how long it ran and when it finished.
+    private static StackPanel DetailLine(Job job)
+    {
+        var line = Ui.Row(Ui.Space(1));
+        var prediction = job.Resources?.Prediction;
+        void Plain(string text) => line.Children.Add(Ui.Secondary(text));
+        void Word() => line.Children.Add(Ui.Text(job.StatusWord, tone: Ui.ToneStyle(job.Tone)));
+        switch (job.List)
+        {
+            case JobList.Running:
+                var word = job.State != "running";
+                if (word) Word();
+                if (Parse(job.StartedAt) is { } start)
+                {
+                    if (word) Plain("·");
+                    var elapsed = Math.Max(0, (DateTimeOffset.Now - start).TotalSeconds);
+                    if (prediction?.DurationSeconds is { } expected && elapsed > expected)
+                        line.Children.Add(Ui.Text($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", tone: Ui.ToneStyle(Tone.Caution)));
+                    else
+                        Plain(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""));
+                }
+                if (job.Resources?.Observed is { } observed)
+                {
+                    if (word || job.StartedAt is not null) Plain("·");
+                    Plain(Words.Gibibytes(observed.MemoryBytes) + (prediction is null ? "" : $" of est. {Words.Gibibytes(prediction.MemoryBytes)}"));
+                }
+                break;
+            case JobList.Waiting:
+                Word();
+                Plain(job.WaitInline ? job.WaitDetail : "· " + job.WaitDetail);
+                if (prediction is not null) Plain($"· est. {Words.Gibibytes(prediction.MemoryBytes)}");
+                break;
+            default:
+                Word();
+                if (Parse(job.StartedAt) is { } began && Parse(job.FinishedAt) is { } ended) Plain($"· ran {Words.Duration(Math.Max(0, (ended - began).TotalSeconds))}");
+                if (Parse(job.FinishedAt) is { } at)
+                {
+                    var local = at.ToLocalTime();
+                    Plain("· finished " + (local.Date == DateTime.Today ? local.ToString("t", CultureInfo.CurrentCulture) : local.ToString("d MMM, t", CultureInfo.CurrentCulture)));
+                }
+                break;
+        }
+        return line;
+    }
+
+    private static DateTimeOffset? Parse(string? text) =>
+        text is not null && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ? value : null;
+
+    private static StackPanel Tags(Job job)
+    {
+        var tags = Ui.Row(Ui.Space(1));
+        foreach (var tag in job.Tags)
+        {
+            var label = Ui.Text(tag.Text);
+            label.FontSize = 12;
+            label.Foreground = (Brush)Ui.Resources[tag.Accent ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"];
+            tags.Children.Add(new Border
+            {
+                Child = label,
+                Padding = new Thickness(Ui.Space(2), 2, Ui.Space(2), 2),
+                CornerRadius = Ui.Radius("S"),
+                Background = (Brush)Ui.Resources[tag.Accent ? "AccentFillColorDefaultBrush" : "ControlFillColorDefaultBrush"],
+            });
+        }
+        return tags;
+    }
+
+    private static IEnumerable<(string Label, ActionState State)> RowActions(Job job) =>
+    [
+        ("Run next", job.Actions.Next),
+        ("Move to end", job.Actions.Last),
+        ("Start now…", job.Actions.Start),
+        ("Cancel job…", job.Actions.Cancel),
+    ];
+
+    // The Mac's row context menu (a right click, Shift+F10 or the Menu key): every visible action, its confirmation words intact.
+    private MenuFlyout RowMenu(Job job, bool actionsEnabled)
+    {
+        var menu = new MenuFlyout();
+        foreach (var (label, state, name, destructive) in new[]
+        {
+            ("Run next", job.Actions.Next, "next", false),
+            ("Move to end", job.Actions.Last, "last", false),
+            ("Start now…", job.Actions.Start, "start", false),
+            ("Cancel job…", job.Actions.Cancel, "cancel", true),
+        })
+        {
+            if (!state.Visible) continue;
+            var item = new MenuFlyoutItem { Text = label, IsEnabled = actionsEnabled && state.Enabled };
+            item.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive));
+            menu.Items.Add(item);
+        }
+        return menu;
     }
 
     // Visibility, enablement, the reason and the confirmation all come from Go; the page offers nothing else.
     // There is no Pause: a running job cannot be paused on Windows (spec section 4).
-    private void AddAction(StackPanel into, Job job, string name, string label, ActionState state, bool actionsEnabled, bool destructive)
+    private void AddButton(StackPanel into, Job job, string name, string label, ActionState state, bool actionsEnabled, bool destructive)
     {
         if (!state.Visible) return;
-        var button = Ui.Named(new Button { Content = label, IsEnabled = actionsEnabled && state.Enabled }, $"{label.TrimEnd('…')}, job {job.Id}");
-        if (destructive) button.Style = Ui.Style("AqDestructiveButtonStyle");
-        if (!state.Enabled && state.Reason is { Length: > 0 }) ToolTipService.SetToolTip(button, state.Reason);
-        button.Click += async (_, _) => await ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive);
+        var button = Ui.Named(new Button { Content = label, IsEnabled = actionsEnabled && state.Enabled, Tag = $"{job.Id}:{name}" }, $"{label}, job {job.Id}");
+        if (destructive) Ui.MakeDestructive(button);
+        ReasonFor(button, state);
+        button.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.JobAction(name, job.Id), state, destructive));
         into.Children.Add(button);
     }
 
     private async Task ChangeAsync(QueueCommand command, ActionState state, bool destructive = false)
     {
+        if (changing) return;
         if (state.Confirm is { } confirm && !await ConfirmAsync(confirm, destructive)) return;
+        changing = true;
+        Rebuild(); // the buttons are disabled while a change runs, so it cannot be sent twice
         try
         {
             ShowNotice(InfoBarSeverity.Success, await monitor.Backend.ChangeAsync(command, CancellationToken.None));
@@ -205,7 +410,12 @@ internal sealed class QueuePage : UserControl
         {
             ShowNotice(InfoBarSeverity.Error, error.Message);
         }
+        finally
+        {
+            changing = false;
+        }
         await monitor.RefreshAsync();
+        Rebuild();
     }
 
     private ContentDialog Dialog(Confirm confirm, bool destructive)
@@ -220,7 +430,11 @@ internal sealed class QueuePage : UserControl
             // A destructive button is never the default; Escape and Enter both keep the job.
             DefaultButton = ContentDialogButton.Close,
         };
-        if (destructive) dialog.PrimaryButtonStyle = Ui.Style("AqDestructiveButtonStyle");
+        if (destructive)
+        {
+            dialog.PrimaryButtonStyle = Ui.Style("AqDestructiveButtonStyle");
+            Ui.MakeDestructive(dialog);
+        }
         return dialog;
     }
 

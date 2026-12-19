@@ -21,6 +21,8 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <AnalysisMode>Default</AnalysisMode>
     <PublishTrimmed>false</PublishTrimmed>
+    <!-- The launch options that drive CI exist only in a build made with -p:TestHooks=true. -->
+    <DefineConstants Condition="'$(TestHooks)' == 'true'">$(DefineConstants);TEST_HOOKS</DefineConstants>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>

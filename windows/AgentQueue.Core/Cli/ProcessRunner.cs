@@ -31,10 +31,12 @@ public sealed class ProcessRunner : IProcessRunner
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8,
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(executable) ?? "",
             },
         };
         foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
@@ -56,7 +58,8 @@ public sealed class ProcessRunner : IProcessRunner
             if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), deadline.Token).ConfigureAwait(false);
             process.StandardInput.Close();
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-            await Task.WhenAll(reads).ConfigureAwait(false);
+            // A descendant that inherited a pipe can hold it open after the child exits, so the drain has the deadline too.
+            await Task.WhenAll(reads).WaitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {

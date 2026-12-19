@@ -29,7 +29,7 @@
     <NavigationView
         x:Name="Navigation"
         Grid.Row="2"
-        PaneDisplayMode="Left"
+        PaneDisplayMode="Auto"
         IsBackButtonVisible="Collapsed"
         IsSettingsVisible="False"
         OpenPaneLength="260"

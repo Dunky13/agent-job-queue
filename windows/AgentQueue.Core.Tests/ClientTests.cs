@@ -36,7 +36,8 @@ public sealed class ClientTests : IDisposable
     public async Task StatusRunsTheInstalledControllerWithTheSwiftArguments()
     {
         var client = Client(new ProcessResult(0, Repository.Fixture("queue.json")), out var runner);
-        var snapshot = await client.StatusAsync();
+        var (snapshot, raw) = await client.StatusAsync();
+        Assert.Contains("statusWord", raw, StringComparison.Ordinal);
         Assert.Equal(["status", "--json"], runner.Arguments);
         Assert.Equal(TimeSpan.FromSeconds(8), runner.Timeout);
         Assert.Equal(Path.Combine(directory, "agent-heavy.exe"), runner.Executable);
@@ -104,6 +105,28 @@ public sealed class ClientTests : IDisposable
         var failed = await new ProcessRunner().RunAsync(host, ["no-such-command-or-file.dll"], null, TimeSpan.FromSeconds(30), CancellationToken.None);
         Assert.NotEqual(0, failed.ExitCode);
         Assert.NotEmpty(failed.Output);
+    }
+
+    private static (string Exe, string[] Args) Sleeper() => OperatingSystem.IsWindows() ? ("ping", ["-n", "60", "127.0.0.1"]) : ("sleep", ["60"]);
+
+    private static (string Exe, string[] Args) Flooder() => OperatingSystem.IsWindows()
+        ? ("cmd", ["/c", "for /l %i in (1,1,400000) do @echo 0123456789012345678901234567890123456789"])
+        : ("yes", ["0123456789012345678901234567890123456789"]);
+
+    [Fact]
+    public async Task AChildThatNeverExitsEndsAtTheDeadline()
+    {
+        var (exe, args) = Sleeper();
+        var error = await Assert.ThrowsAsync<ClientException>(() => new ProcessRunner().RunAsync(exe, args, null, TimeSpan.FromMilliseconds(500), CancellationToken.None));
+        Assert.Contains("did not respond", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnOversizedAnswerIsRefusedAndStopsTheChild()
+    {
+        var (exe, args) = Flooder();
+        var error = await Assert.ThrowsAsync<ClientException>(() => new ProcessRunner().RunAsync(exe, args, null, TimeSpan.FromSeconds(60), CancellationToken.None));
+        Assert.Contains("2 MB", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using System.Text.Json;
 using AgentQueue.Core.Cli;
 using AgentQueue.Core.Shell;
@@ -18,11 +19,23 @@ public partial class App : Application, IDisposable
     private TrayIcon? tray;
     private QueueMonitor? monitor;
     private DispatcherQueueTimer? smokeTimer;
-    private bool reported;
+    private bool reported, disposed, revisited;
 
     public App()
     {
         InitializeComponent();
+        // Nothing an event handler or a background task throws may end the app unseen, or leave a ghost icon behind.
+        UnhandledException += (_, error) =>
+        {
+            error.Handled = true;
+            Fault.Report(error.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, error) => Fault.Report(error.ExceptionObject as Exception ?? new InvalidOperationException(error.ExceptionObject?.ToString()));
+        TaskScheduler.UnobservedTaskException += (_, error) =>
+        {
+            error.SetObserved();
+            Fault.Report(error.Exception);
+        };
         try
         {
             options = StartupOptions.Parse(Environment.GetCommandLineArgs().Skip(1).ToList());
@@ -39,11 +52,14 @@ public partial class App : Application, IDisposable
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        // One app per user: a second launch asks the first to show its window and ends.
-        instance = new Mutex(initiallyOwned: true, @"Local\AgentQueue.Instance", out var first);
-        showRequested = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\AgentQueue.ShowWindow");
+        // One app per user, across sessions: the names carry the user's SID. A second launch lets the first take
+        // the foreground, asks it to show its window, and ends.
+        var user = WindowsIdentity.GetCurrent().User!.Value;
+        instance = new Mutex(initiallyOwned: true, $@"Global\AgentQueue.Instance.{user}", out var first);
+        showRequested = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Global\AgentQueue.ShowWindow.{user}");
         if (!first)
         {
+            _ = NativeMethods.AllowSetForegroundWindow(-1);
             showRequested.Set();
             Dispose();
             Exit();
@@ -55,7 +71,7 @@ public partial class App : Application, IDisposable
             : new CliBackend(new QueueClient(AppContext.BaseDirectory));
         monitor = new QueueMonitor(backend);
         window = new MainWindow(monitor, options);
-        tray = new TrayIcon(OnTrayCommand);
+        tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         var queue = DispatcherQueue.GetForCurrentThread();
         showWait = ThreadPool.RegisterWaitForSingleObject(showRequested, (_, _) => queue.TryEnqueue(() => window.Reveal()), null, Timeout.Infinite, executeOnlyOnce: false);
 
@@ -69,7 +85,10 @@ public partial class App : Application, IDisposable
     /// <summary>Removes the notification-area icon and releases the single-instance handles; the app calls it before every exit.</summary>
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
         smokeTimer?.Stop();
+        if (monitor is not null) monitor.Changed -= OnQueueChanged;
         showWait?.Unregister(null);
         tray?.Dispose();
         showRequested?.Dispose();
@@ -85,7 +104,7 @@ public partial class App : Application, IDisposable
                 window?.Reveal();
                 break;
             case TrayCommand.Settings:
-                window?.Reveal(); // the Settings pages arrive with their ports; General is where the Mac's Settings… opens
+                window?.ShowPage("general");
                 break;
             case TrayCommand.Quit:
                 // Stopping the helpers on quit arrives with the supervisor (WP6b). Running jobs are not the app's to stop.
@@ -100,12 +119,12 @@ public partial class App : Application, IDisposable
     {
         if (tray is null || monitor is null) return;
         if (monitor.Latest is { } snapshot)
-            tray.Update(snapshot.Queue.Mark, $"Agent Queue, {snapshot.Queue.StatusWord}. {snapshot.Queue.ActiveText}");
+            tray.Update(snapshot.Queue.Mark.ToString().ToLowerInvariant(), $"Agent Queue, {snapshot.Queue.StatusWord}. {snapshot.Queue.ActiveText}");
         else if (monitor.Error is not null)
             tray.Update("attention", "Agent Queue cannot reach the queue.");
     }
 
-    // The launch check: once the first read finishes and the shell has placed the icon, write what exists.
+    // The launch check: once the first read has an outcome and the shell has placed the icon, write what exists.
     private void StartSmokeReport(DispatcherQueue queue)
     {
         var started = DateTime.UtcNow;
@@ -114,6 +133,13 @@ public partial class App : Application, IDisposable
         smokeTimer.Tick += (_, _) =>
         {
             if (reported || monitor is null || tray is null || window is null || monitor.IsReading || !monitor.HasOutcome) return;
+            if (options.Revisit && !revisited)
+            {
+                revisited = true;
+                window.Revisit();
+                return;
+            }
+            if (options.Revisit && (window.QueueLoads < 2 || !window.QueueListening)) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
             var waiting = bounds is null || (options.Confirm is not null && popups == 0);
@@ -124,6 +150,7 @@ public partial class App : Application, IDisposable
             {
                 ["window"] = window.Title,
                 ["pages"] = AppDestination.All.Count,
+                ["navigationItems"] = window.NavigationItemCount(),
                 ["page"] = options.Page ?? "queue",
                 ["trayIconAdded"] = tray.IsAdded,
                 ["trayIconBounds"] = bounds is { } b ? new[] { b.Left, b.Top, b.Right, b.Bottom } : null,
@@ -131,6 +158,10 @@ public partial class App : Application, IDisposable
                 ["openPopups"] = popups,
                 ["queueStatusWord"] = monitor.Latest?.Queue.StatusWord,
                 ["jobs"] = monitor.Latest?.Jobs.Count,
+                ["renderedRows"] = window.RenderedJobRows(),
+                ["errorBarOpen"] = window.ErrorBarOpen(),
+                ["queueLoads"] = window.QueueLoads,
+                ["queueListening"] = window.QueueListening,
                 ["error"] = monitor.Error,
             };
             File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));

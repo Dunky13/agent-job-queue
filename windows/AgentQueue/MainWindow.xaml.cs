@@ -22,10 +22,12 @@ public sealed partial class MainWindow : Window
         // Windows 11 caption: the title bar is part of the window's content, over the Mica backdrop.
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        SetWindowIcon();
-        // The Mac's window size, but never larger than the display's work area (a hosted runner's display is small).
+        RefreshIcon();
+        // The Mac's window size in device pixels at this display's scale, never larger than the work area
+        // (a hosted runner's display is small).
+        var scale = Math.Max(96, Tray.NativeMethods.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96.0;
         var work = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
-        var size = new Windows.Graphics.SizeInt32(Math.Min(1100, work.Width), Math.Min(760, work.Height));
+        var size = new Windows.Graphics.SizeInt32(Math.Min((int)(1100 * scale), work.Width), Math.Min((int)(760 * scale), work.Height));
         AppWindow.Resize(size);
         AppWindow.Move(new Windows.Graphics.PointInt32(work.X + ((work.Width - size.Width) / 2), work.Y + ((work.Height - size.Height) / 2)));
         // Section pages, then the Settings header and its pages. The built-in Settings item is hidden (spec section 2).
@@ -34,26 +36,34 @@ public sealed partial class MainWindow : Window
         foreach (var page in AppDestination.Settings) Navigation.MenuItems.Add(Item(page));
         var initial = options.Page ?? "queue";
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string)i.Tag == initial)
-            ?? throw new ArgumentException($"--page {initial} is not a page.");
+            ?? throw new InvalidOperationException($"{initial} is not a page.");
         // Closing the window never stops the queue or the app; Quit in the notification-area menu does.
         AppWindow.Closing += (_, closing) =>
         {
             closing.Cancel = true;
             AppWindow.Hide();
+            monitor.WindowVisible = false;
         };
     }
 
-    // The taskbar and Alt+Tab icon is the idle mark, drawn from the generated SVG in the app theme's glyph color.
-    private void SetWindowIcon()
+    // The taskbar and Alt+Tab icon is the idle mark, drawn from the generated SVG in the taskbar theme's glyph color
+    // and drawn again when that theme changes.
+    internal void RefreshIcon()
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var dark = Application.Current.RequestedTheme == ApplicationTheme.Dark;
         foreach (var (kind, size) in new[] { (0u, Tray.MarkIcon.SmallIconSize()), (1u, 32) })
         {
-            // The window keeps the handle for its lifetime, so it is not destroyed here.
-            var icon = Tray.MarkIcon.Create("idle", size, darkGlyph: !dark);
-            _ = Tray.NativeMethods.SendMessageW(hwnd, Tray.NativeMethods.WM_SETICON, (UIntPtr)kind, icon);
+            var icon = Tray.MarkIcon.Create("idle", size, darkGlyph: Tray.MarkIcon.TaskbarIsLight());
+            var previous = Tray.NativeMethods.SendMessageW(hwnd, Tray.NativeMethods.WM_SETICON, (UIntPtr)kind, icon);
+            if (previous != IntPtr.Zero) _ = Tray.NativeMethods.DestroyIcon(previous);
         }
+    }
+
+    /// <summary>Opens a page by its id, as the notification-area menu's Settings does.</summary>
+    internal void ShowPage(string id)
+    {
+        Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == id);
+        Reveal();
     }
 
     private static NavigationViewItem Item(AppDestination page)
@@ -66,6 +76,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Shows the window and brings it forward, as a second launch and the icon's Open do.</summary>
     internal void Reveal()
     {
+        monitor.WindowVisible = true;
         AppWindow.Show();
         Activate();
     }
@@ -76,6 +87,23 @@ public sealed partial class MainWindow : Window
         if (UiState.Has("overflow-hint")) return;
         UiState.Set("overflow-hint");
         OverflowHint.IsOpen = true;
+    }
+
+    internal int NavigationItemCount() => Navigation.MenuItems.OfType<NavigationViewItem>().Count();
+
+    internal int RenderedJobRows() => queuePage?.RenderedRows ?? 0;
+
+    internal bool ErrorBarOpen() => queuePage?.ShowsError ?? false;
+
+    internal int QueueLoads => queuePage?.Loads ?? 0;
+
+    internal bool QueueListening => queuePage?.IsListening ?? false;
+
+    /// <summary>Leaves the Queue page and comes back, which the launch check uses to prove a cached page keeps updating.</summary>
+    internal void Revisit()
+    {
+        ShowPage("learning");
+        _ = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => ShowPage("queue"));
     }
 
     internal bool OverflowHintVisible => OverflowHint.IsOpen;
