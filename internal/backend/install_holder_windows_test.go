@@ -130,6 +130,14 @@ func TestWindowsHolderChainFollowsAppSuperviseHelper(t *testing.T) {
 	if err := installAppOwnsHolder(directory, "agent-remote", pid); err != nil {
 		t.Fatalf("the real chain is refused: %v", err)
 	}
+	// A parent id that was reused (its owner started after its child) is refused by the walk itself.
+	original := parentIsOlder
+	parentIsOlder = func(string, string) bool { return false }
+	err = installAppOwnsHolder(directory, "agent-remote", pid)
+	parentIsOlder = original
+	if err == nil || !strings.Contains(err.Error(), "reused") {
+		t.Errorf("a reused parent id is accepted by the walk: %v", err)
+	}
 	// The same helper under another installation's recorded paths is not owned.
 	if err := installAppOwnsHolder(t.TempDir(), "agent-remote", pid); err == nil {
 		t.Error("a chain from another directory is accepted")
@@ -173,11 +181,6 @@ func TestWindowsParentMustNotBeYoungerThanItsChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command("cmd", "/c", "exit", "0")
-	if err := child.Run(); err != nil {
-		t.Fatal(err)
-	}
-	// This process started before the one it just ran, never after it.
 	if !parentIsOlder(self, self) {
 		t.Error("a process is not younger than itself")
 	}

@@ -29,7 +29,8 @@ func searchPath(environment map[string]string) string {
 
 // searchDirectories splits a Path the way Windows searches it. An empty entry is skipped, not read as the working
 // directory (a directory with a planted program must not win a lookup, the hole Go 1.19 closed for its own search), and
-// an entry in quotes loses them, or it names no directory at all.
+// an entry in quotes loses them, or it names no directory at all. An explicit "." entry is kept: it is the job's own
+// choice of its working directory, unlike the implicit one an empty entry stands for.
 func searchDirectories(path string) []string {
 	var directories []string
 	for _, entry := range strings.Split(path, ";") {
