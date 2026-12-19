@@ -2,46 +2,69 @@
 
 use agent_queue::client::{Client, ClientError, Command};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-fn controller(name: &str, script: &str) -> Client {
-    let dir =
-        std::env::temp_dir().join(format!("agent-queue-client-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path: PathBuf = dir.join("agent-heavy");
-    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    Client::new(path)
+/// Every stand-in is written once, before any test spawns one. Writing a script while another
+/// test thread forks leaks the open file into that child, and Linux then refuses to execute it
+/// ("Text file busy"), so no test writes after the first one runs.
+const SCRIPTS: &[(&str, &str)] = &[
+    (
+        "status",
+        concat!(
+            "[ \"$*\" = \"status --json\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/queue.json'"
+        ),
+    ),
+    (
+        "action",
+        "[ \"$*\" = \"cancel 7 --json\" ] || exit 9\necho '{\"message\":\"Job #7 cancelled.\"}'",
+    ),
+    ("fail", "echo 'queue is closed' >&2\nexit 3"),
+    (
+        "structured",
+        "echo '{\"error\":\"No such group.\"}'\nexit 1",
+    ),
+    ("contract", "echo '{\"jobs\":[]}'"),
+    ("deadline", "sleep 30"),
+    ("overflow", "head -c 3000000 /dev/zero | tr '\\0' 'x'"),
+    ("build", "echo 412"),
+    ("nobuild", "echo 0"),
+];
+
+fn controller(name: &str) -> Client {
+    static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("agent-queue-client-{}", std::process::id()));
+        for (name, script) in SCRIPTS {
+            let scripts = dir.join(name);
+            std::fs::create_dir_all(&scripts).unwrap();
+            let path = scripts.join("agent-heavy");
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        dir
+    });
+    Client::new(dir.join(name).join("agent-heavy"))
 }
 
 #[test]
 fn status_runs_status_json_and_parses_the_fixture() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../native/tests/fixtures/queue.json");
-    let client = controller(
-        "status",
-        &format!(
-            "[ \"$*\" = \"status --json\" ] || exit 9\ncat '{}'",
-            fixture.display()
-        ),
-    );
+    let client = controller("status");
     let snapshot = client.status().expect("status");
     assert_eq!(snapshot.queue.status_word, "Running");
 }
 
 #[test]
 fn a_job_action_asks_for_the_sentence_to_show() {
-    let client = controller(
-        "action",
-        "[ \"$*\" = \"cancel 7 --json\" ] || exit 9\necho '{\"message\":\"Job #7 cancelled.\"}'",
-    );
+    let client = controller("action");
     assert_eq!(client.job_action("cancel", 7).unwrap(), "Job #7 cancelled.");
 }
 
 #[test]
 fn a_failure_shows_what_the_controller_said_on_either_stream() {
-    let client = controller("fail", "echo 'queue is closed' >&2\nexit 3");
+    let client = controller("fail");
     match client.status() {
         Err(ClientError::Failed(text)) => assert_eq!(text, "queue is closed"),
         other => panic!("{other:?}"),
@@ -50,10 +73,7 @@ fn a_failure_shows_what_the_controller_said_on_either_stream() {
 
 #[test]
 fn a_structured_error_shows_its_sentence() {
-    let client = controller(
-        "structured",
-        "echo '{\"error\":\"No such group.\"}'\nexit 1",
-    );
+    let client = controller("structured");
     let mut command = Command::status();
     command.structured_errors = true;
     match client.run(&command) {
@@ -64,13 +84,13 @@ fn a_structured_error_shows_its_sentence() {
 
 #[test]
 fn a_status_this_app_does_not_understand_fails_visibly() {
-    let client = controller("contract", "echo '{\"jobs\":[]}'");
+    let client = controller("contract");
     assert!(matches!(client.status(), Err(ClientError::Contract(_))));
 }
 
 #[test]
 fn the_deadline_ends_the_child_and_says_jobs_continue() {
-    let client = controller("deadline", "sleep 30");
+    let client = controller("deadline");
     let mut command = Command::status();
     command.timeout = Duration::from_secs(1);
     match client.run(&command) {
@@ -83,7 +103,7 @@ fn the_deadline_ends_the_child_and_says_jobs_continue() {
 
 #[test]
 fn output_past_two_megabytes_is_refused() {
-    let client = controller("overflow", "head -c 3000000 /dev/zero | tr '\\0' 'x'");
+    let client = controller("overflow");
     assert!(matches!(
         client.run(&Command::status()),
         Err(ClientError::Overflow)
@@ -92,11 +112,8 @@ fn output_past_two_megabytes_is_refused() {
 
 #[test]
 fn the_build_on_disk_is_a_positive_number() {
-    assert_eq!(
-        controller("build", "echo 412").build_on_disk().unwrap(),
-        412
-    );
-    assert!(controller("nobuild", "echo 0").build_on_disk().is_err());
+    assert_eq!(controller("build").build_on_disk().unwrap(), 412);
+    assert!(controller("nobuild").build_on_disk().is_err());
 }
 
 #[test]
