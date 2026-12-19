@@ -8,6 +8,7 @@ build=$(sed -n 's/^BUILD=//p' /dist/build.env)
 version=$(sed -n 's/^VERSION=//p' /dist/build.env)
 next=$((build + 1))
 user=tester
+licenses=/usr/share/licenses/agent-queue
 home=/home/$user
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'FAILED: %s\n' "$*" >&2; diagnostics; exit 1; }
@@ -37,6 +38,7 @@ case $kind in
   arch)
     pacman -Syu --noconfirm --needed base-devel namcap xorg-server-xvfb xorg-xauth dbus procps-ng util-linux shadow >/dev/null ;;
 esac
+[[ $kind != arch ]] || licenses=/usr/share/licenses/agent-queue-bin
 useradd -m -d "$home" -s /bin/bash "$user"
 uid=$(id -u "$user")
 # The daemon socket is at the fixed per-user path (ADR 0016); a login session has it, so the test makes it.
@@ -74,7 +76,7 @@ step "Install build $build"
 package "$build"
 for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
   /usr/share/applications/io.went.AgentQueue.desktop /usr/share/metainfo/io.went.AgentQueue.metainfo.xml \
-  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png /usr/share/licenses/agent-queue/LICENSE; do
+  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png $licenses/LICENSE; do
   [[ -e $file ]] || fail "$file is missing after the install"
 done
 case $kind in
@@ -106,7 +108,8 @@ app_running && [[ $(pgrep -u "$user" -x agent-queue | head -n 1) == "$app" ]] ||
 kill -0 "$supervise" || fail 'the upgrade ended supervise'
 # The package manager replaced the files under the old processes, so their executable links read " (deleted)".
 # The same supervise keeps running its old image (ADR 0016); it is not restarted by the package manager.
-exe=$(readlink "/proc/$supervise/exe") || fail "cannot read /proc/$supervise/exe"
+# Read as the user, as `setup` does: another user's exe link needs ptrace rights a container drops from root.
+exe=$(runuser -u "$user" -- readlink "/proc/$supervise/exe") || fail "cannot read /proc/$supervise/exe"
 [[ $exe == '/usr/bin/agent-heavy (deleted)' ]] || fail "supervise $supervise runs [$exe], not [/usr/bin/agent-heavy (deleted)]"
 as_user agent-heavy setup >/dev/null || fail 'setup refused the chain after the files were replaced (deleted rule)'
 
@@ -123,7 +126,7 @@ case $kind in
 esac
 for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
   /usr/share/applications/io.went.AgentQueue.desktop /usr/share/metainfo/io.went.AgentQueue.metainfo.xml \
-  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png /usr/share/licenses/agent-queue; do
+  /usr/share/icons/hicolor/256x256/apps/io.went.AgentQueue.png $licenses; do
   [[ ! -e $file ]] || fail "$file is still there after the removal"
 done
 # A package never touches the user's own data.

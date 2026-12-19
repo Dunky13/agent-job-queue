@@ -7,7 +7,7 @@ pkgdesc='Run heavy commands one at a time, or as many as fit'
 arch=('x86_64')
 url='https://dunky13.github.io/agent-job-queue/'
 license=('MIT')
-depends=('gtk4>=4.14' 'libadwaita>=1.5')
+depends=('gtk4>=4.14' 'libadwaita>=1.5' 'glibc' 'gcc-libs' 'glib2' 'hicolor-icon-theme')
 provides=("agent-queue=$pkgver")
 conflicts=('agent-queue')
 options=('!debug')
@@ -17,4 +17,6 @@ sha256sums=('@SHA256@')
 package() {
   # The tarball is the tree the deb and rpm install: /usr/bin, the desktop file, icons, AppStream and licenses.
   cp -a --no-preserve=ownership "$srcdir/usr" "$pkgdir/usr"
+  # Arch keeps a package's licenses in a directory named after the package.
+  mv "$pkgdir/usr/share/licenses/agent-queue" "$pkgdir/usr/share/licenses/$pkgname"
 }
