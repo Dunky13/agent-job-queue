@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -57,11 +58,21 @@ const powershellRestricted = "Windows PowerShell could not manage the firewall (
 
 // powershellOutput runs a script without elevation and returns its output; any failure is an
 // error, so an unreadable firewall is never mistaken for an empty one.
+var clixmlError = regexp.MustCompile(`<S S="Error">([^<]*)</S>`)
+
 // withStderr adds what PowerShell said to a failed exit, so the cause is not just a status.
 func withStderr(err error) error {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
 		text := string(exit.Stderr)
+		// PowerShell wraps errors in CLIXML when it has no console; keep just their text.
+		if lines := clixmlError.FindAllStringSubmatch(text, -1); len(lines) > 0 {
+			var plain []string
+			for _, line := range lines {
+				plain = append(plain, line[1])
+			}
+			text = strings.NewReplacer("_x000D__x000A_", " ", "&lt;", "<", "&gt;", ">", "&amp;", "&", "&apos;", "'", "&quot;", `"`).Replace(strings.Join(plain, ""))
+		}
 		if len(text) > 2000 {
 			text = text[:2000]
 		}
