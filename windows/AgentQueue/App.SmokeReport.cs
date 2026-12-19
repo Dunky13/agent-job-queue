@@ -27,7 +27,7 @@ public partial class App
 
     // What the quit proofs assert: how supervise ended (gracefully, or by force at the grace) and which processes were
     // its helpers at the moment of quitting, re-read then, not taken from the startup report.
-    private (int Supervise, int[] Helpers)? RecordHelpers(HelperSupervisor helpers) =>
+    private static (int Supervise, int[] Helpers)? RecordHelpers(HelperSupervisor helpers) =>
         (helpers.SuperviseProcessId, [.. helpers.Helpers.Values.Where(h => h.Pid is not null).Select(h => h.Pid!.Value)]);
 
     private void RecordQuit((int Supervise, int[] Helpers)? alive, StopOutcome outcome)
