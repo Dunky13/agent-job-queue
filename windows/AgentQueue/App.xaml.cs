@@ -16,7 +16,7 @@ public partial class App : Application, IDisposable
     private QueueMonitor? monitor;
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, disposed, revisited;
-    private object? inPlace, reorder;
+    private object? inPlace, reorder, elapsedTick;
 
     public App()
     {
@@ -127,6 +127,8 @@ public partial class App : Application, IDisposable
                 inPlace = new { proof.Acquired, proof.SameRows, proof.FocusKept, proof.Updated };
             if (options.Revisit && inPlace is not null && reorder is null && window.ProveReorder() is { } moves)
                 reorder = new { moves.Swapped, moves.Promoted, moves.Removed, moves.Restored, moves.RowNames };
+            if (options.Revisit && reorder is not null && elapsedTick is null && window.ProveElapsedTick() is { } tick)
+                elapsedTick = new { tick.Ticked, tick.Restored };
 #endif
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
@@ -152,6 +154,7 @@ public partial class App : Application, IDisposable
                 ["queueListening"] = window.QueueListening,
                 ["inPlaceUpdate"] = inPlace,
                 ["reorder"] = reorder,
+                ["elapsedTick"] = elapsedTick,
                 ["error"] = monitor.Error,
             };
             File.WriteAllText(options.SmokeReport!, JsonSerializer.Serialize(report));

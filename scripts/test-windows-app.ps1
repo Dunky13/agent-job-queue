@@ -84,6 +84,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$moves.Promoted) 'promoting a waiting job to Running did not move its row.'
       Assert-That ([bool]$moves.Removed) 'removing a waiting job did not remove its row.'
       Assert-That ([bool]$moves.Restored) 'the page did not return to the recorded status.'
+      $tick = $result.elapsedTick
+      Assert-That ($null -ne $tick) 'the elapsed-time proof did not run.'
+      Assert-That ([bool]$tick.Ticked) 'a running job''s elapsed time did not advance when the clock did.'
+      Assert-That ([bool]$tick.Restored) 'the elapsed time did not return when the clock did.'
       $names = @($moves.RowNames -split '\|')
       Assert-That ($names.Count -eq 3 -and -not ($names | Where-Object { [string]::IsNullOrWhiteSpace($_) })) "rows have no accessible name: '$($moves.RowNames)'."
       Assert-That ($names -contains 'Build API and run unit tests, Running') "the running row's name is not its title and status word: '$($moves.RowNames)'."

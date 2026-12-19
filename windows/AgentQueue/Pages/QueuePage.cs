@@ -397,6 +397,27 @@ internal sealed class QueuePage : UserControl
         var names = string.Join("|", rows.Values.Select(r => r.AccessibleName));
         return (swapped, promoted, removed, restored, names);
     }
+
+    /// <summary>The launch check's proof that a running job's elapsed time moves: the clock is advanced and one tick must change the text.</summary>
+    internal (bool Ticked, bool Restored) ProveElapsedTick()
+    {
+        var row = rows.First(r => r.Key.List == JobList.Running).Value;
+        var original = Clock.Now;
+        var before = row.DetailText;
+        try
+        {
+            Clock.Now = () => original().AddSeconds(5);
+            row.Tick();
+            var ticked = row.DetailText != before;
+            Clock.Now = original;
+            row.Tick();
+            return (ticked, row.DetailText == before);
+        }
+        finally
+        {
+            Clock.Now = original;
+        }
+    }
 #endif
 
     private sealed class SectionView
