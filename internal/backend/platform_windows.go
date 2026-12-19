@@ -247,3 +247,6 @@ func statIdentity(path string, info os.FileInfo) (uint64, uint64) {
 	}
 	return volume, index
 }
+
+// ignoreInterruptsBeforeNotify does nothing on Windows, for the reason ignoreInterruptsAfterCommand does not ignore.
+func ignoreInterruptsBeforeNotify() {}
