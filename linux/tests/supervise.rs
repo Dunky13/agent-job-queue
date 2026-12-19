@@ -31,7 +31,13 @@ struct World {
 impl World {
     fn new(name: &str) -> Self {
         // A short path outside TMPDIR: unix socket paths are limited to about 100 bytes, and a bind-mounted TMPDIR may refuse chmod on a socket.
-        let home = PathBuf::from("/tmp").join(format!("aqs-{}-{name}", std::process::id()));
+        let home = PathBuf::from("/tmp").join(format!(
+            "aqs-{}-{}-{name}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
         std::fs::create_dir_all(&home).unwrap();
         let state = home.join("state");
         let env = vec![
