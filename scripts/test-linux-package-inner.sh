@@ -8,6 +8,7 @@ build=$(sed -n 's/^BUILD=//p' /dist/build.env)
 version=$(sed -n 's/^VERSION=//p' /dist/build.env)
 next=$((build + 1))
 user=tester
+headless=xvfb
 licenses=/usr/share/licenses/agent-queue
 home=/home/$user
 step() { printf '\n== %s\n' "$*"; }
@@ -15,6 +16,7 @@ fail() { printf 'FAILED: %s\n' "$*" >&2; diagnostics; exit 1; }
 diagnostics() {
   pgrep -a -f 'agent-(queue|heavy|remote)|Xvfb' >&2 || true
   tail -n 40 /tmp/app.log >&2 2>/dev/null || true
+  tail -n 20 /tmp/weston.log >&2 2>/dev/null || true
 }
 as_user() { runuser -u "$user" -- env HOME="$home" "$@"; }
 # Polls a condition until the deadline: a slow machine waits longer, a broken one fails with what was seen.
@@ -34,7 +36,17 @@ case $kind in
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends xvfb xauth dbus procps util-linux ca-certificates >/dev/null ;;
   rpm)
-    dnf install -y -q xorg-x11-server-Xvfb xauth dbus-daemon procps-ng util-linux shadow-utils >/dev/null ;;
+    # EL10 dropped the Xorg server: no Xvfb in BaseOS, AppStream, CRB or EPEL 10. EPEL 10 ships weston, whose
+    # headless backend is the virtual display there, with the app on the Wayland backend.
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    if [[ ${PLATFORM_ID:-} == platform:el10 ]]; then
+      headless=weston
+      dnf install -y -q epel-release >/dev/null
+      dnf install -y -q weston dbus-daemon procps-ng util-linux shadow-utils >/dev/null
+    else
+      dnf install -y -q xorg-x11-server-Xvfb xauth dbus-daemon procps-ng util-linux shadow-utils >/dev/null
+    fi ;;
   arch)
     pacman -Syu --noconfirm --needed base-devel namcap xorg-server-xvfb xorg-xauth dbus procps-ng util-linux shadow >/dev/null ;;
 esac
@@ -88,7 +100,13 @@ ldd /usr/bin/agent-heavy | grep -q 'libc\.so' || fail 'agent-heavy is not dynami
 as_user agent-heavy version >/dev/null
 
 step 'Launch under a virtual display'
-as_user env GSK_RENDERER=cairo GTK_A11Y=none dbus-run-session -- xvfb-run -a agent-queue >/tmp/app.log 2>&1 &
+if [[ $headless == weston ]]; then
+  as_user env XDG_RUNTIME_DIR="/run/user/$uid" weston --backend=headless --socket=aq-test >/tmp/weston.log 2>&1 &
+  until_true 'weston to open its socket' 30 test -S "/run/user/$uid/aq-test"
+  as_user env XDG_RUNTIME_DIR="/run/user/$uid" GDK_BACKEND=wayland WAYLAND_DISPLAY=aq-test GSK_RENDERER=cairo GTK_A11Y=none dbus-run-session -- agent-queue >/tmp/app.log 2>&1 &
+else
+  as_user env GSK_RENDERER=cairo GTK_A11Y=none dbus-run-session -- xvfb-run -a agent-queue >/tmp/app.log 2>&1 &
+fi
 app_running() { pgrep -u "$user" -x agent-queue >/dev/null; }
 supervise_pid() { pgrep -u "$user" -f '/usr/bin/agent-heavy supervise' | head -n 1; }
 queue_up() { as_user agent-heavy status --json >/dev/null 2>&1; }
