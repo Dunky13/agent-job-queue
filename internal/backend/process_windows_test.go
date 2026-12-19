@@ -47,6 +47,20 @@ func pidRunning(pid int) bool {
 	return process.Running()
 }
 
+// exitStatusOf says how a process ended, for a failure report: 1 is what TerminateProcess and a terminated Job Object leave.
+func exitStatusOf(pid int) string {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return "unknown, its handle cannot be opened: " + err.Error()
+	}
+	defer windows.CloseHandle(handle)
+	var code uint32
+	if err = windows.GetExitCodeProcess(handle, &code); err != nil {
+		return "unknown: " + err.Error()
+	}
+	return strconv.FormatUint(uint64(code), 10)
+}
+
 func killPid(pid int) {
 	if process, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid)); err == nil {
 		_ = windows.TerminateProcess(process, 1)
@@ -481,7 +495,7 @@ func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
 	}
 	winUntil(t, 20*time.Second, "the helper ending with the app", func() bool { return !pidRunning(daemonPID) })
 	if !pidRunning(pid) {
-		t.Fatal("the queue job died with the app")
+		t.Fatalf("the queue job died with the app (its command ended with %s)", exitStatusOf(pid))
 	}
 	q.startDaemon(q.exe)
 	q.cancel(id)

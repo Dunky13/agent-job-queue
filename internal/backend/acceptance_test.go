@@ -490,7 +490,7 @@ func TestConcurrentSubmittersAreWaitedForByProgress(t *testing.T) {
 	})
 	t.Run("a wrong exit status fails", func(t *testing.T) {
 		cs := clients()
-		failed := exec.Command("/bin/sh", "-c", "exit 91").Run()
+		failed := exec.Command(testShell, "-c", "exit 91").Run()
 		cs[0].done <- failed
 		if err := waitSerial(cs[:1], 0, after); err == nil || !strings.Contains(err.Error(), "exit=91") {
 			t.Fatalf("exit 91 was not reported: %v", err)
