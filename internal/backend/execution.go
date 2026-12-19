@@ -1078,6 +1078,7 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	// Once the command has ended, ignoreInterruptsAfterCommand also keeps the worker's
 	// own ps and sysctl children from dying to a resend before they leave its group.
 	interrupts := make(chan os.Signal, 2)
+	ignoreInterruptsBeforeNotify()
 	signal.Notify(interrupts, syscall.SIGINT)
 	for {
 		select {

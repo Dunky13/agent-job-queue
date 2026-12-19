@@ -936,6 +936,8 @@ func (d *queueDaemon) launch(j queueJob) error {
 				code = 130
 			}
 			if e != nil {
+				// A worker killed by a signal leaves no message of its own.
+				fmt.Fprintf(os.Stderr, "agent-heavy daemon: job %d worker ended without publishing an outcome: %v\n", j.id, e)
 				if exit, ok := e.(*exec.ExitError); ok && exit.ExitCode() > 0 {
 					code = workerExitCode(boolean(current.task["cancelled"]), exit.ExitCode())
 				}
@@ -1107,6 +1109,10 @@ func (d *queueDaemon) tick() error {
 					defer d.mu.Unlock()
 					delete(d.cleaning, job.id)
 					if cleanupError != nil {
+						// Once per cause: the tick retries, and a held receipt otherwise says nothing.
+						if d.errors[job.id] != cleanupError.Error() {
+							fmt.Fprintf(os.Stderr, "agent-heavy daemon: cleanup of job %d is retained: %v\n", job.id, cleanupError)
+						}
 						d.errors[job.id] = cleanupError.Error()
 						return
 					}
