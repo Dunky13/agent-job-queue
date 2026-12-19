@@ -46,10 +46,10 @@ function Save-Screen([string]$Name) {
   } finally { $bitmap.Dispose() }
 }
 
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '') {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false) {
   $report = Join-Path $Output "$Name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
-  $process = Start-Process -FilePath $exe -ArgumentList (@('--status-fixture', $fixture, '--smoke-report', $report, '--fixed-now', $fixedNow) + $Arguments) -PassThru
+  $process = Start-Process -FilePath $exe -ArgumentList (@($(if ($NoFixture) { @() } else { @('--status-fixture', $fixture) }) + @('--smoke-report', $report, '--fixed-now', $fixedNow) + $Arguments) -PassThru
   try {
     $deadline = (Get-Date).AddSeconds(90)
     while (-not (Test-Path $report)) {
@@ -65,10 +65,14 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     Assert-That ($result.navigationItems -eq 9) "$($result.navigationItems) navigation items, expected 9."
     Assert-That ([bool]$result.trayIconAdded) 'Windows did not accept the notification-area icon.'
     Assert-That ($null -ne $result.trayIconBounds) 'the shell never placed the notification-area icon.'
-    Assert-That (-not $result.error) "the app reported an error: $($result.error)"
-    Assert-That (-not $result.errorBarOpen) 'the Queue page shows an error.'
-    Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq 3) 'the Queue page did not read the fixture.'
-    Assert-That ($result.renderedRows -eq 3) "the Queue page drew $($result.renderedRows) job rows, expected 3."
+    if (-not $NoFixture) {
+      Assert-That (-not $result.error) "the app reported an error: $($result.error)"
+      Assert-That (-not $result.errorBarOpen) 'the Queue page shows an error.'
+    }
+    if (-not $NoFixture) {
+      Assert-That ($result.queueStatusWord -eq 'Running' -and $result.jobs -eq 3) 'the Queue page did not read the fixture.'
+      Assert-That ($result.renderedRows -eq 3) "the Queue page drew $($result.renderedRows) job rows, expected 3."
+    }
     Assert-That (-not $result.overflowHintShown) 'the first-run hint showed over the recorded status.'
     if ($StartupBar) { Assert-That ($result.startupBar -eq $StartupBar) "the window's startup bar says '$($result.startupBar)', expected '$StartupBar'." }
     if ($Dialog) { Assert-That ($result.openPopups -ge 1) 'the confirmation dialog is not open.' } else { Assert-That ($result.openPopups -eq 0) "a popup is open: $($result.openPopups)." }
@@ -124,6 +128,13 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($names.Count -eq 3 -and -not ($names | Where-Object { [string]::IsNullOrWhiteSpace($_) })) "rows have no accessible name: '$($moves.RowNames)'."
       Assert-That ($names -contains 'Build API and run unit tests, Running') "the running row's name is not its title and status word: '$($moves.RowNames)'."
     }
+    if ($TrayMenu) {
+      # The menu is open and modal: capture the whole screen, where it stands over the taskbar.
+      Start-Sleep -Milliseconds 1500
+      Save-Screen $Name
+      Move-Item -Force (Join-Path $Output "$Name-failed.png") (Join-Path $Output "$Name.png")
+      return
+    }
     $process.Refresh()
     if ($process.HasExited) { throw "${Name}: the app exited." }
     if ($process.MainWindowHandle -eq 0) { throw "${Name}: the app has no main window." }
@@ -152,7 +163,10 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
-  Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…'
-  Invoke-Case "startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.'
+  # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
+  Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true
+  Invoke-Case "startup-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true
+  # The notification-area menu, open: the startup line, Retry, the quit explanation and Quit.
+  Invoke-Case "tray-menu-failed-$theme" @('--theme', $theme, '--startup-fixture', 'failed', '--open-tray-menu') $false $false 'The helpers on disk are build 8 but this app is build 7. Quit and reopen Agent Queue so the update can finish.' $true $true
 }
 Write-Host "Launch checks passed; evidence in $Output."

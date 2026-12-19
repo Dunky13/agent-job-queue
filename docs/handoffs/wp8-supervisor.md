@@ -1,6 +1,6 @@
 # WP8 supervisor follow-up
 
-PR: Dunky13/agent-job-queue (the follow-up to #174). Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP8. Decisions: [ADR 0014](../adr/0014-shell-policy-in-go.md#the-windows-apps-side-of-decisions-8-and-9-wp8-supervisor), [ADR 0015](../adr/0015-windows-install-and-updates.md).
+PR: Dunky13/agent-job-queue#179 (the follow-up to #174). Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP8. Decisions: [ADR 0014](../adr/0014-shell-policy-in-go.md#the-windows-apps-side-of-decisions-8-and-9-wp8-supervisor), [ADR 0015](../adr/0015-windows-install-and-updates.md).
 
 ## Result
 
@@ -18,6 +18,24 @@ PR: Dunky13/agent-job-queue (the follow-up to #174). Spec: [cross-platform deskt
 | Build pinning | `SupervisorTests` (a differing or unreadable build never launches) |
 | `.old-*` removal | `OldImages` tests, and the acceptance script plants two and asserts they are gone after launch |
 | Startup states | `SupervisorTests`, and the launch check's startup captures (`startup-starting-*`, `startup-failed-*`) |
+
+## Review round 1 (independent review of 0e61fa37)
+
+| Finding | Closed by |
+|---|---|
+| 1 Killing supervise by process tree kills running queue jobs | `Session.Kill` is `TerminateJobObject`, never a tree walk; the launch-time cleanup kills only the process just started. The acceptance job's `forced` scenario quits with a one-millisecond grace while a job runs, and the job survives. |
+| 2 Path search hijack | Windows skips empty `Path` entries, strips quotes, and treats `/`, `\` and `:` in a command as a path; Unix is unchanged. Tests on both. |
+| 3 No automatic recovery | `HelperSupervisor` restarts `supervise` ten seconds after its previous start (an unreadable build, or `supervise` ending), with the Mac's sentences; a build that really differs waits for the update. Tests with a fake clock. |
+| 4 Acceptance proof gaps | Three scenarios (kill, Quit, forced Quit); the helpers are re-listed right before the kill; the report carries `superviseConfined` (`IsProcessInJob`) and the status lines; a failed `AssignProcessToJobObject` makes the launch fail visibly; logs and diagnostics are saved on every run. |
+| 5 Holder parent-age race | The walk compares the start times it noted (`parentIsOlder`). |
+| 6 Inheritable write end | The pipe is made non-inheritable; only the read end is then marked. |
+| 7 Session lifetimes | The reader owns disposal; the exit code is read when the process ends; a second Stop is the same stop. |
+| 8 Concurrent sends, double Quit | Sends are serialized; Quit is idempotent. |
+| 9 Launch after Quit | Checked after the build is read. |
+| 10 The fixture backend moved nothing | It applies Run next; the real `ChangeAsync` path moves the focused row to the front and the proof asserts the row, the sentence and the focus, then puts the queue back. |
+| 11 Evidence wording | Tray menu captures added; the Mac images are labelled "Mac reference, different state"; the Startup states row is "planned" until Stop waiting. |
+| 12 Old images vs an aborted install | The app skips cleanup while the installer's named mutex exists (ADR 0015). |
+| Nits | Ordinal case-insensitive path comparison; per-type strict status lines and no nulls; the hidden-timer proof uses the real hide step; the old-image test locks a file. |
 
 ## Remaining work
 
