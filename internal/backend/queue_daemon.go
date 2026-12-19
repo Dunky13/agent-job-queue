@@ -1109,6 +1109,10 @@ func (d *queueDaemon) tick() error {
 					defer d.mu.Unlock()
 					delete(d.cleaning, job.id)
 					if cleanupError != nil {
+						// Once per cause: the tick retries, and a held receipt otherwise says nothing.
+						if d.errors[job.id] != cleanupError.Error() {
+							fmt.Fprintf(os.Stderr, "agent-heavy daemon: cleanup of job %d is retained: %v\n", job.id, cleanupError)
+						}
 						d.errors[job.id] = cleanupError.Error()
 						return
 					}
