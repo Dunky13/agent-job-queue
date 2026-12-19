@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"github.com/Dunky13/agent-job-queue/internal/winproc"
@@ -17,9 +16,30 @@ import (
 // image path the process runs and its creation time, never from a name. The installer's `.old-<random>.exe` rename
 // (ADR 0015) is not accepted here; WP12 adds that case with the installer that makes it.
 
-// samePath compares a process's image with a recorded path. Windows paths are case insensitive.
+func init() {
+	parentIsOlder = func(parentStart, childStart string) bool {
+		parent, err := winproc.BirthNanos(parentStart)
+		child, other := winproc.BirthNanos(childStart)
+		return err == nil && other == nil && parent <= child
+	}
+}
+
+var compareStringOrdinal = windows.NewLazySystemDLL("kernel32.dll").NewProc("CompareStringOrdinal")
+
+// samePath compares a process's image with a recorded path the way the file system does: ordinal, case folded by the
+// system's own table (strings.EqualFold folds differently from NTFS for some characters).
 func samePath(actual, recorded string) bool {
-	return strings.EqualFold(filepath.Clean(actual), filepath.Clean(recorded))
+	a, err := windows.UTF16FromString(filepath.Clean(actual))
+	if err != nil {
+		return false
+	}
+	b, err := windows.UTF16FromString(filepath.Clean(recorded))
+	if err != nil {
+		return false
+	}
+	const equal = 2 // CSTR_EQUAL
+	result, _, _ := compareStringOrdinal.Call(uintptr(unsafe.Pointer(&a[0])), uintptr(len(a)-1), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)-1), 1)
+	return result == equal
 }
 
 // installWindowsChain is the chain for an installation directory: the app and its two helpers sit beside each other
@@ -59,8 +79,8 @@ func installProcessExecutable(pid int) (string, error) {
 	return windows.UTF16ToString(buffer[:size]), nil
 }
 
-// installProcessParent returns the parent the system recorded for pid, refused when that parent is younger than
-// the process: the recorded id was then reused and names an unrelated process.
+// installProcessParent returns the parent the system recorded for pid. The walk compares the parent's start time with
+// its child's (parentIsOlder), from the values it noted, because the recorded id may have been reused.
 func installProcessParent(pid int) (int, error) {
 	handle, err := openForQuery(pid)
 	if err != nil {
@@ -71,27 +91,7 @@ func installProcessParent(pid int) (int, error) {
 	if err := windows.NtQueryInformationProcess(handle, windows.ProcessBasicInformation, unsafe.Pointer(&info), uint32(unsafe.Sizeof(info)), nil); err != nil {
 		return 0, err
 	}
-	parent := int(info.InheritedFromUniqueProcessId)
-	childBirth, err := winproc.Birth(pid)
-	if err != nil {
-		return 0, err
-	}
-	parentBirth, err := winproc.Birth(parent)
-	if err != nil {
-		return 0, fmt.Errorf("parent %d of %d: %w", parent, pid, err)
-	}
-	child, err := winproc.BirthNanos(childBirth)
-	if err != nil {
-		return 0, err
-	}
-	older, err := winproc.BirthNanos(parentBirth)
-	if err != nil {
-		return 0, err
-	}
-	if older > child {
-		return 0, fmt.Errorf("parent %d of %d is younger than it: the id was reused", parent, pid)
-	}
-	return parent, nil
+	return int(info.InheritedFromUniqueProcessId), nil
 }
 
 // installProcessArguments returns the argument vector pid was started with, argv[0] included, from the command

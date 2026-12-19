@@ -5,6 +5,7 @@ package backend
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -35,5 +36,38 @@ func TestWindowsExecutableSearchNamesFollowPathext(t *testing.T) {
 	}
 	if names := searchNames(map[string]string{"PathExt": ".EXE;.CMD"}, "tool.exe"); len(names) != 1 || names[0] != "tool.exe" {
 		t.Fatalf("a command with an executable extension is tried as given: %v", names)
+	}
+}
+
+// An empty Path entry is not the working directory: a checkout that plants a program must not win the lookup.
+func TestWindowsExecutableSearchSkipsEmptyEntriesAndStripsQuotes(t *testing.T) {
+	system := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	cmd, err := os.ReadFile(filepath.Join(system, "cmd.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := t.TempDir()
+	if err := os.WriteFile(filepath.Join(planted, "planted.exe"), cmd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{";;", "", ";C:\\agent-queue-no-such-directory;", ".;"} {
+		if err := runExecutableObserved([]string{"planted", "/c", "exit", "0"}, planted, map[string]string{"Path": path}, nil, nil, nil); err == nil {
+			t.Errorf("Path %q ran a program from the working directory", path)
+		}
+	}
+	// A quoted entry is a directory, and a path with a slash or a drive is a path, not a name to search for.
+	if err := runExecutableObserved([]string{"cmd", "/c", "exit", "0"}, planted, map[string]string{"Path": `"` + system + `";`}, nil, nil, nil); err != nil {
+		t.Errorf("a quoted Path entry: %v", err)
+	}
+	for _, name := range []string{`sub/tool`, `sub\tool`, `C:tool`, `C:\tool`} {
+		if !hasPathSeparator(name) {
+			t.Errorf("%q names a path", name)
+		}
+	}
+	if hasPathSeparator("tool") {
+		t.Error("a bare name is searched for")
+	}
+	if got := searchDirectories(` ;"C:\a b" ; C:\c;;`); len(got) != 2 || got[0] != `C:\a b` || got[1] != `C:\c` {
+		t.Errorf("directories %q", got)
 	}
 }

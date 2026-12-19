@@ -167,3 +167,24 @@ func TestRealAppChain(t *testing.T) {
 		t.Error("the real daemon is accepted as the phone service")
 	}
 }
+
+func TestWindowsParentMustNotBeYoungerThanItsChild(t *testing.T) {
+	self, err := installProcessStart(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("cmd", "/c", "exit", "0")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	// This process started before the one it just ran, never after it.
+	if !parentIsOlder(self, self) {
+		t.Error("a process is not younger than itself")
+	}
+	if parentIsOlder("Fri Jan 1 00:00:00.0000000 2999", self) || !parentIsOlder(self, "Fri Jan 1 00:00:00.0000000 2999") {
+		t.Error("the start times are not compared")
+	}
+	if parentIsOlder("not a time", self) {
+		t.Error("an unreadable start time is accepted")
+	}
+}

@@ -30,6 +30,11 @@ type installHolderChain struct {
 
 // matches compares the executable link of pid with the recorded path. The " (deleted)" form is accepted only when
 // the process really runs an unlinked file: a file literally named "<path> (deleted)" is another file.
+// parentIsOlder says whether a parent started no later than its child, from the start times the walk noted. A parent
+// younger than its child is a recycled process id that names an unrelated process. Only Windows reuses ids this freely
+// enough to enable it; Linux and macOS leave it true.
+var parentIsOlder = func(parentStart, childStart string) bool { return true }
+
 func (c installHolderChain) matches(pid int, actual, recorded string) bool {
 	if samePath(actual, recorded) {
 		return true
@@ -91,6 +96,9 @@ func (c installHolderChain) walk(helper string, pid int, seen *[]processStart) e
 	if err := note(supervise, fmt.Sprintf("parent %d of holder %d", supervise, pid)); err != nil {
 		return err
 	}
+	if n := len(*seen); !parentIsOlder((*seen)[n-1].start, (*seen)[n-2].start) {
+		return fmt.Errorf("parent %d of holder %d started after it: the id was reused", supervise, pid)
+	}
 	executable, err = readProcessExecutable(supervise)
 	if err != nil {
 		return fmt.Errorf("parent %d of holder %d cannot be read: %w", supervise, pid, err)
@@ -111,6 +119,9 @@ func (c installHolderChain) walk(helper string, pid int, seen *[]processStart) e
 	}
 	if err := note(app, fmt.Sprintf("app %d of holder %d", app, pid)); err != nil {
 		return err
+	}
+	if n := len(*seen); !parentIsOlder((*seen)[n-1].start, (*seen)[n-2].start) {
+		return fmt.Errorf("app %d of holder %d started after its supervise: the id was reused", app, pid)
 	}
 	executable, err = readProcessExecutable(app)
 	if err != nil {
