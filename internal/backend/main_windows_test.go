@@ -53,6 +53,8 @@ func TestMain(m *testing.M) {
 		case "fixture-wait":
 			_, _ = io.Copy(io.Discard, os.Stdin)
 			os.Exit(0)
+		case "fixture-supervising-app":
+			os.Exit(fixtureSupervisingApp(os.Args[2]))
 		case "fixture-app":
 			os.Exit(fixtureApp(os.Args[2]))
 		case "execute-attempt":
@@ -63,7 +65,7 @@ func TestMain(m *testing.M) {
 				}
 			}
 			os.Exit(Main(os.Args[1:]))
-		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "ctrl-break":
+		case "daemon", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute", "cleanup", "run", "status", "wait", "cancel", "limit", "next", "last", "move", "priority", "start", "scheduler", "scheduling", "settings", "profiles", "agents", "updates", "version", "install", "ctrl-break", "supervise", "update-gate", "setup":
 			os.Exit(Main(os.Args[1:]))
 		}
 	}

@@ -1,0 +1,274 @@
+//go:build windows
+
+package backend
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
+	"github.com/Dunky13/agent-job-queue/internal/winproc"
+)
+
+// fixtureSupervisingApp stands in for the Windows app: it joins a kill-on-close Job Object as the app does, starts
+// `supervise` with a lifeline and a command channel it keeps open, and says its process ID.
+func fixtureSupervisingApp(exe string) int {
+	if _, err := winproc.JoinKillOnClose(); err != nil {
+		fmt.Println("app error", err)
+		return 1
+	}
+	supervise := exec.Command(exe, "supervise")
+	supervise.Stdout, supervise.Stderr = io.Discard, os.Stderr
+	if _, err := supervise.StdinPipe(); err != nil {
+		fmt.Println("app error", err)
+		return 1
+	}
+	parent, err := lifeline.Attach(supervise)
+	if err != nil {
+		fmt.Println("app error", err)
+		return 1
+	}
+	if err = supervise.Start(); err != nil {
+		fmt.Println("app error", err)
+		return 1
+	}
+	parent.Started()
+	fmt.Println("supervise", supervise.Process.Pid)
+	time.Sleep(10 * time.Minute)
+	return 0
+}
+
+// winSupervise is a real supervise whose parent is this test: it holds the lifeline and the command pipe.
+type winSupervise struct {
+	*superviseLines
+	cmd      *exec.Cmd
+	parent   *lifeline.Parent
+	commands io.WriteCloser
+	exited   chan error
+	stderr   bytes.Buffer
+}
+
+func (q *winQueue) supervise(extra ...string) *winSupervise {
+	q.t.Helper()
+	s := &winSupervise{superviseLines: newSuperviseLines(q.t), exited: make(chan error, 1)}
+	s.cmd = exec.Command(q.exe, "supervise")
+	s.cmd.Env = append(append([]string{}, q.environment...), extra...)
+	var err error
+	if s.commands, err = s.cmd.StdinPipe(); err != nil {
+		q.t.Fatal(err)
+	}
+	stdout, err := s.cmd.StdoutPipe()
+	if err != nil {
+		q.t.Fatal(err)
+	}
+	s.cmd.Stderr = &s.stderr
+	if s.parent, err = lifeline.Attach(s.cmd); err != nil {
+		q.t.Fatal(err)
+	}
+	if err = s.cmd.Start(); err != nil {
+		q.t.Fatal(err)
+	}
+	s.parent.Started()
+	q.track(s.cmd)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			var line superviseLine
+			if json.Unmarshal(scanner.Bytes(), &line) == nil {
+				s.add(line)
+			}
+		}
+		s.exited <- s.cmd.Wait()
+	}()
+	q.t.Cleanup(func() {
+		s.parent.Close()
+		if q.t.Failed() {
+			q.t.Logf("supervise stderr: %.4000s", s.stderr.String())
+		}
+	})
+	return s
+}
+
+func (s *winSupervise) send(command string) {
+	s.superviseLines.t.Helper()
+	if _, err := io.WriteString(s.commands, command+"\n"); err != nil {
+		s.superviseLines.t.Fatal(err)
+	}
+}
+
+// supervise without a valid lifeline refuses to start and starts nothing.
+func TestWindowsSuperviseRefusesToStartWithoutAValidLifeline(t *testing.T) {
+	q := newWinQueue(t, false)
+	for name, extra := range map[string][]string{"none": nil, "not a pipe handle": {lifeline.Env + "=4"}} {
+		cmd := exec.Command(q.exe, "supervise")
+		cmd.Env = append(append([]string{}, q.environment...), extra...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		cmd.Stdin = strings.NewReader("")
+		err := cmd.Run()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 125 || !strings.Contains(stderr.String(), "lifeline") || stdout.Len() != 0 {
+			t.Fatalf("%s: supervise started without a lifeline: %v %q %q", name, err, stdout.String(), stderr.String())
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(q.gate.State, "daemon.log")); err == nil {
+		t.Fatal("a refused supervise launched a helper")
+	}
+	if !daemonLockFree(q.gate) {
+		t.Fatal("a daemon was started without a lifeline")
+	}
+}
+
+// A running daemon is adopted, not duplicated.
+func TestWindowsSuperviseAdoptsARunningDaemon(t *testing.T) {
+	q := newWinQueue(t, false)
+	q.startDaemon(q.exe)
+	report, err := q.gate.QueueControl("build", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, _ := integer(report["pid"])
+	s := q.supervise()
+	s.until(helperPhase(helperQueue, phaseAdopted), "adoption")
+	s.until(func(l superviseLine) bool { return l.Type == "startup" && l.State == "ready" }, "the ready state")
+	for _, line := range s.history {
+		if line.Helper == helperQueue && line.Phase == phaseRunning {
+			t.Fatalf("a second daemon was started: %+v", line)
+		}
+	}
+	if again, err := q.gate.QueueControl("build", nil); err != nil {
+		t.Fatal(err)
+	} else if got, _ := integer(again["pid"]); got != pid || !pidRunning(pid) {
+		t.Fatalf("the adopted daemon %d became %d", pid, got)
+	}
+}
+
+// supervise starts the helpers, answers commands and stops them on its stop command.
+func TestWindowsSuperviseRunsTheHelpersAndStopsOnCommand(t *testing.T) {
+	q := newWinQueue(t, false)
+	s := q.supervise()
+	s.until(func(l superviseLine) bool { return l.Type == "startup" && l.State == "ready" }, "the queue to answer")
+	queue := s.until(helperPhase(helperQueue, phaseRunning), "the daemon")
+	s.until(helperPhase(helperResources, phaseRunning), "the scheduler")
+	if !pidRunning(queue.PID) || daemonLockFree(q.gate) {
+		t.Fatal("the daemon does not hold its lock")
+	}
+	s.send(`{"command":"stop"}`)
+	s.until(func(l superviseLine) bool { return l.Type == "stopped" }, "the stop")
+	select {
+	case err := <-s.exited:
+		if err != nil {
+			t.Fatalf("supervise: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("supervise did not exit")
+	}
+	winUntil(t, 20*time.Second, "the daemon to be gone", func() bool { return !pidRunning(queue.PID) && daemonLockFree(q.gate) })
+}
+
+// Acceptance: killing the app makes every helper exit while queue jobs keep running.
+func TestWindowsKillingTheAppEndsEveryHelperWhileJobsKeepRunning(t *testing.T) {
+	q := newWinQueue(t, false)
+	app := exec.Command(q.exe, "fixture-supervising-app", q.exe)
+	app.Env = q.environment
+	out, err := app.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = app.Start(); err != nil {
+		t.Fatal(err)
+	}
+	q.track(app)
+	var supervisePID int
+	if _, err = fmt.Fscanf(bufio.NewReader(out), "supervise %d\n", &supervisePID); err != nil {
+		t.Fatalf("the app said nothing: %v", err)
+	}
+	q.waitDaemon()
+	q.hold()
+	pid := q.waitStarted()
+	id := q.onlyTask()
+	if err = app.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	winUntil(t, 30*time.Second, "supervise and the daemon ending with the app", func() bool {
+		_, snapshotErr := q.gate.Snapshot()
+		return !pidRunning(supervisePID) && snapshotErr != nil && daemonLockFree(q.gate)
+	})
+	if !pidRunning(pid) {
+		t.Fatal("the queue job died with the app")
+	}
+	q.startDaemon(q.exe)
+	q.cancel(id)
+	winUntil(t, 20*time.Second, "the command receiving CTRL_BREAK", func() bool { return q.mark("interrupted") })
+	q.waitDone(id)
+}
+
+// Acceptance: with a changed build on disk supervise never launches agent-remote serve, and does once it matches.
+func TestWindowsSuperviseNeverLaunchesAPhoneServiceWhoseBuildChanged(t *testing.T) {
+	q := newWinQueue(t, false)
+	dir := t.TempDir()
+	remote := filepath.Join(dir, "agent-remote.cmd")
+	script := "@echo off\r\nif \"%1\"==\"version\" (type \"%~dp0build\" & exit /b 0)\r\n" +
+		"if \"%1\"==\"serve\" (echo launched>>\"%~dp0launches\" & ping -n 600 127.0.0.1 >nul)\r\n"
+	if err := os.WriteFile(remote, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setBuild := func(build string) {
+		if err := os.WriteFile(filepath.Join(dir, "build"), []byte(build+"\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launches := func() int {
+		raw, _ := os.ReadFile(filepath.Join(dir, "launches"))
+		return strings.Count(string(raw), "launched")
+	}
+	setBuild("7")
+	s := q.supervise("AGENT_HEAVY_TEST_REMOTE=" + remote)
+	s.until(helperPhase(helperQueue, phaseRunning), "the daemon")
+	s.send(`{"command":"phone-access","enabled":true}`)
+	failed := s.until(func(l superviseLine) bool { return l.Helper == helperRemote && l.Phase == phaseFailed }, "the refusal")
+	if !strings.Contains(failed.Reason, "build 7") || !strings.Contains(failed.Reason, "update gate") {
+		t.Fatalf("the refusal does not say why: %q", failed.Reason)
+	}
+	if launches() != 0 {
+		t.Fatal("a phone service of another build was launched")
+	}
+	s.fresh()
+	setBuild("0")
+	s.send(`{"command":"retry"}`)
+	s.until(helperPhase(helperRemote, phaseRunning), "the phone service, once the builds match")
+	winUntil(t, 20*time.Second, "the phone service launching", func() bool { return launches() == 1 })
+}
+
+// With no daemon the gate does not wait for one, and setup next says it is not available instead of "none".
+func TestWindowsUpdateGateWithNoDaemonAndSetupNext(t *testing.T) {
+	q := newWinQueue(t, false)
+	cmd := exec.Command(q.exe, "update-gate", "run", "--json")
+	cmd.Env = q.environment
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("%v %s", err, errs.String())
+	}
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(out.String(), "\r\n", "\n")), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], `"phase":"ready"`) || !strings.Contains(lines[1], `"adoptable":false`) {
+		t.Fatalf("progress:\n%s", out.String())
+	}
+	next := exec.Command(q.exe, "setup", "next", "--json")
+	next.Env = q.environment
+	var nextOut, nextErr bytes.Buffer
+	next.Stdout, next.Stderr = &nextOut, &nextErr
+	err := next.Run()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 125 || nextOut.Len() != 0 || !strings.Contains(nextErr.String(), "not available on Windows") {
+		t.Fatalf("setup next on Windows: %v %q %q", err, nextOut.String(), nextErr.String())
+	}
+}

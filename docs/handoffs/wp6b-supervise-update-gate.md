@@ -30,7 +30,7 @@
 
 ## Remaining work
 
-- Windows: `supervise` compiles (`GOOS=windows go vet ./...`) and its helper launch joins a kill-on-close Job Object and uses a new process group (`supervise_windows.go`), but nothing of it has run on Windows, and the gate's no-daemon check returns false (`update_gate_windows.go`) until WP4b part 2 (PR 169) wires the daemon. When it merges: merge `origin/main`, add the Windows test parent (the harness-port PR) and run the five acceptance checks above on `windows-2025`, then put the Windows runs in the evidence table.
+- Windows: PR 169 is merged and the Windows path is in: `supervise_windows.go` (Job Object, process group), `update_gate_windows.go` (daemon lock probe, drain lock), a `setup next` that refuses, and `supervise_windows_test.go` (test parent; refusal without a lifeline, adoption, graceful stop, SIGKILL-equivalent kill of the app with a job still running, build pinning). Their results on `windows-2025` are the evidence to add here once CI has run them; a real Windows `setup next` waits for ADR 0015's installer.
 - The Windows holder check and `.old-*` waiting are decided in the ADR; WP12 tests them with the installer.
 - The Rust and C# apps embed their own build and compare it with `version --build` (WP8, WP9).
 - The setup decision for macOS still validates the app bundle and its files in Swift (`QueueBootstrapEnvironment.inspect`); `setup next` takes over the preflight half only.
