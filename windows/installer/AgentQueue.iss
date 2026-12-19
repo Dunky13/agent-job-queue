@@ -166,7 +166,6 @@ var
   ProcessId, Seconds: Integer;
 begin
   Result := True;
-  Randomize;
   RenamedFrom := TStringList.Create;
   RenamedTo := TStringList.Create;
   ProcessId := StrToIntDef(ExpandConstant('{param:WaitForPid|0}'), 0);
