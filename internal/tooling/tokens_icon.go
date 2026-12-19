@@ -3,9 +3,10 @@ package tooling
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/adler32"
+	"hash/crc32"
 	"image"
 	"image/color"
-	"image/png"
 	"math"
 	"strconv"
 	"strings"
@@ -73,11 +74,7 @@ func (t *designTokens) appIcon() []byte {
 				img.SetNRGBA(x, y, color.NRGBA{blend(plate[0], glyph[0]), blend(plate[1], glyph[1]), blend(plate[2], glyph[2]), uint8((255*plateHits + sub*sub/2) / (sub * sub))})
 			}
 		}
-		var frame bytes.Buffer
-		if err := png.Encode(&frame, img); err != nil {
-			panic(err) // an in-memory encode of a valid image cannot fail
-		}
-		frames[i] = frame.Bytes()
+		frames[i] = storedPNG(img)
 	}
 
 	var out bytes.Buffer
@@ -263,4 +260,46 @@ func arcPoints(from, to point, r float64, large, sweep bool) []point {
 		points = append(points, point{cx + r*math.Cos(angle), cy + r*math.Sin(angle)})
 	}
 	return append(points, to)
+}
+
+// storedPNG writes a PNG whose pixel data is zlib with stored (uncompressed) deflate blocks, assembled here and not
+// by image/png: compress/flate may change its output between Go releases, even without compression, and the
+// generated icon is compared byte for byte by `tokens --check` under whichever toolchain runs it.
+func storedPNG(img *image.NRGBA) []byte {
+	size := img.Bounds().Dx()
+	raw := make([]byte, 0, size*(1+4*size))
+	for y := 0; y < size; y++ {
+		raw = append(raw, 0) // filter type none
+		raw = append(raw, img.Pix[y*img.Stride:y*img.Stride+4*size]...)
+	}
+	data := []byte{0x78, 0x01} // zlib header: deflate, 32 KiB window, no dictionary, fastest
+	for rest := raw; ; {
+		n := min(len(rest), 65535)
+		final := byte(0)
+		if n == len(rest) {
+			final = 1
+		}
+		data = append(data, final, byte(n), byte(n>>8), ^byte(n), ^byte(n>>8))
+		data = append(data, rest[:n]...)
+		rest = rest[n:]
+		if final == 1 {
+			break
+		}
+	}
+	data = binary.BigEndian.AppendUint32(data, adler32.Checksum(raw))
+
+	out := []byte("\x89PNG\r\n\x1a\n")
+	chunk := func(kind string, body []byte) {
+		out = binary.BigEndian.AppendUint32(out, uint32(len(body)))
+		start := len(out)
+		out = append(out, kind...)
+		out = append(out, body...)
+		out = binary.BigEndian.AppendUint32(out, crc32.ChecksumIEEE(out[start:]))
+	}
+	header := binary.BigEndian.AppendUint32(nil, uint32(size))
+	header = binary.BigEndian.AppendUint32(header, uint32(size))
+	chunk("IHDR", append(header, 8, 6, 0, 0, 0)) // 8 bits, RGBA, no interlace
+	chunk("IDAT", data)
+	chunk("IEND", nil)
+	return out
 }

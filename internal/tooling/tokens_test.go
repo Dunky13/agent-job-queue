@@ -416,7 +416,7 @@ func TestFlattenSVGPathMatchesTheMarkSVGs(t *testing.T) {
 	}
 }
 
-// The icon is generated on arm64 and amd64 (a Mac and a Linux CI runner) and `tokens --check` compares bytes. Go
+// The icon is generated on arm64 and amd64 and under different Go releases (a Mac and a Linux CI runner) and `tokens --check` compares bytes. Go
 // fuses multiply-adds on arm64 only, so any float rounding in the rasterizer would make the two disagree; this
 // pins the output. After an intended change to the mark, the tokens or the rasterizer, run
 // `go run ./cmd/queue-tool tokens` and update the digest from the failure message.
@@ -426,7 +426,7 @@ func TestAppIconBytesAreIdenticalOnEveryPlatform(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(tokens.appIcon())
-	const want = "be910e5bfc551be45d38d4c5b913cbbac1fc11f338d8f8a3e2f33806777a8aef"
+	const want = "f2dddfcf158d60ee0fc558a05706840210dbe555b0c46898028de104b5f9a374"
 	if got := hex.EncodeToString(sum[:]); got != want {
 		t.Errorf("the icon digest on %s/%s is %s, want %s", runtime.GOOS, runtime.GOARCH, got, want)
 	}
