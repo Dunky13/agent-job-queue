@@ -72,8 +72,14 @@ func exitedWorker(t *testing.T) Object {
 // ends it.
 func liveWorker(t *testing.T) (Object, int, <-chan struct{}) {
 	t.Helper()
+	return liveWorkerRunning(t, `while :; do sleep 1; done`)
+}
+
+// liveWorkerRunning starts a group leader that ignores SIGINT, touches "$1" and runs loop.
+func liveWorkerRunning(t *testing.T, loop string) (Object, int, <-chan struct{}) {
+	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready")
-	process := exec.Command(testShell, "-c", `trap '' INT; touch "$1"; while :; do sleep 1; done`, "fixture", ready)
+	process := exec.Command(testShell, "-c", `trap '' INT; touch "$1"; `+loop, "fixture", ready)
 	ownTestProcess(process)
 	if err := process.Start(); err != nil {
 		t.Fatal(err)

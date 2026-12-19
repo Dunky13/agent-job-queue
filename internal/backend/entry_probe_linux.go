@@ -204,3 +204,15 @@ func daemonLockHeld(g *Gate) bool {
 	busy, err := installInspectLock(g.State, "queue-daemon.lock")
 	return err != nil || busy
 }
+
+// OpenProcessImage proves that pid is the process that started at birth in this boot, with the
+// same pidfd checks as the daemon's socket peer, and returns its open executable. A pidfd taken
+// from the PID is pinned to that process, so a reused PID fails the start-time check.
+func OpenProcessImage(pid int, birth, boot string) (*os.File, error) {
+	pidfd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return nil, fmt.Errorf("Cannot identify the process: %w", err)
+	}
+	defer unix.Close(pidfd)
+	return verifyPeerImage(pidfd, pid, birth, boot)
+}
