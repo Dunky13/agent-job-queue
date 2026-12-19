@@ -18,7 +18,7 @@ PR: Dunky13/agent-job-queue#174. Spec: [cross-platform desktop](../specs/cross-p
 - The Fluent surfaces are the WinUI 3 theme resource values, with translucent fills composited over their parent, not pixels sampled from a device. The Mica entries are its fallback colors; real Mica is tinted by the wallpaper.
 - Fixture screenshots come from the macOS capture fixture. They pair with `docs/screenshots/mac-queue.png` and `mac-start-now.png`.
 
-## Review rounds 1 and 2 (independent reviews of 361c33fb and 011057ab)
+## Review rounds 1 to 3 (independent reviews of 361c33fb, 011057ab and 61087c9a)
 
 Every finding is closed by a change, not a note, except the three listed under "Differs".
 
@@ -37,6 +37,14 @@ Every finding is closed by a change, not a note, except the three listed under "
 | R1 minor 6, R2 minors 1 and 2 | A custom `Main` takes an exclusive lock file in the user's `%LOCALAPPDATA%` before XAML starts (no `Global\` name another user could squat; the system releases it if the app dies); a later launch grants the foreground to the running PID only and writes a request file the first watches. |
 | R1 minor 9, R2 minor 4 destructive button | Generated rest, hover and pressed fills (contrast-checked); the disabled look is the theme's. |
 | R1 minor 11, R2 minor 8 screenshots | Real recapture of the Mac main window; the Windows run pins the clock 95 s after the recorded start, so both show "1m 35s". |
+| R3 N-M1 release build never compiled | CI builds the app in Release without `TestHooks` in its own required step; the proof code and report live in `App.SmokeReport.cs` and `#if TEST_HOOKS` blocks, so the release build has none of it. |
+| R3 N-M2 focus after a row action | `ChangeAsync` remembers which job's row held the keyboard and its neighbours and refocuses that job's row wherever it lands, else a neighbour. The reorder proof asserts it for the swap and the promotion. |
+| R3 N-M3 lists to UI Automation | `JobListPanel` is a List peer named for its section and `JobRowView` a ListItem peer with its position and size of set (the total, so a folded Waiting list reads "n of 8"). `scripts/test-windows-app-uia.ps1` reads the page through UI Automation and the script asserts control types, names and position. |
+| R3 N-m1, N-m2 elapsed check and hidden timer | The proof moves the clock and waits for the page's real timer (at least two ticks); the timer runs only while the page is shown and the window is visible. |
+| R3 N-m3 lock and PID | One locked file holds "pid session"; only a sharing violation means held; a launch from another session says so. |
+| R3 N-m4 macOS light captures | Recaptured with the harness's `--snapshot-appearance`, pixel-checked. |
+| R3 N-m5 duplicate ids | `SnapshotParser` refuses duplicate job ids; test. |
+| R3 nits | Set size is the total; dark hover lightens; `openPopups` and the hint are asserted in every case; promotion compares parsed id lists. |
 | R1 minor 17 | ADR 0015 now says the P/Invoke declarations are hand-written. |
 | R2 minor 3 tray flap | `Ensure` tries a modify first and adds only when the icon is missing, and stops the retry timer on success. |
 | R2 minor 6 row names | Each row is named "title, status word" with its set position and size. |
