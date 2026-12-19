@@ -109,6 +109,10 @@ $userDir = $null
 try {
   $code = Invoke-Setup $standardSetups[1] @() (Join-Path $standardLogs 'standard-1.log') $credential
   Show-Log (Join-Path $standardLogs 'standard-1.log')
+  if ($code -ne 0) {
+    Write-Host "Files beside the installer: $((Get-ChildItem $shared | ForEach-Object Name) -join ', ')"
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2, 3 } -MaxEvents 8 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "event: $($_.ProviderName): $($_.Message)" }
+  }
   Assert-That ($code -eq 0) "The install as a standard user exited with $code."
   $userDir = "C:\Users\$accountName\AppData\Local\Programs\Agent Queue"
   Assert-That (Test-Path (Join-Path $userDir 'agent-heavy.exe')) "Nothing was installed under $userDir."
