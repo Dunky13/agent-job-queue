@@ -97,7 +97,7 @@ public sealed class ClientTests : IDisposable
     [Fact]
     public async Task TheRunnerReturnsOutputAndExitStatus()
     {
-        var host = Environment.ProcessPath!;
+        var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
         var ok = await new ProcessRunner().RunAsync(host, ["--version"], null, TimeSpan.FromSeconds(30), CancellationToken.None);
         Assert.Equal(0, ok.ExitCode);
         Assert.NotEmpty(ok.Output.Trim());

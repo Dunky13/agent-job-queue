@@ -12,7 +12,7 @@ These hold on every shell, including the web dashboard where it has the feature:
 - **Platform words.** Copy names the platform only where it must. Off macOS, Go and the shells replace "this Mac" and "the Mac" with "this computer" and "the computer", "macOS" with "Windows" or the Linux desktop, and "For this macOS account" with "For this Windows account" or "For this Linux account". The current macOS strings include the page subtitles (`WindowCoordinator.swift`), "Listed while the Mac is short of memory or CPU" (`native/System/SystemSection.swift`) and "For this macOS account" (`native/Settings/AgentIntegration.swift`).
 - **Status words and tones** come from Go ([ADR 0014](../adr/0014-shell-policy-in-go.md)): `statusWord`, `tone`, `mark` and the tray count line. No shell computes them.
 - **Action state** (visible, enabled, reason, confirmation) and result messages come from Go.
-- **Colors.** Tone colors and destructive fills come from [`design/tokens.json`](../../design/tokens.json). Secondary text and link colors also come from the tokens, as an explicit exception to following the platform, because the platform defaults measured below 4.5:1 on the app's surfaces (see the comments in `native/Components/Theme.swift`). The contrast check uses the web surfaces in `tokens.json` as stand-ins until the Windows and Linux scaffolds (WP8, WP9) measure their real Fluent and libadwaita surfaces, light and dark, and add them to the token file so the same check covers them. Every other color (window, surfaces, accent, controls) is the platform's own. In a high-contrast setting the platform's colors replace all token colors: Windows `SystemColor*` resources in contrast themes, and libadwaita's high-contrast colors.
+- **Colors.** Tone colors and destructive fills come from [`design/tokens.json`](../../design/tokens.json). Secondary text and link colors also come from the tokens, as an explicit exception to following the platform, because the platform defaults measured below 4.5:1 on the app's surfaces (see the comments in `native/Components/Theme.swift`). The contrast check covers the web surfaces and, since WP8, the Windows Fluent surfaces (`contrast.fluent`: Mica and Mica Alt fallbacks, the Acrylic fallback, and the Layer, Card and Control fills, light and dark). The libadwaita surfaces still use the web ones as stand-ins until the Linux scaffold (WP9) adds its own. Every other color (window, surfaces, accent, controls) is the platform's own. In a high-contrast setting the platform's colors replace all token colors: Windows `SystemColor*` resources in contrast themes, and libadwaita's high-contrast colors.
 - **The mark** and its five states (idle, running, paused, draining, attention) come from the token geometry; see [icon consistency](../icon-consistency.md).
 - **The click rule** from [ADR 0008](../adr/0008-single-window-app-shell.md): a row click opens detail; actions are trailing buttons, context menu items and keys.
 - **Copy.** Glossary words in user-facing text ([GLOSSARY.md](../../GLOSSARY.md)); button labels and confirmations are identical apart from platform terms ("menu bar" on macOS, "notification area" on Windows, "tray" on Linux; "log in" on macOS and Linux, "sign in" on Windows).
@@ -56,7 +56,7 @@ Platform guidelines: [Apple HIG](https://developer.apple.com/design/human-interf
 
 - `space` (4, 8, 12, 16, 24) and `radius` (6, 10), and `layout` (`panelWidth` 360, `contentWidth` 720).
 - `color.text`: `positive`, `caution`, `critical`, `secondaryText` and `link`, each with light and dark sRGB values. `color.fill.primary` and `color.fill.destructive`: each fill and the text color on it (`textOn`).
-- `contrast`: the 4.5:1 minimum, the reference surfaces (the web surfaces for now, Fluent and libadwaita surfaces from WP8 and WP9), and the rule: each text color is checked against every reference surface of its appearance (the web `bg`, `surface` and `control` must be among them, and `platform.web.text` is checked against them) and, for link, critical and caution, against the web tint it sits on; each fill is checked by its `textOn` against the fill.
+- `contrast`: the 4.5:1 minimum, the reference surfaces (the web surfaces, the Fluent surfaces from WP8, and libadwaita surfaces from WP9), and the rule: each text color is checked against every reference surface of its appearance, Fluent surfaces included (the web `bg`, `surface` and `control` must be among them, and `platform.web.text` is checked against them) and, for link, critical and caution, against the web tint it sits on; each fill is checked by its `textOn` against the fill.
 - `tone`: which text color each Go `tone` uses.
 - `motion`: 250 ms with a cubic-bezier easing and no motion under each platform's reduce-motion setting. macOS keeps its `snappy` spring of that duration; Windows uses the easing as a `KeySpline`; GTK uses a timed animation with the nearest easing; the web uses the `cubic-bezier`.
 - `mark`: the 16-unit grid, stroke width, round line caps and joins, butt caps for the dashed plate, the miter limit (10, the macOS default), SVG path data for the two layers, the plate outline and the solid plate, the dash, the even-odd holes for paused and attention, and which parts each state uses. This replaces the hand-written geometry in `QueueBrand.swift` as the source.
@@ -99,14 +99,14 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 |---|---|---|---|---|
 | Supervisor and helpers | done (Swift; moves to `supervise`) | planned (`supervise`) | planned (`supervise`) | |
 | Lifecycle (quit, crash and force-quit stop helpers; jobs survive) | done | planned (lifeline pipe and Job Object; reopening a worker group once nothing holds its Job Object handle: deferral proposed, pending owner approval) | planned (lifeline pipe) | |
-| Status icon | done | planned (notification area) | planned (StatusNotifierItem; background mode without a host) | |
+| Status icon | done | planned (notification area; the scaffold draws the mark in the taskbar theme's color and shows the overflow hint) | planned (StatusNotifierItem; background mode without a host) | Windows scaffold: `windows/AgentQueue/Tray/`, CI launch check on `windows-2025` ([ADR 0013 spike](../adr/0013-native-desktop-app-per-platform.md#wp8-spike-the-notification-area-icon-is-raw-shell_notifyicon)) |
 | Status icon menu (Install Update, update-waiting line, quit explanation) | done | planned | planned (tray menu) | |
 | Quick panel | done | planned (flyout) | n.a.: D2 gives Linux a tray menu instead | |
 | Startup states ("Starting…", failures, Retry, Stop waiting) | done | planned | planned (tray menu or notification) | |
-| Main window shell (sidebar, inspector) | done | planned | planned | |
+| Main window shell (sidebar, inspector) | done | planned (the scaffold has the `NavigationView` with all nine pages and no inspector) | planned | Windows scaffold: `MainWindow.xaml`, launch check and screenshots in CI |
 | Keyboard shortcuts and app commands | done | planned | planned | |
 | Single instance and reopen | done | planned | planned | |
-| Queue page | done | planned (Pause of a running job: deferral proposed, pending owner approval; the shell must not offer it) | planned | |
+| Queue page | done | planned (Pause of a running job: deferral proposed, pending owner approval; the shell must not offer it; the scaffold renders Go's status and actions and offers no Pause) | planned | Windows scaffold: `QueuePage.cs`, C# contract tests on `queue.json` and `status-variants.json` |
 | Job detail and log | done | planned | planned | |
 | File reveal | done | planned | planned | |
 | Clipboard copy | done | planned | planned | |
@@ -126,7 +126,7 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Legacy LaunchAgents and pre-Go migration ([ADR 0011](../adr/0011-pre-go-installs-reinstall.md)) | done | n.a.: no earlier Windows install exists | n.a.: no earlier Linux install exists | |
 | Accessibility (screen reader, keyboard, contrast settings) | done | planned | planned | |
 | Web dashboard served by phone access | done | planned | planned | |
-| CLI (`agent-heavy`, `agent-remote`) | done | planned | planned | |
+| CLI (`agent-heavy`, `agent-remote`) | done | planned (the scaffold client parses strictly; `agent-remote` and install paths come later) | planned | Windows scaffold: `QueueClient.cs` and its tests |
 | Queue daemon | done | planned | planned | |
 | Resource monitor | done (Mach and libproc) | planned | planned (`/proc`, PSI) | |
 | Ownership and census | done | planned (PID plus creation time, named Job Objects) | planned (`/proc` identity) | |
