@@ -55,6 +55,8 @@ struct Issue {
     path: Option<String>,
     #[allow(dead_code)]
     actions: Vec<serde_json::Value>,
+    #[allow(dead_code)]
+    jobs: Option<Vec<serde_json::Value>>,
 }
 
 fn command(arguments: &[&str]) -> Command {

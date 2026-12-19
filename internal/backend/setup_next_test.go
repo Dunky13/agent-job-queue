@@ -40,6 +40,7 @@ func TestDecideSetupNext(t *testing.T) {
 		"complete with a clear preflight": {setupFacts{account: "macOS", preflight: report()}, setupNone, "", nil, 0},
 		"no record":                       {setupFacts{account: "Linux", record: fmt.Errorf("%w: %w", paths.ErrNoRecord, os.ErrNotExist)}, setupInstall, "Setting up this version for your Linux account…", nil, 0},
 		"an unusable record":              {setupFacts{account: "Linux", record: fmt.Errorf("%w: unsafe", paths.ErrNoRecord)}, setupAsk, paths.ErrNoRecord.Error() + ": unsafe", nil, 1},
+		"an unowned lock holder":          {setupFacts{account: "Linux", guard: func() error { return errors.New("An unowned queue process holds queue-daemon.lock") }}, setupAsk, "An unowned queue process holds queue-daemon.lock", nil, 1},
 		"unfinished installation":         {setupFacts{account: "macOS", incomplete: true, preflight: report()}, setupInstall, "Finishing an incomplete installation…", nil, 0},
 		"an approved repair":              {setupFacts{account: "macOS", preflight: report(cleanup(three, "Done"))}, setupFix, "Repairing: cleanup-job", &setupRepair{Action: "cleanup-job", JobID: &three}, 0},
 		"jobs still running":              {setupFacts{account: "macOS", preflight: report(installPreflightIssue{ID: "managed-jobs", Title: "Jobs are running", Detail: "d", Actions: []installRecoveryAction{{ID: "wait", Title: "Wait"}}, Jobs: []installRecoveryJob{{ID: 1, Label: "j", Status: "Running"}}})}, setupWait, "Jobs are running", nil, 0},

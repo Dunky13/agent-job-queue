@@ -641,7 +641,12 @@ impl Manager {
     fn launch(&mut self) {
         self.last_start = Some(Instant::now());
         // Setup runs before every start of `supervise`, as on the Mac: Go says when there is anything to do.
-        if let Err(text) = crate::setup::ensure(&self.settings.client, &self.settings.env) {
+        let setup = crate::setup::ensure(&self.settings.client, &self.settings.env);
+        // Setup can take a while, and Quit can arrive meanwhile: nothing launches after it.
+        if self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(text) = setup {
             self.failure = Some(text);
             self.schedule();
             return;

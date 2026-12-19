@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,5 +29,25 @@ func TestSetupGuardRefusesAnUnownedHolder(t *testing.T) {
 	err = setupGuard(state)
 	if err == nil || !strings.Contains(err.Error(), "queue-daemon.lock") {
 		t.Fatalf("an unowned holder must refuse setup naming the lock, got %v", err)
+	}
+}
+
+// A refusal is not for one try: setup next keeps asking while the holder is there, and says none once it is gone.
+func TestSetupNextKeepsRefusingWhileAnUnownedHolderExists(t *testing.T) {
+	state := t.TempDir()
+	file, err := os.OpenFile(filepath.Join(state, "queue-daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := setupFacts{account: "Linux", guard: func() error { return setupGuard(state) }}
+	for try := 1; try <= 2; try++ {
+		result, err := decideSetupNext(context.Background(), facts)
+		if err != nil || result.Action != setupAsk || len(result.Issues) != 1 || result.Issues[0].ID != "queue-holder" {
+			t.Fatalf("try %d: want a standing question, got %+v, %v", try, result, err)
+		}
+	}
+	file.Close()
+	if result, err := decideSetupNext(context.Background(), facts); err != nil || result.Action != setupNone {
+		t.Fatalf("with the holder gone, want none, got %+v, %v", result, err)
 	}
 }

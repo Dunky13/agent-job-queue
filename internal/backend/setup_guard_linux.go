@@ -9,7 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
 // installLinuxHost lists lock holders from /proc: the Linux package has no lsof to depend on.
@@ -18,6 +21,10 @@ type installLinuxHost struct{}
 // LockHolders names the processes of this user that hold path open. A process that exits while the list is
 // read, or that /proc does not show to this user, is not listed: the census refuses a hidepid mount first.
 func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, error) {
+	// A /proc that hides processes would read as no holder at all: refuse instead.
+	if err := census.RequireVisibleProc(); err != nil {
+		return nil, err
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -38,6 +45,11 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 		}
 		descriptors, err := os.ReadDir("/proc/" + process.Name() + "/fd")
 		if err != nil {
+			// A process that exited is no holder. One of ours that cannot be read could be one, so it refuses;
+			// other programs' unreadable processes (a non-dumpable ssh-agent) cannot hold our private lock.
+			if comm, readErr := os.ReadFile("/proc/" + process.Name() + "/comm"); !errors.Is(err, os.ErrNotExist) && readErr == nil && strings.HasPrefix(string(comm), "agent-") {
+				return nil, fmt.Errorf("process %d (%s) cannot be inspected: %w", pid, strings.TrimSpace(string(comm)), err)
+			}
 			continue
 		}
 		for _, descriptor := range descriptors {
@@ -54,7 +66,9 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 	return holders, nil
 }
 
-func (installLinuxHost) VerifySignature(context.Context, string) error { return nil }
+func (installLinuxHost) VerifySignature(context.Context, string) error {
+	return errors.New("signature verification is not available on Linux")
+}
 
 // setupGuard refuses setup while an unowned process holds a lifetime lock. The holders it accepts are the
 // running app's own chain, app, `agent-heavy supervise`, helper, from the packaged files, including those a

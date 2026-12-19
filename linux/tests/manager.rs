@@ -106,6 +106,16 @@ case "$1" in
 esac
 "#;
 
+/// Setup waits on two FIFOs the test owns, as the build check does: Quit can be sent while it runs.
+const BLOCKED_SETUP: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup) echo checking > "$dir/at-setup"; read go < "$dir/release-setup"; echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
+  supervise) echo launched >> "$dir/launches" ;;
+esac
+"#;
+
 /// Every stand-in is written once, before any test spawns anything: a script written while another
 /// thread forks leaks its open file into that child, and Linux then refuses to run it.
 const SCENARIOS: &[(&str, &str)] = &[
@@ -117,6 +127,7 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("slow", BLOCKED_BUILD_CHECK),
     ("setup", SETUP_THEN_LAUNCH),
     ("setup-wait", SETUP_WAITS),
+    ("setup-slow", BLOCKED_SETUP),
 ];
 
 fn scenario(name: &str) -> PathBuf {
@@ -370,4 +381,55 @@ fn a_setup_wait_is_the_failure_and_launches_nothing() {
     run.until("the wait", status("Setup is waiting: Waiting for a job"));
     assert_eq!(launches(&run.dir), 0);
     assert_eq!(run.finish(), 0);
+}
+
+#[test]
+fn quit_during_setup_launches_nothing() {
+    // A hang here must not wait for the CI timeout; the end of the test cancels the watchdog.
+    let (done, watching) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if watching.recv_timeout(Duration::from_secs(60))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("quit_during_setup_launches_nothing hung");
+            std::process::exit(2);
+        }
+    });
+    let dir = scenario("setup-slow");
+    for name in ["at-setup", "release-setup"] {
+        let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(dir.join(name));
+        // SAFETY: path is a valid C string and mkfifo only creates the file.
+        assert_eq!(
+            unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+            0,
+            "mkfifo {name}"
+        );
+    }
+    let run = manager("setup-slow", 7, "7\n", Duration::from_secs(600));
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(std::fs::File::open(dir.join("at-setup")).unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "checking");
+    assert!(run.handle.quit());
+    // Only now does setup finish: the flag, not luck, keeps the launch from happening.
+    std::io::Write::write_all(
+        &mut std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("release-setup"))
+            .unwrap(),
+        b"go\n",
+    )
+    .unwrap();
+    run.until("quit", |u| *u == Update::Stopped);
+    run.thread.join().expect("the manager thread ends cleanly");
+    assert_eq!(
+        launches(&run.dir),
+        0,
+        "a launch must not follow the setup that Quit interrupted"
+    );
+    drop(done);
 }
