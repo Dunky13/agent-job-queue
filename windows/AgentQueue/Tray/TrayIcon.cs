@@ -122,7 +122,7 @@ internal sealed class TrayIcon : IDisposable
             Add();
             return IntPtr.Zero;
         }
-        if (message == WM_TIMER && (uint)wParam == RetryTimerId)
+        if (message == WM_TIMER && wParam == (UIntPtr)RetryTimerId)
         {
             Add();
             return IntPtr.Zero;

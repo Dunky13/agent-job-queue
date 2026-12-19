@@ -45,7 +45,7 @@ public static class Program
         Application.Start(parameters =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-            new App();
+            _ = new App();
         });
     }
 }
