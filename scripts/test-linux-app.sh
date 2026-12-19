@@ -51,11 +51,20 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
     else
       pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel gtk4 libadwaita xorg-server-xvfb xorg-xauth dbus rust util-linux shadow procps-ng
     fi
+    # What the distribution installed this run, so a package update that changes behaviour is visible in the log.
+    echo "::group::Installed packages in $(. /etc/os-release; echo "$PRETTY_NAME")"
+    if command -v rpm >/dev/null; then rpm -qa --qf "%{NAME} %{VERSION}-%{RELEASE}\n" | sort
+    elif command -v dpkg-query >/dev/null; then dpkg-query -W -f="\${Package} \${Version}\n" | sort
+    else pacman -Q | sort; fi
+    echo "::endgroup::"
+    {
+      echo "rustc: $(rustc --version)"; echo "cargo: $(cargo --version)"
+      echo "bash: $(bash --version | head -1)"; echo "coreutils: $(wc --version | head -1)"
+    }
     groupadd -g "$HOST_GID" runner 2>/dev/null || true
     useradd -u "$HOST_UID" -g "$HOST_GID" -m -d /home/runner runner 2>/dev/null || true
-    mkdir -p /target/tmp
     chown -R "$HOST_UID:$HOST_GID" /cargo /target
     exec setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --init-groups env \
-      HOME=/home/runner TMPDIR=/target/tmp CARGO_HOME=/cargo CARGO_TARGET_DIR=/target AGENT_QUEUE_TEST_BIN=/heavybin AGENT_QUEUE_DENY_WARNINGS="$AGENT_QUEUE_DENY_WARNINGS" AGENT_QUEUE_REQUIRE_APP=1 CARGO_INCREMENTAL=0 \
+      HOME=/home/runner CARGO_HOME=/cargo CARGO_TARGET_DIR=/target AGENT_QUEUE_TEST_BIN=/heavybin AGENT_QUEUE_DENY_WARNINGS="$AGENT_QUEUE_DENY_WARNINGS" AGENT_QUEUE_REQUIRE_APP=1 CARGO_INCREMENTAL=0 \
       PATH=/usr/local/bin:/usr/bin:/bin bash scripts/linux-app-checks.sh
   '

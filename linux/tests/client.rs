@@ -36,7 +36,13 @@ const SCRIPTS: &[(&str, &str)] = &[
 fn controller(name: &str) -> Client {
     static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
     let dir = DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("agent-queue-client-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "agent-queue-client-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
         for (name, script) in SCRIPTS {
             let scripts = dir.join(name);
             std::fs::create_dir_all(&scripts).unwrap();
