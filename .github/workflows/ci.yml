@@ -437,6 +437,170 @@ jobs:
           manifest-path: linux/Cargo.toml
           command: check
 
+  linux-packages:
+    name: Linux packages (build and lint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The native runner is Ubuntu 24.04, so the app is built against libadwaita 1.5, the oldest supported.
+      - name: GTK 4, libadwaita and the metadata linters
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config appstream desktop-file-utils
+          pkg-config --modversion libadwaita-1
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            linux/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-linux-packages-${{ hashFiles('linux/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-packages-${{ hashFiles('linux/Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-packages-
+      - name: Build the binaries with cgo and the release app, stage the tree and the tarball
+        run: bash scripts/build-linux.sh
+      # The same payload is packaged twice, as builds N and N+1, so the install jobs can upgrade over a running app.
+      - name: Build the deb and rpm packages for builds N and N+1
+        run: |
+          . dist/linux/build.env
+          bash scripts/package-linux.sh
+          BUILD_OVERRIDE=$((BUILD + 1)) bash scripts/package-linux.sh
+      - name: Validate the desktop file and the AppStream metadata
+        run: |
+          desktop-file-validate dist/linux/tree/usr/share/applications/io.went.AgentQueue.desktop
+          appstreamcli validate --no-net --pedantic dist/linux/tree/usr/share/metainfo/io.went.AgentQueue.metainfo.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages
+          path: |
+            dist/linux/packages
+            dist/linux/packages-next
+            dist/linux/*.tar.gz
+            dist/linux/build.env
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save the Cargo cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            linux/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  linux-package-tests:
+    name: Linux package (${{ matrix.distro.name }})
+    needs: linux-packages
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pinned by digest so the userland under test changes only by review. Bump with each Ubuntu and Fedora release;
+        # Arch rolls on its own inside the container, the digest pins only its base. EL10 is best effort (ADR 0016) but required here.
+        distro:
+          - name: ubuntu:24.04
+            image: ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+          - name: ubuntu:26.04
+            image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+          - name: debian:13
+            image: debian:13@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
+          - name: fedora:45
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+          - name: archlinux
+            image: archlinux:latest@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
+          - name: almalinux:10
+            image: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: dist/linux
+      # A registry stall must fail fast and by name instead of burning the job timeout.
+      - name: Pull ${{ matrix.distro.name }}
+        env:
+          IMAGE: ${{ matrix.distro.image }}
+        run: |
+          for attempt in 1 2 3; do
+            echo "Pulling $IMAGE (attempt $attempt of 3)"
+            if timeout 180 docker pull "$IMAGE"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - name: Install, launch, upgrade and remove on ${{ matrix.distro.name }}
+        run: bash scripts/test-linux-package.sh '${{ matrix.distro.image }}' dist/linux
+      # The generated AUR files come from the Arch job; they are never pushed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.distro.name == 'archlinux'
+        with:
+          name: aur-agent-queue-bin
+          path: dist/linux/aur
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-repo-tests:
+    name: Linux repository keys (${{ matrix.distro.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        distro:
+          - name: ubuntu:24.04
+            image: ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+          - name: ubuntu:26.04
+            image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+          - name: debian:13
+            image: debian:13@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
+          - name: fedora:45
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+          - name: almalinux:10
+            image: almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The repositories are generated exactly as delivery does, on Ubuntu, from throwaway keys made here.
+      - name: Repository tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends apt-utils createrepo-c rpm gnupg
+      - name: Pull ${{ matrix.distro.name }}
+        env:
+          IMAGE: ${{ matrix.distro.image }}
+        run: |
+          for attempt in 1 2 3; do
+            echo "Pulling $IMAGE (attempt $attempt of 3)"
+            if timeout 180 docker pull "$IMAGE"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - name: Refuse bad and missing signatures on ${{ matrix.distro.name }}
+        run: bash scripts/test-linux-repo.sh '${{ matrix.distro.image }}'
+
   windows-tests:
     name: Windows tests (${{ matrix.os }}, ${{ matrix.scope }})
     strategy:
@@ -843,7 +1007,7 @@ jobs:
 
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, windows-tests, windows-app-tests, windows-app, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
