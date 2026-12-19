@@ -63,12 +63,15 @@ struct BehaviorTests {
         try checkFlowLayout(check)
         let fixture = QueueFixture(arguments: CommandLine.arguments)
         let coordinator = fixture.coordinator()
+        // Switching the real Dock icon on and off in a test process often left a stale Dock tile behind after it exited.
+        var requestedPolicy = NSApplication.ActivationPolicy.accessory
+        coordinator.setActivationPolicy = { requestedPolicy = $0 }
         let store = coordinator.store
         guard fixture.loadError == nil, let queued = store.waiting.first, let original = store.snapshot else {
             throw ClientError.message("Native behavior tests require --fixture JSONFILE with a waiting job.")
         }
         try await checkFinishedRowsRedraw(coordinator.routes, original, check)
-        try checkMainWindowActivation(coordinator, check)
+        try checkMainWindowActivation(coordinator, { requestedPolicy }, check)
         try await checkPageTitles(coordinator, check)
         // Its own fixture, so its recorded changes stay out of the queue checks below.
         let settingsFixture = QueueFixture(arguments: CommandLine.arguments)
@@ -481,20 +484,19 @@ func checkJobStates(_ check: (Bool, String) throws -> Void) throws {
 }
 
 // The policy switch alone neither activates the app nor shows the window; the coordinator does all three.
-@MainActor func checkMainWindowActivation(_ coordinator: WindowCoordinator, _ check: (Bool, String) throws -> Void) throws {
-    let application = NSApplication.shared
-    application.setActivationPolicy(.accessory)
+@MainActor func checkMainWindowActivation(_ coordinator: WindowCoordinator, _ requestedPolicy: () -> NSApplication.ActivationPolicy,
+                                          _ check: (Bool, String) throws -> Void) throws {
     coordinator.show(.system)
     let window = coordinator.mainWindow
-    try check(application.activationPolicy() == .regular && window?.isVisible == true && coordinator.shell.destination == .system,
+    try check(requestedPolicy() == .regular && window?.isVisible == true && coordinator.shell.destination == .system,
               "Opening the main window adds the Dock icon and shows the requested section")
     window?.close()
-    try check(application.activationPolicy() == .accessory && window?.isVisible == false,
+    try check(requestedPolicy() == .accessory && window?.isVisible == false,
               "Closing the main window removes the Dock icon")
     guard let job = coordinator.store.snapshot?.jobs.first else { throw ClientError.message("Activation check needs a fixture job") }
     coordinator.showJob(job)
     try check(coordinator.mainWindow === window && window?.isVisible == true && coordinator.shell.destination == .queue
-              && coordinator.navigation.selected?.id == job.id && application.activationPolicy() == .regular,
+              && coordinator.navigation.selected?.id == job.id && requestedPolicy() == .regular,
               "A panel row reopens the same window at that job's detail")
     window?.close()
     coordinator.navigation.back()
