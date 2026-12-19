@@ -163,7 +163,9 @@ func setPrivateUmask() {
 // usage, so the peak is 0, which the resource learning reads as unmeasured and fills from its sampled peaks.
 // shortcut: no peak memory at exit, replace with a handle-based GetProcessMemoryInfo read before the process is reaped.
 func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {
-	ticks := func(t syscall.Filetime) float64 { return float64(uint64(t.HighDateTime)<<32|uint64(t.LowDateTime)) / 1e7 }
+	ticks := func(t syscall.Filetime) float64 {
+		return float64(uint64(t.HighDateTime)<<32|uint64(t.LowDateTime)) / 1e7
+	}
 	return ticks(usage.KernelTime) + ticks(usage.UserTime), 0, nil
 }
 
