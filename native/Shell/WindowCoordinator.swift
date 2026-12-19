@@ -180,6 +180,8 @@ enum AppDestination: String, CaseIterable, Identifiable {
     let shell = AppShellModel()
     private(set) var mainWindow: NSWindow?
     var menuBarController: QueueMenuBarController?
+    /// Adds or removes the Dock icon. BehaviorTests records the request instead of switching the real Dock.
+    var setActivationPolicy: @MainActor (NSApplication.ActivationPolicy) -> Void = { _ = NSApp.setActivationPolicy($0) }
     private let backend: QueueBackend
     private let pollSleep: PollSleep
     private lazy var phoneSurface = DestinationSurface(shell: shell, destination: .phoneAccess)
@@ -272,7 +274,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         window.title = shell.destination.title
         // The Dock icon and Command-Tab entry exist only while the window is open. Switching the policy
         // neither activates the app nor brings the window forward, so both follow explicitly.
-        NSApp.setActivationPolicy(.regular)
+        setActivationPolicy(.regular)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         if let profileID {
@@ -334,7 +336,7 @@ enum AppDestination: String, CaseIterable, Identifiable {
         if closing === mainWindow { navigation.decline() }
         guard closing.styleMask.contains(.titled),
               !NSApp.windows.contains(where: { $0 !== closing && $0.isVisible && $0.styleMask.contains(.titled) }) else { return }
-        NSApp.setActivationPolicy(.accessory)
+        setActivationPolicy(.accessory)
     }
 
     private func makeMainWindow() -> NSWindow {
