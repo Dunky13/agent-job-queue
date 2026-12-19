@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -56,8 +55,7 @@ func inProcessGroup(pgid int) bool {
 	if err != nil {
 		return false
 	}
-	below, err := winproc.Descendants(pgid, birth)
-	return err == nil && slices.Contains(below, self)
+	return winproc.BelowWorker(self, pgid, birth)
 }
 
 // platformCensus lists every process; see winproc.Listing for what a Windows row says.

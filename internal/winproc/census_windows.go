@@ -122,6 +122,55 @@ func Descendants(pid int, birth string) ([]int, error) {
 	return survivors(table, pid, recorded, impostor, processBirth), nil
 }
 
+// BelowWorker reports whether pid is a live descendant of the worker root with the recorded birth, by a chain of parent
+// PIDs that each name a live process created no later than its child, ending at a root with exactly that birth. It
+// refuses whatever it cannot read, unlike Descendants, which counts an unreadable process: a yes lets a command run inline
+// in the worker's slot, so a stale or reused parent PID must never satisfy it.
+func BelowWorker(pid, root int, birth string) bool {
+	recorded, err := BirthNanos(birth)
+	if err != nil {
+		return false
+	}
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(snapshot)
+	parents := map[int]int{}
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		parents[int(entry.ProcessID)] = int(entry.ParentProcessID)
+	}
+	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+		return false
+	}
+	return chainReaches(parents, pid, root, recorded, processBirth)
+}
+
+// chainReaches follows the parent PIDs from pid up to root. Every process on the way must be readable and alive, no
+// younger than its child, and root must have the recorded birth.
+func chainReaches(parents map[int]int, pid, root int, recorded uint64, birthOf func(int) (uint64, bool, bool)) bool {
+	born, gone, unknown := birthOf(pid)
+	if gone || unknown || pid == root {
+		return false
+	}
+	for depth := 0; depth < 256; depth++ {
+		parent, known := parents[pid]
+		if !known {
+			return false
+		}
+		parentBorn, gone, unknown := birthOf(parent)
+		if gone || unknown || parentBorn > born {
+			return false
+		}
+		if parent == root {
+			return parentBorn == recorded
+		}
+		pid, born = parent, parentBorn
+	}
+	return false
+}
+
 // processBirth is a process's creation time in nanoseconds: gone when it has exited, unknown when it cannot be read.
 func processBirth(pid int) (nanos uint64, gone, unknown bool) {
 	process, err := OpenProcess(pid, 0)
