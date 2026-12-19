@@ -124,3 +124,5 @@ try {
 } finally {
   Stop-Everything
 }
+# A native command's exit status (the diagnostics ask a stopped daemon for its status) must not become the step's.
+exit 0
