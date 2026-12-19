@@ -1,0 +1,51 @@
+# One description for the deb and the rpm (ADR 0016). The staged tree is the single source of the
+# files: scripts/build-linux.sh lays it out with the modes it must have, and the release tarball the AUR
+# package installs is the same tree. nFPM runs in the directory that holds it (scripts/package-linux.sh). There are no maintainer scripts: dpkg and rpm file triggers owned by
+# the icon, desktop and AppStream tooling react to the files, and the package never touches a user's session.
+name: agent-queue
+arch: ${PACKAGE_ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+release: ${PACKAGE_BUILD}
+section: utils
+priority: optional
+maintainer: Agent Queue <Dunky13@users.noreply.github.com>
+description: |-
+  Run heavy commands one at a time, or as many as fit.
+  The Agent Queue desktop app with the agent-heavy and agent-remote command line tools.
+vendor: Agent Queue
+homepage: https://dunky13.github.io/agent-job-queue/
+license: MIT
+contents:
+  - src: ./tree
+    dst: /
+    type: tree
+  # The licenses sit where each format expects them: Debian policy's copyright file, and the rpm's %license files.
+  - src: ./licenses/usr/share/licenses/agent-queue/LICENSE
+    dst: /usr/share/doc/agent-queue/copyright
+    packager: deb
+  - src: ./licenses/usr/share/licenses/agent-queue/THIRD-PARTY-NOTICES.md
+    dst: /usr/share/doc/agent-queue/THIRD-PARTY-NOTICES.md
+    packager: deb
+  # The rpm owns the directory, so removing the package removes it too.
+  - dst: /usr/share/licenses/agent-queue
+    type: dir
+    packager: rpm
+  - src: ./licenses/usr/share/licenses/agent-queue/LICENSE
+    dst: /usr/share/licenses/agent-queue/LICENSE
+    type: license
+    packager: rpm
+  - src: ./licenses/usr/share/licenses/agent-queue/THIRD-PARTY-NOTICES.md
+    dst: /usr/share/licenses/agent-queue/THIRD-PARTY-NOTICES.md
+    type: license
+    packager: rpm
+# The floors are the minimums ADR 0013 sets: GTK 4.14 and libadwaita 1.5 (Ubuntu 24.04).
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1 (>= 4.14)
+      - libadwaita-1-0 (>= 1.5)
+  rpm:
+    depends:
+      - gtk4 >= 4.14
+      - libadwaita >= 1.5

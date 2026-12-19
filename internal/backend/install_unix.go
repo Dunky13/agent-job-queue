@@ -46,6 +46,8 @@ type installer struct {
 	controller       installController
 	privateLifecycle bool
 	notice           func(string)
+	// linuxChain checks lock holders against the Linux package chain (ADR 0016) instead of an app bundle's.
+	linuxChain bool
 }
 
 // announce reports an informational line that never changes setup's outcome.

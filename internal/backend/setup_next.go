@@ -16,6 +16,11 @@ import (
 )
 
 // setupNextVersion is the schema of `setup next --json`.
+// setupRefusal is a guard's refusal that has its own title for the operator.
+type setupRefusal struct{ title, detail string }
+
+func (e *setupRefusal) Error() string { return e.detail }
+
 const setupNextVersion = 1
 
 // What the shell does now (ADR 0014, decision 6). The shell keeps only presentation state: which step it
@@ -49,6 +54,9 @@ type setupFacts struct {
 	incomplete bool
 	// preflight is the existing preflight report, or nil where there is no preflight.
 	preflight func(context.Context) installPreflightReport
+	// guard is the read-only check that no process outside the app's chain holds a lifetime lock (Linux), or nil.
+	// It runs on every question, so a refusal lasts until the holder is gone, not for one try.
+	guard func() error
 	// account names the account kind in the install reason.
 	account string
 }
@@ -67,7 +75,20 @@ func decideSetupNext(ctx context.Context, f setupFacts) (setupNextResult, error)
 	case f.incomplete:
 		result.Action, result.Reason = setupInstall, "Finishing an incomplete installation…"
 		return result, nil
-	case f.preflight == nil:
+	}
+	if f.guard != nil {
+		if err := f.guard(); err != nil {
+			result.Action, result.Reason = setupAsk, err.Error()
+			title := "Review the running queue process"
+			var refusal *setupRefusal
+			if errors.As(err, &refusal) {
+				title = refusal.title
+			}
+			result.Issues = []installPreflightIssue{{ID: "queue-holder", Title: title, Detail: err.Error(), Actions: []installRecoveryAction{}}}
+			return result, nil
+		}
+	}
+	if f.preflight == nil {
 		return result, nil
 	}
 	report := f.preflight(ctx)
@@ -108,6 +129,15 @@ func setupNext(args []string) int {
 	if err == nil {
 		_, statErr := os.Lstat(filepath.Join(location.Data, "install-in-progress.json"))
 		facts.incomplete = statErr == nil
+		if runtime.GOOS == "linux" {
+			facts.guard = func() error {
+				state, err := paths.StateOr(location.State)
+				if err != nil {
+					return err
+				}
+				return setupGuard(state)
+			}
+		}
 	}
 	if wanted == 4 {
 		options := installOptions{app: args[3]}

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 const EXIT_THEN_STAY: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
+  setup) echo '{"schemaVersion":1,"action":"none"}' ;;
   version) cat "$dir/build" ;;
   supervise)
     count=$(wc -l < "$dir/launches" 2>/dev/null || echo 0)
@@ -35,6 +36,7 @@ esac
 const UPDATE_DURING_THE_FIRST_RUN: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
+  setup) echo '{"schemaVersion":1,"action":"none"}' ;;
   version) cat "$dir/build" ;;
   supervise)
     count=$(wc -l < "$dir/launches" 2>/dev/null || echo 0)
@@ -54,6 +56,7 @@ esac
 const ALWAYS_EXITS: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
+  setup) echo '{"schemaVersion":1,"action":"none"}' ;;
   version) cat "$dir/build" ;;
   supervise)
     echo launched >> "$dir/launches"
@@ -67,7 +70,48 @@ esac
 const BLOCKED_BUILD_CHECK: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
+  setup) echo '{"schemaVersion":1,"action":"none"}' ;;
   version) echo checking > "$dir/at-check"; read go < "$dir/release"; cat "$dir/build" ;;
+  supervise) echo launched >> "$dir/launches" ;;
+esac
+"#;
+
+/// Setup first says `install`, which `setup` completes; only then does `supervise` start.
+const SETUP_THEN_LAUNCH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup)
+    if [ "$2" = next ]; then
+      if [ -e "$dir/done" ]; then echo '{"schemaVersion":1,"action":"none"}'; else echo '{"schemaVersion":1,"action":"install","reason":"Setting up"}'; fi
+    else
+      echo setup >> "$dir/steps"; touch "$dir/done"
+    fi ;;
+  version) cat "$dir/build" ;;
+  supervise)
+    echo launched >> "$dir/launches"
+    echo '{"type":"startup","state":"starting"}'
+    echo '{"type":"startup","state":"ready"}'
+    cat > /dev/null
+    ;;
+esac
+"#;
+
+/// Setup says a job must finish first: nothing launches, and the reason is the failure shown.
+const SETUP_WAITS: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup) echo '{"schemaVersion":1,"action":"wait","reason":"Waiting for a job"}' ;;
+  version) cat "$dir/build" ;;
+  supervise) echo launched >> "$dir/launches" ;;
+esac
+"#;
+
+/// Setup waits on two FIFOs the test owns, as the build check does: Quit can be sent while it runs.
+const BLOCKED_SETUP: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+  setup) echo checking > "$dir/at-setup"; read go < "$dir/release-setup"; echo '{"schemaVersion":1,"action":"none"}' ;;
+  version) cat "$dir/build" ;;
   supervise) echo launched >> "$dir/launches" ;;
 esac
 "#;
@@ -81,6 +125,9 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("quit", EXIT_THEN_STAY),
     ("pending", ALWAYS_EXITS),
     ("slow", BLOCKED_BUILD_CHECK),
+    ("setup", SETUP_THEN_LAUNCH),
+    ("setup-wait", SETUP_WAITS),
+    ("setup-slow", BLOCKED_SETUP),
 ];
 
 fn scenario(name: &str) -> PathBuf {
@@ -322,6 +369,76 @@ fn quit_during_the_build_check_launches_nothing() {
         launches(&run.dir),
         0,
         "a launch must not follow the check that Quit interrupted"
+    );
+    drop(done);
+}
+
+#[test]
+fn setup_runs_before_supervise_when_go_says_install() {
+    let run = manager("setup", 7, "7\n", Duration::from_secs(600));
+    run.ready("the launch after setup");
+    assert_eq!(
+        std::fs::read_to_string(run.dir.join("steps")).unwrap(),
+        "setup\n"
+    );
+    assert_eq!(run.finish(), 1);
+}
+
+#[test]
+fn a_setup_wait_is_the_failure_and_launches_nothing() {
+    let run = manager("setup-wait", 7, "7\n", Duration::from_secs(600));
+    run.until("the wait", status("Setup is waiting: Waiting for a job"));
+    assert_eq!(launches(&run.dir), 0);
+    assert_eq!(run.finish(), 0);
+}
+
+#[test]
+fn quit_during_setup_launches_nothing() {
+    // A hang here must not wait for the CI timeout; the end of the test cancels the watchdog.
+    let (done, watching) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if watching.recv_timeout(Duration::from_secs(60))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("quit_during_setup_launches_nothing hung");
+            std::process::exit(2);
+        }
+    });
+    let dir = scenario("setup-slow");
+    for name in ["at-setup", "release-setup"] {
+        let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(dir.join(name));
+        // SAFETY: path is a valid C string and mkfifo only creates the file.
+        assert_eq!(
+            unsafe { libc::mkfifo(path.as_ptr(), 0o600) },
+            0,
+            "mkfifo {name}"
+        );
+    }
+    let run = manager("setup-slow", 7, "7\n", Duration::from_secs(600));
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(std::fs::File::open(dir.join("at-setup")).unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "checking");
+    assert!(run.handle.quit());
+    // Only now does setup finish: the flag, not luck, keeps the launch from happening.
+    std::io::Write::write_all(
+        &mut std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("release-setup"))
+            .unwrap(),
+        b"go\n",
+    )
+    .unwrap();
+    run.until("quit", |u| *u == Update::Stopped);
+    run.thread.join().expect("the manager thread ends cleanly");
+    assert_eq!(
+        launches(&run.dir),
+        0,
+        "a launch must not follow the setup that Quit interrupted"
     );
     drop(done);
 }
