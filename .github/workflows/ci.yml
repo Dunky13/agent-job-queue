@@ -343,6 +343,100 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  linux-app:
+    name: Linux app (${{ matrix.distro.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # native is Ubuntu 24.04 with libadwaita 1.5, the minimum; the others are containers, pinned by digest
+        # so the userland under test changes only by review (bump with each Fedora release; Arch rolls on
+        # its own inside the container, the digest pins only its base).
+        distro:
+          - name: native
+            image: native
+          - name: debian:13
+            image: debian:13@sha256:a6a49c76a9f57125e5351d1fabd20e68b6ee5a0d4a2346dc95e793f240f081c9
+          - name: fedora:45
+            image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+          - name: archlinux
+            image: archlinux:latest@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go backend test binary the app is tested against is built here.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Containers install their own packages; only the native job needs them on the runner.
+      - name: GTK 4, libadwaita and a virtual display
+        env:
+          IMAGE: ${{ matrix.distro.image }}
+        run: |
+          if [ "$IMAGE" = native ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb xauth dbus procps
+          fi
+      # Only main pushes save, and each job keeps exactly what it compiled.
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            .linux-app-cache
+            linux/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-linux-app-${{ matrix.distro.name }}-${{ hashFiles('linux/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-app-${{ matrix.distro.name }}-${{ hashFiles('linux/Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ runner.arch }}-linux-app-${{ matrix.distro.name }}-
+      # A registry stall must fail fast and by name instead of burning the job timeout.
+      - name: Pull ${{ matrix.distro.name }}
+        env:
+          IMAGE: ${{ matrix.distro.image }}
+        run: |
+          if [ "$IMAGE" != native ]; then
+            for attempt in 1 2 3; do
+              echo "Pulling $IMAGE (attempt $attempt of 3)"
+              if timeout 180 docker pull "$IMAGE"; then
+                exit 0
+              fi
+              sleep 10
+            done
+            exit 1
+          fi
+      - name: Format, lint and test the app, and run the real-app acceptance tests, on ${{ matrix.distro.name }}
+        run: bash scripts/test-linux-app.sh '${{ matrix.distro.image }}'
+      - name: Save the Cargo cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/go-build
+            ~/go/pkg/mod
+            .linux-app-cache
+            linux/target
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  linux-app-deny:
+    name: Linux app dependencies (cargo deny)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Advisories, licenses, bans and sources for the Rust app, by linux/deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: linux/Cargo.toml
+          command: check
+
   windows-tests:
     name: Windows tests (${{ matrix.os }}, ${{ matrix.scope }})
     strategy:
@@ -805,7 +899,7 @@ jobs:
 
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, windows-tests, windows-app-tests, windows-app, windows-app-supervise, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

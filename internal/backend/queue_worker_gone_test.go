@@ -182,7 +182,7 @@ func TestServingTickVerifiesAdoptedRowsOutsideTheLock(t *testing.T) {
 	if row, err := s.job(0); err != nil || row.phase != "running" {
 		t.Fatalf("a row without a verdict must stay running: %v %v", row.phase, err)
 	}
-	d.rowVerdicts = d.verifyRows()
+	d.rowVerdicts, _ = d.verifyRows()
 	corruptedTick(t, d)
 	if row, err := s.job(0); err != nil || row.phase == "running" {
 		t.Fatalf("a worker whose group is gone must be settled: %v %v", row.phase, err)
