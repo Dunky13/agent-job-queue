@@ -69,6 +69,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     $result = Get-Content -Raw $report | ConvertFrom-Json
     Assert-That ($result.startup -eq 'Ready') "the helpers did not come up: $($result.startup) '$($result.startupMessage)'. Status lines: $($result.statusLines -join ' | ')"
     Assert-That ($result.superviseProcessId -gt 0) 'the app reports no supervise process.'
+    Assert-That (-not $result.errorBarOpen) 'the Queue page shows an error once the helpers are Ready.'
     Assert-That ([bool]$result.superviseConfined) 'supervise is not in the app''s kill-on-close job, so only the lifeline guards it.'
     Assert-That ([string]::IsNullOrEmpty($result.startupBar)) "the window still shows a startup bar: '$($result.startupBar)'."
     $queue = $result.helpers.queue
@@ -101,7 +102,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
       # A quit that crashed would also end the helpers (the job closes) and leave the job running, so the end is checked:
       # a clean exit, no crash log, and the way supervise ended, which the app recorded with the helpers it saw at that moment.
       Assert-That ($app.ExitCode -eq 0) "the app quit with exit code $($app.ExitCode), not 0."
-      Assert-That (-not (Test-Path $crashLog)) "the app wrote a crash log: $(Get-Content -Raw $crashLog)"
+      if (Test-Path $crashLog) { Assert-That $false "the app wrote a crash log: $(Get-Content -Raw $crashLog)" }
       Assert-That (Test-Path "$report.quit") 'the app recorded no quit.'
       $quit = Get-Content -Raw "$report.quit" | ConvertFrom-Json
       Assert-That ($quit.Path -eq $ExpectedPath) "supervise ended '$($quit.Path)', expected '$ExpectedPath'."

@@ -17,6 +17,7 @@ public partial class App : Application, IDisposable
     private QueueMonitor? monitor;
     private HelperSupervisor? supervisor;
     private bool disposed;
+    private bool monitorStarted;
 
     public App()
     {
@@ -75,7 +76,9 @@ public partial class App : Application, IDisposable
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
             Fault.Run(() => supervisor.StartAsync());
         }
-        monitor.Start();
+        // With helpers to supervise, the first read waits for supervise to report Ready or Failed: before that no daemon
+        // answers, and the read would only show a "Cannot load the queue" error under the Starting bar.
+        if (supervisor is null) StartMonitor();
 #if TEST_HOOKS
         // A recorded startup state for the screenshots: the same bar and menu line the real states show, with no helpers.
         if (options.StartupFixture is { } recorded) ShowRecordedStartup(recorded);
@@ -147,7 +150,16 @@ public partial class App : Application, IDisposable
         var failed = helpers.Startup == Startup.Failed;
         tray.SetStartup(helpers.Startup is Startup.Starting or Startup.Failed ? helpers.Message : "", failed);
         window?.ShowStartup(helpers.Startup, helpers.Message, helpers.RetryAsync);
+        if (helpers.Startup is Startup.Ready or Startup.Failed) StartMonitor();
         OnQueueChanged();
+    }
+
+    // Failed starts it too: an orphan daemon may still answer, and the error then says why the queue is unreachable.
+    private void StartMonitor()
+    {
+        if (monitorStarted || monitor is null) return;
+        monitorStarted = true;
+        monitor.Start();
     }
 
     // The tooltip and the mark come from Go's words: the queue's mark, status word and count line.
