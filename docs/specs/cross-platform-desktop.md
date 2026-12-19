@@ -97,8 +97,8 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 
 | Feature | macOS | Windows | Linux | Evidence |
 |---|---|---|---|---|
-| Supervisor and helpers | done (`supervise`; the app is its client) | planned (`supervise` is in Go; its helper launch waits for WP4b part 2) | planned (`supervise`, done in Go and tested with a test parent) | |
-| Lifecycle (quit, crash and force-quit stop helpers; jobs survive) | done (lifeline pipe) | planned (lifeline pipe and Job Object) | planned (lifeline pipe; tested with a SIGKILLed test parent) | |
+| Supervisor and helpers | done (`supervise`; the app is its client, with the startup failure and Retry in the status item menu) | planned (`supervise` is in Go; its helper launch waits for WP4b part 2) | planned (`supervise`, done in Go and tested with a test parent) | |
+| Lifecycle (quit, crash and force-quit stop helpers; jobs survive) | done in tests (lifeline pipe; a real-app force quit is pending: it needs a machine with no other Agent Queue running) | planned (lifeline pipe and Job Object) | planned (lifeline pipe; tested with a SIGKILLed test parent) | |
 | Status icon | done | planned (notification area) | planned (StatusNotifierItem; background mode without a host) | |
 | Status icon menu (Install Update, update-waiting line, quit explanation) | done | planned | planned (tray menu) | |
 | Quick panel | done | planned (flyout) | n.a.: D2 gives Linux a tray menu instead | |

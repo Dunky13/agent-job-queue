@@ -34,4 +34,4 @@
 - The Windows holder check and `.old-*` waiting are decided in the ADR; WP12 tests them with the installer.
 - The Rust and C# apps embed their own build and compare it with `version --build` (WP8, WP9).
 - The setup decision for macOS still validates the app bundle and its files in Swift (`QueueBootstrapEnvironment.inspect`); `setup next` takes over the preflight half only.
-- A real-app run (the signed bundle quitting and being SIGKILLed on a clean user account) is not part of this change's evidence.
+- A real-app run (the built bundle force quit, every helper gone, a queue job still running) is pending. It was not run on the development Mac because a live Agent Queue.app there owns the same bundle identifier, launchd and Service Management names and the queue the work itself runs on; it needs a separate user account or a VM. The Linux holder chain has a constructor (`installLinuxChain`) and tests; the Linux app (WP9) names its own executable and wires it.
