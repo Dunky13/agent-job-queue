@@ -27,6 +27,10 @@ contents:
   - src: ./licenses/usr/share/licenses/agent-queue/THIRD-PARTY-NOTICES.md
     dst: /usr/share/doc/agent-queue/THIRD-PARTY-NOTICES.md
     packager: deb
+  # The rpm owns the directory, so removing the package removes it too.
+  - dst: /usr/share/licenses/agent-queue
+    type: dir
+    packager: rpm
   - src: ./licenses/usr/share/licenses/agent-queue/LICENSE
     dst: /usr/share/licenses/agent-queue/LICENSE
     type: license
