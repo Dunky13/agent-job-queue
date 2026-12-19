@@ -158,7 +158,11 @@ func (s *ProfileStore) connection(write bool, fn func(profileSQL) error) error {
 	if write {
 		mode = "rw"
 	}
-	u := url.URL{Scheme: "file", Path: s.path}
+	uriPath, e := sqlitePath(s.path)
+	if e != nil {
+		return fmt.Errorf("Cannot safely access resource history: %w", e)
+	}
+	u := url.URL{Scheme: "file", Path: uriPath}
 	query := u.Query()
 	query.Set("mode", mode)
 	query.Add("_pragma", "busy_timeout(250)")

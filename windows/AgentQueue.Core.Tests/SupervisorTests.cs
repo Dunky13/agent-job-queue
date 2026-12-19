@@ -219,6 +219,43 @@ public sealed class SupervisorTests
         Assert.True(stubborn.Killed);
     }
 
+    // A queue job's worker inherited supervise's output pipe and left its job: the pipe stays open after supervise ends.
+    private sealed class OpenPipeSession : ISuperviseSession
+    {
+        private readonly TaskCompletionSource<int> exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Disposals { get; private set; }
+        public TextReader Output { get; } = new NeverEndingReader();
+        public int ProcessId => 300;
+        public bool Confined => true;
+        public Task<int> Exited => exited.Task;
+        public Task SendAsync(string line)
+        {
+            if (line == SuperviseProtocol.Command.Stop) exited.TrySetResult(0); // supervise stops; the pipe stays open
+            return Task.CompletedTask;
+        }
+        public void Kill() => exited.TrySetResult(-1);
+        public ValueTask DisposeAsync()
+        {
+            Disposals++;
+            return ValueTask.CompletedTask;
+        }
+
+        private sealed class NeverEndingReader : TextReader
+        {
+            public override Task<string?> ReadLineAsync() => new TaskCompletionSource<string?>().Task;
+        }
+    }
+
+    [Fact]
+    public async Task AStopFinishesEvenWhenASurvivingWorkerKeepsTheStatusPipeOpen()
+    {
+        var session = new OpenPipeSession();
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new SingleLauncher(session), new BuildRunner("7\n"), exitDrain: TimeSpan.FromMilliseconds(50));
+        await supervisor.StartAsync();
+        await supervisor.StopAsync().WaitAsync(TimeSpan.FromSeconds(10)); // would hang on the open pipe without the bounded drain
+        await Eventually(() => session.Disposals == 1 ? session : null);
+    }
+
     private sealed class SingleLauncher(ISuperviseSession session) : ISuperviseLauncher
     {
         public ISuperviseSession Launch(string executable) => session;

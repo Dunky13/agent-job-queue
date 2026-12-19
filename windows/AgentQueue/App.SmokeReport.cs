@@ -42,7 +42,8 @@ public partial class App
                 Fault.Run(() => QuitAsync(options.QuitGraceMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null));
                 return;
             }
-            if (monitor.IsReading || (!monitor.HasOutcome && options.StartupFixture is null)) return;
+            // A recorded startup state has no queue answering behind it, so it does not wait for a read.
+            if (options.StartupFixture is null && (monitor.IsReading || !monitor.HasOutcome)) return;
             if (options.Revisit && !revisited)
             {
                 revisited = true;

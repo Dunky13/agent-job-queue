@@ -50,9 +50,17 @@ public sealed class HelperSupervisor : IAsyncDisposable
     public static readonly TimeSpan GracefulStop = TimeSpan.FromSeconds(12); // supervise forces helpers after 8 s and gives up 2 s later
     public static readonly TimeSpan Throttle = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long the status channel is read after <c>supervise</c> has exited. A queue job's worker left supervise's job on
+    /// purpose but inherited its output pipe, so the pipe may never close while the job runs; what it still holds is read,
+    /// and the rest is given up (the Mac bounds this the same way).
+    /// </summary>
+    public static readonly TimeSpan ExitDrain = TimeSpan.FromSeconds(2);
+
     private const string Unreadable = "The build of the helpers on disk cannot be read, so they were not started. Trying again.";
     private const string Restarting = "Agent Queue's helpers stopped unexpectedly. Restarting them.";
 
+    private readonly TimeSpan exitDrain;
     private readonly string installDirectory;
     private readonly int ownBuild;
     private readonly ISuperviseLauncher launcher;
@@ -70,8 +78,9 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private Task? stop;
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
-        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null)
     {
+        this.exitDrain = exitDrain ?? ExitDrain;
         this.installDirectory = installDirectory;
         this.ownBuild = ownBuild;
         this.launcher = launcher;
@@ -288,10 +297,14 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private async Task ReadAsync(ISuperviseSession reading)
     {
         string? unreadable = null;
+        var drained = reading.Exited.ContinueWith(_ => Task.Delay(exitDrain), TaskScheduler.Default).Unwrap();
         try
         {
-            while (await reading.Output.ReadLineAsync().ConfigureAwait(false) is { } text)
+            while (true)
             {
+                var next = reading.Output.ReadLineAsync();
+                if (await Task.WhenAny(next, drained).ConfigureAwait(false) != next) break; // supervise ended and its pipe stayed open
+                if (await next.ConfigureAwait(false) is not { } text) break;
                 if (text.Length == 0) continue;
                 unreadable ??= Apply(text);
                 if (unreadable is not null)
