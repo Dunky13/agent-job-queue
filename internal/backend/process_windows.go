@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -32,19 +33,31 @@ const (
 
 func processGroup() int { return os.Getpid() }
 
-// inProcessGroup reports whether this process runs in the worker's Job Object, which a child inherits whatever its own
-// process id is; an unreadable group is not this one.
+// inProcessGroup reports whether this process runs in the worker pgid: in its Job Object, which a child inherits whatever
+// its own process id is, or below the worker through live parents, which covers an msys or Cygwin command that broke
+// away from the Job Object (a process the lookups cannot read is not this group).
 func inProcessGroup(pgid int) bool {
 	members, err := ProcessGroupMembers(pgid)
 	if err != nil {
 		return false
 	}
+	self := os.Getpid()
 	for _, member := range members {
-		if pid, ok := integer(member["pid"]); ok && pid == os.Getpid() {
+		if pid, ok := integer(member["pid"]); ok && pid == self {
 			return true
 		}
 	}
-	return false
+	leader, err := winproc.OpenProcess(pgid, 0)
+	if err != nil {
+		return false
+	}
+	defer leader.Close()
+	birth, err := leader.Birth()
+	if err != nil {
+		return false
+	}
+	below, err := winproc.Descendants(pgid, birth)
+	return err == nil && slices.Contains(below, self)
 }
 
 // platformCensus lists every process; see winproc.Listing for what a Windows row says.

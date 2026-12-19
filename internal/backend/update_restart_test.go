@@ -144,6 +144,12 @@ func restartFixture(t *testing.T, build int) *daemonFixture {
 	home := filepath.Join(f.root, "home")
 	f.environment = append(slices.DeleteFunc(slices.Clone(f.environment), func(s string) bool { return strings.HasPrefix(s, "HOME=") }), "HOME="+home, "USERPROFILE="+home)
 	restartBuildInfo(t, home, build)
+	// The daemon records its paths under the home it is given, so the directories it expects are there.
+	for _, dir := range []string{".local/state/agent-heavy", ".config/agent-heavy"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	queueRestartFixture(t, f)
 	return f
 }

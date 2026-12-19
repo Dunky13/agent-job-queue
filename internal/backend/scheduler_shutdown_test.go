@@ -18,6 +18,10 @@ func TestQueueControlCancellationClosesStalledPrivateConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	// The safety check covers the socket directory and its parent, the state directory.
+	if err := privateDirectory(state); err != nil {
+		t.Fatal(err)
+	}
 	if err := privateDirectory(filepath.Join(state, "run")); err != nil {
 		t.Fatal(err)
 	}
