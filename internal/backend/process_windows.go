@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -55,6 +56,32 @@ func inProcessGroup(pgid int, receipt Object) bool {
 		}
 	}
 	return birth != "" && winproc.BelowWorker(self, pgid, birth)
+}
+
+// groupNote says why a group still exists when none of its recorded members is listed: the probe's answer, the Job Object's
+// processes and the live descendants of its leader, each with its image name.
+func groupNote(pgid int) string {
+	note := fmt.Sprintf("; probe: %v", signalProcessGroup(pgid, 0))
+	if group, err := acquireGroup(pgid); err == nil {
+		if pids, pidsErr := group.job.PIDs(); pidsErr == nil {
+			described := []string{}
+			for _, pid := range pids {
+				described = append(described, winproc.Describe(pid))
+			}
+			note += fmt.Sprintf("; job processes [%s]", strings.Join(described, ", "))
+		}
+		group.put()
+	}
+	if birth, known := leaderBirths.Load(pgid); known {
+		if below, err := winproc.Descendants(pgid, birth.(string)); err == nil {
+			described := []string{}
+			for _, pid := range below {
+				described = append(described, winproc.Describe(pid))
+			}
+			note += fmt.Sprintf("; descendants [%s]", strings.Join(described, ", "))
+		}
+	}
+	return note
 }
 
 // platformCensus lists every process; see winproc.Listing for what a Windows row says.

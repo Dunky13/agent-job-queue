@@ -491,7 +491,7 @@ func verifyGroupIdentityBoot(marker Object, bootIdentity func() (string, error))
 	if err != nil || !exists {
 		return false, err
 	}
-	return false, fmt.Errorf("%w; compared group %d, recorded members %s, current members %s", errGroupOwnershipUnverified, pgid, memberIdentities(marker["members"]), memberIdentities(current))
+	return false, fmt.Errorf("%w; compared group %d, recorded members %s, current members %s%s", errGroupOwnershipUnverified, pgid, memberIdentities(marker["members"]), memberIdentities(current), groupNote(pgid))
 }
 
 // errGroupOwnershipUnverified says a process group exists but none of its

@@ -188,6 +188,9 @@ const (
 
 func processGroup() int { return syscall.Getpgrp() }
 
+// groupNote is what a platform adds to an unverified-group refusal to show why the group still exists.
+func groupNote(int) string { return "" }
+
 // inProcessGroup reports whether this process runs in the worker group pgid.
 func inProcessGroup(pgid int, _ Object) bool { return pgid == processGroup() }
 
