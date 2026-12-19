@@ -937,7 +937,7 @@ func commandExitCode(err error) (int, error) {
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			return 128 + int(status.Signal()), nil
 		}
-		return exit.ExitCode(), nil
+		return platformExitCode(exit.ExitCode()), nil
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(os.Stderr, "agent-heavy: command executable or working directory does not exist")
@@ -1156,10 +1156,3 @@ func executeWithAttempt(g *Gate, value, attempt string) (int, error) {
 	}
 	return code, nil
 }
-
-// ignoreInterruptsAfterCommand makes SIGINT ignored for this process and, because
-// an ignored disposition survives exec, for the ps and sysctl listings it starts
-// next. Setpgid moves such a child out of the worker's group only after fork, so a
-// cancel's group SIGINT in that gap would otherwise kill it. The job's command has
-// already ended, so it cannot inherit this.
-func ignoreInterruptsAfterCommand() { signal.Ignore(syscall.SIGINT) }

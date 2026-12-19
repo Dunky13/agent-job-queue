@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/Dunky13/agent-job-queue/internal/paths"
+	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"github.com/Dunky13/agent-job-queue/internal/winsec"
 	"golang.org/x/sys/windows"
 )
@@ -135,20 +136,11 @@ func defaultConfigDirectory(string) (string, error) {
 // platformEnvironment is the allowlisted helper environment; see winsec.Environment.
 func platformEnvironment() (map[string]string, error) { return winsec.Environment() }
 
-// shortcut: windows has no stop and continue signals, replace with job suspension in the Windows port
+// shortcut: Windows has no stop and continue signals, replace with job suspension when pausing a running job is supported
 const (
 	sigStop = syscall.Signal(0x13)
 	sigCont = syscall.Signal(0x12)
 )
-
-// shortcut: fail-closed stub, replace with Job Object membership in the Windows port
-func processGroup() int { return -1 }
-
-// shortcut: fail-closed stub, replace with TerminateProcess in the Windows port
-func signalProcess(pid int, signal syscall.Signal) error { return errWindows }
-
-// shortcut: fail-closed stub, replace with TerminateJobObject in the Windows port
-func signalProcessGroup(pgid int, signal syscall.Signal) error { return errWindows }
 
 // shortcut: fail-closed stub, replace with a Job Object in the Windows port
 func ownProcessGroup(cmd *exec.Cmd) { cmd.Err = errWindows }
@@ -191,4 +183,38 @@ func readPrivateFile(path string, limit int64) ([]byte, error) {
 		return nil, paths.ErrTooLarge
 	}
 	return data, nil
+}
+
+// ignoreInterruptsAfterCommand does nothing on Windows, and must not ignore the signal: Go maps CTRL_BREAK to
+// SIGINT, and an ignored SIGINT leaves the runtime's handler to refuse the event, which ends the process by default.
+// The worker's own signal.Notify for SIGINT, which it never stops, already absorbs a cancel that resends the break.
+// Nor does the worker start a ps or sysctl child whose group a break could reach.
+func ignoreInterruptsAfterCommand() {}
+
+// consoleBreakExit is the status Windows gives a console process that a CTRL_BREAK ended without a handler.
+const consoleBreakExit = 0xC000013A
+
+// platformExitCode fits a Windows exit status into the 0 to 255 the queue records. A job's command ended by
+// CTRL_BREAK reads as an interrupt (130), as a signal does on Unix; any other status above 255 (a crash such as
+// 0xC0000005) becomes 255 rather than a value the job row cannot hold.
+func platformExitCode(code int) int {
+	switch {
+	case code == consoleBreakExit:
+		return 130
+	case code < 0 || code > 255:
+		return 255
+	}
+	return code
+}
+
+// workerExitCode is the status recorded for a worker that ended before it wrote its outcome. A cancelled job
+// whose worker the Job Object terminated (137) or the break ended (0xC000013A) is 130, as on Unix.
+func workerExitCode(cancelled bool, exit int) int {
+	if cancelled && (exit == winproc.TerminatedCode || exit == consoleBreakExit) {
+		return 130
+	}
+	if exit > 255 {
+		return 255
+	}
+	return exit
 }

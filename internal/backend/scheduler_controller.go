@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
@@ -1165,6 +1166,15 @@ func ServeScheduler(g *Gate, once bool) error { return serveScheduler(g, nil, on
 func serveScheduler(g *Gate, sampler *ResourceSampler, once bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	closed := make(chan os.Signal, 1)
+	lifeline.Notify(closed)
+	go func() {
+		select {
+		case <-closed:
+			stop()
+		case <-ctx.Done():
+		}
+	}()
 	// The installer retains scheduling.lock until helper shutdown completes.
 	// Interrupt this controller's waits without weakening that shared lock.
 	controlledGate := *g

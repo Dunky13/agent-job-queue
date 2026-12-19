@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -623,6 +624,37 @@ func TestWindowsWorkerJoinsItsJobObjectAndIsCancelledAsStandardUser(t *testing.T
 	}
 }
 
+// A console with no window (CREATE_NO_WINDOW) still receives CTRL_BREAK, and unlike a new visible console it cannot be handed
+// to Windows Terminal when that is the default terminal. The queue starts its workers this way.
+func TestWindowsBreakReachesAWorkerStartedWithoutAWindow(t *testing.T) {
+	cmd := exec.Command(selfExe(t))
+	cmd.Env = environment("worker")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "worker ") || strings.HasPrefix(line, "worker 0") {
+		t.Fatalf("the worker said %q, %v", line, err)
+	}
+	worker, err := Verify(identityOf(t, cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	if err = worker.Cancel(breakFunc(selfExe(t)), 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if code := exitCode(t, cmd); code != 77 {
+		t.Fatalf("exit code %d: the break did not reach a worker with a windowless console", code)
+	}
+}
+
 func TestWindowsWorkerJobObjectAllowsABuildToolToBreakAway(t *testing.T) {
 	cmd, pid, result, err := startReporting(selfExe(t), "worker", 0)
 	if err != nil {
@@ -1030,5 +1062,62 @@ func TestWindowsAloneBootIdentitySurvivesSteppingTheClock(t *testing.T) {
 	}
 	if !before.Equal(after) {
 		t.Fatalf("boot time %v became %v when the clock was stepped", before, after)
+	}
+}
+
+func TestWindowsSurvivorsFollowCreationTimes(t *testing.T) {
+	const second = uint64(time.Second)
+	births := map[int]uint64{11: 120 * second, 12: 90 * second, 13: 130 * second, 14: 119 * second, 16: 110 * second}
+	birthOf := func(pid int) (uint64, bool, bool) {
+		switch pid {
+		case 20:
+			return 0, true, false // gone
+		case 21:
+			return 0, false, true // cannot be opened
+		}
+		return births[pid], false, false
+	}
+	// The worker is PID 1, born at 100 s. 11 and 16 were started after it. 12 has a stale parent PID that matches and
+	// predates the worker. 13 is 11's later child, 14 is 11's child but older than 11. 20 is gone. 21 cannot be opened.
+	children := map[int][]int{1: {11, 12, 20, 21, 16}, 11: {13, 14}}
+	if got, want := survivors(children, 1, 100*second, 0, birthOf), []int{11, 21, 16, 13}; !slices.Equal(got, want) {
+		t.Fatalf("survivors %v, want %v (stale parents and older children are not survivors; an unreadable process is)", got, want)
+	}
+	// A live impostor holding the leader's PID since 115 s owns what was created after it: 11, and so 13.
+	if got, want := survivors(children, 1, 100*second, 115*second, birthOf), []int{21, 16}; !slices.Equal(got, want) {
+		t.Fatalf("with an impostor: %v, want %v", got, want)
+	}
+}
+
+// A live process whose parent PID is stale, and which is older than the recorded worker, is not a survivor of it; its
+// real child is, and a process holding the PID under another birth does not own the worker's children.
+func TestWindowsDescendantsIgnoreAProcessOlderThanTheRecordedLeader(t *testing.T) {
+	child := exec.Command(selfExe(t))
+	child.Env = environment("sleeper")
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = child.Wait() })
+	own, err := Birth(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := Descendants(os.Getpid(), own)
+	if err != nil || !slices.Contains(found, child.Process.Pid) {
+		t.Fatalf("a child of the recorded process is missing: %v, %v", found, err)
+	}
+	born, err := Birth(child.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nanos, _ := BirthNanos(born)
+	later := time.Unix(0, int64(nanos)).UTC().Add(time.Second).Format(BirthLayout)
+	found, err = Descendants(os.Getpid(), later)
+	if err != nil || slices.Contains(found, child.Process.Pid) {
+		t.Fatalf("a process older than the recorded leader counted as its survivor: %v, %v", found, err)
 	}
 }

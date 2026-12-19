@@ -2,5 +2,7 @@
 
 package census
 
-// shortcut: fail-closed stub, replace with Job Object membership in the Windows port
-func processGroup() int { return -1 }
+import "os"
+
+// A Windows process leads only itself in the census; a worker's real group is its Job Object.
+func processGroup() int { return os.Getpid() }
