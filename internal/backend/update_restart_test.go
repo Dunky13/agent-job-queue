@@ -194,10 +194,12 @@ func TestRealDaemonWorkerSurvivesBundleReplacement(t *testing.T) {
 	daemon := exec.Command(copied, "daemon")
 	daemon.Env, daemon.Stdout, daemon.Stderr = f.environment, f.log, f.log
 	ownTestProcess(daemon)
-	if err = daemon.Start(); err != nil {
+	// Through the lifeline, so stopDaemon can ask this daemon to shut down in order on Windows.
+	lifeline, err := startFixtureDaemon(daemon)
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.daemon = daemon
+	f.daemon, f.lifeline = daemon, lifeline
 	fixtureUntil(t, 8*time.Second, func() bool { _, e := f.gate.Snapshot(); return e == nil })
 	release := filepath.Join(f.root, "release")
 	client := f.launch(testShell, "-c", `echo started; while [ ! -f "$1" ]; do sleep .05; done; exit 17`, "fixture", release)

@@ -1397,8 +1397,15 @@ func (f *daemonFixture) stopDaemon() {
 	if err := stopFixtureDaemon(f); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.daemon.Wait(); err != nil {
-		f.t.Fatalf("daemon stop: %v", err)
+	exited := make(chan error, 1)
+	go func() { exited <- f.daemon.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			f.t.Fatalf("daemon stop: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		f.t.Fatal("the daemon did not shut down after its stop request")
 	}
 }
 
