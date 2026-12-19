@@ -10,4 +10,6 @@ printf 'libadwaita %s, GTK %s, %s\n' "$(pkg-config --modversion libadwaita-1)" "
 cargo fmt --check
 cargo clippy -j 2 --locked --all-targets -- -D warnings
 # One session bus per run keeps GTK and the portal lookups from reaching the host's.
+# The software renderer needs no GL libraries, which a minimal image may lack, and no accessibility bus.
+export GSK_RENDERER=cairo GTK_A11Y=none
 xvfb-run -a dbus-run-session -- cargo test -j 2 --locked
