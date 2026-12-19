@@ -702,6 +702,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Parse-check the launch script
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app.ps1), [ref]$null, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       - name: Publish the self-contained WinUI app
         run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true --output windows/publish
       - name: Launch the app, check its window and notification-area icon, capture light and dark
