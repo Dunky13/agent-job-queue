@@ -105,7 +105,9 @@ package "$next"
 app_running && [[ $(pgrep -u "$user" -x agent-queue | head -n 1) == "$app" ]] || fail 'the upgrade ended the running app'
 kill -0 "$supervise" || fail 'the upgrade ended supervise'
 # The package manager replaced the files under the old processes, so their executable links read " (deleted)".
-[[ $(readlink "/proc/$supervise/exe") == '/usr/bin/agent-heavy (deleted)' ]] || fail "supervise runs $(readlink "/proc/$supervise/exe")"
+# The same supervise keeps running its old image (ADR 0016); it is not restarted by the package manager.
+exe=$(readlink "/proc/$supervise/exe") || fail "cannot read /proc/$supervise/exe"
+[[ $exe == '/usr/bin/agent-heavy (deleted)' ]] || fail "supervise $supervise runs [$exe], not [/usr/bin/agent-heavy (deleted)]"
 as_user agent-heavy setup >/dev/null || fail 'setup refused the chain after the files were replaced (deleted rule)'
 
 step 'Quit the app: every helper ends with it'

@@ -12,9 +12,17 @@ source "$dist/build.env"
 build=${BUILD_OVERRIDE:-$BUILD}
 out="$dist/packages${BUILD_OVERRIDE:+-next}"
 mkdir -p "$out"
+stage=$dist
+if [[ -n ${BUILD_OVERRIDE:-} ]]; then
+  # shortcut: a trailing zero byte makes N+1's binaries differ from N's, as a rebuild does, so the package manager
+  # really replaces the files under the running app; rebuild the binaries per build when WP13 needs real build mismatch.
+  stage=$dist/next
+  rm -rf -- "$stage" && mkdir -p "$stage" && cp -a "$dist/tree" "$stage/tree"
+  for binary in "$stage"/tree/usr/bin/*; do printf '\0' >>"$binary"; done
+fi
 for format in deb rpm; do
   # nFPM packs a tree it is given by absolute path or by variable with no files, so the config names ./tree and runs in DIST_DIR.
-    (cd "$dist" && PACKAGE_ARCH=amd64 PACKAGE_VERSION=$VERSION PACKAGE_BUILD=$build \
+    (cd "$stage" && PACKAGE_ARCH=amd64 PACKAGE_VERSION=$VERSION PACKAGE_BUILD=$build \
     "$nfpm" package --config "$root/packaging/linux/nfpm.yaml" --packager "$format" --target "$out/")
 done
 ls -1 "$out"

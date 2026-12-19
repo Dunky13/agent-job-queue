@@ -23,7 +23,7 @@ for command in agent-heavy agent-remote; do
     -ldflags="-s -w -X github.com/Dunky13/agent-job-queue/internal/buildinfo.build=$build" \
     -o "$tree/usr/bin/$command" "./cmd/$command")
   # A pure-Go build would look the home directory up in /etc/passwd only.
-  go version -m "$tree/usr/bin/$command" | grep -q 'CGO_ENABLED=1' || { echo "$command was not built with cgo" >&2; exit 1; }
+  grep -q 'CGO_ENABLED=1' < <(go version -m "$tree/usr/bin/$command") || { echo "$command was not built with cgo" >&2; exit 1; }
 done
 (cd "$root/linux" && AGENT_QUEUE_BUILD=$build cargo build -j 2 --release --locked)
 install -m 0755 "$root/linux/target/release/agent-queue" "$tree/usr/bin/agent-queue"
