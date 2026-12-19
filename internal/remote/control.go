@@ -280,6 +280,7 @@ type controller struct {
 	firewall         firewallControl
 	release          context.CancelFunc // ends a deadline extended for a prompt
 	lanCategory      networkCategory
+	now              func() time.Time // nil is the clock; tests set it
 }
 
 func newController(p remotePaths, ctx context.Context) *controller {
@@ -904,9 +905,12 @@ func (c *controller) enable() error {
 	if notice := c.hostFirewallNotice(settings); notice != "" && !c.p.testing {
 		fmt.Fprintln(os.Stderr, notice)
 	}
-	if c.lanCategory == categoryOther {
-		// Phone access is on, but the firewall rule does not cover this network.
+	// Phone access is on, but the firewall rule does not cover this network.
+	switch c.lanCategory {
+	case categoryPublic:
 		return writePrivate(c.p.errorFile, map[string]any{"error": publicNetworkNotice})
+	case categoryDomain:
+		return writePrivate(c.p.errorFile, map[string]any{"error": domainNetworkNotice})
 	}
 	return removeIfExists(c.p.errorFile)
 }
@@ -931,10 +935,14 @@ func (c *controller) firewallFailure(settings *Settings, cause error) error {
 // firewallStep runs a firewall change and gives the command back the time it took: the answer to
 // an administrator prompt is the user's time, not part of the lifecycle's deadline.
 func (c *controller) firewallStep(step func() error) error {
-	started := time.Now()
+	now := c.now
+	if now == nil {
+		now = time.Now
+	}
+	started := now()
 	err := step()
 	if deadline, ok := c.ctx.Deadline(); ok {
-		c.ctx, c.release = context.WithDeadline(context.WithoutCancel(c.ctx), deadline.Add(time.Since(started)))
+		c.ctx, c.release = context.WithDeadline(context.WithoutCancel(c.ctx), deadline.Add(now().Sub(started)))
 	}
 	return err
 }
@@ -961,6 +969,11 @@ func (c *controller) disable() error {
 			// An update never prompts and never erases a reason an earlier one recorded.
 			if err := c.firewall.remove(false); err != nil {
 				return c.noteForUpdate(err)
+			}
+			// The rule is gone, by hand: the reason that it remained is stale.
+			var recorded map[string]any
+			if readPrivate(c.p.errorFile, &recorded) == nil && recorded["error"] == errFirewallLeftover.Error() {
+				return removeIfExists(c.p.errorFile)
 			}
 			return nil
 		}

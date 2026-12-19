@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -32,10 +33,20 @@ func platformFirewall(ctx context.Context, p remotePaths) firewallControl {
 }
 
 func newWindowsRules(ctx context.Context, id string, owner windows.Handle) *rules {
+	// A read that follows a prompt is outside the caller's deadline, which the prompt may have used up.
+	var prompted atomic.Bool
 	return &rules{
-		id:    id,
-		read:  func(script string) ([]byte, error) { return powershellOutput(ctx, script) },
-		write: func(script string) error { return powershellElevated(ctx, owner, script) },
+		id: id,
+		read: func(script string) ([]byte, error) {
+			if prompted.Load() {
+				return powershellOutput(context.WithoutCancel(ctx), script)
+			}
+			return powershellOutput(ctx, script)
+		},
+		write: func(script string) error {
+			defer prompted.Store(true)
+			return powershellElevated(ctx, owner, script)
+		},
 		longPath: func(path string) (string, error) {
 			name, err := windows.UTF16PtrFromString(path)
 			if err != nil {
@@ -152,10 +163,10 @@ func plainStderr(text string) string {
 }
 
 // powershellOutput runs a script without elevation and returns its output; any failure is an
-// error, so an unreadable firewall is never mistaken for an empty one. It has a budget of its own,
-// since it may follow a prompt that the lifecycle's deadline must not include.
+// error, so an unreadable firewall is never mistaken for an empty one. It honours the caller's
+// context and has a budget of a minute within it.
 func powershellOutput(ctx context.Context, script string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	program, err := powershellPath()
 	if err != nil {
@@ -174,7 +185,7 @@ func powershellOutput(ctx context.Context, script string) ([]byte, error) {
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			if message := describeExit(uint32(exit.ExitCode())); message != "" {
+			if message := describeExit(uint32(exit.ExitCode()), true); message != "" {
 				return nil, errors.New(message + ": " + plainStderr(stderr.String()))
 			}
 			err = fmt.Errorf("%w: %s", err, plainStderr(stderr.String()))
@@ -185,13 +196,16 @@ func powershellOutput(ctx context.Context, script string) ([]byte, error) {
 }
 
 // describeExit explains an exit code of the scripts' own, or is empty for any other.
-func describeExit(code uint32) string {
+func describeExit(code uint32, reading bool) string {
 	switch code {
 	case exitRestricted:
 		return powershellRestricted + ": its language mode is restricted"
 	case exitModuleLoad:
 		return "Windows PowerShell could not load its NetSecurity module from the system directory"
 	case exitCmdlet:
+		if reading {
+			return "Windows Firewall could not be read"
+		}
 		return "Windows Firewall refused the change"
 	}
 	return ""
@@ -219,7 +233,7 @@ func powershellElevated(ctx context.Context, owner windows.Handle, script string
 		if err := cmd.Run(); err != nil {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
-				if message := describeExit(uint32(exit.ExitCode())); message != "" {
+				if message := describeExit(uint32(exit.ExitCode()), false); message != "" {
 					return errors.New(message + ": " + plainStderr(stderr.String()))
 				}
 			}
@@ -258,7 +272,8 @@ func runAs(ctx context.Context, owner windows.Handle, program, parameters string
 	// ShellExecuteEx wants COM initialized on its thread, and shows the prompt from it.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED|windows.COINIT_DISABLE_OLE1DDE); err == nil {
+	// S_FALSE (1) means COM was already initialized here, and still needs its CoUninitialize.
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED|windows.COINIT_DISABLE_OLE1DDE); err == nil || errors.Is(err, syscall.Errno(1)) {
 		defer windows.CoUninitialize()
 	}
 	system, err := windows.GetSystemDirectory()
@@ -276,6 +291,9 @@ func runAs(ctx context.Context, owner windows.Handle, program, parameters string
 	if r, _, callErr := shellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
 		if errors.Is(callErr, windows.ERROR_CANCELLED) {
 			return errFirewallDeclined
+		}
+		if errors.Is(callErr, windows.ERROR_ACCESS_DENIED) {
+			return fmt.Errorf("Cannot ask for administrator rights (%s): %w", powershellRestricted, callErr)
 		}
 		return fmt.Errorf("Cannot ask for administrator rights: %w", callErr)
 	}
@@ -300,10 +318,10 @@ func runAs(ctx context.Context, owner windows.Handle, program, parameters string
 		return fmt.Errorf("Cannot tell whether the firewall change worked: %w", err)
 	}
 	if code != 0 {
-		if message := describeExit(code); message != "" {
+		if message := describeExit(code, false); message != "" {
 			return errors.New(message)
 		}
-		return fmt.Errorf("The firewall change failed with exit code %d", code)
+		return fmt.Errorf("The firewall change failed with exit code %d (%s)", code, powershellRestricted)
 	}
 	return nil
 }

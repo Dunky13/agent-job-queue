@@ -10,3 +10,5 @@ import (
 func virtualInterface(net.Interface) bool { return false }
 
 func interfaceCategories(context.Context) map[int]networkCategory { return nil }
+
+func rejectsDefaultRoute(net.Interface, bool) bool { return false }

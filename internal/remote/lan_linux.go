@@ -16,3 +16,10 @@ func virtualInterface(entry net.Interface) bool {
 }
 
 func interfaceCategories(context.Context) map[int]networkCategory { return nil }
+
+// rejectsDefaultRoute is a TAP VPN or a ZeroTier-like adapter: it has tun_flags, and no
+// point-to-point flag, so it would otherwise pass for a LAN when it holds the default route.
+func rejectsDefaultRoute(entry net.Interface, virtual bool) bool {
+	_, err := os.Stat(filepath.Join("/sys/class/net", entry.Name, "tun_flags"))
+	return err == nil
+}
