@@ -147,7 +147,14 @@ public sealed class HelperSupervisor(string installDirectory, int ownBuild, ISup
         {
             // The pipe is already closed: supervise is ending.
         }
-        if (await Task.WhenAny(current.Exited, Task.Delay(grace ?? GracefulStop)).ConfigureAwait(false) != current.Exited) current.Kill();
+        try
+        {
+            await current.Exited.WaitAsync(grace ?? GracefulStop).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            current.Kill(); // supervise did not finish its helpers in time
+        }
         await current.DisposeAsync().ConfigureAwait(false);
     }
 
