@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml;
 
 namespace AgentQueue;
 
-public partial class App : Application
+public partial class App : Application, IDisposable
 {
     private readonly StartupOptions options;
     private Mutex? instance;
@@ -45,6 +45,7 @@ public partial class App : Application
         if (!first)
         {
             showRequested.Set();
+            Dispose();
             Exit();
             return;
         }
@@ -65,6 +66,17 @@ public partial class App : Application
         if (options.SmokeReport is not null) StartSmokeReport(queue);
     }
 
+    /// <summary>Removes the notification-area icon and releases the single-instance handles; the app calls it before every exit.</summary>
+    public void Dispose()
+    {
+        smokeTimer?.Stop();
+        showWait?.Unregister(null);
+        tray?.Dispose();
+        showRequested?.Dispose();
+        instance?.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
     private void OnTrayCommand(TrayCommand command)
     {
         switch (command)
@@ -77,7 +89,7 @@ public partial class App : Application
                 break;
             case TrayCommand.Quit:
                 // Stopping the helpers on quit arrives with the supervisor (WP6b). Running jobs are not the app's to stop.
-                tray?.Dispose();
+                Dispose();
                 Exit();
                 break;
         }

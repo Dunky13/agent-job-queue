@@ -95,7 +95,7 @@ internal sealed class QueuePage : UserControl
         ShowRequestedConfirmation(snapshot);
     }
 
-    private UIElement Summary(QueueSummary queue, bool actionsEnabled)
+    private Grid Summary(QueueSummary queue, bool actionsEnabled)
     {
         var grid = new Grid { ColumnSpacing = Ui.Space(3) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -143,7 +143,7 @@ internal sealed class QueuePage : UserControl
         foreach (var job in jobs) body.Children.Add(JobRow(job, actionsEnabled));
     }
 
-    private UIElement JobRow(Job job, bool actionsEnabled)
+    private Border JobRow(Job job, bool actionsEnabled)
     {
         var grid = new Grid { ColumnSpacing = Ui.Space(3), MinHeight = 48 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

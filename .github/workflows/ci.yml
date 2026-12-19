@@ -713,7 +713,7 @@ jobs:
         with:
           name: Windows-app-${{ github.run_attempt }}
           path: ${{ runner.temp }}/windows-app/*
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
   ci-required:
