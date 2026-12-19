@@ -70,7 +70,11 @@ func (d *queueDaemon) gather(op string, p Object) *queuePre {
 	case "cancel", "kill", "pause-job", "resume-job":
 		if id, valid := integer(p["id"]); valid && id >= 0 {
 			if j, err := d.store.job(id); err == nil && j.worker != nil {
-				pre.verdicts = map[verdictKey]groupVerdict{verdictKeyOf(j): d.verifyOutside(j.worker)}
+				verdict := d.verifyOutside(j.worker)
+				if op == "kill" {
+					verdict = d.freezeGroup(j.worker) // verifies again, as every pass does
+				}
+				pre.verdicts = map[verdictKey]groupVerdict{verdictKeyOf(j): verdict}
 			}
 		}
 	case "prepare-restart", "build":
