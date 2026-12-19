@@ -46,7 +46,7 @@ function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filt
 # Runs an installer or uninstaller to its end and returns its exit code. A run that does not end is killed and fails the case.
 # $Account runs it as that local user through a scheduled task, the way a service would: Start-Process -Credential gives a
 # program no usable window station, and the installer exits before it logs anything.
-function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [hashtable]$Account, [int]$Seconds = 240) {
+function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [hashtable]$Account, [int]$Seconds = 120) {
   $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$Log") + $Arguments
   if ($Account) {
     $task = 'aq-' + [guid]::NewGuid().ToString('N')
@@ -55,7 +55,15 @@ function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [hashta
     try {
       $before = (Get-ScheduledTaskInfo -TaskName $task).LastRunTime
       Start-ScheduledTask -TaskName $task
-      Wait-Until { $info = Get-ScheduledTaskInfo -TaskName $task; (Get-ScheduledTask -TaskName $task).State -eq 'Ready' -and $info.LastRunTime -ne $before -and $info.LastRunTime -gt [DateTime]'2000-01-01' } $Seconds "$Path to finish as $($Account.Name)"
+      try {
+        Wait-Until { $info = Get-ScheduledTaskInfo -TaskName $task; (Get-ScheduledTask -TaskName $task).State -eq 'Ready' -and $info.LastRunTime -ne $before -and $info.LastRunTime -gt [DateTime]'2000-01-01' } $Seconds "$Path to finish as $($Account.Name)"
+      } catch {
+        $info = Get-ScheduledTaskInfo -TaskName $task
+        Write-Host "task state $((Get-ScheduledTask -TaskName $task).State), last run $($info.LastRunTime) (before: $before), result $($info.LastTaskResult)"
+        Write-Host "setup processes: $((Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like 'C:\aq-install-test*' } | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ')"
+        Show-Log $Log
+        throw
+      }
       return (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
     } finally {
       Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
