@@ -135,6 +135,9 @@ func fixtureApp(exe string) int {
 		return 1
 	}
 	daemon := exec.Command(exe, "daemon")
+	if output := helperOutput(); output != nil {
+		daemon.Stdout, daemon.Stderr = output, output
+	}
 	parent, err := lifeline.Attach(daemon)
 	if err != nil {
 		fmt.Println("app error", err)
