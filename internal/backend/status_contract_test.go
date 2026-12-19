@@ -200,6 +200,10 @@ func normalizeStatusBytes(g *Gate, body []byte) []byte {
 	}
 	body = bytes.ReplaceAll(body, escaped[1:len(escaped)-1], []byte("/example/state"))
 	body = bytes.ReplaceAll(body, []byte(g.State), []byte("/example/state"))
+	if os.PathSeparator == '\\' {
+		// The paths under the state directory keep their separators in the fixture, which is the Unix form.
+		body = bytes.ReplaceAll(body, []byte(`/example/state\\logs\\`), []byte("/example/state/logs/"))
+	}
 	body = statusSampledAt.ReplaceAll(body, []byte(`"sampledAt":1792404000`))
 	return statusUpdatedAt.ReplaceAll(body, []byte(`"updatedAt":"2026-10-18T19:44:39.127731+00:00"}`))
 }
