@@ -13,7 +13,7 @@ namespace AgentQueue.Pages;
 /// menu change, the elements do not. That keeps the keyboard focus and Narrator's place in the list. The words, the
 /// tone and each action's visibility, enablement, reason and confirmation are Go's.
 /// </summary>
-internal sealed class JobRowView : Border
+internal sealed class JobRowView : UserControl
 {
     private readonly Func<Job, string, ActionState, bool, Task> request;
     private readonly TextBlock position = new(), glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons"), VerticalAlignment = VerticalAlignment.Top };
@@ -57,12 +57,18 @@ internal sealed class JobRowView : Border
         Grid.SetColumn(buttons, 2);
         grid.Children.Add(buttons);
 
-        Child = grid;
-        Padding = new Thickness(Ui.Space(3));
-        CornerRadius = Ui.Radius("M");
-        BorderThickness = new Thickness(1);
-        Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"];
-        BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"];
+        // Border is sealed in WinUI, so the card is hosted in the control.
+        Content = new Border
+        {
+            Child = grid,
+            Padding = new Thickness(Ui.Space(3)),
+            CornerRadius = Ui.Radius("M"),
+            BorderThickness = new Thickness(1),
+            Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+        };
+        IsTabStop = false;
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
 
         // The Mac's row context menu (a right click, Shift+F10 or the Menu key): every visible action.
         var menu = new MenuFlyout();
