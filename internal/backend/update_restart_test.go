@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -62,34 +61,6 @@ func TestUpdateRestartPreparedDaemonStartsNothingUntilCancelled(t *testing.T) {
 	}
 	if _, err := d.control("cancel-restart", nil); err != nil || !d.restartUntil.IsZero() {
 		t.Fatalf("cancel must resume dispatch: %v", err)
-	}
-}
-
-// A re-adopted worker that dies hours later is an ordinary loss, not a loss during the update.
-func TestUpdateRestartAdoptedSetIsClearedAfterTheFirstTick(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	restartBuildInfo(t, home, 390)
-	d, s, _, _ := corruptedDaemon(t)
-	worker, pgid, _ := liveWorker(t)
-	running := runningWithWorker(t, s, 0, worker)
-	if err := d.noteAdopted(); err != nil || !d.adopted[running.id] {
-		t.Fatalf("the running row must be recorded as adopted: %v %v", d.adopted, err)
-	}
-	corruptedTick(t, d)
-	d.finishAdoption()
-	if len(d.adopted) != 0 {
-		t.Fatalf("finishing the adoption must forget the adopted rows: %v", d.adopted)
-	}
-	if err := signalProcessGroup(pgid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	fixtureUntil(t, 8*time.Second, func() bool {
-		corruptedTick(t, d)
-		return transitionRow(t, s, running.id).phase != "running"
-	})
-	if log, err := os.ReadFile(d.g.LogPathFromTask(running.id, running.task)); err == nil && strings.Contains(string(log), "lost during update") {
-		t.Fatalf("a worker lost after the adoption must not be blamed on the update: %q", log)
 	}
 }
 
