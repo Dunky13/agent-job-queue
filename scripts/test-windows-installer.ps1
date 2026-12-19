@@ -46,7 +46,7 @@ function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filt
 # Runs an installer or uninstaller to its end and returns its exit code. A run that does not end is killed and fails the case.
 function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [System.Management.Automation.PSCredential]$Credential, [int]$Seconds = 240) {
   $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$Log") + $Arguments
-  $parameters = @{ FilePath = $Path; ArgumentList = $all; PassThru = $true; WindowStyle = 'Hidden'; WorkingDirectory = $Output }
+  $parameters = @{ FilePath = $Path; ArgumentList = $all; PassThru = $true; WindowStyle = 'Hidden'; WorkingDirectory = $(if ($Credential) { 'C:\aq-install-test' } else { $Output }) }
   if ($Credential) { $parameters.Credential = $Credential; $parameters.LoadUserProfile = $true }
   $process = Start-Process @parameters
   if (-not $process.WaitForExit($Seconds * 1000)) {
@@ -90,24 +90,38 @@ New-LocalUser -Name $accountName -Password $secret -AccountNeverExpires -Passwor
 Add-LocalGroupMember -Group 'Users' -Member $accountName -ErrorAction SilentlyContinue
 Assert-That (-not (Get-LocalGroupMember -Group 'Administrators' | Where-Object { $_.Name -like "*\$accountName" })) 'The test account is an administrator.'
 $credential = [pscredential]::new(".\$accountName", $secret)
-# Both installers and the logs must be readable and writable by the account.
-& icacls $Output /grant "${accountName}:(OI)(CI)M" /T /Q | Out-Null
+# The account must be able to reach the installers and write its logs, and the runner's work directory may not allow that.
+$shared = 'C:\aq-install-test'
+New-Item -ItemType Directory -Force -Path $shared | Out-Null
+& icacls $shared /grant "${accountName}:(OI)(CI)M" /Q | Out-Null
+$standardSetups = @{}
+foreach ($build in 1, 2) {
+  $standardSetups[$build] = Join-Path $shared (Split-Path -Leaf $installers[$build])
+  Copy-Item $installers[$build] $standardSetups[$build]
+}
+$standardLogs = $shared
+$probe = Join-Path $shared 'whoami.txt'
+$check = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', "whoami > `"$probe`" 2>&1") -Credential $credential -LoadUserProfile -WorkingDirectory $shared -PassThru -WindowStyle Hidden
+Assert-That ($check.WaitForExit(60000)) 'The test account could not run a program.'
+Assert-That (Test-Path $probe) 'The test account could not write beside the installers.'
+Write-Host "The test account runs as: $((Get-Content $probe) -join ' ')"
 $userDir = $null
 try {
-  $code = Invoke-Setup $installers[1] @() (Join-Path $logs 'standard-1.log') $credential
-  Show-Log (Join-Path $logs 'standard-1.log')
+  $code = Invoke-Setup $standardSetups[1] @() (Join-Path $standardLogs 'standard-1.log') $credential
+  Show-Log (Join-Path $standardLogs 'standard-1.log')
   Assert-That ($code -eq 0) "The install as a standard user exited with $code."
   $userDir = "C:\Users\$accountName\AppData\Local\Programs\Agent Queue"
   Assert-That (Test-Path (Join-Path $userDir 'agent-heavy.exe')) "Nothing was installed under $userDir."
   Assert-That ((Build-Of $userDir) -eq '1') 'The installed build is not 1.'
-  $code = Invoke-Setup $installers[2] @() (Join-Path $logs 'standard-2.log') $credential
+  $code = Invoke-Setup $standardSetups[2] @() (Join-Path $standardLogs 'standard-2.log') $credential
   Assert-That ($code -eq 0) "The update as a standard user exited with $code."
   Assert-That ((Build-Of $userDir) -eq '2') 'The updated build is not 2.'
   Assert-That ((Old-Images $userDir).Count -eq 2) "The update left $((Old-Images $userDir).Count) renamed images, expected 2."
-  Uninstall $userDir (Join-Path $logs 'standard-uninstall.log') $credential
+  Uninstall $userDir (Join-Path $standardLogs 'standard-uninstall.log') $credential
   Assert-That (-not (Test-Path (Join-Path $userDir 'agent-heavy.exe'))) 'Uninstall left agent-heavy.exe.'
   Write-Host 'A standard user installed, updated and uninstalled without administrator rights.'
 } finally {
+  Copy-Item (Join-Path $standardLogs '*.log') $logs -ErrorAction SilentlyContinue
   Remove-LocalUser -Name $accountName -ErrorAction SilentlyContinue
 }
 
