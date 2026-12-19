@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/buildinfo"
+	"github.com/Dunky13/agent-job-queue/internal/lifeline"
 	"github.com/Dunky13/agent-job-queue/internal/selfexec"
 )
 
@@ -358,6 +359,7 @@ func ServeQueue(g *Gate) error {
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	lifeline.Notify(stop)
 	defer signal.Stop(stop)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -912,16 +914,18 @@ func (d *queueDaemon) launch(j queueJob) error {
 		return d.finish(j, 125)
 	}
 	cmd.Env = envList(d.g.ControlEnv)
-	ownProcessGroup(cmd)
+	ownWorkerGroup(cmd)
 	cmd.Stdout = log
 	cmd.Stderr = log
 	if e = cmd.Start(); e != nil {
 		return d.finish(j, 125)
 	}
+	trackWorkerGroup(cmd)
 	d.children[j.id] = cmd
 	d.emitTask("job.started", j.id, j.task, nil)
 	go func() {
 		e := cmd.Wait()
+		workerExited(cmd.Process.Pid)
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.children, j.id)
@@ -933,7 +937,7 @@ func (d *queueDaemon) launch(j queueJob) error {
 			}
 			if e != nil {
 				if exit, ok := e.(*exec.ExitError); ok && exit.ExitCode() > 0 {
-					code = exit.ExitCode()
+					code = workerExitCode(boolean(current.task["cancelled"]), exit.ExitCode())
 				}
 			}
 			_ = d.finish(current, code)
@@ -973,6 +977,7 @@ func (d *queueDaemon) signal(j queueJob, sig syscall.Signal) error {
 	return e
 }
 func (d *queueDaemon) tick() error {
+	sweepWorkerGroups()
 	if !d.restartUntil.IsZero() && !d.clock().Before(d.restartUntil) {
 		if e := d.cancelRestart(); e != nil {
 			return e
@@ -1225,6 +1230,10 @@ func ExecuteAttempt(g *Gate, id int, value, attempt string) (code int, err error
 		return 125, e
 	}
 	defer s.close()
+	// Before the worker starts anything, so its command is born inside the group.
+	if e = joinWorkerGroup(); e != nil {
+		return 125, e
+	}
 	pgid := processGroup()
 	if pgid != os.Getpid() || pgid <= 1 {
 		return 125, errors.New("Worker requires its own process group")

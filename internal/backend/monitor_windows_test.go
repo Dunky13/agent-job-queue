@@ -130,7 +130,10 @@ func TestWindowsResourceGroupSurvivesItsLeaderExiting(t *testing.T) {
 	// The scheduler forgetting the group lets go of what the backend held, so the PIDs are no longer pinned.
 	sampler := NewResourceSampler(t.TempDir(), backend)
 	sampler.ForgetGroup(leaderPID)
-	if held := len(backend.(*windowsResourceBackend).held); held != 0 {
-		t.Fatalf("%d groups still held after the scheduler forgot them", held)
+	heldGroups.Lock()
+	_, held := heldGroups.byPID[leaderPID]
+	heldGroups.Unlock()
+	if held {
+		t.Fatal("the group is still held after the scheduler forgot it")
 	}
 }

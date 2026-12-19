@@ -7,11 +7,15 @@ package backend
 
 import (
 	"errors"
-	"github.com/Dunky13/agent-job-queue/internal/paths"
+	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"syscall"
+
+	"github.com/Dunky13/agent-job-queue/internal/census"
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 type openKind int
@@ -196,3 +200,42 @@ func resourceFigures(usage *syscall.Rusage) (float64, int64, error) {
 	cpu := float64(usage.Utime.Sec) + float64(usage.Utime.Usec)/1e6 + float64(usage.Stime.Sec) + float64(usage.Stime.Usec)/1e6
 	return cpu, maxrssBytes(int64(usage.Maxrss), runtime.GOOS), nil
 }
+
+// groupProcesses returns a process group's members from a census.
+func groupProcesses(table census.Table, pgid int) []census.Process { return table.Group(pgid) }
+
+// ownWorkerGroup starts a queue worker in a process group of its own.
+func ownWorkerGroup(cmd *exec.Cmd) { ownProcessGroup(cmd) }
+
+// trackWorkerGroup has nothing to hold on Unix: a process group is the kernel's.
+func trackWorkerGroup(*exec.Cmd) {}
+
+// joinWorkerGroup is the worker's own group on Windows, where a Job Object is not inherited from a
+// process group. A Unix worker already leads its group from birth.
+func joinWorkerGroup() error { return nil }
+
+// ctrlBreakMain is the Windows console helper; it has no Unix form.
+func ctrlBreakMain([]string) int {
+	fmt.Fprintln(os.Stderr, "agent-heavy: ctrl-break is only available on Windows")
+	return exitUsage
+}
+
+// ignoreInterruptsAfterCommand makes SIGINT ignored for this process and, because
+// an ignored disposition survives exec, for the ps and sysctl listings it starts
+// next. Setpgid moves such a child out of the worker's group only after fork, so a
+// cancel's group SIGINT in that gap would otherwise kill it. The job's command has
+// already ended, so it cannot inherit this.
+func ignoreInterruptsAfterCommand() { signal.Ignore(syscall.SIGINT) }
+
+// platformExitCode is the exit status as the command gave it.
+func platformExitCode(code int) int { return code }
+
+// workerExitCode is the status a worker that ended early recorded: its own exit status.
+func workerExitCode(_ bool, exit int) int { return exit }
+
+// workerExited and sweepWorkerGroups have nothing to do on Unix, where a process group is the kernel's.
+func workerExited(int)   {}
+func sweepWorkerGroups() {}
+
+// noteGroupLeader has nothing to record on Unix, where the kernel keeps a group's members.
+func noteGroupLeader(int, any) {}
