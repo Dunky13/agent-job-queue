@@ -1,5 +1,3 @@
-//go:build unix
-
 package backend
 
 import (
@@ -431,11 +429,11 @@ func TestMoveKeepsValueWhenOrderAlreadyHolds(t *testing.T) {
 
 func TestMoveRefusalExitsWith125ThroughTheCLI(t *testing.T) {
 	f := daemonAcceptance(t)
-	f.launch("/bin/sh", "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")
+	f.launch(testShell, "-c", "touch ready; while [ ! -f release ]; do sleep .05; done")
 	fixtureUntil(t, 8*time.Second, func() bool { _, err := os.Stat(filepath.Join(f.root, "ready")); return err == nil })
-	f.launch("/bin/sh", "-c", "true")
+	f.launch(testShell, "-c", "true")
 	f.waitJobs(2)
-	f.launch("/bin/sh", "-c", "true")
+	f.launch(testShell, "-c", "true")
 	f.waitJobs(3)
 	ids := f.taskIDs()
 	slices.Sort(ids)

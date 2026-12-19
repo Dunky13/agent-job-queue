@@ -80,8 +80,16 @@ func (m hostMinute) write(c profileSQL) error {
 func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 	s := &ProfileStore{state: state, path: filepath.Join(state, "resource-history.sqlite3"), readonly: readonly}
 	if !readonly {
+		_, statError := os.Lstat(state)
 		if e := os.MkdirAll(state, 0700); e != nil {
 			return nil, fmt.Errorf("Cannot safely open resource history")
+		}
+		// A directory made now is made owner-only on Windows too, which ignores the mode. An existing one is left as it is, so
+		// the checks below still refuse a public directory instead of repairing it.
+		if os.IsNotExist(statError) {
+			if e := protectDirectory(state); e != nil {
+				return nil, fmt.Errorf("Cannot safely open resource history")
+			}
 		}
 	}
 	info, e := lstat(state)

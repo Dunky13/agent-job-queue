@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -31,6 +32,57 @@ const (
 )
 
 func processGroup() int { return os.Getpid() }
+
+// inProcessGroup reports whether this process runs in the worker pgid: in its Job Object, which a child inherits whatever
+// its own process id is, or below the worker through live parents, which covers an msys or Cygwin command that broke
+// away from the Job Object (a process the lookups cannot read is not this group).
+func inProcessGroup(pgid int, receipt Object) bool {
+	members, err := ProcessGroupMembers(pgid)
+	if err != nil {
+		return false
+	}
+	self := os.Getpid()
+	for _, member := range members {
+		if pid, ok := integer(member["pid"]); ok && pid == self {
+			return true
+		}
+	}
+	// The worker's birth is the one its receipt recorded when it was claimed, not whatever now holds its PID.
+	birth := ""
+	for _, raw := range list(receipt["members"]) {
+		member := obj(raw)
+		if pid, ok := integer(member["pid"]); ok && pid == pgid {
+			birth = census.NormalizeBirth(text(member["birth"]))
+		}
+	}
+	return birth != "" && winproc.BelowWorker(self, pgid, birth)
+}
+
+// groupNote says why a group still exists when none of its recorded members is listed: the probe's answer, the Job Object's
+// processes and the live descendants of its leader, each with its image name.
+func groupNote(pgid int) string {
+	note := fmt.Sprintf("; probe: %v", signalProcessGroup(pgid, 0))
+	if group, err := acquireGroup(pgid); err == nil {
+		if pids, pidsErr := group.job.PIDs(); pidsErr == nil {
+			described := []string{}
+			for _, pid := range pids {
+				described = append(described, winproc.Describe(pid))
+			}
+			note += fmt.Sprintf("; job processes [%s]", strings.Join(described, ", "))
+		}
+		group.put()
+	}
+	if birth, known := leaderBirths.Load(pgid); known {
+		if below, err := winproc.Descendants(pgid, birth.(string)); err == nil {
+			described := []string{}
+			for _, pid := range below {
+				described = append(described, winproc.Describe(pid))
+			}
+			note += fmt.Sprintf("; descendants [%s]", strings.Join(described, ", "))
+		}
+	}
+	return note
+}
 
 // platformCensus lists every process; see winproc.Listing for what a Windows row says.
 func platformCensus(observer census.Observer) (census.Table, error) {

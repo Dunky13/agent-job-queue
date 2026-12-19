@@ -52,5 +52,8 @@ func (p *Parent) Close() {
 		_ = windows.CloseHandle(p.read)
 		p.read = 0
 	}
-	_ = windows.CloseHandle(p.write)
+	if p.write != 0 {
+		_ = windows.CloseHandle(p.write)
+		p.write = 0 // a second Close must not close whatever now holds this handle value
+	}
 }

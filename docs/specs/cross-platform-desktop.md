@@ -110,7 +110,7 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Job detail and log | done | planned | done in tests (the inspector beside the page: Done and Escape, the grid in the Mac's order and words, Learning link, Output with the latest 64 KB, Refresh and Open log) | Linux (WP10): `linux/tests/gtk.rs` step 11 (fields, heading, output, missing and absent logs, Open log, Done); `linux/src/detail.rs`, `linux/src/desktop.rs` (`log_tail`) |
 | File reveal | done | planned | done in tests (`desktop::perform` opens through `GtkFileLauncher` and shows a file in the file manager through its open-containing-folder call, both telling a failure in words; the Queue page itself only opens, as on the Mac, where reveal serves Settings) | Linux (WP10): `linux/tests/gtk.rs` step 12 (a missing file is told for both); the first screen to reveal is Phone access |
 | Clipboard copy | done | planned | done in tests (the Running empty state's Copy command, through GTK's clipboard) | Linux (WP10): `linux/tests/gtk.rs` steps 11 and 12 (the request, and the text really on the clipboard) |
-| Learning | done | planned | planned | |
+| Learning | done | planned (no peak memory on Windows yet, so predictions never become confident: [#184](https://github.com/Dunky13/agent-job-queue/issues/184)) | planned | |
 | System (meters, pressure, hogs, advice) | done | planned (hogs: deferral proposed, pending owner approval) | planned | |
 | Scheduling settings | done | planned | planned | |
 | Start at login | done | planned (Run key) | planned (XDG autostart) | |
@@ -127,7 +127,7 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Accessibility (screen reader, keyboard, contrast settings) | done | planned | planned | |
 | Web dashboard served by phone access | done | planned | planned | |
 | CLI (`agent-heavy`, `agent-remote`) | done | planned (the scaffold client parses strictly; `agent-remote` and install paths come later) | planned | Windows scaffold: `QueueClient.cs` and its tests; Linux client (WP9): `linux/tests/client.rs` and `linux/tests/contract.rs` |
-| Queue daemon | done | planned | planned | |
+| Queue daemon | done | planned (an msys or Cygwin child can leave the worker's Job Object, so the slot stays held and cleanup is reported unconfirmed: [#185](https://github.com/Dunky13/agent-job-queue/issues/185)) | planned | |
 | Resource monitor | done (Mach and libproc) | planned | planned (`/proc`, PSI) | |
 | Ownership and census | done | planned (PID plus creation time, named Job Objects) | planned (`/proc` identity) | |
 | Remote networking (LAN addresses, certificates) | done | planned | planned | |

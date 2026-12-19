@@ -1,10 +1,7 @@
-//go:build unix
-
 package backend
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -157,16 +154,6 @@ func TestQueueOperationalVersionRequiresValidIndex(t *testing.T) {
 	}
 }
 
-func TestQueueOperationalQueryRetainsPrivateFileChecks(t *testing.T) {
-	_, s := edgeQueueStore(t)
-	if err := os.Chmod(s.path, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.unfinishedJobs(); err == nil {
-		t.Fatal("operational query read a public database")
-	}
-}
-
 func TestQueueOperationalTickRetainsCompletedHistory(t *testing.T) {
 	g, s := edgeQueueStore(t)
 	operationalFixture(t, s, 10000)
@@ -180,5 +167,14 @@ func TestQueueOperationalTickRetainsCompletedHistory(t *testing.T) {
 	var count int
 	if err := s.db.QueryRow("SELECT count(*) FROM queue_jobs WHERE phase='done'").Scan(&count); err != nil || count != 10000 {
 		t.Fatalf("tick changed retained history: %d %v", count, err)
+	}
+}
+func TestQueueOperationalQueryRetainsPrivateFileChecks(t *testing.T) {
+	_, s := edgeQueueStore(t)
+	if err := setTestMode(s.path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.unfinishedJobs(); err == nil {
+		t.Fatal("operational query read a public database")
 	}
 }

@@ -28,6 +28,9 @@ const (
 	openAppendNoFollow
 )
 
+// hookLogKind is how a plugin hook log is opened.
+const hookLogKind = openAppendNonblock
+
 // openPrivate opens path without following a final symlink.
 func openPrivate(path string, kind openKind) (*os.File, error) {
 	if kind == openAppendNoFollow {
@@ -185,6 +188,12 @@ const (
 
 func processGroup() int { return syscall.Getpgrp() }
 
+// groupNote is what a platform adds to an unverified-group refusal to show why the group still exists.
+func groupNote(int) string { return "" }
+
+// inProcessGroup reports whether this process runs in the worker group pgid.
+func inProcessGroup(pgid int, _ Object) bool { return pgid == processGroup() }
+
 func signalProcess(pid int, signal syscall.Signal) error { return syscall.Kill(pid, signal) }
 
 func signalProcessGroup(pgid int, signal syscall.Signal) error { return syscall.Kill(-pgid, signal) }
@@ -246,3 +255,12 @@ func sweepWorkerGroups() {}
 
 // noteGroupLeader has nothing to record on Unix, where the kernel keeps a group's members.
 func noteGroupLeader(int, any) {}
+
+// invalidPathError is false on Unix, where an argument that is no path fails as missing, not a directory or too long.
+func invalidPathError(error) bool { return false }
+
+// statIdentity is the device and inode number of the file at path, whose os.Stat result is info.
+func statIdentity(_ string, info os.FileInfo) (uint64, uint64) { return fileIdentity(info) }
+
+// replaceSocket puts the bound socket in place of a stale one in a single step, so there is no missing-path gap.
+func replaceSocket(staging, path string) error { return os.Rename(staging, path) }

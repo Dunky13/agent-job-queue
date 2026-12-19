@@ -2,7 +2,6 @@ package backend
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,7 @@ import (
 func finishedHistory(tb testing.TB, count int) *queueStore {
 	tb.Helper()
 	state := tb.TempDir()
-	if err := os.Chmod(state, 0700); err != nil {
+	if err := setTestMode(state, 0700); err != nil {
 		tb.Fatal(err)
 	}
 	s, err := openQueueStore(state, true)
