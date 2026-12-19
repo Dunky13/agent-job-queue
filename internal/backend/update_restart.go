@@ -34,7 +34,7 @@ const minimumAdoptableBuild = 390
 
 func updateRestartPath(g *Gate) string { return filepath.Join(g.State, "update-restart.json") }
 
-// installedBuild is this daemon's own build number: the image's on Linux, else from the completed installation's
+// installedBuild is this daemon's own build number: the image's on Linux and Windows, else from the completed installation's
 // identity, or 0 when it is unknown (an untracked build or unreadable metadata).
 func installedBuild(g *Gate) int {
 	// A package upgrade replaces build-info.json under a running Linux daemon, and Windows has no installer to write one yet,

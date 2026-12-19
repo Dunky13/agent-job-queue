@@ -157,3 +157,39 @@ func TestWindowsInstalledBuildComesFromAPrivateBuildInfo(t *testing.T) {
 		t.Fatalf("a build-info file others can write was trusted: %d", got)
 	}
 }
+
+// While serving, the verdict comes from the request's gather, made outside the lock. A row that changed since then, or an
+// ungathered request, signals nothing: the Windows form of TestServingSignalUsesTheGatheredVerdictOnly.
+func TestWindowsServingSignalUsesTheGatheredVerdictOnly(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	worker, pgid := windowsLiveWorker(t)
+	// A record that names a member the group does not have, so verification refuses it.
+	recorded := Object{"pgid": pgid, "pid": pgid, "boot_uuid": worker["boot_uuid"], "members": []Object{{"pid": pgid + 1000000, "birth": fixtureBirth}}}
+	stale := runningWithWorker(t, s, 0, recorded)
+	d.serving = true
+	alive := func(what string) {
+		t.Helper()
+		if states, err := processGroupStates(pgid); err != nil || len(states) == 0 {
+			t.Fatalf("%s signalled the group: %v %v", what, states, err)
+		}
+	}
+
+	if err := d.signal(stale, syscall.SIGTERM); !errors.Is(err, errQueueChanged) {
+		t.Fatalf("an ungathered signal must refuse: %v", err)
+	}
+	alive("an ungathered request")
+
+	d.pre = &queuePre{verdicts: map[verdictKey]groupVerdict{verdictKeyOf(stale): d.verifyOutside(stale.worker)}}
+	if err := d.signal(stale, syscall.SIGTERM); !errors.Is(err, errGroupOwnershipUnverified) {
+		t.Fatalf("the gathered verdict must give the same refusal as an inline check: %v", err)
+	}
+	alive("the gathered refusal")
+
+	if err := s.recordOutcome(stale, 130); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.signal(stale, syscall.SIGTERM); err != nil {
+		t.Fatalf("a settled row has nothing to signal: %v", err)
+	}
+	alive("a settled row")
+}

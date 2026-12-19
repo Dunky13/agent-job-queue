@@ -28,6 +28,9 @@ const (
 	openAppendNoFollow
 )
 
+// hookLogKind is how a plugin hook log is opened.
+const hookLogKind = openAppendNonblock
+
 // openPrivate opens path without following a final symlink.
 func openPrivate(path string, kind openKind) (*os.File, error) {
 	if kind == openAppendNoFollow {

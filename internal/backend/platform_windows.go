@@ -19,6 +19,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// hookLogKind is how a plugin hook log is opened: append-only, since no queued program writes to it.
+const hookLogKind = openAppendNoFollow
+
 type openKind int
 
 const (
@@ -42,8 +45,8 @@ func openPrivate(path string, kind openKind) (*os.File, error) {
 		// The handle goes to the queued program as its stdout. An msys or Cygwin program (Git Bash) exits with status 1
 		// on a handle that grants append access alone, so it also grants write access, which ends the kernel's
 		// write-at-end rule; the position starts at the end instead.
-		// shortcut: another opener's append is not seen by this handle's position, so a note it writes mid-run can be
-		// overwritten; the daemon's later notes use openAppendNoFollow, move them to the end with an offset write if that matters.
+		// shortcut: this handle writes at its own position, so a note another opener appends mid-run is overwritten by its
+		// next write; stop the daemon appending while a worker runs, or feed the log through a pipe (#188).
 		file, err := winsec.Open(path, windows.FILE_APPEND_DATA|windows.FILE_WRITE_DATA, true)
 		if err != nil {
 			return nil, err

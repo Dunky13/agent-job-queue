@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,6 +187,11 @@ func (q *winQueue) close() {
 		})
 		body, _ := os.ReadFile(filepath.Join(q.root, "daemon.log"))
 		q.t.Logf("daemon log:\n%s", body)
+		logs, _ := os.ReadDir(filepath.Join(q.gate.State, "logs"))
+		for _, entry := range logs {
+			body, _ = os.ReadFile(filepath.Join(q.gate.State, "logs", entry.Name()))
+			q.t.Logf("output of job %s:\n%s", entry.Name(), body)
+		}
 		entries, _ := os.ReadDir(q.gate.Jobs)
 		for _, entry := range entries {
 			body, _ = os.ReadFile(filepath.Join(q.gate.Jobs, entry.Name()))
@@ -468,7 +474,7 @@ func TestWindowsQueueDaemonInAJobWithoutBreakawayStartsTracksAndCancelsAWorker(t
 func TestWindowsQueueJobKeepsRunningWhenTheAppIsKilled(t *testing.T) {
 	q := newWinQueue(t, false)
 	app := exec.Command(q.exe, "fixture-app", q.exe)
-	app.Env = q.environment
+	app.Env = append(slices.Clone(q.environment), "QUEUE_APP_DAEMON_LOG="+q.log.Name())
 	out, err := app.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
