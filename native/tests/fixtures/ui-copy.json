@@ -28,6 +28,43 @@
     "Reset Measurements…", "Reset measured runs?", "Reset", "Reload Group"
   ],
   "queue": ["Run next", "Start now", "Cancel", "Show fewer"],
+  "queueRows": {
+    "actions": [["next", "Run next", "Run job {} next"], ["start", "Start now", "Start job {} now"], ["cancel", "Cancel", "Cancel job {}"]],
+    "openLog": ["Open log", "Open the log of job {}"],
+    "rowHelp": "Show details and output for job #{}",
+    "position": "Position {}",
+    "menu": ["Show details", "Open learned workload", "Open log", "Run next", "Move to end", "Start now…", "Cancel job…"],
+    "sections": [["Running", ""], ["Waiting", "In start order"], ["Finished", "Newest first"]],
+    "empty": {
+      "paused": ["Queue paused", "Resume the queue to start waiting jobs."],
+      "idle": ["Nothing running", "Agents add heavy commands by running them through the queue:"],
+      "waitingOnly": ["Nothing running", "Waiting jobs start when the queue has room."],
+      "noWaiting": ["Nothing waiting", "Jobs wait here while the queue is full or paused."],
+      "noFinished": ["Nothing finished yet", "Jobs appear here with their outcome once they end."]
+    },
+    "snippet": "agent-heavy run -- <command>",
+    "copyCommand": "Copy command",
+    "detail": {
+      "heading": "Job #{} · {}",
+      "labels": ["Project", "Branch", "Directory", "Executable", "Phase", "Submitted", "Started", "Finished", "Prediction", "Expected duration", "Measured usage", "CPU cost", "Admission", "Learning", "Resources"],
+      "done": "Done", "refresh": "Refresh", "openLog": "Open log", "output": "Output", "tail": "Latest 64 KB",
+      "notProvided": "Not provided",
+      "noMeasurements": "No measurements available.",
+      "noResources": "No measurements or predictions available.",
+      "loading": "Loading output…",
+      "noLog": "This job has no output log.",
+      "cannotRead": "Cannot read output: {}",
+      "cut": "[Showing the latest 64 KB]",
+      "noOutput": "No output yet."
+    }
+  },
+  "detailLines": [
+    { "id": 2, "text": "Waiting for memory headroom · est. 2 GiB" },
+    { "id": 1, "elapsed": 30, "elapsedTone": "neutral", "text": "30s of ~1m · 1 GiB of est. 2 GiB" },
+    { "id": 1, "elapsed": 90, "elapsedTone": "caution", "text": "1m 30s, over ~1m · 1 GiB of est. 2 GiB" },
+    { "id": 4, "elapsed": 600, "text": "Leased · 10m" },
+    { "id": 3, "prefix": "Failed (exit 7) · ran 1m · finished " }
+  ],
   "system": [
     "Resources", "Scheduler now", "Swap brake",
     "Queue advice", "From the last 7 days at the current limit", "Advice only; nothing changes by itself.",
