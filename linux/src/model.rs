@@ -172,6 +172,8 @@ pub struct Job {
     pub can_reorder: bool,
     pub can_start: bool,
     pub directory: String,
+    /// Go's tone for a running job's elapsed time: caution once it passes its estimate.
+    pub elapsed_tone: Tone,
     pub executable: String,
     pub exit_code: Option<i64>,
     pub finished_at: Option<String>,
@@ -195,6 +197,8 @@ pub struct Job {
     /// The daemon's state name (queued, running, done, held, ...): Go's open vocabulary, which the shell
     /// does not interpret (words, tones and actions are Go's).
     pub state: String,
+    /// Whether the row's detail line names the status word (Go's rule: not for a plain running job).
+    pub status_in_line: bool,
     pub status_word: String,
     pub submitted_at: Option<String>,
     pub tags: Vec<Tag>,
@@ -258,6 +262,8 @@ pub struct JobActions {
     pub cancel: Action,
     pub last: Action,
     pub next: Action,
+    #[serde(rename = "openLog")]
+    pub open_log: Action,
     pub start: Action,
 }
 

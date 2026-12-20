@@ -15,6 +15,15 @@ pub const ROW_ACTIONS: [(&str, &str, &str); 3] = [
     ("cancel", "Cancel", "Cancel job {}"),
 ];
 
+/// The icon each trailing button shows instead of its label when the row is narrow, as the Mac's `RowAction` does.
+const ROW_ICONS: [&str; 3] = [
+    "go-top-symbolic",
+    "media-playback-start-symbolic",
+    "window-close-symbolic",
+];
+const OPEN_LOG_ICON: &str = "document-open-symbolic";
+const OPEN_LOG_LABEL: &str = "Open log";
+
 /// A confirmation's title, body, decline and accept words, all Go's.
 pub type Confirmation = (String, String, String, String);
 
@@ -35,6 +44,12 @@ pub struct JobRow {
     tags: gtk::FlowBox,
     shown_tags: RefCell<Vec<(String, bool)>>,
     shown_detail: RefCell<Vec<Segment>>,
+    /// What a screen reader is told for the row, which leaves the ticking elapsed time out.
+    shown_name: RefCell<String>,
+    /// Below the Mac's labelled-actions width the buttons show their icon; the words move to the tooltip.
+    compact: Cell<bool>,
+    /// Go's reason for each button (Run next, Start now, Cancel, Open log) when it is refused.
+    reasons: RefCell<[Option<String>; 4]>,
     tone: Cell<Tone>,
     pub actions: Vec<ActionButton>,
     pub open_log: gtk::Button,
@@ -108,7 +123,7 @@ impl JobRow {
             .valign(gtk::Align::Center)
             .build();
         let mut actions = Vec::new();
-        for (_, label, spoken) in ROW_ACTIONS {
+        for (command, label, spoken) in ROW_ACTIONS {
             let button = gtk::Button::builder()
                 .label(label)
                 .css_classes(["flat"])
@@ -116,6 +131,10 @@ impl JobRow {
             button.update_property(&[gtk::accessible::Property::Label(
                 &spoken.replace("{}", &job.id.to_string()),
             )]);
+            // Cancel is the destructive action: its text takes the critical tone, as the Mac's role does.
+            if command == "cancel" {
+                button.add_css_class(&style::tone_class(Tone::Critical));
+            }
             buttons.append(&button);
             actions.push(ActionButton {
                 button,
@@ -124,7 +143,7 @@ impl JobRow {
             });
         }
         let open_log = gtk::Button::builder()
-            .label("Open log")
+            .label(OPEN_LOG_LABEL)
             .css_classes(["flat"])
             .visible(false)
             .build();
@@ -174,6 +193,9 @@ impl JobRow {
             tags,
             shown_tags: RefCell::default(),
             shown_detail: RefCell::default(),
+            shown_name: RefCell::default(),
+            compact: Cell::new(false),
+            reasons: RefCell::default(),
             tone: Cell::new(Tone::Neutral),
             actions,
             open_log,
@@ -250,9 +272,6 @@ impl JobRow {
         for (entry, action) in self.actions.iter().zip(states) {
             entry.button.set_visible(action.visible);
             entry.enabled.set(action.enabled);
-            entry
-                .button
-                .set_tooltip_text(action.reason.as_deref().filter(|reason| !reason.is_empty()));
             *entry.confirm.borrow_mut() = action.confirm.as_ref().map(|c| {
                 (
                     c.title.clone(),
@@ -262,9 +281,50 @@ impl JobRow {
                 )
             });
         }
-        // A finished job with a log opens it from the row, as on the Mac.
+        // Open log is Go's action too: it shows for a finished job that kept a log.
+        self.open_log.set_visible(job.actions.open_log.visible);
+        self.open_log.set_sensitive(job.actions.open_log.enabled);
+        {
+            let mut reasons = self.reasons.borrow_mut();
+            for (slot, action) in reasons.iter_mut().zip([
+                &job.actions.next,
+                &job.actions.start,
+                &job.actions.cancel,
+                &job.actions.open_log,
+            ]) {
+                *slot = action.reason.clone().filter(|reason| !reason.is_empty());
+            }
+        }
+        self.apply_compact();
+    }
+
+    /// Whether the row is narrow: the buttons then show their icons, and the words are their tooltips.
+    pub fn set_compact(&self, compact: bool) {
+        if self.compact.replace(compact) != compact {
+            self.apply_compact();
+        }
+    }
+
+    fn apply_compact(&self) {
+        let compact = self.compact.get();
+        let reasons = self.reasons.borrow();
+        for (index, (entry, (_, label, _))) in self.actions.iter().zip(ROW_ACTIONS).enumerate() {
+            if compact {
+                entry.button.set_icon_name(ROW_ICONS[index]);
+            } else {
+                entry.button.set_label(label);
+            }
+            entry
+                .button
+                .set_tooltip_text(reasons[index].as_deref().or(compact.then_some(label)));
+        }
+        if compact {
+            self.open_log.set_icon_name(OPEN_LOG_ICON);
+        } else {
+            self.open_log.set_label(OPEN_LOG_LABEL);
+        }
         self.open_log
-            .set_visible(job.list == List::Finished && !job.log_path.is_empty());
+            .set_tooltip_text(reasons[3].as_deref().or(compact.then_some(OPEN_LOG_LABEL)));
     }
 
     /// The detail line, which depends on the clock for a running job.
@@ -284,16 +344,43 @@ impl JobRow {
                 tone_label(&label, segment.tone.unwrap_or(Tone::Neutral));
                 self.detail.append(&label);
             }
-            // One name for a screen reader: the title and the whole line, as the Mac combines the row.
-            let spoken: Vec<&str> = line.iter().map(|s| s.text.as_str()).collect();
-            self.row
-                .update_property(&[gtk::accessible::Property::Label(&format!(
-                    "{}, {}",
-                    words::name(job),
-                    spoken.join(" ")
-                ))]);
             *self.shown_detail.borrow_mut() = line;
         }
+        // One name for a screen reader, as the Mac combines the row: the position, the name, the status when the line
+        // leaves it out, the line and the tags. The ticking elapsed time is left out so it is not read again each second.
+        let mut parts = Vec::new();
+        if let Some(position) = job.queue_position.filter(|_| job.list == List::Waiting) {
+            parts.push(format!("Position {position}"));
+        }
+        parts.push(words::name(job).to_string());
+        if !job.status_in_line {
+            parts.push(job.status_word.clone());
+        }
+        let line: Vec<String> = self
+            .shown_detail
+            .borrow()
+            .iter()
+            .filter(|s| !s.live)
+            .map(|s| s.text.clone())
+            .collect();
+        parts.push(line.join(" "));
+        parts.extend(
+            self.shown_tags
+                .borrow()
+                .iter()
+                .map(|(text, _)| text.clone()),
+        );
+        let name = parts.join(", ");
+        if *self.shown_name.borrow() != name {
+            self.row
+                .update_property(&[gtk::accessible::Property::Label(&name)]);
+            *self.shown_name.borrow_mut() = name;
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn accessible_name(&self) -> String {
+        self.shown_name.borrow().clone()
     }
 
     /// The detail line as text, and the tags, for the tests.

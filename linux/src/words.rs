@@ -61,13 +61,13 @@ pub fn more_waiting(hidden: usize) -> String {
 
 pub const SHOW_FEWER: &str = "Show fewer";
 
-/// "finished 4:33 PM" for today, "finished Dec 18, 4:33 PM" for another day; the caller formats the two parts in the
-/// user's locale.
+/// "finished 4:33 PM" for today, "finished 18 Dec 2026 at 4:33 PM" for another day, as the Mac's abbreviated date and
+/// shortened time read; the caller formats the two parts in the user's locale.
 pub fn finished(today: bool, time: &str, date: &str) -> String {
     if today {
         format!("finished {time}")
     } else {
-        format!("finished {date}, {time}")
+        format!("finished {date} at {time}")
     }
 }
 
@@ -151,7 +151,7 @@ pub fn finished_text(seconds: f64) -> String {
         .format(if marker.is_empty() { "%R" } else { "%-l:%M %p" })
         .map_or(String::new(), |t| t.to_string());
     let date = local
-        .format("%b %-d")
+        .format("%-d %b %Y")
         .map_or(String::new(), |d| d.to_string());
     finished(
         local.year() == now.year() && local.day_of_year() == now.day_of_year(),
@@ -165,12 +165,15 @@ pub fn finished_text(seconds: f64) -> String {
 pub struct Segment {
     pub text: String,
     pub tone: Option<Tone>,
+    /// The elapsed time: it changes every second, so a screen reader's name for the row leaves it out.
+    pub live: bool,
 }
 
 fn plain(text: impl Into<String>) -> Segment {
     Segment {
         text: text.into(),
         tone: None,
+        live: false,
     }
 }
 
@@ -178,6 +181,7 @@ fn toned(text: impl Into<String>, tone: Tone) -> Segment {
     Segment {
         text: text.into(),
         tone: Some(tone),
+        live: false,
     }
 }
 
@@ -209,8 +213,8 @@ pub fn detail_line(job: &Job, clock: &Clock) -> Vec<Segment> {
     let mut out = Vec::new();
     match job.list {
         List::Running => {
-            // Under Running, beside its glyph, a running job need not say Running again; Paused or Leased differ.
-            let word = (job.state != "running").then_some(&job.status_word);
+            // Go decides whether the line names the status (not for a plain running job under Running).
+            let word = job.status_in_line.then_some(&job.status_word);
             if let Some(word) = word {
                 out.push(toned(word.clone(), job.tone));
             }
@@ -220,18 +224,19 @@ pub fn detail_line(job: &Job, clock: &Clock) -> Vec<Segment> {
                     out.push(plain("·"));
                 }
                 let expected = prediction.and_then(|p| p.duration_seconds);
-                match expected {
-                    Some(expected) if elapsed > expected => out.push(toned(
+                // Go's tone says whether it has run past its estimate; the words follow it.
+                let mut segment = match expected {
+                    Some(expected) if job.elapsed_tone != Tone::Neutral => toned(
                         format!("{}, over ~{}", duration(elapsed), duration(expected)),
-                        Tone::Caution,
-                    )),
-                    Some(expected) => out.push(plain(format!(
-                        "{} of ~{}",
-                        duration(elapsed),
-                        duration(expected)
-                    ))),
-                    None => out.push(plain(duration(elapsed))),
-                }
+                        job.elapsed_tone,
+                    ),
+                    Some(expected) => {
+                        plain(format!("{} of ~{}", duration(elapsed), duration(expected)))
+                    }
+                    None => plain(duration(elapsed)),
+                };
+                segment.live = true;
+                out.push(segment);
             }
             if let Some(observed) = job.resources.as_ref().and_then(|r| r.observed.as_ref()) {
                 if word.is_some() || started {

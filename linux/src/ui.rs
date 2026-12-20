@@ -95,6 +95,9 @@ pub struct Shell {
     /// Past a few waiting jobs the rest fold away, so Finished and its failures stay in reach.
     fold: gtk::Button,
     show_all_waiting: Cell<bool>,
+    /// The page is narrow: the rows' buttons show icons, not words.
+    compact: Cell<bool>,
+    queue_box: gtk::Box,
     /// The selected job's detail, in the window's inspector.
     inspector: adw::OverlaySplitView,
     detail: Rc<Detail>,
@@ -356,6 +359,15 @@ impl Shell {
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
+        // Beside the page the inspector needs room the default window does not have: below this width it overlays the
+        // page instead (spec section 2), and Done or Escape closes it.
+        let overlay = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            INSPECTOR_OVERLAY_BELOW,
+            adw::LengthUnit::Sp,
+        ));
+        overlay.add_setter(&inspector, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(overlay);
         style::follow_appearance(&window);
         // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
         window.connect_close_request(|window| {
@@ -379,6 +391,8 @@ impl Shell {
             empties,
             fold,
             show_all_waiting: Cell::new(false),
+            compact: Cell::new(false),
+            queue_box: queue_box.clone(),
             inspector,
             detail,
             selected: Cell::new(None),
@@ -421,14 +435,25 @@ impl Shell {
         escape.add_shortcut(gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string("Escape"),
             Some(gtk::CallbackAction::new(move |_, _| match weak.upgrade() {
-                Some(shell) if shell.inspector.shows_sidebar() => {
-                    shell.close_detail();
-                    glib::Propagation::Stop
-                }
+                Some(shell) if shell.escape() => glib::Propagation::Stop,
                 _ => glib::Propagation::Proceed,
             })),
         ));
         shell.window.add_controller(escape);
+        // The rows' buttons drop their words when the page is narrow, and take them back when it widens.
+        let weak = Rc::downgrade(&shell);
+        shell.queue_box.add_tick_callback(move |widget, _| {
+            if let Some(shell) = weak.upgrade() {
+                let width = widget.width();
+                // Before the page is laid out its width is 0: no decision yet.
+                if width > 0 {
+                    shell.set_compact(width < LABELLED_ACTIONS_WIDTH);
+                }
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
         // The elapsed time of running jobs moves every second.
         let weak = Rc::downgrade(&shell);
         glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
@@ -721,6 +746,7 @@ impl Shell {
                         .entry(job.id)
                         .or_insert_with(|| self.new_row(job, index));
                     row.update(job, clock);
+                    row.set_compact(self.compact.get());
                     if row.row.parent().as_ref() != Some(list.upcast_ref::<gtk::Widget>()) {
                         list.append(&row.row);
                     }
@@ -824,6 +850,8 @@ impl Shell {
             .count();
         let all = self.show_all_waiting.get();
         let rows = self.rows.borrow();
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let mut lost_focus = false;
         for (rank, job) in snapshot
             .jobs
             .iter()
@@ -831,10 +859,22 @@ impl Shell {
             .enumerate()
         {
             if let Some(row) = rows.get(&job.id) {
-                row.row.set_visible(all || rank < WAITING_PREVIEW);
+                let show = all || rank < WAITING_PREVIEW;
+                if !show
+                    && focus.as_ref().is_some_and(|f| {
+                        f == row.row.upcast_ref::<gtk::Widget>() || f.is_ancestor(&row.row)
+                    })
+                {
+                    lost_focus = true;
+                }
+                row.row.set_visible(show);
             }
         }
         self.fold.set_visible(count > WAITING_PREVIEW);
+        // A row pushed behind the fold while it held focus hands focus to the fold's button, so it is not lost.
+        if lost_focus {
+            self.fold.grab_focus();
+        }
         self.fold.set_label(&if all {
             words::SHOW_FEWER.to_string()
         } else {
@@ -859,6 +899,15 @@ impl Shell {
         }
     }
 
+    /// Narrow or wide: the rows' buttons show icons or words.
+    pub fn set_compact(&self, compact: bool) {
+        if self.compact.replace(compact) != compact {
+            for row in self.rows.borrow().values() {
+                row.set_compact(compact);
+            }
+        }
+    }
+
     /// Shows the job's detail in the inspector.
     pub fn open_detail(&self, id: i64) {
         self.selected.set(Some(id));
@@ -872,16 +921,32 @@ impl Shell {
         }
         self.inspector.set_show_sidebar(true);
         self.apply_selection();
+        // Focus moves into the inspector, to Done, which Return activates; closing it brings focus back to the row.
+        self.window
+            .set_default_widget(Some(&self.detail.done_button()));
+        self.detail.focus_done();
     }
 
     /// Done: the inspector closes and focus goes back to the row that opened it.
     pub fn close_detail(&self) {
         let id = self.selected.take();
         self.inspector.set_show_sidebar(false);
+        self.window.set_default_widget(None::<&gtk::Widget>);
+        // Showing the job again reads its output afresh.
+        self.detail.clear();
         self.apply_selection();
         if let Some(row) = id.and_then(|id| self.rows.borrow().get(&id).map(|r| r.row.clone())) {
             row.grab_focus();
         }
+    }
+
+    /// Escape: closes the inspector when it is open. Whether it did tells the shortcut to stop there.
+    pub fn escape(&self) -> bool {
+        let open = self.inspector.shows_sidebar();
+        if open {
+            self.close_detail();
+        }
+        open
     }
 
     /// The job the inspector shows, if it is open.
@@ -976,8 +1041,10 @@ impl Shell {
         row.row.add_controller(click);
         let press = gtk::GestureLongPress::new();
         let (weak, id) = (Rc::downgrade(self), job.id);
-        press.connect_pressed(move |_, x, y| {
+        press.connect_pressed(move |gesture, x, y| {
             if let Some(shell) = weak.upgrade() {
+                // The release that follows must not also open the detail.
+                gesture.set_state(gtk::EventSequenceState::Claimed);
                 shell.popup_menu(id, Some((x, y)));
             }
         });
@@ -1012,13 +1079,19 @@ impl Shell {
         let Some(row) = rows.get(&id) else { return };
         let menu = job_menu(job);
         let locked = self.actions_locked();
-        for name in ["next", "last", "start", "cancel"] {
+        // An item is live only when Go allows the action now; the window being busy or offline turns every one off.
+        for (name, state) in [
+            ("next", &job.actions.next),
+            ("last", &job.actions.last),
+            ("start", &job.actions.start),
+            ("cancel", &job.actions.cancel),
+        ] {
             if let Some(action) = row
                 .menu_actions
                 .lookup_action(name)
                 .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
             {
-                action.set_enabled(!locked);
+                action.set_enabled(!locked && state.enabled);
             }
         }
         row.menu.set_menu_model(Some(&menu));
@@ -1027,6 +1100,53 @@ impl Shell {
                 .as_ref(),
         );
         row.menu.popup();
+    }
+
+    /// Whether the menu item `name` of job `id` is live, for the tests.
+    #[doc(hidden)]
+    pub fn menu_item_enabled(&self, id: i64, name: &str) -> bool {
+        self.rows
+            .borrow()
+            .get(&id)
+            .and_then(|row| row.menu_actions.lookup_action(name))
+            .is_some_and(|action| action.is_enabled())
+    }
+
+    /// The row widget of job `id`, to see that a tick or a reading reuses it.
+    #[doc(hidden)]
+    pub fn row_widget(&self, id: i64) -> Option<gtk::ListBoxRow> {
+        self.rows.borrow().get(&id).map(|row| row.row.clone())
+    }
+
+    /// The visible trailing buttons of job `id`'s row as (label, icon, tooltip), for the tests.
+    #[doc(hidden)]
+    pub fn row_button_states(
+        &self,
+        id: i64,
+    ) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+        let rows = self.rows.borrow();
+        let Some(row) = rows.get(&id) else {
+            return Vec::new();
+        };
+        row.actions
+            .iter()
+            .map(|entry| &entry.button)
+            .chain(std::iter::once(&row.open_log))
+            .filter(|button| button.is_visible())
+            .map(|button| {
+                (
+                    button.label().map(|l| l.to_string()),
+                    button.icon_name().map(|i| i.to_string()),
+                    button.tooltip_text().map(|t| t.to_string()),
+                )
+            })
+            .collect()
+    }
+
+    /// What a screen reader is told for job `id`'s row, for the tests.
+    #[doc(hidden)]
+    pub fn row_name(&self, id: i64) -> Option<String> {
+        self.rows.borrow().get(&id).map(|row| row.accessible_name())
     }
 
     /// The labels of the context menu's items, in order, for the tests.
@@ -1086,6 +1206,23 @@ impl Shell {
         command: &'static str,
         id: i64,
     ) {
+        // Go's `enabled` is the permission: a visible action it refuses (Move to end at a lane's end, Start while a drain
+        // runs) sends nothing, from a button or from the menu.
+        let allowed = self
+            .last
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.jobs.iter().find(|job| job.id == id))
+            .is_some_and(|job| match command {
+                "next" => job.actions.next.enabled,
+                "last" => job.actions.last.enabled,
+                "start" => job.actions.start.enabled,
+                "cancel" => job.actions.cancel.enabled,
+                _ => false,
+            });
+        if !allowed {
+            return;
+        }
         let confirm = self.rows.borrow().get(&id).and_then(|row| {
             let at = match command {
                 "next" => 0,
@@ -1178,6 +1315,13 @@ impl Shell {
         });
     }
 }
+
+/// The window width, in sp, below which the inspector overlays the page instead of sitting beside it.
+const INSPECTOR_OVERLAY_BELOW: f64 = 1100.0;
+
+/// The queue page's width, in pixels, below which the rows' buttons drop their words (the Mac's
+/// `ClickableRow.labelledActionsWidth`).
+const LABELLED_ACTIONS_WIDTH: i32 = 560;
 
 /// How many waiting jobs show before the fold (the Mac's `QueueJobList.waitingPreview`).
 const WAITING_PREVIEW: usize = 5;

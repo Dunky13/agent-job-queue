@@ -127,9 +127,12 @@ pub struct Detail {
     output: gtk::TextView,
     refresh: gtk::Button,
     open_log: gtk::Button,
+    done: gtk::Button,
     job: Cell<Option<i64>>,
     log_path: RefCell<String>,
     loading: Cell<bool>,
+    /// Each read of the log takes the next number, so an answer for an earlier read (job A, then B, then A) is dropped.
+    generation: Cell<u64>,
     hooks: Hooks,
 }
 
@@ -153,6 +156,7 @@ impl Detail {
             .valign(gtk::Align::Start)
             .css_classes(["suggested-action"])
             .build();
+        done.update_property(&[gtk::accessible::Property::Label("Done")]);
         let title = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(5)
@@ -219,11 +223,22 @@ impl Detail {
             .hexpand(true)
             .xalign(0.0)
             .build();
-        let bar = gtk::Box::builder().spacing(8).build();
-        bar.append(&heading);
-        bar.append(&note);
-        bar.append(&refresh);
-        bar.append(&open_log);
+        // Two lines, so the bar fits the narrowest inspector: the heading and its note, then the buttons.
+        let titles = gtk::Box::builder().spacing(8).build();
+        titles.append(&heading);
+        titles.append(&note);
+        let buttons = gtk::Box::builder()
+            .spacing(8)
+            .halign(gtk::Align::End)
+            .build();
+        buttons.append(&refresh);
+        buttons.append(&open_log);
+        let bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        bar.append(&titles);
+        bar.append(&buttons);
         let widget = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(16)
@@ -248,9 +263,11 @@ impl Detail {
             output,
             refresh,
             open_log,
+            done: done.clone(),
             job: Cell::new(None),
             log_path: RefCell::default(),
             loading: Cell::new(false),
+            generation: Cell::new(0),
             hooks,
         });
         done.connect_clicked({
@@ -330,9 +347,10 @@ impl Detail {
             self.rebuild(&wanted);
         }
         *self.shown.borrow_mut() = wanted;
-        *self.log_path.borrow_mut() = job.log_path.clone();
+        let moved = self.log_path.replace(job.log_path.clone()) != job.log_path;
         self.open_log.set_sensitive(!job.log_path.is_empty());
-        if self.job.replace(Some(job.id)) != Some(job.id) {
+        // Another job, or the same job whose log moved: read the output again.
+        if self.job.replace(Some(job.id)) != Some(job.id) || moved {
             self.load();
         }
     }
@@ -391,26 +409,52 @@ impl Detail {
                     self.grid.attach(&cell, 1, row, 1, 1);
                 }
             }
+            // A screen reader names each value by its key.
+            value.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+                key.upcast_ref::<gtk::Accessible>()
+            ])]);
             values.push(value);
         }
         *self.values.borrow_mut() = values;
     }
 
-    /// Reads the latest 64 KB of the log off the main thread. Output for a job that is no longer shown is dropped.
+    /// Forgets the job shown, so showing it again reads its output afresh.
+    pub fn clear(&self) {
+        self.job.set(None);
+        self.generation.set(self.generation.get() + 1);
+        self.loading.set(false);
+        self.refresh.set_sensitive(true);
+        self.set_output("");
+    }
+
+    pub fn done_button(&self) -> gtk::Button {
+        self.done.clone()
+    }
+
+    /// Puts focus on Done, the inspector's default action, when it opens.
+    pub fn focus_done(&self) {
+        self.done.grab_focus();
+    }
+
+    /// Reads the latest 64 KB of the log off the main thread. An answer for a read that another has replaced is dropped.
     pub fn load(self: &Rc<Self>) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
         let path = self.log_path.borrow().clone();
         if path.is_empty() {
+            self.loading.set(false);
+            self.refresh.set_sensitive(true);
             self.set_output("This job has no output log.");
             return;
         }
         self.loading.set(true);
         self.refresh.set_sensitive(false);
         self.set_output("Loading output…");
-        let (detail, job) = (Rc::clone(self), self.job.get());
+        let detail = Rc::clone(self);
         glib::spawn_future_local(async move {
             let result =
                 gio::spawn_blocking(move || desktop::log_tail(std::path::Path::new(&path))).await;
-            if detail.job.get() == job {
+            if detail.generation.get() == generation {
                 detail.set_output(&match result {
                     Ok(Ok(text)) => text,
                     Ok(Err(error)) => format!("Cannot read output: {error}"),

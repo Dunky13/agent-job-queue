@@ -1,6 +1,6 @@
 //! What the Queue page asks of the desktop: open a file in its default application, show it in the file manager, and copy
 //! text to the clipboard (the Mac's `QueueDesktopRequest`). Opening and revealing go through `GtkFileLauncher`, which uses
-//! the OpenURI and FileManager1 portals when the app is sandboxed and `xdg-open`'s own mechanisms when it is not; the
+//! the OpenURI portal when the app is sandboxed and, when it is not, the system's own handlers (`FileManager1.ShowItems` over D-Bus to show a file); the
 //! clipboard is GTK's. The latest 64 KB of a job's log is read here too (`QueueClient.logTail`).
 
 use gtk::prelude::*;
@@ -114,6 +114,25 @@ mod tests {
         assert!(text.starts_with("[Showing the latest 64 KB]\n\n"));
         assert!(text.ends_with("THE END"));
         assert_eq!(text.len(), "[Showing the latest 64 KB]\n\n".len() + 65_536);
+    }
+
+    #[test]
+    fn a_cut_inside_a_character_decodes_with_a_replacement_as_the_mac_does() {
+        // One ASCII byte then two-byte characters put the 64 KB cut in the middle of one.
+        let mut bytes = vec![b'a'];
+        bytes.extend("é".repeat(40_000).as_bytes());
+        let (_dir, path) = file(&bytes);
+        let text = log_tail(&path).unwrap();
+        let body = text.strip_prefix("[Showing the latest 64 KB]\n\n").unwrap();
+        assert!(
+            body.starts_with('\u{FFFD}'),
+            "the half character becomes U+FFFD"
+        );
+        assert!(
+            body.trim_start_matches('\u{FFFD}')
+                .chars()
+                .all(|c| c == 'é')
+        );
     }
 
     #[test]

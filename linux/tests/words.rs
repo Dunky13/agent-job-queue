@@ -2,7 +2,7 @@
 //! job row's detail line follows the Mac's `JobRowContent` for each kind of job in the shared queue fixture.
 
 use agent_queue::client::parse_status;
-use agent_queue::model::{List, Tone};
+use agent_queue::model::Tone;
 use agent_queue::words::{self, Clock, Segment};
 use serde_json::Value;
 use std::path::Path;
@@ -43,17 +43,32 @@ fn durations_cores_loads_and_the_fold_agree_with_the_shared_copy() {
         let (hidden, want) = (pair[0].as_u64().unwrap(), pair[1].as_str().unwrap());
         assert_eq!(words::more_waiting(hidden as usize), want);
     }
-    // The row actions and the fold's other word are the shared copy's, in its order.
+    // The row's buttons are the shared copy's, in its order, and the fold's other word closes the list.
     let queue: Vec<&str> = copy["queue"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(
-        queue,
-        ["Run next", "Start now", "Cancel", words::SHOW_FEWER]
-    );
+    let mut buttons: Vec<&str> = agent_queue::rows::ROW_ACTIONS.iter().map(|a| a.1).collect();
+    buttons.push(words::SHOW_FEWER);
+    assert_eq!(queue, buttons);
+    let rows = &copy["queueRows"];
+    for (have, want) in agent_queue::rows::ROW_ACTIONS
+        .iter()
+        .zip(rows["actions"].as_array().unwrap())
+    {
+        assert_eq!(
+            [have.0, have.1, have.2],
+            [
+                want[0].as_str().unwrap(),
+                want[1].as_str().unwrap(),
+                want[2].as_str().unwrap()
+            ],
+            "row action {}",
+            have.0
+        );
+    }
     for top_app in copy["topApp"]
         .as_array()
         .expect("ui-copy.json has a topApp list")
@@ -78,97 +93,87 @@ fn text(line: &[Segment]) -> String {
         .join(" ")
 }
 
+/// The jobs of the shared `queue.json` with one job's elapsed tone replaced, as Go would publish it.
+fn jobs_with_tone(id: i64, tone: Option<&str>) -> agent_queue::model::Snapshot {
+    let mut value: Value = serde_json::from_slice(&fixture("queue.json")).unwrap();
+    for job in value["jobs"].as_array_mut().unwrap() {
+        if job["id"] == id {
+            if let Some(tone) = tone {
+                job["elapsedTone"] = tone.into();
+            }
+        }
+    }
+    parse_status(value.to_string().as_bytes()).expect("the edited fixture parses")
+}
+
+/// The detail line of each job of the shared fixture reads as the Mac's `JobRowContent` words it, in the cases
+/// `ui-copy.json` lists. Go published the status-in-line flag and the elapsed tone the cases lean on.
 #[test]
-fn detail_lines_say_what_the_mac_says() {
-    let snapshot = parse_status(&fixture("queue.json")).expect("fixture");
+fn detail_lines_are_the_macs_for_the_shared_cases() {
+    let cases = copy()["detailLines"].as_array().unwrap().clone();
+    assert!(cases.len() >= 5);
     let finished = |_: f64| "finished T".to_string();
-    for job in &snapshot.jobs {
-        // Ten minutes after the job started, or after the snapshot for jobs without a start.
+    for case in &cases {
+        let id = case["id"].as_i64().unwrap();
+        let snapshot = jobs_with_tone(id, case["elapsedTone"].as_str());
+        let job = snapshot.jobs.iter().find(|j| j.id == id).expect("the job");
         let start = job.started_at.as_deref().and_then(seconds);
-        let now = start.map_or(0.0, |s| s + 600.0);
+        let now = start.map_or(0.0, |s| s + case["elapsed"].as_f64().unwrap_or(0.0));
         let clock = Clock {
             now,
             parse: &seconds,
             finished: &finished,
         };
-        let line = words::detail_line(job, &clock);
-        match job.list {
-            List::Running => {
-                let line_text = text(&line);
-                assert!(
-                    line_text.contains("10m"),
-                    "a running job shows its elapsed time: {line_text}"
-                );
-                // A plain running job does not say Running again; any other state says its word.
-                assert_eq!(
-                    line.first().is_some_and(|s| s.text == job.status_word),
-                    job.state != "running",
-                    "{}",
-                    job.id
-                );
-            }
-            List::Waiting => {
-                assert_eq!(line[0].text, job.status_word);
-                assert_eq!(line[0].tone, Some(job.tone));
-                assert!(text(&line).contains(&job.wait_detail));
-            }
-            List::Finished => {
-                assert_eq!(line[0].text, job.status_word);
-                if job.finished_at.is_some() {
-                    assert!(text(&line).ends_with("· finished T"), "{}", text(&line));
-                }
-            }
+        let line = text(&words::detail_line(job, &clock));
+        match case["prefix"].as_str() {
+            Some(prefix) => assert!(line.starts_with(prefix), "job {id}: {line}"),
+            None => assert_eq!(line, case["text"].as_str().unwrap(), "job {id}"),
         }
     }
 }
 
+/// A plain running job does not say Running again and a held lease says Leased: Go's flag, not the state, decides.
 #[test]
-fn a_job_over_its_estimate_says_so_in_the_caution_tone() {
-    let snapshot = parse_status(&fixture("queue.json")).expect("fixture");
-    let job = snapshot
-        .jobs
-        .iter()
-        .find(|j| {
-            j.list == List::Running
-                && j.started_at.is_some()
-                && j.resources
-                    .as_ref()
-                    .and_then(|r| r.prediction.duration_seconds)
-                    .is_some()
-        })
-        .expect("a running job with an estimate in the fixture");
-    let expected = job
-        .resources
-        .as_ref()
-        .and_then(|r| r.prediction.duration_seconds)
-        .unwrap();
-    let start = seconds(job.started_at.as_deref().unwrap()).unwrap();
+fn the_status_word_follows_gos_flag() {
+    let snapshot = jobs_with_tone(1, None);
+    let plain = snapshot.jobs.iter().find(|j| j.id == 1).unwrap();
+    let lease = snapshot.jobs.iter().find(|j| j.id == 4).unwrap();
+    assert!(!plain.status_in_line && lease.status_in_line);
     let finished = |_: f64| String::new();
-    let under = Clock {
-        now: start + expected / 2.0,
+    let clock = Clock {
+        now: seconds("2026-10-29T10:10:00Z").unwrap(),
         parse: &seconds,
         finished: &finished,
     };
-    let over = Clock {
-        now: start + expected + 120.0,
+    assert!(
+        words::detail_line(plain, &clock)
+            .iter()
+            .all(|s| s.text != plain.status_word)
+    );
+    assert_eq!(words::detail_line(lease, &clock)[0].text, lease.status_word);
+}
+
+/// The elapsed segment is live (a screen reader's name leaves it out) and takes Go's tone.
+#[test]
+fn the_elapsed_segment_is_live_and_toned_by_go() {
+    let snapshot = jobs_with_tone(1, Some("caution"));
+    let job = snapshot.jobs.iter().find(|j| j.id == 1).unwrap();
+    let finished = |_: f64| String::new();
+    let clock = Clock {
+        now: seconds(job.started_at.as_deref().unwrap()).unwrap() + 90.0,
         parse: &seconds,
         finished: &finished,
     };
-    let under_line = words::detail_line(job, &under);
-    assert!(text(&under_line).contains(&format!("of ~{}", words::duration(expected))));
-    assert!(under_line.iter().all(|s| s.tone != Some(Tone::Caution)));
-    let over_line = words::detail_line(job, &over);
-    let segment = over_line
-        .iter()
-        .find(|s| s.text.contains("over ~"))
-        .expect("the over-estimate segment");
-    assert_eq!(segment.tone, Some(Tone::Caution));
-    assert_eq!(
-        segment.text,
-        format!(
-            "{}, over ~{}",
-            words::duration(expected + 120.0),
-            words::duration(expected)
-        )
+    let line = words::detail_line(job, &clock);
+    let live: Vec<&Segment> = line.iter().filter(|s| s.live).collect();
+    assert_eq!(live.len(), 1, "one live segment");
+    assert_eq!(live[0].tone, Some(Tone::Caution));
+    assert!(live[0].text.contains("over ~1m"));
+    let other = jobs_with_tone(1, Some("neutral"));
+    let job = other.jobs.iter().find(|j| j.id == 1).unwrap();
+    assert!(
+        words::detail_line(job, &clock)
+            .iter()
+            .all(|s| s.tone != Some(Tone::Caution))
     );
 }
