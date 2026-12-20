@@ -21,10 +21,11 @@ $Output = Resolve-Path $Output
 $state = Join-Path $env:LOCALAPPDATA 'agent-heavy'
 $crashLog = Join-Path $env:LOCALAPPDATA 'AgentQueue\app\crash.log' # where an unhandled app failure is written
 
-function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$Failure) {
+# $Failure is the message, or a script block that builds it when the wait ends (what is still running by then).
+function Wait-Until([scriptblock]$Condition, [int]$Seconds, $Failure) {
   $deadline = (Get-Date).AddSeconds($Seconds)
   while (-not (& $Condition)) {
-    if ((Get-Date) -gt $deadline) { throw "$Failure (after $Seconds seconds)" }
+    if ((Get-Date) -gt $deadline) { throw "$(if ($Failure -is [scriptblock]) { & $Failure } else { $Failure }) (after $Seconds seconds)" }
     Start-Sleep -Milliseconds 500
   }
 }
@@ -119,6 +120,13 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
       Write-Host "supervise $superviseId is suspended."
     }
 
+    # The helpers as they stand before the job: their creation times, which a helper the app records at its quit gets by id.
+    $before = @(Children $superviseId)
+    # Alive compares start times. While every one of these runs, it must see every one: if it never matched (a clock
+    # or time zone difference between the two sources), "no helper survived" after the app ends would hold for any helper.
+    $running = @($supervise) + $before
+    Assert-That (@(Alive $running).Count -eq $running.Count) "Alive does not see every process while it runs: $(($running | ForEach-Object { $_.Id }) -join ', ') seen as $((@(Alive $running) | ForEach-Object { $_.Id }) -join ', ')."
+
     # A queue job that must outlive the app.
     $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
     Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job never started'
@@ -137,7 +145,10 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
       $quit = Get-Content -Raw "$report.quit" | ConvertFrom-Json
       Assert-That ($quit.Path -eq $ExpectedPath) "supervise ended '$($quit.Path)', expected '$ExpectedPath'."
       Assert-That ([int]$quit.Supervise -eq $superviseId) 'the quit recorded another supervise.'
-      $helperIds = @($quit.Helpers | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Created = $null } })
+      $helperIds = @($quit.Helpers | ForEach-Object {
+        $id = [int]$_
+        [pscustomobject]@{ Id = $id; Created = ($before | Where-Object { $_.Id -eq $id } | Select-Object -First 1 -ExpandProperty Created -ErrorAction SilentlyContinue) }
+      })
       Assert-That ($helperIds.Count -ge 1) 'the quit recorded no helpers alive at that moment.'
     } else {
       $helperIds = @(Children $superviseId)
@@ -146,7 +157,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
       $app.WaitForExit()
     }
     $everyHelper = @($supervise) + $helperIds
-    Wait-Until { -not (Alive $everyHelper) } 60 "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_.Id -ErrorAction SilentlyContinue).ProcessName + ' ' + $_.Id }) -join ', ')"
+    Wait-Until { -not (Alive $everyHelper) } 60 { "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_.Id -ErrorAction SilentlyContinue).ProcessName + ' ' + $_.Id }) -join ', ')" }
     Write-Host "supervise $superviseId and helpers $(($helperIds | ForEach-Object { $_.Id }) -join ', ') are gone."
     Assert-That ([bool](Get-Process -Id $ping[0].Id -ErrorAction SilentlyContinue)) 'the queue job ended with the app.'
     Write-Host "the queue job (ping $($ping[0].Id)) is still running."
