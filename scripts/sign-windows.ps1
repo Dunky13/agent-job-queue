@@ -68,5 +68,5 @@ if ($Directory -and -not $untrusted) {
   $bad = @(Get-ChildItem -Path $Directory -Recurse -File -Include '*.exe', '*.dll' | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' })
   if ($bad) { throw "These programs are still not validly signed: $($bad.FullName -join ', ')" }
 }
-Write-Host "Signed and verified $($files.Count) file(s)."
+if ($untrusted) { Write-Host "Signed $($files.Count) file(s) with an untrusted test certificate; not verified." } else { Write-Host "Signed and verified $($files.Count) file(s)." }
 Write-Signed $true

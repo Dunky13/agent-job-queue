@@ -244,7 +244,7 @@ jobs:
       BUILD_VERSION: ${{ needs.source.outputs.version }}
     steps:
       # No Windows artifact exists to verify the way the macOS app is, so this job rebuilds the exact commit CI verified
-      # (the same commit, the same pinned tools); nothing here trusts the tip of main. docs/windows-signing.md says why.
+      # (the same commit, with the Inno Setup, winget and .NET SDK versions pinned and checked below); nothing here trusts the tip of main. docs/windows-signing.md says why.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -254,11 +254,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.405
       - name: Check the installer toolchain
         shell: pwsh
-        run: ./scripts/check-windows-toolchain.ps1 -SkipWinget
-      # Repository code runs in every step below. Only the signing steps see the signing configuration, and they run
-      # scripts/sign-windows.ps1 and signtool alone.
+        run: ./scripts/check-windows-toolchain.ps1 -SkipWinget -ExpectedDotnet 10.0.405
+      # Repository code runs in every step below. Only the signing steps get the signing configuration in their environment, and
+      # they run scripts/sign-windows.ps1 and signtool; a certificate authority's client, once added (docs/windows-signing.md),
+      # registers the certificate for the whole machine, so the environment's required reviewers are the gate.
       - name: Build the app and the helpers
         id: payload
         shell: pwsh
@@ -283,7 +287,7 @@ jobs:
           WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
           WINDOWS_SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
           WINDOWS_SIGNING_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGNING_TIMESTAMP_URL }}
-          SUFFIX: ${{ steps.sign.outputs.signed == 'true' && '' || '-unsigned' }}
+          SUFFIX: ${{ steps.sign.outputs.signed != 'true' && '-unsigned' || '' }}
         run: |
           $lines = ./scripts/build-windows-installer.ps1 -Payload "$env:RUNNER_TEMP/payload" -Version $env:BUILD_VERSION -Output "$env:RUNNER_TEMP/dist" -Suffix $env:SUFFIX -Sign
           "path=$($lines | Select-Object -Last 1)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -304,7 +308,7 @@ jobs:
       - name: Retain the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Agent-Queue-Windows-${{ needs.source.outputs.version }}${{ steps.sign.outputs.signed == 'true' && '' || '-unsigned' }}
+          name: Agent-Queue-Windows-${{ needs.source.outputs.version }}${{ steps.sign.outputs.signed != 'true' && '-unsigned' || '' }}
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
           retention-days: 30

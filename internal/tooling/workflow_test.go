@@ -786,9 +786,32 @@ func TestWindowsDistributionNamesUnsignedBuildsAndSignsEveryProgram(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"steps.sign.outputs.signed == 'true' && '' || '-unsigned'"} {
-		if strings.Count(string(body), want) < 2 {
-			t.Errorf("both the installer and the artifact names must carry the unsigned marker (%q)", want)
+	// The marker is a GitHub expression, where an empty string is falsy: `a && '' || b` always yields b. Evaluate every
+	// occurrence the way GitHub does, for a signed and an unsigned build.
+	marker := regexp.MustCompile(`\$\{\{ (steps\.sign\.outputs\.signed) (==|!=) 'true' && '([^']*)' \|\| '([^']*)' \}\}`)
+	found := marker.FindAllStringSubmatch(string(body), -1)
+	if len(found) != 2 {
+		t.Fatalf("both the installer and the artifact names must carry the unsigned marker, found %d", len(found))
+	}
+	for _, m := range found {
+		for signed, want := range map[string]string{"true": "", "false": "-unsigned"} {
+			if got := evaluateAndOr(signed, m[2], m[3], m[4]); got != want {
+				t.Errorf("signed=%s names the build %q, want %q (expression %s)", signed, got, want, m[0])
+			}
 		}
 	}
+}
+
+// evaluateAndOr evaluates `output <op> 'true' && yes || no` with GitHub's rules: && gives the first falsy operand or the
+// last one, || the first truthy operand or the last one, and false and the empty string are falsy.
+func evaluateAndOr(output, operator, yes, no string) string {
+	condition := (output == "true") == (operator == "==")
+	left := yes // the value of `condition && yes`
+	if !condition {
+		return no // false is falsy, so || moves on to its right side
+	}
+	if left == "" {
+		return no // an empty string is falsy too
+	}
+	return left
 }

@@ -6,7 +6,11 @@
   Xcode version is: a new image fails here first, and the pin moves with a reviewed change. -SkipWinget is for jobs
   that only compile the installer.
 #>
-param([switch]$SkipWinget)
+param(
+  [switch]$SkipWinget,
+  # The .NET SDK windows/global.json must resolve to, from windows/ (where the app is built).
+  [string]$ExpectedDotnet
+)
 $ErrorActionPreference = 'Stop'
 $expectedInno = '6.7.1'
 $expectedWinget = '1.11.'
@@ -32,4 +36,11 @@ if (-not $SkipWinget) {
   $version = (& $winget.Source --version).Trim()
   if (-not $version.StartsWith("v$expectedWinget")) { throw "Expected winget v$expectedWinget*, found $version." }
   Write-Host "winget $version"
+}
+
+if ($ExpectedDotnet) {
+  Push-Location (Join-Path $PSScriptRoot '..\windows')
+  try { $sdk = (& dotnet --version).Trim() } finally { Pop-Location }
+  if ($sdk -ne $ExpectedDotnet) { throw "Expected .NET SDK $ExpectedDotnet from windows/global.json, found $sdk." }
+  Write-Host ".NET SDK $sdk"
 }

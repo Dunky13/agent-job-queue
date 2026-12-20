@@ -495,6 +495,9 @@ public sealed class SupervisorTests
             File.WriteAllText(Path.Combine(directory, "agent-remote.old-202612201000000003.exe"), "remote 2");
             File.WriteAllText(Path.Combine(directory, "AgentQueue.exe"), "app");
 
+            Assert.Equal(2, OldImages.Restore(directory).Count); // a rename only: the older agent-heavy image is still there
+            Assert.Equal("build 2", File.ReadAllText(Path.Combine(directory, "agent-heavy.exe")));
+            Assert.Single(OldImages.Find(directory));
             Assert.Equal(1, OldImages.Clean(directory)); // only the older agent-heavy goes
             Assert.Equal("build 2", File.ReadAllText(Path.Combine(directory, "agent-heavy.exe")));
             Assert.Equal("remote 2", File.ReadAllText(Path.Combine(directory, "agent-remote.exe")));

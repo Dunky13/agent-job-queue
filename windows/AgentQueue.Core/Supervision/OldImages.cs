@@ -13,14 +13,13 @@ public static partial class OldImages
         !Directory.Exists(directory) ? [] : [.. Directory.EnumerateFiles(directory).Where(path => Pattern().IsMatch(Path.GetFileName(path)))];
 
     /// <summary>
-    /// Deletes every unused old image and returns how many were removed. An installer killed between its renames and its
-    /// copy leaves a helper with no current file, only its renamed image: that newest image (the installer names them
-    /// <c>.old-&lt;yyyyMMddHHmmss&gt;&lt;digits&gt;</c>, so the largest name is the latest rename) is renamed back instead
-    /// of deleted, so the helper exists again (ADR 0015).
+    /// Puts back a helper an installer killed between its renames and its copy left with no current file, only its renamed
+    /// images: the newest of them (the installer names them <c>.old-&lt;yyyyMMddHHmmss&gt;&lt;digits&gt;</c> in UTC, so
+    /// the largest name is the latest rename) is renamed back (ADR 0015). It is a rename and fast, so the app runs it
+    /// before it starts the helpers. Returns the images that were put back, or kept because they are the only copy.
     /// </summary>
-    public static int Clean(string directory)
+    public static IReadOnlySet<string> Restore(string directory)
     {
-        var removed = 0;
         var restored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var helper in new[] { "agent-heavy", "agent-remote" })
         {
@@ -34,13 +33,21 @@ public static partial class OldImages
             try
             {
                 File.Move(newest, current);
-                restored.Add(newest);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                restored.Add(newest); // not deleted either: it is the only copy
+                // Not deleted either: it is the only copy.
             }
+            restored.Add(newest);
         }
+        return restored;
+    }
+
+    /// <summary>Deletes every unused old image and returns how many were removed; <see cref="Restore"/> goes first.</summary>
+    public static int Clean(string directory)
+    {
+        var removed = 0;
+        var restored = Restore(directory);
         foreach (var path in Find(directory))
         {
             if (restored.Contains(path)) continue;

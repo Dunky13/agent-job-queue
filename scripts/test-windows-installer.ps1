@@ -111,7 +111,7 @@ try {
   Write-Host 'The installer, its uninstaller, the helpers, AgentQueue.dll and the app carry the signer; a Microsoft-signed file was left alone.'
 } finally {
   Remove-Item Env:WINDOWS_SIGNING_THUMBPRINT, Env:WINDOWS_SIGNING_TEST_UNTRUSTED -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path 'Cert:\CurrentUser\My' $certificate.Thumbprint) -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path 'Cert:\CurrentUser\My' $certificate.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
 }
 # Without a certificate the same build is unsigned and wires nothing in.
 $plain = (& (Join-Path $here 'build-windows-installer.ps1') -Payload $signPayload -Version '9.0.1' -Output $Output -Suffix '-unsigned' -Sign | Select-Object -Last 1)
@@ -250,16 +250,18 @@ Write-Host 'The update waited for the app, and left everything alone when it did
 # --- 6. An installer killed between its renames and its copy leaves no current helper; the next install restores them. ---
 Write-Host '=== killed installer'
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'killed-1.log')) -eq 0) 'The first install failed.'
-# What a killed installer leaves behind: both helpers renamed, nothing copied, no code run to put them back.
+# What a killed installer leaves behind: both helpers renamed, nothing copied, no code run to put them back. An older
+# image from an earlier update is there too, and only the newest one may come back.
 foreach ($name in 'agent-heavy', 'agent-remote') {
   Rename-Item (Join-Path $installDir "$name.exe") "$name.old-20261219000000$(if ($name -eq 'agent-heavy') { '00001' } else { '00002' }).exe"
 }
+Set-Content -Path (Join-Path $installDir 'agent-heavy.old-2026121800000000009.exe') -Value 'an older build'
 Assert-That (-not (Test-Path $heavy)) 'The simulated kill left agent-heavy.exe in place.'
 $log = Join-Path $logs 'killed-2.log'
 Assert-That ((Invoke-Setup $installers[2] @() $log) -eq 0) 'The install after a killed one failed.'
-Assert-That (Select-String -Path $log -Pattern 'Restored .*agent-heavy.exe from agent-heavy.old-' -Quiet) 'The installer did not restore the helper the killed install left renamed.'
+Assert-That (Select-String -Path $log -Pattern 'Restored .*agent-heavy\.exe from agent-heavy\.old-2026121900000000001\.exe' -Quiet) 'The installer did not restore the newest renamed agent-heavy.exe.'
 Assert-That ((Build-Of $installDir) -eq '2') 'The install after a killed one did not update.'
-Assert-That ((Old-Images $installDir).Count -eq 2) "The update left $((Old-Images $installDir).Count) renamed images, expected 2."
+Assert-That ((Old-Images $installDir).Count -eq 3) "The update left $((Old-Images $installDir).Count) renamed images, expected 3 (two renamed now, the older leftover)."
 Uninstall $installDir (Join-Path $logs 'killed-uninstall.log')
 Write-Host 'The install after a killed one restored the helpers first.'
 Write-Host 'Installer acceptance passed.'

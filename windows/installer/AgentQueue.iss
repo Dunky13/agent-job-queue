@@ -79,6 +79,12 @@ const
   WAIT_OBJECT_0 = 0;
   WAIT_ABANDONED = $80;
   DefaultWaitSeconds = 60;
+  MaxWaitSeconds = 86400;
+
+type
+  TSystemTimeRecord = record
+    Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds: Word;
+  end;
 
 function CreateMutexW(Attributes: Cardinal; InitialOwner: Boolean; Name: String): Cardinal;
   external 'CreateMutexW@kernel32.dll stdcall';
@@ -88,8 +94,8 @@ function WaitForSingleObject(Handle: Cardinal; Milliseconds: Cardinal): Cardinal
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
-function GetTickCount: Cardinal;
-  external 'GetTickCount@kernel32.dll stdcall';
+procedure GetSystemTime(var Time: TSystemTimeRecord);
+  external 'GetSystemTime@kernel32.dll stdcall';
 
 var
   // The installer's mutex, held until the process ends: that is after the install finished or rolled back.
@@ -186,10 +192,10 @@ begin
   RenamedFrom := TStringList.Create;
   RenamedTo := TStringList.Create;
   ProcessId := StrToIntDef(ExpandConstant('{param:WaitForPid|0}'), 0);
-  Seconds := StrToIntDef(ExpandConstant('{param:WaitSeconds|' + IntToStr(DefaultWaitSeconds) + '}'), DefaultWaitSeconds);
-  if Seconds < 0 then begin
-    Log('/WaitSeconds must not be negative; nothing was changed.');
-    SuppressibleMsgBox('/WaitSeconds must not be negative. Nothing was changed.', mbError, MB_OK, IDOK);
+  Seconds := StrToIntDef(ExpandConstant('{param:WaitSeconds|' + IntToStr(DefaultWaitSeconds) + '}'), -1);
+  if (Seconds < 0) or (Seconds > MaxWaitSeconds) then begin
+    Log('/WaitSeconds must be a whole number from 0 to ' + IntToStr(MaxWaitSeconds) + '; nothing was changed.');
+    SuppressibleMsgBox('/WaitSeconds must be a whole number from 0 to ' + IntToStr(MaxWaitSeconds) + '. Nothing was changed.', mbError, MB_OK, IDOK);
     Result := False;
     exit;
   end;
@@ -236,16 +242,18 @@ begin
   RenamedTo.Clear;
 end;
 
-// OldImageName names a renamed image <name>.old-<yyyymmddhhnnss><digits>.exe. The names sort by the time of the rename,
+// OldImageName names a renamed image <name>.old-<yyyymmddhhnnss UTC><digits>.exe. The names sort by the time of the rename,
 // so the largest is the latest, which is the file the install replaced last.
 function OldImageName(Original: String): String;
 var
   Stem, Candidate: String;
+  Now: TSystemTimeRecord;
 begin
+  GetSystemTime(Now); // UTC, so the names keep their order across a change of daylight saving time
   Stem := ExtractFileName(Original);
   StringChangeEx(Stem, '.exe', '', True);
   repeat
-    Candidate := ExtractFilePath(Original) + Stem + '.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + Format('%.5d', [Random(100000)]) + '.exe';
+    Candidate := ExtractFilePath(Original) + Stem + '.old-' + Format('%.4d%.2d%.2d%.2d%.2d%.2d', [Integer(Now.Year), Integer(Now.Month), Integer(Now.Day), Integer(Now.Hour), Integer(Now.Minute), Integer(Now.Second)]) + Format('%.5d', [Random(100000)]) + '.exe';
   until not FileExists(Candidate);
   Result := Candidate;
 end;

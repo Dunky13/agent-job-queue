@@ -31,7 +31,7 @@ if ($Sign -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_THUMBPRINT
 }
 # ISCC takes $q for a quotation mark inside a /S command, and $f for the quoted file it signs.
 Write-Host "ISCC: $($arguments -join ' ')"
-& $compiler @arguments $script
+& $compiler @arguments $script | Out-Host # the compile log must show even when this script's output is captured
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE." }
 $setup = Join-Path $Output "Agent-Queue-Setup-$Version-x64$Suffix.exe"
 if (-not (Test-Path $setup)) { throw "The installer was not produced: $setup." }

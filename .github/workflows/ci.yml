@@ -1084,7 +1084,7 @@ jobs:
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       - name: Check the installer toolchain
         shell: pwsh
-        run: ./scripts/check-windows-toolchain.ps1 -SkipWinget
+        run: ./scripts/check-windows-toolchain.ps1 -SkipWinget -ExpectedDotnet 10.0.405
       - name: Build the installers and run the install, update and uninstall cases
         shell: pwsh
         run: ./scripts/test-windows-installer.ps1 -Output "$env:RUNNER_TEMP/windows-installer"

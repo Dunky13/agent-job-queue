@@ -68,8 +68,10 @@ public partial class App : Application, IDisposable
         if (options.StatusFixture is null && options.StartupFixture is null)
         {
             window.ShowOverflowHintOnce();
-            // The old images the installer renamed go once nothing runs them (ADR 0015); a running one stays for later, and
-            // none goes while an installer runs, whose rollback renames them back.
+            // A helper an installer left renamed and never copied is put back before anything reads or starts it (a rename, so
+            // quick); the old images that remain go once nothing runs them, a running one stays for later, and none moves
+            // while an installer runs, whose rollback renames them back (ADR 0015).
+            InstallerLock.Run(() => OldImages.Restore(AppContext.BaseDirectory));
             _ = Task.Run(() => InstallerLock.Run(() => OldImages.Clean(AppContext.BaseDirectory)), CancellationToken.None);
             // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
             supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner());

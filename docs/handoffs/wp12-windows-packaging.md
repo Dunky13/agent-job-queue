@@ -15,7 +15,8 @@ Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP12. Decisi
 
 | Spec check | Where it runs | Test |
 |---|---|---|
-| Install and uninstall as a standard user | `windows-installer` (windows-2025), a local non-administrator account | `scripts/test-windows-installer.ps1`, case "standard user" |
+| Install, update and uninstall without administrator rights | `windows-installer` (windows-2025), a process with the runner's token minus Administrators (deny-only) and every privilege, at Medium integrity (`internal/wintest`); a real local standard-user account is not used, because a scheduled task never started for a fresh account and `Start-Process -Credential` gives an installer no window station | `scripts/test-windows-installer.ps1`, case "standard user" (`TestInstallerAsAStandardUser`) |
+| The signing path: installer, uninstaller, helpers, `AgentQueue.dll` and the app carry the signer; a Microsoft-signed file is left alone; no certificate means an `-unsigned` build | `windows-installer`, a throwaway self-signed certificate | case "signing path" |
 | An install over a running `agent-heavy run` leaves it running and puts the new file at the same path | `windows-installer` | case "running job" |
 | `.old-*` removed at a later launch once unused; uninstall leaves none | `windows-installer`, the real installed app | cases "running job", every case's uninstall |
 | An install after a killed one restores the helpers | `windows-installer`; `windows-app-tests` | case "killed installer"; `AnInstallerKilledAfterItsRenamesLeavesItsNewestImageToBeRestoredNotDeleted` |

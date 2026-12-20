@@ -32,7 +32,13 @@ try {
   if ($StubApp) {
     Copy-Item (Join-Path $Output 'agent-heavy.exe') (Join-Path $Output 'AgentQueue.exe')
   } else {
-    Invoke-Native dotnet @('publish', 'windows/AgentQueue/AgentQueue.csproj', '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '-p:RestoreLockedMode=true', "-p:AgentQueueBuild=$Build", '--output', $Output)
+    # From windows/, so its global.json picks the SDK; from the repository root the newest installed SDK would build it.
+    Push-Location (Join-Path $root 'windows')
+    try {
+      Invoke-Native dotnet @('publish', 'AgentQueue/AgentQueue.csproj', '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true', '-p:RestoreLockedMode=true', "-p:AgentQueueBuild=$Build", '--output', $Output)
+    } finally {
+      Pop-Location
+    }
   }
 } finally {
   Pop-Location

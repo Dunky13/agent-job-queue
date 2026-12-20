@@ -17,11 +17,13 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw "Version '$Version' is not a dotted number." }
 if ($Url -notmatch '^https://') { throw 'The installer URL must be https.' }
-if (-not $InstallerPath) {
+$downloaded = -not $InstallerPath
+if ($downloaded) {
   $InstallerPath = Join-Path ([IO.Path]::GetTempPath()) ('aq-installer-' + [guid]::NewGuid().ToString('N') + '.exe')
   Invoke-WebRequest -Uri $Url -OutFile $InstallerPath
 }
 $Sha256 = (Get-FileHash -Algorithm SHA256 $InstallerPath).Hash
+if ($downloaded) { Remove-Item $InstallerPath -Force }
 $template = Resolve-Path (Join-Path $PSScriptRoot '..\packaging\winget')
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 foreach ($file in Get-ChildItem -Path $template -Filter '*.yaml') {
