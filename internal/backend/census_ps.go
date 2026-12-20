@@ -26,7 +26,11 @@ func resourceProcessListing(pgid int) ([]Object, error) {
 	if e != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
-	return parseResourceProcessListing(output, pgid, census.Self())
+	members, err := parseResourceProcessListing(output, pgid, census.Self())
+	if err != nil {
+		reportRejectedListing(err)
+	}
+	return members, err
 }
 
 func readApps() ([]census.AppProcess, error) { return listApps(psOutput) }

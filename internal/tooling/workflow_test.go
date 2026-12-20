@@ -187,6 +187,8 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		"windows-app-tests":     {"dotnet test windows/AgentQueue.Core.Tests"},
 		"windows-app":           {"dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true", "dotnet publish windows/AgentQueue/AgentQueue.csproj", "./scripts/test-windows-app.ps1"},
 		"windows-app-supervise": {"go build -p 2 -trimpath -o windows/publish/agent-heavy.exe ./cmd/agent-heavy", "./scripts/test-windows-app-supervise.ps1"},
+		"windows-installer":     {"./scripts/test-windows-installer.ps1"},
+		"windows-winget":        {"./scripts/test-winget-manifest.ps1"},
 		"tooling-tests":         {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
 		"native-tests":          {"bash scripts/test-native.sh"},
 		"native-ui":             {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
@@ -226,7 +228,7 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 		t.Errorf("windows-tests must run both partitions on windows-2022 and windows-2025: %s %v", windows.RunsOn, windows.Strategy.Matrix)
 	}
 	// The Windows app builds and launches on the hosted image the support floor names for new work.
-	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise"} {
+	for _, name := range []string{"windows-app-tests", "windows-app", "windows-app-supervise", "windows-installer", "windows-winget"} {
 		if workflow.Jobs[name].RunsOn != "windows-2025" {
 			t.Errorf("%s must run on windows-2025: %s", name, workflow.Jobs[name].RunsOn)
 		}
@@ -535,6 +537,11 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 			if j.Environment != "github-pages" {
 				t.Error("delivery must deploy through the github-pages environment")
 			}
+		} else if name == "windows" {
+			// The certificate secret sits in this environment, so a branch cannot reach it (docs/windows-signing.md).
+			if j.Environment != "windows-signing" {
+				t.Error("windows must sign through the windows-signing environment")
+			}
 		} else if j.Environment != "" {
 			t.Errorf("%s unnecessarily receives Apple environment", name)
 		}
@@ -549,6 +556,10 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 				ref := "${{ needs.source.outputs.automation_sha }}"
 				if name == "source" {
 					ref = "${{ github.sha }}"
+				}
+				if name == "windows" {
+					// No Windows artifact exists to verify, so the job builds the exact commit CI verified.
+					ref = "${{ needs.source.outputs.sha }}"
 				}
 				if s.With["ref"] != ref || s.With["persist-credentials"] != "false" {
 					t.Errorf("%s has unpinned or credentialed checkout: %v", name, s.With)
@@ -750,4 +761,63 @@ func TestSecretLeakGuardRejectsEveryForm(t *testing.T) {
 	if len(secretLeaks(map[string]string{"HAS_KEY": env["HAS_KEY"]}, "echo $HAS_KEY; env", "bash")) != 0 {
 		t.Error("a presence boolean is not a secret")
 	}
+}
+
+// A Windows build without a certificate must not pass for a signed one: its names say so, every unsigned program of the
+// payload is signed when a certificate exists, and the finished installer is installed and checked.
+func TestWindowsDistributionNamesUnsignedBuildsAndSignsEveryProgram(t *testing.T) {
+	var flow struct {
+		Jobs map[string]struct {
+			Steps []struct{ Run, Uses string }
+		}
+	}
+	readWorkflow(t, "distribution.yml", &flow)
+	var runs []string
+	for _, step := range flow.Jobs["windows"].Steps {
+		runs = append(runs, step.Run)
+	}
+	text := strings.Join(runs, "\n")
+	for _, want := range []string{"sign-windows.ps1 -Directory", "-Suffix $env:SUFFIX -Sign", "test-windows-installer-smoke.ps1", "check-windows-toolchain.ps1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the Windows distribution job omits %q", want)
+		}
+	}
+	body, err := os.ReadFile("../../.github/workflows/distribution.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The marker is a GitHub expression, where an empty string is falsy: `a && '' || b` always yields b. Evaluate every
+	// occurrence the way GitHub does, for a signed and an unsigned build.
+	expression := regexp.MustCompile(`\$\{\{[^}]*steps\.sign\.outputs\.signed[^}]*\}\}`)
+	marker := regexp.MustCompile(`^\$\{\{ steps\.sign\.outputs\.signed (==|!=) 'true' && '([^']*)' \|\| '([^']*)' \}\}$`)
+	marked := 0
+	for _, use := range expression.FindAllString(string(body), -1) {
+		if !strings.Contains(use, "&&") && !strings.Contains(use, "||") {
+			continue // a plain read of the output
+		}
+		m := marker.FindStringSubmatch(use)
+		if m == nil {
+			t.Errorf("a name built from the signed output is not in the form the test evaluates: %s", use)
+			continue
+		}
+		marked++
+		for signed, want := range map[string]string{"true": "", "false": "-unsigned"} {
+			if got := evaluateAndOr(signed, m[1], m[2], m[3]); got != want {
+				t.Errorf("signed=%s names the build %q, want %q (expression %s)", signed, got, want, use)
+			}
+		}
+	}
+	if marked < 2 {
+		t.Errorf("both the installer and the artifact names must carry the unsigned marker, found %d", marked)
+	}
+}
+
+// evaluateAndOr evaluates `output <op> 'true' && yes || no` with GitHub's rules: && gives the first falsy operand or the
+// last one, || the first truthy operand or the last one, and false and the empty string are falsy.
+func evaluateAndOr(output, operator, yes, no string) string {
+	condition := (output == "true") == (operator == "==")
+	if !condition || yes == "" {
+		return no // false and "" are falsy, so || moves on to its right side
+	}
+	return yes
 }

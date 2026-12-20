@@ -52,6 +52,9 @@ func TestCorruptedRowWithLiveProcessIsNotSettledAway(t *testing.T) {
 			t.Fatalf("Cancel: %v", err)
 		}
 		<-exited
+		// Waiting for the process does not order against the daemon retiring the row after its cleanup; stopping the
+		// ticks and waiting for that goroutine does.
+		stop()
 		current := transitionRow(t, s, 0)
 		if current.phase != "done" || current.outcome.Int64 != 130 || cancelledExit(t, d, 0) != 130 {
 			t.Fatalf("settled row: %+v", current)
