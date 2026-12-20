@@ -1012,6 +1012,20 @@ fn screen_size(window: &adw::ApplicationWindow) -> (i32, i32) {
         .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
 }
 
+/// Draws frames until `widget` has focus, within a bound: focus follows a grab only once the window is mapped and drawn.
+fn wait_for_focus(shell: &Rc<Shell>, widget: &impl IsA<gtk::Widget>) {
+    for _ in 0..120 {
+        if widget.as_ref().has_focus() {
+            return;
+        }
+        frames(&shell.window, 1);
+    }
+    panic!(
+        "focus never reached the widget\n{}",
+        shell.focus_diagnostics()
+    );
+}
+
 fn queue_review(shell: &Rc<Shell>) {
     shell.show(Page::Queue);
     pump();
@@ -1183,26 +1197,34 @@ fn queue_review(shell: &Rc<Shell>) {
         before,
         "no widget is allocated at a negative width"
     );
-    // A person who has moved to a queue row is left there when a resize crosses the breakpoint: focus restoring starts
-    // only for focus that is inside the inspector.
+    // A person who is not in the inspector when a resize crosses the breakpoint stays where they are: what had focus when the
+    // layout began to change is given back, wherever it was. The sidebar is used here. (A queue row cannot hold focus while
+    // the overlay is shown: libadwaita makes the page behind it unfocusable, adw-overlay-split-view.c lines 329-330; beside
+    // the page it can, which the first step shows.)
+    shell.window.set_default_size(1400, 800);
+    settle(shell, 1400, false, decoration);
     let on_row = shell.row_widget(first).unwrap();
     on_row.grab_focus();
-    frames(&shell.window, 2);
-    assert!(on_row.has_focus());
+    wait_for_focus(shell, &on_row);
+    let page_row = shell.sidebar.row_at_index(0).unwrap();
+    page_row.grab_focus();
+    wait_for_focus(shell, &page_row);
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+    assert!(
+        page_row.has_focus(),
+        "a resize narrower left focus on the sidebar\n{}",
+        shell.focus_diagnostics()
+    );
     shell.window.set_default_size(1400, 800);
     settle(shell, 1400, false, decoration);
     assert!(
-        on_row.has_focus(),
-        "a resize wider left focus on the row\n{}",
+        page_row.has_focus(),
+        "a resize wider left focus on the sidebar\n{}",
         shell.focus_diagnostics()
     );
     shell.window.set_default_size(960, 680);
     settle(shell, 960, true, decoration);
-    assert!(
-        on_row.has_focus(),
-        "a resize narrower left focus on the row\n{}",
-        shell.focus_diagnostics()
-    );
 
     // The inspector belongs to the Queue: another page does not show it (Escape there closes nothing), and the Queue shows
     // it again with the same job.

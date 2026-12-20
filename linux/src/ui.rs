@@ -102,7 +102,7 @@ pub struct Shell {
     /// The selected job's detail, in the window's inspector.
     inspector: adw::OverlaySplitView,
     /// The widget inside the inspector that last had focus, so a resize that moves the inspector gives it back.
-    inspector_focus: glib::WeakRef<gtk::Widget>,
+    restore_target: glib::WeakRef<gtk::Widget>,
     /// A layout change moved focus and it is being put back (see `restore_focus_after_paint`).
     restore_pending: Cell<bool>,
     /// The person pressed a key or a button while focus was being put back: it stops, and takes nothing back.
@@ -432,7 +432,7 @@ impl Shell {
             compact: Cell::new(false),
             compact_pin: Cell::new(None),
             inspector,
-            inspector_focus: glib::WeakRef::new(),
+            restore_target: glib::WeakRef::new(),
             restore_pending: Cell::new(false),
             restore_cancelled: Cell::new(false),
             hiding_inspector: Cell::new(false),
@@ -456,28 +456,13 @@ impl Shell {
             on_reading: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
-        // What the person last focused inside the inspector, so a layout change that makes GTK move focus can give it back.
-        // Focus changes while that is being put right are GTK's own, not the person's, and are not remembered.
-        let weak = Rc::downgrade(&shell);
-        shell.window.connect_focus_widget_notify(move |window| {
-            if let (Some(shell), Some(focus)) =
-                (weak.upgrade(), gtk::prelude::GtkWindowExt::focus(window))
-            {
-                if !shell.restoring_focus() && shell.detail.contains(&focus) {
-                    shell.inspector_focus.set(Some(&focus));
-                }
-            }
-        });
         let weak = Rc::downgrade(&shell);
         shell.inspector.connect_collapsed_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
-                // GTK moves focus later, at after-paint, so now it is still where the person left it: only focus inside the
-                // inspector is put back; a person who is on a row or in the sidebar is left there.
-                let inside = gtk::prelude::GtkWindowExt::focus(&shell.window)
-                    .is_some_and(|focus| shell.detail.contains(&focus));
-                if inside {
-                    shell.restore_focus_after_paint();
-                }
+                // This runs while the layout changes, before GTK's own focus move at after-paint, so focus is still where
+                // the person left it, on a row, a button, the sidebar or the inspector. That widget is what is given back.
+                let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
+                shell.restore_focus_after_paint(focus);
             }
         });
         // libadwaita hides the overlay itself when the dimmed page behind it is clicked (adw-overlay-split-view.c,
@@ -1104,11 +1089,15 @@ impl Shell {
     /// hidden widget and calls `gtk_widget_grab_focus` on the first that accepts it, which for a container is its first
     /// focusable descendant: here the output view. So the person's place is given back after that handler, from an
     /// `after-paint` handler connected later (handlers of one signal run in connection order), until the widget has had it
-    /// for two paints in a row. While this runs, the focus changes are GTK's and are not remembered.
-    fn restore_focus_after_paint(self: &Rc<Self>) {
-        if self.selected.get().is_none() || self.restore_pending.replace(true) {
+    /// for two paints in a row. The widget given back is whichever had focus when the layout began to change, wherever it
+    /// was: a row, a button, the sidebar or the inspector.
+    fn restore_focus_after_paint(self: &Rc<Self>, focus: Option<gtk::Widget>) {
+        // Nothing had focus, or no frame clock yet: nothing to give back.
+        let Some(focus) = focus else { return };
+        if self.restore_pending.replace(true) {
             return;
         }
+        self.restore_target.set(Some(&focus));
         self.restore_cancelled.set(false);
         let Some(clock) = self.window.frame_clock() else {
             self.restore_pending.set(false);
@@ -1124,7 +1113,7 @@ impl Shell {
             };
             tries.set(tries.get() + 1);
             let target = shell
-                .inspector_focus
+                .restore_target
                 .upgrade()
                 .filter(|_| !shell.restore_cancelled.get());
             let held = |target: &gtk::Widget| {
@@ -1132,8 +1121,9 @@ impl Shell {
             };
             match target {
                 Some(target) if target.is_mapped() && !held(&target) => {
-                    steady.set(0);
-                    target.grab_focus();
+                    // A widget that cannot take focus now (the page behind an overlay inspector is not focusable,
+                    // adw-overlay-split-view.c lines 329-330) is given up on, not retried.
+                    steady.set(if target.grab_focus() { 0 } else { 2 });
                 }
                 _ => steady.set(steady.get() + 1),
             }
@@ -1185,7 +1175,7 @@ impl Shell {
         let id = self.selected.take();
         self.inspector.set_show_sidebar(false);
         self.window.set_default_widget(None::<&gtk::Widget>);
-        self.inspector_focus.set(None);
+        self.restore_target.set(None);
         // Showing the job again reads its output afresh.
         self.detail.clear();
         self.apply_selection();
@@ -1387,14 +1377,14 @@ impl Shell {
     pub fn focus_diagnostics(&self) -> String {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         format!(
-            "focus: {}; window active {} focus-visible {}; inspector collapsed {} shows-sidebar {} selected {:?}; remembered: {}; the opening still wants Done to take focus: {}",
+            "focus: {}; window active {} focus-visible {}; inspector collapsed {} shows-sidebar {} selected {:?}; focus being restored: {}; the opening still wants Done to take focus: {}",
             describe_widget(focus.as_ref()),
             self.window.property::<bool>("is-active"),
             self.window.property::<bool>("focus-visible"),
             self.inspector.is_collapsed(),
             self.inspector.shows_sidebar(),
             self.selected.get(),
-            describe_widget(self.inspector_focus.upgrade().as_ref()),
+            describe_widget(self.restore_target.upgrade().as_ref()),
             self.detail.pending_focus_target(),
         )
     }
