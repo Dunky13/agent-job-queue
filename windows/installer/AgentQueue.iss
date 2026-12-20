@@ -334,6 +334,8 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then
+  // Before the files go, not after: the uninstaller deletes its own file (the sign of a finished uninstall to a script that
+  // waits for it) before usPostUninstall runs, so a PATH entry removed there would outlive that sign.
+  if CurUninstallStep = usUninstall then
     RemoveFromPath(ExpandConstant('{app}'));
 end;
