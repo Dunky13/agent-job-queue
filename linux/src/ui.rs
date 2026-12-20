@@ -104,6 +104,10 @@ pub struct Shell {
     inspector: adw::OverlaySplitView,
     /// The widget inside the inspector that last had focus, so a resize that moves the inspector gives it back.
     inspector_focus: glib::WeakRef<gtk::Widget>,
+    /// While a resize moves the inspector, the widget that must get focus back; what GTK does with focus meanwhile is
+    /// not taken for the person's own choice.
+    restoring: glib::WeakRef<gtk::Widget>,
+    restore_tries: Cell<u32>,
     detail: Rc<Detail>,
     selected: Cell<Option<i64>>,
     /// A test replaces how the desktop is asked; the window's own carries the requests out.
@@ -400,6 +404,8 @@ impl Shell {
             queue_box: queue_box.clone(),
             inspector,
             inspector_focus: glib::WeakRef::new(),
+            restoring: glib::WeakRef::new(),
+            restore_tries: Cell::new(0),
             detail,
             selected: Cell::new(None),
             desktop_hook: RefCell::new(None),
@@ -424,9 +430,23 @@ impl Shell {
         // that had it.
         let weak = Rc::downgrade(&shell);
         shell.window.connect_focus_widget_notify(move |window| {
-            if let (Some(shell), Some(focus)) =
-                (weak.upgrade(), gtk::prelude::GtkWindowExt::focus(window))
-            {
+            let Some(shell) = weak.upgrade() else { return };
+            let focus = gtk::prelude::GtkWindowExt::focus(window);
+            if let Some(target) = shell.restoring.upgrade() {
+                // A resize is moving the inspector: focus that GTK puts elsewhere, or nowhere, meanwhile is not the
+                // person's choice, so the widget that had it is asked again, a few times at most.
+                if focus.as_ref() == Some(&target) {
+                    shell.restoring.set(None);
+                    shell.inspector_focus.set(Some(&target));
+                } else if shell.restore_tries.get() < 8 {
+                    shell.restore_tries.set(shell.restore_tries.get() + 1);
+                    shell.detail.focus(&target);
+                } else {
+                    shell.restoring.set(None);
+                }
+                return;
+            }
+            if let Some(focus) = focus {
                 if shell.detail.contains(&focus) {
                     shell.inspector_focus.set(Some(&focus));
                 }
@@ -790,6 +810,7 @@ impl Shell {
             }
         });
         drop(rows);
+        self.sync_menu_actions(&snapshot);
         self.update_empties(&snapshot);
         self.apply_fold_for(&snapshot);
         self.apply_sensitivity();
@@ -814,6 +835,32 @@ impl Shell {
             hook(self.last.borrow().as_ref(), &snapshot);
         }
         *self.last.borrow_mut() = Some(snapshot);
+    }
+
+    /// Every row's menu items follow Go's `enabled` for the action, and are all off while the window is busy or offline.
+    /// This runs with each reading, so the state is right whether or not a menu is open.
+    fn sync_menu_actions(&self, snapshot: &Snapshot) {
+        let locked = self.actions_locked();
+        let rows = self.rows.borrow();
+        for job in &snapshot.jobs {
+            let Some(row) = rows.get(&job.id) else {
+                continue;
+            };
+            for (name, state) in [
+                ("next", &job.actions.next),
+                ("last", &job.actions.last),
+                ("start", &job.actions.start),
+                ("cancel", &job.actions.cancel),
+            ] {
+                if let Some(action) = row
+                    .menu_actions
+                    .lookup_action(name)
+                    .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+                {
+                    action.set_enabled(!locked && state.enabled);
+                }
+            }
+        }
     }
 
     /// Each list says what it lacks, in the Mac's words; Running tells a paused queue from an idle one.
@@ -953,7 +1000,11 @@ impl Shell {
         }
         if wanted {
             match self.inspector_focus.upgrade() {
-                Some(widget) => self.detail.focus(&widget),
+                Some(widget) => {
+                    self.restoring.set(Some(&widget));
+                    self.restore_tries.set(0);
+                    self.detail.focus(&widget);
+                }
                 None => self.detail.focus_done(),
             }
         }
@@ -984,6 +1035,7 @@ impl Shell {
         self.inspector.set_show_sidebar(false);
         self.window.set_default_widget(None::<&gtk::Widget>);
         self.inspector_focus.set(None);
+        self.restoring.set(None);
         // Showing the job again reads its output afresh.
         self.detail.clear();
         self.apply_selection();
