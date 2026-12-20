@@ -1,7 +1,8 @@
 # Acceptance of the Windows app's supervisor wiring, with the real app binary and the real Go helpers, in three scenarios:
 #   kill   the app is ended with TerminateProcess (Task Manager's End task): no shutdown code runs;
 #   quit   the app quits itself the way the notification-area menu's Quit does (supervise stops gracefully);
-#   forced the same Quit with a grace of one millisecond, so supervise is ended by force while a queue job runs.
+#   forced the same Quit with no grace (a one millisecond timer waits a whole 15 ms clock tick on Windows, long enough for
+#          a quick graceful stop to win), so supervise is ended by force while a queue job runs.
 # In each, a queue job is running when the app ends. supervise and every helper must be gone, and the job's command must
 # still be running. The first scenario also checks the startup report, the removal of planted old images, and that setup
 # accepts the real app, supervise, helper chain as the lock holder.
@@ -130,7 +131,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
 try {
   Invoke-Scenario 'kill' @() $false
   Invoke-Scenario 'quit' @('--quit-when-job-runs') $true 'graceful'
-  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced'
+  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '0') $true 'forced'
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything
