@@ -1,7 +1,8 @@
 # Acceptance of the Windows app's supervisor wiring, with the real app binary and the real Go helpers, in three scenarios:
 #   kill   the app is ended with TerminateProcess (Task Manager's End task): no shutdown code runs;
 #   quit   the app quits itself the way the notification-area menu's Quit does (supervise stops gracefully);
-#   forced the same Quit with a grace of one millisecond, so supervise is ended by force while a queue job runs.
+#   forced the same Quit while supervise is suspended, so it cannot finish its graceful stop and the app ends it by force
+#          (the grace is one millisecond only to keep the scenario short; the outcome does not depend on it) while a queue job runs.
 # In each, a queue job is running when the app ends. supervise and every helper must be gone, and the job's command must
 # still be running. The first scenario also checks the startup report, the removal of planted old images, and that setup
 # accepts the real app, supervise, helper chain as the lock holder.
@@ -27,6 +28,13 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$Failure) {
     Start-Sleep -Milliseconds 500
   }
 }
+# A suspended process answers nothing and exits on nothing, which makes "supervise cannot finish its graceful stop" a state
+# instead of a race against a timer whose resolution is about 16 ms on Windows.
+Add-Type -Namespace Native -Name Suspend -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);'
+function Suspend-NativeProcess([int]$ProcessId) {
+  $status = [Native.Suspend]::NtSuspendProcess((Get-Process -Id $ProcessId).Handle)
+  if ($status -ne 0) { throw "NtSuspendProcess of $ProcessId failed with status 0x$('{0:X}' -f $status)." }
+}
 function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 function Children([int]$ProcessId) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId" | ForEach-Object { $_.ProcessId }) }
 function Alive([int[]]$Ids) { @($Ids | Where-Object { $_ -and (Get-Process -Id $_ -ErrorAction SilentlyContinue) }) }
@@ -51,7 +59,7 @@ function Stop-Everything {
   Wait-Until { -not (Get-Process AgentQueue, agent-heavy, agent-remote, ping -ErrorAction SilentlyContinue) } 30 'processes of an earlier scenario remain'
 }
 
-function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsItself, [string]$ExpectedPath = '') {
+function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsItself, [string]$ExpectedPath = '', [bool]$SuspendSupervise = $false) {
   Write-Host "=== $Name"
   Stop-Everything
   if (Test-Path $state) { Remove-Item -Recurse -Force $state }
@@ -87,6 +95,13 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
         go test -p 2 -count=1 -v -run '^TestRealAppChain$' ./internal/backend
         if ($LASTEXITCODE -ne 0) { throw 'setup refused the real app, supervise, helper chain.' }
       } finally { Pop-Location }
+    }
+
+    # Before the job starts, so the app's quit (which the job triggers) finds supervise unable to stop. The daemon and the
+    # helpers run on: supervise is only their supervisor, and the app's queue monitor talks to the daemon.
+    if ($SuspendSupervise) {
+      Suspend-NativeProcess $superviseId
+      Write-Host "supervise $superviseId is suspended."
     }
 
     # A queue job that must outlive the app.
@@ -130,7 +145,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
 try {
   Invoke-Scenario 'kill' @() $false
   Invoke-Scenario 'quit' @('--quit-when-job-runs') $true 'graceful'
-  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced'
+  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced' $true
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything
