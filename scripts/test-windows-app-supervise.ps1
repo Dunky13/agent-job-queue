@@ -1,7 +1,8 @@
 # Acceptance of the Windows app's supervisor wiring, with the real app binary and the real Go helpers, in three scenarios:
 #   kill   the app is ended with TerminateProcess (Task Manager's End task): no shutdown code runs;
 #   quit   the app quits itself the way the notification-area menu's Quit does (supervise stops gracefully);
-#   forced the same Quit with a grace of one millisecond, so supervise is ended by force while a queue job runs.
+#   forced the same Quit while supervise is suspended, so it cannot finish its graceful stop and the app ends it by force
+#          (the grace is one millisecond only to keep the scenario short; the outcome does not depend on it) while a queue job runs.
 # In each, a queue job is running when the app ends. supervise and every helper must be gone, and the job's command must
 # still be running. The first scenario also checks the startup report, the removal of planted old images, and that setup
 # accepts the real app, supervise, helper chain as the lock holder.
@@ -20,16 +21,38 @@ $Output = Resolve-Path $Output
 $state = Join-Path $env:LOCALAPPDATA 'agent-heavy'
 $crashLog = Join-Path $env:LOCALAPPDATA 'AgentQueue\app\crash.log' # where an unhandled app failure is written
 
-function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$Failure) {
+# $Failure is the message, or a script block that builds it when the wait ends (what is still running by then).
+function Wait-Until([scriptblock]$Condition, [int]$Seconds, $Failure) {
   $deadline = (Get-Date).AddSeconds($Seconds)
   while (-not (& $Condition)) {
-    if ((Get-Date) -gt $deadline) { throw "$Failure (after $Seconds seconds)" }
+    if ((Get-Date) -gt $deadline) { throw "$(if ($Failure -is [scriptblock]) { & $Failure } else { $Failure }) (after $Seconds seconds)" }
     Start-Sleep -Milliseconds 500
   }
 }
+# A suspended process answers nothing and exits on nothing, which makes "supervise cannot finish its graceful stop" a state
+# instead of a race against a timer whose resolution is about 16 ms on Windows.
+Add-Type -Namespace Native -Name Suspend -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);'
+function Suspend-NativeProcess([int]$ProcessId) {
+  $status = [Native.Suspend]::NtSuspendProcess((Get-Process -Id $ProcessId).Handle)
+  if ($status -ne 0) { throw "NtSuspendProcess of $ProcessId failed with status 0x$('{0:X}' -f $status)." }
+}
 function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
-function Children([int]$ProcessId) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId" | ForEach-Object { $_.ProcessId }) }
-function Alive([int[]]$Ids) { @($Ids | Where-Object { $_ -and (Get-Process -Id $_ -ErrorAction SilentlyContinue) }) }
+# A process is named by its id and its creation time together: an id is reused. Win32_Process reports the parent id the system
+# recorded, not a live parent, so csrss and winlogon (children of a session manager that has exited) are "children" of whichever
+# process later took that number. A child counts only if it was created no earlier than its parent.
+function Started([int]$ProcessId) { (Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue).CreationDate }
+function Children([int]$ProcessId) {
+  $created = Started $ProcessId
+  if (-not $created) { return @() }
+  @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId" | Where-Object { $_.CreationDate -ge $created } | ForEach-Object { [pscustomobject]@{ Id = [int]$_.ProcessId; Created = $_.CreationDate } })
+}
+# The processes, each an Id and a Created (or $null when only the id is known), that are still the same process now.
+function Alive($Processes) {
+  @($Processes | Where-Object {
+    $live = Get-Process -Id $_.Id -ErrorAction SilentlyContinue
+    $live -and ($null -eq $_.Created -or [math]::Abs(($live.StartTime - $_.Created).TotalSeconds) -lt 2)
+  })
+}
 
 # What a failure needs to be understood from the artifact: the helpers' own logs, the state tree, the status lines
 # supervise wrote and what the CLI says. Saved whether the scenario passed or not.
@@ -51,7 +74,7 @@ function Stop-Everything {
   Wait-Until { -not (Get-Process AgentQueue, agent-heavy, agent-remote, ping -ErrorAction SilentlyContinue) } 30 'processes of an earlier scenario remain'
 }
 
-function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsItself, [string]$ExpectedPath = '') {
+function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsItself, [string]$ExpectedPath = '', [bool]$SuspendSupervise = $false) {
   Write-Host "=== $Name"
   Stop-Everything
   if (Test-Path $state) { Remove-Item -Recurse -Force $state }
@@ -75,6 +98,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     $queue = $result.helpers.queue
     Assert-That ($null -ne $queue -and $queue.Phase -eq 'running' -and $queue.Pid -gt 0) "the queue helper is not running: $($queue | ConvertTo-Json -Compress)."
     $superviseId = [int]$result.superviseProcessId
+    $supervise = [pscustomobject]@{ Id = $superviseId; Created = (Started $superviseId) }
     Assert-That ((Get-CimInstance Win32_Process -Filter "ProcessId=$superviseId").ParentProcessId -eq $app.Id) 'supervise is not a child of the app.'
 
     if ($first) {
@@ -88,6 +112,21 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
         if ($LASTEXITCODE -ne 0) { throw 'setup refused the real app, supervise, helper chain.' }
       } finally { Pop-Location }
     }
+
+    # Before the job starts, so the app's quit (which the job triggers) finds supervise unable to stop. The daemon and the
+    # helpers run on: supervise is only their supervisor, and the app's queue monitor talks to the daemon.
+    if ($SuspendSupervise) {
+      Suspend-NativeProcess $superviseId
+      Write-Host "supervise $superviseId is suspended."
+    }
+
+    # The helpers as they stand before the job: their creation times, which a helper the app records at its quit gets by id.
+    $before = @(Children $superviseId)
+    # Alive compares start times. supervise is alive here by construction and its Created comes from the same CIM source as
+    # every helper's, so Alive seeing it shows the two clocks agree: if they did not (a time zone difference between CIM and
+    # Get-Process), "no helper survived" after the app ends would hold for any helper. The helpers are not asserted: supervise
+    # starts short-lived children of its own (the build probe before each launch), which can exit between the snapshot and now.
+    Assert-That (@(Alive @($supervise)).Count -eq 1) "Alive does not see supervise ($superviseId) while it runs: its start times from CIM and Get-Process disagree."
 
     # A queue job that must outlive the app.
     $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
@@ -107,17 +146,20 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
       $quit = Get-Content -Raw "$report.quit" | ConvertFrom-Json
       Assert-That ($quit.Path -eq $ExpectedPath) "supervise ended '$($quit.Path)', expected '$ExpectedPath'."
       Assert-That ([int]$quit.Supervise -eq $superviseId) 'the quit recorded another supervise.'
-      $helperIds = @($quit.Helpers | ForEach-Object { [int]$_ })
+      $helperIds = @($quit.Helpers | ForEach-Object {
+        $id = [int]$_
+        [pscustomobject]@{ Id = $id; Created = ($before | Where-Object { $_.Id -eq $id } | Select-Object -First 1 -ExpandProperty Created -ErrorAction SilentlyContinue) }
+      })
       Assert-That ($helperIds.Count -ge 1) 'the quit recorded no helpers alive at that moment.'
     } else {
-      $helperIds = Children $superviseId
+      $helperIds = @(Children $superviseId)
       Assert-That ($helperIds.Count -ge 1) 'supervise has no helpers right before the kill.'
       Stop-Process -Id $app.Id -Force # TerminateProcess: no shutdown code runs
       $app.WaitForExit()
     }
-    $everyHelper = @($superviseId) + $helperIds
-    Wait-Until { -not (Alive $everyHelper) } 60 "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_).ProcessName + ' ' + $_ }) -join ', ')"
-    Write-Host "supervise $superviseId and helpers $($helperIds -join ', ') are gone."
+    $everyHelper = @($supervise) + $helperIds
+    Wait-Until { -not (Alive $everyHelper) } 60 { "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_.Id -ErrorAction SilentlyContinue).ProcessName + ' ' + $_.Id }) -join ', ')" }
+    Write-Host "supervise $superviseId and helpers $(($helperIds | ForEach-Object { $_.Id }) -join ', ') are gone."
     Assert-That ([bool](Get-Process -Id $ping[0].Id -ErrorAction SilentlyContinue)) 'the queue job ended with the app.'
     Write-Host "the queue job (ping $($ping[0].Id)) is still running."
   } finally {
@@ -130,7 +172,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
 try {
   Invoke-Scenario 'kill' @() $false
   Invoke-Scenario 'quit' @('--quit-when-job-runs') $true 'graceful'
-  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced'
+  Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced' $true
   Write-Host 'Supervisor acceptance passed.'
 } finally {
   Stop-Everything

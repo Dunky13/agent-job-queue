@@ -120,6 +120,27 @@ func awaitDirectoryUnlinks(dir string) {
 }
 
 func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, error)) error {
+	bad, err := inspectPrivateFiles(path, lstat, func(info os.FileInfo) string {
+		if !fileOwned(info, true) {
+			return "is not owned by the current user"
+		}
+		return ""
+	})
+	if err != nil {
+		return fmt.Errorf("Queue database unavailable: %w", err)
+	}
+	if bad != nil {
+		return errors.New("Unsafe queue database or sidecar; work is held")
+	}
+	return nil
+}
+
+// unsafePrivateFile is the file of a database and its sidecars that failed, and why.
+type unsafePrivateFile struct{ suffix, reason string }
+
+// inspectPrivateFiles checks a SQLite database and its sidecars. judge says what is wrong with a file besides its link
+// count, or "". A sidecar that is missing is skipped; any other failure to look at one is err.
+func inspectPrivateFiles(path string, lstat func(string) (os.FileInfo, error), judge func(os.FileInfo) string) (*unsafePrivateFile, error) {
 	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
 		for attempt := 0; attempt < 3; attempt++ {
 			info, err := lstat(path + suffix)
@@ -127,26 +148,27 @@ func queuePrivateFilesInspect(path string, lstat func(string) (os.FileInfo, erro
 				break
 			}
 			if err != nil {
-				return fmt.Errorf("Queue database unavailable: %w", err)
+				return nil, err
 			}
-			if !fileOwned(info, true) {
-				return errors.New("Unsafe queue database or sidecar; work is held")
+			if reason := judge(info); reason != "" {
+				return &unsafePrivateFile{suffix, reason}, nil
 			}
-			if linkCount(info) == 1 {
+			links := linkCount(info)
+			if links == 1 {
 				break
 			}
 			// SQLite retires its private journal after committing. A pathname
 			// lookup can race that unlink and report the retired inode with no
 			// links. Reinspect its name; only absence or a fresh safe inode can
 			// pass. The main database and every other unsafe case still fail.
-			if suffix == "" || linkCount(info) != 0 || attempt == 2 {
-				return errors.New("Unsafe queue database or sidecar; work is held")
+			if suffix == "" || links != 0 || attempt == 2 {
+				return &unsafePrivateFile{suffix, fmt.Sprintf("has %d links", links)}, nil
 			}
 			// Linux drops the link count before it unhashes the name; a directory read waits for the unlink holding the directory lock.
 			awaitDirectoryUnlinks(filepath.Dir(path))
 		}
 	}
-	return nil
+	return nil, nil
 }
 func openQueueStore(state string, create bool) (*queueStore, error) {
 	info, err := lstat(state)
