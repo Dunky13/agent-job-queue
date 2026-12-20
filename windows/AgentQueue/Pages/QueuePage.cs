@@ -365,8 +365,10 @@ internal sealed class QueuePage : UserControl
 
     private Handoff? handoff;
 
+#if TEST_HOOKS
     /// <summary>What the last move of the keyboard between lists did, for the launch check's report.</summary>
     private string handoffReport = "no move";
+#endif
 
     // The keyboard of a job that moved goes straight from its old row to the same button of its new row (else the row itself), or to
     // the fold's toggle when it was folded away; it passes through nothing else, so a screen reader announces only the destination.
@@ -375,12 +377,13 @@ internal sealed class QueuePage : UserControl
     {
         if (handoff is not { } move) return;
         handoff = null;
-        var before = $"{move.Part} of job {move.Row.Job.Id}";
         var target = rows.Values.FirstOrDefault(r => r.Job.Id == move.Row.Job.Id && !ReferenceEquals(r, move.Row));
         if (target is not null) _ = target.FocusPart(move.Part);
         else if (waiting.Fold.Visibility == Visibility.Visible) _ = waiting.Fold.Focus(FocusState.Programmatic);
         else _ = refresh.Focus(FocusState.Programmatic);
-        handoffReport = $"was on {before}; new row {(target is null ? "none (folded)" : "exists")}; now on {DescribeFocus(FocusManager.GetFocusedElement(XamlRoot))}";
+#if TEST_HOOKS
+        handoffReport = $"was on {move.Part} of job {move.Row.Job.Id}; new row {(target is null ? "none (folded)" : "exists")}; now on {DescribeFocus(FocusManager.GetFocusedElement(XamlRoot))}";
+#endif
         rows.Remove((move.List, move.Row.Job.Id));
         move.Section.Rows.Children.Remove(move.Row);
         move.Section.Items.Remove(move.Row);
