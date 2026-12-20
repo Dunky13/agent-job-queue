@@ -43,7 +43,7 @@ function Write-WaitDiagnostics([string]$What) {
     'queue client' = { if ($script:Current -and $script:Current.Client) { $client = $script:Current.Client; "exited=$($client.HasExited) exit code=$(if ($client.HasExited) { $client.ExitCode } else { 'running' })`nstdout:`n$(Tail $script:Current.ClientOut 20)`nstderr:`n$(Tail $script:Current.ClientErr 20)" } else { '(no client started)' } }
     'job logs' = { (Get-ChildItem $state -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+\.log$' } | Select-Object -First 4 | ForEach-Object { "$($_.Name):`n$(Tail $_.FullName 20)" }) -join "`n" }
     'daemon log' = { (Get-ChildItem $state -Recurse -File -Filter 'daemon.log' -ErrorAction SilentlyContinue | Select-Object -First 2 | ForEach-Object { "$($_.FullName):`n$(Tail $_.FullName 30)" }) -join "`n" }
-    'processes' = { (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'agent|ping' } | Select-Object Id, ProcessName, StartTime | Format-Table -AutoSize | Out-String).TrimEnd() }
+    'processes' = { (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(AgentQueue|agent-heavy|agent-remote|ping)$' } | Select-Object Id, ProcessName, StartTime | Format-Table -AutoSize | Out-String).TrimEnd() }
   }
   foreach ($name in $parts.Keys) {
     try { Write-Host "--- $name"; Write-Host (& $parts[$name]) } catch { Write-Host "(the $name diagnostic failed: $($_.Exception.Message))" }
@@ -167,7 +167,9 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     # A queue job that must outlive the app.
     # Its output goes to files, which a wait that runs out prints the tails of: what a client says when the queue refuses it.
     $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden -RedirectStandardOutput $script:Current.ClientOut -RedirectStandardError $script:Current.ClientErr
-    $null = $client.Handle # keeps the exit code readable after the process has ended
+    # Keeps the exit code readable after the process has ended; a client that already ended has no handle to take, and the
+    # wait that follows is the one that explains it.
+    try { $null = $client.Handle } catch { }
     $script:Current.Client = $client
     Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job never started'
     # The queue lists a job as running when it admits it; its command follows.
@@ -209,6 +211,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     Save-Diagnostics $Name
     if ($client) { Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue }
     Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+    $script:Current = $null # a wait of the next scenario or of the final cleanup must not describe this one
   }
 }
 
