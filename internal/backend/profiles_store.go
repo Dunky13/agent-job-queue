@@ -143,23 +143,18 @@ func NewProfileStore(state string, readonly bool) (*ProfileStore, error) {
 	return s, nil
 }
 func (s *ProfileStore) checkFiles() error {
-	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-		info, e := lstat(s.path + suffix)
-		if os.IsNotExist(e) && suffix != "" {
-			continue
-		}
-		if e != nil {
-			return fmt.Errorf("Resource history is missing")
-		}
-		if reason := unsafeHistoryFile(info); reason != "" {
-			// Which file and which property, because the check races the other processes' own journal files.
-			return fmt.Errorf("Unsafe resource history file: %s %s", filepath.Base(s.path+suffix), reason)
-		}
+	bad, e := inspectPrivateFiles(s.path, lstat, unsafeHistoryFile)
+	if e != nil {
+		return fmt.Errorf("Resource history is missing")
+	}
+	if bad != nil {
+		// Which file and which property, because the check races the other processes' own journal files.
+		return fmt.Errorf("Unsafe resource history file: %s %s", filepath.Base(s.path+bad.suffix), bad.reason)
 	}
 	return nil
 }
 
-// unsafeHistoryFile names the first property that makes a history file unsafe, or "" when it is safe.
+// unsafeHistoryFile names the first property besides its link count that makes a history file unsafe, or "".
 func unsafeHistoryFile(info os.FileInfo) string {
 	switch {
 	case !info.Mode().IsRegular():
@@ -168,8 +163,6 @@ func unsafeHistoryFile(info os.FileInfo) string {
 		return "is not owned by the current user"
 	case info.Mode().Perm()&0077 != 0:
 		return fmt.Sprintf("is open to others (mode %v)", info.Mode().Perm())
-	case linkCount(info) != 1:
-		return fmt.Sprintf("has %d links", linkCount(info))
 	}
 	return ""
 }
