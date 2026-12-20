@@ -156,7 +156,18 @@ public partial class App
             if (!detailStarted && window!.ProveDetailAsync() is { } showing)
             {
                 detailStarted = true;
-                Fault.Run(async () => detail = await showing);
+                Fault.Run(async () =>
+                {
+                    try
+                    {
+                        detail = await showing;
+                    }
+                    catch (Exception error)
+                    {
+                        // A proof that cannot finish says where, in the report, instead of ending the app before it writes one.
+                        detail = new { Error = error.ToString() };
+                    }
+                });
             }
             return false;
         }

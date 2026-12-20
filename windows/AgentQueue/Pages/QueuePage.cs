@@ -246,8 +246,12 @@ internal sealed class QueuePage : UserControl
     internal void ToggleFold()
     {
         showsAllWaiting = !showsAllWaiting;
-        Apply();
+        // What is on screen is drawn again, which is the monitor's last answer except while a proof shows its own.
+        if (shown is not null) Apply(shown);
+        else Apply();
     }
+
+    private Snapshot? shown;
 
     private void Apply()
     {
@@ -318,6 +322,7 @@ internal sealed class QueuePage : UserControl
         legacyNote.Visibility = queue.LegacyOccupied ? Visibility.Visible : Visibility.Collapsed;
         ApplyControls(snapshot, enabled);
 
+        shown = snapshot;
         currentIds = [.. snapshot.Jobs.Select(j => j.Id)];
         var runningJobs = snapshot.Jobs.Where(j => j.List == JobList.Running).ToList();
         var waitingJobs = snapshot.Jobs.Where(j => j.List == JobList.Waiting).ToList();
@@ -848,6 +853,19 @@ internal sealed class QueuePage : UserControl
         _ => element.GetType().Name,
     };
 
+    // Every wait in the proofs is bounded and says which step it was on when it gives up, so a hang names itself in the report.
+    private static async Task Bounded(Task task, string step)
+    {
+        try
+        {
+            await task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"the detail proof gave up waiting for: {step}");
+        }
+    }
+
     private Task NextLayoutAsync()
     {
         var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -927,7 +945,7 @@ internal sealed class QueuePage : UserControl
         var menuOpens = Shown();
 
         // Open, with the output read and the resources shown.
-        await inspector.OutputLoaded;
+        await Bounded(inspector.OutputLoaded, "the detail's output read #1");
         var output = inspector.OutputText;
         var rowsShown = inspector.DetailRowCount;
         var link = inspector.HasLearningLink;
@@ -936,7 +954,7 @@ internal sealed class QueuePage : UserControl
         // the layout passes say (not a delay).
         try
         {
-            for (var pass = 0; pass < 50 && ActualWidth < NarrowBelow; pass++) await NextLayoutAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            for (var pass = 0; pass < 50 && ActualWidth < NarrowBelow; pass++) await Bounded(NextLayoutAsync(), "a layout pass that gives the page the room the detail needs");
         }
         catch (TimeoutException)
         {
@@ -957,7 +975,7 @@ internal sealed class QueuePage : UserControl
         Arrange();
         asPage = asPage && !InspectorIsAPage;
         new ButtonAutomationPeer(inspector.OpenLogButton).Invoke();
-        await desktop.WhenAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+        await Bounded(desktop.WhenAsync(1), "Open log to reach the desktop");
         var openedLog = desktop.Requests.Count >= 1 && desktop.Requests[0] == ("open", job.LogPath);
 
         // Refresh keeps the keyboard, keeps what is on screen until the new output lands, drops a press while a read runs, is not left
@@ -965,7 +983,7 @@ internal sealed class QueuePage : UserControl
         var fixture = (FixtureBackend)monitor.Backend;
         inspector.RefreshButton.Focus(FocusState.Programmatic);
         inspector.PressRefresh();
-        await inspector.OutputLoaded;
+        await Bounded(inspector.OutputLoaded, "the detail's output read #2");
         var refreshKeptFocus = ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), inspector.RefreshButton);
         var before = inspector.OutputText;
         fixture.HeldRead = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -979,7 +997,7 @@ internal sealed class QueuePage : UserControl
         var keptOutput = inspector.OutputText == before;
         var waitingRow = rows[(JobList.Waiting, 102)];
         waitingRow.OnTapped(waitingRow);
-        await inspector.OutputLoaded;
+        await Bounded(inspector.OutputLoaded, "the detail's output read #3");
         var noLogShown = inspector.OutputText == JobDetailText.NoOutputLog && !inspector.LoadingOutput;
         var afterNoLog = inspector.OutputLoads;
         inspector.PressRefresh();
@@ -987,7 +1005,7 @@ internal sealed class QueuePage : UserControl
         fixture.HeldRead.SetResult("late output of the first job");
         fixture.HeldRead = null;
         // The replaced read finishes now; it must have left the screen alone.
-        await heldLoad;
+        await Bounded(heldLoad, "the replaced read to finish");
         var staleIgnored = inspector.OutputText == JobDetailText.NoOutputLog;
         CloseWithEscape();
 
@@ -996,24 +1014,24 @@ internal sealed class QueuePage : UserControl
         var reopenLoads = inspector.OutputLoads;
         row.OnTapped(row);
         var reopenReads = inspector.OutputLoads > reopenLoads;
-        await inspector.OutputLoaded;
+        await Bounded(inspector.OutputLoaded, "the detail's output read #4");
         CloseWithEscape();
 
         // A narrow page, reached by a real resize: the detail is the page, Done has the keyboard, and closing returns it to the row.
         Width = 700;
-        await NextLayoutAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await Bounded(NextLayoutAsync(), "the layout pass after the page was resized to 700 px");
         row.OnTapped(row);
         var asPageNarrow = InspectorIsAPage && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), inspector.DoneButton);
         CloseWithEscape();
         var backOnRow = !InspectorIsAPage && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), row);
         Width = double.NaN;
-        await NextLayoutAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await Bounded(NextLayoutAsync(), "the layout pass after the page's width was released");
         var narrowFlow = asPageNarrow && backOnRow;
 
         // The finished job's own Open log button.
         var finishedRow = rows[(JobList.Finished, 190)];
         new ButtonAutomationPeer(finishedRow.OpenLogRowButton).Invoke();
-        await desktop.WhenAsync(2).WaitAsync(TimeSpan.FromSeconds(10));
+        await Bounded(desktop.WhenAsync(2), "the finished job's Open log to reach the desktop");
         var finishedOpens = desktop.Requests.Count >= 2 && desktop.Requests[1] == ("open", "/example/state/logs/190.log");
 
         // The keyboard on the row itself stays on the row when a change restores it, instead of jumping to a button.
@@ -1132,7 +1150,7 @@ internal sealed class QueuePage : UserControl
         copyEdit["jobs"] = new System.Text.Json.Nodes.JsonArray([.. kept]);
         Apply(SnapshotParser.Parse(copyEdit.ToJsonString(), "empty status"));
         new ButtonAutomationPeer(running.CopySnippet).Invoke();
-        await desktop.WhenAsync(3).WaitAsync(TimeSpan.FromSeconds(10));
+        await Bounded(desktop.WhenAsync(3), "Copy to reach the desktop");
         var copied = desktop.Requests.Count >= 3 && desktop.Requests[2] == ("copy", "agent-heavy run -- <command>");
 
         // Put the recorded queue back, and nothing of the proof on screen for the captures that follow.

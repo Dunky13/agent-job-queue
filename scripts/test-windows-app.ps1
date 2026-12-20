@@ -139,6 +139,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($tick.Timer -ge 2) "the page's own timer ticked $($tick.Timer) times, expected at least 2."
       $detail = $result.detail
       Assert-That ($null -ne $detail) 'the job detail proof did not run.'
+      if ($detail.PSObject.Properties['Error']) { throw "${Name}: the job detail proof stopped: $($detail.Error)" }
       foreach ($check in @(
           @('TapOnAButtonIgnored', 'a tap on one of the row''s buttons opened the detail instead of being the button''s'),
           @('ClickOpens', 'a click on the row did not open the detail beside the page'),
