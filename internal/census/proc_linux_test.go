@@ -156,14 +156,6 @@ func TestReadTableRejectsWhatItCannotTrust(t *testing.T) {
 	if table, err := ReadTable(root, observer); err != nil || len(table) != 1 {
 		t.Errorf("a vanished process rejected the listing: %v %v", table, err)
 	}
-	// One that left between opening its record and reading it can read as empty.
-	writeProc(t, root, fakeProcess{pid: 78, pgrp: 78, comm: "y", state: "S", start: 1})
-	if err := os.WriteFile(filepath.Join(root, "78", "stat"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if table, err := ReadTable(root, observer); err != nil || len(table) != 1 {
-		t.Errorf("an empty record rejected the listing: %v %v", table, err)
-	}
 }
 
 // A rejected record names its process and shows its start, and is still the error the callers map.

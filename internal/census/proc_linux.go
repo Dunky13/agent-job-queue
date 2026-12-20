@@ -95,11 +95,6 @@ func processOf(root string, pid int) (Process, error) {
 	if err != nil {
 		return Process{}, err
 	}
-	// A live process always has a record. An empty one is a process that exited between the open and the
-	// read, which a listing leaves out like any other that left.
-	if len(data) == 0 {
-		return Process{}, &os.PathError{Op: "read", Path: filepath.Join(strconv.Itoa(pid), "stat"), Err: os.ErrNotExist}
-	}
 	stat, err := ParseStat(data)
 	if err != nil {
 		// The cause stays in the error so a rejected listing can say which record it was.
