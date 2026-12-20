@@ -263,7 +263,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
         {
             // supervise restarts a helper it cannot start; a helper that is missing is put back first, so Retry can work.
             var notRestored = Prepare();
-            if (notRestored is not null) lock (gate) Diagnostic = notRestored;
+            lock (gate) Diagnostic = notRestored ?? ""; // a running supervise has launched, so the only thing to say is the restore's
             await current.SendAsync(SuperviseProtocol.Command.Retry).ConfigureAwait(false);
         }
     }
