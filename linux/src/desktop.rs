@@ -124,7 +124,7 @@ mod tests {
         // turn into one U+FFFD before the whole characters that follow.
         let (_dir, path) = file("€".repeat(30_000).as_bytes());
         let want = format!(
-            "[Showing the latest 64 KB]\n\n\u{{FFFD}}{}",
+            "[Showing the latest 64 KB]\n\n\u{FFFD}{}",
             "€".repeat(21_845)
         );
         assert_eq!(log_tail(&path).unwrap(), want);
