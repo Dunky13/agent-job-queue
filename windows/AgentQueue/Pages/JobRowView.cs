@@ -136,14 +136,16 @@ internal sealed class JobRowView : UserControl
     /// Whether the row shows everything it has beside an open inspector: its title in full (not shortened), every visible button
     /// inside the row, and every chip and every part of the detail line arranged at the width it asked for.
     /// </summary>
-    internal bool IsFullyVisible()
+    internal bool IsFullyVisible(out string why)
     {
         UpdateLayout();
         var width = ActualWidth;
+        why = $"job {Job.Id}: row {ActualWidth:0}x{ActualHeight:0}, title {title.ActualWidth:0} trimmed={title.IsTextTrimmed}, compact={compact}";
         if (ActualHeight <= 0 || title.ActualWidth <= 0 || title.IsTextTrimmed) return false;
         foreach (var button in new[] { next, start, cancel, openLogButton }.Where(b => b.Visibility == Visibility.Visible))
         {
             var right = button.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(button.ActualWidth, 0)).X;
+            why += $", button {AutomationProperties.GetName(button)} right {right:0}";
             if (button.ActualWidth <= 0 || right > width + 0.5) return false;
         }
         foreach (var panel in new Panel[] { detail, tags }.Where(p => p.Visibility == Visibility.Visible))
@@ -151,8 +153,9 @@ internal sealed class JobRowView : UserControl
             foreach (var child in panel.Children.OfType<FrameworkElement>())
             {
                 var label = child as TextBlock ?? (child as Border)?.Child as TextBlock;
-                if (child.ActualWidth + 0.5 < child.DesiredSize.Width || label is { IsTextTrimmed: true }) return false;
                 var right = child.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(child.ActualWidth, 0)).X;
+                why += $", part '{label?.Text}' {child.ActualWidth:0}/{child.DesiredSize.Width:0} right {right:0} trimmed={label?.IsTextTrimmed}";
+                if (child.ActualWidth + 0.5 < child.DesiredSize.Width || label is { IsTextTrimmed: true }) return false;
                 if (right > width + 0.5) return false;
             }
         }

@@ -172,7 +172,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
-        Assert-That ([bool]$detail.($check[0])) $check[1]
+        # Name the field and print the detail proof alone: the whole report is long and the other fields are not the point.
+        if (-not [bool]$detail.($check[0])) { throw "${Name}: $($check[1]) [$($check[0])]`n$($detail | ConvertTo-Json -Compress)" }
       }
       Assert-That ($detail.DetailRows -ge 10) "the detail shows $($detail.DetailRows) rows, expected the job's facts and resources."
       # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.

@@ -212,7 +212,9 @@ internal sealed class QueuePage : UserControl
         if (memory is null || XamlRoot is null) return false;
         var current = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         var inRow = RowContaining(current);
-        var movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
+        // When the job's row is gone, WinUI may already have put the keyboard on a neighbour: that is the job's, not the operator's own move.
+        var gone = !rows.Values.Any(r => r.Job.Id == memory.Id);
+        var movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id && !(gone && inRow is not null && memory.Neighbours.Contains(inRow.Job.Id));
         if (movedOn) return false;
         foreach (var id in new[] { memory.Id }.Concat(memory.Neighbours))
         {
@@ -787,12 +789,24 @@ internal sealed class QueuePage : UserControl
         return (acquired, message && moved && restored, kept);
     }
 
+    private Task NextLayoutAsync()
+    {
+        var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Done(object? sender, object args)
+        {
+            LayoutUpdated -= Done;
+            next.TrySetResult();
+        }
+        LayoutUpdated += Done;
+        return next.Task;
+    }
+
     internal sealed record DetailProof(
         bool TapOnAButtonIgnored, bool ClickOpens, bool EnterOpens, bool SpaceOpens, bool EnterOnAButtonLeftAlone, bool InvokeOpens, bool SelectionItem, bool MenuOpens,
         bool FocusOnDone, bool EscapeCloses, bool FocusReturnedToTheRow, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample,
         bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
         bool RefreshStaysEnabled, bool RefreshDropsAPressDuringARead, bool RefreshWorksAfterAJobWithoutALog, bool AStaleReadIsIgnored, bool RefreshKeepsFocus, bool RefreshKeepsTheOutput, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
-        bool RowsFitBesideTheInspector, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
+        bool RowsFitBesideTheInspector, string RowFit, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
 
     // A finished job that kept its log, which the recorded queue does not have: added to the status for the proof.
     private const string FinishedJobWithLog = """
@@ -859,8 +873,20 @@ internal sealed class QueuePage : UserControl
         var rowsShown = inspector.DetailRowCount;
         var link = inspector.HasLearningLink;
         // Beside the inspector the rows are narrow: titles and buttons must all still be there.
+        // The navigation pane shrinks as the detail opens: the rows are measured once the page has the room that frees, which
+        // the layout passes say (not a delay).
+        try
+        {
+            for (var pass = 0; pass < 50 && ActualWidth < NarrowBelow; pass++) await NextLayoutAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (TimeoutException)
+        {
+            // A window too small to ever give the page that room: the check below reports what it finds.
+        }
         (XamlRoot.Content as UIElement)?.UpdateLayout();
-        var fits = rows.Values.All(r => r.IsFullyVisible());
+        var fitting = rows.Values.Select(r => (Fits: r.IsFullyVisible(out var why), Why: why)).ToList();
+        var fits = fitting.All(f => f.Fits);
+        var fitDetail = $"page {ActualWidth:0}, " + string.Join("; ", fitting.Where(f => !f.Fits).Select(f => f.Why));
         // Each row shows labels or icons by its own width (the Mac's 560), whatever the window the check runs in.
         var compact = rows.Values.All(r => r.IsCompact == (r.ActualWidth < 560));
         // In a page too narrow for both, the detail replaces the page (the spec's narrow rule), and the page comes back after.
@@ -966,6 +992,8 @@ internal sealed class QueuePage : UserControl
         var failedShown = monitor.Error is not null;
         await monitor.RefreshAsync();
         var lastChangeStill = monitor.ChangeCount == changes && failedShown && monitor.Error is null;
+        // The recovery redrew the recorded queue; the proof's edited one comes back for what follows.
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
 
         // The menu, against a list written out for this job: a running job with resources and a log.
         var expected = new[] { "Show details", "Open learned workload", "Open log", "Cancel job…" };
@@ -988,7 +1016,7 @@ internal sealed class QueuePage : UserControl
         Apply(monitor.Latest);
         var clean = inspectorHost.Visibility == Visibility.Collapsed;
         return new DetailProof(tapOnButton, click, enter, space, buttonKeyLeftAlone, invoked, selectionItem, menuOpens, onDone, escaped, returned, rowsShown, link, output,
-            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, fits, compact, asPage,
+            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, fits, fitDetail, compact, asPage,
             string.Join(" | ", labels), string.Join(" | ", expected), menuEnabled && labels.SequenceEqual(expected), clean && !notice.IsOpen);
     }
 

@@ -167,7 +167,13 @@ public sealed partial class MainWindow : Window
     private QueuePage NewQueuePage()
     {
         var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"));
-        page.InspectorChanged += open => Navigation.PaneDisplayMode = open ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Auto;
+        page.InspectorChanged += open =>
+        {
+            // Compact and closed: an open compact pane would float over the page. Auto brings the pane back as the width allows.
+            Navigation.PaneDisplayMode = open ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Auto;
+            if (open) Navigation.IsPaneOpen = false;
+            else if (Navigation.ActualWidth >= 1008) Navigation.IsPaneOpen = true;
+        };
         return page;
     }
 
