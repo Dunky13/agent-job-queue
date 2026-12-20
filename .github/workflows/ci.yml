@@ -1076,7 +1076,7 @@ jobs:
         shell: pwsh
         run: |
           $errors = @()
-          foreach ($script in 'build-windows-payload', 'build-windows-installer', 'sign-windows', 'test-windows-installer', 'winget-manifest', 'test-winget-manifest') {
+          foreach ($script in 'build-windows-payload', 'build-windows-installer', 'sign-windows', 'test-windows-installer', 'winget-manifest', 'test-winget-manifest', 'check-windows-toolchain', 'test-windows-installer-smoke') {
             $found = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "scripts/$script.ps1"), [ref]$null, [ref]$found)
             $errors += $found
@@ -1084,10 +1084,7 @@ jobs:
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       - name: Check the installer toolchain
         shell: pwsh
-        run: |
-          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $compiler)) { throw "Inno Setup 6 is missing from the runner image: $compiler" }
-          (Get-Item $compiler).VersionInfo.ProductVersion
+        run: ./scripts/check-windows-toolchain.ps1 -SkipWinget
       - name: Build the installers and run the install, update and uninstall cases
         shell: pwsh
         run: ./scripts/test-windows-installer.ps1 -Output "$env:RUNNER_TEMP/windows-installer"
@@ -1116,6 +1113,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the winget client
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1
       - name: Validate the manifest with winget
         shell: pwsh
         run: ./scripts/test-winget-manifest.ps1 -Output "$env:RUNNER_TEMP/winget"

@@ -762,3 +762,33 @@ func TestSecretLeakGuardRejectsEveryForm(t *testing.T) {
 		t.Error("a presence boolean is not a secret")
 	}
 }
+
+// A Windows build without a certificate must not pass for a signed one: its names say so, every unsigned program of the
+// payload is signed when a certificate exists, and the finished installer is installed and checked.
+func TestWindowsDistributionNamesUnsignedBuildsAndSignsEveryProgram(t *testing.T) {
+	var flow struct {
+		Jobs map[string]struct {
+			Steps []struct{ Run, Uses string }
+		}
+	}
+	readWorkflow(t, "distribution.yml", &flow)
+	var runs []string
+	for _, step := range flow.Jobs["windows"].Steps {
+		runs = append(runs, step.Run)
+	}
+	text := strings.Join(runs, "\n")
+	for _, want := range []string{"sign-windows.ps1 -Directory", "-Suffix $env:SUFFIX -Sign", "test-windows-installer-smoke.ps1", "check-windows-toolchain.ps1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the Windows distribution job omits %q", want)
+		}
+	}
+	body, err := os.ReadFile("../../.github/workflows/distribution.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"steps.sign.outputs.signed == 'true' && '' || '-unsigned'"} {
+		if strings.Count(string(body), want) < 2 {
+			t.Errorf("both the installer and the artifact names must carry the unsigned marker (%q)", want)
+		}
+	}
+}

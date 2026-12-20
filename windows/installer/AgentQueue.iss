@@ -6,13 +6,17 @@
 ; [Code] section renames agent-heavy.exe and agent-remote.exe to <name>.old-<random>.exe, in use or not. Processes
 ; that run them (an `agent-heavy run` in an agent's terminal, the workers of running jobs) keep their images and so
 ; keep their jobs. Inno's rollback undoes only what it logged, and these renames are not logged, so the [Code]
-; section renames them back itself when the install does not finish.
+; section renames them back itself when the install does not finish. An installer killed outright runs no code; the next
+; install, or the app at its next launch (OldImages.Clean), renames the newest image back instead of deleting it.
 
 #ifndef Version
   #define Version "0.0.0"
 #endif
 #ifndef Publish
   #error Publish must name the directory that holds the published app and both helpers.
+#endif
+#ifndef Suffix
+  #define Suffix ""
 #endif
 #ifndef OutputDir
   #define OutputDir "..\..\dist"
@@ -22,7 +26,7 @@
 AppId={{F055AFBC-531D-4541-9AB7-5F2808CFAD59}
 AppName=Agent Queue
 AppVersion={#Version}
-AppPublisher=Agent Queue
+AppPublisher=Marc Went
 DefaultDirName={localappdata}\Programs\Agent Queue
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -35,7 +39,12 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 ChangesEnvironment=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=Agent-Queue-Setup-{#Version}-x64
+OutputBaseFilename=Agent-Queue-Setup-{#Version}-x64{#Suffix}
+#ifdef Signed
+; ISCC runs the named tool on the installer and on the uninstaller it embeds (scripts/sign-windows.ps1 through /S).
+SignTool=aqsign
+SignedUninstaller=yes
+#endif
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -50,7 +59,8 @@ Name: "{autoprograms}\Agent Queue"; Filename: "{app}\AgentQueue.exe"
 
 [Registry]
 ; The helpers' directory is on the user's PATH, so `agent-heavy` works in any terminal the user opens next.
-Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}'))
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}')) and PathHasEntries
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{app}"; Check: NeedsAddPath(ExpandConstant('{app}')) and not PathHasEntries
 
 [Run]
 ; An update runs silently and still relaunches the app; /NoLaunch is for scripted installs.
@@ -92,6 +102,13 @@ var
 function LaunchAfterInstall: Boolean;
 begin
   Result := ExpandConstant('{param:NoLaunch|0}') = '0';
+end;
+
+function PathHasEntries: Boolean;
+var
+  Current: String;
+begin
+  Result := RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Current) and (Current <> '');
 end;
 
 function NeedsAddPath(Directory: String): Boolean;
@@ -170,6 +187,13 @@ begin
   RenamedTo := TStringList.Create;
   ProcessId := StrToIntDef(ExpandConstant('{param:WaitForPid|0}'), 0);
   Seconds := StrToIntDef(ExpandConstant('{param:WaitSeconds|' + IntToStr(DefaultWaitSeconds) + '}'), DefaultWaitSeconds);
+  if Seconds < 0 then begin
+    Log('/WaitSeconds must not be negative; nothing was changed.');
+    SuppressibleMsgBox('/WaitSeconds must not be negative. Nothing was changed.', mbError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
+  // A process id that an unrelated program reused makes the installer wait the whole time and then fail without changes.
   if ProcessId > 0 then begin
     Log('Waiting up to ' + IntToStr(Seconds) + ' seconds for process ' + IntToStr(ProcessId) + ' to exit.');
     if not WaitForApp(ProcessId, Seconds) then begin
@@ -197,18 +221,23 @@ begin
     Original := RenamedFrom[Index];
     Old := RenamedTo[Index];
     if FileExists(Old) then begin
-      if FileExists(Original) and not DeleteFile(Original) then
+      if FileExists(Original) and not DeleteFile(Original) then begin
         Log('Could not remove the new ' + Original + ' to restore the old file.');
-      if RenameFile(Old, Original) then
+        SuppressibleMsgBox('Agent Queue could not put back ' + Original + ' because the new file is in use. The previous file is ' + Old + '.', mbError, MB_OK, IDOK);
+      end else if RenameFile(Old, Original) then
         Log('Restored ' + Original)
-      else
+      else begin
         Log('Could not restore ' + Original + ' from ' + Old + '.');
+        SuppressibleMsgBox('Agent Queue could not put back ' + Original + '. The previous file is ' + Old + '.', mbError, MB_OK, IDOK);
+      end;
     end;
   end;
   RenamedFrom.Clear;
   RenamedTo.Clear;
 end;
 
+// OldImageName names a renamed image <name>.old-<yyyymmddhhnnss><digits>.exe. The names sort by the time of the rename,
+// so the largest is the latest, which is the file the install replaced last.
 function OldImageName(Original: String): String;
 var
   Stem, Candidate: String;
@@ -216,9 +245,39 @@ begin
   Stem := ExtractFileName(Original);
   StringChangeEx(Stem, '.exe', '', True);
   repeat
-    Candidate := ExtractFilePath(Original) + Stem + '.old-' + IntToStr(GetTickCount) + IntToStr(Random(100000)) + '.exe';
+    Candidate := ExtractFilePath(Original) + Stem + '.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + Format('%.5d', [Random(100000)]) + '.exe';
   until not FileExists(Candidate);
   Result := Candidate;
+end;
+
+// RestoreLeftover handles an installer that was killed between its renames and its copy: the helper then has no current
+// file, only its newest renamed image. That image goes back under the original name before anything else happens, so
+// the helper exists again whatever follows (ADR 0015).
+procedure RestoreLeftover(Original: String);
+var
+  Pattern, Newest: String;
+  Found: TFindRec;
+begin
+  if FileExists(Original) then
+    exit;
+  Pattern := ExtractFilePath(Original) + ChangeFileExt(ExtractFileName(Original), '') + '.old-*.exe';
+  Newest := '';
+  if FindFirst(Pattern, Found) then begin
+    try
+      repeat
+        if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and (CompareText(Found.Name, Newest) > 0) then
+          Newest := Found.Name;
+      until not FindNext(Found);
+    finally
+      FindClose(Found);
+    end;
+  end;
+  if Newest <> '' then begin
+    if RenameFile(ExtractFilePath(Original) + Newest, Original) then
+      Log('Restored ' + Original + ' from ' + Newest + ', left by an install that did not finish.')
+    else
+      Log('Could not restore ' + Original + ' from ' + Newest + '.');
+  end;
 end;
 
 // RenameImages renames each helper's image that exists. One rename that fails (a scanner holds the file without
@@ -231,6 +290,8 @@ var
 begin
   Names[0] := 'agent-heavy.exe';
   Names[1] := 'agent-remote.exe';
+  for Index := 0 to 1 do
+    RestoreLeftover(ExpandConstant('{app}\') + Names[Index]);
   for Index := 0 to 1 do begin
     Original := ExpandConstant('{app}\') + Names[Index];
     if FileExists(Original) then begin
@@ -238,7 +299,8 @@ begin
       if not RenameFile(Original, Old) then begin
         Log('Could not rename ' + Original + ' to ' + Old + '.');
         RestoreImages;
-        RaiseException('Agent Queue could not replace ' + Names[Index] + ' because another program holds it open. Nothing was changed.');
+        SuppressibleMsgBox('Agent Queue could not replace ' + Names[Index] + ' because another program holds it open. Nothing was changed.', mbError, MB_OK, IDOK);
+        Abort;
       end;
       RenamedFrom.Add(Original);
       RenamedTo.Add(Old);

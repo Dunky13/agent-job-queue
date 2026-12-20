@@ -32,8 +32,10 @@ Write-Host 'The template validates.'
 
 # A manifest filled in for a release, as the delivery step writes it.
 $filled = Join-Path $Output 'release'
-$hash = (Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes('installer')))).Hash
-& (Join-Path $PSScriptRoot 'winget-manifest.ps1') -Winget $winget -Version '1.2.3' -Url 'https://github.com/Dunky13/agent-job-queue/releases/download/v1.2.3/Agent-Queue-Setup-1.2.3-x64.exe' -Sha256 $hash -Output $filled
+$installerFile = Join-Path $Output 'installer.exe'
+Set-Content -Path $installerFile -Value 'installer'
+$hash = (Get-FileHash -Algorithm SHA256 $installerFile).Hash
+& (Join-Path $PSScriptRoot 'winget-manifest.ps1') -Winget $winget -Version '1.2.3' -Url 'https://github.com/Dunky13/agent-job-queue/releases/download/v1.2.3/Agent-Queue-Setup-1.2.3-x64.exe' -InstallerPath $installerFile -Output $filled
 $installer = Get-Content -Raw (Join-Path $filled 'Dunky13.AgentQueue.installer.yaml')
 if ($installer -notmatch 'PackageVersion: 1\.2\.3' -or $installer -notmatch [regex]::Escape($hash)) { throw 'The filled manifest does not carry the version and hash.' }
 

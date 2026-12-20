@@ -8,7 +8,12 @@
 param(
   [Parameter(Mandatory)][string]$Payload,
   [Parameter(Mandatory)][string]$Version,
-  [Parameter(Mandatory)][string]$Output
+  [Parameter(Mandatory)][string]$Output,
+  # Appended to the installer's file name: "-unsigned" names a build that carries no signature.
+  [string]$Suffix = '',
+  # Has ISCC sign the installer and the uninstaller it embeds through scripts/sign-windows.ps1, which skips when no
+  # certificate is configured.
+  [switch]$Sign
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw "Version '$Version' is not a dotted number." }
@@ -18,8 +23,13 @@ $script = Resolve-Path (Join-Path $PSScriptRoot '..\windows\installer\AgentQueue
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Payload = Resolve-Path $Payload
 $Output = Resolve-Path $Output
-& $compiler "/DVersion=$Version" "/DPublish=$Payload" "/DOutputDir=$Output" $script
+$arguments = @("/DVersion=$Version", "/DPublish=$Payload", "/DOutputDir=$Output", "/DSuffix=$Suffix")
+if ($Sign) {
+  $signer = Resolve-Path (Join-Path $PSScriptRoot 'sign-windows.ps1')
+  $arguments += '/DSigned=1', "/Saqsign=pwsh -NoProfile -NonInteractive -File `"$signer`" `$f"
+}
+& $compiler @arguments $script
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE." }
-$setup = Join-Path $Output "Agent-Queue-Setup-$Version-x64.exe"
+$setup = Join-Path $Output "Agent-Queue-Setup-$Version-x64$Suffix.exe"
 if (-not (Test-Path $setup)) { throw "The installer was not produced: $setup." }
 $setup # the last line of output, for callers that capture it

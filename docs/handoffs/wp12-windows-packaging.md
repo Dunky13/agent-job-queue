@@ -18,6 +18,7 @@ Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP12. Decisi
 | Install and uninstall as a standard user | `windows-installer` (windows-2025), a local non-administrator account | `scripts/test-windows-installer.ps1`, case "standard user" |
 | An install over a running `agent-heavy run` leaves it running and puts the new file at the same path | `windows-installer` | case "running job" |
 | `.old-*` removed at a later launch once unused; uninstall leaves none | `windows-installer`, the real installed app | cases "running job", every case's uninstall |
+| An install after a killed one restores the helpers | `windows-installer`; `windows-app-tests` | case "killed installer"; `AnInstallerKilledAfterItsRenamesLeavesItsNewestImageToBeRestoredNotDeleted` |
 | A scanner holding an executable without `FILE_SHARE_DELETE` aborts cleanly, names restored | `windows-installer` | case "scanner" |
 | An aborted update leaves a working `agent-heavy.exe` | `windows-installer` | case "aborted update" |
 | An update started while the app is still exiting waits; a timed out wait changes nothing | `windows-installer` | case "waits" |
@@ -33,7 +34,9 @@ Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP12. Decisi
 | Windows 10 22H2: a running image is renamed and the new file written | NOT PERFORMED (the runners are Windows Server images; the rename is tested there and on no Windows 10 client) |
 | Windows 11: the same | NOT PERFORMED |
 | The manifest installs in Windows Sandbox | NOT PERFORMED |
-| An installer killed between the renames and the copy | Not handled: no code runs, so the original names stay missing until the next install |
+| An installer killed between the renames and the copy | The next install, or the app at launch (`OldImages.Clean`), renames the newest `.old-*` back; covered by the "killed installer" case and a C# test |
+| A failed copy leaves the app's own files mixed | Documented in ADR 0015; [#200](https://github.com/Dunky13/agent-job-queue/issues/200) |
+| `installWindowsHolderState` has no caller | By design until Windows setup exists; the tests pin the contract |
 | Uninstall that waits for a drained queue (ADR 0015, "Install layout") | Not built |
 | Publishing the installer, the update feed, the updater | WP13 |
 | A signing client step for the certificate authority | Not written: it depends on the authority (owner step 5) |

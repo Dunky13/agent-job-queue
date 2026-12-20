@@ -234,51 +234,66 @@ jobs:
     name: Build and sign the Windows installer
     needs: [source]
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
-    # The certificate secret lives in this environment, so a branch cannot reach it (docs/windows-signing.md).
+    # The certificate secrets live in this environment, so a branch cannot reach them, and its required reviewers can
+    # gate a signing run (docs/windows-signing.md).
     environment: windows-signing
     env:
-      BUILD_SHA: ${{ needs.source.outputs.sha }}
       BUILD_VERSION: ${{ needs.source.outputs.version }}
-      BUILD_TAG: ${{ needs.source.outputs.tag }}
     steps:
-      # The commit CI verified and built; nothing here trusts the tip of main.
+      # No Windows artifact exists to verify the way the macOS app is, so this job rebuilds the exact commit CI verified
+      # (the same commit, the same pinned tools); nothing here trusts the tip of main. docs/windows-signing.md says why.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha }}
+      # No module cache: this job holds the signing configuration, and a restored cache is input it did not build.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-      # No signing configuration is in the environment of any step that builds or runs repository code.
+          cache: false
+      - name: Check the installer toolchain
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipWinget
+      # Repository code runs in every step below. Only the signing steps see the signing configuration, and they run
+      # scripts/sign-windows.ps1 and signtool alone.
       - name: Build the app and the helpers
+        id: payload
         shell: pwsh
         run: |
           $build = [int](go run -p 2 ./cmd/queue-build-info --version $env:BUILD_VERSION --field build)
           if ($build -lt 1) { throw "A release needs a tracked build number, got $build." }
+          "build=$build" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           ./scripts/build-windows-payload.ps1 -Output "$env:RUNNER_TEMP/payload" -Build $build
-      - name: Sign the app and the helpers
+      - name: Sign every unsigned program of the payload
+        id: sign
         shell: pwsh
         env:
           WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+          WINDOWS_SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
           WINDOWS_SIGNING_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGNING_TIMESTAMP_URL }}
-        run: ./scripts/sign-windows.ps1 "$env:RUNNER_TEMP/payload/AgentQueue.exe" "$env:RUNNER_TEMP/payload/AgentQueue.Core.dll" "$env:RUNNER_TEMP/payload/agent-heavy.exe" "$env:RUNNER_TEMP/payload/agent-remote.exe"
-      - name: Compile the installer
+        run: ./scripts/sign-windows.ps1 -Directory "$env:RUNNER_TEMP/payload"
+      # ISCC signs the installer and the uninstaller it embeds through the same script; an unsigned build says so in its name.
+      - name: Compile and sign the installer
         id: installer
         shell: pwsh
-        run: |
-          $lines = ./scripts/build-windows-installer.ps1 -Payload "$env:RUNNER_TEMP/payload" -Version $env:BUILD_VERSION -Output "$env:RUNNER_TEMP/dist"
-          "path=$($lines | Select-Object -Last 1)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - name: Sign the installer
-        shell: pwsh
         env:
           WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+          WINDOWS_SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
           WINDOWS_SIGNING_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGNING_TIMESTAMP_URL }}
+          SUFFIX: ${{ steps.sign.outputs.signed == 'true' && '' || '-unsigned' }}
+        run: |
+          $lines = ./scripts/build-windows-installer.ps1 -Payload "$env:RUNNER_TEMP/payload" -Version $env:BUILD_VERSION -Output "$env:RUNNER_TEMP/dist" -Suffix $env:SUFFIX -Sign
+          "path=$($lines | Select-Object -Last 1)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Install, check and uninstall the finished installer
+        shell: pwsh
+        env:
           INSTALLER: ${{ steps.installer.outputs.path }}
-        run: ./scripts/sign-windows.ps1 $env:INSTALLER
+          BUILD: ${{ steps.payload.outputs.build }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
+        run: ./scripts/test-windows-installer-smoke.ps1 -Installer $env:INSTALLER -Build ([int]$env:BUILD) -ExpectSigned:($env:SIGNED -eq 'true')
       - name: Record the installer's hash
         shell: pwsh
         env:
@@ -289,7 +304,7 @@ jobs:
       - name: Retain the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Agent-Queue-Windows-${{ needs.source.outputs.version }}
+          name: Agent-Queue-Windows-${{ needs.source.outputs.version }}${{ steps.sign.outputs.signed == 'true' && '' || '-unsigned' }}
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
           retention-days: 30

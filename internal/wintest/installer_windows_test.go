@@ -32,6 +32,18 @@ func TestInstallerAsAStandardUser(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer child.Close()
+		// The installer runs with what a standard user's process holds: no administrator rights, Medium integrity.
+		var token windows.Token
+		if err := windows.OpenProcessToken(child.Process, windows.TOKEN_QUERY, &token); err != nil {
+			t.Fatal(err)
+		}
+		defer token.Close()
+		if err := checkStandard(token); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := checkMedium(token); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		if event, err := windows.WaitForSingleObject(child.Process, 240_000); err != nil || event != windows.WAIT_OBJECT_0 {
 			child.Kill()
 			t.Fatalf("%s did not finish: %v, %d", name, err, event)

@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,11 +49,19 @@ func oldDaemon(t *testing.T, parentRole string) (directory string, pid int) {
 		if parentRole != "spawner" && parentRole != "app-ends" {
 			_ = parent.Wait()
 		}
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			if os.RemoveAll(directory) == nil {
-				return
+		// The stop file stays until every image is free: removing it early would leave a process that has not looked yet.
+		images, _ := filepath.Glob(filepath.Join(directory, "*.exe"))
+		for _, image := range images {
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+				if err := os.Remove(image); err == nil || os.IsNotExist(err) {
+					break
+				} else if time.Now().After(deadline) {
+					t.Errorf("%s was still in use after the stop file: %v", image, err)
+					break
+				}
 			}
 		}
+		_ = os.RemoveAll(directory)
 	})
 	winUntilBackground(t, "the helper to start", func() bool {
 		data, err := os.ReadFile(filepath.Join(directory, "helper.pid"))
@@ -94,27 +103,26 @@ func renameLikeTheInstaller(t *testing.T, directory, stem string) string {
 func TestWindowsHolderRunningFromARenamedImageIsExitingNeverOwned(t *testing.T) {
 	directory, pid := oldDaemon(t, "spawner")
 	// Before the rename it is an orphan of an app that is gone, which is not the chain: refused, and not "exiting".
-	if exiting, err := installWindowsHolderState(directory, "agent-heavy", pid); err == nil || exiting {
-		t.Fatalf("an orphan under its own name is %v, %v", exiting, err)
+	if err := installWindowsHolderState(directory, "agent-heavy", pid); err == nil || errors.Is(err, errHolderExiting) {
+		t.Fatalf("an orphan under its own name is %v", err)
 	}
 	renamed := renameLikeTheInstaller(t, directory, "agent-heavy")
 	// The image path the check reads follows the rename.
 	if executable, err := installProcessExecutable(pid); err != nil || !samePath(executable, renamed) {
 		t.Fatalf("the holder's image is %q, %v; want %q", executable, err, renamed)
 	}
-	exiting, err := installWindowsHolderState(directory, "agent-heavy", pid)
-	if err != nil || !exiting {
-		t.Fatalf("a renamed image whose app is gone is not exiting: %v, %v", exiting, err)
+	if err := installWindowsHolderState(directory, "agent-heavy", pid); !errors.Is(err, errHolderExiting) {
+		t.Fatalf("a renamed image whose app is gone is not exiting: %v", err)
 	}
 	if err := installAppOwnsHolder(directory, "agent-heavy", pid); err == nil {
 		t.Fatal("an exiting holder is accepted as the app's helper")
 	}
 	// Other programs and other directories are not the recorded program in the recorded directory.
-	if exiting, err = installWindowsHolderState(directory, "agent-remote", pid); err == nil || exiting {
-		t.Errorf("a renamed agent-heavy is taken for agent-remote: %v, %v", exiting, err)
+	if err := installWindowsHolderState(directory, "agent-remote", pid); err == nil || errors.Is(err, errHolderExiting) {
+		t.Errorf("a renamed agent-heavy is taken for agent-remote: %v", err)
 	}
-	if exiting, err = installWindowsHolderState(t.TempDir(), "agent-heavy", pid); err == nil || exiting {
-		t.Errorf("a renamed image in another installation is exiting: %v, %v", exiting, err)
+	if err := installWindowsHolderState(t.TempDir(), "agent-heavy", pid); err == nil || errors.Is(err, errHolderExiting) {
+		t.Errorf("a renamed image in another installation is exiting: %v", err)
 	}
 }
 
@@ -122,9 +130,8 @@ func TestWindowsHolderRunningFromARenamedImageIsExitingNeverOwned(t *testing.T) 
 func TestWindowsHolderRenamedWhileItsOldAppRunsIsRefused(t *testing.T) {
 	directory, pid := oldDaemon(t, "app")
 	renameLikeTheInstaller(t, directory, "agent-remote")
-	exiting, err := installWindowsHolderState(directory, "agent-remote", pid)
-	if err == nil || exiting {
-		t.Fatalf("a renamed helper under a live old app is %v, %v", exiting, err)
+	if err := installWindowsHolderState(directory, "agent-remote", pid); err == nil || errors.Is(err, errHolderExiting) {
+		t.Fatalf("a renamed helper under a live old app is %v", err)
 	}
 }
 
@@ -133,8 +140,7 @@ func TestWindowsHolderUnderAnEndingSuperviseIsExiting(t *testing.T) {
 	directory, pid := oldDaemon(t, "app-ends")
 	renameLikeTheInstaller(t, directory, "agent-heavy")
 	renameLikeTheInstaller(t, directory, "agent-remote")
-	exiting, err := installWindowsHolderState(directory, "agent-remote", pid)
-	if err != nil || !exiting {
-		t.Fatalf("a helper of an ending supervise is not exiting: %v, %v", exiting, err)
+	if err := installWindowsHolderState(directory, "agent-remote", pid); !errors.Is(err, errHolderExiting) {
+		t.Fatalf("a helper of an ending supervise is not exiting: %v", err)
 	}
 }

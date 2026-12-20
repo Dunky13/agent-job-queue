@@ -417,6 +417,7 @@ public sealed class SupervisorTests
         var directory = Directory.CreateTempSubdirectory("agent-queue-old").FullName;
         try
         {
+            foreach (var current in new[] { "agent-heavy.exe", "agent-remote.exe" }) File.WriteAllText(Path.Combine(directory, current), "current");
             var running = Path.Combine(directory, "agent-heavy.old-run1.exe");
             File.WriteAllText(running, "image");
             File.WriteAllText(Path.Combine(directory, "agent-remote.old-gone.exe"), "image");
@@ -475,6 +476,34 @@ public sealed class SupervisorTests
             Assert.Equal(2, OldImages.Clean(directory));
             Assert.Equal(4, Directory.GetFiles(directory).Length);
             Assert.Empty(OldImages.Find(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AnInstallerKilledAfterItsRenamesLeavesItsNewestImageToBeRestoredNotDeleted()
+    {
+        var directory = Directory.CreateTempSubdirectory("agent-queue-killed").FullName;
+        try
+        {
+            // Two updates ago, then the update that was killed: the agent-remote copy never happened either.
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-202612190900000001.exe"), "build 1");
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-202612201000000002.exe"), "build 2");
+            File.WriteAllText(Path.Combine(directory, "agent-remote.old-202612201000000003.exe"), "remote 2");
+            File.WriteAllText(Path.Combine(directory, "AgentQueue.exe"), "app");
+
+            Assert.Equal(1, OldImages.Clean(directory)); // only the older agent-heavy goes
+            Assert.Equal("build 2", File.ReadAllText(Path.Combine(directory, "agent-heavy.exe")));
+            Assert.Equal("remote 2", File.ReadAllText(Path.Combine(directory, "agent-remote.exe")));
+            Assert.Empty(OldImages.Find(directory));
+
+            // With every current file present, the old images are plain leftovers again.
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-1.exe"), "old");
+            Assert.Equal(1, OldImages.Clean(directory));
+            Assert.True(File.Exists(Path.Combine(directory, "agent-heavy.exe")));
         }
         finally
         {

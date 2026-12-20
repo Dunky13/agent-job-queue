@@ -10,6 +10,7 @@
     scanner          a program holding an executable without FILE_SHARE_DELETE aborts the install, names restored
     aborted update   a failure after the renames leaves a working agent-heavy.exe
     waits            an update waits for the app's process id, and gives up without changes when it does not exit
+    killed installer an install after one that died between its renames and its copy restores the helpers first
   Every wait is on a condition with a deadline; nothing sleeps for a guessed time.
 #>
 param(
@@ -70,7 +71,7 @@ $installers = @{}
 foreach ($case in @(@{ Version = '1.0.0'; Build = 1; Stub = $true }, @{ Version = '2.0.0'; Build = 2; Stub = $true }, @{ Version = '3.0.0'; Build = 3; Stub = $false })) {
   $payload = Join-Path $Output "payload-$($case.Build)"
   & (Join-Path $here 'build-windows-payload.ps1') -Output $payload -Build $case.Build -StubApp:$case.Stub
-  $lines = & (Join-Path $here 'build-windows-installer.ps1') -Payload $payload -Version $case.Version -Output $Output
+  $lines = & (Join-Path $here 'build-windows-installer.ps1') -Payload $payload -Version $case.Version -Output $Output -Sign
   $installers[$case.Build] = ($lines | Select-Object -Last 1)
   Assert-That (Test-Path $installers[$case.Build]) "No installer for build $($case.Build)."
   Remove-Item -Recurse -Force $payload
@@ -205,5 +206,20 @@ try {
 }
 Uninstall $installDir (Join-Path $logs 'wait-uninstall-2.log')
 Write-Host 'The update waited for the app, and left everything alone when it did not exit.'
+# --- 6. An installer killed between its renames and its copy leaves no current helper; the next install restores them. ---
+Write-Host '=== killed installer'
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'killed-1.log')) -eq 0) 'The first install failed.'
+# What a killed installer leaves behind: both helpers renamed, nothing copied, no code run to put them back.
+foreach ($name in 'agent-heavy', 'agent-remote') {
+  Rename-Item (Join-Path $installDir "$name.exe") "$name.old-20261219000000$(if ($name -eq 'agent-heavy') { '00001' } else { '00002' }).exe"
+}
+Assert-That (-not (Test-Path $heavy)) 'The simulated kill left agent-heavy.exe in place.'
+$log = Join-Path $logs 'killed-2.log'
+Assert-That ((Invoke-Setup $installers[2] @() $log) -eq 0) 'The install after a killed one failed.'
+Assert-That (Select-String -Path $log -Pattern 'Restored .*agent-heavy.exe from agent-heavy.old-' -Quiet) 'The installer did not restore the helper the killed install left renamed.'
+Assert-That ((Build-Of $installDir) -eq '2') 'The install after a killed one did not update.'
+Assert-That ((Old-Images $installDir).Count -eq 2) "The update left $((Old-Images $installDir).Count) renamed images, expected 2."
+Uninstall $installDir (Join-Path $logs 'killed-uninstall.log')
+Write-Host 'The install after a killed one restored the helpers first.'
 Write-Host 'Installer acceptance passed.'
 exit 0

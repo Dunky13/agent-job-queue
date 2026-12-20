@@ -10,6 +10,9 @@ InstallModes:
 - silentWithProgress
 UpgradeBehavior: install
 MinimumOSVersion: 10.0.17763.0
+# winget runs the installer silently, which would otherwise relaunch the app (the in-app updater relies on that).
+InstallerSwitches:
+  Custom: /NoLaunch
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/Dunky13/agent-job-queue/releases/download/v0.0.0/Agent-Queue-Setup-0.0.0-x64.exe
