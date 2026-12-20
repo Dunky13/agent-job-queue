@@ -153,10 +153,14 @@ internal sealed class JobRowView : UserControl
             foreach (var child in panel.Children.OfType<FrameworkElement>())
             {
                 var label = child as TextBlock ?? (child as Border)?.Child as TextBlock;
-                var right = child.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(child.ActualWidth, 0)).X;
-                why += $", part '{label?.Text}' {child.ActualWidth:0}/{child.DesiredSize.Width:0} right {right:0} trimmed={label?.IsTextTrimmed}";
-                if (child.ActualWidth + 0.5 < child.DesiredSize.Width || label is { IsTextTrimmed: true }) return false;
-                if (right > width + 0.5) return false;
+                // What the operator sees: the text is not shortened and is on one line, and the part lies inside its panel and the
+                // row. (Its arranged width can be a physical pixel under the width it asked for: layout rounding, not clipping.)
+                var left = child.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
+                var rightInPanel = left + child.ActualWidth;
+                var rightInRow = child.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(child.ActualWidth, 0)).X;
+                var oneLine = label is null || label.ActualHeight <= label.FontSize * 2;
+                why += $", part '{label?.Text}' width {child.ActualWidth:0.##} (asked {child.DesiredSize.Width:0.##}) in panel {panel.ActualWidth:0.##} trimmed={label?.IsTextTrimmed} oneLine={oneLine}";
+                if (label is { IsTextTrimmed: true } || !oneLine || rightInPanel > panel.ActualWidth + 0.01 || rightInRow > width + 0.01) return false;
             }
         }
         return true;

@@ -214,7 +214,10 @@ internal sealed class QueuePage : UserControl
         var inRow = RowContaining(current);
         // When the job's row is gone, WinUI may already have put the keyboard on a neighbour: that is the job's, not the operator's own move.
         var gone = !rows.Values.Any(r => r.Job.Id == memory.Id);
-        var movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id && !(gone && inRow is not null && memory.Neighbours.Contains(inRow.Job.Id));
+        // The operator has moved on when the keyboard is on another job's row (or that job's button); a row that was removed leaves it
+        // wherever WinUI dropped it (a neighbour, the page's first control or nothing), which is not the operator's choice.
+        var movedOn = inRow is not null && inRow.Job.Id != memory.Id && !(gone && memory.Neighbours.Contains(inRow.Job.Id));
+        if (!gone) movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
         if (movedOn) return false;
         foreach (var id in new[] { memory.Id }.Concat(memory.Neighbours))
         {
@@ -789,6 +792,15 @@ internal sealed class QueuePage : UserControl
         return (acquired, message && moved && restored, kept);
     }
 
+    private static string DescribeFocus(object? element) => element switch
+    {
+        null => "nothing",
+        JobRowView row => $"row of job {row.Job.Id}",
+        Button button => $"button '{AutomationProperties.GetName(button)}'" + (RowContaining(button) is { } owner ? $" of job {owner.Job.Id}" : ""),
+        FrameworkElement other => other.GetType().Name + (RowContaining(other) is { } within ? $" in job {within.Job.Id}" : ""),
+        _ => element.GetType().Name,
+    };
+
     private Task NextLayoutAsync()
     {
         var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -804,7 +816,7 @@ internal sealed class QueuePage : UserControl
     internal sealed record DetailProof(
         bool TapOnAButtonIgnored, bool ClickOpens, bool EnterOpens, bool SpaceOpens, bool EnterOnAButtonLeftAlone, bool InvokeOpens, bool SelectionItem, bool MenuOpens,
         bool FocusOnDone, bool EscapeCloses, bool FocusReturnedToTheRow, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample,
-        bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
+        bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, string FocusAfterRemoval, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
         bool RefreshStaysEnabled, bool RefreshDropsAPressDuringARead, bool RefreshWorksAfterAJobWithoutALog, bool AStaleReadIsIgnored, bool RefreshKeepsFocus, bool RefreshKeepsTheOutput, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
         bool RowsFitBesideTheInspector, string RowFit, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
 
@@ -963,7 +975,9 @@ internal sealed class QueuePage : UserControl
         neighbourJobs.Remove(removedNode);
         Apply(SnapshotParser.Parse(neighbourEdit.ToJsonString(), "neighbour status"));
         RestoreFocus(neighbourMemory);
-        var neighbourFocus = neighbourMemory is { OnRow: true } && rows.TryGetValue((JobList.Waiting, 103), out var neighbourRow) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), neighbourRow);
+        var landed = FocusManager.GetFocusedElement(XamlRoot);
+        var neighbourFocus = neighbourMemory is { OnRow: true } && rows.TryGetValue((JobList.Waiting, 103), out var neighbourRow) && ReferenceEquals(landed, neighbourRow);
+        var focusAfterRemoval = $"memory {(neighbourMemory is null ? "none" : $"job {neighbourMemory.Id} onRow={neighbourMemory.OnRow} near=[{string.Join(",", neighbourMemory.Neighbours)}]")}; keyboard on {DescribeFocus(landed)}";
         Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
 
         // A job whose detail is open moves to Finished; closing finds its new row and the keyboard goes there.
@@ -1016,7 +1030,7 @@ internal sealed class QueuePage : UserControl
         Apply(monitor.Latest);
         var clean = inspectorHost.Visibility == Visibility.Collapsed;
         return new DetailProof(tapOnButton, click, enter, space, buttonKeyLeftAlone, invoked, selectionItem, menuOpens, onDone, escaped, returned, rowsShown, link, output,
-            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, fits, fitDetail, compact, asPage,
+            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, focusAfterRemoval, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, fits, fitDetail, compact, asPage,
             string.Join(" | ", labels), string.Join(" | ", expected), menuEnabled && labels.SequenceEqual(expected), clean && !notice.IsOpen);
     }
 
