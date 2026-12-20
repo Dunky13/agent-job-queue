@@ -967,18 +967,21 @@ fn fits(widget: &impl IsA<gtk::Widget>, window: &adw::ApplicationWindow) -> bool
 
 /// Draws frames until the window has the asked width (0 asks for none), the inspector has the layout that width calls for
 /// and focus restoring is done: a wait on state, bounded so a window that never gets there fails with what it did.
-fn settle(shell: &Rc<Shell>, width: i32, overlay: bool) {
+fn settle(shell: &Rc<Shell>, width: i32, overlay: bool, decoration: i32) {
     // The window must reach the width asked for: a page that cannot shrink that far is a bug, not a reason to settle for
-    // the width it can manage, and the narrow layout is what these sizes exist to prove.
+    // the width it can manage, and the narrow layout is what these sizes exist to prove. `set_default_size` names the
+    // window with its client-side frame, and `width()` is the content inside it; `decoration` is the difference GTK itself
+    // reports for this window, so the two are compared like with like, exactly.
     for _ in 0..240 {
-        let sized = width == 0 || (shell.window.width() - width).abs() <= 1;
+        let sized = width == 0 || shell.window.width() == width - decoration;
         if sized && shell.inspector_collapsed() == overlay && !shell.restoring_focus() {
             return;
         }
         frames(&shell.window, 1);
     }
     panic!(
-        "the window did not settle (asked {width} wide with the inspector {}): {}\n{}",
+        "the window did not settle (asked {width} wide, {} of frame, with the inspector {}): {}\n{}",
+        decoration,
         if overlay {
             "overlaid"
         } else {
@@ -1079,6 +1082,8 @@ fn queue_review(shell: &Rc<Shell>) {
         }));
     }
     // Focus sits on Refresh when the window is resized across the breakpoint; the inspector stays open and focus returns.
+    // What the frame takes from the size asked for: the default size and the content's size, as GTK reports them now.
+    let decoration = shell.window.default_size().0 - shell.window.width();
     let refresh = find_button(detail.upcast_ref(), "Refresh");
     refresh.grab_focus();
     frames(&shell.window, 2);
@@ -1096,7 +1101,17 @@ fn queue_review(shell: &Rc<Shell>) {
         if width > 0 {
             shell.window.set_default_size(width, height);
         }
-        settle(shell, width, overlay);
+        settle(shell, width, overlay, decoration);
+        // The behaviour under test: the inspector overlays when the content is narrower than the breakpoint, and sits beside
+        // the page when it is wider.
+        assert_eq!(
+            shell.window.width() < 1100,
+            overlay,
+            "the {} wide content is on the {} side of the 1100 sp breakpoint",
+            shell.window.width(),
+            if overlay { "narrow" } else { "wide" }
+        );
+        assert_eq!(shell.inspector_collapsed(), overlay);
         for label in ["Done", "Refresh", "Open log"] {
             let button = find_button(detail.upcast_ref(), label);
             // The resize and the inspector's opening settle over some frames: draw until it fits, within a bound.
@@ -1129,7 +1144,7 @@ fn queue_review(shell: &Rc<Shell>) {
         );
     }
     shell.window.set_default_size(960, 680);
-    settle(shell, 960, true);
+    settle(shell, 960, true, decoration);
     assert!(
         refresh.has_focus(),
         "wide to narrow again left focus on Refresh\n{}\nwhat happened, in order:\n{}",
