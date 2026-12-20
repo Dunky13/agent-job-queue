@@ -758,7 +758,7 @@ internal sealed class QueuePage : UserControl
 
     internal sealed record DetailProof(
         bool Opened, bool RowSelected, bool InspectorVisible, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample, bool LogOpened, bool LogRevealed,
-        bool Refreshed, bool CopiedCommand, bool MenuHasTheMacsItems, bool Closed, bool FocusReturned, bool FinishedJobOffersOpenLog);
+        bool Refreshed, bool CopiedCommand, bool MenuHasTheMacsItems, string MenuItems, string ExpectedMenuItems, bool Closed, bool FocusReturned, bool FinishedJobOffersOpenLog);
 
     /// <summary>
     /// The launch check's proof of the job detail, through the real controls: a running job is shown with resources and a
@@ -786,8 +786,15 @@ internal sealed class QueuePage : UserControl
 
         // The row's own menu has the Mac's items, in its order, and the same Show details the click takes.
         var menuItems = row.ContextFlyout is MenuFlyout menu ? menu.Items.OfType<MenuFlyoutItem>().Where(i => i.Visibility == Visibility.Visible).Select(i => i.Text).ToArray() : [];
-        var macsItems = new[] { "Show details", "Open learned workload", "Open log", "Move to end", "Cancel job…" };
-        var menuOk = macsItems.All(menuItems.Contains) && Array.IndexOf(menuItems, "Show details") < Array.IndexOf(menuItems, "Open log");
+        // The Mac's menu: Show details, the learned workload and the log when the job has them, then each action Go shows for it.
+        var macsItems = new List<string> { "Show details" };
+        if (job.Resources?.Learning is not null) macsItems.Add("Open learned workload");
+        if (job.LogPath.Length > 0) macsItems.Add("Open log");
+        if (job.Actions.Next.Visible) macsItems.Add("Run next");
+        if (job.Actions.Last.Visible) macsItems.Add("Move to end");
+        if (job.Actions.Start.Visible) macsItems.Add("Start now…");
+        if (job.Actions.Cancel.Visible) macsItems.Add("Cancel job…");
+        var menuOk = menuItems.SequenceEqual(macsItems);
 
         ShowDetails(job);
         await inspector.OutputLoaded;
@@ -821,7 +828,7 @@ internal sealed class QueuePage : UserControl
         var finishedOffers = rows.Values.Any(r => r.Job.List == JobList.Finished && r.Job.LogPath.Length > 0 && r.OpenLogVisible) || monitor.Latest!.Jobs.All(j => j.List != JobList.Finished || j.LogPath.Length == 0);
         desktop.Requests.Clear();
         Apply(monitor.Latest);
-        return new DetailProof(shown, selected, shown, rowsShown, link, output, output == "Sample output. A fixture run reads no log file.", opened, revealed, refreshed, copied, menuOk, closed, returned, finishedOffers);
+        return new DetailProof(shown, selected, shown, rowsShown, link, output, output == "Sample output. A fixture run reads no log file.", opened, revealed, refreshed, copied, menuOk, string.Join(" | ", menuItems), string.Join(" | ", macsItems), closed, returned, finishedOffers);
     }
 
     private TaskCompletionSource? closing;

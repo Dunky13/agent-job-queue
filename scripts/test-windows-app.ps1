@@ -135,7 +135,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$detail.LogRevealed) 'Show in folder did not ask Explorer to select the job''s log.'
       Assert-That ([bool]$detail.Refreshed) 'Refresh did not read the output again.'
       Assert-That ([bool]$detail.CopiedCommand) 'Copy did not put the agent command on the clipboard.'
-      Assert-That ([bool]$detail.MenuHasTheMacsItems) 'the row menu is missing the Mac''s items or their order.'
+      Assert-That ([bool]$detail.MenuHasTheMacsItems) "the row menu is '$($detail.MenuItems)', expected the Mac's '$($detail.ExpectedMenuItems)'."
       Assert-That ([bool]$detail.Closed) 'Done did not close the detail.'
       Assert-That ([bool]$detail.FocusReturned) 'Done did not return the keyboard to the job''s row.'
       # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.
