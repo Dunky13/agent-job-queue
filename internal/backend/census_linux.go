@@ -15,6 +15,7 @@ func platformCensus(observer census.Observer) (census.Table, error) {
 func resourceProcessListing(pgid int) ([]Object, error) {
 	table, err := platformCensus(census.Self())
 	if err != nil {
+		reportRejectedListing(err)
 		return nil, resourceCensusWording.Of(err)
 	}
 	return groupMemberObjects(table, pgid), nil

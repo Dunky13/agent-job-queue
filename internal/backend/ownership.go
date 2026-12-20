@@ -62,11 +62,21 @@ func BootIdentity() (string, error) {
 	return id, nil
 }
 
+// reportRejectedListing writes why a listing was rejected, for a record that parsed badly: that is a rare
+// race worth a cause. An unreadable /proc or a hidepid mount is the same every time and the caller words it.
+// The message users see stays fixed.
+func reportRejectedListing(err error) {
+	if errors.Is(err, census.ErrInvalid) || errors.Is(err, census.ErrTruncated) {
+		fmt.Fprintf(os.Stderr, "agent-heavy: process listing rejected: %v\n", err)
+	}
+}
+
 // identityCensus is the backend's complete process table. A rejected listing is
 // an error in the caller's words, so no caller can read it as an exited process.
 func identityCensus(wording census.Wording) (census.Table, error) {
 	table, err := platformCensus(census.Self())
 	if err != nil {
+		reportRejectedListing(err)
 		return nil, wording.Of(err)
 	}
 	return table, nil
