@@ -134,6 +134,13 @@ func TestReadTableRejectsWhatItCannotTrust(t *testing.T) {
 		"observer is a zombie": func(root string) {
 			writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "Z", start: 1})
 		},
+		// An empty record is an entry that cannot be read, not a process that left: that is ESRCH or a missing file.
+		"empty stat": func(root string) {
+			writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "S", start: 1}, fakeProcess{pid: 2, pgrp: 2, comm: "y", state: "S", start: 1})
+			if err := os.WriteFile(filepath.Join(root, "2", "stat"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"corrupt stat": func(root string) {
 			writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "S", start: 1}, fakeProcess{pid: 2, pgrp: 2, comm: "y", state: "S", start: 1})
 			if err := os.WriteFile(filepath.Join(root, "2", "stat"), []byte("2 (y"), 0o644); err != nil {

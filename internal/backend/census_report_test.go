@@ -19,8 +19,10 @@ func stderrOf(t *testing.T, fn func()) string {
 	}
 	old := os.Stderr
 	os.Stderr = writer
-	fn()
-	os.Stderr = old
+	func() {
+		defer func() { os.Stderr = old }()
+		fn()
+	}()
 	_ = writer.Close()
 	text, _ := io.ReadAll(reader)
 	return string(text)
