@@ -89,11 +89,7 @@ internal sealed class QueuePage : UserControl
         stopDraining = Ui.Named(new Button { Content = "Stop draining" }, "Stop draining");
         stopDraining.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.UndrainKeepPaused, undrainState!));
         drainBar.ActionButton = stopDraining;
-        waiting.Fold.Click += (_, _) =>
-        {
-            showsAllWaiting = !showsAllWaiting;
-            Apply();
-        };
+        waiting.Fold.Click += (_, _) => ToggleFold();
 
         running.CopySnippet.Click += (_, _) => RequestDesktop("copy the command", d => d.Copy(running.SnippetText));
         refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh the queue");
@@ -214,11 +210,12 @@ internal sealed class QueuePage : UserControl
         var inRow = RowContaining(current);
         var movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
         if (movedOn) return false;
+        // Already on the job's row (the page put it back as the rows moved): there is nothing to restore.
+        if (inRow is not null && inRow.Job.Id == memory.Id) return true;
         foreach (var id in new[] { memory.Id }.Concat(memory.Neighbours))
         {
             foreach (var candidate in rows.Values.Where(r => r.Job.Id == id))
             {
-                // A row that held the keyboard itself gets it back itself; a button's focus goes to its job's first button.
                 // A row that held the keyboard itself, or its neighbour when it is gone, gets it as a row; a button's focus goes to a button.
                 if (memory.OnRow ? candidate.Focus(FocusState.Programmatic) : candidate.FocusFirstButton() || candidate.Focus(FocusState.Programmatic)) return true;
             }
@@ -243,6 +240,13 @@ internal sealed class QueuePage : UserControl
     {
         if (listening && monitor.WindowVisible) elapsed.Start();
         else elapsed.Stop();
+    }
+
+    /// <summary>The fold's toggle, as its click takes it.</summary>
+    internal void ToggleFold()
+    {
+        showsAllWaiting = !showsAllWaiting;
+        Apply();
     }
 
     private void Apply()
@@ -330,6 +334,7 @@ internal sealed class QueuePage : UserControl
         waiting.Fold.Visibility = waitingJobs.Count > WaitingPreview ? Visibility.Visible : Visibility.Collapsed;
         waiting.Fold.Content = showsAllWaiting ? Words.ShowFewer : Words.MoreWaiting(waitingJobs.Count - WaitingPreview);
         Sync(finished, JobList.Finished, snapshot.Jobs.Where(j => j.List == JobList.Finished).ToList(), enabled);
+        RestoreParked();
         // An open detail follows its job through the lists and keeps the last facts when the job is no longer reported.
         if (detailId is { } open)
         {
@@ -341,8 +346,6 @@ internal sealed class QueuePage : UserControl
         ShowRequestedDetail(snapshot);
     }
 
-    private bool HoldsKeyboard(JobRowView row) => XamlRoot is not null && ReferenceEquals(RowContaining(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject), row);
-
     // The next row that stays, else the one before it, else the page's Refresh: the keyboard goes there as a row, as it was on one.
     private void HandOffKeyboard(SectionView section, int removing, HashSet<int> staying)
     {
@@ -351,9 +354,24 @@ internal sealed class QueuePage : UserControl
         if (neighbour is null || !neighbour.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
     }
 
-    // Brings a section's rows to the wanted jobs in order, reusing each job's row view and moving only what moved.
     private HashSet<int> currentIds = [];
 
+    private sealed record Parked(int Id, string Part);
+
+    private Parked? parked;
+
+    // Puts the keyboard back where a status update took it from: the same button of the job's row wherever it went (another
+    // list, another place), or the fold's toggle when the job was folded away.
+    private void RestoreParked()
+    {
+        if (parked is not { } keep) return;
+        parked = null;
+        if (rows.Values.FirstOrDefault(r => r.Job.Id == keep.Id) is { } row) _ = row.FocusPart(keep.Part);
+        else if (waiting.Fold.Visibility == Visibility.Visible) _ = waiting.Fold.Focus(FocusState.Programmatic);
+        else _ = refresh.Focus(FocusState.Programmatic);
+    }
+
+    // Brings a section's rows to the wanted jobs in order, reusing each job's row view and moving only what moved.
     private void Sync(SectionView section, JobList list, List<Job> jobs, bool enabled, int? total = null)
     {
         section.Count.Text = (total ?? jobs.Count).ToString(CultureInfo.InvariantCulture);
@@ -363,9 +381,18 @@ internal sealed class QueuePage : UserControl
         for (var i = section.Items.Count - 1; i >= 0; i--)
         {
             if (wanted.Contains(section.Items[i].Job.Id)) continue;
-            // A job that is gone from the queue altogether (not moved to another list) hands the keyboard to a neighbour before its row
-            // is detached, so WinUI never picks a new place for it; a job that moved keeps the restore that follows it.
-            if (!currentIds.Contains(section.Items[i].Job.Id) && HoldsKeyboard(section.Items[i])) HandOffKeyboard(section, i, wanted);
+            // A row that holds the keyboard never leaves with it, so WinUI never picks a new place for it. A job gone from the queue hands
+            // it to a neighbour; one that moved to another list or was folded away parks it on Refresh until the rows are in place.
+            var leaving = section.Items[i];
+            if (FocusIsIn(leaving))
+            {
+                if (!currentIds.Contains(leaving.Job.Id)) HandOffKeyboard(section, i, wanted);
+                else
+                {
+                    parked = new Parked(leaving.Job.Id, leaving.FocusedPart(FocusManager.GetFocusedElement(XamlRoot)));
+                    _ = refresh.Focus(FocusState.Programmatic);
+                }
+            }
             rows.Remove((list, section.Items[i].Job.Id));
             section.Rows.Children.Remove(section.Items[i]);
             section.Items.RemoveAt(i);
@@ -380,11 +407,16 @@ internal sealed class QueuePage : UserControl
             {
                 if (at >= 0)
                 {
+                    // Moved within its list without being detached, so the keyboard stays on it.
+                    section.Rows.Children.Move((uint)at, (uint)i);
                     section.Items.RemoveAt(at);
-                    section.Rows.Children.RemoveAt(at);
+                    section.Items.Insert(i, row);
                 }
-                section.Items.Insert(i, row);
-                section.Rows.Children.Insert(i, row);
+                else
+                {
+                    section.Items.Insert(i, row);
+                    section.Rows.Children.Insert(i, row);
+                }
             }
             row.SetPosition(i + 1, total ?? jobs.Count);
         }
@@ -544,6 +576,9 @@ internal sealed class QueuePage : UserControl
         pane.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    /// <summary>True while a job's detail is open, which the window uses to keep its navigation pane out of the way.</summary>
+    public bool InspectorIsOpen => detailId is not null;
+
     /// <summary>Whether the detail replaces the page, which the launch check reports.</summary>
     public bool InspectorIsAPage => inspectorHost.Visibility == Visibility.Visible && pane.Visibility == Visibility.Collapsed;
 
@@ -554,6 +589,7 @@ internal sealed class QueuePage : UserControl
         detailId = null;
         Arrange();
         InspectorChanged?.Invoke(false);
+        UpdateLayout(); // a page that was replaced by the detail is laid out again before the keyboard goes back to its row
         foreach (var row in rows.Values) row.SetSelected(false);
         if (opener is null || !opener.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
     }
@@ -827,7 +863,7 @@ internal sealed class QueuePage : UserControl
     internal sealed record DetailProof(
         bool TapOnAButtonIgnored, bool ClickOpens, bool EnterOpens, bool SpaceOpens, bool EnterOnAButtonLeftAlone, bool InvokeOpens, bool SelectionItem, bool MenuOpens,
         bool FocusOnDone, bool EscapeCloses, bool FocusReturnedToTheRow, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample,
-        bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, string FocusAfterRemoval, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
+        bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, string FocusAfterRemoval, bool KeyboardFollowsAFinishedJob, bool ReorderKeepsTheKeyboardOnItsButton, bool FoldHandsTheKeyboardToItsToggle, bool NarrowPageKeepsTheKeyboardFlow, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
         bool RefreshStaysEnabled, bool RefreshDropsAPressDuringARead, bool RefreshWorksAfterAJobWithoutALog, bool AStaleReadIsIgnored, bool RefreshKeepsFocus, bool RefreshKeepsTheOutput, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
         bool RowsFitBesideTheInspector, string RowFit, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
 
@@ -963,6 +999,17 @@ internal sealed class QueuePage : UserControl
         await inspector.OutputLoaded;
         CloseWithEscape();
 
+        // A narrow page, reached by a real resize: the detail is the page, Done has the keyboard, and closing returns it to the row.
+        Width = 700;
+        await NextLayoutAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        row.OnTapped(row);
+        var asPageNarrow = InspectorIsAPage && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), inspector.DoneButton);
+        CloseWithEscape();
+        var backOnRow = !InspectorIsAPage && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), row);
+        Width = double.NaN;
+        await NextLayoutAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var narrowFlow = asPageNarrow && backOnRow;
+
         // The finished job's own Open log button.
         var finishedRow = rows[(JobList.Finished, 190)];
         new ButtonAutomationPeer(finishedRow.OpenLogRowButton).Invoke();
@@ -982,13 +1029,13 @@ internal sealed class QueuePage : UserControl
         var removedNode = neighbourJobs.First(j => (int)j!["id"]! == 102)!;
         var waitingRow102 = rows[(JobList.Waiting, 102)];
         waitingRow102.Focus(FocusState.Programmatic);
-        var neighbourMemory = CaptureFocus();
+        var onTheRow = ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), waitingRow102);
         neighbourJobs.Remove(removedNode);
+        // Measured straight after the update: the page itself must have moved the keyboard, with no restore to help it.
         Apply(SnapshotParser.Parse(neighbourEdit.ToJsonString(), "neighbour status"));
-        RestoreFocus(neighbourMemory);
         var landed = FocusManager.GetFocusedElement(XamlRoot);
-        var neighbourFocus = neighbourMemory is { OnRow: true } && rows.TryGetValue((JobList.Waiting, 103), out var neighbourRow) && ReferenceEquals(landed, neighbourRow);
-        var focusAfterRemoval = $"memory {(neighbourMemory is null ? "none" : $"job {neighbourMemory.Id} onRow={neighbourMemory.OnRow} near=[{string.Join(",", neighbourMemory.Neighbours)}]")}; keyboard on {DescribeFocus(landed)}";
+        var neighbourFocus = onTheRow && rows.TryGetValue((JobList.Waiting, 103), out var neighbourRow) && ReferenceEquals(landed, neighbourRow);
+        var focusAfterRemoval = $"keyboard was on the row: {onTheRow}; now on {DescribeFocus(landed)}";
         Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
 
         // A job whose detail is open moves to Finished; closing finds its new row and the keyboard goes there.
@@ -1007,6 +1054,59 @@ internal sealed class QueuePage : UserControl
         Apply(SnapshotParser.Parse(movedEdit.ToJsonString(), "moved status"));
         CloseWithEscape();
         var closingFound = rows.TryGetValue((JobList.Finished, 103), out var movedRow) && !ReferenceEquals(movedRow, openedRow) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), movedRow);
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
+
+        // The daemon finishes the focused job: the keyboard follows it to its new row, on the same button.
+        rows[(JobList.Running, id)].CancelButton.Focus(FocusState.Programmatic);
+        var finishEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
+        var finishing = finishEdit["jobs"]!.AsArray().First(j => (int)j!["id"]! == id)!;
+        finishing["list"] = "finished";
+        finishing["state"] = "done";
+        finishing["statusWord"] = "Done";
+        finishing["tone"] = "positive";
+        finishing["icon"] = "succeeded";
+        finishing["finishedAt"] = finishing["startedAt"]!.DeepClone();
+        Apply(SnapshotParser.Parse(finishEdit.ToJsonString(), "finished status"));
+        var followed = rows.TryGetValue((JobList.Finished, id), out var followedRow) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), followedRow.CancelButton);
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
+        row = rows[(JobList.Running, id)]; // the job came back as a new row
+
+        // The monitor reorders two waiting jobs: nothing is detached, so the keyboard stays on the very button it was on.
+        var reorderEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
+        var reorderJobs = reorderEdit["jobs"]!.AsArray();
+        var (first, second) = (reorderJobs.First(j => (int)j!["id"]! == 102)!, reorderJobs.First(j => (int)j!["id"]! == 103)!);
+        var (firstAt, secondAt, firstPosition, secondPosition) = (reorderJobs.IndexOf(first), reorderJobs.IndexOf(second), first["queuePosition"]!.DeepClone(), second["queuePosition"]!.DeepClone());
+        reorderJobs.Remove(first);
+        reorderJobs.Remove(second);
+        first["queuePosition"] = secondPosition;
+        second["queuePosition"] = firstPosition;
+        reorderJobs.Insert(Math.Min(firstAt, secondAt), second);
+        reorderJobs.Insert(Math.Max(firstAt, secondAt), first);
+        var lowerRow = rows[(JobList.Waiting, 103)];
+        _ = lowerRow.FocusFirstButton();
+        var heldButton = FocusManager.GetFocusedElement(XamlRoot);
+        Apply(SnapshotParser.Parse(reorderEdit.ToJsonString(), "reordered status"));
+        var reorderKept = heldButton is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), heldButton) && waiting.Items[0].Job.Id == 103;
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
+
+        // The fold hides the focused job: the keyboard goes to the fold's toggle.
+        var foldEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
+        var foldJobs = foldEdit["jobs"]!.AsArray();
+        var template = foldJobs.First(j => (int)j!["id"]! == 103)!;
+        for (var extra = 1; extra <= 4; extra++)
+        {
+            var more = template.DeepClone();
+            more["id"] = 200 + extra;
+            more["title"] = $"Fixture waiting job {extra}";
+            more["queuePosition"] = 2 + extra;
+            foldJobs.Add(more);
+        }
+        Apply(SnapshotParser.Parse(foldEdit.ToJsonString(), "waiting status"));
+        ToggleFold();
+        var lastWaiting = rows[(JobList.Waiting, 204)];
+        _ = lastWaiting.FocusFirstButton();
+        ToggleFold();
+        var foldToggle = !rows.ContainsKey((JobList.Waiting, 204)) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), waiting.Fold);
         Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
 
         // "Last change" moves when the queue's content changes: not on a repeated read, and not when a failed read recovers to the same queue.
@@ -1041,7 +1141,7 @@ internal sealed class QueuePage : UserControl
         Apply(monitor.Latest);
         var clean = inspectorHost.Visibility == Visibility.Collapsed;
         return new DetailProof(tapOnButton, click, enter, space, buttonKeyLeftAlone, invoked, selectionItem, menuOpens, onDone, escaped, returned, rowsShown, link, output,
-            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, focusAfterRemoval, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, fits, fitDetail, compact, asPage,
+            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, focusAfterRemoval, followed, reorderKept, foldToggle, narrowFlow, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, fits, fitDetail, compact, asPage,
             string.Join(" | ", labels), string.Join(" | ", expected), menuEnabled && labels.SequenceEqual(expected), clean && !notice.IsOpen);
     }
 

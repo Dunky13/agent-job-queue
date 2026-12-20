@@ -167,20 +167,37 @@ public sealed partial class MainWindow : Window
     private QueuePage NewQueuePage()
     {
         var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"));
-        page.InspectorChanged += open =>
-        {
-            // Compact and closed: an open compact pane would float over the page. Auto brings the pane back as the width allows.
-            Navigation.PaneDisplayMode = open ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Auto;
-            if (open) Navigation.IsPaneOpen = false;
-            else if (Navigation.ActualWidth >= 1008) Navigation.IsPaneOpen = true;
-        };
+        // A capture can ask for a narrow page, to show the detail as a page.
+        if (options.QueueWidth is { } width) page.Width = width;
+        page.InspectorChanged += SetPaneForInspector;
         return page;
+    }
+
+    private (NavigationViewPaneDisplayMode Mode, bool Open)? savedPane;
+
+    // While a job's detail is open the pane is icons only and closed (an open compact pane would float over the page); what it was is
+    // saved and put back as it was, on closing the detail and on leaving the Queue page.
+    private void SetPaneForInspector(bool compact)
+    {
+        if (compact && savedPane is null)
+        {
+            savedPane = (Navigation.PaneDisplayMode, Navigation.IsPaneOpen);
+            Navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.LeftCompact;
+            Navigation.IsPaneOpen = false;
+        }
+        else if (!compact && savedPane is { } saved)
+        {
+            Navigation.PaneDisplayMode = saved.Mode;
+            Navigation.IsPaneOpen = saved.Open;
+            savedPane = null;
+        }
     }
 
     private void OnSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
+        SetPaneForInspector(id == "queue" && queuePage?.InspectorIsOpen == true);
         sender.Content = id == "queue"
             ? queuePage ??= NewQueuePage()
             : PageScaffold.Placeholder(page);

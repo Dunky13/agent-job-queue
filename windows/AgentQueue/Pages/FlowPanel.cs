@@ -68,7 +68,8 @@ internal sealed class OneLinePanel : Panel
             used += child.DesiredSize.Width + Spacing;
             height = Math.Max(height, child.DesiredSize.Height);
         }
-        return new Size(Math.Max(0, used - Spacing), height);
+        var wide = Math.Max(0, used - Spacing);
+        return new Size(double.IsInfinity(available.Width) ? wide : Math.Min(wide, available.Width), height);
     }
 
     protected override Size ArrangeOverride(Size final)

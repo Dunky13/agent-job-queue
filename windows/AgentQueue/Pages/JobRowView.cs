@@ -126,6 +126,19 @@ internal sealed class JobRowView : UserControl
     public Job Job { get; private set; }
 
     /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
+    /// <summary>Which part of the row holds the keyboard ("row", or the button's name), so it can be put back on the same one.</summary>
+    internal string FocusedPart(object? focused) =>
+        ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
+
+    /// <summary>Gives the keyboard to a part of the row: that button when it is still there, else the row's first button, else the row.</summary>
+    internal bool FocusPart(string part)
+    {
+        UpdateLayout();
+        var target = part switch { "next" => next, "start" => start, "cancel" => cancel, "log" => openLogButton, _ => null };
+        if (target is { Visibility: Visibility.Visible, IsEnabled: true } && target.Focus(FocusState.Programmatic)) return true;
+        return part == "row" ? Focus(FocusState.Programmatic) : FocusFirstButton() || Focus(FocusState.Programmatic);
+    }
+
     internal Button CancelButton => cancel;
 
     internal Button OpenLogRowButton => openLogButton;
@@ -401,7 +414,7 @@ internal sealed class JobRowView : UserControl
 
     private static Border Chip(Tag tag)
     {
-        // One line that shortens in the middle when the row is narrower than the chip, as the Mac's chip does.
+        // One line that shortens at its end when the row is narrower than the chip (the Mac's chip shortens in the middle).
         var label = Ui.Text(tag.Text, tag.Accent ? "AqChipAccentText" : "AqChipText");
         label.TextWrapping = TextWrapping.NoWrap;
         label.MaxLines = 1;

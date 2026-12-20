@@ -6,7 +6,7 @@ namespace AgentQueue;
 /// page, a theme and a confirmation to open for the screenshots, and a report file for the launch check. An
 /// argument the app does not know is an error, never ignored.
 /// </summary>
-internal sealed record StartupOptions(string? StatusFixture, string? Page, string? Theme, string? Confirm, string? SmokeReport, bool Revisit, DateTimeOffset? FixedNow, bool AwaitStartup, string? StartupFixture, bool QuitWhenJobRuns, int? QuitGraceMilliseconds, bool OpenTrayMenu, int? OpenJob, string? Culture)
+internal sealed record StartupOptions(string? StatusFixture, string? Page, string? Theme, string? Confirm, string? SmokeReport, bool Revisit, DateTimeOffset? FixedNow, bool AwaitStartup, string? StartupFixture, bool QuitWhenJobRuns, int? QuitGraceMilliseconds, bool OpenTrayMenu, int? OpenJob, string? Culture, int? QueueWidth)
 {
     public static StartupOptions Parse(IReadOnlyList<string> args)
     {
@@ -14,7 +14,7 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (args.Count > 0) throw new ArgumentException($"{args[0]} is only accepted by a test-hook build.");
 #endif
         bool revisit = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
-        int? quitGrace = null, openJob = null;
+        int? quitGrace = null, openJob = null, queueWidth = null;
         DateTimeOffset? fixedNow = null;
         string? fixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
         for (var i = 0; i < args.Count; i++)
@@ -34,6 +34,7 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--quit-grace-ms": quitGrace = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-tray-menu": openTrayMenu = true; break;
                 case "--culture": culture = Value(); break;
+                case "--queue-width": queueWidth = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--open-job": openJob = int.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--fixed-now": fixedNow = DateTimeOffset.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
                 default: throw new ArgumentException($"Unknown argument {args[i]}.");
@@ -44,6 +45,6 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
-        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name);
+        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, queueWidth);
     }
 }

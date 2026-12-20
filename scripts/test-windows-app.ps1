@@ -169,6 +169,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('RefreshWorksAfterAJobWithoutALog', 'Refresh was stuck after a job without a log was opened during a read'),
           @('AStaleReadIsIgnored', 'a replaced read replaced the output on screen'),
           @('RefreshKeepsTheOutput', 'Refresh replaced the output with "Loading output…" while it read'),
+          @('KeyboardFollowsAFinishedJob', 'the keyboard did not follow a job the daemon finished to its new row and button'),
+          @('ReorderKeepsTheKeyboardOnItsButton', 'a reorder moved the keyboard off the button it was on'),
+          @('FoldHandsTheKeyboardToItsToggle', 'folding the focused job away did not hand the keyboard to the fold toggle'),
+          @('NarrowPageKeepsTheKeyboardFlow', 'in a narrow page the keyboard did not go to Done and back to the row'),
           @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
@@ -235,6 +239,8 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
   # The running job's detail beside the page, with its output: the Mac's inspector.
   Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
+  # In a page too narrow for both, the detail is the page: Done goes back.
+  Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--queue-width', '700') $false
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true

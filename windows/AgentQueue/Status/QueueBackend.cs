@@ -34,15 +34,13 @@ internal sealed class FixtureBackend(string path) : IQueueBackend
 
     public IDesktop Desktop { get; } = new RecordingDesktop();
 
-    /// <summary>Reads of a log so far, and a read to hold open and a status read to fail, which the launch check uses to prove what happens meanwhile.</summary>
-    public int LogReads { get; private set; }
+    /// <summary>A read of a log to hold open and a status read to fail, which the launch check uses to prove what happens meanwhile.</summary>
     public TaskCompletionSource<string>? HeldRead { get; set; }
     public bool FailNextStatus { get; set; }
 
     // A recorded run has no log file; the Mac's fixture says the same.
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation)
     {
-        LogReads++;
         return HeldRead is { } held ? held.Task : Task.FromResult("Sample output. A fixture run reads no log file.");
     }
 
