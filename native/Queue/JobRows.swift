@@ -1,5 +1,14 @@
 import SwiftUI
 
+extension QueueJob {
+    /// The status word the detail line names, or nil when Go says the line leaves it out (a plain running job).
+    var detailLineStatusWord: String? { statusInLine ? statusWord : nil }
+    /// Whether the elapsed time reads "over ~expected": Go's tone for it is not neutral.
+    var runsOverEstimate: Bool { elapsedTone != .neutral }
+    /// Whether the row offers Open log: Go shows the action for a finished job that kept a log.
+    var showsOpenLogButton: Bool { actions.openLog.visible }
+}
+
 /// What one job row says, shared by the main window and the menu bar panel: its state, name,
 /// the line that matters for its section and its labels.
 struct JobRowContent: View {
@@ -33,13 +42,13 @@ struct JobRowContent: View {
         if job.isRunning {
             HStack(spacing: Theme.space1) {
                 // Under Running, beside its green glyph, a running job need not say Running again; Paused or Leased differ.
-                let word = job.statusInLine ? job.statusWord : nil
+                let word = job.detailLineStatusWord
                 if let word { Text(word).foregroundStyle(job.color) }
                 if let start = job.startedAt.flatMap(parseDate) {
                     if word != nil { Text("·") }
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let elapsed = max(0, context.date.timeIntervalSince(start))
-                        if let expected = prediction?.durationSeconds, job.elapsedTone != .neutral {
+                        if let expected = prediction?.durationSeconds, job.runsOverEstimate {
                             Text("\(durationText(elapsed)), over ~\(durationText(expected))").foregroundStyle(job.elapsedTone.color)
                                 .help("Running longer than its ~\(durationText(expected)) estimate")
                         } else {
@@ -100,7 +109,7 @@ struct QueueJobRow: View {
         if job.actions.cancel.visible {
             RowAction(title: "Cancel job \(job.id)", symbol: "xmark.circle", label: "Cancel", role: .destructive) { navigation.perform(.cancel(job), in: store) }
         }
-        if job.actions.openLog.visible {
+        if job.showsOpenLogButton {
             RowAction(title: "Open the log of job \(job.id)", symbol: "doc.text", label: "Open log") { app.desktop(.open(URL(fileURLWithPath: job.logPath))) }
         }
     }
