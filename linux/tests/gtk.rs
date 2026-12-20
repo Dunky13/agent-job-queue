@@ -60,6 +60,10 @@ fn main() {
     // Set before GTK starts any thread; libadwaita 1.6 and later read it, 1.5 ignores it.
     unsafe { std::env::set_var("ADW_DEBUG_ACCENT_COLOR", "pink") };
     adw::init().expect("a display (run under xvfb-run)");
+    // Libadwaita slides the inspector in over about 200 ms; the checks read geometry, not motion.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
     style::install();
     let app = adw::Application::builder()
         .application_id("io.went.AgentQueue.Test")
@@ -989,6 +993,13 @@ fn queue_review(shell: &Rc<Shell>) {
         }
         for label in ["Done", "Refresh", "Open log"] {
             let button = find_button(detail.upcast_ref(), label);
+            // The resize and the inspector's opening settle over some frames: draw until it fits, within a bound.
+            for _ in 0..120 {
+                if fits(&button, &shell.window) {
+                    break;
+                }
+                frames(&shell.window, 1);
+            }
             assert!(
                 fits(&button, &shell.window),
                 "{label} is on screen and inside the {}x{} window (asked {width}x{height})",
