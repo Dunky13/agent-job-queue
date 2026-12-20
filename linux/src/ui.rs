@@ -106,6 +106,8 @@ pub struct Shell {
     inspector_focus: glib::WeakRef<gtk::Widget>,
     /// A layout change moved focus and it is being put back (see `restore_focus_after_paint`).
     restore_pending: Cell<bool>,
+    /// `after-paint` handlers of the focus restoring that are connected right now (none when it is not running).
+    restore_handlers: Cell<u32>,
     detail: Rc<Detail>,
     selected: Cell<Option<i64>>,
     /// A test replaces how the desktop is asked; the window's own carries the requests out.
@@ -407,6 +409,7 @@ impl Shell {
             inspector,
             inspector_focus: glib::WeakRef::new(),
             restore_pending: Cell::new(false),
+            restore_handlers: Cell::new(0),
             detail,
             selected: Cell::new(None),
             desktop_hook: RefCell::new(None),
@@ -984,6 +987,26 @@ impl Shell {
         self.restore_pending.get()
     }
 
+    /// The least width the window's content allows, in pixels.
+    #[doc(hidden)]
+    pub fn window_minimum_width(&self) -> i32 {
+        self.window.measure(gtk::Orientation::Horizontal, -1).0
+    }
+
+    /// The window's sizes and the focus restoring's state, for the failure message of a wait that did not end.
+    #[doc(hidden)]
+    pub fn size_diagnostics(&self) -> String {
+        format!(
+            "window {}x{} (default {:?}, minimum width {}); focus restoring {} with {} after-paint handler(s) connected",
+            self.window.width(),
+            self.window.height(),
+            self.window.default_size(),
+            self.window_minimum_width(),
+            self.restore_pending.get(),
+            self.restore_handlers.get()
+        )
+    }
+
     /// Whether the inspector overlays the page (the window is narrow) or sits beside it.
     #[doc(hidden)]
     pub fn inspector_collapsed(&self) -> bool {
@@ -1030,12 +1053,22 @@ impl Shell {
             // Settled: it has held for two paints, or nothing can be done (no target, or a bound reached).
             if steady.get() >= 2 || tries.get() >= 30 {
                 shell.restore_pending.set(false);
+                shell
+                    .restore_handlers
+                    .set(shell.restore_handlers.get().saturating_sub(1));
                 if let Some(id) = own.borrow_mut().take() {
                     clock.disconnect(id);
                 }
+            } else {
+                // A frame clock with nothing to draw goes idle and would never paint again: ask for the next frame, so
+                // the count of paints is the count of frames asked for here.
+                shell.window.queue_draw();
+                clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
             }
         });
+        self.restore_handlers.set(self.restore_handlers.get() + 1);
         *id.borrow_mut() = Some(handler);
+        self.window.queue_draw();
         clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
     }
 
