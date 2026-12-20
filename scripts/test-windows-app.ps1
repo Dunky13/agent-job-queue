@@ -132,7 +132,6 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$detail.LearningLink) 'a job with a learning reference has no link to its learned workload.'
       Assert-That ([bool]$detail.OutputIsTheSample) "the detail's output is '$($detail.Output)'."
       Assert-That ([bool]$detail.LogOpened) 'Open log did not ask the desktop to open the job''s log.'
-      Assert-That ([bool]$detail.LogRevealed) 'Show in folder did not ask Explorer to select the job''s log.'
       Assert-That ([bool]$detail.Refreshed) 'Refresh did not read the output again.'
       Assert-That ([bool]$detail.CopiedCommand) 'Copy did not put the agent command on the clipboard.'
       Assert-That ([bool]$detail.MenuHasTheMacsItems) "the row menu is '$($detail.MenuItems)', expected the Mac's '$($detail.ExpectedMenuItems)'."
@@ -144,8 +143,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
       $byName = @{}; foreach ($list in @($uia)) { $byName[$list.name] = $list }
       foreach ($expected in @(
-          @{ list = 'Running jobs'; items = @('Build API and run unit tests, Running') },
-          @{ list = 'Waiting jobs'; items = @('Run browser tests, Waiting', 'Typecheck client, Waiting') })) {
+          @{ list = 'Running jobs'; items = @('Build API and run unit tests, Running, example-api, feature/search') },
+          @{ list = 'Waiting jobs'; items = @('Position 1, Run browser tests, Waiting, for a free slot, example-web, fix/login', 'Position 2, Typecheck client, Waiting, for a free slot, example-client, feature/dashboard') })) {
         $list = $byName[$expected.list]
         Assert-That ($null -ne $list) "UI Automation has no List named '$($expected.list)': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
         $items = @($list.items)
@@ -158,7 +157,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       }
       $names = @($moves.RowNames -split '\|')
       Assert-That ($names.Count -eq 3 -and -not ($names | Where-Object { [string]::IsNullOrWhiteSpace($_) })) "rows have no accessible name: '$($moves.RowNames)'."
-      Assert-That ($names -contains 'Build API and run unit tests, Running') "the running row's name is not its title and status word: '$($moves.RowNames)'."
+      Assert-That ($names -contains 'Build API and run unit tests, Running, example-api, feature/search') "the running row's name is not its title, status word and tags: '$($moves.RowNames)'."
     }
     if ($TrayMenu) {
       # The menu is open and modal: capture the whole screen, where it stands over the taskbar.

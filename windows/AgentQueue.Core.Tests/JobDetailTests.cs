@@ -52,7 +52,7 @@ public class JobDetailTests
     {
         var moment = new DateTimeOffset(2026, 12, 20, 15, 4, 5, TimeSpan.Zero);
         var local = moment.ToLocalTime();
-        Assert.Equal($"{local.ToString("MMM d, yyyy", English)} {local.ToString("T", English)}", Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), English));
+        Assert.Equal($"{local.ToString("MMM d, yyyy", English)} at {local.ToString("T", English)}", Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), English));
         var dutch = CultureInfo.GetCultureInfo("nl-NL");
         Assert.EndsWith(local.ToString("T", dutch), Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), dutch), StringComparison.Ordinal);
         Assert.Equal("soon", Words.Timestamp("soon", English));
@@ -109,7 +109,7 @@ public class JobDetailTests
         Assert.Equal($"Draining until {now.AddHours(1).ToString("t", English)}. {effect}", Banner(now.AddHours(1)));
         Assert.Equal($"Draining until tomorrow {now.AddHours(23).ToString("t", English)}. {effect}", Banner(now.AddHours(23)));
         var later = now.AddHours(72);
-        Assert.Equal($"Draining until {later.ToString("MMM d, yyyy", English)} {later.ToString("t", English)}. {effect}", Banner(later));
+        Assert.Equal($"Draining until {later.ToString("MMM d, yyyy", English)} at {later.ToString("t", English)}. {effect}", Banner(later));
         Assert.Equal($"Draining until soon. {effect}", Words.DrainBanner(Draining(queue, "soon"), now, English));
         Assert.Equal("Invalid drain file", Words.DrainBanner(Draining(queue, null, "Invalid drain file"), now, English));
     }
@@ -122,5 +122,19 @@ public class JobDetailTests
         if (error is not null) summary["drainError"] = error;
         _ = queue;
         return StrictJson.Parse<Snapshot>(json.ToJsonString(), "drain").Queue;
+    }
+
+    [Fact]
+    public void RowNamesReadLikeTheMacsCombinedRow()
+    {
+        var now = DateTimeOffset.Now;
+        var fixture = StrictJson.Parse<Snapshot>(File.ReadAllText(Path.Combine(Repository.Root, "docs", "screenshots", "native-fixture.json")), "fixture");
+        string Name(int id) => JobLine.AccessibleName(fixture.Jobs.Single(j => j.Id == id), now, English);
+        Assert.Equal("Build API and run unit tests, Running, example-api, feature/search", Name(101));
+        Assert.Equal("Position 1, Run browser tests, Waiting, for a free slot, example-web, fix/login", Name(102));
+        Assert.Equal("Position 2, Typecheck client, Waiting, for a free slot, example-client, feature/dashboard", Name(103));
+        // A finished job says its outcome, how long it ran and when; a paused one keeps the word the line itself carries.
+        var finished = Queue().Jobs.Single(j => j.Id == 3);
+        Assert.StartsWith($"{finished.Title}, {finished.StatusWord}, ran ", JobLine.AccessibleName(finished, now, English), StringComparison.Ordinal);
     }
 }

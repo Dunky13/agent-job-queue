@@ -4,7 +4,7 @@ PR: the Queue row group of WP10 ([cross-platform desktop](../specs/cross-platfor
 
 ## Result
 
-- **Job detail** (`windows/AgentQueue/Pages/JobDetailView.cs`): the Mac's inspector as a column beside the whole Queue page. A click, Enter or Space on a row, or "Show details" in its menu, opens it. It shows the title, `Job #id · status word` in Go's tone, the facts and resources in the Mac's order (`JobDetailText.Rows`), the learning reference as a link to the learned workload, and the latest 64 KB of the job's output with Refresh, Open log and Show in File Explorer. Done and Escape close it and return the keyboard to the row that opened it. Facts update in place while the job runs, and the output of another job is never replaced by a slower read of the first.
+- **Job detail** (`windows/AgentQueue/Pages/JobDetailView.cs`): the Mac's inspector as a column beside the whole Queue page. A click, Enter or Space on a row, or "Show details" in its menu, opens it. It shows the title, `Job #id · status word` in Go's tone, the facts and resources in the Mac's order (`JobDetailText.Rows`), the learning reference as a link to the learned workload, and the latest 64 KB of the job's output with Refresh and Open log. Done and Escape close it and return the keyboard to the row that opened it. Facts update in place while the job runs, and the output of another job is never replaced by a slower read of the first.
 - **Row**: the selected job's row is outlined in the accent color and says "Showing details"; a finished job with a log has Open log; the context menu is the Mac's, in its order (Show details, Open learned workload, Open log, then Run next, Move to end, Start now…, Cancel job…).
 - **Queue controls**: the parallel limit and scheduling mode menus, Drain with the durations Go offers ("Close intake for", or "Restart the drain for" while one runs), the note when the controller reports no scheduler, and the footer ("Last change 4:33 PM", "Updating queue…", the connection dot). Choices, labels, refusals and reasons are Go's; the help texts are the Mac's.
 - **Drain notice**: shown whenever Go offers Stop draining, with the Mac's sentence ("Draining until 4:33 PM. …", "tomorrow", a date) from `Words.DrainBanner`, and Remove drain with the drain file's problem. Before this, only a drain file problem was shown. The shared-slot notice (`legacyOccupied`) is shown too.
@@ -14,7 +14,7 @@ PR: the Queue row group of WP10 ([cross-platform desktop](../specs/cross-platfor
 
 ## Differs from the Mac
 
-- Show in File Explorer on the job detail has no Mac button (the Mac reveals files only from Phone access); the spec's File reveal row maps it to Explorer.
+- The Mac reveals files only from Phone access, so the job detail has no Show in File Explorer; `IDesktop.Reveal` (`explorer.exe /select,`) is in place for that PR.
 - Enter is not a window-wide default on Windows: it stays with the focused control, so Done is closed by its button or Escape.
 - Not in this PR, by row group: the 7-day advice hint beside Parallel (Settings > Scheduling), the host meters (System), Open learned workload selecting the workload (Learning: the menu item and the link navigate to the Learning page).
 - Pause of a running job stays unoffered (deferral proposed, pending owner approval).
@@ -22,7 +22,7 @@ PR: the Queue row group of WP10 ([cross-platform desktop](../specs/cross-platfor
 ## Evidence
 
 - Core tests: `dotnet test windows/AgentQueue.Core.Tests` (`JobDetailTests`).
-- Launch check on `windows-2025` (`windows-app`): the `detail` proof drives the real controls and asserts the rows, the learning link, the output, the Open log, Show in File Explorer and Copy requests, Refresh, Done and focus return; the UI Automation read still checks the lists and rows.
+- Launch check on `windows-2025` (`windows-app`): the `detail` proof drives the real controls and asserts the rows, the learning link, the output, the Open log and Copy requests, Refresh, Done and focus return; the UI Automation read still checks the lists and rows.
 - Captures, light and dark: `queue-*` (now with the controls and footer, paired with `mac-queue.png`), `job-detail-*` (paired with `mac-job-detail.png`, same fixture, job 101, same clock).
 - NOT PERFORMED: a Windows 11 or Windows 10 22H2 VM, Narrator by ear, a real Explorer selection and clipboard paste on a desktop.
 

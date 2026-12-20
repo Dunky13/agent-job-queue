@@ -184,7 +184,7 @@ internal sealed class JobRowView : UserControl
     /// </summary>
     public void SetPosition(int index, int count)
     {
-        AutomationProperties.SetName(this, $"{Job.Title}, {Job.StatusWord}");
+        AutomationProperties.SetName(this, JobLine.AccessibleName(Job, Clock.Now(), CultureInfo.CurrentCulture));
         AutomationProperties.SetPositionInSet(this, index);
         AutomationProperties.SetSizeOfSet(this, count);
     }
@@ -207,6 +207,10 @@ internal sealed class JobRowView : UserControl
             position.Text = job.QueuePosition!.Value.ToString(CultureInfo.InvariantCulture);
             AutomationProperties.SetName(position, $"Position {position.Text}");
         }
+        // The row's help, as the Mac's row has it.
+        var help = $"Show details and output for job #{job.Id}";
+        ToolTipService.SetToolTip(this, help);
+        AutomationProperties.SetHelpText(this, help);
         var key = $"{job.Icon}/{job.Tone}";
         if (key != glyphKey)
         {
@@ -238,9 +242,9 @@ internal sealed class JobRowView : UserControl
             tagsKey = tagKey;
         }
 
-        Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run next, job {job.Id}");
-        Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start now, job {job.Id}");
-        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel, job {job.Id}");
+        Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run job {job.Id} next");
+        Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start job {job.Id} now");
+        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel job {job.Id}");
         // Open log is for a job that has ended; the menu has it for any job with a log, as on the Mac.
         var hasLog = job.LogPath.Length > 0;
         openLogButton.Visibility = job.List == JobList.Finished && hasLog ? Visibility.Visible : Visibility.Collapsed;
@@ -299,50 +303,5 @@ internal sealed class JobRowView : UserControl
     // The elapsed time is not part of the key: it changes every second and is updated in place by Tick.
     private static string DetailKey(Job job) => string.Join("\u001f", DetailParts(job).Select(p => (p.Elapsed ? "elapsed" : p.Text) + "|" + p.Tone));
 
-    // What the Mac's detail line says per section: the elapsed time and memory against the estimate for a running
-    // job, why a waiting job waits, and the outcome with how long it ran and when it finished.
-    private readonly record struct Part(string Text, Tone? Tone, bool Elapsed = false);
-
-    private static List<Part> DetailParts(Job job)
-    {
-        var parts = new List<Part>();
-        var prediction = job.Resources?.Prediction;
-        void Plain(string text) => parts.Add(new Part(text, null));
-        void Word() => parts.Add(new Part(job.StatusWord, job.Tone));
-        switch (job.List)
-        {
-            case JobList.Running:
-                var showWord = job.State != "running";
-                if (showWord) Word();
-                if (Parse(job.StartedAt) is { } began)
-                {
-                    if (showWord) Plain("·");
-                    var elapsed = Math.Max(0, (Clock.Now() - began).TotalSeconds);
-                    if (prediction?.DurationSeconds is { } expected && elapsed > expected)
-                        parts.Add(new Part($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", Tone.Caution, Elapsed: true));
-                    else
-                        parts.Add(new Part(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""), null, Elapsed: true));
-                }
-                if (job.Resources?.Observed is { } observed)
-                {
-                    if (showWord || job.StartedAt is not null) Plain("·");
-                    Plain(Words.Gibibytes(observed.MemoryBytes) + (prediction is null ? "" : $" of est. {Words.Gibibytes(prediction.MemoryBytes)}"));
-                }
-                break;
-            case JobList.Waiting:
-                Word();
-                Plain(job.WaitInline ? job.WaitDetail : "· " + job.WaitDetail);
-                if (prediction is not null) Plain($"· est. {Words.Gibibytes(prediction.MemoryBytes)}");
-                break;
-            default:
-                Word();
-                if (Parse(job.StartedAt) is { } from && Parse(job.FinishedAt) is { } to) Plain($"· ran {Words.Duration(Math.Max(0, (to - from).TotalSeconds))}");
-                if (Parse(job.FinishedAt) is { } at) Plain("· " + Words.FinishedAt(at, Clock.Now().LocalDateTime, CultureInfo.CurrentCulture));
-                break;
-        }
-        return parts;
-    }
-
-    private static DateTimeOffset? Parse(string? text) =>
-        text is not null && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ? value : null;
+    private static List<LinePart> DetailParts(Job job) => JobLine.Parts(job, Clock.Now(), CultureInfo.CurrentCulture);
 }

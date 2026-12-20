@@ -54,7 +54,7 @@ public static partial class Words
     }
 
     /// <summary>
-    /// A moment as the Mac's detail prints it (an abbreviated date and the time with seconds): "Dec 20, 2026 3:04:05 PM".
+    /// A moment as the Mac's detail prints it (an abbreviated date, "at" and the time with seconds): "Dec 20, 2026 at 3:04:05 PM".
     /// A value that is not a moment is shown as it came.
     /// </summary>
     public static string Timestamp(string value, CultureInfo culture) =>
@@ -69,7 +69,7 @@ public static partial class Words
     {
         var pattern = culture.DateTimeFormat.LongDatePattern.Replace("MMMM", "MMM", StringComparison.Ordinal);
         pattern = Weekday().Replace(pattern, "").Trim(' ', ',', '.');
-        return $"{local.ToString(pattern, culture)} {local.ToString(timeFormat, culture)}";
+        return $"{local.ToString(pattern, culture)} at {local.ToString(timeFormat, culture)}";
     }
 
     [GeneratedRegex(@"\s*[,.]?\s*d{3,4}\s*[,.]?\s*")]

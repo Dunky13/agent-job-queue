@@ -14,7 +14,7 @@ namespace AgentQueue.Pages;
 /// <summary>
 /// The selected job's detail, shown in a column beside the whole Queue page (the Mac's inspector): the job's name and
 /// status, its facts and resources in the Mac's order and words, and the latest 64 KB of its output with Refresh, Open
-/// log and Show in File Explorer. Every word is Go's or the shared <see cref="JobDetailText"/>; the page only lays them out.
+/// log. Every word is Go's or the shared <see cref="JobDetailText"/>; the page only lays them out.
 /// </summary>
 internal sealed class JobDetailView : UserControl
 {
@@ -31,7 +31,7 @@ internal sealed class JobDetailView : UserControl
         TextWrapping = TextWrapping.NoWrap,
     };
     private readonly Button doneButton = new() { Content = "Done", Style = Ui.Style("AccentButtonStyle") };
-    private readonly Button refresh = Ui.IconButton("\uE72C", "Refresh"), openLog = Ui.IconButton("\uE8A7", "Open log"), showInExplorer = Ui.IconButton("\uE838", "Show in File Explorer");
+    private readonly Button refresh = Ui.IconButton("\uE72C", "Refresh"), openLog = Ui.IconButton("\uE8A7", "Open log");
     private string detailsKey = "", statusKey = "";
     private int loads;
     private bool loading;
@@ -72,14 +72,11 @@ internal sealed class JobDetailView : UserControl
         var buttons = Ui.Row(Ui.Space(2));
         buttons.Children.Add(refresh);
         buttons.Children.Add(openLog);
-        buttons.Children.Add(showInExplorer);
         Grid.SetColumn(buttons, 2);
         outputHeader.Children.Add(buttons);
 
         refresh.Click += (_, _) => StartLoad();
         openLog.Click += (_, _) => desktop("open the log", d => d.Open(Job.LogPath));
-        showInExplorer.Click += (_, _) => desktop("show the log in File Explorer", d => d.Reveal(Job.LogPath));
-        AutomationProperties.SetName(output, "Job output");
 
         var outputBox = new ScrollViewer
         {
@@ -140,7 +137,6 @@ internal sealed class JobDetailView : UserControl
 
     // The buttons the launch check presses through UI Automation, as an operator or a screen reader would.
     internal Button OpenLogButton => openLog;
-    internal Button ShowInExplorerButton => showInExplorer;
     internal Button RefreshButton => refresh;
     internal Button DoneButton => doneButton;
 
@@ -158,9 +154,8 @@ internal sealed class JobDetailView : UserControl
             status.Style = Ui.ToneCaptionStyle(job.Tone);
             statusKey = key;
         }
-        AutomationProperties.SetName(this, $"Details of job {job.Id}");
         ShowDetails(job);
-        openLog.IsEnabled = showInExplorer.IsEnabled = job.LogPath.Length > 0;
+        openLog.IsEnabled = job.LogPath.Length > 0;
         if (changed || reloadOutput) StartLoad();
     }
 
@@ -228,7 +223,6 @@ internal sealed class JobDetailView : UserControl
         {
             var learned = Ui.Column(Ui.Space(1));
             var link = new HyperlinkButton { Content = learning.Label, Padding = new Thickness(0) };
-            AutomationProperties.SetName(link, $"Open learned workload {learning.Label}");
             link.Click += (_, _) => openLearning(learning.Id);
             learned.Children.Add(link);
             var reason = Ui.Secondary(learning.Reason);

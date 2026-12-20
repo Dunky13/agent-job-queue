@@ -313,7 +313,8 @@ internal sealed class QueuePage : UserControl
 
         var runningJobs = snapshot.Jobs.Where(j => j.List == JobList.Running).ToList();
         var waitingJobs = snapshot.Jobs.Where(j => j.List == JobList.Waiting).ToList();
-        var paused = queue.Status == "paused";
+        // Go decides: the queue is paused when it lets the operator resume it (the Mac's isPaused is the resume action's allowance).
+        var paused = queue.Actions?.Resume is { Enabled: true };
         running.EmptyMessage.Text = paused ? "Resume the queue to start waiting jobs."
             : waitingJobs.Count == 0 ? "Agents add heavy commands by running them through the queue:"
             : "Waiting jobs start when the queue has room.";
@@ -757,13 +758,13 @@ internal sealed class QueuePage : UserControl
     }
 
     internal sealed record DetailProof(
-        bool Opened, bool RowSelected, bool InspectorVisible, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample, bool LogOpened, bool LogRevealed,
+        bool Opened, bool RowSelected, bool InspectorVisible, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample, bool LogOpened,
         bool Refreshed, bool CopiedCommand, bool MenuHasTheMacsItems, string MenuItems, string ExpectedMenuItems, bool Closed, bool FocusReturned, bool FinishedJobOffersOpenLog);
 
     /// <summary>
     /// The launch check's proof of the job detail, through the real controls: a running job is shown with resources and a
-    /// learning reference (the recorded status is edited to add them), its output is read, and Open log, Show in folder
-    /// and Refresh are pressed as UI Automation presses them. Open log and Show in folder must reach the desktop with the
+    /// learning reference (the recorded status is edited to add them), its output is read, and Open log
+    /// and Refresh are pressed as UI Automation presses them. Open log must reach the desktop with the
     /// job's log path, the command's Copy must put the command on the clipboard, and Done must close the detail and return
     /// the keyboard to the row. The recorded desktop starts nothing.
     /// </summary>
@@ -807,8 +808,6 @@ internal sealed class QueuePage : UserControl
         var loadsBefore = inspector.OutputLoads;
         await Invoke(inspector.OpenLogButton, desktop, 1);
         var opened = desktop.Requests.Count >= 1 && desktop.Requests[0] == ("open", job.LogPath);
-        await Invoke(inspector.ShowInExplorerButton, desktop, 2);
-        var revealed = desktop.Requests.Count >= 2 && desktop.Requests[1] == ("reveal", job.LogPath);
         new ButtonAutomationPeer(inspector.RefreshButton).Invoke();
         await inspector.WhenStartedAsync(loadsBefore + 1).WaitAsync(TimeSpan.FromSeconds(10));
         await inspector.OutputLoaded;
@@ -817,8 +816,8 @@ internal sealed class QueuePage : UserControl
         running.CopySnippet.Visibility = Visibility.Visible;
         running.SnippetRow.Visibility = Visibility.Visible;
         new ButtonAutomationPeer(running.CopySnippet).Invoke();
-        await desktop.WhenAsync(3).WaitAsync(TimeSpan.FromSeconds(10));
-        copied = desktop.Requests.Count >= 3 && desktop.Requests[2] == ("copy", "agent-heavy run -- <command>");
+        await desktop.WhenAsync(2).WaitAsync(TimeSpan.FromSeconds(10));
+        copied = desktop.Requests.Count >= 2 && desktop.Requests[1] == ("copy", "agent-heavy run -- <command>");
 
         closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         new ButtonAutomationPeer(inspector.DoneButton).Invoke();
@@ -828,7 +827,7 @@ internal sealed class QueuePage : UserControl
         var finishedOffers = rows.Values.Any(r => r.Job.List == JobList.Finished && r.Job.LogPath.Length > 0 && r.OpenLogVisible) || monitor.Latest!.Jobs.All(j => j.List != JobList.Finished || j.LogPath.Length == 0);
         desktop.Requests.Clear();
         Apply(monitor.Latest);
-        return new DetailProof(shown, selected, shown, rowsShown, link, output, output == "Sample output. A fixture run reads no log file.", opened, revealed, refreshed, copied, menuOk, string.Join(" | ", menuItems), string.Join(" | ", macsItems), closed, returned, finishedOffers);
+        return new DetailProof(shown, selected, shown, rowsShown, link, output, output == "Sample output. A fixture run reads no log file.", opened, refreshed, copied, menuOk, string.Join(" | ", menuItems), string.Join(" | ", macsItems), closed, returned, finishedOffers);
     }
 
     private TaskCompletionSource? closing;
