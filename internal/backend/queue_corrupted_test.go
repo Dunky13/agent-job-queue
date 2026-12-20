@@ -335,6 +335,9 @@ func TestCorruptedRowsCancelThroughClient(t *testing.T) {
 			if receipt, err := d.g.Receipt(0); err != nil || receipt != nil {
 				t.Fatalf("Cancel returned before cleanup: %v %v", receipt, err)
 			}
+			// Cancel returns once the receipt is gone, which Cleanup does; the daemon retires the row after it, in the
+			// same goroutine. Waiting for that goroutine is what "after cleanup" means for the row.
+			d.cleanup.Wait()
 			current := transitionRow(t, s, 0)
 			if current.phase != "done" || current.outcome.Int64 != int64(test.code) || cancelledExit(t, d, 0) != test.file {
 				t.Fatalf("row %+v, cancelled file %d", current, cancelledExit(t, d, 0))
