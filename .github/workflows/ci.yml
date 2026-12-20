@@ -378,7 +378,7 @@ jobs:
         run: |
           if [ "$IMAGE" = native ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb xauth dbus procps
+            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb xauth x11-utils x11-xserver-utils dbus procps
           fi
       # Only main pushes save, and each job keeps exactly what it compiled.
       - id: go-cache

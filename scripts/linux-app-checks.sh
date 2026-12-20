@@ -27,10 +27,32 @@ xvfb() {
   pid=$!
   read -r number <"$fifo"
   rm -f "$fifo"
+  screen_mode ":$number"
   DISPLAY=:$number "$@" || status=$?
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   return "$status"
+}
+
+# GDK takes its monitor from RandR, not from the X screen: a current Xvfb can report a preset RandR mode (Arch's gave
+# 1280x1024 under `-screen 0 1920x1200x24`) and GTK clamps a window to its monitor. So the screen and the monitor are
+# logged, the RandR mode is set to the wanted one, and the result is checked, on every distribution.
+screen_mode() {
+  local display=$1 output mode=1920x1200
+  echo "Xvfb $display: $(DISPLAY=$display xdpyinfo | grep dimensions)"
+  DISPLAY=$display xrandr --query
+  output=$(DISPLAY=$display xrandr --query | awk '/ connected/ {print $1; exit}')
+  [[ -n $output ]] || { echo "xrandr lists no connected output on $display" >&2; return 0; }
+  if ! DISPLAY=$display xrandr --query | grep -q "^ *$mode "; then
+    # The CVT 60 Hz modeline of 1920x1200, for a server that offers no such mode.
+    DISPLAY=$display xrandr --newmode "${mode}_60" 193.25 1920 2056 2256 2592 1200 1203 1209 1245 -hsync +vsync || echo "xrandr --newmode failed" >&2
+    DISPLAY=$display xrandr --addmode "$output" "${mode}_60" || echo "xrandr --addmode failed" >&2
+    mode=${mode}_60
+  fi
+  DISPLAY=$display xrandr --output "$output" --mode "$mode" || echo "xrandr --output $output --mode $mode failed" >&2
+  DISPLAY=$display xrandr --query
+  DISPLAY=$display xrandr --query | grep -q 'current 1920 x 1200' \
+    || echo "the monitor is not 1920x1200 after setting the RandR mode" >&2
 }
 xvfb dbus-run-session -- cargo test -j 2 --locked
 
