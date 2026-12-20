@@ -803,19 +803,19 @@ internal sealed class QueuePage : UserControl
         await Invoke(inspector.ShowInExplorerButton, desktop, 2);
         var revealed = desktop.Requests.Count >= 2 && desktop.Requests[1] == ("reveal", job.LogPath);
         new ButtonAutomationPeer(inspector.RefreshButton).Invoke();
-        await Task.WhenAny(inspector.WhenStartedAsync(loadsBefore + 1), Task.Delay(TimeSpan.FromSeconds(10)));
+        await inspector.WhenStartedAsync(loadsBefore + 1).WaitAsync(TimeSpan.FromSeconds(10));
         await inspector.OutputLoaded;
         var refreshed = inspector.OutputLoads > loadsBefore;
         var copied = false;
         running.CopySnippet.Visibility = Visibility.Visible;
         running.SnippetRow.Visibility = Visibility.Visible;
         new ButtonAutomationPeer(running.CopySnippet).Invoke();
-        await desktop.WhenAsync(3);
+        await desktop.WhenAsync(3).WaitAsync(TimeSpan.FromSeconds(10));
         copied = desktop.Requests.Count >= 3 && desktop.Requests[2] == ("copy", "agent-heavy run -- <command>");
 
         closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         new ButtonAutomationPeer(inspector.DoneButton).Invoke();
-        await Task.WhenAny(closing.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        await closing.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var closed = inspectorHost.Visibility == Visibility.Collapsed && !rows.Values.Any(r => r.IsSelected);
         var returned = FocusIsIn(row);
         var finishedOffers = rows.Values.Any(r => r.Job.List == JobList.Finished && r.Job.LogPath.Length > 0 && r.OpenLogVisible) || monitor.Latest!.Jobs.All(j => j.List != JobList.Finished || j.LogPath.Length == 0);
@@ -830,7 +830,7 @@ internal sealed class QueuePage : UserControl
     {
         new ButtonAutomationPeer(button).Invoke();
         // The click is delivered through the dispatcher; the desktop says when it has the request.
-        await Task.WhenAny(desktop.WhenAsync(requests), Task.Delay(TimeSpan.FromSeconds(10)));
+        await desktop.WhenAsync(requests).WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     /// <summary>Hides the window as closing it does, and says whether the elapsed timer stopped; then shows it and says whether it ran again.</summary>
