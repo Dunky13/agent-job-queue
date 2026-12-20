@@ -138,8 +138,13 @@ Write-Host 'A process without administrator rights installed, updated and uninst
 
 # --- 2. An update over a running `agent-heavy run`. ------------------------------------------------------------------
 Write-Host '=== running job'
+# The user's PATH has neighbours the installer must leave alone, on the way in and out.
+$originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$neighbours = 'C:\aq-before-one;C:\aq-before-two'
+[Environment]::SetEnvironmentVariable('Path', $neighbours, 'User')
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'job-1.log')) -eq 0) 'The first install failed.'
 Assert-That ((Build-Of $installDir) -eq '1') 'The installed build is not 1.'
+Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbours;$installDir") 'The install did not append its directory to the user PATH and nothing else.'
 $daemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
 Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
 $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
@@ -180,6 +185,8 @@ try {
 }
 Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
 Assert-That (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $installDir) 'Uninstall left the install directory on PATH.'
+Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $neighbours) 'Uninstall changed the PATH entries that were not its own.'
+[Environment]::SetEnvironmentVariable('Path', $originalPath, 'User')
 
 # --- 3. A scanner holds an executable without FILE_SHARE_DELETE. ------------------------------------------------------
 Write-Host '=== scanner'
@@ -250,6 +257,8 @@ foreach ($bad in 'abc', '-1', '86401', '99999999999') {
   $code = Invoke-Setup $installers[2] @("/WaitForPid=$($PID)", "/WaitSeconds=$bad") (Join-Path $logs "wait-bad-$bad.log")
   Assert-That ($code -ne 0) "The installer accepted /WaitSeconds=$bad."
   Assert-That ((Build-Of $installDir) -eq '1' -and (Old-Images $installDir).Count -eq 0) "/WaitSeconds=$bad changed files."
+  $refusal = Get-Content -Raw (Join-Path $logs "wait-bad-$bad.log")
+  Assert-That ($refusal -match '/WaitSeconds must be a whole number' -and $refusal -notmatch 'Waiting up to') "/WaitSeconds=$bad was not refused for its value (a wait that timed out would also exit non-zero)."
 }
 Uninstall $installDir (Join-Path $logs 'wait-uninstall-2.log')
 Write-Host 'The update waited for the app, and left everything alone when it did not exit.'

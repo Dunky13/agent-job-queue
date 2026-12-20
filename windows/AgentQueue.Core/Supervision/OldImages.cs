@@ -27,11 +27,7 @@ public static partial class OldImages
         {
             var current = Path.Combine(directory, helper + ".exe");
             if (File.Exists(current)) continue;
-            var newest = Find(directory)
-                .Where(path => Path.GetFileName(path).StartsWith(helper + ".old-", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
-            if (newest is null) continue;
+            if (Newest(directory, helper) is not { } newest) continue;
             try
             {
                 File.Move(newest, current);
@@ -49,14 +45,23 @@ public static partial class OldImages
     /// <summary>What <see cref="Restore"/> did: the images it put back or kept, and why a move failed, if one did.</summary>
     public sealed record Restoration(IReadOnlySet<string> Images, string? Error);
 
-    /// <summary>Deletes every unused old image and returns how many were removed; <see cref="Restore"/> goes first.</summary>
+    /// <summary>
+    /// Deletes every unused old image and returns how many were removed. It never moves anything, so it cannot race the
+    /// restore the app runs before each start attempt, and it never deletes the newest image of a helper whose current file
+    /// is missing: that image is the only copy, and <see cref="Restore"/> puts it back.
+    /// </summary>
     public static int Clean(string directory)
     {
         var removed = 0;
-        var restored = Restore(directory).Images;
+        var only = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var helper in new[] { "agent-heavy", "agent-remote" })
+        {
+            if (File.Exists(Path.Combine(directory, helper + ".exe"))) continue;
+            if (Newest(directory, helper) is { } newest) only.Add(newest);
+        }
         foreach (var path in Find(directory))
         {
-            if (restored.Contains(path)) continue;
+            if (only.Contains(path)) continue;
             try
             {
                 File.Delete(path);
@@ -69,6 +74,12 @@ public static partial class OldImages
         }
         return removed;
     }
+
+    private static string? Newest(string directory, string helper) =>
+        Find(directory)
+            .Where(path => Path.GetFileName(path).StartsWith(helper + ".old-", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
 
     [GeneratedRegex(@"^(agent-heavy|agent-remote)\.old-[A-Za-z0-9]+\.exe$", RegexOptions.IgnoreCase)]
     private static partial Regex Pattern();

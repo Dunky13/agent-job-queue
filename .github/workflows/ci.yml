@@ -959,6 +959,9 @@ jobs:
         with:
           persist-credentials: false
       # The contract, CLI client and mark tests read the same fixtures the Swift and dashboard tests read.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
       - name: Check the pinned .NET SDK
         shell: pwsh
         run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
@@ -980,6 +983,9 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       # The shipped app is built without the launch-check hooks, which the published test build below keeps.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
       - name: Check the pinned .NET SDK
         shell: pwsh
         run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
@@ -1028,6 +1034,9 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app-supervise.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
       - name: Check the pinned .NET SDK
         shell: pwsh
         run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
@@ -1091,6 +1100,9 @@ jobs:
             $errors += $found
           }
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
       - name: Check the installer toolchain
         shell: pwsh
         run: ./scripts/check-windows-toolchain.ps1 -SkipWinget -ExpectedDotnet 10.0.405

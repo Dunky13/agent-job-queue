@@ -23,10 +23,12 @@ npm run test:web
 npm run test:browser
 bash scripts/test-native.sh
 # The Windows app's portable core: contract, CLI client and mark tests. The WinUI app builds in hosted CI only.
-if command -v dotnet >/dev/null 2>&1; then
+# The repository's global.json pins one SDK without roll forward, so another SDK cannot build it.
+pinned_sdk=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' global.json)
+if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q "^${pinned_sdk} "; then
   dotnet test windows/AgentQueue.Core.Tests
 else
-  echo "dotnet is not installed: the Windows app tests run in hosted CI only (windows-app-tests)."
+  echo "The .NET SDK ${pinned_sdk} (global.json) is not installed: the Windows app tests run in hosted CI only (windows-app-tests)."
 fi
 scripts/build-app.sh
 scripts/test-installer.sh "dist/Agent-Queue-$(cat VERSION)-universal.zip"

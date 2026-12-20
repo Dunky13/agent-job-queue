@@ -42,7 +42,7 @@ if (-not $SkipWinget) {
 }
 
 if ($ExpectedDotnet) {
-  Push-Location (Join-Path $PSScriptRoot '..\windows')
+  Push-Location (Join-Path $PSScriptRoot '..')
   try { $sdk = (& dotnet --version).Trim() } finally { Pop-Location }
   if ($sdk -ne $ExpectedDotnet) { throw "Expected .NET SDK $ExpectedDotnet from global.json, found $sdk." }
   Write-Host ".NET SDK $sdk"

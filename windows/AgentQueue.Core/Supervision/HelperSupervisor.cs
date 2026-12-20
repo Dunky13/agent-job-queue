@@ -144,6 +144,19 @@ public sealed class HelperSupervisor : IAsyncDisposable
         return AttemptAsync(cancellation);
     }
 
+    // Puts back a helper an installer left renamed; the reason it could not is returned, never thrown.
+    private string? Prepare()
+    {
+        try
+        {
+            return prepare?.Invoke();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return error.Message;
+        }
+    }
+
     // One launch attempt: the build check, then supervise. Never two at once, never after a stop began.
     private async Task AttemptAsync(CancellationToken cancellation)
     {
@@ -157,15 +170,7 @@ public sealed class HelperSupervisor : IAsyncDisposable
         }
         try
         {
-            string? notRestored = null;
-            try
-            {
-                notRestored = prepare?.Invoke();
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                notRestored = error.Message;
-            }
+            var notRestored = Prepare();
             int? onDisk = null;
             try
             {
@@ -186,17 +191,15 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 {
                     // An unreadable build is tried again at the throttle's pace; a real mismatch waits for the update to
                     // finish (Retry, or the next launch, tries again).
-                    if (onDisk is null)
-                    {
-                        if (notRestored is not null) Diagnostic = notRestored; // the helper is missing and could not be put back
-                        Schedule();
-                    }
+                    Diagnostic = notRestored ?? ""; // why a helper is still missing, when that is why; cleared otherwise
+                    if (onDisk is null) Schedule();
                     else wanted = false;
                     Set(Startup.Failed, refusal);
                     return;
                 }
                 try
                 {
+                    Diagnostic = notRestored ?? ""; // a helper that could not be put back is still said, though supervise runs
                     var started = launcher.Launch(Executable);
                     session = started;
                     reading = Task.Run(() => ReadAsync(started), CancellationToken.None);
@@ -256,7 +259,13 @@ public sealed class HelperSupervisor : IAsyncDisposable
             }
         }
         if (current is null) await AttemptAsync(CancellationToken.None).ConfigureAwait(false);
-        else await current.SendAsync(SuperviseProtocol.Command.Retry).ConfigureAwait(false);
+        else
+        {
+            // supervise restarts a helper it cannot start; a helper that is missing is put back first, so Retry can work.
+            var notRestored = Prepare();
+            if (notRestored is not null) lock (gate) Diagnostic = notRestored;
+            await current.SendAsync(SuperviseProtocol.Command.Retry).ConfigureAwait(false);
+        }
     }
 
     public async Task StopWaitingAsync()

@@ -370,7 +370,46 @@ public sealed class SupervisorTests
         await Eventually(() => { lock (clock.Delays) return clock.Delays.Count == 1 ? clock.Delays : null; });
         await supervisor.RetryAsync();
         Assert.Equal(2, attempts); // tried again before the second attempt, not once at launch
+        Assert.Equal("", supervisor.Diagnostic); // the second attempt had nothing to say, so the first one's reason is gone
         await supervisor.StopAsync();
+    }
+
+    [Fact]
+    public async Task AHelperThatCouldNotBePutBackIsSaidWhileSuperviseRunsAndRetriedWithRetry()
+    {
+        // agent-remote is missing and cannot be put back at launch: the build of agent-heavy reads fine, so supervise runs.
+        var launcher = new FakeLauncher();
+        var attempts = 0;
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, launcher, new BuildRunner("7\n"), delay: (_, token) => Task.Delay(Timeout.Infinite, token),
+            prepare: () => ++attempts == 1 ? "Could not put agent-remote.old-1.exe back as agent-remote.exe: access denied" : null);
+        await supervisor.StartAsync();
+        Assert.Single(launcher.Launched);
+        Assert.Equal("Could not put agent-remote.old-1.exe back as agent-remote.exe: access denied", supervisor.Diagnostic);
+        await supervisor.RetryAsync(); // supervise is running: the restore runs again before Retry is sent
+        Assert.Equal(2, attempts);
+        Assert.Contains(SuperviseProtocol.Command.Retry, launcher.Launched[0].Sent);
+        Assert.Equal("", supervisor.Diagnostic);
+        await supervisor.StopAsync();
+    }
+
+    [Fact]
+    public void CleanNeverMovesAnImageAndKeepsTheOnlyCopyOfAMissingHelper()
+    {
+        var directory = Directory.CreateTempSubdirectory("agent-queue-clean").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "agent-remote.exe"), "current");
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-2026121909000000001.exe"), "older");
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-2026122010000000002.exe"), "newest");
+            File.WriteAllText(Path.Combine(directory, "agent-remote.old-2026122010000000003.exe"), "leftover");
+            Assert.Equal(2, OldImages.Clean(directory)); // the older heavy image and the remote leftover go
+            Assert.False(File.Exists(Path.Combine(directory, "agent-heavy.exe"))); // Clean puts nothing back: Restore does
+            Assert.Equal(["agent-heavy.old-2026122010000000002.exe"], OldImages.Find(directory).Select(Path.GetFileName));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]
