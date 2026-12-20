@@ -980,15 +980,25 @@ fn queue_review(shell: &Rc<Shell>) {
     shell.open_detail(first);
     frames(&shell.window, 6);
     let detail = shell.detail().widget.clone();
-    for label in ["Done", "Refresh", "Open log"] {
-        let button = find_button(detail.upcast_ref(), label);
-        assert!(
-            fits(&button, &shell.window),
-            "{label} is on screen and inside the {}x{} window",
-            shell.window.width(),
-            shell.window.height()
-        );
+    // At the default size, a size just under it, the smallest a person is likely to use and a wide one (where the
+    // inspector sits beside the page), every control is on screen: bounds are read after drawn frames.
+    for (width, height) in [(0, 0), (950, 670), (700, 500), (1400, 800)] {
+        if width > 0 {
+            shell.window.set_default_size(width, height);
+            frames(&shell.window, 8);
+        }
+        for label in ["Done", "Refresh", "Open log"] {
+            let button = find_button(detail.upcast_ref(), label);
+            assert!(
+                fits(&button, &shell.window),
+                "{label} is on screen and inside the {}x{} window (asked {width}x{height})",
+                shell.window.width(),
+                shell.window.height()
+            );
+        }
     }
+    shell.window.set_default_size(960, 680);
+    frames(&shell.window, 4);
     assert_eq!(
         gtk_warning_count(),
         before,

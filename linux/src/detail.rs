@@ -142,6 +142,8 @@ impl Detail {
             .css_classes(["title-3"])
             .xalign(0.0)
             .wrap(true)
+            // A path or a long word may break anywhere: the inspector's least width must not depend on its text.
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .lines(3)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .selectable(true)
@@ -377,6 +379,8 @@ impl Detail {
                 .xalign(0.0)
                 .hexpand(true)
                 .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .width_chars(1)
                 .lines(3)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .selectable(true)
