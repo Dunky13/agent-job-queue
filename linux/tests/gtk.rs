@@ -965,6 +965,27 @@ fn fits(widget: &impl IsA<gtk::Widget>, window: &adw::ApplicationWindow) -> bool
         })
 }
 
+/// Draws frames until the window has the asked width (0 asks for none), the inspector has the layout that width calls for
+/// and focus restoring is done: a wait on state, bounded so a window that never gets there fails with what it did.
+fn settle(shell: &Rc<Shell>, width: i32, overlay: bool) {
+    for _ in 0..240 {
+        let sized = width == 0 || (shell.window.width() - width).abs() <= 1;
+        if sized && shell.inspector_collapsed() == overlay && !shell.restoring_focus() {
+            return;
+        }
+        frames(&shell.window, 1);
+    }
+    panic!(
+        "the window did not settle at {width} wide with the inspector {}: {}",
+        if overlay {
+            "overlaid"
+        } else {
+            "beside the page"
+        },
+        shell.focus_diagnostics()
+    );
+}
+
 fn queue_review(shell: &Rc<Shell>) {
     shell.show(Page::Queue);
     pump();
@@ -1061,12 +1082,18 @@ fn queue_review(shell: &Rc<Shell>) {
     assert!(refresh.has_focus());
     // At the default size, a size just under it, the smallest a person is likely to use and a wide one (where the
     // inspector sits beside the page), every control is on screen: bounds are read after drawn frames.
-    for (width, height) in [(0, 0), (950, 670), (700, 500), (1400, 800)] {
+    // The layout each size must reach: the inspector overlays the page below the breakpoint and sits beside it above.
+    for (width, height, overlay) in [
+        (0, 0, true),
+        (950, 670, true),
+        (700, 500, true),
+        (1400, 800, false),
+    ] {
         *asked.borrow_mut() = format!("{width}x{height}");
         if width > 0 {
             shell.window.set_default_size(width, height);
-            frames(&shell.window, 8);
         }
+        settle(shell, width, overlay);
         for label in ["Done", "Refresh", "Open log"] {
             let button = find_button(detail.upcast_ref(), label);
             // The resize and the inspector's opening settle over some frames: draw until it fits, within a bound.
@@ -1089,8 +1116,7 @@ fn queue_review(shell: &Rc<Shell>) {
             "the inspector stays open across a resize to {width}x{height}"
         );
         // No searching for focus: a resize that moves the inspector must not change where focus is, so the answer is
-        // read once, after the frames the move needs to settle.
-        frames(&shell.window, 8);
+        // read once, when the layout and the focus restoring have both settled (`settle` waited on that state).
         assert!(
             refresh.has_focus(),
             "focus is back on Refresh after the resize to {width}x{height}\nRefresh: {}\n{}\nwhat happened, in order:\n{}",
@@ -1100,7 +1126,7 @@ fn queue_review(shell: &Rc<Shell>) {
         );
     }
     shell.window.set_default_size(960, 680);
-    frames(&shell.window, 8);
+    settle(shell, 960, true);
     assert!(
         refresh.has_focus(),
         "wide to narrow again left focus on Refresh\n{}\nwhat happened, in order:\n{}",

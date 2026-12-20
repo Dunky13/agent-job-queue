@@ -104,6 +104,8 @@ pub struct Shell {
     inspector: adw::OverlaySplitView,
     /// The widget inside the inspector that last had focus, so a resize that moves the inspector gives it back.
     inspector_focus: glib::WeakRef<gtk::Widget>,
+    /// A layout change moved focus and it is being put back (see `restore_focus_after_paint`).
+    restore_pending: Cell<bool>,
     detail: Rc<Detail>,
     selected: Cell<Option<i64>>,
     /// A test replaces how the desktop is asked; the window's own carries the requests out.
@@ -323,6 +325,10 @@ impl Shell {
             .sidebar(&detail.widget)
             .sidebar_position(gtk::PackType::End)
             .show_sidebar(false)
+            // libadwaita 1.7 adw-overlay-split-view.c, set_collapsed (about line 1455): unless the sidebar is pinned,
+            // collapsing hides it and expanding shows it, and set_show_sidebar (lines 294-346) moves focus between the
+            // panes as it does. The window's own selection decides whether the inspector shows, so it is pinned.
+            .pin_sidebar(true)
             .enable_hide_gesture(false)
             .enable_show_gesture(false)
             .min_sidebar_width(360.0)
@@ -400,6 +406,7 @@ impl Shell {
             queue_box: queue_box.clone(),
             inspector,
             inspector_focus: glib::WeakRef::new(),
+            restore_pending: Cell::new(false),
             detail,
             selected: Cell::new(None),
             desktop_hook: RefCell::new(None),
@@ -419,36 +426,22 @@ impl Shell {
             on_reading: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
-        // Crossing the breakpoint makes the split view hide or show the inspector and move its widgets, which drops
-        // focus. The window's own state (a job is selected) decides whether it shows, and focus goes back to the widget
-        // that had it.
+        // What the person last focused inside the inspector, so a layout change that makes GTK move focus can give it back.
+        // Focus changes while that is being put right are GTK's own, not the person's, and are not remembered.
         let weak = Rc::downgrade(&shell);
         shell.window.connect_focus_widget_notify(move |window| {
             if let (Some(shell), Some(focus)) =
                 (weak.upgrade(), gtk::prelude::GtkWindowExt::focus(window))
             {
-                if shell.detail.contains(&focus) {
+                if !shell.restoring_focus() && shell.detail.contains(&focus) {
                     shell.inspector_focus.set(Some(&focus));
-                }
-            }
-        });
-        // GTK drops focus to nothing when it moves the inspector's widgets (the split view collapsing or expanding). When
-        // the inspector is on screen again and nothing has focus, the widget that had it gets it back, once; focus that is
-        // anywhere is never moved.
-        let weak = Rc::downgrade(&shell);
-        shell.detail.widget.connect_map(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                if gtk::prelude::GtkWindowExt::focus(&shell.window).is_none() {
-                    if let Some(widget) = shell.inspector_focus.upgrade() {
-                        widget.grab_focus();
-                    }
                 }
             }
         });
         let weak = Rc::downgrade(&shell);
         shell.inspector.connect_collapsed_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
-                shell.sync_inspector();
+                shell.restore_focus_after_paint();
             }
         });
         // A row opens its detail (Enter, Space or a click); the trailing buttons keep their own clicks.
@@ -985,12 +978,65 @@ impl Shell {
         }
     }
 
-    /// Makes the inspector show exactly when a job is selected: collapsing the split view hides it.
-    fn sync_inspector(&self) {
-        let wanted = self.selected.get().is_some();
-        if self.inspector.shows_sidebar() != wanted {
-            self.inspector.set_show_sidebar(wanted);
+    /// Whether focus is being put back after a layout change (see `restore_focus_after_paint`).
+    #[doc(hidden)]
+    pub fn restoring_focus(&self) -> bool {
+        self.restore_pending.get()
+    }
+
+    /// Whether the inspector overlays the page (the window is narrow) or sits beside it.
+    #[doc(hidden)]
+    pub fn inspector_collapsed(&self) -> bool {
+        self.inspector.is_collapsed()
+    }
+
+    /// A resize across the breakpoint changes the split view's layout, and GTK moves focus in response: when the widget
+    /// that holds it is hidden, unparented or made child-invisible (gtkwidget.c, `gtk_widget_unparent`, `gtk_widget_hide`,
+    /// `gtk_widget_set_child_visible`) it calls `_gtk_window_unset_focus_and_default` (gtkwindow.c, about line 5253), which
+    /// records `move_focus` and asks for the frame's after-paint phase; there `maybe_unset_focus_and_default` (gtkwindow.c,
+    /// about line 4787, connected to the frame clock's `after-paint` at realize, line 4413) walks the parents of the
+    /// hidden widget and calls `gtk_widget_grab_focus` on the first that accepts it, which for a container is its first
+    /// focusable descendant: here the output view. So the person's place is given back after that handler, from an
+    /// `after-paint` handler connected later (handlers of one signal run in connection order), until the widget has had it
+    /// for two paints in a row. While this runs, the focus changes are GTK's and are not remembered.
+    fn restore_focus_after_paint(self: &Rc<Self>) {
+        if self.selected.get().is_none() || self.restore_pending.replace(true) {
+            return;
         }
+        let Some(clock) = self.window.frame_clock() else {
+            self.restore_pending.set(false);
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let (steady, tries) = (Cell::new(0_u32), Cell::new(0_u32));
+        let own = id.clone();
+        let handler = clock.connect_after_paint(move |clock| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            tries.set(tries.get() + 1);
+            let target = shell.inspector_focus.upgrade();
+            let held = |target: &gtk::Widget| {
+                gtk::prelude::GtkWindowExt::focus(&shell.window).as_ref() == Some(target)
+            };
+            match target {
+                Some(target) if target.is_mapped() && !held(&target) => {
+                    steady.set(0);
+                    target.grab_focus();
+                }
+                _ => steady.set(steady.get() + 1),
+            }
+            // Settled: it has held for two paints, or nothing can be done (no target, or a bound reached).
+            if steady.get() >= 2 || tries.get() >= 30 {
+                shell.restore_pending.set(false);
+                if let Some(id) = own.borrow_mut().take() {
+                    clock.disconnect(id);
+                }
+            }
+        });
+        *id.borrow_mut() = Some(handler);
+        clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
     }
 
     /// Shows the job's detail in the inspector.
