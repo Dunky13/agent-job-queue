@@ -54,7 +54,7 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
       DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Cache::archives=/target/apt install -y -qq --no-install-recommends \
         build-essential pkg-config libgtk-4-dev libadwaita-1-dev xvfb xauth x11-utils x11-xserver-utils dbus cargo rustc rustfmt rust-clippy ca-certificates util-linux procps
     elif command -v dnf >/dev/null; then
-      dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel xorg-x11-server-Xvfb xauth xorg-x11-utils xrandr dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
+      dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel xorg-x11-server-Xvfb xauth xdpyinfo xrandr dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
     else
       pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel gtk4 libadwaita xorg-server-xvfb xorg-xauth xorg-xdpyinfo xorg-xrandr dbus rust util-linux shadow procps-ng
     fi

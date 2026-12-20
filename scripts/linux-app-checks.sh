@@ -38,21 +38,24 @@ xvfb() {
 # 1280x1024 under `-screen 0 1920x1200x24`) and GTK clamps a window to its monitor. So the screen and the monitor are
 # logged, the RandR mode is set to the wanted one, and the result is checked, on every distribution.
 screen_mode() {
-  local display=$1 output mode=1920x1200
-  echo "Xvfb $display: $(DISPLAY=$display xdpyinfo | grep dimensions)"
-  DISPLAY=$display xrandr --query
-  output=$(DISPLAY=$display xrandr --query | awk '/ connected/ {print $1; exit}')
+  local display=$1 info query output mode=1920x1200
+  # Each tool's output is captured before it is matched, so a match that stops early cannot kill the tool with SIGPIPE.
+  info=$(DISPLAY=$display xdpyinfo 2>&1 || true)
+  echo "Xvfb $display: $(grep dimensions <<<"$info" || echo 'no dimensions line')"
+  query=$(DISPLAY=$display xrandr --query 2>&1 || true)
+  echo "$query"
+  output=$(awk '/ connected/ {print $1; exit}' <<<"$query")
   [[ -n $output ]] || { echo "xrandr lists no connected output on $display" >&2; return 0; }
-  if ! DISPLAY=$display xrandr --query | grep -q "^ *$mode "; then
+  if [[ ! $query =~ (^|$'\n')[[:space:]]+${mode}[[:space:]] ]]; then
     # The CVT 60 Hz modeline of 1920x1200, for a server that offers no such mode.
     DISPLAY=$display xrandr --newmode "${mode}_60" 193.25 1920 2056 2256 2592 1200 1203 1209 1245 -hsync +vsync || echo "xrandr --newmode failed" >&2
     DISPLAY=$display xrandr --addmode "$output" "${mode}_60" || echo "xrandr --addmode failed" >&2
     mode=${mode}_60
   fi
   DISPLAY=$display xrandr --output "$output" --mode "$mode" || echo "xrandr --output $output --mode $mode failed" >&2
-  DISPLAY=$display xrandr --query
-  DISPLAY=$display xrandr --query | grep -q 'current 1920 x 1200' \
-    || echo "the monitor is not 1920x1200 after setting the RandR mode" >&2
+  query=$(DISPLAY=$display xrandr --query 2>&1 || true)
+  echo "$query"
+  [[ $query == *"current 1920 x 1200"* ]] || echo "the monitor is not 1920x1200 after setting the RandR mode" >&2
 }
 xvfb dbus-run-session -- cargo test -j 2 --locked
 
