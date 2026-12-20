@@ -104,10 +104,6 @@ pub struct Shell {
     inspector: adw::OverlaySplitView,
     /// The widget inside the inspector that last had focus, so a resize that moves the inspector gives it back.
     inspector_focus: glib::WeakRef<gtk::Widget>,
-    /// While a resize moves the inspector, the widget that must get focus back; what GTK does with focus meanwhile is
-    /// not taken for the person's own choice.
-    restoring: glib::WeakRef<gtk::Widget>,
-    restore_tries: Cell<u32>,
     detail: Rc<Detail>,
     selected: Cell<Option<i64>>,
     /// A test replaces how the desktop is asked; the window's own carries the requests out.
@@ -404,8 +400,6 @@ impl Shell {
             queue_box: queue_box.clone(),
             inspector,
             inspector_focus: glib::WeakRef::new(),
-            restoring: glib::WeakRef::new(),
-            restore_tries: Cell::new(0),
             detail,
             selected: Cell::new(None),
             desktop_hook: RefCell::new(None),
@@ -430,25 +424,24 @@ impl Shell {
         // that had it.
         let weak = Rc::downgrade(&shell);
         shell.window.connect_focus_widget_notify(move |window| {
-            let Some(shell) = weak.upgrade() else { return };
-            let focus = gtk::prelude::GtkWindowExt::focus(window);
-            if let Some(target) = shell.restoring.upgrade() {
-                // A resize is moving the inspector: focus that GTK puts elsewhere, or nowhere, meanwhile is not the
-                // person's choice, so the widget that had it is asked again, a few times at most.
-                if focus.as_ref() == Some(&target) {
-                    shell.restoring.set(None);
-                    shell.inspector_focus.set(Some(&target));
-                } else if shell.restore_tries.get() < 8 {
-                    shell.restore_tries.set(shell.restore_tries.get() + 1);
-                    shell.detail.focus(&target);
-                } else {
-                    shell.restoring.set(None);
-                }
-                return;
-            }
-            if let Some(focus) = focus {
+            if let (Some(shell), Some(focus)) =
+                (weak.upgrade(), gtk::prelude::GtkWindowExt::focus(window))
+            {
                 if shell.detail.contains(&focus) {
                     shell.inspector_focus.set(Some(&focus));
+                }
+            }
+        });
+        // GTK drops focus to nothing when it moves the inspector's widgets (the split view collapsing or expanding). When
+        // the inspector is on screen again and nothing has focus, the widget that had it gets it back, once; focus that is
+        // anywhere is never moved.
+        let weak = Rc::downgrade(&shell);
+        shell.detail.widget.connect_map(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                if gtk::prelude::GtkWindowExt::focus(&shell.window).is_none() {
+                    if let Some(widget) = shell.inspector_focus.upgrade() {
+                        widget.grab_focus();
+                    }
                 }
             }
         });
@@ -992,21 +985,11 @@ impl Shell {
         }
     }
 
-    /// Makes the inspector show exactly when a job is selected, and puts focus back where it was.
+    /// Makes the inspector show exactly when a job is selected: collapsing the split view hides it.
     fn sync_inspector(&self) {
         let wanted = self.selected.get().is_some();
         if self.inspector.shows_sidebar() != wanted {
             self.inspector.set_show_sidebar(wanted);
-        }
-        if wanted {
-            match self.inspector_focus.upgrade() {
-                Some(widget) => {
-                    self.restoring.set(Some(&widget));
-                    self.restore_tries.set(0);
-                    self.detail.focus(&widget);
-                }
-                None => self.detail.focus_done(),
-            }
         }
     }
 
@@ -1035,7 +1018,6 @@ impl Shell {
         self.inspector.set_show_sidebar(false);
         self.window.set_default_widget(None::<&gtk::Widget>);
         self.inspector_focus.set(None);
-        self.restoring.set(None);
         // Showing the job again reads its output afresh.
         self.detail.clear();
         self.apply_selection();
@@ -1233,12 +1215,12 @@ impl Shell {
     }
 
     /// Where focus is and why, for a test that cannot say: the focused widget and its parents, the split view and the
-    /// widgets the window remembers or is restoring.
+    /// widget the window remembers.
     #[doc(hidden)]
     pub fn focus_diagnostics(&self) -> String {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         format!(
-            "focus: {}; window active {} focus-visible {}; inspector collapsed {} shows-sidebar {} selected {:?}; remembered: {}; restoring: {} (tries {}); detail wants focus: {}",
+            "focus: {}; window active {} focus-visible {}; inspector collapsed {} shows-sidebar {} selected {:?}; remembered: {}; the opening still wants Done to take focus: {}",
             describe_widget(focus.as_ref()),
             self.window.property::<bool>("is-active"),
             self.window.property::<bool>("focus-visible"),
@@ -1246,8 +1228,6 @@ impl Shell {
             self.inspector.shows_sidebar(),
             self.selected.get(),
             describe_widget(self.inspector_focus.upgrade().as_ref()),
-            describe_widget(self.restoring.upgrade().as_ref()),
-            self.restore_tries.get(),
             self.detail.pending_focus_target(),
         )
     }

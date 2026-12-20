@@ -1088,12 +1088,9 @@ fn queue_review(shell: &Rc<Shell>) {
             Some(first),
             "the inspector stays open across a resize to {width}x{height}"
         );
-        for _ in 0..120 {
-            if refresh.has_focus() {
-                break;
-            }
-            frames(&shell.window, 1);
-        }
+        // No searching for focus: a resize that moves the inspector must not change where focus is, so the answer is
+        // read once, after the frames the move needs to settle.
+        frames(&shell.window, 8);
         assert!(
             refresh.has_focus(),
             "focus is back on Refresh after the resize to {width}x{height}\nRefresh: {}\n{}\nwhat happened, in order:\n{}",
@@ -1103,7 +1100,13 @@ fn queue_review(shell: &Rc<Shell>) {
         );
     }
     shell.window.set_default_size(960, 680);
-    frames(&shell.window, 4);
+    frames(&shell.window, 8);
+    assert!(
+        refresh.has_focus(),
+        "wide to narrow again left focus on Refresh\n{}\nwhat happened, in order:\n{}",
+        shell.focus_diagnostics(),
+        history.borrow().join("\n")
+    );
     assert_eq!(
         gtk_warning_count(),
         before,

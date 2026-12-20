@@ -124,8 +124,8 @@ pub struct Detail {
     refresh: gtk::Button,
     open_log: gtk::Button,
     done: gtk::Button,
-    /// Focus was asked for (for this widget) before the inspector was on screen; it is given when the inspector is mapped.
-    wants_focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
+    /// The person opened the inspector and it was not yet on screen: Done takes focus on the first map after that, once.
+    wants_focus: Cell<bool>,
     job: Cell<Option<i64>>,
     log_path: RefCell<String>,
     loading: Cell<bool>,
@@ -264,26 +264,21 @@ impl Detail {
             refresh,
             open_log,
             done: done.clone(),
-            wants_focus: RefCell::default(),
+            wants_focus: Cell::new(false),
             job: Cell::new(None),
             log_path: RefCell::default(),
             loading: Cell::new(false),
             generation: Cell::new(0),
             hooks,
         });
-        // A widget that is not on screen cannot take focus, so a request made while the inspector slides in or is still
-        // hidden waits for the moment it is mapped.
+        // A widget that is not on screen cannot take focus, so the one request made when the person opens the inspector
+        // waits for its first map and is spent there. Later maps (a resize that moves the inspector) never move focus.
         detail.widget.connect_map({
             let detail = Rc::downgrade(&detail);
             move |_| {
                 if let Some(detail) = detail.upgrade() {
-                    if let Some(target) = detail.wants_focus.take() {
-                        match target.upgrade() {
-                            Some(widget) if widget.grab_focus() => {}
-                            _ => {
-                                detail.done.grab_focus();
-                            }
-                        }
+                    if detail.wants_focus.replace(false) {
+                        detail.done.grab_focus();
                     }
                 }
             }
@@ -441,7 +436,7 @@ impl Detail {
     /// Forgets the job shown, so showing it again reads its output afresh.
     pub fn clear(&self) {
         self.job.set(None);
-        self.wants_focus.take();
+        self.wants_focus.set(false);
         self.generation.set(self.generation.get() + 1);
         self.loading.set(false);
         self.refresh.set_sensitive(true);
@@ -452,25 +447,17 @@ impl Detail {
         self.done.clone()
     }
 
-    /// Puts focus on Done, the inspector's default action.
+    /// Puts focus on Done, the inspector's default action, because the person opened the inspector: at once when it is on
+    /// screen, else on its first map.
     pub fn focus_done(&self) {
-        self.focus(&self.done);
+        let taken = self.widget.is_mapped() && self.done.grab_focus();
+        self.wants_focus.set(!taken);
     }
 
-    /// Puts focus on `widget` inside the inspector: at once when it is on screen, else when the inspector is mapped.
-    pub fn focus(&self, widget: &impl IsA<gtk::Widget>) {
-        let widget = widget.as_ref();
-        let taken = self.widget.is_mapped() && widget.grab_focus();
-        *self.wants_focus.borrow_mut() = (!taken).then(|| widget.downgrade());
-    }
-
-    /// What a request for focus is waiting on, for the tests' failure messages.
+    /// Whether the opening is still waiting to give Done focus, for the tests' failure messages.
     #[doc(hidden)]
     pub fn pending_focus_target(&self) -> String {
-        match self.wants_focus.borrow().as_ref() {
-            Some(target) => crate::ui::describe_widget(target.upgrade().as_ref()),
-            None => "none".into(),
-        }
+        self.wants_focus.get().to_string()
     }
 
     /// Whether `widget` is inside the inspector.
