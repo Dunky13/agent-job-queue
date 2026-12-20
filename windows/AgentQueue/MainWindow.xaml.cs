@@ -123,6 +123,8 @@ public sealed partial class MainWindow : Window
 
     internal int RenderedJobRows() => queuePage?.RenderedRows ?? 0;
 
+    internal bool DetailReady => queuePage?.DetailReady ?? true;
+
     internal bool ErrorBarOpen() => queuePage?.ShowsError ?? false;
 
     internal int QueueLoads => queuePage?.Loads ?? 0;
@@ -140,6 +142,8 @@ public sealed partial class MainWindow : Window
     internal (bool StoppedWhenHidden, bool RunningWhenShown)? ProveHiddenTimer() => queuePage?.ProveHiddenTimer(
         HideToTray,
         Reveal);
+
+    internal Task<QueuePage.DetailProof>? ProveDetailAsync() => queuePage?.ProveDetailAsync();
 
     internal bool StartElapsedProof() => queuePage?.StartElapsedProof() ?? false;
 
@@ -163,7 +167,7 @@ public sealed partial class MainWindow : Window
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
         sender.Content = id == "queue"
-            ? queuePage ??= new QueuePage(monitor, options.Confirm)
+            ? queuePage ??= new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"))
             : PageScaffold.Placeholder(page);
     }
 }

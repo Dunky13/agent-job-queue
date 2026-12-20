@@ -1,0 +1,268 @@
+using System.Globalization;
+using AgentQueue.Core.Contract;
+using AgentQueue.Core.Shell;
+using AgentQueue.Status;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+
+namespace AgentQueue.Pages;
+
+/// <summary>
+/// The selected job's detail, shown in a column beside the whole Queue page (the Mac's inspector): the job's name and
+/// status, its facts and resources in the Mac's order and words, and the latest 64 KB of its output with Refresh, Open
+/// log and Show in File Explorer. Every word is Go's or the shared <see cref="JobDetailText"/>; the page only lays them out.
+/// </summary>
+internal sealed class JobDetailView : UserControl
+{
+    private readonly IQueueBackend backend;
+    private readonly Action<string> openLearning;
+    private readonly Func<string, Action<IDesktop>, bool> desktop;
+    private readonly TextBlock title = Ui.Text("", "SubtitleTextBlockStyle"), status = Ui.Text("");
+    private readonly StackPanel details = Ui.Column(Ui.Space(2));
+    private readonly TextBlock output = new()
+    {
+        FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+        FontSize = 12,
+        IsTextSelectionEnabled = true,
+        TextWrapping = TextWrapping.NoWrap,
+    };
+    private readonly Button doneButton = new() { Content = "Done", Style = Ui.Style("AccentButtonStyle") };
+    private readonly Button refresh = Ui.IconButton("\uE72C", "Refresh"), openLog = Ui.IconButton("\uE8A7", "Open log"), showInExplorer = Ui.IconButton("\uE838", "Show in File Explorer");
+    private string detailsKey = "", statusKey = "";
+    private int loads;
+    private bool loading;
+
+    public JobDetailView(IQueueBackend backend, Action<string> openLearning, Action done, Func<string, Action<IDesktop>, bool> desktop)
+    {
+        this.backend = backend;
+        this.openLearning = openLearning;
+        this.desktop = desktop;
+        Job = null!;
+
+        var header = new Grid { ColumnSpacing = Ui.Space(3) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        title.IsTextSelectionEnabled = true;
+        title.MaxLines = 3;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        var heading = Ui.Column(Ui.Space(1));
+        heading.Children.Add(title);
+        heading.Children.Add(status);
+        header.Children.Add(heading);
+        Grid.SetColumn(doneButton, 1);
+        header.Children.Add(doneButton);
+        doneButton.Click += (_, _) => done();
+        AutomationProperties.SetName(doneButton, "Done");
+
+        var outputHeader = new Grid { ColumnSpacing = Ui.Space(2) };
+        outputHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        outputHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        outputHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var outputHeading = Ui.Text("Output", "BodyStrongTextBlockStyle");
+        AutomationProperties.SetHeadingLevel(outputHeading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+        outputHeader.Children.Add(outputHeading);
+        var latest = Ui.Secondary("Latest 64 KB");
+        latest.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetColumn(latest, 1);
+        outputHeader.Children.Add(latest);
+        var buttons = Ui.Row(Ui.Space(2));
+        buttons.Children.Add(refresh);
+        buttons.Children.Add(openLog);
+        buttons.Children.Add(showInExplorer);
+        Grid.SetColumn(buttons, 2);
+        outputHeader.Children.Add(buttons);
+
+        refresh.Click += (_, _) => StartLoad();
+        openLog.Click += (_, _) => desktop("open the log", d => d.Open(Job.LogPath));
+        showInExplorer.Click += (_, _) => desktop("show the log in File Explorer", d => d.Reveal(Job.LogPath));
+        AutomationProperties.SetName(output, "Job output");
+
+        var outputBox = new ScrollViewer
+        {
+            Content = new Border { Child = output, Padding = new Thickness(Ui.Space(3)) },
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Auto,
+            ZoomMode = ZoomMode.Disabled,
+        };
+        var outputCard = new Border
+        {
+            Child = outputBox,
+            CornerRadius = Ui.Radius("S"),
+            Background = (Brush)Ui.Resources["TextControlBackground"],
+            BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+        };
+
+        var layout = new Grid { RowSpacing = Ui.Space(3), Padding = new Thickness(Ui.Space(4)) };
+        foreach (var height in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) })
+            layout.RowDefinitions.Add(new RowDefinition { Height = height });
+        layout.Children.Add(header);
+        var detailScroll = new ScrollViewer { Content = details, MaxHeight = 240, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetRow(detailScroll, 1);
+        layout.Children.Add(detailScroll);
+        Grid.SetRow(outputHeader, 2);
+        layout.Children.Add(outputHeader);
+        Grid.SetRow(outputCard, 3);
+        layout.Children.Add(outputCard);
+        Content = layout;
+        IsTabStop = false;
+
+        // Escape closes the inspector, as it does on the Mac. Enter stays with the focused control: a window-wide
+        // default button would also fire when Refresh or Open log has the keyboard.
+        var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
+        escape.Invoked += (_, args) =>
+        {
+            args.Handled = true;
+            done();
+        };
+        KeyboardAccelerators.Add(escape);
+    }
+
+    public Job Job { get; private set; }
+
+    /// <summary>The output text, which the launch check reads.</summary>
+    public string OutputText => output.Text;
+
+    public int DetailRowCount => details.Children.OfType<Grid>().Sum(g => g.RowDefinitions.Count);
+
+    public bool HasLearningLink => details.Children.OfType<Grid>().Any(g => g.Children.OfType<HyperlinkButton>().Any());
+
+    /// <summary>How many times the output was read, so a test can tell Refresh read it again.</summary>
+    public int OutputLoads => started;
+
+    public bool LoadingOutput => loading;
+
+    // The buttons the launch check presses through UI Automation, as an operator or a screen reader would.
+    internal Button OpenLogButton => openLog;
+    internal Button ShowInExplorerButton => showInExplorer;
+    internal Button RefreshButton => refresh;
+    internal Button DoneButton => doneButton;
+
+    /// <summary>Shows a job: the same job again updates its facts in place and keeps the output the operator is reading.</summary>
+    public void Show(Job job, bool reloadOutput)
+    {
+        var changed = Job is null || Job.Id != job.Id;
+        Job = job;
+        title.Text = job.Title;
+        var line = $"Job #{job.Id} · {job.StatusWord}";
+        var key = line + "/" + job.Tone;
+        if (key != statusKey)
+        {
+            status.Text = line;
+            status.Style = Ui.ToneCaptionStyle(job.Tone);
+            statusKey = key;
+        }
+        AutomationProperties.SetName(this, $"Details of job {job.Id}");
+        ShowDetails(job);
+        openLog.IsEnabled = showInExplorer.IsEnabled = job.LogPath.Length > 0;
+        if (changed || reloadOutput) StartLoad();
+    }
+
+    /// <summary>The read of the output that was started last; the launch check waits for it instead of timing the read.</summary>
+    public Task OutputLoaded { get; private set; } = Task.CompletedTask;
+
+    private readonly List<(int Count, TaskCompletionSource Done)> loadWaiters = [];
+    private int started;
+
+    /// <summary>Completes once this many reads of the output have been started, so a check waits for Refresh to act and does not time it.</summary>
+    public Task WhenStartedAsync(int count)
+    {
+        if (started >= count) return Task.CompletedTask;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        loadWaiters.Add((count, done));
+        return done.Task;
+    }
+
+    private void StartLoad()
+    {
+        started++;
+        foreach (var waiter in loadWaiters.Where(w => started >= w.Count).ToList())
+        {
+            waiter.Done.TrySetResult();
+            loadWaiters.Remove(waiter);
+        }
+        var load = LoadAsync();
+        OutputLoaded = load;
+        Fault.Run(() => load);
+    }
+
+    public bool FocusDone() => doneButton.Focus(FocusState.Programmatic);
+
+    private void ShowDetails(Job job)
+    {
+        var rows = JobDetailText.Rows(job, CultureInfo.CurrentCulture);
+        var learning = job.Resources?.Learning;
+        var key = string.Join("\u001f", rows.Select(r => r.Label + "=" + r.Value)) + "\u001e" + learning?.Id + learning?.Label + learning?.Reason;
+        if (key == detailsKey) return;
+        detailsKey = key;
+        details.Children.Clear();
+        var grid = new Grid { ColumnSpacing = Ui.Space(3), RowSpacing = Ui.Space(2) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = Ui.Space(5) * 4 });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        void AddRow(string label, UIElement value)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var name = Ui.Secondary(label);
+            name.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetRow(name, grid.RowDefinitions.Count - 1);
+            Grid.SetRow((FrameworkElement)value, grid.RowDefinitions.Count - 1);
+            Grid.SetColumn((FrameworkElement)value, 1);
+            grid.Children.Add(name);
+            grid.Children.Add(value);
+        }
+        foreach (var row in rows)
+        {
+            var value = Ui.Text(JobDetailText.Shown(row), "CaptionTextBlockStyle");
+            value.IsTextSelectionEnabled = true;
+            value.MaxLines = 3;
+            value.TextTrimming = TextTrimming.CharacterEllipsis;
+            AddRow(row.Label, value);
+        }
+        if (learning is not null)
+        {
+            var learned = Ui.Column(Ui.Space(1));
+            var link = new HyperlinkButton { Content = learning.Label, Padding = new Thickness(0) };
+            AutomationProperties.SetName(link, $"Open learned workload {learning.Label}");
+            link.Click += (_, _) => openLearning(learning.Id);
+            learned.Children.Add(link);
+            var reason = Ui.Secondary(learning.Reason);
+            reason.IsTextSelectionEnabled = true;
+            learned.Children.Add(reason);
+            AddRow("Learning", learned);
+        }
+        details.Children.Add(grid);
+    }
+
+    // Reading the output is asynchronous and the operator may open another job meanwhile: only the latest read lands.
+    private async Task LoadAsync()
+    {
+        var job = Job;
+        var token = ++loads;
+        if (job.LogPath.Length == 0)
+        {
+            output.Text = JobDetailText.NoOutputLog;
+            return;
+        }
+        loading = true;
+        refresh.IsEnabled = false;
+        output.Text = JobDetailText.LoadingOutput;
+        string text;
+        try
+        {
+            text = await backend.ReadLogAsync(job.LogPath, CancellationToken.None);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            text = $"Cannot read output: {error.Message}";
+        }
+        if (token != loads) return;
+        output.Text = text;
+        loading = false;
+        refresh.IsEnabled = true;
+    }
+}

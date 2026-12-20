@@ -14,25 +14,35 @@ namespace AgentQueue.Pages;
 /// menu change, the elements do not. That keeps the keyboard focus and Narrator's place in the list. The words, the
 /// tone and each action's visibility, enablement, reason and confirmation are Go's.
 /// </summary>
+internal sealed record RowCommands(Func<Job, string, ActionState, bool, Task> Request, Action<Job> Show, Action<Job> OpenLog, Action<Job> OpenLearning);
+
 internal sealed class JobRowView : UserControl
 {
-    private readonly Func<Job, string, ActionState, bool, Task> request;
+    private readonly RowCommands commands;
+    private readonly Border card;
     private readonly TextBlock position = new(), glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons"), VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle");
     private readonly StackPanel detail = Ui.Row(Ui.Space(1)), tags = Ui.Row(Ui.Space(1)), reasons = Ui.Column(Ui.Space(1));
-    private readonly Button next, start, cancel;
+    private readonly Button next, start, cancel, openLogButton;
+    private readonly MenuFlyoutItem menuShow = new() { Text = "Show details" }, menuLearning = new() { Text = "Open learned workload" }, menuLog = new() { Text = "Open log" };
     private readonly MenuFlyoutItem menuNext = new() { Text = "Run next" }, menuLast = new() { Text = "Move to end" }, menuStart = new() { Text = "Start now…" }, menuCancel = new() { Text = "Cancel job…" };
     private string detailKey = "", tagsKey = "", reasonsKey = "", glyphKey = "";
     private TextBlock? elapsedBlock;
     private Tone elapsedTone;
 
-    public JobRowView(Func<Job, string, ActionState, bool, Task> request)
+    public JobRowView(RowCommands commands)
     {
-        this.request = request;
+        this.commands = commands;
         Job = null!;
         next = RowButton("Run next", "next", destructive: false);
         start = RowButton("Start now", "start", destructive: false);
         cancel = RowButton("Cancel", "cancel", destructive: true);
+        openLogButton = new Button { Content = "Open log" };
+        openLogButton.Click += (_, _) => Fault.Run(() =>
+        {
+            commands.OpenLog(Job);
+            return Task.CompletedTask;
+        });
 
         var grid = new Grid { ColumnSpacing = Ui.Space(3) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Space(5)) });
@@ -57,11 +67,12 @@ internal sealed class JobRowView : UserControl
         buttons.Children.Add(next);
         buttons.Children.Add(start);
         buttons.Children.Add(cancel);
+        buttons.Children.Add(openLogButton);
         Grid.SetColumn(buttons, 2);
         grid.Children.Add(buttons);
 
         // Border is sealed in WinUI, so the card is hosted in the control.
-        Content = new Border
+        Content = card = new Border
         {
             Child = grid,
             Padding = new Thickness(Ui.Space(3)),
@@ -70,11 +81,30 @@ internal sealed class JobRowView : UserControl
             Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"],
             BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
         };
-        IsTabStop = false;
+        // A click, or Enter or Space on the row itself, shows the job's detail beside the page; the buttons keep their own.
+        IsTabStop = true;
+        UseSystemFocusVisuals = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        Tapped += (_, args) =>
+        {
+            if (!InsideButton(args.OriginalSource as DependencyObject)) commands.Show(Job);
+        };
+        KeyDown += (_, args) =>
+        {
+            if (args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) || !ReferenceEquals(args.OriginalSource, this)) return;
+            args.Handled = true;
+            commands.Show(Job);
+        };
 
         // The Mac's row context menu (a right click, Shift+F10 or the Menu key): every visible action.
         var menu = new MenuFlyout();
+        menuShow.Click += (_, _) => commands.Show(Job);
+        menuLearning.Click += (_, _) => commands.OpenLearning(Job);
+        menuLog.Click += (_, _) => commands.OpenLog(Job);
+        menu.Items.Add(menuShow);
+        menu.Items.Add(menuLearning);
+        menu.Items.Add(menuLog);
+        menu.Items.Add(new MenuFlyoutSeparator());
         foreach (var (item, name, destructive) in new[] { (menuNext, "next", false), (menuLast, "last", false), (menuStart, "start", false), (menuCancel, "cancel", true) })
         {
             item.Click += (_, _) => Fault.Run(() => Invoke(name, destructive));
@@ -124,7 +154,29 @@ internal sealed class JobRowView : UserControl
         _ => Job.Actions.Cancel,
     };
 
-    private Task Invoke(string name, bool destructive) => request(Job, name, StateOf(name), destructive);
+    private Task Invoke(string name, bool destructive) => commands.Request(Job, name, StateOf(name), destructive);
+
+    private static bool InsideButton(DependencyObject? element)
+    {
+        for (; element is not null; element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
+        {
+            if (element is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Marks the row whose detail is open: an accent outline, and the state in its accessible description.</summary>
+    public bool IsSelected { get; private set; }
+
+    public bool OpenLogVisible => openLogButton.Visibility == Visibility.Visible;
+
+    public void SetSelected(bool selected)
+    {
+        IsSelected = selected;
+        card.BorderBrush = (Brush)Ui.Resources[selected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
+        card.BorderThickness = new Thickness(selected ? 2 : 1);
+        AutomationProperties.SetFullDescription(this, selected ? "Showing details" : "");
+    }
 
     /// <summary>
     /// Names the row for assistive technology and places it in its list: Narrator hears the name, the status word
@@ -141,7 +193,7 @@ internal sealed class JobRowView : UserControl
 
     /// <summary>Puts the keyboard on the row's first available button; false when it has none to take it.</summary>
     public bool FocusFirstButton() =>
-        new[] { next, start, cancel }.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)?.Focus(FocusState.Programmatic) ?? false;
+        new[] { next, start, cancel, openLogButton }.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)?.Focus(FocusState.Programmatic) ?? false;
 
     public void Update(Job job, bool actionsEnabled)
     {
@@ -189,6 +241,12 @@ internal sealed class JobRowView : UserControl
         Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run next, job {job.Id}");
         Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start now, job {job.Id}");
         Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel, job {job.Id}");
+        // Open log is for a job that has ended; the menu has it for any job with a log, as on the Mac.
+        var hasLog = job.LogPath.Length > 0;
+        openLogButton.Visibility = job.List == JobList.Finished && hasLog ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(openLogButton, $"Open the log of job {job.Id}");
+        menuLog.Visibility = hasLog ? Visibility.Visible : Visibility.Collapsed;
+        menuLearning.Visibility = job.Resources?.Learning is null ? Visibility.Collapsed : Visibility.Visible;
         menuLast.Visibility = job.Actions.Last.Visible ? Visibility.Visible : Visibility.Collapsed;
         menuLast.IsEnabled = actionsEnabled && job.Actions.Last.Enabled;
 

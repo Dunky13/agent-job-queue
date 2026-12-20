@@ -12,6 +12,9 @@ mkdir -p "$output"
 bash "$root/native/tests/build-test.sh" "$temporary/AgentQueue" "$root/native/app/AgentQueueMain.swift"
 "$temporary/AgentQueue" --fixture "$temporary/fixture.json" \
   --snapshot "$output/mac-queue.png" --snapshot-menu
+# The running job's detail beside the page, which the Windows app's job-detail capture pairs with.
+"$temporary/AgentQueue" --fixture "$temporary/fixture.json" \
+  --snapshot "$output/mac-job-detail.png" --snapshot-detail 101
 "$temporary/AgentQueue" --fixture "$temporary/fixture.json" \
   --snapshot "$temporary/confirmation.png" --snapshot-confirmation start \
   --verify-confirmation-navigation "$temporary/navigation.json"

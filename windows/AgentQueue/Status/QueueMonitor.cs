@@ -27,6 +27,12 @@ internal sealed class QueueMonitor(IQueueBackend backend)
     public IQueueBackend Backend { get; } = backend;
     public event Action? Changed;
 
+    /// <summary>When the last read succeeded; the Queue page's footer says "Last change" with it, as the Mac's does.</summary>
+    public DateTimeOffset? LastRefreshed { get; private set; }
+
+    /// <summary>Raised after every read, changed or not, so the footer's time follows the polling.</summary>
+    public event Action? Refreshed;
+
     /// <summary>True once a read has ended, in either a snapshot or an error; the launch check waits for it.</summary>
     public bool HasOutcome => Latest is not null || Error is not null;
 
@@ -69,6 +75,7 @@ internal sealed class QueueMonitor(IQueueBackend backend)
             Latest = snapshot;
             LatestRaw = raw;
             Error = null;
+            LastRefreshed = Clock.Now();
         }
         catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
         {
@@ -80,5 +87,6 @@ internal sealed class QueueMonitor(IQueueBackend backend)
             reading = false;
         }
         if (changed) Changed?.Invoke();
+        Refreshed?.Invoke();
     }
 }

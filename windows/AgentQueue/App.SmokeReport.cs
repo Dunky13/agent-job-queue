@@ -13,8 +13,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer;
-    private bool changeStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail;
+    private bool changeStarted, detailStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -73,7 +73,7 @@ public partial class App
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0);
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || !window.DetailReady;
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
             if (!options.QuitWhenJobRuns) smokeTimer.Stop();
@@ -97,6 +97,7 @@ public partial class App
                 ["reorder"] = reorder,
                 ["elapsedTick"] = elapsedTick,
                 ["change"] = change,
+                ["detail"] = detail,
                 ["hiddenTimer"] = hiddenTimer,
                 ["startup"] = supervisor?.Startup.ToString(),
                 ["startupMessage"] = supervisor?.Message,
@@ -146,6 +147,16 @@ public partial class App
                     var result = await proving;
                     change = new { result.Acquired, result.NoticeShown, result.FocusKept };
                 });
+            }
+            return false;
+        }
+        if (detail is null)
+        {
+            // The job detail and its desktop requests, through the real controls; asynchronous, so it runs once and is waited for.
+            if (!detailStarted && window!.ProveDetailAsync() is { } showing)
+            {
+                detailStarted = true;
+                Fault.Run(async () => detail = await showing);
             }
             return false;
         }

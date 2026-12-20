@@ -124,6 +124,20 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$tick.Ticked) 'a running job''s elapsed time did not advance when the clock did.'
       Assert-That ([bool]$tick.Restored) 'the elapsed time did not return when the clock did.'
       Assert-That ($tick.Timer -ge 2) "the page's own timer ticked $($tick.Timer) times, expected at least 2."
+      $detail = $result.detail
+      Assert-That ($null -ne $detail) 'the job detail proof did not run.'
+      Assert-That ([bool]$detail.Opened -and [bool]$detail.InspectorVisible) 'showing a job did not open the detail beside the page.'
+      Assert-That ([bool]$detail.RowSelected) 'the job whose detail is open is not marked on its row.'
+      Assert-That ($detail.DetailRows -ge 10) "the detail shows $($detail.DetailRows) rows, expected the job's facts and resources."
+      Assert-That ([bool]$detail.LearningLink) 'a job with a learning reference has no link to its learned workload.'
+      Assert-That ([bool]$detail.OutputIsTheSample) "the detail's output is '$($detail.Output)'."
+      Assert-That ([bool]$detail.LogOpened) 'Open log did not ask the desktop to open the job''s log.'
+      Assert-That ([bool]$detail.LogRevealed) 'Show in folder did not ask Explorer to select the job''s log.'
+      Assert-That ([bool]$detail.Refreshed) 'Refresh did not read the output again.'
+      Assert-That ([bool]$detail.CopiedCommand) 'Copy did not put the agent command on the clipboard.'
+      Assert-That ([bool]$detail.MenuHasTheMacsItems) 'the row menu is missing the Mac''s items or their order.'
+      Assert-That ([bool]$detail.Closed) 'Done did not close the detail.'
+      Assert-That ([bool]$detail.FocusReturned) 'Done did not return the keyboard to the job''s row.'
       # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.
       $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id) | ConvertFrom-Json
       if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read failed." }
@@ -180,6 +194,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
 foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
+  # The running job's detail beside the page, with its output: the Mac's inspector.
+  Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true

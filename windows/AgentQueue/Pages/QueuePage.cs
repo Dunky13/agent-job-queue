@@ -5,6 +5,7 @@ using AgentQueue.Core.Shell;
 using AgentQueue.Status;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -17,8 +18,10 @@ namespace AgentQueue.Pages;
 /// updated in place: each section is a stack of row views keyed by job, so a status update changes the rows' text
 /// and buttons and never replaces a row, and the keyboard and Narrator keep their place. A row that moves is
 /// removed from its stack and inserted again (never re-parented while attached), and Narrator hears "item x of y"
-/// from each row's set position and size. A row has no click action yet (the inspector arrives with the job detail port); its
-/// actions are trailing buttons and a context menu, as ADR 0008 requires, with the Mac's labels.
+/// from each row's set position and size. A row opens the job's detail in a
+/// column beside the page (a click, or Enter or Space on the row, or "Show details" in its menu); its actions are
+/// trailing buttons and a context menu, as ADR 0008 requires, with the Mac's labels. Above the lists are the queue's
+/// controls (the parallel limit, the scheduling mode and Drain) and below them the last change, as on the Mac.
 /// </summary>
 internal sealed class QueuePage : UserControl
 {
@@ -40,6 +43,25 @@ internal sealed class QueuePage : UserControl
     private readonly InfoBar pausedBar = new() { Severity = InfoBarSeverity.Warning, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar drainBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly Button stopDraining;
+    private readonly Action<string> openLearning;
+    private readonly int? jobToShow;
+    private bool jobShown;
+    private readonly JobDetailView inspector;
+    private readonly Border inspectorHost;
+    private readonly ComboBox limitBox = Ui.Named(new ComboBox { Header = null, MinWidth = 96 }, "Parallel job limit"), modeBox = Ui.Named(new ComboBox { MinWidth = 128 }, "Scheduling mode");
+    private readonly TextBlock limitLabel = Ui.Secondary("Parallel"), modeLabel = Ui.Secondary("Scheduling"), controlsNote = Ui.Secondary("");
+    private readonly DropDownButton drainButton = new() { Content = "Drain" };
+    private readonly StackPanel controls = Ui.Row(Ui.Space(3));
+    private readonly TextBlock legacyNote = Ui.Secondary("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.", caption: false);
+    private readonly TextBlock footerText = Ui.Secondary("Connecting…");
+    private readonly Microsoft.UI.Xaml.Shapes.Ellipse footerDot = new() { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
+    private string limitKey = "", modeKey = "", drainKey = "";
+    private int? pendingLimit;
+    private string? pendingMode;
+    private bool updatingControls;
+    private ActionState? limitState, modeState, drainState;
+    private int? detailId;
+    private JobRowView? detailOpener;
     private readonly SectionView running, waiting, finished;
     private readonly Dictionary<(JobList List, int Id), JobRowView> rows = [];
     private ActionState? resumeState, undrainState;
@@ -47,11 +69,14 @@ internal sealed class QueuePage : UserControl
     private readonly DispatcherTimer elapsed = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool confirmationShown, changing, showsAllWaiting, listening, toneShown;
 
-    public QueuePage(QueueMonitor monitor, string? confirmationToShow)
+    public QueuePage(QueueMonitor monitor, string? confirmationToShow, int? jobToShow, Action<string> openLearning)
     {
+        this.jobToShow = jobToShow;
         this.monitor = monitor;
         this.confirmationToShow = confirmationToShow;
-        running = new SectionView("Running", "", "Nothing running", "");
+        this.openLearning = openLearning;
+        inspector = new JobDetailView(monitor.Backend, openLearning, CloseDetails, RequestDesktop);
+        running = new SectionView("Running", "", "Nothing running", "", snippet: "agent-heavy run -- <command>");
         waiting = new SectionView("Waiting", "In start order", "Nothing waiting", "Jobs wait here while the queue is full or paused.");
         finished = new SectionView("Finished", "Newest first", "Nothing finished yet", "Jobs appear here with their outcome once they end.");
         resume = Ui.Named(new Button { Content = "Resume queue", Style = Ui.Style("AccentButtonStyle"), Visibility = Visibility.Collapsed }, "Resume queue");
@@ -65,8 +90,13 @@ internal sealed class QueuePage : UserControl
             Apply();
         };
 
+        running.CopySnippet.Click += (_, _) =>
+        {
+            if (RequestDesktop("copy the command", d => d.Copy(running.SnippetText))) ShowNotice(InfoBarSeverity.Success, "Copied the command.");
+        };
         refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh the queue");
         refresh.Click += (_, _) => Fault.Run(monitor.RefreshAsync);
+        BuildControls();
         connecting.Children.Add(connectingTitle);
         connecting.Children.Add(Ui.Secondary("Use Refresh to reconnect to agent-heavy.", caption: false));
         summary.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -79,9 +109,35 @@ internal sealed class QueuePage : UserControl
         summary.Children.Add(resume);
 
         body.Padding = new Thickness(Ui.Space(5));
-        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), notice, errorBar, connecting, summary, resumeReason, pausedBar, drainBar, running.Root, waiting.Root, finished.Root })
+        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), notice, errorBar, connecting, summary, controls, controlsNote, resumeReason, pausedBar, drainBar, legacyNote, running.Root, waiting.Root, finished.Root })
             body.Children.Add(item);
-        Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+
+        // The page, its footer and the inspector: the job's detail sits in a column beside the whole page, as on the Mac.
+        var footer = Ui.Row(Ui.Space(2));
+        footer.Padding = new Thickness(Ui.Space(5), Ui.Space(2), Ui.Space(5), Ui.Space(2));
+        footer.Children.Add(footerDot);
+        footer.Children.Add(footerText);
+        var pane = new Grid();
+        pane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        pane.Children.Add(new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        Grid.SetRow(footer, 1);
+        pane.Children.Add(footer);
+        inspectorHost = new Border
+        {
+            Child = inspector,
+            Width = 420,
+            Visibility = Visibility.Collapsed,
+            BorderThickness = new Thickness(1, 0, 0, 0),
+            BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+        };
+        var layout = new Grid();
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        layout.Children.Add(pane);
+        Grid.SetColumn(inspectorHost, 1);
+        layout.Children.Add(inspectorHost);
+        Content = layout;
 
         // A running job's elapsed time moves every second while the page is shown, as the Mac's row does.
         elapsed.Tick += (_, _) =>
@@ -97,6 +153,7 @@ internal sealed class QueuePage : UserControl
         {
             monitor.VisibilityChanged += UpdateElapsedTimer;
             monitor.Changed += Apply;
+            monitor.Refreshed += ShowFooter;
             listening = true;
             Loads++;
             UpdateElapsedTimer();
@@ -106,6 +163,7 @@ internal sealed class QueuePage : UserControl
         {
             monitor.VisibilityChanged -= UpdateElapsedTimer;
             monitor.Changed -= Apply;
+            monitor.Refreshed -= ShowFooter;
             listening = false;
             UpdateElapsedTimer();
         };
@@ -116,6 +174,9 @@ internal sealed class QueuePage : UserControl
     public bool IsListening => listening;
     public int RenderedRows => running.Items.Count + waiting.Items.Count + finished.Items.Count;
     public bool ElapsedTimerRunning => elapsed.IsEnabled;
+    /// <summary>False while a job's detail was asked for at launch and its output has not been read yet; the launch check captures after it.</summary>
+    public bool DetailReady => jobToShow is null || (detailId == jobToShow && inspector.OutputText.Length > 0 && inspector.OutputText != JobDetailText.LoadingOutput);
+
     public bool ShowsError => monitor.Error is not null || (notice.IsOpen && notice.Severity == InfoBarSeverity.Error);
 
     private sealed record FocusMemory(int Id, int[] Neighbours);
@@ -232,21 +293,31 @@ internal sealed class QueuePage : UserControl
         Open(pausedBar, queue.PausedText is { Length: > 0 });
         pausedBar.Message = queue.PausedText ?? "";
         undrainState = queue.Actions?.Undrain;
-        Open(drainBar, queue.DrainError is { Length: > 0 });
-        drainBar.Message = (queue.DrainError ?? "") + (undrainState is { Visible: true, Enabled: false, Reason: { Length: > 0 } stop } ? "\n" + stop : "");
-        stopDraining.Visibility = undrainState is { Visible: true } ? Visibility.Visible : Visibility.Collapsed;
+        // The drain notice shows whenever Go offers Stop draining: the end time and what draining does, or the problem
+        // with the drain file and Remove drain (the Mac's banner).
+        var draining = undrainState is { Visible: true };
+        Open(drainBar, draining || queue.DrainError is { Length: > 0 });
+        drainBar.Severity = queue.DrainError is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
+        drainBar.Message = Words.DrainBanner(queue, Clock.Now(), CultureInfo.CurrentCulture)
+            + (undrainState is { Visible: true, Enabled: false, Reason: { Length: > 0 } stop } ? "\n" + stop : "");
+        stopDraining.Visibility = draining ? Visibility.Visible : Visibility.Collapsed;
+        stopDraining.Content = queue.DrainError is null ? "Stop draining" : "Remove drain";
+        AutomationProperties.SetName(stopDraining, queue.DrainError is null ? "Stop draining" : "Remove drain file");
         if (undrainState is { Visible: true } u)
         {
             stopDraining.IsEnabled = enabled && u.Enabled;
             ReasonFor(stopDraining, u);
         }
+        legacyNote.Visibility = queue.LegacyOccupied ? Visibility.Visible : Visibility.Collapsed;
+        ApplyControls(snapshot, enabled);
 
         var runningJobs = snapshot.Jobs.Where(j => j.List == JobList.Running).ToList();
         var waitingJobs = snapshot.Jobs.Where(j => j.List == JobList.Waiting).ToList();
         var paused = queue.Status == "paused";
         running.EmptyMessage.Text = paused ? "Resume the queue to start waiting jobs."
-            : waitingJobs.Count == 0 ? "Agents add heavy commands by running them through the queue: agent-heavy run -- <command>"
+            : waitingJobs.Count == 0 ? "Agents add heavy commands by running them through the queue:"
             : "Waiting jobs start when the queue has room.";
+        running.SnippetRow.Visibility = !paused && waitingJobs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         running.EmptyTitle.Text = paused ? "Queue paused" : "Nothing running";
         Sync(running, JobList.Running, runningJobs, enabled);
         // Past a few waiting jobs the rest fold away, so Finished and its failures stay in reach (the Mac's rule).
@@ -254,7 +325,15 @@ internal sealed class QueuePage : UserControl
         waiting.Fold.Visibility = waitingJobs.Count > WaitingPreview ? Visibility.Visible : Visibility.Collapsed;
         waiting.Fold.Content = showsAllWaiting ? Words.ShowFewer : Words.MoreWaiting(waitingJobs.Count - WaitingPreview);
         Sync(finished, JobList.Finished, snapshot.Jobs.Where(j => j.List == JobList.Finished).ToList(), enabled);
+        // An open detail follows its job through the lists and keeps the last facts when the job is no longer reported.
+        if (detailId is { } open)
+        {
+            inspector.Show(snapshot.Jobs.FirstOrDefault(j => j.Id == open) ?? inspector.Job, reloadOutput: false);
+            foreach (var row in rows.Values) row.SetSelected(row.Job.Id == open);
+        }
+        ShowFooter();
         ShowRequestedConfirmation(snapshot);
+        ShowRequestedDetail(snapshot);
     }
 
     // Brings a section's rows to the wanted jobs in order, reusing each job's row view and moving only what moved.
@@ -274,7 +353,7 @@ internal sealed class QueuePage : UserControl
         for (var i = 0; i < jobs.Count; i++)
         {
             var job = jobs[i];
-            if (!rows.TryGetValue((list, job.Id), out var row)) rows[(list, job.Id)] = row = new JobRowView(RequestChangeAsync);
+            if (!rows.TryGetValue((list, job.Id), out var row)) rows[(list, job.Id)] = row = new JobRowView(new RowCommands(RequestChangeAsync, ShowDetails, OpenLog, chosen => openLearning(chosen.Resources?.Learning?.Id ?? "")));
             row.Update(job, enabled);
             var at = section.Items.IndexOf(row);
             if (at != i)
@@ -288,6 +367,167 @@ internal sealed class QueuePage : UserControl
                 section.Rows.Children.Insert(i, row);
             }
             row.SetPosition(i + 1, total ?? jobs.Count);
+        }
+    }
+
+    // The queue's controls as the Mac lays them out: the parallel limit and the scheduling mode as menus that apply on selection,
+    // and Drain with its durations. Every choice, label and refusal is Go's; the help text is the Mac's.
+    private void BuildControls()
+    {
+        AutomationProperties.SetLabeledBy(limitBox, limitLabel);
+        limitBox.SelectionChanged += (_, _) =>
+        {
+            if (updatingControls || limitBox.SelectedItem is not ComboBoxItem { Tag: int value } || limitState is null) return;
+            pendingLimit = value;
+            Fault.Run(() => ChangeAsync(QueueCommand.Limit(value), limitState));
+        };
+        modeBox.SelectionChanged += (_, _) =>
+        {
+            if (updatingControls || modeBox.SelectedItem is not ComboBoxItem { Tag: string value } || modeState is null) return;
+            pendingMode = value;
+            Fault.Run(() => ChangeAsync(QueueCommand.Scheduling(value), modeState));
+        };
+        ToolTipService.SetToolTip(modeBox, "Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.");
+        AutomationProperties.SetHelpText(modeBox, "Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.");
+        const string DrainHelp = "Hold new jobs back for a while, for example before an update or a restart. Queued and running jobs continue, and intake reopens on its own when the time is up.";
+        ToolTipService.SetToolTip(drainButton, DrainHelp);
+        AutomationProperties.SetName(drainButton, "Drain queue");
+        AutomationProperties.SetHelpText(drainButton, DrainHelp);
+        drainButton.Flyout = new MenuFlyout();
+        foreach (UIElement item in new UIElement[] { limitLabel, limitBox, modeLabel, modeBox, drainButton }) controls.Children.Add(item);
+        controls.VerticalAlignment = VerticalAlignment.Center;
+        limitLabel.VerticalAlignment = modeLabel.VerticalAlignment = VerticalAlignment.Center;
+        controls.Visibility = Visibility.Collapsed;
+        controlsNote.Visibility = Visibility.Collapsed;
+        legacyNote.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyControls(Snapshot snapshot, bool enabled)
+    {
+        var actions = snapshot.Queue.Actions;
+        controls.Visibility = actions is null ? Visibility.Collapsed : Visibility.Visible;
+        // The Mac says so when the controller reports no scheduler, instead of leaving the mode menu out without a word.
+        controlsNote.Text = snapshot.Scheduler is null ? "Resource monitoring unavailable. Update the queue controller to enable scheduling controls." : "";
+        controlsNote.Visibility = controlsNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (actions is null) return;
+        updatingControls = true;
+        try
+        {
+            limitState = actions.Limit;
+            var limit = actions.Limit.Choices;
+            var key = string.Join("|", limit.Select(c => $"{c.Value}:{c.Label}:{c.Enabled}"));
+            if (key != limitKey)
+            {
+                limitBox.Items.Clear();
+                foreach (var choice in limit) limitBox.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Value, IsEnabled = choice.Enabled });
+                limitKey = key;
+            }
+            // The requested value shows until the queue reports it, so the menu never snaps back mid-change.
+            if (pendingLimit == snapshot.Queue.Limit || monitor.Error is not null) pendingLimit = null;
+            var shownLimit = pendingLimit ?? snapshot.Queue.Limit ?? 1;
+            limitBox.SelectedItem = limitBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is int v && v == shownLimit);
+            limitBox.IsEnabled = enabled && actions.Limit.Enabled;
+            var range = limit.Count > 0 ? $", {limit[0].Value} to {limit[^1].Value}" : "";
+            var limitHelp = $"How many jobs run at a time{range}. Lowering the limit lets active jobs finish.";
+            ToolTipService.SetToolTip(limitBox, limitHelp);
+            AutomationProperties.SetHelpText(limitBox, limitHelp);
+
+            var showMode = snapshot.Scheduler is not null;
+            modeLabel.Visibility = modeBox.Visibility = showMode ? Visibility.Visible : Visibility.Collapsed;
+            if (showMode)
+            {
+                modeState = actions.Scheduling;
+                var modes = actions.Scheduling.Choices;
+                var modeChoices = string.Join("|", modes.Select(c => $"{c.Value}:{c.Label}:{c.Enabled}"));
+                if (modeChoices != modeKey)
+                {
+                    modeBox.Items.Clear();
+                    foreach (var choice in modes) modeBox.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Value, IsEnabled = choice.Enabled });
+                    modeKey = modeChoices;
+                }
+                var reported = snapshot.Scheduler!.Mode.ToString().ToLowerInvariant();
+                if (pendingMode == reported || monitor.Error is not null) pendingMode = null;
+                var shownMode = pendingMode ?? reported;
+                modeBox.SelectedItem = modeBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string v && v == shownMode);
+                modeBox.IsEnabled = enabled && actions.Scheduling.Enabled;
+            }
+
+            drainState = actions.Drain;
+            var drainChoices = actions.Drain.Choices;
+            // Durations count from now, so a new choice replaces the current end time.
+            var section = snapshot.Queue.DrainUntil is null ? "Close intake for" : "Restart the drain for";
+            var drain = section + "|" + string.Join("|", drainChoices.Select(c => $"{c.Value}:{c.Label}:{c.Enabled}"));
+            if (drain != drainKey)
+            {
+                var flyout = (MenuFlyout)drainButton.Flyout;
+                flyout.Items.Clear();
+                flyout.Items.Add(new MenuFlyoutItem { Text = section, IsEnabled = false });
+                foreach (var choice in drainChoices)
+                {
+                    var item = new MenuFlyoutItem { Text = choice.Label, IsEnabled = choice.Enabled };
+                    var minutes = choice.Value;
+                    item.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.Drain(minutes), drainState!));
+                    flyout.Items.Add(item);
+                }
+                drainKey = drain;
+            }
+            drainButton.IsEnabled = enabled && actions.Drain.Enabled;
+        }
+        finally
+        {
+            updatingControls = false;
+        }
+    }
+
+    // The last change, or what is happening now, with a dot in the Mac's two colors: normal and a connection problem.
+    private void ShowFooter()
+    {
+        footerDot.Fill = (Brush)Ui.Resources[monitor.Error is null ? "AqPositiveBrush" : "AqCautionBrush"];
+        footerText.Text = changing ? "Updating queue…"
+            : monitor.LastRefreshed is { } at ? $"Last change {at.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)}"
+            : "Connecting…";
+    }
+
+    // Shows a job's detail beside the page, and remembers the row that opened it so Done returns the keyboard there.
+    private void ShowDetails(Job job)
+    {
+        detailId = job.Id;
+        detailOpener = rows.Values.FirstOrDefault(r => r.Job.Id == job.Id);
+        inspectorHost.Visibility = Visibility.Visible;
+        inspector.Show(job, reloadOutput: false);
+        foreach (var row in rows.Values) row.SetSelected(row.Job.Id == job.Id);
+        inspector.FocusDone();
+    }
+
+    private void CloseDetails()
+    {
+        detailId = null;
+        inspectorHost.Visibility = Visibility.Collapsed;
+        foreach (var row in rows.Values) row.SetSelected(false);
+        _ = detailOpener?.Focus(FocusState.Programmatic);
+        detailOpener = null;
+#if TEST_HOOKS
+        closing?.TrySetResult();
+#endif
+    }
+
+    private void OpenLog(Job job)
+    {
+        if (job.LogPath.Length > 0) RequestDesktop("open the log", d => d.Open(job.LogPath));
+    }
+
+    // A request to open, reveal or copy can fail (no app for the file, the clipboard busy): the page says so and carries on.
+    internal bool RequestDesktop(string what, Action<IDesktop> request)
+    {
+        try
+        {
+            request(monitor.Backend.Desktop);
+            return true;
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            ShowNotice(InfoBarSeverity.Error, $"Cannot {what}: {error.Message}");
+            return false;
         }
     }
 
@@ -309,6 +549,7 @@ internal sealed class QueuePage : UserControl
         var focus = CaptureFocus();
         if (state.Confirm is { } confirm && !await ConfirmAsync(confirm, destructive, job)) return;
         changing = true;
+        ShowFooter();
         ShowNotice(InfoBarSeverity.Informational, "Updating queue…");
         try
         {
@@ -321,6 +562,8 @@ internal sealed class QueuePage : UserControl
         finally
         {
             changing = false;
+            pendingLimit = null;
+            pendingMode = null;
         }
         await monitor.RefreshAsync();
         Apply();
@@ -374,6 +617,15 @@ internal sealed class QueuePage : UserControl
                 return;
             }
         }
+    }
+
+    // The screenshots show a job's detail open over the recorded queue, as the Mac's capture does.
+    private void ShowRequestedDetail(Snapshot snapshot)
+    {
+        if (jobToShow is not { } id || jobShown) return;
+        if (snapshot.Jobs.FirstOrDefault(j => j.Id == id) is not { } job) throw new ContractException($"--open-job {id}: the recorded queue has no such job.");
+        jobShown = true;
+        ShowDetails(job);
     }
 
     private void ShowNotice(InfoBarSeverity severity, string message)
@@ -504,6 +756,83 @@ internal sealed class QueuePage : UserControl
         return (acquired, message && moved && restored, kept);
     }
 
+    internal sealed record DetailProof(
+        bool Opened, bool RowSelected, bool InspectorVisible, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample, bool LogOpened, bool LogRevealed,
+        bool Refreshed, bool CopiedCommand, bool MenuHasTheMacsItems, bool Closed, bool FocusReturned, bool FinishedJobOffersOpenLog);
+
+    /// <summary>
+    /// The launch check's proof of the job detail, through the real controls: a running job is shown with resources and a
+    /// learning reference (the recorded status is edited to add them), its output is read, and Open log, Show in folder
+    /// and Refresh are pressed as UI Automation presses them. Open log and Show in folder must reach the desktop with the
+    /// job's log path, the command's Copy must put the command on the clipboard, and Done must close the detail and return
+    /// the keyboard to the row. The recorded desktop starts nothing.
+    /// </summary>
+    internal async Task<DetailProof> ProveDetailAsync()
+    {
+        var raw = monitor.LatestRaw ?? throw new InvalidOperationException("No status to edit.");
+        var edit = System.Text.Json.Nodes.JsonNode.Parse(raw)!.AsObject();
+        var node = edit["jobs"]!.AsArray().First(j => (string?)j!["list"] == "running")!;
+        node["resources"] = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"decision": null, "learning": {"features": [], "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "label": "Browser tests", "operation": "browser-tests", "reason": "Operator shared these job families"},
+             "observed": {"complete": false, "cpuCores": 1.5, "cpuSeconds": 20, "durationSeconds": 15, "memoryBytes": 1073741824, "peakMemoryBytes": 1610612736, "samples": 5},
+             "prediction": {"confidence": "low", "cpuCores": 2, "durationSeconds": 60, "familySamples": 3, "memoryBytes": 2147483648, "samples": 3, "source": "family"}}
+            """);
+        var id = (int)node["id"]!;
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
+        var desktop = (RecordingDesktop)monitor.Backend.Desktop;
+        desktop.Requests.Clear();
+        var row = rows[(JobList.Running, id)];
+        var job = row.Job;
+
+        // The row's own menu has the Mac's items, in its order, and the same Show details the click takes.
+        var menuItems = row.ContextFlyout is MenuFlyout menu ? menu.Items.OfType<MenuFlyoutItem>().Where(i => i.Visibility == Visibility.Visible).Select(i => i.Text).ToArray() : [];
+        var macsItems = new[] { "Show details", "Open learned workload", "Open log", "Move to end", "Cancel job…" };
+        var menuOk = macsItems.All(menuItems.Contains) && Array.IndexOf(menuItems, "Show details") < Array.IndexOf(menuItems, "Open log");
+
+        ShowDetails(job);
+        await inspector.OutputLoaded;
+        var output = inspector.OutputText;
+        var shown = inspectorHost.Visibility == Visibility.Visible && inspector.Job.Id == id;
+        var selected = row.IsSelected;
+        var rowsShown = inspector.DetailRowCount;
+        var link = inspector.HasLearningLink;
+
+        var loadsBefore = inspector.OutputLoads;
+        await Invoke(inspector.OpenLogButton, desktop, 1);
+        var opened = desktop.Requests.Count >= 1 && desktop.Requests[0] == ("open", job.LogPath);
+        await Invoke(inspector.ShowInExplorerButton, desktop, 2);
+        var revealed = desktop.Requests.Count >= 2 && desktop.Requests[1] == ("reveal", job.LogPath);
+        new ButtonAutomationPeer(inspector.RefreshButton).Invoke();
+        await Task.WhenAny(inspector.WhenStartedAsync(loadsBefore + 1), Task.Delay(TimeSpan.FromSeconds(10)));
+        await inspector.OutputLoaded;
+        var refreshed = inspector.OutputLoads > loadsBefore;
+        var copied = false;
+        running.CopySnippet.Visibility = Visibility.Visible;
+        running.SnippetRow.Visibility = Visibility.Visible;
+        new ButtonAutomationPeer(running.CopySnippet).Invoke();
+        await desktop.WhenAsync(3);
+        copied = desktop.Requests.Count >= 3 && desktop.Requests[2] == ("copy", "agent-heavy run -- <command>");
+
+        closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        new ButtonAutomationPeer(inspector.DoneButton).Invoke();
+        await Task.WhenAny(closing.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        var closed = inspectorHost.Visibility == Visibility.Collapsed && !rows.Values.Any(r => r.IsSelected);
+        var returned = FocusIsIn(row);
+        var finishedOffers = rows.Values.Any(r => r.Job.List == JobList.Finished && r.Job.LogPath.Length > 0 && r.OpenLogVisible) || monitor.Latest!.Jobs.All(j => j.List != JobList.Finished || j.LogPath.Length == 0);
+        desktop.Requests.Clear();
+        Apply(monitor.Latest);
+        return new DetailProof(shown, selected, shown, rowsShown, link, output, output == "Sample output. A fixture run reads no log file.", opened, revealed, refreshed, copied, menuOk, closed, returned, finishedOffers);
+    }
+
+    private TaskCompletionSource? closing;
+
+    private static async Task Invoke(Button button, RecordingDesktop desktop, int requests)
+    {
+        new ButtonAutomationPeer(button).Invoke();
+        // The click is delivered through the dispatcher; the desktop says when it has the request.
+        await Task.WhenAny(desktop.WhenAsync(requests), Task.Delay(TimeSpan.FromSeconds(10)));
+    }
+
     /// <summary>Hides the window as closing it does, and says whether the elapsed timer stopped; then shows it and says whether it ran again.</summary>
     internal (bool StoppedWhenHidden, bool RunningWhenShown) ProveHiddenTimer(Action hide, Action show)
     {
@@ -558,7 +887,7 @@ internal sealed class QueuePage : UserControl
 
     private sealed class SectionView
     {
-        public SectionView(string title, string subtitle, string emptyTitle, string emptyMessage)
+        public SectionView(string title, string subtitle, string emptyTitle, string emptyMessage, string? snippet = null)
         {
             Root = Ui.Column(Ui.Space(2));
             var header = new Grid { ColumnSpacing = Ui.Space(2), Margin = new Thickness(0, Ui.Space(3), 0, 0) };
@@ -581,6 +910,16 @@ internal sealed class QueuePage : UserControl
             Empty = Ui.Column(Ui.Space(1));
             Empty.Children.Add(EmptyTitle);
             Empty.Children.Add(EmptyMessage);
+            // The command an agent runs, with Copy: shown only when nothing runs and nothing waits.
+            SnippetText = snippet ?? "";
+            SnippetRow = Ui.Row(Ui.Space(2));
+            SnippetRow.Visibility = Visibility.Collapsed;
+            var code = new TextBlock { Text = SnippetText, FontFamily = new FontFamily("Cascadia Mono, Consolas"), IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(code, "Command to run through the queue");
+            SnippetRow.Children.Add(new Border { Child = code, Padding = new Thickness(Ui.Space(3), Ui.Space(1), Ui.Space(3), Ui.Space(1)), CornerRadius = Ui.Radius("S"), Background = (Brush)Ui.Resources["ControlFillColorDefaultBrush"] });
+            CopySnippet = Ui.IconButton("\uE8C8", "Copy");
+            SnippetRow.Children.Add(CopySnippet);
+            if (snippet is not null) Empty.Children.Add(SnippetRow);
             Root.Children.Add(Empty);
 
             Rows = new JobListPanel { Orientation = Orientation.Vertical, Spacing = Ui.Space(2) };
@@ -596,6 +935,9 @@ internal sealed class QueuePage : UserControl
         public TextBlock EmptyTitle { get; }
         public TextBlock EmptyMessage { get; }
         public StackPanel Empty { get; }
+        public StackPanel SnippetRow { get; }
+        public Button CopySnippet { get; }
+        public string SnippetText { get; }
         public JobListPanel Rows { get; }
         public HyperlinkButton Fold { get; }
         public List<JobRowView> Items { get; } = [];
