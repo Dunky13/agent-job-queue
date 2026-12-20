@@ -36,8 +36,22 @@ function Suspend-NativeProcess([int]$ProcessId) {
   if ($status -ne 0) { throw "NtSuspendProcess of $ProcessId failed with status 0x$('{0:X}' -f $status)." }
 }
 function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
-function Children([int]$ProcessId) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId" | ForEach-Object { $_.ProcessId }) }
-function Alive([int[]]$Ids) { @($Ids | Where-Object { $_ -and (Get-Process -Id $_ -ErrorAction SilentlyContinue) }) }
+# A process is named by its id and its creation time together: an id is reused. Win32_Process reports the parent id the system
+# recorded, not a live parent, so csrss and winlogon (children of a session manager that has exited) are "children" of whichever
+# process later took that number. A child counts only if it was created no earlier than its parent.
+function Started([int]$ProcessId) { (Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction SilentlyContinue).CreationDate }
+function Children([int]$ProcessId) {
+  $created = Started $ProcessId
+  if (-not $created) { return @() }
+  @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ProcessId" | Where-Object { $_.CreationDate -ge $created } | ForEach-Object { [pscustomobject]@{ Id = [int]$_.ProcessId; Created = $_.CreationDate } })
+}
+# The processes, each an Id and a Created (or $null when only the id is known), that are still the same process now.
+function Alive($Processes) {
+  @($Processes | Where-Object {
+    $live = Get-Process -Id $_.Id -ErrorAction SilentlyContinue
+    $live -and ($null -eq $_.Created -or [math]::Abs(($live.StartTime - $_.Created).TotalSeconds) -lt 2)
+  })
+}
 
 # What a failure needs to be understood from the artifact: the helpers' own logs, the state tree, the status lines
 # supervise wrote and what the CLI says. Saved whether the scenario passed or not.
@@ -83,6 +97,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     $queue = $result.helpers.queue
     Assert-That ($null -ne $queue -and $queue.Phase -eq 'running' -and $queue.Pid -gt 0) "the queue helper is not running: $($queue | ConvertTo-Json -Compress)."
     $superviseId = [int]$result.superviseProcessId
+    $supervise = [pscustomobject]@{ Id = $superviseId; Created = (Started $superviseId) }
     Assert-That ((Get-CimInstance Win32_Process -Filter "ProcessId=$superviseId").ParentProcessId -eq $app.Id) 'supervise is not a child of the app.'
 
     if ($first) {
@@ -122,17 +137,17 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
       $quit = Get-Content -Raw "$report.quit" | ConvertFrom-Json
       Assert-That ($quit.Path -eq $ExpectedPath) "supervise ended '$($quit.Path)', expected '$ExpectedPath'."
       Assert-That ([int]$quit.Supervise -eq $superviseId) 'the quit recorded another supervise.'
-      $helperIds = @($quit.Helpers | ForEach-Object { [int]$_ })
+      $helperIds = @($quit.Helpers | ForEach-Object { [pscustomobject]@{ Id = [int]$_; Created = $null } })
       Assert-That ($helperIds.Count -ge 1) 'the quit recorded no helpers alive at that moment.'
     } else {
-      $helperIds = Children $superviseId
+      $helperIds = @(Children $superviseId)
       Assert-That ($helperIds.Count -ge 1) 'supervise has no helpers right before the kill.'
       Stop-Process -Id $app.Id -Force # TerminateProcess: no shutdown code runs
       $app.WaitForExit()
     }
-    $everyHelper = @($superviseId) + $helperIds
-    Wait-Until { -not (Alive $everyHelper) } 60 "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_).ProcessName + ' ' + $_ }) -join ', ')"
-    Write-Host "supervise $superviseId and helpers $($helperIds -join ', ') are gone."
+    $everyHelper = @($supervise) + $helperIds
+    Wait-Until { -not (Alive $everyHelper) } 60 "a helper survived the app: $((Alive $everyHelper | ForEach-Object { (Get-Process -Id $_.Id -ErrorAction SilentlyContinue).ProcessName + ' ' + $_.Id }) -join ', ')"
+    Write-Host "supervise $superviseId and helpers $(($helperIds | ForEach-Object { $_.Id }) -join ', ') are gone."
     Assert-That ([bool](Get-Process -Id $ping[0].Id -ErrorAction SilentlyContinue)) 'the queue job ended with the app.'
     Write-Host "the queue job (ping $($ping[0].Id)) is still running."
   } finally {
