@@ -18,6 +18,10 @@ public partial class App : Application, IDisposable
     private HelperSupervisor? supervisor;
     private bool disposed;
     private bool monitorStarted;
+    // Before every start attempt, a helper a killed installer left renamed is put back, and the first time the old images
+    // that remain are deleted, all under the installer's mutex; the supervisor says why a helper could not be put back and
+    // tries again at its own pace (ADR 0015).
+    private readonly ImageKeeper images = new(AppContext.BaseDirectory);
 
     public App()
     {
@@ -75,11 +79,8 @@ public partial class App : Application, IDisposable
         if (options.StatusFixture is null && options.StartupFixture is null)
         {
             window.ShowOverflowHintOnce();
-            // The old images the installer renamed go once nothing runs them (ADR 0015); a running one stays for later, and
-            // none goes while an installer runs, whose rollback renames them back.
-            _ = Task.Run(() => InstallerLock.Run(() => OldImages.Clean(AppContext.BaseDirectory)), CancellationToken.None);
             // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
-            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner());
+            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: images.Prepare);
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
             Fault.Run(() => supervisor.StartAsync());
         }

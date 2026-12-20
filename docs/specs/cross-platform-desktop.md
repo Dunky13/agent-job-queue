@@ -131,7 +131,7 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Resource monitor | done (Mach and libproc) | planned | planned (`/proc`, PSI) | |
 | Ownership and census | done | planned (PID plus creation time, named Job Objects) | planned (`/proc` identity) | |
 | Remote networking (LAN addresses, certificates) | done | planned | planned | |
-| Packaging | done (DMG, ZIP) | planned (per-user installer, rename before copy) | planned (deb, rpm, AUR) | |
+| Packaging | done (DMG, ZIP) | planned (the per-user installer, rename before copy and the winget manifest are built and run in CI, WP12; the signature waits for the certificate, so the cell stays open) | planned (deb, rpm, AUR) | Windows: `windows/installer/AgentQueue.iss`, `windows-installer` and `windows-winget` jobs, [signing and winget steps](../windows-signing.md) |
 | Screenshots, light and dark | done | planned | planned | |
 
 ### 4.1 Linux scaffold (WP9)

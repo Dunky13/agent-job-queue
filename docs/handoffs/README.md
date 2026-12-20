@@ -107,3 +107,4 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP11: Linux packaging](wp11-linux-packaging.md)
 - [WP9: Linux app scaffold](wp9-linux-app-scaffold.md)
 - [WP8 supervisor follow-up](wp8-supervisor.md)
+- [WP12: Windows packaging](wp12-windows-packaging.md)

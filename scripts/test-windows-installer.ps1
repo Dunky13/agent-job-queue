@@ -1,0 +1,286 @@
+<#
+.SYNOPSIS
+  Acceptance for the per-user installer (WP12, ADR 0015) on a Windows runner.
+.DESCRIPTION
+  Builds an older installer (1.0.0, build 1), a newer one (2.0.0, build 2) and one with the real app (3.0.0, build 3),
+  then runs the cases the spec lists, each against the installed files:
+    standard user    install, update and uninstall in a process without administrator rights (internal/wintest)
+    running job      an update over a running `agent-heavy run` leaves it running and the new file at the same path;
+                     the real app removes the renamed images at its next launch; uninstall leaves none
+    scanner          a program holding an executable without FILE_SHARE_DELETE aborts the install, names restored
+    aborted update   a failure after the renames leaves a working agent-heavy.exe
+    waits            an update waits for the app's process id, and gives up without changes when it does not exit
+    killed installer an install after one that died between its renames and its copy restores the helpers first
+  Every wait is on a condition with a deadline; nothing sleeps for a guessed time.
+#>
+param(
+  [Parameter(Mandatory)][string]$Output
+)
+$ErrorActionPreference = 'Stop'
+$here = $PSScriptRoot
+New-Item -ItemType Directory -Force -Path $Output | Out-Null
+$Output = (Resolve-Path $Output).Path
+$state = Join-Path $Output 'state'
+$logs = Join-Path $Output 'logs'
+New-Item -ItemType Directory -Force -Path $state, $logs | Out-Null
+$installDir = Join-Path $env:LOCALAPPDATA 'Programs\Agent Queue'
+$heavy = Join-Path $installDir 'agent-heavy.exe'
+
+# The queue the cases start is private to this run.
+$env:AGENT_HEAVY_STATE = Join-Path $state 'queue'
+$env:AGENT_HEAVY_CONFIG = Join-Path $state 'config.yml'
+$env:AGENT_HEAVY_LEGACY_SLOT = Join-Path $state 'slot'
+
+function Assert-That($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+
+function Wait-Until([scriptblock]$Condition, [int]$Seconds, [string]$What) {
+  $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+  while (-not (& $Condition)) {
+    if ([DateTime]::UtcNow -gt $deadline) { throw "Timed out after $Seconds s waiting for $What." }
+    Start-Sleep -Milliseconds 100 # polling a condition with a deadline, not waiting for a guessed time
+  }
+}
+
+function Build-Of([string]$Directory) { (& (Join-Path $Directory 'agent-heavy.exe') version --build).Trim() }
+function Old-Images([string]$Directory) { @(Get-ChildItem -Path $Directory -Filter '*.old-*.exe' -ErrorAction SilentlyContinue) }
+
+# Runs an installer or uninstaller to its end and returns its exit code. A run that does not end is killed and fails the case.
+function Invoke-Setup([string]$Path, [string[]]$Arguments, [string]$Log, [int]$Seconds = 240) {
+  $all = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$Log") + $Arguments
+  $process = Start-Process -FilePath $Path -ArgumentList $all -PassThru -WindowStyle Hidden -WorkingDirectory $Output
+  if (-not $process.WaitForExit($Seconds * 1000)) {
+    Stop-Process -Id $process.Id -Force
+    throw "$Path did not finish in $Seconds s. Log: $(Get-Content -Raw $Log -ErrorAction SilentlyContinue)"
+  }
+  return $process.ExitCode
+}
+
+function Show-Log([string]$Log) { if (Test-Path $Log) { Write-Host "--- $Log"; Get-Content $Log | Select-Object -Last 40 | ForEach-Object { Write-Host $_ } } }
+
+function Uninstall([string]$Directory, [string]$Log) {
+  $remover = Join-Path $Directory 'unins000.exe'
+  Assert-That (Test-Path $remover) "There is no uninstaller in $Directory."
+  $code = Invoke-Setup $remover @() $Log
+  Assert-That ($code -eq 0) "The uninstaller exited with $code."
+  Wait-Until { -not (Test-Path (Join-Path $Directory 'unins000.exe')) } 60 'the uninstaller to remove itself'
+  Assert-That ((Old-Images $Directory).Count -eq 0) "Uninstall left renamed images: $((Old-Images $Directory).Name -join ', ')"
+}
+
+# --- Build the three installers. -------------------------------------------------------------------------------------
+$installers = @{}
+foreach ($case in @(@{ Version = '1.0.0'; Build = 1; Stub = $true }, @{ Version = '2.0.0'; Build = 2; Stub = $true }, @{ Version = '3.0.0'; Build = 3; Stub = $false })) {
+  $payload = Join-Path $Output "payload-$($case.Build)"
+  & (Join-Path $here 'build-windows-payload.ps1') -Output $payload -Build $case.Build -StubApp:$case.Stub
+  $lines = & (Join-Path $here 'build-windows-installer.ps1') -Payload $payload -Version $case.Version -Output $Output -Sign
+  $installers[$case.Build] = ($lines | Select-Object -Last 1)
+  Assert-That (Test-Path $installers[$case.Build]) "No installer for build $($case.Build)."
+  Remove-Item -Recurse -Force $payload
+}
+Write-Host "Installers: $($installers.Values -join ', ')"
+
+# --- 0. The signing path, with a throwaway certificate. -------------------------------------------------------------------
+# No real certificate exists, so the path that signs would otherwise never run before the first release. This signs for
+# real with a self-signed code-signing certificate that chains to no trusted root: sign-windows.ps1, signtool and ISCC's
+# SignTool hook all run, and the signer of every file is checked (not "Valid", which such a certificate cannot be).
+Write-Host '=== signing path'
+$certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Agent Queue Test' -CertStoreLocation Cert:\CurrentUser\My
+$env:WINDOWS_SIGNING_THUMBPRINT = $certificate.Thumbprint
+$env:WINDOWS_SIGNING_TEST_UNTRUSTED = 'true'
+function Assert-SignedByTest([string]$File) {
+  $signature = Get-AuthenticodeSignature $File
+  Assert-That ($signature.SignerCertificate -and $signature.SignerCertificate.Thumbprint -eq $certificate.Thumbprint) "$File is not signed with the test certificate (status $($signature.Status))."
+}
+try {
+  $signPayload = Join-Path $Output 'payload-sign'
+  & (Join-Path $here 'build-windows-payload.ps1') -Output $signPayload -Build 1 -StubApp
+  # A program of ours and a runtime file Microsoft already signed: only the first is signed.
+  Copy-Item (Join-Path $signPayload 'agent-heavy.exe') (Join-Path $signPayload 'AgentQueue.dll')
+  Copy-Item (Join-Path $env:SystemRoot 'System32\kernel32.dll') (Join-Path $signPayload 'kernel32.dll')
+  & (Join-Path $here 'sign-windows.ps1') -Directory $signPayload
+  foreach ($name in 'AgentQueue.exe', 'AgentQueue.dll', 'agent-heavy.exe', 'agent-remote.exe') { Assert-SignedByTest (Join-Path $signPayload $name) }
+  $microsoft = Get-AuthenticodeSignature (Join-Path $signPayload 'kernel32.dll')
+  Assert-That ($microsoft.Status -eq 'Valid' -and $microsoft.SignerCertificate.Thumbprint -ne $certificate.Thumbprint) 'A runtime file Microsoft signed was signed again.'
+
+  $signedSetup = (& (Join-Path $here 'build-windows-installer.ps1') -Payload $signPayload -Version '9.0.0' -Output $Output -Suffix '-hooked' -Sign | Select-Object -Last 1)
+  Assert-That ($signedSetup -like '*Agent-Queue-Setup-9.0.0-x64-hooked.exe') "The signed build is named $signedSetup."
+  Assert-SignedByTest $signedSetup
+  # The uninstaller the installer embeds is signed too: install it, look, uninstall it.
+  Assert-That ((Invoke-Setup $signedSetup @() (Join-Path $logs 'signed-install.log')) -eq 0) 'The signed installer failed.'
+  foreach ($name in 'unins000.exe', 'AgentQueue.exe', 'AgentQueue.dll', 'agent-heavy.exe', 'agent-remote.exe') { Assert-SignedByTest (Join-Path $installDir $name) }
+  Uninstall $installDir (Join-Path $logs 'signed-uninstall.log')
+  Write-Host 'The installer, its uninstaller, the helpers, AgentQueue.dll and the app carry the signer; a Microsoft-signed file was left alone.'
+} finally {
+  Remove-Item Env:WINDOWS_SIGNING_THUMBPRINT, Env:WINDOWS_SIGNING_TEST_UNTRUSTED -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path 'Cert:\CurrentUser\My' $certificate.Thumbprint) -DeleteKey -ErrorAction SilentlyContinue
+}
+# Without a certificate the same build is unsigned and wires nothing in.
+$plain = (& (Join-Path $here 'build-windows-installer.ps1') -Payload $signPayload -Version '9.0.1' -Output $Output -Suffix '-unsigned' -Sign | Select-Object -Last 1)
+Assert-That ($plain -like '*Agent-Queue-Setup-9.0.1-x64-unsigned.exe') "The unsigned build is named $plain."
+Assert-That ((Get-AuthenticodeSignature $plain).Status -eq 'NotSigned') 'The build made without a certificate carries a signature.'
+Remove-Item -Recurse -Force $signPayload
+
+# --- 1. A standard user installs, updates and uninstalls. -------------------------------------------------------------
+# The Go test starts the installers in a process whose token is the runner's own with the Administrators group deny-only
+# and every privilege removed (internal/wintest), which is what a standard user's process holds.
+Write-Host '=== standard user'
+$env:AGENT_QUEUE_INSTALLER_1 = $installers[1]
+$env:AGENT_QUEUE_INSTALLER_2 = $installers[2]
+$env:AGENT_QUEUE_INSTALLER_LOGS = $logs
+Push-Location (Join-Path $here '..')
+try {
+  go test -p 2 -count=1 -v -run '^TestInstallerAsAStandardUser$' ./internal/wintest
+  if ($LASTEXITCODE -ne 0) { throw "The standard-user install failed (go test exited with $LASTEXITCODE)." }
+} finally {
+  Pop-Location
+  Remove-Item Env:AGENT_QUEUE_INSTALLER_1, Env:AGENT_QUEUE_INSTALLER_2, Env:AGENT_QUEUE_INSTALLER_LOGS
+}
+Write-Host 'A process without administrator rights installed, updated and uninstalled.'
+
+# --- 2. An update over a running `agent-heavy run`. ------------------------------------------------------------------
+Write-Host '=== running job'
+# The user's PATH has neighbours the installer must leave alone, on the way in and out.
+$originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$neighbours = 'C:\aq-before-one;C:\aq-before-two'
+[Environment]::SetEnvironmentVariable('Path', $neighbours, 'User')
+try {
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'job-1.log')) -eq 0) 'The first install failed.'
+Assert-That ((Build-Of $installDir) -eq '1') 'The installed build is not 1.'
+Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbours;$installDir") 'The install did not append its directory to the user PATH and nothing else.'
+$daemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
+Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
+$client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
+Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job to start'
+Wait-Until { Get-Process ping -ErrorAction SilentlyContinue } 60 'the queue job command'
+$ping = @(Get-Process ping)
+
+$code = Invoke-Setup $installers[3] @() (Join-Path $logs 'job-3.log')
+Show-Log (Join-Path $logs 'job-3.log')
+Assert-That ($code -eq 0) "The update over a running job exited with $code."
+Assert-That ((Build-Of $installDir) -eq '3') 'The new agent-heavy.exe is not at the same path.'
+Assert-That ((Old-Images $installDir | Where-Object { $_.Name -like 'agent-heavy.old-*' }).Count -eq 1) 'The running agent-heavy.exe was not renamed.'
+Assert-That (-not $client.HasExited) 'The agent-heavy run died with the update.'
+Assert-That (-not $daemon.HasExited) 'The daemon died with the update.'
+Assert-That (@($ping | Where-Object { -not $_.HasExited }).Count -ge 1) 'The queue job command died with the update.'
+$status = & $heavy status --json | ConvertFrom-Json
+Assert-That (@($status.jobs | Where-Object { $_.list -eq 'running' }).Count -ge 1) 'The new agent-heavy.exe does not see the running job.'
+Write-Host 'The job kept running and the new file sits at the same path.'
+
+# Nothing deletes a running image; once the processes end, the real app removes the renamed images at its next launch.
+$old = Old-Images $installDir
+foreach ($process in $ping + @($client, $daemon)) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+Wait-Until { -not (Get-Process -Id $daemon.Id -ErrorAction SilentlyContinue) -and -not (Get-Process -Id $client.Id -ErrorAction SilentlyContinue) } 60 'the old processes to end'
+$app = Start-Process -FilePath (Join-Path $installDir 'AgentQueue.exe') -PassThru
+try {
+  Wait-Until { (Old-Images $installDir).Count -eq 0 } 120 "the app to remove $($old.Name -join ', ') at launch"
+  Write-Host 'The app removed the renamed images at launch.'
+} finally {
+  if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+}
+# Whatever the app started from the install directory ends with it (its kill-on-close Job Object); a straggler is named.
+function Installed-Processes { @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -like "$installDir*" }) }
+try {
+  Wait-Until { Installed-Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; (Installed-Processes).Count -eq 0 } 60 'the installed programs to end'
+} catch {
+  Write-Host "still running: $((Installed-Processes | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }) -join '; ')"
+  throw
+}
+Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
+Assert-That (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $installDir) 'Uninstall left the install directory on PATH.'
+Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $neighbours) 'Uninstall changed the PATH entries that were not its own.'
+} finally {
+  [Environment]::SetEnvironmentVariable('Path', $originalPath, 'User') # also when a check above failed
+}
+
+# --- 3. A scanner holds an executable without FILE_SHARE_DELETE. ------------------------------------------------------
+Write-Host '=== scanner'
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'scan-1.log')) -eq 0) 'The first install failed.'
+$scanner = [System.IO.File]::Open((Join-Path $installDir 'agent-remote.exe'), 'Open', 'Read', 'Read') # no FILE_SHARE_DELETE
+try {
+  $code = Invoke-Setup $installers[2] @() (Join-Path $logs 'scan-2.log')
+  Show-Log (Join-Path $logs 'scan-2.log')
+  Assert-That ($code -ne 0) 'The install succeeded although a scanner held agent-remote.exe.'
+  foreach ($name in 'agent-heavy.exe', 'agent-remote.exe') { Assert-That (Test-Path (Join-Path $installDir $name)) "$name is missing after the aborted install." }
+  Assert-That ((Old-Images $installDir).Count -eq 0) "The aborted install left renamed images: $((Old-Images $installDir).Name -join ', ')"
+  Assert-That ((Build-Of $installDir) -eq '1') 'The aborted install changed agent-heavy.exe.'
+} finally {
+  $scanner.Dispose()
+}
+Assert-That ((Invoke-Setup $installers[2] @() (Join-Path $logs 'scan-3.log')) -eq 0) 'The install after the scanner let go failed.'
+Assert-That ((Build-Of $installDir) -eq '2') 'The retried install did not update.'
+Uninstall $installDir (Join-Path $logs 'scan-uninstall.log')
+Write-Host 'A scanner aborted the install and every original name was restored.'
+
+# --- 4. An update that fails after the renames leaves a working agent-heavy.exe. ----------------------------------------
+Write-Host '=== aborted update'
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'abort-1.log')) -eq 0) 'The first install failed.'
+# The app's own file is not renamed, so a hold on it makes the copy fail after both helpers were renamed.
+$holder = [System.IO.File]::Open((Join-Path $installDir 'AgentQueue.exe'), 'Open', 'Read', 'None')
+try {
+  $code = Invoke-Setup $installers[2] @() (Join-Path $logs 'abort-2.log')
+  Show-Log (Join-Path $logs 'abort-2.log')
+  Assert-That ($code -ne 0) 'The update succeeded although it could not replace AgentQueue.exe.'
+  Assert-That (Select-String -Path (Join-Path $logs 'abort-2.log') -Pattern 'Renamed .*agent-heavy' -Quiet) 'The failure came before the helpers were renamed, so the rollback was not exercised.'
+  foreach ($name in 'agent-heavy.exe', 'agent-remote.exe') { Assert-That (Test-Path (Join-Path $installDir $name)) "$name is missing after the aborted update." }
+  Assert-That ((Old-Images $installDir).Count -eq 0) "The aborted update left renamed images: $((Old-Images $installDir).Name -join ', ')"
+  Assert-That ((Build-Of $installDir) -eq '1') 'agent-heavy.exe does not work, or is not the original, after the aborted update.'
+} finally {
+  $holder.Dispose()
+}
+Uninstall $installDir (Join-Path $logs 'abort-uninstall.log')
+Write-Host 'The aborted update left a working agent-heavy.exe.'
+
+# --- 5. An update waits for the app to exit, and gives up without changes when it does not. ----------------------------
+Write-Host '=== waits'
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'wait-1.log')) -eq 0) 'The first install failed.'
+$signal = Join-Path $Output 'app-exited'
+$stand = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-Command', "while (-not (Test-Path '$signal')) { Start-Sleep -Milliseconds 50 }") -PassThru -WindowStyle Hidden
+$log = Join-Path $logs 'wait-2.log'
+$setup = Start-Process -FilePath $installers[2] -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NoLaunch', "/LOG=$log", "/WaitForPid=$($stand.Id)") -PassThru -WindowStyle Hidden
+Wait-Until { (Test-Path $log) -and (Select-String -Path $log -Pattern 'Waiting up to' -Quiet -ErrorAction SilentlyContinue) } 60 'the installer to say it waits'
+Assert-That (-not $setup.HasExited) 'The installer did not wait for the app.'
+Assert-That ((Build-Of $installDir) -eq '1' -and (Old-Images $installDir).Count -eq 0) 'The installer changed files while the app was still running.'
+New-Item -ItemType File -Path $signal | Out-Null
+Assert-That ($setup.WaitForExit(240000)) 'The installer did not continue once the app exited.'
+Assert-That ($setup.ExitCode -eq 0) "The update after the wait exited with $($setup.ExitCode)."
+Assert-That ((Build-Of $installDir) -eq '2') 'The update after the wait did not install.'
+Uninstall $installDir (Join-Path $logs 'wait-uninstall.log')
+
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'wait-3.log')) -eq 0) 'The reinstall failed.'
+$stubborn = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-Command', 'while ($true) { Start-Sleep -Milliseconds 200 }') -PassThru -WindowStyle Hidden
+try {
+  $code = Invoke-Setup $installers[2] @("/WaitForPid=$($stubborn.Id)", '/WaitSeconds=2') (Join-Path $logs 'wait-4.log')
+  Show-Log (Join-Path $logs 'wait-4.log')
+  Assert-That ($code -ne 0) 'The installer went on although the app did not exit.'
+  Assert-That ((Build-Of $installDir) -eq '1' -and (Old-Images $installDir).Count -eq 0) 'A timed out wait changed files.'
+} finally {
+  Stop-Process -Id $stubborn.Id -Force -ErrorAction SilentlyContinue
+}
+# A /WaitSeconds that is not a whole number from 0 to 86400 is refused before anything changes.
+foreach ($bad in 'abc', '-1', '86401', '99999999999') {
+  $code = Invoke-Setup $installers[2] @("/WaitForPid=$($PID)", "/WaitSeconds=$bad") (Join-Path $logs "wait-bad-$bad.log")
+  Assert-That ($code -ne 0) "The installer accepted /WaitSeconds=$bad."
+  Assert-That ((Build-Of $installDir) -eq '1' -and (Old-Images $installDir).Count -eq 0) "/WaitSeconds=$bad changed files."
+  $refusal = Get-Content -Raw (Join-Path $logs "wait-bad-$bad.log")
+  Assert-That ($refusal -match '/WaitSeconds must be a whole number' -and $refusal -notmatch 'Waiting up to') "/WaitSeconds=$bad was not refused for its value (a wait that timed out would also exit non-zero)."
+}
+Uninstall $installDir (Join-Path $logs 'wait-uninstall-2.log')
+Write-Host 'The update waited for the app, and left everything alone when it did not exit.'
+# --- 6. An installer killed between its renames and its copy leaves no current helper; the next install restores them. ---
+Write-Host '=== killed installer'
+Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'killed-1.log')) -eq 0) 'The first install failed.'
+# What a killed installer leaves behind: both helpers renamed, nothing copied, no code run to put them back. An older
+# image from an earlier update is there too, and only the newest one may come back.
+foreach ($name in 'agent-heavy', 'agent-remote') {
+  Rename-Item (Join-Path $installDir "$name.exe") "$name.old-20261219000000$(if ($name -eq 'agent-heavy') { '00001' } else { '00002' }).exe"
+}
+Set-Content -Path (Join-Path $installDir 'agent-heavy.old-2026121800000000009.exe') -Value 'an older build'
+Assert-That (-not (Test-Path $heavy)) 'The simulated kill left agent-heavy.exe in place.'
+$log = Join-Path $logs 'killed-2.log'
+Assert-That ((Invoke-Setup $installers[2] @() $log) -eq 0) 'The install after a killed one failed.'
+Assert-That (Select-String -Path $log -Pattern 'Restored .*agent-heavy\.exe from agent-heavy\.old-2026121900000000001\.exe' -Quiet) 'The installer did not restore the newest renamed agent-heavy.exe.'
+Assert-That ((Build-Of $installDir) -eq '2') 'The install after a killed one did not update.'
+Assert-That ((Old-Images $installDir).Count -eq 3) "The update left $((Old-Images $installDir).Count) renamed images, expected 3 (two renamed now, the older leftover)."
+Uninstall $installDir (Join-Path $logs 'killed-uninstall.log')
+Write-Host 'The install after a killed one restored the helpers first.'
+Write-Host 'Installer acceptance passed.'
+exit 0

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +177,59 @@ func TestWindowsSuperviseRunsTheHelpersAndStopsOnCommand(t *testing.T) {
 		t.Fatal("supervise did not exit")
 	}
 	winUntil(t, 20*time.Second, "the daemon to be gone", func() bool { return !pidRunning(queue.PID) && daemonLockFree(q.gate) })
+}
+
+// buildAgentHeavy builds the real program with a build number linked in, as the release pipeline does.
+func buildAgentHeavy(t *testing.T, path string, build int) {
+	t.Helper()
+	cmd := exec.Command("go", "build", "-p", "2", "-trimpath", "-ldflags", "-X github.com/Dunky13/agent-job-queue/internal/buildinfo.build="+strconv.Itoa(build), "-o", path, "./cmd/agent-heavy")
+	cmd.Dir = filepath.Join("..", "..")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building build %d: %v\n%s", build, err, out)
+	}
+}
+
+// Acceptance (spec WP6b and WP12): a daemon of build N still running from the image the installer renamed is adopted by
+// the new app's supervise of build N+1, never duplicated, whatever the difference in builds.
+func TestWindowsSuperviseAdoptsADaemonRunningFromARenamedImage(t *testing.T) {
+	q := newWinQueue(t, false)
+	directory := filepath.Join(q.root, "install")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	heavy := filepath.Join(directory, "agent-heavy.exe")
+	buildAgentHeavy(t, heavy, 1)
+	old := q.startDaemon(heavy)
+	// The installer's step: rename the running image, then write the new build under the original name.
+	renamed := filepath.Join(directory, "agent-heavy.old-5d41402a.exe")
+	if err := os.Rename(heavy, renamed); err != nil {
+		t.Fatalf("the running daemon's image was not renamable: %v", err)
+	}
+	buildAgentHeavy(t, heavy, 2)
+	if executable, err := installProcessExecutable(old.pid); err != nil || !samePath(executable, renamed) {
+		t.Fatalf("the old daemon runs %q, %v; want %q", executable, err, renamed)
+	}
+	for path, want := range map[string]string{renamed: "1", heavy: "2"} {
+		if out, err := exec.Command(path, "version", "--build").Output(); err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("%s is build %q, %v; want %s", path, out, err, want)
+		}
+	}
+	q.exe = heavy // the new app's supervise runs the new image
+	s := q.supervise()
+	s.until(helperPhase(helperQueue, phaseAdopted), "adoption of the old daemon")
+	s.until(func(l superviseLine) bool { return l.Type == "startup" && l.State == "ready" }, "the ready state")
+	for _, line := range s.history {
+		if line.Helper == helperQueue && line.Phase == phaseRunning {
+			t.Fatalf("a second daemon was started beside the exiting one: %+v", line)
+		}
+	}
+	report, err := q.gate.QueueControl("build", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := integer(report["pid"]); got != old.pid || !pidRunning(old.pid) {
+		t.Fatalf("the answering daemon is %d, not the old one %d", got, old.pid)
+	}
 }
 
 // Acceptance: killing the app makes every helper exit while queue jobs keep running.
