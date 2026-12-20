@@ -79,6 +79,19 @@ fn main() {
     shell.window.present();
     // The buttons' words or icons follow the window's width; these checks are about the words, so they are fixed.
     shell.pin_compact(Some(false));
+    // The first layout applies the narrow breakpoint (the window is under 1100 sp wide). Wait for that state, so a focus
+    // restore it may start is over before any check moves focus on purpose.
+    for _ in 0..240 {
+        if shell.inspector_collapsed() && !shell.restoring_focus() {
+            break;
+        }
+        frames(&shell.window, 1);
+    }
+    assert!(
+        shell.inspector_collapsed() && !shell.restoring_focus(),
+        "the first layout did not settle: {}",
+        shell.focus_diagnostics()
+    );
     shell.render(parse_status(&fixture()).expect("fixture parses"));
 
     // 1. All nine pages in order, and the Settings heading.

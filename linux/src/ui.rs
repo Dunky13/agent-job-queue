@@ -105,6 +105,8 @@ pub struct Shell {
     restore_target: glib::WeakRef<gtk::Widget>,
     /// A layout change moved focus and it is being put back (see `restore_focus_after_paint`).
     restore_pending: Cell<bool>,
+    /// The `collapsed` value last seen, so only a real change starts a focus restore.
+    collapsed_seen: Cell<bool>,
     /// The person pressed a key or a button while focus was being put back: it stops, and takes nothing back.
     restore_cancelled: Cell<bool>,
     /// The window itself is hiding the inspector (the page is not Queue), which is not the person closing it.
@@ -434,6 +436,7 @@ impl Shell {
             inspector,
             restore_target: glib::WeakRef::new(),
             restore_pending: Cell::new(false),
+            collapsed_seen: Cell::new(false),
             restore_cancelled: Cell::new(false),
             hiding_inspector: Cell::new(false),
             restore_handlers: Cell::new(0),
@@ -457,8 +460,12 @@ impl Shell {
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
         let weak = Rc::downgrade(&shell);
-        shell.inspector.connect_collapsed_notify(move |_| {
+        shell.inspector.connect_collapsed_notify(move |split| {
             if let Some(shell) = weak.upgrade() {
+                // A notify that repeats the value (a late first layout) changes nothing and starts nothing.
+                if shell.collapsed_seen.replace(split.is_collapsed()) == split.is_collapsed() {
+                    return;
+                }
                 // This runs while the layout changes, before GTK's own focus move at after-paint, so focus is still where
                 // the person left it, on a row, a button, the sidebar or the inspector. That widget is what is given back.
                 let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
@@ -859,6 +866,9 @@ impl Shell {
         self.update_empties(&snapshot);
         self.apply_fold_for(&snapshot);
         self.apply_sensitivity();
+        if moved_focus.is_some() || neighbour.is_some() {
+            self.cancel_restore();
+        }
         if let Some((id, widget)) = moved_focus {
             if !(widget.is_visible() && widget.grab_focus()) {
                 if let Some(row) = self.rows.borrow().get(&id) {
@@ -993,6 +1003,7 @@ impl Shell {
         self.fold.set_visible(count > WAITING_PREVIEW);
         // A row pushed behind the fold while it held focus hands focus to the fold's button, so it is not lost.
         if lost_focus {
+            self.cancel_restore();
             self.fold.grab_focus();
         }
         self.fold.set_label(&if all {
@@ -1106,38 +1117,25 @@ impl Shell {
         let weak = Rc::downgrade(self);
         let id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
         let (steady, tries) = (Cell::new(0_u32), Cell::new(0_u32));
-        // Where focus went the first time it was not on the widget being given back: that is GTK's own move. Focus that
-        // later goes anywhere else was moved by someone else (the person, or the app's own code), and is left alone.
-        let deviated = Cell::new(false);
-        let fallback: RefCell<Option<glib::WeakRef<gtk::Widget>>> = RefCell::default();
         let own = id.clone();
         let handler = clock.connect_after_paint(move |clock| {
             let Some(shell) = weak.upgrade() else {
                 return;
             };
             tries.set(tries.get() + 1);
+            // While this runs every change of focus is the toolkit's (GTK's fallback, libadwaita's panes taking it); a
+            // person can only move it by input, which cancels this, and the app's own moves cancel it before they act.
             let target = shell
                 .restore_target
                 .upgrade()
                 .filter(|_| !shell.restore_cancelled.get());
             let current = gtk::prelude::GtkWindowExt::focus(&shell.window);
-            match (target, current) {
-                (Some(target), current) if current.as_ref() != Some(&target) => {
-                    let gtks_move = if deviated.replace(true) {
-                        // A later change is GTK's again only if it lands where its first one did, or on nothing.
-                        current.is_none()
-                            || fallback.borrow().as_ref().and_then(|w| w.upgrade()) == current
-                    } else {
-                        *fallback.borrow_mut() = current.as_ref().map(|w| w.downgrade());
-                        true
-                    };
-                    if gtks_move && target.is_mapped() {
-                        // A widget that cannot take focus now (the page behind an overlay inspector is not focusable,
-                        // adw-overlay-split-view.c lines 329-330) is given up on, not retried.
-                        steady.set(if target.grab_focus() { 0 } else { 2 });
-                    } else {
-                        steady.set(2);
-                    }
+            match target {
+                Some(target) if current.as_ref() != Some(&target) => {
+                    // A widget that cannot take focus now (the page behind an overlay inspector is not focusable,
+                    // adw-overlay-split-view.c lines 329-330) is given up on, not retried; one not yet on screen is waited for.
+                    let given_up = target.is_mapped() && !target.grab_focus();
+                    steady.set(if given_up { 2 } else { 0 });
                 }
                 _ => steady.set(steady.get() + 1),
             }
@@ -1167,6 +1165,8 @@ impl Shell {
 
     /// Shows the job's detail in the inspector.
     pub fn open_detail(&self, id: i64) {
+        // The app moves focus on purpose below: a restore in progress must not take it back.
+        self.cancel_restore();
         self.selected.set(Some(id));
         if let Some(job) = self
             .last
@@ -1186,6 +1186,7 @@ impl Shell {
 
     /// Done: the inspector closes and focus goes back to the row that opened it.
     pub fn close_detail(&self) {
+        self.cancel_restore();
         let id = self.selected.take();
         self.inspector.set_show_sidebar(false);
         self.window.set_default_widget(None::<&gtk::Widget>);
