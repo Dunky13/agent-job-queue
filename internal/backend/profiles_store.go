@@ -151,11 +151,27 @@ func (s *ProfileStore) checkFiles() error {
 		if e != nil {
 			return fmt.Errorf("Resource history is missing")
 		}
-		if !info.Mode().IsRegular() || !ownedByCurrentUser(info) || info.Mode().Perm()&0077 != 0 || linkCount(info) != 1 {
-			return fmt.Errorf("Unsafe resource history file")
+		if reason := unsafeHistoryFile(info); reason != "" {
+			// Which file and which property, because the check races the other processes' own journal files.
+			return fmt.Errorf("Unsafe resource history file: %s %s", filepath.Base(s.path+suffix), reason)
 		}
 	}
 	return nil
+}
+
+// unsafeHistoryFile names the first property that makes a history file unsafe, or "" when it is safe.
+func unsafeHistoryFile(info os.FileInfo) string {
+	switch {
+	case !info.Mode().IsRegular():
+		return fmt.Sprintf("is not a regular file (mode %v)", info.Mode())
+	case !ownedByCurrentUser(info):
+		return "is not owned by the current user"
+	case info.Mode().Perm()&0077 != 0:
+		return fmt.Sprintf("is open to others (mode %v)", info.Mode().Perm())
+	case linkCount(info) != 1:
+		return fmt.Sprintf("has %d links", linkCount(info))
+	}
+	return ""
 }
 func (s *ProfileStore) connection(write bool, fn func(profileSQL) error) error {
 	if write && s.readonly {
