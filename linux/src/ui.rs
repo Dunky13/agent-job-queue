@@ -97,6 +97,8 @@ pub struct Shell {
     show_all_waiting: Cell<bool>,
     /// The page is narrow: the rows' buttons show icons, not words.
     compact: Cell<bool>,
+    /// A test fixes the buttons' look whatever the window's width.
+    compact_pin: Cell<Option<bool>>,
     queue_box: gtk::Box,
     /// The selected job's detail, in the window's inspector.
     inspector: adw::OverlaySplitView,
@@ -394,6 +396,7 @@ impl Shell {
             fold,
             show_all_waiting: Cell::new(false),
             compact: Cell::new(false),
+            compact_pin: Cell::new(None),
             queue_box: queue_box.clone(),
             inspector,
             inspector_focus: glib::WeakRef::new(),
@@ -469,7 +472,11 @@ impl Shell {
                 let width = widget.width();
                 // Before the page is laid out its width is 0: no decision yet.
                 if width > 0 {
-                    shell.set_compact(width < LABELLED_ACTIONS_WIDTH);
+                    let compact = shell
+                        .compact_pin
+                        .get()
+                        .unwrap_or(width < LABELLED_ACTIONS_WIDTH);
+                    shell.set_compact(compact);
                 }
                 glib::ControlFlow::Continue
             } else {
@@ -545,8 +552,7 @@ impl Shell {
                     .parse()
                     .expect("a job row is named by its id");
                 let row = &rows[&id];
-                let mut buttons = Vec::new();
-                visible_buttons(widget.upcast_ref(), &mut buttons);
+                let buttons = row.button_labels();
                 report.push(RowReport {
                     id,
                     title: row.title_text(),
@@ -918,6 +924,15 @@ impl Shell {
             } else {
                 row.row.remove_css_class("aq-selected");
             }
+        }
+    }
+
+    /// Fixes the buttons' look (icons or words) whatever the width, or lets the width decide again; for the tests.
+    #[doc(hidden)]
+    pub fn pin_compact(&self, pin: Option<bool>) {
+        self.compact_pin.set(pin);
+        if let Some(compact) = pin {
+            self.set_compact(compact);
         }
     }
 
@@ -1470,20 +1485,6 @@ fn build_empty(me: &Rc<RefCell<std::rc::Weak<Shell>>>) -> Empty {
         title,
         message,
         snippet,
-    }
-}
-
-/// The visible labelled buttons under `widget`, in widget order.
-fn visible_buttons(widget: &gtk::Widget, out: &mut Vec<String>) {
-    if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-        if let (true, Some(label)) = (button.is_visible(), button.label()) {
-            out.push(label.to_string());
-        }
-    }
-    let mut child = widget.first_child();
-    while let Some(c) = child {
-        visible_buttons(&c, out);
-        child = c.next_sibling();
     }
 }
 

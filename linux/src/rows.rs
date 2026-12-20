@@ -379,6 +379,22 @@ impl JobRow {
         }
     }
 
+    /// The words of the visible trailing buttons, whether they show the words or only their icons.
+    #[doc(hidden)]
+    pub fn button_labels(&self) -> Vec<String> {
+        self.actions
+            .iter()
+            .zip(ROW_ACTIONS)
+            .filter(|(entry, _)| entry.button.is_visible())
+            .map(|(_, (_, label, _))| label.to_string())
+            .chain(
+                self.open_log
+                    .is_visible()
+                    .then(|| OPEN_LOG_LABEL.to_string()),
+            )
+            .collect()
+    }
+
     #[doc(hidden)]
     pub fn accessible_name(&self) -> String {
         self.shown_name.borrow().clone()

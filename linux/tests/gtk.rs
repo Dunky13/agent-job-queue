@@ -77,6 +77,8 @@ fn main() {
         .expect("register");
     let shell = Shell::new(&app, Source::Fixture(fixture()));
     shell.window.present();
+    // The buttons' words or icons follow the window's width; these checks are about the words, so they are fixed.
+    shell.pin_compact(Some(false));
     shell.render(parse_status(&fixture()).expect("fixture parses"));
 
     // 1. All nine pages in order, and the Settings heading.
