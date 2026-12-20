@@ -77,11 +77,8 @@ internal sealed class JobDetailView : UserControl
         Grid.SetColumn(buttons, 2);
         outputHeader.Children.Add(buttons);
 
-        // Refresh stays enabled while it reads, so the keyboard never loses it; a press during a read waits for that read.
-        refresh.Click += (_, _) =>
-        {
-            if (!loading) StartLoad();
-        };
+        // Refresh stays enabled while it reads, so the keyboard never loses it; a press during a read is dropped, not queued.
+        refresh.Click += (_, _) => PressRefresh();
         openLog.Click += (_, _) => desktop("open the log", d => d.Open(Job.LogPath));
 
         var outputBox = new ScrollViewer
@@ -96,9 +93,7 @@ internal sealed class JobDetailView : UserControl
         {
             Child = outputBox,
             CornerRadius = Ui.Radius("S"),
-            Background = (Brush)Ui.Resources["TextControlBackground"],
-            BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+            Style = Ui.Style("AqOutputCardStyle"),
         };
 
         var layout = new Grid { RowSpacing = Ui.Space(3), Padding = new Thickness(Ui.Space(4)) };
@@ -123,6 +118,12 @@ internal sealed class JobDetailView : UserControl
     }
 
     public Job Job { get; private set; }
+
+    /// <summary>What Refresh does: reads the output again, unless a read is still running (that press is dropped, not queued).</summary>
+    internal void PressRefresh()
+    {
+        if (!loading) StartLoad(keepOutput: true);
+    }
 
     /// <summary>What Escape does: closes the detail. The launch check presses it through here.</summary>
     internal bool PressEscape()
@@ -165,7 +166,7 @@ internal sealed class JobDetailView : UserControl
         }
         ShowDetails(job);
         openLog.IsEnabled = job.LogPath.Length > 0;
-        if (changed || reloadOutput) StartLoad();
+        if (changed || reloadOutput) StartLoad(keepOutput: false);
     }
 
     /// <summary>The read of the output that was started last; the launch check waits for it instead of timing the read.</summary>
@@ -183,7 +184,7 @@ internal sealed class JobDetailView : UserControl
         return done.Task;
     }
 
-    private void StartLoad()
+    private void StartLoad(bool keepOutput)
     {
         started++;
         foreach (var waiter in loadWaiters.Where(w => started >= w.Count).ToList())
@@ -191,7 +192,7 @@ internal sealed class JobDetailView : UserControl
             waiter.Done.TrySetResult();
             loadWaiters.Remove(waiter);
         }
-        var load = LoadAsync();
+        var load = LoadAsync(keepOutput);
         OutputLoaded = load;
         Fault.Run(() => load);
     }
@@ -244,7 +245,7 @@ internal sealed class JobDetailView : UserControl
 
     // Reading the output is asynchronous and the operator may open another job meanwhile: only the latest read lands, and
     // whichever way a read ends (no log, a failure, being replaced) it leaves the state ready for the next.
-    private async Task LoadAsync()
+    private async Task LoadAsync(bool keepOutput)
     {
         var job = Job;
         var token = ++loads;
@@ -256,7 +257,8 @@ internal sealed class JobDetailView : UserControl
                 output.Text = JobDetailText.NoOutputLog;
                 return;
             }
-            output.Text = JobDetailText.LoadingOutput;
+            // A refresh keeps what the operator is reading until the new output lands (the Mac does); a job just opened has nothing to keep.
+            if (!keepOutput) output.Text = JobDetailText.LoadingOutput;
             string text;
             try
             {

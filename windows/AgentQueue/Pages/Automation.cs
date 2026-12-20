@@ -30,21 +30,31 @@ internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationP
     protected override object GetPatternCore(PatternInterface pattern) =>
         pattern is PatternInterface.Invoke or PatternInterface.SelectionItem ? this : base.GetPatternCore(pattern);
 
-    public void Invoke() => owner.Activate();
+    public void Invoke()
+    {
+        if (!owner.IsEnabled) throw new ElementNotEnabledException();
+        owner.Activate(moveFocus: true);
+        RaiseAutomationEvent(AutomationEvents.InvokePatternOnInvoked);
+    }
 
     public bool IsSelected => owner.IsSelected;
 
     // The sections are separate lists and only one job's detail is open, so there is no container to name.
     public IRawElementProviderSimple SelectionContainer => null!;
 
-    public void AddToSelection() => owner.Activate();
+    // Selecting a row shows its detail without taking the keyboard from the screen reader's cursor.
+    public void AddToSelection() => Select();
 
-    public void RemoveFromSelection()
+    // One detail is open or none: a row cannot be deselected on its own (Done closes the detail), and a pattern asks for that.
+    public void RemoveFromSelection() => throw new InvalidOperationException("A row is deselected by closing the detail.");
+
+    public void Select()
     {
-        // Closing the detail is Done's; a selection pattern asks for the row to be deselected, which there is no other way to do.
+        if (!owner.IsEnabled) throw new ElementNotEnabledException();
+        if (owner.IsSelected) return;
+        owner.Activate(moveFocus: false);
+        RaiseAutomationEvent(AutomationEvents.SelectionItemPatternOnElementSelected);
     }
-
-    public void Select() => owner.Activate();
 
     protected override string GetClassNameCore() => nameof(JobRowView);
 

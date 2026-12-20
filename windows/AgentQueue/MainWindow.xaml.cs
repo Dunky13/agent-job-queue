@@ -162,12 +162,21 @@ public sealed partial class MainWindow : Window
     /// <summary>Open popups, which include an open <see cref="ContentDialog"/>; the launch check uses it to see the confirmation.</summary>
     internal int OpenPopups() => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot).Count;
 
+    // The page's detail takes the Mac's column beside it; the pane shrinks to its icons meanwhile, so the rows keep the room the
+    // Mac's keep (the window is narrower than the Mac's minimum plus a 260 px pane).
+    private QueuePage NewQueuePage()
+    {
+        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"));
+        page.InspectorChanged += open => Navigation.PaneDisplayMode = open ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Auto;
+        return page;
+    }
+
     private void OnSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
         sender.Content = id == "queue"
-            ? queuePage ??= new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"))
+            ? queuePage ??= NewQueuePage()
             : PageScaffold.Placeholder(page);
     }
 }

@@ -18,7 +18,9 @@ internal sealed class ShellDesktop : IDesktop
 {
     public void Open(string path)
     {
-        // Only a file that is there: a path from the queue is never handed to the shell as a program, a folder or an address.
+        // Only a log file that is there: a path from the queue is never handed to the shell as a program, a shortcut, a folder or
+        // an address, whatever its status says.
+        if (!string.Equals(Path.GetExtension(path), ".log", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"{Path.GetFileName(path)} is not a log file.");
         if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
         using var _ = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }

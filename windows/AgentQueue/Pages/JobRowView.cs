@@ -14,7 +14,7 @@ namespace AgentQueue.Pages;
 /// menu change, the elements do not. That keeps the keyboard focus and Narrator's place in the list. The words, the
 /// tone and each action's visibility, enablement, reason and confirmation are Go's.
 /// </summary>
-internal sealed record RowCommands(Func<Job, string, ActionState, bool, Task> Request, Action<Job> Show, Action<Job> OpenLog, Action<Job> OpenLearning);
+internal sealed record RowCommands(Func<Job, string, ActionState, bool, Task> Request, Action<Job, bool> Show, Action<Job> OpenLog, Action<Job> OpenLearning);
 
 internal sealed class JobRowView : UserControl
 {
@@ -22,7 +22,8 @@ internal sealed class JobRowView : UserControl
     private readonly Border card;
     private readonly TextBlock position = new(), glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons"), VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle");
-    private readonly FlowPanel detail = new() { Spacing = Ui.Space(1) }, tags = new() { Spacing = Ui.Space(1) };
+    private readonly OneLinePanel detail = new() { Spacing = Ui.Space(1) };
+    private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
     private readonly StackPanel reasons = Ui.Column(Ui.Space(1));
     private readonly Button next, start, cancel, openLogButton;
     private readonly (Button Button, string Glyph, string Label)[] actionButtons;
@@ -88,14 +89,11 @@ internal sealed class JobRowView : UserControl
             Child = grid,
             Padding = new Thickness(Ui.Space(3)),
             CornerRadius = Ui.Radius("M"),
-            BorderThickness = new Thickness(1),
-            Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"],
-            BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+            Style = Ui.Style("AqRowCardStyle"),
         };
         // A click, or Enter or Space on the row itself, shows the job's detail beside the page; the buttons keep their own.
         IsTabStop = true;
         UseSystemFocusVisuals = true;
-        ActualThemeChanged += (_, _) => ApplyBrushes();
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject);
         KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource);
@@ -135,27 +133,33 @@ internal sealed class JobRowView : UserControl
     internal bool IsCompact => compact;
 
     /// <summary>
-    /// Whether the row shows everything it has beside an open inspector: a title with room to be read (shortened, never
-    /// gone), every visible button inside the row, and the tags and the detail line inside it too.
+    /// Whether the row shows everything it has beside an open inspector: its title in full (not shortened), every visible button
+    /// inside the row, and every chip and every part of the detail line arranged at the width it asked for.
     /// </summary>
     internal bool IsFullyVisible()
     {
         UpdateLayout();
         var width = ActualWidth;
-        if (title.ActualWidth < 40 || ActualHeight <= 0) return false;
+        if (ActualHeight <= 0 || title.ActualWidth <= 0 || title.IsTextTrimmed) return false;
         foreach (var button in new[] { next, start, cancel, openLogButton }.Where(b => b.Visibility == Visibility.Visible))
         {
             var right = button.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(button.ActualWidth, 0)).X;
             if (button.ActualWidth <= 0 || right > width + 0.5) return false;
         }
-        foreach (var panel in new FlowPanel[] { detail, tags }.Where(p => p.Visibility == Visibility.Visible && p.Children.Count > 0))
+        foreach (var panel in new Panel[] { detail, tags }.Where(p => p.Visibility == Visibility.Visible))
         {
-            if (panel.ActualHeight <= 0 || panel.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(panel.ActualWidth, 0)).X > width + 0.5) return false;
+            foreach (var child in panel.Children.OfType<FrameworkElement>())
+            {
+                var label = child as TextBlock ?? (child as Border)?.Child as TextBlock;
+                if (child.ActualWidth + 0.5 < child.DesiredSize.Width || label is { IsTextTrimmed: true }) return false;
+                var right = child.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(child.ActualWidth, 0)).X;
+                if (right > width + 0.5) return false;
+            }
         }
         return true;
     }
 
-    public void Activate() => commands.Show(Job);
+    public void Activate(bool moveFocus = true) => commands.Show(Job, moveFocus);
 
     /// <summary>A click lands here: anywhere on the row but its buttons shows the detail.</summary>
     internal void OnTapped(DependencyObject? source)
@@ -260,12 +264,8 @@ internal sealed class JobRowView : UserControl
     /// <summary>Marks the row whose detail is open: an accent outline, and the state in its accessible description.</summary>
     public bool IsSelected { get; private set; }
 
-    // The card's colors are looked up when they are applied, so a theme change redraws them in the new theme's.
-    private void ApplyBrushes()
-    {
-        card.Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"];
-        card.BorderBrush = (Brush)Ui.Resources[IsSelected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
-    }
+    // The card is a styled border, so a theme or high-contrast change restyles it; selecting swaps the style.
+    private void ApplyBrushes() => card.Style = Ui.Style(IsSelected ? "AqRowCardSelectedStyle" : "AqRowCardStyle");
 
     public bool OpenLogVisible => openLogButton.Visibility == Visibility.Visible;
 
@@ -327,6 +327,10 @@ internal sealed class JobRowView : UserControl
             foreach (var part in DetailParts(job))
             {
                 var block = part.Tone is null ? Ui.Secondary(part.Text) : Ui.Text(part.Text, tone: Ui.ToneStyle(part.Tone.Value));
+                // One line, shortened at its end when the row is narrow (the Mac's lineLimit 1).
+                block.TextWrapping = TextWrapping.NoWrap;
+                block.MaxLines = 1;
+                block.TextTrimming = TextTrimming.CharacterEllipsis;
                 if (part.Elapsed) (elapsedBlock, elapsedTone) = (block, part.Tone ?? Tone.Neutral);
                 detail.Children.Add(block);
             }
@@ -390,14 +394,17 @@ internal sealed class JobRowView : UserControl
 
     private static Border Chip(Tag tag)
     {
-        var label = Ui.Text(tag.Text, "CaptionTextBlockStyle");
-        label.Foreground = (Brush)Ui.Resources[tag.Accent ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"];
+        // One line that shortens in the middle when the row is narrower than the chip, as the Mac's chip does.
+        var label = Ui.Text(tag.Text, tag.Accent ? "AqChipAccentText" : "AqChipText");
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.MaxLines = 1;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
         return new Border
         {
             Child = label,
             Padding = new Thickness(Ui.Space(2), Ui.Space(1) / 2, Ui.Space(2), Ui.Space(1) / 2),
             CornerRadius = Ui.Radius("S"),
-            Background = (Brush)Ui.Resources[tag.Accent ? "AccentFillColorDefaultBrush" : "ControlFillColorDefaultBrush"],
+            Style = Ui.Style(tag.Accent ? "AqChipAccentStyle" : "AqChipStyle"),
         };
     }
 

@@ -161,7 +161,15 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('FinishedRowOpensItsLog', 'a finished job''s own Open log button did not reach the desktop'),
           @('CopyRequested', 'Copy did not put the agent command on the clipboard'),
           @('RowsFitBesideTheInspector', 'a row''s title, buttons or tags are cut off beside the inspector'),
-          @('RowsCompact', 'rows beside the inspector kept their labelled buttons instead of showing icons'),
+          @('ANarrowPageShowsTheDetailAsAPage', 'a page too narrow for the detail beside it did not show the detail as a page'),
+          @('NeighbourRowGetsTheKeyboard', 'the keyboard on a removed row did not go to its neighbour row'),
+          @('ClosingFindsTheMovedRow', 'closing the detail of a job that moved lists did not return the keyboard to its new row'),
+          @('LastChangeIgnoresRepeatsAndRecoveries', 'Last change moved on a repeated read or a recovery to the same queue'),
+          @('RefreshDropsAPressDuringARead', 'presses during a read started more reads'),
+          @('RefreshWorksAfterAJobWithoutALog', 'Refresh was stuck after a job without a log was opened during a read'),
+          @('AStaleReadIsIgnored', 'a replaced read replaced the output on screen'),
+          @('RefreshKeepsTheOutput', 'Refresh replaced the output with "Loading output…" while it read'),
+          @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
         Assert-That ([bool]$detail.($check[0])) $check[1]

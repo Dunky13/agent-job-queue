@@ -13,10 +13,10 @@ bash "$root/native/tests/build-test.sh" "$temporary/AgentQueue" "$root/native/ap
 (cd "$root" && go run -p 2 ./cmd/queue-tool shift-fixture --input "$output/native-fixture.json" --output "$temporary/fixture.json")
 "$temporary/AgentQueue" --fixture "$temporary/fixture.json" \
   --snapshot "$output/mac-queue.png" --snapshot-menu
-# The running job's detail beside the page, light and dark, in the locale the Windows capture pins (en-US): its job-detail
-# captures pair with these.
+# The running job's detail beside the page, light and dark, in the locale and zone the Windows capture runs in (en-US, UTC): its
+# job-detail captures pair with these.
 for appearance in light dark; do
-  "$temporary/AgentQueue" -AppleLanguages "(en)" -AppleLocale en_US --fixture "$temporary/fixture.json" \
+  TZ=UTC "$temporary/AgentQueue" -AppleLanguages "(en)" -AppleLocale en_US --fixture "$temporary/fixture.json" \
     --snapshot "$output/mac-job-detail-$appearance.png" --snapshot-appearance "$appearance" --snapshot-detail 101
 done
 "$temporary/AgentQueue" --fixture "$temporary/fixture.json" \

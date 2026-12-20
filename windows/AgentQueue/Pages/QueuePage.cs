@@ -27,6 +27,8 @@ namespace AgentQueue.Pages;
 internal sealed class QueuePage : UserControl
 {
     private const int WaitingPreview = 5;
+    // The Mac's inspector column, and the page width below which the detail replaces the page, as the spec's narrow rule says.
+    private const double InspectorWidth = 380, NarrowBelow = 860;
     private static readonly AppDestination Destination = AppDestination.All[0];
 
     private readonly QueueMonitor monitor;
@@ -49,6 +51,8 @@ internal sealed class QueuePage : UserControl
     private bool jobShown;
     private readonly JobDetailView inspector;
     private readonly Border inspectorHost;
+    private readonly Grid pane, layout;
+    private double narrowBelow = NarrowBelow;
     private readonly ComboBox limitBox = Ui.Named(new ComboBox { Header = null, MinWidth = 96 }, "Parallel job limit"), modeBox = Ui.Named(new ComboBox { MinWidth = 128 }, "Scheduling mode");
     private readonly TextBlock limitLabel = Ui.Secondary("Parallel"), modeLabel = Ui.Secondary("Scheduling"), controlsNote = Ui.Secondary("");
     private readonly DropDownButton drainButton = new() { Content = "Drain" };
@@ -115,7 +119,7 @@ internal sealed class QueuePage : UserControl
         footer.Padding = new Thickness(Ui.Space(5), Ui.Space(2), Ui.Space(5), Ui.Space(2));
         footer.Children.Add(footerDot);
         footer.Children.Add(footerText);
-        var pane = new Grid();
+        pane = new Grid();
         pane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         pane.Children.Add(new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
@@ -124,18 +128,18 @@ internal sealed class QueuePage : UserControl
         inspectorHost = new Border
         {
             Child = inspector,
-            Width = 420,
+            Width = InspectorWidth,
             Visibility = Visibility.Collapsed,
-            BorderThickness = new Thickness(1, 0, 0, 0),
-            BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+            Style = Ui.Style("AqInspectorStyle"),
         };
-        var layout = new Grid();
+        layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         layout.Children.Add(pane);
         Grid.SetColumn(inspectorHost, 1);
         layout.Children.Add(inspectorHost);
         Content = layout;
+        SizeChanged += (_, _) => Arrange();
 
         // A running job's elapsed time moves every second while the page is shown, as the Mac's row does.
         elapsed.Tick += (_, _) =>
@@ -215,7 +219,8 @@ internal sealed class QueuePage : UserControl
             foreach (var candidate in rows.Values.Where(r => r.Job.Id == id))
             {
                 // A row that held the keyboard itself gets it back itself; a button's focus goes to its job's first button.
-                if (memory.OnRow && id == memory.Id ? candidate.Focus(FocusState.Programmatic) : candidate.FocusFirstButton()) return true;
+                // A row that held the keyboard itself, or its neighbour when it is gone, gets it as a row; a button's focus goes to a button.
+                if (memory.OnRow ? candidate.Focus(FocusState.Programmatic) : candidate.FocusFirstButton() || candidate.Focus(FocusState.Programmatic)) return true;
             }
         }
         return refresh.Focus(FocusState.Programmatic);
@@ -487,30 +492,52 @@ internal sealed class QueuePage : UserControl
     // The last change, or what is happening now, with a dot in the Mac's two colors: normal and a connection problem.
     private void ShowFooter()
     {
-        footerDot.Fill = (Brush)Ui.Resources[monitor.Error is null ? "AqPositiveBrush" : "AqCautionBrush"];
+        footerDot.Style = Ui.Style(monitor.Error is null ? "AqFooterDotStyle" : "AqFooterDotProblemStyle");
         footerText.Text = changing ? "Updating queue…"
             : monitor.LastRefreshed is { } at ? $"Last change {at.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)}"
             : "Connecting…";
     }
 
     // Shows a job's detail beside the page, and remembers the row that opened it so Done returns the keyboard there.
-    private void ShowDetails(Job job)
+    private void ShowDetails(Job job, bool moveFocus)
     {
         detailId = job.Id;
-        inspectorHost.Visibility = Visibility.Visible;
+        InspectorChanged?.Invoke(true);
+        Arrange();
         inspectorHost.UpdateLayout(); // Done must be laid out to take the keyboard
         // Opening reads the output again, so a job reopened after Done does not show what it said before.
         inspector.Show(job, reloadOutput: true);
         foreach (var row in rows.Values) row.SetSelected(row.Job.Id == job.Id);
-        inspector.FocusDone();
+        if (moveFocus) inspector.FocusDone();
     }
+
+    /// <summary>Raised when the detail opens or closes, so the window can give the page the room a detail needs.</summary>
+    public event Action<bool>? InspectorChanged;
+
+    // Beside the page the detail takes the Mac's column; in a page too narrow for both it replaces the page, with Done to go
+    // back (the spec's rule for a narrow window).
+    private void Arrange()
+    {
+        var open = detailId is not null;
+        var narrow = open && ActualWidth > 0 && ActualWidth < narrowBelow;
+        inspectorHost.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        inspectorHost.Width = narrow ? double.NaN : InspectorWidth;
+        inspectorHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+        layout.ColumnDefinitions[1].Width = narrow ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        layout.ColumnDefinitions[0].Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        pane.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>Whether the detail replaces the page, which the launch check reports.</summary>
+    public bool InspectorIsAPage => inspectorHost.Visibility == Visibility.Visible && pane.Visibility == Visibility.Collapsed;
 
     private void CloseDetails()
     {
         // The row that opened it may have moved to another list or been folded away, so the job's row is looked up now.
         var opener = detailId is { } id ? rows.Values.FirstOrDefault(r => r.Job.Id == id) : null;
         detailId = null;
-        inspectorHost.Visibility = Visibility.Collapsed;
+        Arrange();
+        InspectorChanged?.Invoke(false);
         foreach (var row in rows.Values) row.SetSelected(false);
         if (opener is null || !opener.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
     }
@@ -629,7 +656,7 @@ internal sealed class QueuePage : UserControl
         if (jobToShow is not { } id || jobShown) return;
         if (snapshot.Jobs.FirstOrDefault(j => j.Id == id) is not { } job) throw new ContractException($"--open-job {id}: the recorded queue has no such job.");
         jobShown = true;
-        ShowDetails(job);
+        ShowDetails(job, moveFocus: true);
     }
 
     private void ShowNotice(InfoBarSeverity severity, string message)
@@ -763,8 +790,9 @@ internal sealed class QueuePage : UserControl
     internal sealed record DetailProof(
         bool TapOnAButtonIgnored, bool ClickOpens, bool EnterOpens, bool SpaceOpens, bool EnterOnAButtonLeftAlone, bool InvokeOpens, bool SelectionItem, bool MenuOpens,
         bool FocusOnDone, bool EscapeCloses, bool FocusReturnedToTheRow, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample,
-        bool OpenLogRequested, bool RowFocusSurvivesARestore, bool RefreshStaysEnabled, bool RefreshKeepsFocus, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
-        bool RowsFitBesideTheInspector, bool RowsCompact, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
+        bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
+        bool RefreshStaysEnabled, bool RefreshDropsAPressDuringARead, bool RefreshWorksAfterAJobWithoutALog, bool AStaleReadIsIgnored, bool RefreshKeepsFocus, bool RefreshKeepsTheOutput, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
+        bool RowsFitBesideTheInspector, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
 
     // A finished job that kept its log, which the recorded queue does not have: added to the status for the proof.
     private const string FinishedJobWithLog = """
@@ -831,20 +859,52 @@ internal sealed class QueuePage : UserControl
         var rowsShown = inspector.DetailRowCount;
         var link = inspector.HasLearningLink;
         // Beside the inspector the rows are narrow: titles and buttons must all still be there.
+        (XamlRoot.Content as UIElement)?.UpdateLayout();
         var fits = rows.Values.All(r => r.IsFullyVisible());
-        var compact = rows.Values.Any(r => r.IsCompact);
+        // Each row shows labels or icons by its own width (the Mac's 560), whatever the window the check runs in.
+        var compact = rows.Values.All(r => r.IsCompact == (r.ActualWidth < 560));
+        // In a page too narrow for both, the detail replaces the page (the spec's narrow rule), and the page comes back after.
+        var sideBySide = !InspectorIsAPage;
+        narrowBelow = double.MaxValue;
+        Arrange();
+        var asPage = sideBySide && InspectorIsAPage && Shown();
+        narrowBelow = NarrowBelow;
+        Arrange();
+        asPage = asPage && !InspectorIsAPage;
         new ButtonAutomationPeer(inspector.OpenLogButton).Invoke();
         await desktop.WhenAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
         var openedLog = desktop.Requests.Count >= 1 && desktop.Requests[0] == ("open", job.LogPath);
 
-        // Refresh keeps the keyboard and stays pressable while it reads.
-        var loadsBefore = inspector.OutputLoads;
+        // Refresh keeps the keyboard, keeps what is on screen until the new output lands, drops a press while a read runs, is not left
+        // stuck by a job without a log opened mid-read, and a read that was replaced never lands.
+        var fixture = (FixtureBackend)monitor.Backend;
         inspector.RefreshButton.Focus(FocusState.Programmatic);
-        new ButtonAutomationPeer(inspector.RefreshButton).Invoke();
-        await inspector.WhenStartedAsync(loadsBefore + 1).WaitAsync(TimeSpan.FromSeconds(10));
-        var enabledWhileReading = inspector.RefreshButton.IsEnabled;
+        inspector.PressRefresh();
         await inspector.OutputLoaded;
         var refreshKeptFocus = ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), inspector.RefreshButton);
+        var before = inspector.OutputText;
+        fixture.HeldRead = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startedBefore = inspector.OutputLoads;
+        inspector.PressRefresh();
+        var heldLoad = inspector.OutputLoaded;
+        inspector.PressRefresh();
+        inspector.PressRefresh();
+        var oneRead = inspector.OutputLoads == startedBefore + 1;
+        var enabledWhileReading = inspector.RefreshButton.IsEnabled && inspector.LoadingOutput;
+        var keptOutput = inspector.OutputText == before;
+        var waitingRow = rows[(JobList.Waiting, 102)];
+        waitingRow.OnTapped(waitingRow);
+        await inspector.OutputLoaded;
+        var noLogShown = inspector.OutputText == JobDetailText.NoOutputLog && !inspector.LoadingOutput;
+        var afterNoLog = inspector.OutputLoads;
+        inspector.PressRefresh();
+        var worksAfterNoLog = noLogShown && inspector.OutputLoads == afterNoLog + 1 && inspector.RefreshButton.IsEnabled;
+        fixture.HeldRead.SetResult("late output of the first job");
+        fixture.HeldRead = null;
+        // The replaced read finishes now; it must have left the screen alone.
+        await heldLoad;
+        var staleIgnored = inspector.OutputText == JobDetailText.NoOutputLog;
+        CloseWithEscape();
 
         // Done, then the same job again: it reads its output again.
         CloseWithEscape();
@@ -867,10 +927,51 @@ internal sealed class QueuePage : UserControl
         RestoreFocus(memory);
         var rowFocusKept = memory is { OnRow: true } && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), rows[(JobList.Running, id)]);
 
+        // The keyboard on a row that is removed goes to its neighbour row, not to a button of it.
+        var neighbourEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
+        var neighbourJobs = neighbourEdit["jobs"]!.AsArray();
+        var removedNode = neighbourJobs.First(j => (int)j!["id"]! == 102)!;
+        var waitingRow102 = rows[(JobList.Waiting, 102)];
+        waitingRow102.Focus(FocusState.Programmatic);
+        var neighbourMemory = CaptureFocus();
+        neighbourJobs.Remove(removedNode);
+        Apply(SnapshotParser.Parse(neighbourEdit.ToJsonString(), "neighbour status"));
+        RestoreFocus(neighbourMemory);
+        var neighbourFocus = neighbourMemory is { OnRow: true } && rows.TryGetValue((JobList.Waiting, 103), out var neighbourRow) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), neighbourRow);
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
+
+        // A job whose detail is open moves to Finished; closing finds its new row and the keyboard goes there.
+        var movedEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
+        var movedNode = movedEdit["jobs"]!.AsArray().First(j => (int)j!["id"]! == 103)!;
+        var openedRow = rows[(JobList.Waiting, 103)];
+        openedRow.OnTapped(openedRow);
+        movedNode["list"] = "finished";
+        movedNode["state"] = "done";
+        movedNode["queuePosition"] = null;
+        movedNode["statusWord"] = "Done";
+        movedNode["tone"] = "positive";
+        movedNode["icon"] = "succeeded";
+        movedNode["startedAt"] = movedNode["submittedAt"]!.DeepClone();
+        movedNode["finishedAt"] = movedNode["submittedAt"]!.DeepClone();
+        Apply(SnapshotParser.Parse(movedEdit.ToJsonString(), "moved status"));
+        CloseWithEscape();
+        var closingFound = rows.TryGetValue((JobList.Finished, 103), out var movedRow) && !ReferenceEquals(movedRow, openedRow) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), movedRow);
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
+
+        // "Last change" moves when the queue's content changes: not on a repeated read, and not when a failed read recovers to the same queue.
+        var changes = monitor.ChangeCount;
+        await monitor.RefreshAsync();
+        fixture.FailNextStatus = true;
+        await monitor.RefreshAsync();
+        var failedShown = monitor.Error is not null;
+        await monitor.RefreshAsync();
+        var lastChangeStill = monitor.ChangeCount == changes && failedShown && monitor.Error is null;
+
         // The menu, against a list written out for this job: a running job with resources and a log.
         var expected = new[] { "Show details", "Open learned workload", "Open log", "Cancel job…" };
         var labels = row.MenuItems.Select(i => i.Text).ToArray();
-        var menuEnabled = row.MenuItems.All(i => i.IsEnabled == (monitor.Error is null && (i.Text != "Cancel job…" || job.Actions.Cancel.Enabled)));
+        // Show details, Open learned workload and Open log are never disabled; Cancel is enabled as Go says (and not while the queue is unreachable).
+        var menuEnabled = row.MenuItems.All(i => i.Text == "Cancel job…" ? i.IsEnabled == (monitor.Error is null && job.Actions.Cancel.Enabled) : i.IsEnabled);
 
         // Copy, with nothing running or waiting so the command is really on offer.
         var copyEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
@@ -887,7 +988,7 @@ internal sealed class QueuePage : UserControl
         Apply(monitor.Latest);
         var clean = inspectorHost.Visibility == Visibility.Collapsed;
         return new DetailProof(tapOnButton, click, enter, space, buttonKeyLeftAlone, invoked, selectionItem, menuOpens, onDone, escaped, returned, rowsShown, link, output,
-            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, enabledWhileReading, refreshKeptFocus, reopenReads, finishedOpens, copied, fits, compact,
+            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, fits, compact, asPage,
             string.Join(" | ", labels), string.Join(" | ", expected), menuEnabled && labels.SequenceEqual(expected), clean && !notice.IsOpen);
     }
 
@@ -973,7 +1074,7 @@ internal sealed class QueuePage : UserControl
             SnippetRow = Ui.Row(Ui.Space(2));
             SnippetRow.Visibility = Visibility.Collapsed;
             var code = new TextBlock { Text = SnippetText, FontFamily = new FontFamily("Cascadia Mono, Consolas"), IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center };
-            SnippetRow.Children.Add(new Border { Child = code, Padding = new Thickness(Ui.Space(3), Ui.Space(1), Ui.Space(3), Ui.Space(1)), CornerRadius = Ui.Radius("S"), Background = (Brush)Ui.Resources["ControlFillColorDefaultBrush"] });
+            SnippetRow.Children.Add(new Border { Child = code, Padding = new Thickness(Ui.Space(3), Ui.Space(1), Ui.Space(3), Ui.Space(1)), CornerRadius = Ui.Radius("S"), Style = Ui.Style("AqCodeStyle") });
             CopySnippet = Ui.IconButton("\uE8C8", "Copy");
             AutomationProperties.SetName(CopySnippet, "Copy command");
             SnippetRow.Children.Add(CopySnippet);
