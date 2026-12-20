@@ -821,3 +821,129 @@ func evaluateAndOr(output, operator, yes, no string) string {
 	}
 	return yes
 }
+
+// Every Windows and Linux job feeds ci-required, runs the command that tests its platform, and runs the platforms and
+// distributions the support floor names. A dropped distribution, a matrix `exclude`, a runner swapped for another or a job
+// whose command was removed would otherwise leave ci-required green with a platform unchecked (spec WP14).
+func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
+	type distro struct{ Name, Image string }
+	type job struct {
+		RunsOn   string `yaml:"runs-on"`
+		Strategy struct {
+			Matrix struct {
+				OS      []string
+				Scope   []string
+				Distro  []distro
+				Include []any
+				Exclude []any
+			}
+		}
+		Steps []struct{ Run, Uses string }
+	}
+	var workflow struct{ Jobs map[string]job }
+	readWorkflow(t, "ci.yml", &workflow)
+
+	names := func(list []distro) []string {
+		var out []string
+		for _, entry := range list {
+			out = append(out, entry.Name)
+		}
+		return out
+	}
+	// The distributions, scopes and runners each job must run, and the command whose presence proves it tests the platform.
+	for name, want := range map[string]struct {
+		runsOn   string
+		os       []string
+		distros  []string
+		scopes   []string
+		commands []string
+	}{
+		"linux-tests":           {runsOn: "${{ matrix.os }}", os: []string{"ubuntu-24.04"}, scopes: []string{"core-1", "core-2", "core-3", "https"}, commands: []string{"bash scripts/test-go-runtime.sh"}},
+		"linux-distro-tests":    {runsOn: "ubuntu-24.04", distros: []string{"debian:13", "fedora:45"}, scopes: []string{"core-1", "core-2", "core-3", "https"}, commands: []string{"bash scripts/test-go-linux-container.sh"}},
+		"linux-app":             {runsOn: "ubuntu-24.04", distros: []string{"native", "debian:13", "fedora:45", "archlinux"}, commands: []string{"bash scripts/test-linux-app.sh"}},
+		"linux-packages":        {runsOn: "ubuntu-24.04", commands: []string{"bash scripts/build-linux.sh"}},
+		"linux-package-tests":   {runsOn: "ubuntu-24.04", distros: []string{"ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:45", "archlinux", "almalinux:10"}, commands: []string{"bash scripts/test-linux-package.sh"}},
+		"linux-repo-tests":      {runsOn: "ubuntu-24.04", distros: []string{"ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:45", "almalinux:10"}, commands: []string{"bash scripts/test-linux-repo.sh"}},
+		"windows-tests":         {runsOn: "${{ matrix.os }}", os: []string{"windows-2022", "windows-2025"}, scopes: []string{"backend-1", "backend-2", "backend-3", "other"}, commands: []string{"bash scripts/test-go-windows.sh"}},
+		"windows-app-tests":     {runsOn: "windows-2025", commands: []string{"dotnet test windows/AgentQueue.Core.Tests"}},
+		"windows-app":           {runsOn: "windows-2025", commands: []string{"./scripts/test-windows-app.ps1"}},
+		"windows-app-supervise": {runsOn: "windows-2025", commands: []string{"./scripts/test-windows-app-supervise.ps1"}},
+		"windows-installer":     {runsOn: "windows-2025", commands: []string{"./scripts/test-windows-installer.ps1"}},
+		"windows-winget":        {runsOn: "windows-2025", commands: []string{"./scripts/test-winget-manifest.ps1"}},
+	} {
+		got, ok := workflow.Jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no job %s", name)
+			continue
+		}
+		matrix := got.Strategy.Matrix
+		if got.RunsOn != want.runsOn {
+			t.Errorf("%s runs on %q, want %q", name, got.RunsOn, want.runsOn)
+		}
+		if !slices.Equal(matrix.OS, want.os) {
+			t.Errorf("%s runs on %v, want %v", name, matrix.OS, want.os)
+		}
+		if !slices.Equal(names(matrix.Distro), want.distros) {
+			t.Errorf("%s runs on distributions %v, want %v", name, names(matrix.Distro), want.distros)
+		}
+		if !slices.Equal(matrix.Scope, want.scopes) {
+			t.Errorf("%s runs the scopes %v, want %v", name, matrix.Scope, want.scopes)
+		}
+		// A matrix entry added or removed by include and exclude would change the set without touching the lists above.
+		if len(matrix.Include)+len(matrix.Exclude) != 0 {
+			t.Errorf("%s adjusts its matrix with include or exclude", name)
+		}
+		for _, entry := range matrix.Distro {
+			if entry.Image != "native" && !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(entry.Image) {
+				t.Errorf("%s runs %s from an image that is not pinned by digest: %s", name, entry.Name, entry.Image)
+			}
+		}
+		for _, command := range want.commands {
+			found := false
+			for _, step := range got.Steps {
+				found = found || strings.Contains(step.Run, command)
+			}
+			if !found {
+				t.Errorf("%s omits %q", name, command)
+			}
+		}
+	}
+	// The Rust app's dependency check is an action, not a command.
+	deny := false
+	for _, step := range workflow.Jobs["linux-app-deny"].Steps {
+		deny = deny || strings.HasPrefix(step.Uses, "EmbarkStudios/cargo-deny-action@")
+	}
+	if !deny {
+		t.Error("linux-app-deny no longer runs cargo-deny")
+	}
+	// No Windows or Linux job adjusts its matrix: a job added later must not hide a skipped entry either. (The macOS
+	// native-ui job lists its two runners with include, by design.)
+	for name, definition := range workflow.Jobs {
+		if !strings.HasPrefix(name, "linux-") && !strings.HasPrefix(name, "windows-") {
+			continue
+		}
+		if len(definition.Strategy.Matrix.Include)+len(definition.Strategy.Matrix.Exclude) != 0 {
+			t.Errorf("%s adjusts its matrix with include or exclude", name)
+		}
+	}
+}
+
+// ci-required passes only when every needed job succeeded, and a skipped job is not a success: a job that GitHub skips
+// (an unmet `needs`, an empty matrix) turns the aggregate red instead of passing unseen.
+func TestRequiredCheckTreatsASkippedJobAsAFailure(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct{ Run string }
+		}
+	}
+	readWorkflow(t, "ci.yml", &workflow)
+	run := workflow.Jobs["ci-required"].Steps[0].Run
+	if !strings.Contains(run, `all(.[]; .result == "success")`) {
+		t.Fatalf("ci-required no longer demands success from every job:\n%s", run)
+	}
+	for _, lenient := range []string{"skipped", "neutral", "cancelled", "!= \"failure\""} {
+		if strings.Contains(run, lenient) {
+			t.Errorf("ci-required mentions %q: it must accept success only", lenient)
+		}
+	}
+}
