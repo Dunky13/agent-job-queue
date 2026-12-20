@@ -171,6 +171,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('AStaleReadIsIgnored', 'a replaced read replaced the output on screen'),
           @('RefreshKeepsTheOutput', 'Refresh replaced the output with "Loading output…" while it read'),
           @('FinishPreconditionHolds', 'the proof could not put the keyboard on the job it then finishes'),
+          @('TheLastRowOfAListGoingHandsTheKeyboardOn', 'the last running job leaving the queue left the keyboard to WinUI''s tab order, not Refresh'),
           @('KeyboardFollowsAFinishedJob', 'the keyboard did not follow a job the daemon finished to its new row and button'),
           @('ReorderKeepsTheKeyboardOnItsButton', 'a reorder moved the keyboard off the button it was on'),
           @('FoldHandsTheKeyboardToItsToggle', 'folding the focused job away did not hand the keyboard to the fold toggle'),
