@@ -5,6 +5,7 @@ package census
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,12 +95,26 @@ func processOf(root string, pid int) (Process, error) {
 	if err != nil {
 		return Process{}, err
 	}
+	// A live process always has a record. An empty one is a process that exited between the open and the
+	// read, which a listing leaves out like any other that left.
+	if len(data) == 0 {
+		return Process{}, &os.PathError{Op: "read", Path: filepath.Join(strconv.Itoa(pid), "stat"), Err: os.ErrNotExist}
+	}
 	stat, err := ParseStat(data)
 	if err != nil {
-		return Process{}, err
+		// The cause stays in the error so a rejected listing can say which record it was.
+		return Process{}, fmt.Errorf("%w: pid %d stat %q", err, pid, clip(data))
 	}
 	birth := strconv.FormatUint(stat.StartTicks, 10)
 	return Process{PID: pid, PGID: stat.PGID, UID: int(info.Uid), State: stat.State, Birth: birth, RawBirth: birth}, nil
+}
+
+// clip is the start of a record, for an error message.
+func clip(data []byte) []byte {
+	if len(data) > 200 {
+		return data[:200]
+	}
+	return data
 }
 
 // readIn reads name relative to an open directory.

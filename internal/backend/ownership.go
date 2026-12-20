@@ -67,6 +67,8 @@ func BootIdentity() (string, error) {
 func identityCensus(wording census.Wording) (census.Table, error) {
 	table, err := platformCensus(census.Self())
 	if err != nil {
+		// The message stays fixed for users; the cause is what makes a rare rejection diagnosable.
+		fmt.Fprintf(os.Stderr, "agent-heavy: process listing rejected: %v\n", err)
 		return nil, wording.Of(err)
 	}
 	return table, nil
