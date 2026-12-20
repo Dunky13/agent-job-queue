@@ -130,7 +130,8 @@ internal sealed class JobDetailView : UserControl
 
     public int DetailRowCount => details.Children.OfType<Grid>().Sum(g => g.RowDefinitions.Count);
 
-    public bool HasLearningLink => details.Children.OfType<Grid>().Any(g => g.Children.OfType<HyperlinkButton>().Any());
+    // The link sits in the Learning row's own stack beside its reason, not directly in the grid.
+    public bool HasLearningLink => details.Children.OfType<Grid>().Any(g => g.Children.OfType<StackPanel>().Any(p => p.Children.OfType<HyperlinkButton>().Any()));
 
     /// <summary>How many times the output was read, so a test can tell Refresh read it again.</summary>
     public int OutputLoads => started;
