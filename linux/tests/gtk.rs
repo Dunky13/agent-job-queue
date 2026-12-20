@@ -89,9 +89,11 @@ fn main() {
     }
     // Go decides which actions each row shows: one visible button per visible action, in the rows' order
     // (Running, Waiting, Finished) and the Mac's action order.
-    let buttons: Vec<String> = row_buttons(shell.window.upcast_ref())
-        .iter()
-        .filter_map(|button| button.label().map(|l| l.to_string()))
+    // The job rows' own buttons, list by list: the inspector's buttons are not row actions.
+    let buttons: Vec<String> = shell
+        .row_report()
+        .into_iter()
+        .flat_map(|row| row.buttons)
         .collect();
     let mut expected_buttons = Vec::new();
     for list in [List::Running, List::Waiting, List::Finished] {
