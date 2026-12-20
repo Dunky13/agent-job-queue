@@ -994,7 +994,8 @@ fn settle(shell: &Rc<Shell>, width: i32, overlay: bool, decoration: i32) {
 
 /// The largest monitor of the window's display, in pixels.
 fn screen_size(window: &adw::ApplicationWindow) -> (i32, i32) {
-    let monitors = window.display().monitors();
+    // `display()` is also a method of other traits in scope, so it is named by its trait.
+    let monitors = gtk::prelude::WidgetExt::display(window).monitors();
     (0..monitors.n_items())
         .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
         .map(|m| (m.geometry().width(), m.geometry().height()))
