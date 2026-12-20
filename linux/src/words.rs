@@ -149,14 +149,14 @@ pub struct Style {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
-    MonthFirst,
-    DayFirst,
-    YearFirst,
+    Mdy,
+    Dmy,
+    Ymd,
 }
 
 impl Style {
     pub const EN_US: Style = Style {
-        order: Order::MonthFirst,
+        order: Order::Mdy,
         twelve_hour: true,
         pinned: true,
     };
@@ -178,9 +178,9 @@ impl Style {
         let at = |letters: &[char]| pattern.find(|c| letters.contains(&c));
         let (day, month, year) = (at(&['d', 'e']), at(&['m', 'b', 'B']), at(&['Y', 'y']));
         let order = match (day, month, year) {
-            (Some(d), Some(m), Some(y)) if y < d && y < m => Order::YearFirst,
-            (Some(d), Some(m), _) if d < m => Order::DayFirst,
-            _ => Order::MonthFirst,
+            (Some(d), Some(m), Some(y)) if y < d && y < m => Order::Ymd,
+            (Some(d), Some(m), _) if d < m => Order::Dmy,
+            _ => Order::Mdy,
         };
         Style {
             order,
@@ -196,9 +196,9 @@ impl Style {
     /// The abbreviated date: "Dec 20, 2026", "20 Dec 2026" or "2026 Dec 20", by the locale's order.
     pub fn date(self, time: &gtk::glib::DateTime) -> String {
         let pattern = match self.order {
-            Order::MonthFirst => "%b %-d, %Y",
-            Order::DayFirst => "%-d %b %Y",
-            Order::YearFirst => "%Y %b %-d",
+            Order::Mdy => "%b %-d, %Y",
+            Order::Dmy => "%-d %b %Y",
+            Order::Ymd => "%Y %b %-d",
         };
         time.format(pattern)
             .map_or_else(|_| String::new(), |t| t.to_string())
@@ -401,10 +401,10 @@ mod tests {
             pinned: false,
         };
         assert_eq!(Style::EN_US.date(&time), "Dec 20, 2026");
-        assert_eq!(style(Order::MonthFirst).date(&time), "Dec 20, 2026");
-        assert_eq!(style(Order::DayFirst).date(&time), "20 Dec 2026");
-        assert_eq!(style(Order::YearFirst).date(&time), "2026 Dec 20");
+        assert_eq!(style(Order::Mdy).date(&time), "Dec 20, 2026");
+        assert_eq!(style(Order::Dmy).date(&time), "20 Dec 2026");
+        assert_eq!(style(Order::Ymd).date(&time), "2026 Dec 20");
         assert_eq!(Style::EN_US.short_time(&time), "1:23 PM");
-        assert_eq!(style(Order::DayFirst).short_time(&time), "13:23");
+        assert_eq!(style(Order::Dmy).short_time(&time), "13:23");
     }
 }
