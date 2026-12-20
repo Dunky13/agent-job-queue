@@ -1,6 +1,7 @@
 # Acceptance of the Windows app's supervisor wiring, with the real app binary and the real Go helpers, in three scenarios:
 #   kill   the app is ended with TerminateProcess (Task Manager's End task): no shutdown code runs;
-#   quit   the app quits itself the way the notification-area menu's Quit does (supervise stops gracefully);
+#   quit   the app quits itself the way the notification-area menu's Quit does (supervise stops gracefully), once the script has
+#          seen the queue job's command run;
 #   forced the same Quit while supervise is suspended, so it cannot finish its graceful stop and the app ends it by force
 #          (the grace is one millisecond only to keep the scenario short; the outcome does not depend on it) while a queue job runs.
 # In each, a queue job is running when the app ends. supervise and every helper must be gone, and the job's command must
@@ -112,7 +113,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
   Stop-Everything
   if (Test-Path $state) { Remove-Item -Recurse -Force $state }
   $report = Join-Path $Output "supervise-$Name.json"
-  Remove-Item -ErrorAction SilentlyContinue $report, "$report.quit", $crashLog
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.quit", "$report.command-running", $crashLog
   $first = $Name -eq 'kill'
   # The installer's renamed images, which the app removes at launch once nothing runs them.
   $old = @('agent-heavy.old-ci1a.exe', 'agent-remote.old-ci2b.exe') | ForEach-Object { Join-Path $directory $_ }
@@ -172,6 +173,10 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     # The queue lists a job as running when it admits it; its command follows.
     Wait-Until { Get-Process ping -ErrorAction SilentlyContinue } 60 'the queue job has no running command'
     $ping = @(Get-Process ping -ErrorAction SilentlyContinue)
+    # The app quits itself on the queue listing the job as running, which happens when the job is admitted, before its command
+    # starts: a forced stop then ends the daemon the worker still needs. The app waits for this file instead, as the other
+    # scenarios wait for the command before they end the app.
+    if ($AppEndsItself) { Set-Content -Path "$report.command-running" -Value $ping[0].Id }
 
     # The helpers are supervise's children as they stand right before the app ends (a restart may have replaced one).
     if ($AppEndsItself) {
