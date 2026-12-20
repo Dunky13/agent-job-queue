@@ -18,7 +18,7 @@ cache=${LINUX_APP_CACHE:-$PWD/.linux-app-cache}
 mkdir -p "$cache/bin"
 CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go test -p 2 -c -o "$cache/bin/backend.test" ./internal/backend
 # The Mac's capture fixture, shifted so its elapsed times read as when the Mac screenshot was taken: the screenshots the
-# parity evidence pairs with docs/screenshots/mac-queue.png. SCREENSHOTS names where the PNGs go (CI uploads them).
+# parity evidence pairs with docs/screenshots/mac-job-detail.png. SCREENSHOTS names where the PNGs go (CI uploads them).
 go run -p 2 ./cmd/queue-tool shift-fixture --input docs/screenshots/native-fixture.json --output "$cache/bin/fixture.json"
 screenshots=${SCREENSHOTS:-}
 # Lints deny warnings only where the toolchain is the pinned one (linux/rust-toolchain.toml; Debian 13 ships the same
