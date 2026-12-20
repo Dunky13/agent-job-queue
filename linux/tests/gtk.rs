@@ -1068,7 +1068,9 @@ fn queue_review(shell: &Rc<Shell>) {
         }
         assert!(
             refresh.has_focus(),
-            "focus is back on Refresh after the resize to {width}x{height}"
+            "focus is back on Refresh after the resize to {width}x{height}\nRefresh: {}\n{}",
+            agent_queue::ui::describe_widget(Some(refresh.upcast_ref())),
+            shell.focus_diagnostics()
         );
     }
     shell.window.set_default_size(960, 680);
@@ -1207,7 +1209,16 @@ fn queue_review(shell: &Rc<Shell>) {
     render_value(shell, &many, at);
     shell.fold_button().emit_clicked();
     frames(&shell.window, 2);
-    let hidden_later = shell.row_widget(106).unwrap();
+    let hidden_later = shell.row_widget(106).unwrap_or_else(|| {
+        panic!(
+            "looked for the row of job 106 after eight waiting jobs were rendered; the window has rows {:?}",
+            shell
+                .row_report()
+                .iter()
+                .map(|r| (r.id, r.group, r.shown))
+                .collect::<Vec<_>>()
+        )
+    });
     hidden_later.grab_focus();
     shell.fold_button().emit_clicked();
     frames(&shell.window, 3);

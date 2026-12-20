@@ -1216,6 +1216,26 @@ impl Shell {
             .is_some_and(|action| action.is_enabled())
     }
 
+    /// Where focus is and why, for a test that cannot say: the focused widget and its parents, the split view and the
+    /// widgets the window remembers or is restoring.
+    #[doc(hidden)]
+    pub fn focus_diagnostics(&self) -> String {
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        format!(
+            "focus: {}; window active {} focus-visible {}; inspector collapsed {} shows-sidebar {} selected {:?}; remembered: {}; restoring: {} (tries {}); detail wants focus: {}",
+            describe_widget(focus.as_ref()),
+            self.window.property::<bool>("is-active"),
+            self.window.property::<bool>("focus-visible"),
+            self.inspector.is_collapsed(),
+            self.inspector.shows_sidebar(),
+            self.selected.get(),
+            describe_widget(self.inspector_focus.upgrade().as_ref()),
+            describe_widget(self.restoring.upgrade().as_ref()),
+            self.restore_tries.get(),
+            self.detail.pending_focus_target(),
+        )
+    }
+
     /// The row widget of job `id`, to see that a tick or a reading reuses it.
     #[doc(hidden)]
     pub fn row_widget(&self, id: i64) -> Option<gtk::ListBoxRow> {
@@ -1538,6 +1558,43 @@ fn build_empty(me: &Rc<RefCell<std::rc::Weak<Shell>>>) -> Empty {
         message,
         snippet,
     }
+}
+
+/// A widget in words: its type, name, label and the chain of parents up to the window, with the state that decides
+/// whether it can hold focus. For the tests' failure messages.
+#[doc(hidden)]
+pub fn describe_widget(widget: Option<&gtk::Widget>) -> String {
+    let Some(widget) = widget else {
+        return "none".into();
+    };
+    let label = widget
+        .downcast_ref::<gtk::Button>()
+        .and_then(|b| b.label().map(|l| l.to_string()))
+        .or_else(|| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .map(|l| l.label().to_string())
+        })
+        .or_else(|| widget.tooltip_text().map(|t| t.to_string()))
+        .unwrap_or_default();
+    let mut chain = Vec::new();
+    let mut parent = widget.parent();
+    while let Some(p) = parent {
+        chain.push(format!("{}({})", p.type_().name(), p.widget_name()));
+        parent = p.parent();
+    }
+    format!(
+        "{}({}) label {:?} [sensitive {} visible {} mapped {} focusable {} can-target {}] in {}",
+        widget.type_().name(),
+        widget.widget_name(),
+        label,
+        widget.is_sensitive(),
+        widget.is_visible(),
+        widget.is_mapped(),
+        widget.is_focusable(),
+        widget.can_target(),
+        chain.join(" < ")
+    )
 }
 
 /// Puts the token class for `tone` on a label and takes the previous one off.

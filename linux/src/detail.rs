@@ -464,6 +464,15 @@ impl Detail {
         *self.wants_focus.borrow_mut() = (!taken).then(|| widget.downgrade());
     }
 
+    /// What a request for focus is waiting on, for the tests' failure messages.
+    #[doc(hidden)]
+    pub fn pending_focus_target(&self) -> String {
+        match self.wants_focus.borrow().as_ref() {
+            Some(target) => crate::ui::describe_widget(target.upgrade().as_ref()),
+            None => "none".into(),
+        }
+    }
+
     /// Whether `widget` is inside the inspector.
     pub fn contains(&self, widget: &gtk::Widget) -> bool {
         widget.is_ancestor(&self.widget) || *widget == *self.widget.upcast_ref::<gtk::Widget>()
