@@ -245,6 +245,12 @@ try {
 } finally {
   Stop-Process -Id $stubborn.Id -Force -ErrorAction SilentlyContinue
 }
+# A /WaitSeconds that is not a whole number from 0 to 86400 is refused before anything changes.
+foreach ($bad in 'abc', '-1', '86401', '99999999999') {
+  $code = Invoke-Setup $installers[2] @("/WaitForPid=$($PID)", "/WaitSeconds=$bad") (Join-Path $logs "wait-bad-$bad.log")
+  Assert-That ($code -ne 0) "The installer accepted /WaitSeconds=$bad."
+  Assert-That ((Build-Of $installDir) -eq '1' -and (Old-Images $installDir).Count -eq 0) "/WaitSeconds=$bad changed files."
+}
 Uninstall $installDir (Join-Path $logs 'wait-uninstall-2.log')
 Write-Host 'The update waited for the app, and left everything alone when it did not exit.'
 # --- 6. An installer killed between its renames and its copy leaves no current helper; the next install restores them. ---

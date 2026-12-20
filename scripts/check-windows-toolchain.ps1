@@ -2,19 +2,21 @@
 .SYNOPSIS
   Fails unless the installer toolchain on this machine is the one the packaging was written and tested against.
 .DESCRIPTION
-  A runner image update that changes Inno Setup or winget changes what ships, so the versions are pinned the way the
-  Xcode version is: a new image fails here first, and the pin moves with a reviewed change. -SkipWinget is for jobs
+  A runner image update that changes Inno Setup, winget or the .NET SDK changes what ships, so the versions are pinned the
+  way the Xcode version is: a new image fails here first, and the pin moves with a reviewed change. -SkipWinget is for jobs
   that only compile the installer.
 #>
 param(
   [switch]$SkipWinget,
-  # The .NET SDK windows/global.json must resolve to, from windows/ (where the app is built).
+  [switch]$SkipInno,
+  # The .NET SDK the repository's global.json must resolve to.
   [string]$ExpectedDotnet
 )
 $ErrorActionPreference = 'Stop'
 $expectedInno = '6.7.1'
 $expectedWinget = '1.11.'
 
+if (-not $SkipInno) {
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if (-not (Test-Path $compiler)) { throw "Inno Setup 6 is missing from the runner image: $compiler" }
 # The compiler reports its engine version while it compiles, so a trivial script asks it.
@@ -29,6 +31,7 @@ try {
 }
 if ($report -notmatch "Compiler engine version: Inno Setup $([regex]::Escape($expectedInno))") { throw "Expected Inno Setup $expectedInno, the compiler said: $(($report -split "`n" | Select-String 'version') -join ' ')" }
 Write-Host "Inno Setup $expectedInno"
+}
 
 if (-not $SkipWinget) {
   $winget = (Get-Command winget -ErrorAction SilentlyContinue)
@@ -41,6 +44,6 @@ if (-not $SkipWinget) {
 if ($ExpectedDotnet) {
   Push-Location (Join-Path $PSScriptRoot '..\windows')
   try { $sdk = (& dotnet --version).Trim() } finally { Pop-Location }
-  if ($sdk -ne $ExpectedDotnet) { throw "Expected .NET SDK $ExpectedDotnet from windows/global.json, found $sdk." }
+  if ($sdk -ne $ExpectedDotnet) { throw "Expected .NET SDK $ExpectedDotnet from global.json, found $sdk." }
   Write-Host ".NET SDK $sdk"
 }

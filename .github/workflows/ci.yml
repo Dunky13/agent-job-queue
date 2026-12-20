@@ -959,6 +959,9 @@ jobs:
         with:
           persist-credentials: false
       # The contract, CLI client and mark tests read the same fixtures the Swift and dashboard tests read.
+      - name: Check the pinned .NET SDK
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
       - name: Contract, client and mark tests (C#)
         run: dotnet test windows/AgentQueue.Core.Tests --configuration Release -p:RestoreLockedMode=true
 
@@ -977,6 +980,9 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       # The shipped app is built without the launch-check hooks, which the published test build below keeps.
+      - name: Check the pinned .NET SDK
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
       - name: Build the release app without test hooks
         run: dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true
       - name: Publish the self-contained WinUI app with test hooks
@@ -1022,6 +1028,9 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app-supervise.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
+      - name: Check the pinned .NET SDK
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
       - name: Publish the app with test hooks
         run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true -p:RestoreLockedMode=true -p:TestHooks=true --output windows/publish
       # The helpers sit beside the app, as the installer will place them (ADR 0015). Untracked builds are build 0, as is the app.

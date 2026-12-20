@@ -260,8 +260,8 @@ jobs:
       - name: Check the installer toolchain
         shell: pwsh
         run: ./scripts/check-windows-toolchain.ps1 -SkipWinget -ExpectedDotnet 10.0.405
-      # Repository code runs in every step below. Only the signing steps get the signing configuration in their environment, and
-      # they run scripts/sign-windows.ps1 and signtool; a certificate authority's client, once added (docs/windows-signing.md),
+      # Repository code runs in every step below (the build scripts, ISCC). Only the sign and installer steps get the signing
+      # configuration in their environment, and what they run with it is scripts/sign-windows.ps1 and signtool; a certificate authority's client, once added (docs/windows-signing.md),
       # registers the certificate for the whole machine, so the environment's required reviewers are the gate.
       - name: Build the app and the helpers
         id: payload

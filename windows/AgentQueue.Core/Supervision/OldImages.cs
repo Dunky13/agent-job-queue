@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace AgentQueue.Core.Supervision;
 
 /// <summary>
-/// The installer renames a running <c>agent-heavy.exe</c> or <c>agent-remote.exe</c> to <c>.old-&lt;random&gt;.exe</c>
+/// The installer renames a running <c>agent-heavy.exe</c> or <c>agent-remote.exe</c> to <c>.old-&lt;UTC stamp&gt;&lt;digits&gt;.exe</c>
 /// before it copies the new file (ADR 0015). The app removes those at launch once nothing runs them: Windows refuses to
 /// delete a running image, so a file still in use stays for a later launch.
 /// </summary>
@@ -16,11 +16,13 @@ public static partial class OldImages
     /// Puts back a helper an installer killed between its renames and its copy left with no current file, only its renamed
     /// images: the newest of them (the installer names them <c>.old-&lt;yyyyMMddHHmmss&gt;&lt;digits&gt;</c> in UTC, so
     /// the largest name is the latest rename) is renamed back (ADR 0015). It is a rename and fast, so the app runs it
-    /// before it starts the helpers. Returns the images that were put back, or kept because they are the only copy.
+    /// before it starts the helpers. It reports the images that were put back, or kept because they are the only copy, and
+    /// the reason when a move failed, so the app can say why a helper is still missing and try again.
     /// </summary>
-    public static IReadOnlySet<string> Restore(string directory)
+    public static Restoration Restore(string directory)
     {
         var restored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? error = null;
         foreach (var helper in new[] { "agent-heavy", "agent-remote" })
         {
             var current = Path.Combine(directory, helper + ".exe");
@@ -34,20 +36,24 @@ public static partial class OldImages
             {
                 File.Move(newest, current);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
             {
                 // Not deleted either: it is the only copy.
+                error ??= $"Could not put {Path.GetFileName(newest)} back as {helper}.exe: {failure.Message}";
             }
             restored.Add(newest);
         }
-        return restored;
+        return new Restoration(restored, error);
     }
+
+    /// <summary>What <see cref="Restore"/> did: the images it put back or kept, and why a move failed, if one did.</summary>
+    public sealed record Restoration(IReadOnlySet<string> Images, string? Error);
 
     /// <summary>Deletes every unused old image and returns how many were removed; <see cref="Restore"/> goes first.</summary>
     public static int Clean(string directory)
     {
         var removed = 0;
-        var restored = Restore(directory);
+        var restored = Restore(directory).Images;
         foreach (var path in Find(directory))
         {
             if (restored.Contains(path)) continue;

@@ -788,17 +788,27 @@ func TestWindowsDistributionNamesUnsignedBuildsAndSignsEveryProgram(t *testing.T
 	}
 	// The marker is a GitHub expression, where an empty string is falsy: `a && '' || b` always yields b. Evaluate every
 	// occurrence the way GitHub does, for a signed and an unsigned build.
-	marker := regexp.MustCompile(`\$\{\{ (steps\.sign\.outputs\.signed) (==|!=) 'true' && '([^']*)' \|\| '([^']*)' \}\}`)
-	found := marker.FindAllStringSubmatch(string(body), -1)
-	if len(found) != 2 {
-		t.Fatalf("both the installer and the artifact names must carry the unsigned marker, found %d", len(found))
-	}
-	for _, m := range found {
+	expression := regexp.MustCompile(`\$\{\{[^}]*steps\.sign\.outputs\.signed[^}]*\}\}`)
+	marker := regexp.MustCompile(`^\$\{\{ steps\.sign\.outputs\.signed (==|!=) 'true' && '([^']*)' \|\| '([^']*)' \}\}$`)
+	marked := 0
+	for _, use := range expression.FindAllString(string(body), -1) {
+		if !strings.Contains(use, "&&") && !strings.Contains(use, "||") {
+			continue // a plain read of the output
+		}
+		m := marker.FindStringSubmatch(use)
+		if m == nil {
+			t.Errorf("a name built from the signed output is not in the form the test evaluates: %s", use)
+			continue
+		}
+		marked++
 		for signed, want := range map[string]string{"true": "", "false": "-unsigned"} {
-			if got := evaluateAndOr(signed, m[2], m[3], m[4]); got != want {
-				t.Errorf("signed=%s names the build %q, want %q (expression %s)", signed, got, want, m[0])
+			if got := evaluateAndOr(signed, m[1], m[2], m[3]); got != want {
+				t.Errorf("signed=%s names the build %q, want %q (expression %s)", signed, got, want, use)
 			}
 		}
+	}
+	if marked < 2 {
+		t.Errorf("both the installer and the artifact names must carry the unsigned marker, found %d", marked)
 	}
 }
 
@@ -806,12 +816,8 @@ func TestWindowsDistributionNamesUnsignedBuildsAndSignsEveryProgram(t *testing.T
 // last one, || the first truthy operand or the last one, and false and the empty string are falsy.
 func evaluateAndOr(output, operator, yes, no string) string {
 	condition := (output == "true") == (operator == "==")
-	left := yes // the value of `condition && yes`
-	if !condition {
-		return no // false is falsy, so || moves on to its right side
+	if !condition || yes == "" {
+		return no // false and "" are falsy, so || moves on to its right side
 	}
-	if left == "" {
-		return no // an empty string is falsy too
-	}
-	return left
+	return yes
 }

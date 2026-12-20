@@ -85,7 +85,7 @@ func winUntilBackground(t *testing.T, what string, done func() bool) {
 	}
 }
 
-// renameLikeTheInstaller renames name in directory to <stem>.old-<random>.exe while it runs, and writes a new file under
+// renameLikeTheInstaller renames name in directory to <stem>.old-<UTC stamp><digits>.exe while it runs, and writes a new file under
 // the original name.
 func renameLikeTheInstaller(t *testing.T, directory, stem string) string {
 	t.Helper()

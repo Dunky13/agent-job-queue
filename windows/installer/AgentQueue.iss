@@ -3,7 +3,7 @@
 ;
 ; No administrator rights: PrivilegesRequired=lowest, files under %LocalAppData%\Programs, the user's own PATH.
 ; Windows cannot overwrite or delete a running executable but can rename one, so before it copies anything the
-; [Code] section renames agent-heavy.exe and agent-remote.exe to <name>.old-<random>.exe, in use or not. Processes
+; [Code] section renames agent-heavy.exe and agent-remote.exe to <name>.old-<UTC stamp><digits>.exe, in use or not. Processes
 ; that run them (an `agent-heavy run` in an agent's terminal, the workers of running jobs) keep their images and so
 ; keep their jobs. Inno's rollback undoes only what it logged, and these renames are not logged, so the [Code]
 ; section renames them back itself when the install does not finish. An installer killed outright runs no code; the next

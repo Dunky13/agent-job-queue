@@ -14,7 +14,7 @@ import (
 )
 
 // The Windows chain of ADR 0014, decision 8: the app, `agent-heavy supervise` and the helper, each read from the
-// image path the process runs and its creation time, never from a name. The installer's `.old-<random>.exe` rename
+// image path the process runs and its creation time, never from a name. The installer's `.old-<UTC stamp><digits>.exe` rename
 // (ADR 0015) never makes a holder owned: installWindowsHolderState tells such a holder, an old daemon that is still
 // exiting, from an unowned one, so setup can wait for its lock to clear.
 

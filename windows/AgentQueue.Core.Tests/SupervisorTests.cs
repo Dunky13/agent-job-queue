@@ -358,6 +358,22 @@ public sealed class SupervisorTests
     }
 
     [Fact]
+    public async Task AMissingHelperIsPutBackBeforeEveryAttemptAndAFailureIsSaid()
+    {
+        var clock = new Clock();
+        var attempts = 0;
+        var supervisor = new HelperSupervisor("C:\\Agent Queue", 7, new FakeLauncher(), new BuildRunner(null), () => clock.Now, clock.Delay,
+            prepare: () => ++attempts == 1 ? "Could not put agent-heavy.old-1.exe back as agent-heavy.exe: access denied" : null);
+        await supervisor.StartAsync();
+        Assert.Equal(1, attempts);
+        Assert.Equal("Could not put agent-heavy.old-1.exe back as agent-heavy.exe: access denied", supervisor.Diagnostic);
+        await Eventually(() => { lock (clock.Delays) return clock.Delays.Count == 1 ? clock.Delays : null; });
+        await supervisor.RetryAsync();
+        Assert.Equal(2, attempts); // tried again before the second attempt, not once at launch
+        await supervisor.StopAsync();
+    }
+
+    [Fact]
     public async Task NothingLaunchesAfterAStopBegan()
     {
         var launcher = new FakeLauncher();
@@ -490,12 +506,12 @@ public sealed class SupervisorTests
         try
         {
             // Two updates ago, then the update that was killed: the agent-remote copy never happened either.
-            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-202612190900000001.exe"), "build 1");
-            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-202612201000000002.exe"), "build 2");
-            File.WriteAllText(Path.Combine(directory, "agent-remote.old-202612201000000003.exe"), "remote 2");
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-2026121909000000001.exe"), "build 1");
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-2026122010000000002.exe"), "build 2");
+            File.WriteAllText(Path.Combine(directory, "agent-remote.old-2026122010000000003.exe"), "remote 2");
             File.WriteAllText(Path.Combine(directory, "AgentQueue.exe"), "app");
 
-            Assert.Equal(2, OldImages.Restore(directory).Count); // a rename only: the older agent-heavy image is still there
+            Assert.Equal(2, OldImages.Restore(directory).Images.Count); // a rename only: the older agent-heavy image is still there
             Assert.Equal("build 2", File.ReadAllText(Path.Combine(directory, "agent-heavy.exe")));
             Assert.Single(OldImages.Find(directory));
             Assert.Equal(1, OldImages.Clean(directory)); // only the older agent-heavy goes

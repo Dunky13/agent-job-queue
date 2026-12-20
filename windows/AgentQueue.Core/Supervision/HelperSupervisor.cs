@@ -65,6 +65,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private const string Restarting = "Agent Queue's helpers stopped unexpectedly. Restarting them.";
 
     private readonly TimeSpan exitDrain;
+    // Runs before every attempt: puts back a helper an installer left renamed. It returns why it could not, or null.
+    private readonly Func<string?>? prepare;
     private readonly string installDirectory;
     private readonly int ownBuild;
     private readonly ISuperviseLauncher launcher;
@@ -82,8 +84,10 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private Task<StopOutcome>? stop;
 
     public HelperSupervisor(string installDirectory, int ownBuild, ISuperviseLauncher launcher, IProcessRunner runner,
-        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null)
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? exitDrain = null,
+        Func<string?>? prepare = null)
     {
+        this.prepare = prepare;
         this.exitDrain = exitDrain ?? ExitDrain;
         this.installDirectory = installDirectory;
         this.ownBuild = ownBuild;
@@ -153,6 +157,15 @@ public sealed class HelperSupervisor : IAsyncDisposable
         }
         try
         {
+            string? notRestored = null;
+            try
+            {
+                notRestored = prepare?.Invoke();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                notRestored = error.Message;
+            }
             int? onDisk = null;
             try
             {
@@ -173,7 +186,11 @@ public sealed class HelperSupervisor : IAsyncDisposable
                 {
                     // An unreadable build is tried again at the throttle's pace; a real mismatch waits for the update to
                     // finish (Retry, or the next launch, tries again).
-                    if (onDisk is null) Schedule();
+                    if (onDisk is null)
+                    {
+                        if (notRestored is not null) Diagnostic = notRestored; // the helper is missing and could not be put back
+                        Schedule();
+                    }
                     else wanted = false;
                     Set(Startup.Failed, refusal);
                     return;

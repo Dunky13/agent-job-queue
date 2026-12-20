@@ -11,7 +11,7 @@ import (
 
 // Command is a command that runs this process's own image with args after argv[0] (ADR 0015).
 //
-// The installer renames a running agent-heavy.exe to agent-heavy.old-<random>.exe and writes the new build under the
+// The installer renames a running agent-heavy.exe to agent-heavy.old-<UTC stamp><digits>.exe and writes the new build under the
 // original name. os.Executable reads the path the loader recorded at launch, which still names the original file, so it
 // would start the new build from an old process. The system keeps the running image's file object, and its current
 // path follows the rename, so asking the system for it names the file this process really runs.
