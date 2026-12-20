@@ -25,7 +25,8 @@ bash scripts/test-native.sh
 # The Windows app's portable core: contract, CLI client and mark tests. The WinUI app builds in hosted CI only.
 # The repository's global.json pins one SDK without roll forward, so another SDK cannot build it.
 pinned_sdk=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' global.json)
-if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q "^${pinned_sdk} "; then
+installed_sdks=$(command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks || true)
+if grep -q "^${pinned_sdk} " <<<"$installed_sdks"; then
   dotnet test windows/AgentQueue.Core.Tests
 else
   echo "The .NET SDK ${pinned_sdk} (global.json) is not installed: the Windows app tests run in hosted CI only (windows-app-tests)."
