@@ -16,7 +16,7 @@ func TestUnsafeHistoryFileNamesTheFileAndTheProperty(t *testing.T) {
 	}{
 		"symlinked journal": {func(path string) error { return os.Symlink(path, path+"-journal") }, "history.sqlite3-journal is not a regular file"},
 		"hard-linked journal": {func(path string) error {
-			if err := os.WriteFile(path+"-journal", nil, 0o600); err != nil {
+			if err := createExclusive(path+"-journal", false); err != nil {
 				return err
 			}
 			return os.Link(path+"-journal", path+"-journal-other")
@@ -25,7 +25,8 @@ func TestUnsafeHistoryFileNamesTheFileAndTheProperty(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.sqlite3")
-			if err := os.WriteFile(path, nil, 0o600); err != nil {
+			// Created the way the store creates it, so on Windows it is private and the property under test is the one that fails.
+			if err := createExclusive(path, false); err != nil {
 				t.Fatal(err)
 			}
 			if err := tc.make(path); err != nil {
