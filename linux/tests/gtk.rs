@@ -992,6 +992,15 @@ fn settle(shell: &Rc<Shell>, width: i32, overlay: bool, decoration: i32) {
     );
 }
 
+/// The largest monitor of the window's display, in pixels.
+fn screen_size(window: &adw::ApplicationWindow) -> (i32, i32) {
+    let monitors = window.display().monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
+        .map(|m| (m.geometry().width(), m.geometry().height()))
+        .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
 fn queue_review(shell: &Rc<Shell>) {
     shell.show(Page::Queue);
     pump();
@@ -1082,6 +1091,13 @@ fn queue_review(shell: &Rc<Shell>) {
         }));
     }
     // Focus sits on Refresh when the window is resized across the breakpoint; the inspector stays open and focus returns.
+    // The windows below are clamped to the screen, so the screen must hold the largest of them: fail by naming it, not by a
+    // wait that times out. (scripts/linux-app-checks.sh starts every Xvfb with the same 1920x1200 screen.)
+    let (screen_width, screen_height) = screen_size(&shell.window);
+    assert!(
+        screen_width >= 1400 && screen_height >= 800,
+        "the screen is {screen_width}x{screen_height}, too small for the 1400x800 window these checks open; start Xvfb with `-screen 0 1920x1200x24`"
+    );
     // What the frame takes from the size asked for: the default size and the content's size, as GTK reports them now.
     let decoration = shell.window.default_size().0 - shell.window.width();
     let refresh = find_button(detail.upcast_ref(), "Refresh");
