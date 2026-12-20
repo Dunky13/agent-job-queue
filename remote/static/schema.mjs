@@ -47,7 +47,7 @@ const actionBase = z.object({
 // A refused action always says why.
 const refused = (action) => action.enabled || Boolean(action.reason);
 const actionSchema = actionBase.refine(refused);
-const jobActionsSchema = z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, start: actionSchema });
+const jobActionsSchema = z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, openLog: actionSchema, start: actionSchema });
 const choicesSchema = (value) => z.array(z.object({ enabled: z.boolean(), label: z.string().min(1), value })).min(1).max(16);
 const choiceActionSchema = (value) => actionBase.extend({ choices: choicesSchema(value) }).refine(refused);
 // Lane and lease fields are optional: daemons that predate plugin lanes omit them.
@@ -60,6 +60,8 @@ export const jobSchema = z.object({
   logPath: z.string(), phase: z.string(), phaseText: z.string(),
   tags: z.array(z.object({ accent: z.boolean(), text: z.string().min(1) })).max(64),
   waitDetail: z.string(), waitInline: z.boolean(),
+  // Go's rules for the row's detail line: the elapsed time's tone, and whether the line names the status.
+  elapsedTone: toneSchema, statusInLine: z.boolean(),
   statusWord: z.string().min(1), tone: toneSchema, icon: z.literal(["running", "paused", "waiting", "failed", "succeeded", "stopped"]),
   list: z.literal(["running", "waiting", "finished"]),
   actions: jobActionsSchema,

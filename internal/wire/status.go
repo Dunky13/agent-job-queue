@@ -60,12 +60,15 @@ type Queue struct {
 // WaitDetail why a waiting job has not started: it continues the status word
 // ("for memory headroom") when WaitInline, and stands alone otherwise.
 type Job struct {
-	Actions       JobActions `json:"actions"`
-	Branch        string     `json:"branch"`
-	CanCancel     bool       `json:"canCancel"`
-	CanReorder    bool       `json:"canReorder"`
-	CanStart      bool       `json:"canStart"`
-	Directory     string     `json:"directory"`
+	Actions    JobActions `json:"actions"`
+	Branch     string     `json:"branch"`
+	CanCancel  bool       `json:"canCancel"`
+	CanReorder bool       `json:"canReorder"`
+	CanStart   bool       `json:"canStart"`
+	Directory  string     `json:"directory"`
+	// ElapsedTone is the tone of the running job's elapsed time: caution once it has run longer than its estimate,
+	// neutral otherwise. It is read when the status is, so it moves with the next reading.
+	ElapsedTone   string     `json:"elapsedTone"`
 	Executable    string     `json:"executable"`
 	ExitCode      *int       `json:"exitCode"`
 	FinishedAt    *string    `json:"finishedAt"`
@@ -83,13 +86,16 @@ type Job struct {
 	Resources     *Resources `json:"resources,omitempty"`
 	StartedAt     *string    `json:"startedAt"`
 	State         string     `json:"state"`
-	StatusWord    string     `json:"statusWord"`
-	SubmittedAt   *string    `json:"submittedAt"`
-	Tags          []Tag      `json:"tags"`
-	Title         string     `json:"title"`
-	Tone          string     `json:"tone"`
-	WaitDetail    string     `json:"waitDetail"`
-	WaitInline    bool       `json:"waitInline"`
+	// StatusInLine is whether a row's detail line names the status word. A plain running job sits under Running with
+	// its glyph and does not say Running again; Paused, Leased and every other job do say theirs.
+	StatusInLine bool    `json:"statusInLine"`
+	StatusWord   string  `json:"statusWord"`
+	SubmittedAt  *string `json:"submittedAt"`
+	Tags         []Tag   `json:"tags"`
+	Title        string  `json:"title"`
+	Tone         string  `json:"tone"`
+	WaitDetail   string  `json:"waitDetail"`
+	WaitInline   bool    `json:"waitInline"`
 	*Lease
 }
 

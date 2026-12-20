@@ -22,6 +22,11 @@
           "reason": "This job cannot be moved from its current state.",
           "visible": false
         },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
         "start": {
           "confirm": {
             "action": "Start now",
@@ -39,6 +44,7 @@
       "canReorder": false,
       "canStart": false,
       "directory": "/example/project",
+      "elapsedTone": "caution",
       "executable": "python3",
       "exitCode": null,
       "finishedAt": null,
@@ -86,6 +92,7 @@
       },
       "startedAt": "2026-10-18T21:07:00.000001+02:00",
       "state": "running",
+      "statusInLine": false,
       "statusWord": "Running",
       "submittedAt": "2026-10-18T21:06:21.570177+02:00",
       "tags": [
@@ -137,6 +144,11 @@
           "reason": "This job cannot be moved from its current state.",
           "visible": false
         },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
         "start": {
           "confirm": {
             "action": "Start now",
@@ -154,6 +166,7 @@
       "canReorder": false,
       "canStart": false,
       "directory": "",
+      "elapsedTone": "neutral",
       "executable": "",
       "exitCode": null,
       "expiresAt": null,
@@ -182,6 +195,7 @@
       "renewedAt": null,
       "startedAt": "2026-10-29T09:59:01Z",
       "state": "held",
+      "statusInLine": true,
       "statusWord": "Leased",
       "submittedAt": "2026-10-29T09:59:00Z",
       "tags": [
@@ -219,6 +233,11 @@
           "enabled": true,
           "visible": false
         },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
         "start": {
           "confirm": {
             "action": "Start now",
@@ -235,6 +254,7 @@
       "canReorder": true,
       "canStart": true,
       "directory": "/example/project",
+      "elapsedTone": "neutral",
       "executable": "python3",
       "exitCode": null,
       "finishedAt": null,
@@ -267,6 +287,7 @@
       },
       "startedAt": null,
       "state": "queued",
+      "statusInLine": true,
       "statusWord": "Waiting",
       "submittedAt": "2026-10-18T21:06:21.570177+02:00",
       "tags": [
@@ -301,6 +322,10 @@
           "reason": "This job cannot be moved from its current state.",
           "visible": false
         },
+        "openLog": {
+          "enabled": true,
+          "visible": true
+        },
         "start": {
           "enabled": false,
           "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
@@ -312,6 +337,7 @@
       "canReorder": false,
       "canStart": false,
       "directory": "/example/project",
+      "elapsedTone": "neutral",
       "executable": "",
       "exitCode": 7,
       "finishedAt": "2026-10-18T21:09:00Z",
@@ -328,6 +354,7 @@
       "queuePosition": null,
       "startedAt": "2026-10-18T21:08:00Z",
       "state": "done",
+      "statusInLine": true,
       "statusWord": "Failed (exit 7)",
       "submittedAt": "2026-10-18T21:06:21.570177+02:00",
       "tags": [

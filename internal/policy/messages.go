@@ -201,3 +201,5 @@ func Detail(detail wire.Detail) wire.Detail {
 	detail.Profile = confidenceWords(detail.Profile)
 	return detail
 }
+
+const openLogUnavailable = "Only a finished job that kept a log can open it."
