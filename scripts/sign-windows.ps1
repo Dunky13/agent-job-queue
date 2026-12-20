@@ -9,6 +9,9 @@
     WINDOWS_SIGNING_THUMBPRINT     SHA-1 thumbprint of that certificate. Absent: this script skips and exits 0, unless
                                    WINDOWS_SIGNING_REQUIRED is "true", which makes a missing certificate an error.
     WINDOWS_SIGNING_TIMESTAMP_URL  RFC 3161 timestamp service of the authority (default: http://timestamp.digicert.com).
+  Two variables exist for the acceptance test, which records the signtool command lines of this path with a stub:
+    WINDOWS_SIGNTOOL               the signtool to run instead of the Windows SDK's.
+    WINDOWS_SIGNING_DRY_RUN        "true" skips the checks of the signatures a stub cannot make.
   -Directory signs every .exe and .dll below it whose signature is not already valid (the runtime files Microsoft ships
   are). Every signature is verified with `signtool verify /pa` and must carry a countersignature timestamp, which `/pa`
   does not demand. When it runs under GitHub Actions it writes `signed=true` or `signed=false` to the step outputs, so
@@ -35,8 +38,11 @@ $thumbprint = $env:WINDOWS_SIGNING_THUMBPRINT -replace '\s', ''
 if ($thumbprint -notmatch '^[0-9A-Fa-f]{40}$') { throw 'WINDOWS_SIGNING_THUMBPRINT is not a SHA-1 thumbprint of 40 hexadecimal digits.' }
 $timestamp = if ($env:WINDOWS_SIGNING_TIMESTAMP_URL) { $env:WINDOWS_SIGNING_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
 
-$signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-  Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+$dryRun = $env:WINDOWS_SIGNING_DRY_RUN -eq 'true'
+$signtool = if ($env:WINDOWS_SIGNTOOL) { Get-Item $env:WINDOWS_SIGNTOOL } else {
+  Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+    Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+}
 if (-not $signtool) { throw 'signtool.exe was not found in the Windows SDK.' }
 
 $files = @($Path)
@@ -50,9 +56,9 @@ foreach ($file in $files) {
   if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $file with exit code $LASTEXITCODE." }
   & $signtool.FullName verify /pa $file
   if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed for $file with exit code $LASTEXITCODE." }
-  if (-not (Get-AuthenticodeSignature $file).TimeStamperCertificate) { throw "$file carries no timestamp: the signature would expire with the certificate." }
+  if (-not $dryRun -and -not (Get-AuthenticodeSignature $file).TimeStamperCertificate) { throw "$file carries no timestamp: the signature would expire with the certificate." }
 }
-if ($Directory) {
+if ($Directory -and -not $dryRun) {
   $bad = @(Get-ChildItem -Path $Directory -Recurse -File -Include '*.exe', '*.dll' | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' })
   if ($bad) { throw "These programs are still not validly signed: $($bad.FullName -join ', ')" }
 }

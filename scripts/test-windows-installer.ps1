@@ -78,6 +78,45 @@ foreach ($case in @(@{ Version = '1.0.0'; Build = 1; Stub = $true }, @{ Version 
 }
 Write-Host "Installers: $($installers.Values -join ', ')"
 
+# --- 0. The signing path, with a stub signtool that records its command lines. -------------------------------------------
+# No certificate exists, so the path that signs would otherwise never run before the first release: this runs
+# sign-windows.ps1 and ISCC's SignTool hook for real, with a stub in place of signtool.
+Write-Host '=== signing path'
+$stub = Join-Path $Output 'stub-signtool'
+New-Item -ItemType Directory -Force -Path $stub | Out-Null
+$calls = Join-Path $stub 'calls.log'
+Set-Content -Path (Join-Path $stub 'signtool.cmd') -Value "@echo %* >> `"$calls`""
+$thumbprint = 'AB' * 20
+$env:WINDOWS_SIGNING_THUMBPRINT = $thumbprint
+$env:WINDOWS_SIGNING_TIMESTAMP_URL = 'http://timestamp.test'
+$env:WINDOWS_SIGNTOOL = Join-Path $stub 'signtool.cmd'
+$env:WINDOWS_SIGNING_DRY_RUN = 'true'
+try {
+  $signPayload = Join-Path $Output 'payload-sign'
+  & (Join-Path $here 'build-windows-payload.ps1') -Output $signPayload -Build 1 -StubApp
+  & (Join-Path $here 'sign-windows.ps1') -Directory $signPayload
+  Assert-That ($LASTEXITCODE -eq 0 -or $null -eq $LASTEXITCODE) 'sign-windows.ps1 failed on a directory.'
+  $recorded = @(Get-Content $calls)
+  foreach ($name in 'agent-heavy.exe', 'agent-remote.exe', 'AgentQueue.exe') {
+    Assert-That (@($recorded | Where-Object { $_ -match "^sign /fd SHA256 /td SHA256 /tr http://timestamp.test /sha1 $thumbprint .*$([regex]::Escape($name))" }).Count -eq 1) "signtool was not asked to sign $name with the configured certificate and timestamp."
+    Assert-That (@($recorded | Where-Object { $_ -match "^verify /pa .*$([regex]::Escape($name))" }).Count -eq 1) "signtool was not asked to verify $name."
+  }
+  Remove-Item $calls
+  $signedSetup = (& (Join-Path $here 'build-windows-installer.ps1') -Payload $signPayload -Version '9.0.0' -Output $Output -Suffix '-hooked' -Sign | Select-Object -Last 1)
+  Assert-That ($signedSetup -like '*Agent-Queue-Setup-9.0.0-x64-hooked.exe') "The signed build is named $signedSetup."
+  $recorded = @(Get-Content $calls)
+  Assert-That (@($recorded | Where-Object { $_ -match '^sign .*/sha1 ' + $thumbprint + ' .*Agent-Queue-Setup-9\.0\.0-x64-hooked' }).Count -ge 1) 'ISCC did not have the installer signed.'
+  # The installer and the uninstaller it embeds: two files, so two sign commands at least.
+  Assert-That (@($recorded | Where-Object { $_ -match '^sign ' }).Count -ge 2) "ISCC did not have both the installer and the uninstaller signed: $($recorded -join ' | ')"
+  Write-Host "signtool was asked: $($recorded -join ' | ')"
+} finally {
+  Remove-Item Env:WINDOWS_SIGNING_THUMBPRINT, Env:WINDOWS_SIGNING_TIMESTAMP_URL, Env:WINDOWS_SIGNTOOL, Env:WINDOWS_SIGNING_DRY_RUN -ErrorAction SilentlyContinue
+}
+# Without a certificate the same build is unsigned and wires nothing in.
+$plain = (& (Join-Path $here 'build-windows-installer.ps1') -Payload $signPayload -Version '9.0.1' -Output $Output -Suffix '-unsigned' -Sign | Select-Object -Last 1)
+Assert-That ($plain -like '*Agent-Queue-Setup-9.0.1-x64-unsigned.exe') "The unsigned build is named $plain."
+Remove-Item -Recurse -Force $signPayload
+
 # --- 1. A standard user installs, updates and uninstalls. -------------------------------------------------------------
 # The Go test starts the installers in a process whose token is the runner's own with the Administrators group deny-only
 # and every privilege removed (internal/wintest), which is what a standard user's process holds.

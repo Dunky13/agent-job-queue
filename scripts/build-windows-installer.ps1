@@ -24,7 +24,8 @@ New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Payload = Resolve-Path $Payload
 $Output = Resolve-Path $Output
 $arguments = @("/DVersion=$Version", "/DPublish=$Payload", "/DOutputDir=$Output", "/DSuffix=$Suffix")
-if ($Sign) {
+# Signing is wired in only when a certificate is configured, as in sign-windows.ps1; without one the build is unsigned.
+if ($Sign -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_THUMBPRINT)) {
   $signer = Resolve-Path (Join-Path $PSScriptRoot 'sign-windows.ps1')
   $arguments += '/DSigned=1', "/Saqsign=pwsh -NoProfile -NonInteractive -File `"$signer`" `$f"
 }
