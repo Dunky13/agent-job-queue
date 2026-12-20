@@ -582,6 +582,11 @@ fn recorder(shell: &Shell) -> Rc<std::cell::RefCell<Vec<Request>>> {
 }
 
 fn render_value(shell: &Rc<Shell>, value: &Value, now: f64) -> Snapshot {
+    // A read still in flight (the one a finished action asks for) renders when it lands, over whatever is shown by then:
+    // wait for it first, on the shell's own state, so the reading under test is the last one rendered.
+    while shell.is_refreshing() {
+        glib::MainContext::default().iteration(true);
+    }
     let bytes = value.to_string().into_bytes();
     shell.render_at(parse_status(&bytes).expect("the reading parses"), now);
     pump();
@@ -1027,6 +1032,28 @@ fn queue_review(shell: &Rc<Shell>) {
             .is_some_and(|f| f.is_ancestor(&detail) || f == detail.clone().upcast::<gtk::Widget>()),
         "focus moves into the inspector when it opens"
     );
+    // What moves focus and the split view during the resizes, in order, for the failure message.
+    let history: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+    let asked = Rc::new(std::cell::RefCell::new(String::from("before the resizes")));
+    {
+        let (log, asked) = (history.clone(), asked.clone());
+        shell.window.connect_focus_widget_notify(move |window| {
+            log.borrow_mut().push(format!(
+                "[{}] focus -> {}",
+                asked.borrow(),
+                agent_queue::ui::describe_widget(
+                    gtk::prelude::GtkWindowExt::focus(window).as_ref()
+                )
+            ));
+        });
+        let (log, asked) = (history.clone(), asked.clone());
+        shell.on_inspector_change(Box::new(move |collapsed, shown| {
+            log.borrow_mut().push(format!(
+                "[{}] inspector collapsed {collapsed} shows-sidebar {shown}",
+                asked.borrow()
+            ));
+        }));
+    }
     // Focus sits on Refresh when the window is resized across the breakpoint; the inspector stays open and focus returns.
     let refresh = find_button(detail.upcast_ref(), "Refresh");
     refresh.grab_focus();
@@ -1035,6 +1062,7 @@ fn queue_review(shell: &Rc<Shell>) {
     // At the default size, a size just under it, the smallest a person is likely to use and a wide one (where the
     // inspector sits beside the page), every control is on screen: bounds are read after drawn frames.
     for (width, height) in [(0, 0), (950, 670), (700, 500), (1400, 800)] {
+        *asked.borrow_mut() = format!("{width}x{height}");
         if width > 0 {
             shell.window.set_default_size(width, height);
             frames(&shell.window, 8);
@@ -1068,9 +1096,10 @@ fn queue_review(shell: &Rc<Shell>) {
         }
         assert!(
             refresh.has_focus(),
-            "focus is back on Refresh after the resize to {width}x{height}\nRefresh: {}\n{}",
+            "focus is back on Refresh after the resize to {width}x{height}\nRefresh: {}\n{}\nwhat happened, in order:\n{}",
             agent_queue::ui::describe_widget(Some(refresh.upcast_ref())),
-            shell.focus_diagnostics()
+            shell.focus_diagnostics(),
+            history.borrow().join("\n")
         );
     }
     shell.window.set_default_size(960, 680);

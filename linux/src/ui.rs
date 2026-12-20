@@ -1216,6 +1216,22 @@ impl Shell {
             .is_some_and(|action| action.is_enabled())
     }
 
+    /// Told whenever the split view's `collapsed` or `show-sidebar` changes (collapsed, shown); for a test that records
+    /// the order of events.
+    #[doc(hidden)]
+    pub fn on_inspector_change(self: &Rc<Self>, hook: Box<dyn Fn(bool, bool)>) {
+        let hook = Rc::new(hook);
+        for property in ["collapsed", "show-sidebar"] {
+            let (weak, hook) = (Rc::downgrade(self), hook.clone());
+            self.inspector
+                .connect_notify_local(Some(property), move |split, _| {
+                    if weak.upgrade().is_some() {
+                        hook(split.is_collapsed(), split.shows_sidebar());
+                    }
+                });
+        }
+    }
+
     /// Where focus is and why, for a test that cannot say: the focused widget and its parents, the split view and the
     /// widgets the window remembers or is restoring.
     #[doc(hidden)]
