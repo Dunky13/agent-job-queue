@@ -100,6 +100,8 @@ pub struct Shell {
     queue_box: gtk::Box,
     /// The selected job's detail, in the window's inspector.
     inspector: adw::OverlaySplitView,
+    /// The widget inside the inspector that last had focus, so a resize that moves the inspector gives it back.
+    inspector_focus: glib::WeakRef<gtk::Widget>,
     detail: Rc<Detail>,
     selected: Cell<Option<i64>>,
     /// A test replaces how the desktop is asked; the window's own carries the requests out.
@@ -394,6 +396,7 @@ impl Shell {
             compact: Cell::new(false),
             queue_box: queue_box.clone(),
             inspector,
+            inspector_focus: glib::WeakRef::new(),
             detail,
             selected: Cell::new(None),
             desktop_hook: RefCell::new(None),
@@ -413,6 +416,25 @@ impl Shell {
             on_reading: RefCell::new(None),
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
+        // Crossing the breakpoint makes the split view hide or show the inspector and move its widgets, which drops
+        // focus. The window's own state (a job is selected) decides whether it shows, and focus goes back to the widget
+        // that had it.
+        let weak = Rc::downgrade(&shell);
+        shell.window.connect_focus_widget_notify(move |window| {
+            if let (Some(shell), Some(focus)) =
+                (weak.upgrade(), gtk::prelude::GtkWindowExt::focus(window))
+            {
+                if shell.detail.contains(&focus) {
+                    shell.inspector_focus.set(Some(&focus));
+                }
+            }
+        });
+        let weak = Rc::downgrade(&shell);
+        shell.inspector.connect_collapsed_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.sync_inspector();
+            }
+        });
         // A row opens its detail (Enter, Space or a click); the trailing buttons keep their own clicks.
         for list in &shell.lists {
             let weak = Rc::downgrade(&shell);
@@ -908,6 +930,20 @@ impl Shell {
         }
     }
 
+    /// Makes the inspector show exactly when a job is selected, and puts focus back where it was.
+    fn sync_inspector(&self) {
+        let wanted = self.selected.get().is_some();
+        if self.inspector.shows_sidebar() != wanted {
+            self.inspector.set_show_sidebar(wanted);
+        }
+        if wanted {
+            match self.inspector_focus.upgrade() {
+                Some(widget) => self.detail.focus(&widget),
+                None => self.detail.focus_done(),
+            }
+        }
+    }
+
     /// Shows the job's detail in the inspector.
     pub fn open_detail(&self, id: i64) {
         self.selected.set(Some(id));
@@ -932,6 +968,7 @@ impl Shell {
         let id = self.selected.take();
         self.inspector.set_show_sidebar(false);
         self.window.set_default_widget(None::<&gtk::Widget>);
+        self.inspector_focus.set(None);
         // Showing the job again reads its output afresh.
         self.detail.clear();
         self.apply_selection();

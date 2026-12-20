@@ -990,6 +990,11 @@ fn queue_review(shell: &Rc<Shell>) {
             .is_some_and(|f| f.is_ancestor(&detail) || f == detail.clone().upcast::<gtk::Widget>()),
         "focus moves into the inspector when it opens"
     );
+    // Focus sits on Refresh when the window is resized across the breakpoint; the inspector stays open and focus returns.
+    let refresh = find_button(detail.upcast_ref(), "Refresh");
+    refresh.grab_focus();
+    frames(&shell.window, 2);
+    assert!(refresh.has_focus());
     // At the default size, a size just under it, the smallest a person is likely to use and a wide one (where the
     // inspector sits beside the page), every control is on screen: bounds are read after drawn frames.
     for (width, height) in [(0, 0), (950, 670), (700, 500), (1400, 800)] {
@@ -1013,6 +1018,21 @@ fn queue_review(shell: &Rc<Shell>) {
                 shell.window.height()
             );
         }
+        assert_eq!(
+            shell.detail_open(),
+            Some(first),
+            "the inspector stays open across a resize to {width}x{height}"
+        );
+        for _ in 0..120 {
+            if refresh.has_focus() {
+                break;
+            }
+            frames(&shell.window, 1);
+        }
+        assert!(
+            refresh.has_focus(),
+            "focus is back on Refresh after the resize to {width}x{height}"
+        );
     }
     shell.window.set_default_size(960, 680);
     frames(&shell.window, 4);
