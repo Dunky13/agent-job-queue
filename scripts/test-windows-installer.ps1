@@ -142,6 +142,7 @@ Write-Host '=== running job'
 $originalPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $neighbours = 'C:\aq-before-one;C:\aq-before-two'
 [Environment]::SetEnvironmentVariable('Path', $neighbours, 'User')
+try {
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'job-1.log')) -eq 0) 'The first install failed.'
 Assert-That ((Build-Of $installDir) -eq '1') 'The installed build is not 1.'
 Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbours;$installDir") 'The install did not append its directory to the user PATH and nothing else.'
@@ -186,7 +187,9 @@ try {
 Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
 Assert-That (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $installDir) 'Uninstall left the install directory on PATH.'
 Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $neighbours) 'Uninstall changed the PATH entries that were not its own.'
-[Environment]::SetEnvironmentVariable('Path', $originalPath, 'User')
+} finally {
+  [Environment]::SetEnvironmentVariable('Path', $originalPath, 'User') # also when a check above failed
+}
 
 # --- 3. A scanner holds an executable without FILE_SHARE_DELETE. ------------------------------------------------------
 Write-Host '=== scanner'

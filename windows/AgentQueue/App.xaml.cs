@@ -18,6 +18,10 @@ public partial class App : Application, IDisposable
     private HelperSupervisor? supervisor;
     private bool disposed;
     private bool monitorStarted;
+    // Before every start attempt, a helper a killed installer left renamed is put back, and the first time the old images
+    // that remain are deleted, all under the installer's mutex; the supervisor says why a helper could not be put back and
+    // tries again at its own pace (ADR 0015).
+    private readonly ImageKeeper images = new(AppContext.BaseDirectory);
 
     public App()
     {
@@ -68,12 +72,8 @@ public partial class App : Application, IDisposable
         if (options.StatusFixture is null && options.StartupFixture is null)
         {
             window.ShowOverflowHintOnce();
-            // The old images the installer renamed go once nothing runs them (ADR 0015): a running one stays for later, and none
-            // is deleted while an installer runs. Clean moves nothing, so it cannot race the restore the supervisor runs before
-            // each start attempt (RestoreHelpers).
-            _ = Task.Run(() => InstallerLock.Run(() => OldImages.Clean(AppContext.BaseDirectory)), CancellationToken.None);
             // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
-            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: RestoreHelpers);
+            supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: images.Prepare);
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
             Fault.Run(() => supervisor.StartAsync());
         }
@@ -145,15 +145,6 @@ public partial class App : Application, IDisposable
     }
 
     // The helpers' startup: the tray menu's line and Retry, the window's bar, and the tooltip while they are not ready.
-    // Before every start attempt, a helper a killed installer left renamed and never copied is put back (a rename, so quick),
-    // and the supervisor says why when it could not, then tries again at its own pace (ADR 0015).
-    private static string? RestoreHelpers()
-    {
-        string? error = null;
-        InstallerLock.Run(() => error = OldImages.Restore(AppContext.BaseDirectory).Error);
-        return error;
-    }
-
     private void OnSupervisorChanged()
     {
         if (supervisor is not { } helpers || tray is null) return;

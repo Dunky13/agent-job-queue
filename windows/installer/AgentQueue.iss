@@ -7,7 +7,7 @@
 ; that run them (an `agent-heavy run` in an agent's terminal, the workers of running jobs) keep their images and so
 ; keep their jobs. Inno's rollback undoes only what it logged, and these renames are not logged, so the [Code]
 ; section renames them back itself when the install does not finish. An installer killed outright runs no code; the next
-; install, or the app at its next launch (OldImages.Clean), renames the newest image back instead of deleting it.
+; install, or the app before it starts the helpers (OldImages.Restore), renames the newest image back instead of deleting it.
 
 #ifndef Version
   #define Version "0.0.0"

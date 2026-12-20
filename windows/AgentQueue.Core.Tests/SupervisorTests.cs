@@ -393,6 +393,50 @@ public sealed class SupervisorTests
     }
 
     [Fact]
+    public void TheFirstRestoreIsNotSkippedWhenAnInstallerHoldsTheLockAndTheCleanupRunsOnce()
+    {
+        var directory = Directory.CreateTempSubdirectory("agent-queue-keeper").FullName;
+        var name = @"Local\AgentQueue.Test." + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "agent-remote.exe"), "current");
+            File.WriteAllText(Path.Combine(directory, "agent-heavy.old-2026122010000000002.exe"), "newest");
+            File.WriteAllText(Path.Combine(directory, "agent-remote.old-2026122010000000003.exe"), "leftover");
+            var keeper = new ImageKeeper(directory, name);
+
+            using var held = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var installer = new Thread(() =>
+            {
+                using var mutex = new Mutex(false, name);
+                mutex.WaitOne();
+                held.Set();
+                release.Wait();
+                mutex.ReleaseMutex();
+            });
+            installer.Start();
+            held.Wait();
+            // The installer is inside: nothing moves or goes, and the missing helper is said, not hidden.
+            Assert.Contains("agent-heavy.exe is missing and an installer is running", keeper.Prepare(), StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(directory, "agent-heavy.exe")));
+            Assert.Equal(2, OldImages.Find(directory).Count);
+            release.Set();
+            installer.Join();
+
+            Assert.Null(keeper.Prepare()); // the lock is free: restored, and the leftover goes in the same call
+            Assert.Equal("newest", File.ReadAllText(Path.Combine(directory, "agent-heavy.exe")));
+            Assert.Empty(OldImages.Find(directory));
+            File.WriteAllText(Path.Combine(directory, "agent-remote.old-2026122011000000009.exe"), "later leftover");
+            Assert.Null(keeper.Prepare());
+            Assert.Single(OldImages.Find(directory)); // the cleanup ran once, at the first call only
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void CleanNeverMovesAnImageAndKeepsTheOnlyCopyOfAMissingHelper()
     {
         var directory = Directory.CreateTempSubdirectory("agent-queue-clean").FullName;
