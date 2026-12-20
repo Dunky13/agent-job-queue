@@ -53,7 +53,7 @@ extension ActionState {
 extension JobActions {
     static let fixtureConfirm = ActionConfirm(action: "Confirm", body: "Fixture body.", decline: "Decline", title: "Fixture title?")
     static func fixture(next: Bool = false, last: Bool = false, start: Bool = false, cancel: Bool = false) -> JobActions {
-        JobActions(cancel: .fixture(cancel, confirm: fixtureConfirm), last: .fixture(last), next: .fixture(next), start: .fixture(start, confirm: fixtureConfirm))
+        JobActions(cancel: .fixture(cancel, confirm: fixtureConfirm), last: .fixture(last), next: .fixture(next), openLog: .fixture(false), start: .fixture(start, confirm: fixtureConfirm))
     }
 }
 

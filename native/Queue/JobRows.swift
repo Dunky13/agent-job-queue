@@ -23,7 +23,7 @@ struct JobRowContent: View {
         }
         .accessibilityElement(children: .combine)
         // The detail line leaves the word out for a plain running job; VoiceOver still hears it.
-        .accessibilityValue(job.state == "running" ? job.statusWord : "")
+        .accessibilityValue(job.statusInLine ? "" : job.statusWord)
     }
 
     /// Running: elapsed time and memory against the prediction. Waiting: why it waits.
@@ -33,14 +33,14 @@ struct JobRowContent: View {
         if job.isRunning {
             HStack(spacing: Theme.space1) {
                 // Under Running, beside its green glyph, a running job need not say Running again; Paused or Leased differ.
-                let word = job.state == "running" ? nil : job.statusWord
+                let word = job.statusInLine ? job.statusWord : nil
                 if let word { Text(word).foregroundStyle(job.color) }
                 if let start = job.startedAt.flatMap(parseDate) {
                     if word != nil { Text("·") }
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let elapsed = max(0, context.date.timeIntervalSince(start))
-                        if let expected = prediction?.durationSeconds, elapsed > expected {
-                            Text("\(durationText(elapsed)), over ~\(durationText(expected))").foregroundStyle(Theme.orange)
+                        if let expected = prediction?.durationSeconds, job.elapsedTone != .neutral {
+                            Text("\(durationText(elapsed)), over ~\(durationText(expected))").foregroundStyle(job.elapsedTone.color)
                                 .help("Running longer than its ~\(durationText(expected)) estimate")
                         } else {
                             Text("\(durationText(elapsed))\(prediction?.durationSeconds.map { " of ~\(durationText($0))" } ?? "")")
@@ -100,7 +100,7 @@ struct QueueJobRow: View {
         if job.actions.cancel.visible {
             RowAction(title: "Cancel job \(job.id)", symbol: "xmark.circle", label: "Cancel", role: .destructive) { navigation.perform(.cancel(job), in: store) }
         }
-        if !job.isRunning && !job.isWaiting && !job.logPath.isEmpty {
+        if job.actions.openLog.visible {
             RowAction(title: "Open the log of job \(job.id)", symbol: "doc.text", label: "Open log") { app.desktop(.open(URL(fileURLWithPath: job.logPath))) }
         }
     }

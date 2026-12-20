@@ -108,7 +108,7 @@ struct BehaviorTests {
         try check(navigation.unavailability(in: store) != nil && navigation.confirm(in: store) == nil, "A stale job cannot be confirmed")
         store.snapshot = original
         var measured = queued
-        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, start: .fixture(false, confirm: JobActions.fixtureConfirm))
+        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, openLog: queued.actions.openLog, start: .fixture(false, confirm: JobActions.fixtureConfirm))
         measured.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 2_147_483_648,
             cpuCores: 2, durationSeconds: nil, samples: 3, confidence: "low", source: "family"),
             observed: ResourceObservation(memoryBytes: 1_073_741_824, peakMemoryBytes: 1_610_612_736,
