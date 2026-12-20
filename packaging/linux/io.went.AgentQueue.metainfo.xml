@@ -2,7 +2,6 @@
 <component type="desktop-application">
   <id>io.went.AgentQueue</id>
   <name>Agent Queue</name>
-  <summary>Run heavy commands one at a time, or as many as fit</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <developer id="io.went">

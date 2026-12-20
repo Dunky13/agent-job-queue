@@ -14,7 +14,7 @@ MinimumOSVersion: 10.0.17763.0
 InstallerSwitches:
   Custom: /NoLaunch
 Installers:
-- Architecture: x64
+- Architecture: sparc
   InstallerUrl: https://github.com/Dunky13/agent-job-queue/releases/download/v0.0.0/Agent-Queue-Setup-0.0.0-x64.exe
   InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
   # The installer's own uninstall entry (AppId plus _is1), so winget matches an installed copy to this package.

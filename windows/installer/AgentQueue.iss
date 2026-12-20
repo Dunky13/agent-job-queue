@@ -66,6 +66,69 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 ; An update runs silently and still relaunches the app; /NoLaunch is for scripted installs.
 Filename: "{app}\AgentQueue.exe"; Description: "Launch Agent Queue"; Flags: nowait postinstall runasoriginaluser; Check: LaunchAfterInstall
 
+[Code] section renames agent-heavy.exe and agent-remote.exe to <name>.old-<UTC stamp><digits>.exe, in use or not. Processes
+; that run them (an `agent-heavy run` in an agent's terminal, the workers of running jobs) keep their images and so
+; keep their jobs. Inno's rollback undoes only what it logged, and these renames are not logged, so the [Code]
+; section renames them back itself when the install does not finish. An installer killed outright runs no code; the next
+; install, or the app before it starts the helpers (OldImages.Restore), renames the newest image back instead of deleting it.
+
+#ifndef Version
+  #define Version "0.0.0"
+#endif
+#ifndef Publish
+  #error Publish must name the directory that holds the published app and both helpers.
+#endif
+#ifndef Suffix
+  #define Suffix ""
+#endif
+#ifndef OutputDir
+  #define OutputDir "..\..\dist"
+#endif
+
+[Setup]
+AppId={{F055AFBC-531D-4541-9AB7-5F2808CFAD59}
+AppName=Agent Queue
+AppVersion={#Version}
+AppPublisher=Marc Went
+DefaultDirName={localappdata}\Programs\Agent Queue
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+; Restart Manager would close the open `agent-heavy run` processes and their jobs' callers (ADR 0005). The app quits
+; itself through the restart gate and passes its process id instead.
+CloseApplications=no
+RestartApplications=no
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+ChangesEnvironment=yes
+OutputDir={#OutputDir}
+OutputBaseFilename=Agent-Queue-Setup-{#Version}-x64{#Suffix}
+#ifdef Signed
+; ISCC runs the named tool on the installer and on the uninstaller it embeds (scripts/sign-windows.ps1 through /S).
+SignTool=aqsign
+SignedUninstaller=yes
+#endif
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayName=Agent Queue
+UninstallDisplayIcon={app}\AgentQueue.exe
+
+[Files]
+Source: "{#Publish}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Agent Queue"; Filename: "{app}\AgentQueue.exe"
+
+[Registry]
+; The helpers' directory is on the user's PATH, so `agent-heavy` works in any terminal the user opens next.
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: NeedsAddPath(ExpandConstant('{app}')) and PathHasEntries
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{app}"; Check: NeedsAddPath(ExpandConstant('{app}')) and not PathHasEntries
+
+[Run]
+; An update runs silently and still relaunches the app; /NoLaunch is for scripted installs.
+Filename: "{app}\AgentQueue.exe"; Description: "Launch Agent Queue"; Flags: nowait postinstall runasoriginaluser; Check: LaunchAfterInstall
+
 [UninstallDelete]
 ; Images the installer renamed while their processes ran, and that nothing runs any more.
 Type: files; Name: "{app}\agent-heavy.old-*.exe"
