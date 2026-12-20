@@ -537,6 +537,11 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 			if j.Environment != "github-pages" {
 				t.Error("delivery must deploy through the github-pages environment")
 			}
+		} else if name == "windows" {
+			// The certificate secret sits in this environment, so a branch cannot reach it (docs/windows-signing.md).
+			if j.Environment != "windows-signing" {
+				t.Error("windows must sign through the windows-signing environment")
+			}
 		} else if j.Environment != "" {
 			t.Errorf("%s unnecessarily receives Apple environment", name)
 		}
@@ -551,6 +556,10 @@ func TestDistributionWorkflowTrustAndTopology(t *testing.T) {
 				ref := "${{ needs.source.outputs.automation_sha }}"
 				if name == "source" {
 					ref = "${{ github.sha }}"
+				}
+				if name == "windows" {
+					// No Windows artifact exists to verify, so the job builds the exact commit CI verified.
+					ref = "${{ needs.source.outputs.sha }}"
 				}
 				if s.With["ref"] != ref || s.With["persist-credentials"] != "false" {
 					t.Errorf("%s has unpinned or credentialed checkout: %v", name, s.With)
