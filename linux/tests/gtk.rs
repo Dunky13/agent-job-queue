@@ -968,17 +968,17 @@ fn fits(widget: &impl IsA<gtk::Widget>, window: &adw::ApplicationWindow) -> bool
 /// Draws frames until the window has the asked width (0 asks for none), the inspector has the layout that width calls for
 /// and focus restoring is done: a wait on state, bounded so a window that never gets there fails with what it did.
 fn settle(shell: &Rc<Shell>, width: i32, overlay: bool) {
-    // A window cannot be narrower than its content allows, so the width it settles at is the asked one or its minimum.
-    let target = width.max(shell.window_minimum_width());
+    // The window must reach the width asked for: a page that cannot shrink that far is a bug, not a reason to settle for
+    // the width it can manage, and the narrow layout is what these sizes exist to prove.
     for _ in 0..240 {
-        let sized = width == 0 || (shell.window.width() - target).abs() <= 1;
+        let sized = width == 0 || (shell.window.width() - width).abs() <= 1;
         if sized && shell.inspector_collapsed() == overlay && !shell.restoring_focus() {
             return;
         }
         frames(&shell.window, 1);
     }
     panic!(
-        "the window did not settle (asked {width} wide, so {target}; inspector {}): {}\n{}",
+        "the window did not settle (asked {width} wide with the inspector {}): {}\n{}",
         if overlay {
             "overlaid"
         } else {

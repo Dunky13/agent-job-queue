@@ -288,7 +288,11 @@ impl Shell {
                     .build(),
             )
             .build();
-        let stack = gtk::Stack::new();
+        // Only the page on show sets the window's least size: a homogeneous stack takes the widest of all nine.
+        let stack = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
         stack.add_named(&queue_scroll, Some(Page::Queue.title()));
         for page in Page::all().filter(|page| *page != Page::Queue) {
             stack.add_named(&placeholder(page), Some(page.title()));
