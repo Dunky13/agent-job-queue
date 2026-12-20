@@ -27,8 +27,10 @@ $arguments = @("/DVersion=$Version", "/DPublish=$Payload", "/DOutputDir=$Output"
 # Signing is wired in only when a certificate is configured, as in sign-windows.ps1; without one the build is unsigned.
 if ($Sign -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_THUMBPRINT)) {
   $signer = Resolve-Path (Join-Path $PSScriptRoot 'sign-windows.ps1')
-  $arguments += '/DSigned=1', "/Saqsign=pwsh -NoProfile -NonInteractive -File `"$signer`" `$f"
+  $arguments += '/DSigned=1', "/Saqsign=pwsh -NoProfile -NonInteractive -File `$q$signer`$q `$f"
 }
+# ISCC takes $q for a quotation mark inside a /S command, and $f for the quoted file it signs.
+Write-Host "ISCC: $($arguments -join ' ')"
 & $compiler @arguments $script
 if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE." }
 $setup = Join-Path $Output "Agent-Queue-Setup-$Version-x64$Suffix.exe"
