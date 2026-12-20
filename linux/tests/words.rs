@@ -54,7 +54,7 @@ fn durations_cores_loads_and_the_fold_agree_with_the_shared_copy() {
         queue,
         ["Run next", "Start now", "Cancel", words::SHOW_FEWER]
     );
-    for top_app in copy["top_app"].as_array().unwrap() {
+    for top_app in copy["topApp"].as_array().expect("ui-copy.json has a topApp list") {
         let bytes = top_app["memoryBytes"].as_f64().unwrap();
         assert!(
             top_app["text"]
