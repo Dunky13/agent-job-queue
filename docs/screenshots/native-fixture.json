@@ -45,7 +45,7 @@
       "icon": "running",
       "id": 101,
       "list": "running",
-      "logPath": "/Users/example/.local/state/agent-heavy/logs/101.log",
+      "logPath": "/example/state/logs/101.log",
       "phase": "Running",
       "phaseText": "",
       "priority": 0,
