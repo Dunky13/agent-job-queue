@@ -118,21 +118,16 @@ mod tests {
 
     #[test]
     fn a_cut_inside_a_character_decodes_with_a_replacement_as_the_mac_does() {
-        // One ASCII byte then two-byte characters put the 64 KB cut in the middle of one.
-        let mut bytes = vec![b'a'];
-        bytes.extend("é".repeat(40_000).as_bytes());
-        let (_dir, path) = file(&bytes);
-        let text = log_tail(&path).unwrap();
-        let body = text.strip_prefix("[Showing the latest 64 KB]\n\n").unwrap();
-        assert!(
-            body.starts_with('\u{FFFD}'),
-            "the half character becomes U+FFFD"
+        // The window is the last 65 536 bytes and the file ends on a character, so a two-byte character is never cut
+        // (65 536 is even). A three-byte one is: 65 536 = 3 * 21 845 + 1, so the window starts on the last byte of a
+        // character, a lone continuation byte, which `String(decoding:)` on the Mac and `from_utf8_lossy` here both
+        // turn into one U+FFFD before the whole characters that follow.
+        let (_dir, path) = file("€".repeat(30_000).as_bytes());
+        let want = format!(
+            "[Showing the latest 64 KB]\n\n\u{{FFFD}}{}",
+            "€".repeat(21_845)
         );
-        assert!(
-            body.trim_start_matches('\u{FFFD}')
-                .chars()
-                .all(|c| c == 'é')
-        );
+        assert_eq!(log_tail(&path).unwrap(), want);
     }
 
     #[test]
