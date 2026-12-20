@@ -959,6 +959,12 @@ jobs:
         with:
           persist-credentials: false
       # The contract, CLI client and mark tests read the same fixtures the Swift and dashboard tests read.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check the pinned .NET SDK
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
       - name: Contract, client and mark tests (C#)
         run: dotnet test windows/AgentQueue.Core.Tests --configuration Release -p:RestoreLockedMode=true
 
@@ -977,6 +983,12 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       # The shipped app is built without the launch-check hooks, which the published test build below keeps.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check the pinned .NET SDK
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
       - name: Build the release app without test hooks
         run: dotnet build windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 -p:RestoreLockedMode=true
       - name: Publish the self-contained WinUI app with test hooks
@@ -1022,6 +1034,12 @@ jobs:
           $errors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/test-windows-app-supervise.ps1), [ref]$null, [ref]$errors)
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check the pinned .NET SDK
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipInno -SkipWinget -ExpectedDotnet 10.0.405
       - name: Publish the app with test hooks
         run: dotnet publish windows/AgentQueue/AgentQueue.csproj --configuration Release --runtime win-x64 --self-contained true -p:RestoreLockedMode=true -p:TestHooks=true --output windows/publish
       # The helpers sit beside the app, as the installer will place them (ADR 0015). Untracked builds are build 0, as is the app.
@@ -1049,9 +1067,83 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  windows-installer:
+    name: Windows installer acceptance (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Only main pushes save, and each job keeps exactly what it compiled.
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-windows-installer-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-windows-installer-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-windows-installer-
+      - name: Parse-check the packaging scripts
+        shell: pwsh
+        run: |
+          $errors = @()
+          foreach ($script in 'build-windows-payload', 'build-windows-installer', 'sign-windows', 'test-windows-installer', 'winget-manifest', 'test-winget-manifest', 'check-windows-toolchain', 'test-windows-installer-smoke') {
+            $found = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "scripts/$script.ps1"), [ref]$null, [ref]$found)
+            $errors += $found
+          }
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Check the installer toolchain
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1 -SkipWinget -ExpectedDotnet 10.0.405
+      - name: Build the installers and run the install, update and uninstall cases
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1 -Output "$env:RUNNER_TEMP/windows-installer"
+      - name: Retain the installer evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-installer-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-installer/logs/*
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  windows-winget:
+    name: winget manifest (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the winget client
+        shell: pwsh
+        run: ./scripts/check-windows-toolchain.ps1
+      - name: Validate the manifest with winget
+        shell: pwsh
+        run: ./scripts/test-winget-manifest.ps1 -Output "$env:RUNNER_TEMP/winget"
+
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, windows-installer, windows-winget, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

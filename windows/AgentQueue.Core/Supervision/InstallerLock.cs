@@ -2,9 +2,9 @@ namespace AgentQueue.Core.Supervision;
 
 /// <summary>
 /// The installer (WP12) owns this named mutex from before it renames the helpers' images until it has finished or rolled
-/// back (ADR 0015), and the app takes it only for the moment it removes <c>.old-*</c> images. Both sides take the one
-/// mutex, so neither can start while the other is inside: an aborted install renames the old images back, which a cleanup
-/// that raced it would have deleted. <c>Local\</c> is right for the per-user installer; an installer another session of the
+/// back (ADR 0015), and the app takes it, with a zero-timeout wait, only around its restore of a missing helper and its one cleanup of
+/// <c>.old-*</c> images (<see cref="ImageKeeper"/>). Both sides take the one mutex, so neither can start while the other is
+/// inside: an aborted install renames the old images back, which a cleanup that raced it would have deleted. <c>Local\</c> is right for the per-user installer; an installer another session of the
 /// same user runs is out of scope (ADR 0015).
 /// </summary>
 public static class InstallerLock

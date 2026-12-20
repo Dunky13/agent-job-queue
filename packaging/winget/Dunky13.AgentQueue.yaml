@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+# A template: scripts/winget-manifest.ps1 fills the version, URL and hash of a signed release (docs/windows-signing.md).
+PackageIdentifier: Dunky13.AgentQueue
+PackageVersion: 0.0.0
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.10.0

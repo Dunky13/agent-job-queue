@@ -53,5 +53,5 @@ PR: Dunky13/agent-job-queue#179 (the follow-up to #174). Spec: [cross-platform d
 ## Remaining work
 
 - Windows 11 and Windows 10 22H2 manual launches: NOT PERFORMED.
-- The installer (WP12) and the updater (WP13): the `.old-<random>.exe` holder case, `-p:AgentQueueBuild=N` in the release pipeline, Stop waiting in the update flow, and the update lines in the menu.
+- The installer (WP12) and the updater (WP13): the `.old-<UTC stamp><digits>.exe` holder case, `-p:AgentQueueBuild=N` in the release pipeline, Stop waiting in the update flow, and the update lines in the menu.
 - The quick panel, Fluent context menu, Settings pages and the rest of WP10.
