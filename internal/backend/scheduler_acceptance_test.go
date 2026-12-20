@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -323,6 +324,9 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	const jobs = 12
 	// No extra fits, so only the floor runs while the rest are queued.
 	controller.backend.setAvailable(0)
+	// Two ticks on, one whole tick has read the zero: nothing queued from here can start above the floor.
+	held := len(controller.runningHistory())
+	fixtureUntil(t, 60*time.Second, func() bool { return len(controller.runningHistory()) >= held+2 })
 	began := time.Now()
 	clients := []*queueClient{}
 	for i := 0; i < jobs; i++ {
@@ -338,7 +342,14 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	controller.backend.setAvailable(12 * GiB)
 	acceptanceWaitStartedCount(t, prefix, jobs)
 	elapsed := time.Since(began)
+	// A tick records its count after its own writes, so the twelfth start can precede the tick that shows it.
+	fixtureUntil(t, 60*time.Second, func() bool { return slices.Max(controller.runningHistory()) >= jobs })
 	history := controller.runningHistory()
+	for i, running := range history[:resumed] {
+		if running > 2 {
+			t.Fatalf("an extra started at interval %d with no headroom: %v", i, history)
+		}
+	}
 	acceptanceRelease(t, release)
 	for _, client := range clients {
 		client.wait(t, 0)
