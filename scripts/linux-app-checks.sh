@@ -17,9 +17,21 @@ cargo clippy -j 2 --locked --all-targets ${AGENT_QUEUE_DENY_WARNINGS:+-- -D warn
 # The software renderer needs no GL libraries, which a minimal image may lack, and no accessibility bus.
 export GSK_RENDERER=cairo GTK_A11Y=none
 # One virtual screen for every command and every distribution, large enough for the largest window the tests and the
-# screenshots ask for (1400 wide); the distributions' own xvfb-run defaults differ (1280x800 on Debian), and a window
-# is clamped to its screen.
-xvfb() { xvfb-run -a -s "-screen 0 1920x1200x24" "$@"; }
+# screenshots ask for (1400 wide): a window is clamped to its screen, and the distributions' `xvfb-run` scripts differ in
+# defaults and in how they take options (Arch's gave 1280x1024 whatever `-s` said). So the server is started here, with the
+# same arguments everywhere, and Xvfb itself picks a free display number and reports it on a pipe.
+xvfb() {
+  local fifo pid number status=0
+  fifo=$(mktemp -u) && mkfifo "$fifo"
+  Xvfb -screen 0 1920x1200x24 -nolisten tcp -ac -displayfd 3 3>"$fifo" &
+  pid=$!
+  read -r number <"$fifo"
+  rm -f "$fifo"
+  DISPLAY=:$number "$@" || status=$?
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  return "$status"
+}
 xvfb dbus-run-session -- cargo test -j 2 --locked
 
 # Acceptance with the real app: the Go chain check accepts the real app, supervise and helper as the lock
