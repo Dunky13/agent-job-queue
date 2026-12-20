@@ -9,9 +9,10 @@
     WINDOWS_SIGNING_THUMBPRINT     SHA-1 thumbprint of that certificate. Absent: this script skips and exits 0, unless
                                    WINDOWS_SIGNING_REQUIRED is "true", which makes a missing certificate an error.
     WINDOWS_SIGNING_TIMESTAMP_URL  RFC 3161 timestamp service of the authority (default: http://timestamp.digicert.com).
-  Two variables exist for the acceptance test, which records the signtool command lines of this path with a stub:
-    WINDOWS_SIGNTOOL               the signtool to run instead of the Windows SDK's.
-    WINDOWS_SIGNING_DRY_RUN        "true" skips the checks of the signatures a stub cannot make.
+  One variable exists for the acceptance test, which signs with a throwaway self-signed certificate that chains to no
+  trusted root:
+    WINDOWS_SIGNING_TEST_UNTRUSTED "true" signs without a timestamp and skips `signtool verify /pa` and the checks that
+                                   every signature is valid and timestamped, which such a certificate cannot satisfy.
   -Directory signs every .exe and .dll below it whose signature is not already valid (the runtime files Microsoft ships
   are). Every signature is verified with `signtool verify /pa` and must carry a countersignature timestamp, which `/pa`
   does not demand. When it runs under GitHub Actions it writes `signed=true` or `signed=false` to the step outputs, so
@@ -38,8 +39,8 @@ $thumbprint = $env:WINDOWS_SIGNING_THUMBPRINT -replace '\s', ''
 if ($thumbprint -notmatch '^[0-9A-Fa-f]{40}$') { throw 'WINDOWS_SIGNING_THUMBPRINT is not a SHA-1 thumbprint of 40 hexadecimal digits.' }
 $timestamp = if ($env:WINDOWS_SIGNING_TIMESTAMP_URL) { $env:WINDOWS_SIGNING_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
 
-$dryRun = $env:WINDOWS_SIGNING_DRY_RUN -eq 'true'
-$signtool = if ($env:WINDOWS_SIGNTOOL) { Get-Item $env:WINDOWS_SIGNTOOL } else {
+$untrusted = $env:WINDOWS_SIGNING_TEST_UNTRUSTED -eq 'true'
+$signtool = & {
   Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
     Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
 }
@@ -52,13 +53,18 @@ if ($Directory) {
 }
 foreach ($file in $files) {
   if (-not (Test-Path $file)) { throw "Cannot sign ${file}: it does not exist." }
-  & $signtool.FullName sign /fd SHA256 /td SHA256 /tr $timestamp /sha1 $thumbprint $file
+  if ($untrusted) {
+    & $signtool.FullName sign /fd SHA256 /sha1 $thumbprint $file
+  } else {
+    & $signtool.FullName sign /fd SHA256 /td SHA256 /tr $timestamp /sha1 $thumbprint $file
+  }
   if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $file with exit code $LASTEXITCODE." }
+  if ($untrusted) { continue }
   & $signtool.FullName verify /pa $file
   if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed for $file with exit code $LASTEXITCODE." }
-  if (-not $dryRun -and -not (Get-AuthenticodeSignature $file).TimeStamperCertificate) { throw "$file carries no timestamp: the signature would expire with the certificate." }
+  if (-not (Get-AuthenticodeSignature $file).TimeStamperCertificate) { throw "$file carries no timestamp: the signature would expire with the certificate." }
 }
-if ($Directory -and -not $dryRun) {
+if ($Directory -and -not $untrusted) {
   $bad = @(Get-ChildItem -Path $Directory -Recurse -File -Include '*.exe', '*.dll' | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' })
   if ($bad) { throw "These programs are still not validly signed: $($bad.FullName -join ', ')" }
 }
