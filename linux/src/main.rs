@@ -69,7 +69,7 @@ fn main() -> ExitCode {
     // They exist for the screenshots and the tests; everything else is a normal launch.
     let mut args = std::env::args().skip(1);
     let (mut fixture, mut page, mut appearance) = (None, None, None);
-    let (mut screenshot, mut select) = (None, None);
+    let (mut screenshot, mut select, mut size) = (None, None, None);
     while let Some(arg) = args.next() {
         let value = args.next();
         match (arg.as_str(), value) {
@@ -78,9 +78,14 @@ fn main() -> ExitCode {
             ("--appearance", Some(value)) => appearance = Some(value),
             ("--screenshot", Some(value)) => screenshot = Some(value),
             ("--select", Some(value)) => select = value.parse::<i64>().ok(),
+            ("--size", Some(value)) => {
+                size = value
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)));
+            }
             _ => {
                 eprintln!(
-                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID"
+                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT"
                 );
                 return ExitCode::from(2);
             }
@@ -116,6 +121,12 @@ fn main() -> ExitCode {
         );
         app.connect_startup(move |app| {
             style::install();
+            // A capture is taken once everything is in place, not while the inspector slides in.
+            if screenshot.is_some() {
+                if let Some(settings) = gtk::Settings::default() {
+                    settings.set_gtk_enable_animations(false);
+                }
+            }
             match appearance.as_deref() {
                 Some("dark") => {
                     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark)
@@ -145,6 +156,9 @@ fn main() -> ExitCode {
             app.set_accels_for_action("window.close", &["<Control>w"]);
 
             let window = Shell::new(app, source.clone());
+            if let Some((width, height)) = size {
+                window.window.set_default_size(width, height);
+            }
             if let Some(page) = page
                 .as_deref()
                 .and_then(|title| Page::all().find(|p| p.title() == title))
@@ -193,13 +207,19 @@ fn main() -> ExitCode {
             window.refresh();
             if let (Some(path), Source::Fixture(_)) = (screenshot.clone(), &source) {
                 let quit_app = app.clone();
-                agent_queue::capture::when_ready(window.clone(), path, select, move |outcome| {
-                    if let Err(error) = outcome {
-                        eprintln!("agent-queue: screenshot failed: {error}");
-                        std::process::exit(1);
-                    }
-                    quit_app.quit();
-                });
+                agent_queue::capture::when_ready(
+                    window.clone(),
+                    path,
+                    select,
+                    size,
+                    move |outcome| {
+                        if let Err(error) = outcome {
+                            eprintln!("agent-queue: screenshot failed: {error}");
+                            std::process::exit(1);
+                        }
+                        quit_app.quit();
+                    },
+                );
             }
             let polled = window.clone();
             glib::timeout_add_seconds_local(POLL_SECONDS, move || {

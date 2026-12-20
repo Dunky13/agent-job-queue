@@ -378,7 +378,7 @@ jobs:
         run: |
           if [ "$IMAGE" = native ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb xauth x11-utils x11-xserver-utils dbus procps
+            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb x11-utils x11-xserver-utils dbus procps
           fi
       # Only main pushes save, and each job keeps exactly what it compiled.
       - id: go-cache
@@ -411,13 +411,9 @@ jobs:
           fi
       - name: Format, lint and test the app, and run the real-app acceptance tests, on ${{ matrix.distro.name }}
         env:
-          # The fixture screenshots, light and dark: the Linux half of the parity evidence for the Queue page.
+          # The fixture screenshots, light and dark, wide and narrow: the Linux half of the parity evidence for the Queue page.
           SCREENSHOTS: ${{ runner.temp }}/linux-screenshots/${{ strategy.job-index }}
         run: bash scripts/test-linux-app.sh '${{ matrix.distro.image }}'
-      # The Mac's main-window capture of the same fixture (Queue with job 101's inspector) sits beside them, so the two are
-      # compared at the same state.
-      - name: Pair the Mac's capture
-        run: cp docs/screenshots/mac-job-detail.png "$RUNNER_TEMP/linux-screenshots/${{ strategy.job-index }}/mac-job-detail.png"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-screenshots-${{ strategy.job-index }}

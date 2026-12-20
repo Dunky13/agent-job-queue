@@ -950,6 +950,16 @@ fn watch_allocation_warnings() {
             }
         },
     );
+    // Every libadwaita warning counts too: a window with no stated least size logs one on each size change.
+    glib::log_set_handler(
+        Some("Adwaita"),
+        glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
+        false,
+        false,
+        |_, _, _| {
+            WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        },
+    );
 }
 
 /// Whether `widget` is shown and lies wholly inside `window`.
@@ -1173,6 +1183,65 @@ fn queue_review(shell: &Rc<Shell>) {
         before,
         "no widget is allocated at a negative width"
     );
+    // A person who has moved to a queue row is left there when a resize crosses the breakpoint: focus restoring starts
+    // only for focus that is inside the inspector.
+    let on_row = shell.row_widget(first).unwrap();
+    on_row.grab_focus();
+    frames(&shell.window, 2);
+    assert!(on_row.has_focus());
+    shell.window.set_default_size(1400, 800);
+    settle(shell, 1400, false, decoration);
+    assert!(
+        on_row.has_focus(),
+        "a resize wider left focus on the row\n{}",
+        shell.focus_diagnostics()
+    );
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+    assert!(
+        on_row.has_focus(),
+        "a resize narrower left focus on the row\n{}",
+        shell.focus_diagnostics()
+    );
+
+    // The inspector belongs to the Queue: another page does not show it (Escape there closes nothing), and the Queue shows
+    // it again with the same job.
+    shell.show(Page::Learning);
+    frames(&shell.window, 2);
+    assert_eq!(shell.detail_open(), None, "no job inspector on Learning");
+    assert!(!shell.escape());
+    assert_eq!(
+        shell.selected_job(),
+        Some(first),
+        "the selection is kept meanwhile"
+    );
+    shell.show(Page::Queue);
+    frames(&shell.window, 2);
+    assert_eq!(
+        shell.detail_open(),
+        Some(first),
+        "back on the Queue it is shown again"
+    );
+
+    // Clicking the dimmed page behind the overlay makes libadwaita hide the inspector itself (released_cb calls
+    // set_show_sidebar (FALSE)): the close path still runs, as for Done.
+    shell.hide_inspector_as_libadwaita_does();
+    frames(&shell.window, 3);
+    assert_eq!(shell.detail_open(), None);
+    assert_eq!(shell.selected_job(), None, "the selection is cleared");
+    assert_eq!(shell.detail().output_text(), "", "the output is forgotten");
+    assert!(
+        gtk::prelude::GtkWindowExt::default_widget(&shell.window).is_none(),
+        "Done is no longer the window's default"
+    );
+    assert!(
+        shell.row_widget(first).unwrap().has_focus(),
+        "focus returns to the row"
+    );
+    shell.open_detail(first);
+    frames(&shell.window, 6);
+    assert_eq!(shell.detail_open(), Some(first));
+
     // Escape closes it and focus returns to the row; a second Escape has nothing to close.
     assert!(shell.escape());
     frames(&shell.window, 3);

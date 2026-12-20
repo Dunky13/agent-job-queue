@@ -1,6 +1,8 @@
 //! Fixture screenshots (spec section 4, WP10 evidence): with `--fixture`, `--screenshot FILE` renders the window once the
-//! recorded reading is on screen, saves it as a PNG and quits. `--select ID` opens that job's detail first. The software
-//! renderer (`GSK_RENDERER=cairo`) makes the capture the same on every machine. Nothing else uses this.
+//! recorded reading is on screen, saves it as a PNG and quits. `--select ID` opens that job's detail first, and `--size
+//! WxH` asks for the window size (a narrow one overlays the inspector, a wide one sits it beside the page). The software
+//! renderer (`GSK_RENDERER=cairo`) makes the capture the same on every machine, and animations are off, so no capture is
+//! taken while the inspector is still sliding in. Nothing else uses this.
 
 use crate::ui::Shell;
 use adw::prelude::*;
@@ -8,15 +10,16 @@ use gtk::glib;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// Frames to let GTK settle after the reading, the detail and its output are in place.
-const SETTLE: u32 = 6;
+/// Frames to let GTK repaint after everything is in place.
+const SETTLE: u32 = 3;
 
-/// Saves the window as `path` when the shell has rendered its reading (and, with `select`, the job's detail and output),
-/// then calls `done` with the outcome.
+/// Saves the window as `path` when the shell has rendered its reading and, with `select`, the job's detail and output are
+/// shown in full, and with `size` the window has that size; then calls `done` with the outcome.
 pub fn when_ready(
     shell: Rc<Shell>,
     path: String,
     select: Option<i64>,
+    size: Option<(i32, i32)>,
     done: impl Fn(Result<(), String>) + 'static,
 ) {
     let frames = Cell::new(0_u32);
@@ -26,13 +29,20 @@ pub fn when_ready(
         if shell.snapshot_ref().is_none() {
             return glib::ControlFlow::Continue;
         }
+        if let Some((width, _)) = size {
+            // The window's content is a frame narrower than the size asked for (the client-side shadow).
+            if window.width() + FRAME < width {
+                return glib::ControlFlow::Continue;
+            }
+        }
         if let (Some(id), false) = (select, opened.get()) {
             shell.open_detail(id);
             opened.set(true);
-            frames.set(0);
             return glib::ControlFlow::Continue;
         }
-        if shell.detail().is_loading() {
+        // The inspector is in its place when Done is on screen inside the window; its output has loaded.
+        if select.is_some() && (shell.detail().is_loading() || !done_is_shown(&shell, window)) {
+            frames.set(0);
             return glib::ControlFlow::Continue;
         }
         frames.set(frames.get() + 1);
@@ -42,6 +52,20 @@ pub fn when_ready(
         done(save(window, &path));
         glib::ControlFlow::Break
     });
+}
+
+/// The most a client-side frame takes from a window's size, in pixels.
+const FRAME: i32 = 24;
+
+fn done_is_shown(shell: &Shell, window: &adw::ApplicationWindow) -> bool {
+    let done = shell.detail().done_button();
+    done.is_mapped()
+        && done.compute_bounds(window).is_some_and(|b| {
+            b.width() > 0.0
+                && b.x() >= 0.0
+                && b.x() + b.width() <= window.width() as f32
+                && b.y() + b.height() <= window.height() as f32
+        })
 }
 
 fn save(window: &adw::ApplicationWindow, path: &str) -> Result<(), String> {

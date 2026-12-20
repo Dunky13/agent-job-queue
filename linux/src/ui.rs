@@ -99,13 +99,16 @@ pub struct Shell {
     compact: Cell<bool>,
     /// A test fixes the buttons' look whatever the window's width.
     compact_pin: Cell<Option<bool>>,
-    queue_box: gtk::Box,
     /// The selected job's detail, in the window's inspector.
     inspector: adw::OverlaySplitView,
     /// The widget inside the inspector that last had focus, so a resize that moves the inspector gives it back.
     inspector_focus: glib::WeakRef<gtk::Widget>,
     /// A layout change moved focus and it is being put back (see `restore_focus_after_paint`).
     restore_pending: Cell<bool>,
+    /// The person pressed a key or a button while focus was being put back: it stops, and takes nothing back.
+    restore_cancelled: Cell<bool>,
+    /// The window itself is hiding the inspector (the page is not Queue), which is not the person closing it.
+    hiding_inspector: Cell<bool>,
     /// `after-paint` handlers of the focus restoring that are connected right now (none when it is not running).
     restore_handlers: Cell<u32>,
     detail: Rc<Detail>,
@@ -293,7 +296,22 @@ impl Shell {
             .hhomogeneous(false)
             .vhomogeneous(false)
             .build();
-        stack.add_named(&queue_scroll, Some(Page::Queue.title()));
+        // The Queue page sits in a breakpoint bin: below the Mac's labelled-actions width (the page's own, not the window's)
+        // the rows' buttons show icons. A breakpoint acts only when the width crosses it, where a tick callback would
+        // keep the frame clock running for the app's whole life. The bin's least size is the request, 360 px wide as
+        // libadwaita recommends, because a breakpoint bin does not take its child's.
+        let queue_bin = adw::BreakpointBin::builder()
+            .child(&queue_scroll)
+            .width_request(MINIMUM_WIDTH)
+            .height_request(MINIMUM_HEIGHT)
+            .build();
+        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            f64::from(LABELLED_ACTIONS_WIDTH),
+            adw::LengthUnit::Px,
+        ));
+        queue_bin.add_breakpoint(compact.clone());
+        stack.add_named(&queue_bin, Some(Page::Queue.title()));
         for page in Page::all().filter(|page| *page != Page::Queue) {
             stack.add_named(&placeholder(page), Some(page.title()));
         }
@@ -368,6 +386,10 @@ impl Shell {
             .default_height(680)
             .content(&split)
             .build();
+        // A window states its least size: on libadwaita 1.5 a breakpoint window with no request reports none, and logs a
+        // warning on every size change.
+        window.set_width_request(MINIMUM_WIDTH);
+        window.set_height_request(MINIMUM_HEIGHT);
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             400.0,
@@ -409,10 +431,11 @@ impl Shell {
             show_all_waiting: Cell::new(false),
             compact: Cell::new(false),
             compact_pin: Cell::new(None),
-            queue_box: queue_box.clone(),
             inspector,
             inspector_focus: glib::WeakRef::new(),
             restore_pending: Cell::new(false),
+            restore_cancelled: Cell::new(false),
+            hiding_inspector: Cell::new(false),
             restore_handlers: Cell::new(0),
             detail,
             selected: Cell::new(None),
@@ -448,9 +471,52 @@ impl Shell {
         let weak = Rc::downgrade(&shell);
         shell.inspector.connect_collapsed_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
-                shell.restore_focus_after_paint();
+                // GTK moves focus later, at after-paint, so now it is still where the person left it: only focus inside the
+                // inspector is put back; a person who is on a row or in the sidebar is left there.
+                let inside = gtk::prelude::GtkWindowExt::focus(&shell.window)
+                    .is_some_and(|focus| shell.detail.contains(&focus));
+                if inside {
+                    shell.restore_focus_after_paint();
+                }
             }
         });
+        // libadwaita hides the overlay itself when the dimmed page behind it is clicked (adw-overlay-split-view.c,
+        // released_cb calls set_show_sidebar (FALSE)): the window's own close path runs then, so the selection, the default
+        // button, the remembered output and the focus follow, as they do for Done and Escape.
+        let weak = Rc::downgrade(&shell);
+        shell.inspector.connect_show_sidebar_notify(move |split| {
+            if let Some(shell) = weak.upgrade() {
+                if !split.shows_sidebar()
+                    && shell.selected.get().is_some()
+                    && !shell.hiding_inspector.get()
+                {
+                    shell.close_detail();
+                }
+            }
+        });
+        // A key or a button pressed while focus is being put back is the person's: stop taking it back.
+        let click = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let weak = Rc::downgrade(&shell);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.cancel_restore();
+            }
+        });
+        shell.window.add_controller(click);
+        let keys = gtk::EventControllerKey::builder()
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let weak = Rc::downgrade(&shell);
+        keys.connect_key_pressed(move |_, _, _, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.cancel_restore();
+            }
+            glib::Propagation::Proceed
+        });
+        shell.window.add_controller(keys);
         // A row opens its detail (Enter, Space or a click); the trailing buttons keep their own clicks.
         for list in &shell.lists {
             let weak = Rc::downgrade(&shell);
@@ -467,6 +533,18 @@ impl Shell {
                 shell.apply_fold();
             }
         });
+        let weak = Rc::downgrade(&shell);
+        compact.connect_apply(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.set_compact_by_width(true);
+            }
+        });
+        let weak = Rc::downgrade(&shell);
+        compact.connect_unapply(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.set_compact_by_width(false);
+            }
+        });
         // Escape closes the detail, as Done does; with no detail open it goes on to whatever else wants it.
         let escape = gtk::ShortcutController::new();
         let weak = Rc::downgrade(&shell);
@@ -478,24 +556,6 @@ impl Shell {
             })),
         ));
         shell.window.add_controller(escape);
-        // The rows' buttons drop their words when the page is narrow, and take them back when it widens.
-        let weak = Rc::downgrade(&shell);
-        shell.queue_box.add_tick_callback(move |widget, _| {
-            if let Some(shell) = weak.upgrade() {
-                let width = widget.width();
-                // Before the page is laid out its width is 0: no decision yet.
-                if width > 0 {
-                    let compact = shell
-                        .compact_pin
-                        .get()
-                        .unwrap_or(width < LABELLED_ACTIONS_WIDTH);
-                    shell.set_compact(compact);
-                }
-                glib::ControlFlow::Continue
-            } else {
-                glib::ControlFlow::Break
-            }
-        });
         // The elapsed time of running jobs moves every second.
         let weak = Rc::downgrade(&shell);
         glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
@@ -536,6 +596,13 @@ impl Shell {
         self.content.set_title(page.title());
         if let Some(row) = self.sidebar.row_at_index(index_of(page)) {
             self.sidebar.select_row(Some(&row));
+        }
+        // The job inspector belongs to the Queue, as on the Mac: other pages do not show it, and the Queue shows it again.
+        let wanted = page == Page::Queue && self.selected.get().is_some();
+        if self.inspector.shows_sidebar() != wanted {
+            self.hiding_inspector.set(true);
+            self.inspector.set_show_sidebar(wanted);
+            self.hiding_inspector.set(false);
         }
     }
 
@@ -976,12 +1043,24 @@ impl Shell {
         }
     }
 
+    /// The breakpoint's word on narrow or wide; a test's pin overrides it.
+    fn set_compact_by_width(&self, compact: bool) {
+        self.set_compact(self.compact_pin.get().unwrap_or(compact));
+    }
+
     /// Narrow or wide: the rows' buttons show icons or words.
     pub fn set_compact(&self, compact: bool) {
         if self.compact.replace(compact) != compact {
             for row in self.rows.borrow().values() {
                 row.set_compact(compact);
             }
+        }
+    }
+
+    /// The person pressed a key or a button: whatever focus restoring is under way stops.
+    fn cancel_restore(&self) {
+        if self.restore_pending.get() {
+            self.restore_cancelled.set(true);
         }
     }
 
@@ -1030,6 +1109,7 @@ impl Shell {
         if self.selected.get().is_none() || self.restore_pending.replace(true) {
             return;
         }
+        self.restore_cancelled.set(false);
         let Some(clock) = self.window.frame_clock() else {
             self.restore_pending.set(false);
             return;
@@ -1043,7 +1123,10 @@ impl Shell {
                 return;
             };
             tries.set(tries.get() + 1);
-            let target = shell.inspector_focus.upgrade();
+            let target = shell
+                .inspector_focus
+                .upgrade()
+                .filter(|_| !shell.restore_cancelled.get());
             let held = |target: &gtk::Widget| {
                 gtk::prelude::GtkWindowExt::focus(&shell.window).as_ref() == Some(target)
             };
@@ -1054,7 +1137,9 @@ impl Shell {
                 }
                 _ => steady.set(steady.get() + 1),
             }
-            // Settled: it has held for two paints, or nothing can be done (no target, or a bound reached).
+            // Settled: it has held for two paints, the person has taken over (no target), or the bound is reached. GTK's own
+            // move comes in the first paint or two after the layout change; 30 paints, about half a second at 60 Hz, only
+            // bound the wait for a widget that cannot take focus.
             if steady.get() >= 2 || tries.get() >= 30 {
                 shell.restore_pending.set(false);
                 shell
@@ -1116,6 +1201,18 @@ impl Shell {
             self.close_detail();
         }
         open
+    }
+
+    /// The job selected for the inspector, shown or not (it is not shown on another page).
+    #[doc(hidden)]
+    pub fn selected_job(&self) -> Option<i64> {
+        self.selected.get()
+    }
+
+    /// What libadwaita does when the dimmed page behind the overlay is clicked: it hides the sidebar itself.
+    #[doc(hidden)]
+    pub fn hide_inspector_as_libadwaita_does(&self) {
+        self.inspector.set_show_sidebar(false);
     }
 
     /// The job the inspector shows, if it is open.
@@ -1249,20 +1346,7 @@ impl Shell {
         let menu = job_menu(job);
         let locked = self.actions_locked();
         // An item is live only when Go allows the action now; the window being busy or offline turns every one off.
-        for (name, state) in [
-            ("next", &job.actions.next),
-            ("last", &job.actions.last),
-            ("start", &job.actions.start),
-            ("cancel", &job.actions.cancel),
-        ] {
-            if let Some(action) = row
-                .menu_actions
-                .lookup_action(name)
-                .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
-            {
-                action.set_enabled(!locked && state.enabled);
-            }
-        }
+        set_menu_enabled(row, job, locked);
         row.menu.set_menu_model(Some(&menu));
         row.menu.set_pointing_to(
             at.map(|(x, y)| gdk::Rectangle::new(x as i32, y as i32, 1, 1))
@@ -1525,6 +1609,28 @@ const INSPECTOR_OVERLAY_BELOW: f64 = 1100.0;
 /// The queue page's width, in pixels, below which the rows' buttons drop their words (the Mac's
 /// `ClickableRow.labelledActionsWidth`).
 const LABELLED_ACTIONS_WIDTH: i32 = 560;
+
+/// The window's least size: libadwaita recommends 360 px wide and 294 px high so an adaptive window fits a phone.
+const MINIMUM_WIDTH: i32 = 360;
+const MINIMUM_HEIGHT: i32 = 294;
+
+/// Switches a row's menu items on or off by Go's `enabled` flag of each action; all off while `locked`.
+fn set_menu_enabled(row: &JobRow, job: &Job, locked: bool) {
+    for (name, state) in [
+        ("next", &job.actions.next),
+        ("last", &job.actions.last),
+        ("start", &job.actions.start),
+        ("cancel", &job.actions.cancel),
+    ] {
+        if let Some(action) = row
+            .menu_actions
+            .lookup_action(name)
+            .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+        {
+            action.set_enabled(!locked && state.enabled);
+        }
+    }
+}
 
 /// How many waiting jobs show before the fold (the Mac's `QueueJobList.waitingPreview`).
 const WAITING_PREVIEW: usize = 5;

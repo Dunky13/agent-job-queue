@@ -21,16 +21,19 @@ export GSK_RENDERER=cairo GTK_A11Y=none
 # builds differ. So the server is started here, with the same arguments everywhere, and Xvfb itself picks a free display
 # number and reports it on a pipe. RandR is off for the reason given at `screen_log`.
 xvfb() {
-  local fifo pid number status=0
+  local fifo number status=0
   fifo=$(mktemp -u) && mkfifo "$fifo"
   Xvfb -screen 0 1920x1200x24 -nolisten tcp -ac -extension RANDR -displayfd 3 3>"$fifo" &
-  pid=$!
+  xvfb_pid=$!
+  # An interrupted run must not leave the server behind.
+  trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
   read -r number <"$fifo"
   rm -f "$fifo"
   screen_log ":$number"
   DISPLAY=:$number "$@" || status=$?
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  kill "$xvfb_pid" 2>/dev/null || true
+  wait "$xvfb_pid" 2>/dev/null || true
+  trap - EXIT
   return "$status"
 }
 
@@ -57,15 +60,21 @@ xvfb dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.time
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
 
 # Parity evidence (WP10): the Queue page and a job's detail, light and dark, from the Mac's capture fixture shifted to
-# now (the fixture the committed Mac screenshot shows). Only when a destination is named; CI uploads the PNGs.
+# now. The wide size (the inspector beside the page) is the layout the Mac shows; the narrow one is the Linux overlay.
+# Only when a destination is named; CI uploads the PNGs.
 if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
   # Dates and times are pinned to en-US and UTC, so the pairs compare whatever the machine's locale is.
   export AGENT_QUEUE_LOCALE=en-US TZ=UTC
   mkdir -p "$AGENT_QUEUE_SCREENSHOTS"
+  capture() { # NAME SIZE APPEARANCE [extra options]
+    local name=$1 size=$2 appearance=$3
+    shift 3
+    xvfb dbus-run-session -- "$AGENT_QUEUE_APP_BIN" --fixture "$AGENT_QUEUE_TEST_BIN/fixture.json" \
+      --appearance "$appearance" --size "$size" "$@" --screenshot "$AGENT_QUEUE_SCREENSHOTS/linux-$name-$appearance.png"
+  }
   for appearance in light dark; do
-    xvfb dbus-run-session -- "$AGENT_QUEUE_APP_BIN" --fixture "$AGENT_QUEUE_TEST_BIN/fixture.json" \
-      --appearance "$appearance" --screenshot "$AGENT_QUEUE_SCREENSHOTS/linux-queue-$appearance.png"
-    xvfb dbus-run-session -- "$AGENT_QUEUE_APP_BIN" --fixture "$AGENT_QUEUE_TEST_BIN/fixture.json" \
-      --appearance "$appearance" --select 101 --screenshot "$AGENT_QUEUE_SCREENSHOTS/linux-job-detail-$appearance.png"
+    capture queue-wide 1400x800 "$appearance"
+    capture job-detail-wide 1400x800 "$appearance" --select 101
+    capture job-detail-narrow 700x500 "$appearance" --select 101
   done
 fi

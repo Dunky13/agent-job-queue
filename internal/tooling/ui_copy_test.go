@@ -63,8 +63,9 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 		if skip[text] {
 			continue
 		}
-		if !strings.Contains(swift, `"`+text+`"`) && !strings.Contains(swift, text) {
-			t.Errorf("%q is in ui-copy.json but not in the Mac's source", text)
+		// A literal that opens with the text and ends there or at an escape ("[Showing the latest 64 KB]\n\n" is one).
+		if !regexp.MustCompile(`"` + regexp.QuoteMeta(text) + `(["\\]|$)`).MatchString(swift) {
+			t.Errorf("%q is in ui-copy.json but not as a literal in the Mac's source", text)
 		}
 	}
 	if len(strs) < 40 {

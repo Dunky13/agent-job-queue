@@ -239,8 +239,10 @@ impl Detail {
             .build();
         bar.append(&titles);
         bar.append(&buttons);
+        // A group labelled by the job's name, so a screen reader announces the inspector as that job's details.
         let widget = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
+            .accessible_role(gtk::AccessibleRole::Group)
             .spacing(16)
             .margin_top(18)
             .margin_bottom(18)
@@ -252,7 +254,9 @@ impl Detail {
         widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         widget.append(&bar);
         widget.append(&output_scroll);
-        widget.update_property(&[gtk::accessible::Property::Label("Job details")]);
+        widget.update_relation(&[gtk::accessible::Relation::LabelledBy(&[name
+            .upcast_ref::<gtk::Accessible>(
+        )])]);
         let detail = Rc::new(Self {
             widget,
             name,
