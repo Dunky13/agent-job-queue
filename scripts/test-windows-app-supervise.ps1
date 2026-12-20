@@ -122,10 +122,11 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
 
     # The helpers as they stand before the job: their creation times, which a helper the app records at its quit gets by id.
     $before = @(Children $superviseId)
-    # Alive compares start times. While every one of these runs, it must see every one: if it never matched (a clock
-    # or time zone difference between the two sources), "no helper survived" after the app ends would hold for any helper.
-    $running = @($supervise) + $before
-    Assert-That (@(Alive $running).Count -eq $running.Count) "Alive does not see every process while it runs: $(($running | ForEach-Object { $_.Id }) -join ', ') seen as $((@(Alive $running) | ForEach-Object { $_.Id }) -join ', ')."
+    # Alive compares start times. supervise is alive here by construction and its Created comes from the same CIM source as
+    # every helper's, so Alive seeing it shows the two clocks agree: if they did not (a time zone difference between CIM and
+    # Get-Process), "no helper survived" after the app ends would hold for any helper. The helpers are not asserted: supervise
+    # starts short-lived children of its own (the build probe before each launch), which can exit between the snapshot and now.
+    Assert-That (@(Alive @($supervise)).Count -eq 1) "Alive does not see supervise ($superviseId) while it runs: its start times from CIM and Get-Process disagree."
 
     # A queue job that must outlive the app.
     $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
