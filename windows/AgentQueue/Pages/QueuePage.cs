@@ -212,12 +212,7 @@ internal sealed class QueuePage : UserControl
         if (memory is null || XamlRoot is null) return false;
         var current = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         var inRow = RowContaining(current);
-        // When the job's row is gone, WinUI may already have put the keyboard on a neighbour: that is the job's, not the operator's own move.
-        var gone = !rows.Values.Any(r => r.Job.Id == memory.Id);
-        // The operator has moved on when the keyboard is on another job's row (or that job's button); a row that was removed leaves it
-        // wherever WinUI dropped it (a neighbour, the page's first control or nothing), which is not the operator's choice.
-        var movedOn = inRow is not null && inRow.Job.Id != memory.Id && !(gone && memory.Neighbours.Contains(inRow.Job.Id));
-        if (!gone) movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
+        var movedOn = current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
         if (movedOn) return false;
         foreach (var id in new[] { memory.Id }.Concat(memory.Neighbours))
         {
@@ -319,6 +314,7 @@ internal sealed class QueuePage : UserControl
         legacyNote.Visibility = queue.LegacyOccupied ? Visibility.Visible : Visibility.Collapsed;
         ApplyControls(snapshot, enabled);
 
+        currentIds = [.. snapshot.Jobs.Select(j => j.Id)];
         var runningJobs = snapshot.Jobs.Where(j => j.List == JobList.Running).ToList();
         var waitingJobs = snapshot.Jobs.Where(j => j.List == JobList.Waiting).ToList();
         // Go decides: the queue is paused when it lets the operator resume it (the Mac's isPaused is the resume action's allowance).
@@ -345,7 +341,19 @@ internal sealed class QueuePage : UserControl
         ShowRequestedDetail(snapshot);
     }
 
+    private bool HoldsKeyboard(JobRowView row) => XamlRoot is not null && ReferenceEquals(RowContaining(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject), row);
+
+    // The next row that stays, else the one before it, else the page's Refresh: the keyboard goes there as a row, as it was on one.
+    private void HandOffKeyboard(SectionView section, int removing, HashSet<int> staying)
+    {
+        var neighbour = section.Items.Skip(removing + 1).FirstOrDefault(r => staying.Contains(r.Job.Id))
+            ?? section.Items.Take(removing).LastOrDefault(r => staying.Contains(r.Job.Id));
+        if (neighbour is null || !neighbour.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
+    }
+
     // Brings a section's rows to the wanted jobs in order, reusing each job's row view and moving only what moved.
+    private HashSet<int> currentIds = [];
+
     private void Sync(SectionView section, JobList list, List<Job> jobs, bool enabled, int? total = null)
     {
         section.Count.Text = (total ?? jobs.Count).ToString(CultureInfo.InvariantCulture);
@@ -355,6 +363,9 @@ internal sealed class QueuePage : UserControl
         for (var i = section.Items.Count - 1; i >= 0; i--)
         {
             if (wanted.Contains(section.Items[i].Job.Id)) continue;
+            // A job that is gone from the queue altogether (not moved to another list) hands the keyboard to a neighbour before its row
+            // is detached, so WinUI never picks a new place for it; a job that moved keeps the restore that follows it.
+            if (!currentIds.Contains(section.Items[i].Job.Id) && HoldsKeyboard(section.Items[i])) HandOffKeyboard(section, i, wanted);
             rows.Remove((list, section.Items[i].Job.Id));
             section.Rows.Children.Remove(section.Items[i]);
             section.Items.RemoveAt(i);
