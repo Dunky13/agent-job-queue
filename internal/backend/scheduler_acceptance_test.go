@@ -308,12 +308,10 @@ func TestRealDaemonConfidentExtraStartsOnlyWhenItsPeakFitsTheOperatorsHeadroom(t
 }
 
 // Twelve small confident jobs above limit 2 all start within a few controller
-// intervals of being queued: every extra that fits starts in the same interval,
-// each holding its whole predicted peak until it is measured. The count starts
-// when the twelfth is queued, not when the first client is launched: how fast a
-// host starts twelve client processes is not the controller's ramp, and a slow
-// one (a Windows runner took three seconds) spreads the arrivals over intervals
-// the controller spent waiting for jobs.
+// intervals: every extra that fits starts in the same interval, each holding its
+// whole predicted peak until it is measured. The twelve are queued first with no
+// headroom, so the clients' start-up speed (a Windows runner took three seconds
+// to start them) cannot set the pace; the count starts when headroom returns.
 func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testing.T) {
 	f := daemonAcceptance(t)
 	prefix, release := filepath.Join(f.root, "fan.started"), filepath.Join(f.root, "fan.release")
@@ -323,13 +321,21 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	acceptanceSetLimit(t, f, 2)
 	acceptanceAdaptive(t, f)
 	const jobs = 12
+	// No extra fits, so only the floor runs while the rest are queued.
+	controller.backend.setAvailable(0)
 	began := time.Now()
 	clients := []*queueClient{}
 	for i := 0; i < jobs; i++ {
 		clients = append(clients, f.launch(command...))
 	}
-	f.waitJobs(jobs)
-	queued := len(controller.runningHistory())
+	// A bound to fail by if a client never queues, not a measurement.
+	fixtureUntil(t, 60*time.Second, func() bool {
+		snapshot, err := f.gate.Snapshot()
+		return err == nil && len(obj(snapshot["tasks"])) == jobs
+	})
+	acceptanceWaitStartedCount(t, prefix, 2)
+	resumed := len(controller.runningHistory())
+	controller.backend.setAvailable(12 * GiB)
 	acceptanceWaitStartedCount(t, prefix, jobs)
 	elapsed := time.Since(began)
 	history := controller.runningHistory()
@@ -337,26 +343,26 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	for _, client := range clients {
 		client.wait(t, 0)
 	}
-	peak, intervals := fanOut(history, queued)
-	t.Logf("peak concurrency %d of %d after %d intervals from the floor once all were queued, all started in %s", peak, jobs, intervals, elapsed.Round(10*time.Millisecond))
+	peak, intervals := fanOut(history, resumed)
+	t.Logf("peak concurrency %d of %d after %d intervals from the resume, all started in %s", peak, jobs, intervals, elapsed.Round(10*time.Millisecond))
 	// One start per interval took ten intervals, and two samples per start at
-	// least twenty. The slack covers the interval the last job was queued in.
+	// least twenty. The slack covers the interval the headroom returned in.
 	if peak != jobs || intervals > 4 {
-		t.Fatalf("twelve small confident jobs did not fan out together: %v (all queued at interval %d)", history, queued)
+		t.Fatalf("twelve small confident jobs did not fan out together: %v (headroom returned at interval %d)", history, resumed)
 	}
 }
 
 // fanOut is the peak concurrency in history and the controller intervals it took
-// to reach it from the later of the floor (two running) and queued, the interval
-// by which every job was in the queue. Intervals before that wait on arrivals.
-func fanOut(history []int, queued int) (peak, intervals int) {
+// to reach it from the later of the floor (two running) and resumed, the interval
+// in which the extras first fitted. Intervals before that wait on headroom.
+func fanOut(history []int, resumed int) (peak, intervals int) {
 	floor := -1
 	for i, running := range history {
 		if floor < 0 && running >= 2 {
 			floor = i
 		}
 	}
-	base := max(floor, queued)
+	base := max(floor, resumed)
 	for i, running := range history {
 		if running > peak {
 			peak, intervals = running, max(i-base, 0)
@@ -365,17 +371,18 @@ func fanOut(history []int, queued int) (peak, intervals int) {
 	return peak, intervals
 }
 
-// A host that starts clients slowly spreads their arrivals over many intervals;
-// that is not a slow ramp. A controller that really starts one job per interval is.
-func TestFanOutCountsIntervalsFromTheLastQueuedJob(t *testing.T) {
-	// The failure on a Windows runner: jobs arrived over five intervals.
-	arrivals := []int{0, 0, 0, 2, 2, 4, 6, 9, 12}
-	if peak, intervals := fanOut(arrivals, 7); peak != 12 || intervals > 4 {
-		t.Fatalf("a slow arrival was counted as a slow ramp: peak %d after %d", peak, intervals)
+// The count starts when the extras first fit, not when the floor does: the intervals
+// before it waited on headroom. A controller that then starts one job per interval,
+// however slowly the clients arrived, is the regression the bound is for.
+func TestFanOutCountsIntervalsFromTheResume(t *testing.T) {
+	// Two running while headroom was held for five intervals, then everything at once.
+	held := []int{2, 2, 2, 2, 2, 5, 9, 12}
+	if peak, intervals := fanOut(held, 5); peak != 12 || intervals > 4 {
+		t.Fatalf("the held intervals were counted as a slow ramp: peak %d after %d", peak, intervals)
 	}
-	// One start per interval after everything is queued is the regression the bound is for.
-	oneByOne := []int{0, 0, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
-	if peak, intervals := fanOut(oneByOne, 3); peak != 12 || intervals <= 4 {
+	// One start per interval after the resume.
+	oneByOne := []int{2, 2, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	if peak, intervals := fanOut(oneByOne, 5); peak != 12 || intervals <= 4 {
 		t.Fatalf("a ramp of one start per interval passed: peak %d after %d", peak, intervals)
 	}
 }
