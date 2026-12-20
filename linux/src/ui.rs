@@ -1106,6 +1106,10 @@ impl Shell {
         let weak = Rc::downgrade(self);
         let id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::default();
         let (steady, tries) = (Cell::new(0_u32), Cell::new(0_u32));
+        // Where focus went the first time it was not on the widget being given back: that is GTK's own move. Focus that
+        // later goes anywhere else was moved by someone else (the person, or the app's own code), and is left alone.
+        let deviated = Cell::new(false);
+        let fallback: RefCell<Option<glib::WeakRef<gtk::Widget>>> = RefCell::default();
         let own = id.clone();
         let handler = clock.connect_after_paint(move |clock| {
             let Some(shell) = weak.upgrade() else {
@@ -1116,20 +1120,30 @@ impl Shell {
                 .restore_target
                 .upgrade()
                 .filter(|_| !shell.restore_cancelled.get());
-            let held = |target: &gtk::Widget| {
-                gtk::prelude::GtkWindowExt::focus(&shell.window).as_ref() == Some(target)
-            };
-            match target {
-                Some(target) if target.is_mapped() && !held(&target) => {
-                    // A widget that cannot take focus now (the page behind an overlay inspector is not focusable,
-                    // adw-overlay-split-view.c lines 329-330) is given up on, not retried.
-                    steady.set(if target.grab_focus() { 0 } else { 2 });
+            let current = gtk::prelude::GtkWindowExt::focus(&shell.window);
+            match (target, current) {
+                (Some(target), current) if current.as_ref() != Some(&target) => {
+                    let gtks_move = if deviated.replace(true) {
+                        // A later change is GTK's again only if it lands where its first one did, or on nothing.
+                        current.is_none()
+                            || fallback.borrow().as_ref().and_then(|w| w.upgrade()) == current
+                    } else {
+                        *fallback.borrow_mut() = current.as_ref().map(|w| w.downgrade());
+                        true
+                    };
+                    if gtks_move && target.is_mapped() {
+                        // A widget that cannot take focus now (the page behind an overlay inspector is not focusable,
+                        // adw-overlay-split-view.c lines 329-330) is given up on, not retried.
+                        steady.set(if target.grab_focus() { 0 } else { 2 });
+                    } else {
+                        steady.set(2);
+                    }
                 }
                 _ => steady.set(steady.get() + 1),
             }
-            // Settled: it has held for two paints, the person has taken over (no target), or the bound is reached. GTK's own
-            // move comes in the first paint or two after the layout change; 30 paints, about half a second at 60 Hz, only
-            // bound the wait for a widget that cannot take focus.
+            // Settled: it has held for two paints, the person has taken over, or the bound is reached. GTK's own move comes
+            // in the first paint or two after the layout change; 30 paints, about half a second at 60 Hz, only bound the
+            // wait for a widget that cannot take focus.
             if steady.get() >= 2 || tries.get() >= 30 {
                 shell.restore_pending.set(false);
                 shell
@@ -1377,7 +1391,7 @@ impl Shell {
     pub fn focus_diagnostics(&self) -> String {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
         format!(
-            "focus: {}; window active {} focus-visible {}; inspector collapsed {} shows-sidebar {} selected {:?}; focus being restored: {}; the opening still wants Done to take focus: {}",
+            "focus: {}; window active {} focus-visible {}; inspector collapsed {} shows-sidebar {} selected {:?}; focus being restored: {} (pending {}, cancelled {}, {} handler(s)); the opening still wants Done to take focus: {}",
             describe_widget(focus.as_ref()),
             self.window.property::<bool>("is-active"),
             self.window.property::<bool>("focus-visible"),
@@ -1385,6 +1399,9 @@ impl Shell {
             self.inspector.shows_sidebar(),
             self.selected.get(),
             describe_widget(self.restore_target.upgrade().as_ref()),
+            self.restore_pending.get(),
+            self.restore_cancelled.get(),
+            self.restore_handlers.get(),
             self.detail.pending_focus_target(),
         )
     }

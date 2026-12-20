@@ -408,7 +408,9 @@ fn queue_changes(shell: &Rc<Shell>) {
     frames(&shell.window, 3);
     assert!(
         focused.has_focus(),
-        "focus stays on the button whose row moved, after the frame"
+        "focus stays on the button whose row moved, after the frame\nthe button: {}\n{}",
+        agent_queue::ui::describe_widget(Some(focused.upcast_ref())),
+        shell.focus_diagnostics()
     );
 
     // A new job finishes: Finished is newest first, so it leads the list; Running keeps its focus.
