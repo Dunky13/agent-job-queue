@@ -86,6 +86,21 @@ public class JobDetailTests
     }
 
     [Fact]
+    public async Task ACutThroughAMultiByteCharacterStartsWithOneReplacementCharacter()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"tail-{Guid.NewGuid():N}.log");
+        try
+        {
+            // A euro sign is three bytes; the 64 KB window starts on its last one.
+            await File.WriteAllBytesAsync(path, [.. "€"u8.ToArray(), .. new string('a', LogTail.Limit - 1).Select(c => (byte)c)]);
+            var cut = await LogTail.ReadAsync(path);
+            Assert.StartsWith("[Showing the latest 64 KB]\n\n\uFFFDaaa", cut, StringComparison.Ordinal);
+            Assert.Equal(1, cut.Count(c => c == '\uFFFD'));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task ALogTheWorkerStillHoldsOpenCanBeRead()
     {
         var path = Path.Combine(Path.GetTempPath(), $"tail-{Guid.NewGuid():N}.log");

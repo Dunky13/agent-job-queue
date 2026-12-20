@@ -5,12 +5,12 @@ namespace AgentQueue;
 
 /// <summary>
 /// Something a window asks of the rest of Windows, as the Mac's <c>QueueDesktopRequest</c>: open a file in its
-/// default app, show it selected in Explorer, or put text on the clipboard.
+/// default app or put text on the clipboard. Showing a file in Explorer joins them with the Phone access page, the only place
+/// the Mac reveals one.
 /// </summary>
 internal interface IDesktop
 {
     void Open(string path);
-    void Reveal(string path);
     void Copy(string text);
 }
 
@@ -18,17 +18,9 @@ internal sealed class ShellDesktop : IDesktop
 {
     public void Open(string path)
     {
+        // Only a file that is there: a path from the queue is never handed to the shell as a program, a folder or an address.
+        if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
         using var _ = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-    }
-
-    public void Reveal(string path)
-    {
-        // Explorer selects the file when it is there; with a missing file it shows the folder, and with neither it opens nothing.
-        var target = File.Exists(path) || Directory.Exists(path) ? path : null;
-        var folder = Path.GetDirectoryName(path);
-        var arguments = target is not null ? $"/select,\"{target}\"" : folder is not null && Directory.Exists(folder) ? $"\"{folder}\"" : null;
-        if (arguments is null) return;
-        using var _ = Process.Start(new ProcessStartInfo("explorer.exe", arguments) { UseShellExecute = false });
     }
 
     public void Copy(string text)
@@ -49,8 +41,6 @@ internal sealed class RecordingDesktop : IDesktop
     public List<(string Kind, string Value)> Requests { get; } = [];
 
     public void Open(string path) => Record("open", path);
-
-    public void Reveal(string path) => Record("reveal", path);
 
     public void Copy(string text) => Record("copy", text);
 

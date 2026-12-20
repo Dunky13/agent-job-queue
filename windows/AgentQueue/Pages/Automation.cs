@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 
 namespace AgentQueue.Pages;
@@ -21,9 +22,29 @@ internal sealed class JobListPeer(JobListPanel owner) : FrameworkElementAutomati
     protected override string GetClassNameCore() => nameof(JobListPanel);
 }
 
-internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationPeer(owner)
+// A row opens the job's detail, so it is invokable, and the row whose detail is open is the selected item of its list.
+internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationPeer(owner), IInvokeProvider, ISelectionItemProvider
 {
     protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.ListItem;
+
+    protected override object GetPatternCore(PatternInterface pattern) =>
+        pattern is PatternInterface.Invoke or PatternInterface.SelectionItem ? this : base.GetPatternCore(pattern);
+
+    public void Invoke() => owner.Activate();
+
+    public bool IsSelected => owner.IsSelected;
+
+    // The sections are separate lists and only one job's detail is open, so there is no container to name.
+    public IRawElementProviderSimple SelectionContainer => null!;
+
+    public void AddToSelection() => owner.Activate();
+
+    public void RemoveFromSelection()
+    {
+        // Closing the detail is Done's; a selection pattern asks for the row to be deselected, which there is no other way to do.
+    }
+
+    public void Select() => owner.Activate();
 
     protected override string GetClassNameCore() => nameof(JobRowView);
 

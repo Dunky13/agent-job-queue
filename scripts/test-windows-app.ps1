@@ -14,6 +14,19 @@ $fixture = Join-Path $root 'docs/screenshots/native-fixture.json'
 $exe = Join-Path (Resolve-Path $Publish) 'AgentQueue.exe'
 # The recorded running job started a moment before the capture: pin the clock 95 seconds after its start, so the
 # elapsed time matches the Mac's capture of the same fixture ("1m 35s") instead of growing with the fixture's age.
+# The Mac's capture shifts the recorded times to the moment it runs (queue-tool shift-fixture); this run does the same, so the
+# dates in the detail are the same day's, and pins the culture, so both read "Dec 20, 2026 at 3:04:05 PM".
+$shifted = Join-Path ([System.IO.Path]::GetTempPath()) "native-fixture-$PID.json"
+$text = Get-Content -Raw $fixture
+$updated = [datetimeoffset]::Parse(([regex]::Match($text, '"updatedAt":\s*"([^"]+)"')).Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+$offset = [datetimeoffset]::UtcNow - $updated
+$text = [regex]::Replace($text, '"(submittedAt|startedAt|finishedAt|updatedAt)":\s*"([^"]+)"', {
+    param($m)
+    $moment = [datetimeoffset]::Parse($m.Groups[2].Value, [System.Globalization.CultureInfo]::InvariantCulture) + $offset
+    '"' + $m.Groups[1].Value + '": "' + $moment.ToUniversalTime().ToString('o') + '"'
+  })
+[System.IO.File]::WriteAllText($shifted, $text)
+$fixture = $shifted
 $recorded = Get-Content -Raw $fixture | ConvertFrom-Json
 $started = [datetimeoffset]::Parse(($recorded.jobs | Where-Object { $_.list -eq 'running' } | Select-Object -First 1).startedAt, [System.Globalization.CultureInfo]::InvariantCulture)
 $fixedNow = $started.AddSeconds(95).ToString('o')
@@ -65,7 +78,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
   # (PowerShell names are case-insensitive: this list must not be called $arguments beside the parameter $Arguments.)
   $launch = @()
   if (-not $NoFixture) { $launch += @('--status-fixture', $fixture) }
-  $launch += @('--smoke-report', $report, '--fixed-now', $fixedNow)
+  $launch += @('--smoke-report', $report, '--fixed-now', $fixedNow, '--culture', 'en-US')
   $launch += $Arguments
   $process = Start-Process -FilePath $exe -ArgumentList $launch -PassThru
   try {
@@ -126,17 +139,34 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($tick.Timer -ge 2) "the page's own timer ticked $($tick.Timer) times, expected at least 2."
       $detail = $result.detail
       Assert-That ($null -ne $detail) 'the job detail proof did not run.'
-      Assert-That ([bool]$detail.Opened -and [bool]$detail.InspectorVisible) 'showing a job did not open the detail beside the page.'
-      Assert-That ([bool]$detail.RowSelected) 'the job whose detail is open is not marked on its row.'
+      foreach ($check in @(
+          @('TapOnAButtonIgnored', 'a tap on one of the row''s buttons opened the detail instead of being the button''s'),
+          @('ClickOpens', 'a click on the row did not open the detail beside the page'),
+          @('EnterOpens', 'Enter on the row did not open the detail'),
+          @('SpaceOpens', 'Space on the row did not open the detail'),
+          @('EnterOnAButtonLeftAlone', 'Enter on a row''s button was taken for the row'),
+          @('InvokeOpens', 'UI Automation''s Invoke on the row did not open the detail'),
+          @('SelectionItem', 'the row whose detail is open is not the selected item to UI Automation'),
+          @('MenuOpens', 'Show details in the row menu did not open the detail'),
+          @('FocusOnDone', 'opening the detail did not put the keyboard on Done'),
+          @('EscapeCloses', 'Escape did not close the detail'),
+          @('FocusReturnedToTheRow', 'closing the detail did not return the keyboard to the job''s row'),
+          @('LearningLink', 'a job with a learning reference has no link to its learned workload'),
+          @('OutputIsTheSample', "the detail's output is '$($detail.Output)'"),
+          @('OpenLogRequested', 'Open log did not ask the desktop to open the job''s log'),
+          @('RowFocusSurvivesARestore', 'a restored keyboard jumped off the row it was on'),
+          @('RefreshStaysEnabled', 'Refresh disabled itself while it read, which drops the keyboard'),
+          @('RefreshKeepsFocus', 'Refresh lost the keyboard'),
+          @('ReopenReadsAgain', 'reopening a job after Done did not read its output again'),
+          @('FinishedRowOpensItsLog', 'a finished job''s own Open log button did not reach the desktop'),
+          @('CopyRequested', 'Copy did not put the agent command on the clipboard'),
+          @('RowsFitBesideTheInspector', 'a row''s title, buttons or tags are cut off beside the inspector'),
+          @('RowsCompact', 'rows beside the inspector kept their labelled buttons instead of showing icons'),
+          @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
+          @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
+        Assert-That ([bool]$detail.($check[0])) $check[1]
+      }
       Assert-That ($detail.DetailRows -ge 10) "the detail shows $($detail.DetailRows) rows, expected the job's facts and resources."
-      Assert-That ([bool]$detail.LearningLink) 'a job with a learning reference has no link to its learned workload.'
-      Assert-That ([bool]$detail.OutputIsTheSample) "the detail's output is '$($detail.Output)'."
-      Assert-That ([bool]$detail.LogOpened) 'Open log did not ask the desktop to open the job''s log.'
-      Assert-That ([bool]$detail.Refreshed) 'Refresh did not read the output again.'
-      Assert-That ([bool]$detail.CopiedCommand) 'Copy did not put the agent command on the clipboard.'
-      Assert-That ([bool]$detail.MenuHasTheMacsItems) "the row menu is '$($detail.MenuItems)', expected the Mac's '$($detail.ExpectedMenuItems)'."
-      Assert-That ([bool]$detail.Closed) 'Done did not close the detail.'
-      Assert-That ([bool]$detail.FocusReturned) 'Done did not return the keyboard to the job''s row.'
       # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.
       $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id) | ConvertFrom-Json
       if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read failed." }
@@ -152,6 +182,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         for ($i = 0; $i -lt $items.Count; $i++) {
           Assert-That ($items[$i].type -eq 'ControlType.ListItem') "an item of '$($expected.list)' is $($items[$i].type), not a ListItem."
           Assert-That ($items[$i].name -eq $expected.items[$i]) "item $($i + 1) of '$($expected.list)' is named '$($items[$i].name)', expected '$($expected.items[$i])'."
+          Assert-That ([bool]$items[$i].invokable -and [bool]$items[$i].selectable) "item $($i + 1) of '$($expected.list)' does not expose Invoke and SelectionItem to UI Automation."
           Assert-That ($items[$i].position -eq $i + 1 -and $items[$i].size -eq $items.Count) "item $($i + 1) of '$($expected.list)' reports position $($items[$i].position) of $($items[$i].size)."
         }
       }

@@ -6,6 +6,7 @@ using AgentQueue.Status;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -51,6 +52,7 @@ internal sealed class QueuePage : UserControl
     private readonly ComboBox limitBox = Ui.Named(new ComboBox { Header = null, MinWidth = 96 }, "Parallel job limit"), modeBox = Ui.Named(new ComboBox { MinWidth = 128 }, "Scheduling mode");
     private readonly TextBlock limitLabel = Ui.Secondary("Parallel"), modeLabel = Ui.Secondary("Scheduling"), controlsNote = Ui.Secondary("");
     private readonly DropDownButton drainButton = new() { Content = "Drain" };
+    private readonly StackPanel drainPanel = Ui.Column(Ui.Space(1));
     private readonly StackPanel controls = Ui.Row(Ui.Space(3));
     private readonly TextBlock legacyNote = Ui.Secondary("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.", caption: false);
     private readonly TextBlock footerText = Ui.Secondary("Connecting…");
@@ -61,7 +63,6 @@ internal sealed class QueuePage : UserControl
     private bool updatingControls;
     private ActionState? limitState, modeState, drainState;
     private int? detailId;
-    private JobRowView? detailOpener;
     private readonly SectionView running, waiting, finished;
     private readonly Dictionary<(JobList List, int Id), JobRowView> rows = [];
     private ActionState? resumeState, undrainState;
@@ -90,10 +91,7 @@ internal sealed class QueuePage : UserControl
             Apply();
         };
 
-        running.CopySnippet.Click += (_, _) =>
-        {
-            if (RequestDesktop("copy the command", d => d.Copy(running.SnippetText))) ShowNotice(InfoBarSeverity.Success, "Copied the command.");
-        };
+        running.CopySnippet.Click += (_, _) => RequestDesktop("copy the command", d => d.Copy(running.SnippetText));
         refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh the queue");
         refresh.Click += (_, _) => Fault.Run(monitor.RefreshAsync);
         BuildControls();
@@ -153,7 +151,6 @@ internal sealed class QueuePage : UserControl
         {
             monitor.VisibilityChanged += UpdateElapsedTimer;
             monitor.Changed += Apply;
-            monitor.Refreshed += ShowFooter;
             listening = true;
             Loads++;
             UpdateElapsedTimer();
@@ -163,7 +160,6 @@ internal sealed class QueuePage : UserControl
         {
             monitor.VisibilityChanged -= UpdateElapsedTimer;
             monitor.Changed -= Apply;
-            monitor.Refreshed -= ShowFooter;
             listening = false;
             UpdateElapsedTimer();
         };
@@ -179,7 +175,7 @@ internal sealed class QueuePage : UserControl
 
     public bool ShowsError => monitor.Error is not null || (notice.IsOpen && notice.Severity == InfoBarSeverity.Error);
 
-    private sealed record FocusMemory(int Id, int[] Neighbours);
+    private sealed record FocusMemory(int Id, int[] Neighbours, bool OnRow);
 
     private static JobRowView? RowContaining(DependencyObject? element)
     {
@@ -194,12 +190,13 @@ internal sealed class QueuePage : UserControl
     private FocusMemory? CaptureFocus()
     {
         if (XamlRoot is null || RowContaining(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject) is not { } row) return null;
+        var onRow = ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), row);
         var items = new[] { running, waiting, finished }.First(section => section.Items.Contains(row)).Items;
         var at = items.IndexOf(row);
         var near = new List<int>();
         if (at + 1 < items.Count) near.Add(items[at + 1].Job.Id);
         if (at > 0) near.Add(items[at - 1].Job.Id);
-        return new FocusMemory(row.Job.Id, [.. near]);
+        return new FocusMemory(row.Job.Id, [.. near], onRow);
     }
 
     // After a change the acted-on job's row may have moved, been replaced in another section or gone. When the keyboard is
@@ -217,7 +214,8 @@ internal sealed class QueuePage : UserControl
         {
             foreach (var candidate in rows.Values.Where(r => r.Job.Id == id))
             {
-                if (candidate.FocusFirstButton()) return true;
+                // A row that held the keyboard itself gets it back itself; a button's focus goes to its job's first button.
+                if (memory.OnRow && id == memory.Id ? candidate.Focus(FocusState.Programmatic) : candidate.FocusFirstButton()) return true;
             }
         }
         return refresh.Focus(FocusState.Programmatic);
@@ -394,7 +392,8 @@ internal sealed class QueuePage : UserControl
         ToolTipService.SetToolTip(drainButton, DrainHelp);
         AutomationProperties.SetName(drainButton, "Drain queue");
         AutomationProperties.SetHelpText(drainButton, DrainHelp);
-        drainButton.Flyout = new MenuFlyout();
+        // A flyout with its heading as text, not a disabled menu item, which a screen reader would read as unavailable.
+        drainButton.Flyout = new Flyout { Content = drainPanel };
         foreach (UIElement item in new UIElement[] { limitLabel, limitBox, modeLabel, modeBox, drainButton }) controls.Children.Add(item);
         controls.VerticalAlignment = VerticalAlignment.Center;
         limitLabel.VerticalAlignment = modeLabel.VerticalAlignment = VerticalAlignment.Center;
@@ -460,15 +459,20 @@ internal sealed class QueuePage : UserControl
             var drain = section + "|" + string.Join("|", drainChoices.Select(c => $"{c.Value}:{c.Label}:{c.Enabled}"));
             if (drain != drainKey)
             {
-                var flyout = (MenuFlyout)drainButton.Flyout;
-                flyout.Items.Clear();
-                flyout.Items.Add(new MenuFlyoutItem { Text = section, IsEnabled = false });
+                drainPanel.Children.Clear();
+                var heading = Ui.Text(section, "BodyStrongTextBlockStyle");
+                AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+                drainPanel.Children.Add(heading);
                 foreach (var choice in drainChoices)
                 {
-                    var item = new MenuFlyoutItem { Text = choice.Label, IsEnabled = choice.Enabled };
+                    var item = new Button { Content = choice.Label, IsEnabled = choice.Enabled, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
                     var minutes = choice.Value;
-                    item.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.Drain(minutes), drainState!));
-                    flyout.Items.Add(item);
+                    item.Click += (_, _) =>
+                    {
+                        drainButton.Flyout.Hide();
+                        Fault.Run(() => ChangeAsync(QueueCommand.Drain(minutes), drainState!));
+                    };
+                    drainPanel.Children.Add(item);
                 }
                 drainKey = drain;
             }
@@ -493,23 +497,22 @@ internal sealed class QueuePage : UserControl
     private void ShowDetails(Job job)
     {
         detailId = job.Id;
-        detailOpener = rows.Values.FirstOrDefault(r => r.Job.Id == job.Id);
         inspectorHost.Visibility = Visibility.Visible;
-        inspector.Show(job, reloadOutput: false);
+        inspectorHost.UpdateLayout(); // Done must be laid out to take the keyboard
+        // Opening reads the output again, so a job reopened after Done does not show what it said before.
+        inspector.Show(job, reloadOutput: true);
         foreach (var row in rows.Values) row.SetSelected(row.Job.Id == job.Id);
         inspector.FocusDone();
     }
 
     private void CloseDetails()
     {
+        // The row that opened it may have moved to another list or been folded away, so the job's row is looked up now.
+        var opener = detailId is { } id ? rows.Values.FirstOrDefault(r => r.Job.Id == id) : null;
         detailId = null;
         inspectorHost.Visibility = Visibility.Collapsed;
         foreach (var row in rows.Values) row.SetSelected(false);
-        _ = detailOpener?.Focus(FocusState.Programmatic);
-        detailOpener = null;
-#if TEST_HOOKS
-        closing?.TrySetResult();
-#endif
+        if (opener is null || !opener.Focus(FocusState.Programmatic)) _ = refresh.Focus(FocusState.Programmatic);
     }
 
     private void OpenLog(Job job)
@@ -758,85 +761,134 @@ internal sealed class QueuePage : UserControl
     }
 
     internal sealed record DetailProof(
-        bool Opened, bool RowSelected, bool InspectorVisible, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample, bool LogOpened,
-        bool Refreshed, bool CopiedCommand, bool MenuHasTheMacsItems, string MenuItems, string ExpectedMenuItems, bool Closed, bool FocusReturned, bool FinishedJobOffersOpenLog);
+        bool TapOnAButtonIgnored, bool ClickOpens, bool EnterOpens, bool SpaceOpens, bool EnterOnAButtonLeftAlone, bool InvokeOpens, bool SelectionItem, bool MenuOpens,
+        bool FocusOnDone, bool EscapeCloses, bool FocusReturnedToTheRow, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample,
+        bool OpenLogRequested, bool RowFocusSurvivesARestore, bool RefreshStaysEnabled, bool RefreshKeepsFocus, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
+        bool RowsFitBesideTheInspector, bool RowsCompact, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
+
+    // A finished job that kept its log, which the recorded queue does not have: added to the status for the proof.
+    private const string FinishedJobWithLog = """
+        {"actions":{"cancel":{"enabled":false,"reason":"This job is no longer available to cancel.","visible":false},"last":{"enabled":false,"reason":"This job cannot be moved from its current state.","visible":false},"next":{"enabled":false,"reason":"This job cannot be moved from its current state.","visible":false},"start":{"enabled":false,"reason":"This job cannot be started from its current state. Return to the queue to see its latest status.","visible":false}},"branch":"","canCancel":false,"canReorder":false,"canStart":false,"directory":"/example/project","executable":"","exitCode":7,"finishedAt":"2026-10-18T21:09:00Z","icon":"failed","id":190,"kind":"command","lane":"default","list":"finished","logPath":"/example/state/logs/190.log","phase":"Done","phaseText":"","priority":0,"project":"project","queuePosition":null,"startedAt":"2026-10-18T21:08:00Z","state":"done","statusWord":"Failed (exit 7)","submittedAt":"2026-10-18T21:06:21.570177+02:00","tags":[{"accent":false,"text":"project"}],"title":"Fixture finished job","tone":"critical","waitDetail":"","waitInline":false}
+        """;
 
     /// <summary>
-    /// The launch check's proof of the job detail, through the real controls: a running job is shown with resources and a
-    /// learning reference (the recorded status is edited to add them), its output is read, and Open log
-    /// and Refresh are pressed as UI Automation presses them. Open log must reach the desktop with the
-    /// job's log path, the command's Copy must put the command on the clipboard, and Done must close the detail and return
-    /// the keyboard to the row. The recorded desktop starts nothing.
+    /// The launch check's proof of the job detail, through the controls an operator or a screen reader uses: a click, Enter and
+    /// Space on a row, UI Automation's Invoke and the row menu's Show details each open it; Escape closes it and the keyboard
+    /// returns to the row; Open log, Refresh and Copy reach the desktop. The recorded status is edited to give the running job
+    /// resources and a learning reference and to add a finished job with a log; the menu is compared with a list written out
+    /// for that job, not built from the flags the menu is built from. The recorded desktop starts nothing.
     /// </summary>
     internal async Task<DetailProof> ProveDetailAsync()
     {
         var raw = monitor.LatestRaw ?? throw new InvalidOperationException("No status to edit.");
         var edit = System.Text.Json.Nodes.JsonNode.Parse(raw)!.AsObject();
-        var node = edit["jobs"]!.AsArray().First(j => (string?)j!["list"] == "running")!;
+        var jobs = edit["jobs"]!.AsArray();
+        var node = jobs.First(j => (string?)j!["list"] == "running")!;
         node["resources"] = System.Text.Json.Nodes.JsonNode.Parse("""
             {"decision": null, "learning": {"features": [], "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "label": "Browser tests", "operation": "browser-tests", "reason": "Operator shared these job families"},
              "observed": {"complete": false, "cpuCores": 1.5, "cpuSeconds": 20, "durationSeconds": 15, "memoryBytes": 1073741824, "peakMemoryBytes": 1610612736, "samples": 5},
              "prediction": {"confidence": "low", "cpuCores": 2, "durationSeconds": 60, "familySamples": 3, "memoryBytes": 2147483648, "samples": 3, "source": "family"}}
             """);
         var id = (int)node["id"]!;
+        jobs.Add(System.Text.Json.Nodes.JsonNode.Parse(FinishedJobWithLog));
         Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
         var desktop = (RecordingDesktop)monitor.Backend.Desktop;
         desktop.Requests.Clear();
         var row = rows[(JobList.Running, id)];
         var job = row.Job;
+        bool Shown() => inspectorHost.Visibility == Visibility.Visible && inspector.Job.Id == id;
+        bool CloseWithEscape()
+        {
+            inspector.PressEscape();
+            return !Shown() && !rows.Values.Any(r => r.IsSelected);
+        }
 
-        // The row's own menu has the Mac's items, in its order, and the same Show details the click takes.
-        var menuItems = row.ContextFlyout is MenuFlyout menu ? menu.Items.OfType<MenuFlyoutItem>().Where(i => i.Visibility == Visibility.Visible).Select(i => i.Text).ToArray() : [];
-        // The Mac's menu: Show details, the learned workload and the log when the job has them, then each action Go shows for it.
-        var macsItems = new List<string> { "Show details" };
-        if (job.Resources?.Learning is not null) macsItems.Add("Open learned workload");
-        if (job.LogPath.Length > 0) macsItems.Add("Open log");
-        if (job.Actions.Next.Visible) macsItems.Add("Run next");
-        if (job.Actions.Last.Visible) macsItems.Add("Move to end");
-        if (job.Actions.Start.Visible) macsItems.Add("Start now…");
-        if (job.Actions.Cancel.Visible) macsItems.Add("Cancel job…");
-        var menuOk = menuItems.SequenceEqual(macsItems);
+        // Every way in. A tap that lands on one of the row's own buttons is that button's, not the row's.
+        var tapOnButton = false;
+        row.OnTapped(row.CancelButton);
+        tapOnButton = !Shown();
+        row.OnTapped(row);
+        var click = Shown();
+        var onDone = ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), inspector.DoneButton);
+        var escaped = CloseWithEscape();
+        var returned = FocusIsIn(row) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), row);
+        var enter = row.OnKey(Windows.System.VirtualKey.Enter, row) && Shown();
+        CloseWithEscape();
+        var space = row.OnKey(Windows.System.VirtualKey.Space, row) && Shown();
+        CloseWithEscape();
+        var buttonKeyLeftAlone = !row.OnKey(Windows.System.VirtualKey.Enter, row.CancelButton) && !Shown();
+        var peer = FrameworkElementAutomationPeer.CreatePeerForElement(row);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+        var invoked = Shown();
+        var selectionItem = peer.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider { IsSelected: true };
+        CloseWithEscape();
+        row.PressMenuItem("Show details");
+        var menuOpens = Shown();
 
-        ShowDetails(job);
+        // Open, with the output read and the resources shown.
         await inspector.OutputLoaded;
         var output = inspector.OutputText;
-        var shown = inspectorHost.Visibility == Visibility.Visible && inspector.Job.Id == id;
-        var selected = row.IsSelected;
         var rowsShown = inspector.DetailRowCount;
         var link = inspector.HasLearningLink;
+        // Beside the inspector the rows are narrow: titles and buttons must all still be there.
+        var fits = rows.Values.All(r => r.IsFullyVisible());
+        var compact = rows.Values.Any(r => r.IsCompact);
+        new ButtonAutomationPeer(inspector.OpenLogButton).Invoke();
+        await desktop.WhenAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+        var openedLog = desktop.Requests.Count >= 1 && desktop.Requests[0] == ("open", job.LogPath);
 
+        // Refresh keeps the keyboard and stays pressable while it reads.
         var loadsBefore = inspector.OutputLoads;
-        await Invoke(inspector.OpenLogButton, desktop, 1);
-        var opened = desktop.Requests.Count >= 1 && desktop.Requests[0] == ("open", job.LogPath);
+        inspector.RefreshButton.Focus(FocusState.Programmatic);
         new ButtonAutomationPeer(inspector.RefreshButton).Invoke();
         await inspector.WhenStartedAsync(loadsBefore + 1).WaitAsync(TimeSpan.FromSeconds(10));
+        var enabledWhileReading = inspector.RefreshButton.IsEnabled;
         await inspector.OutputLoaded;
-        var refreshed = inspector.OutputLoads > loadsBefore;
-        var copied = false;
-        running.CopySnippet.Visibility = Visibility.Visible;
-        running.SnippetRow.Visibility = Visibility.Visible;
-        new ButtonAutomationPeer(running.CopySnippet).Invoke();
+        var refreshKeptFocus = ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), inspector.RefreshButton);
+
+        // Done, then the same job again: it reads its output again.
+        CloseWithEscape();
+        var reopenLoads = inspector.OutputLoads;
+        row.OnTapped(row);
+        var reopenReads = inspector.OutputLoads > reopenLoads;
+        await inspector.OutputLoaded;
+        CloseWithEscape();
+
+        // The finished job's own Open log button.
+        var finishedRow = rows[(JobList.Finished, 190)];
+        new ButtonAutomationPeer(finishedRow.OpenLogRowButton).Invoke();
         await desktop.WhenAsync(2).WaitAsync(TimeSpan.FromSeconds(10));
-        copied = desktop.Requests.Count >= 2 && desktop.Requests[1] == ("copy", "agent-heavy run -- <command>");
+        var finishedOpens = desktop.Requests.Count >= 2 && desktop.Requests[1] == ("open", "/example/state/logs/190.log");
 
-        closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        new ButtonAutomationPeer(inspector.DoneButton).Invoke();
-        await closing.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var closed = inspectorHost.Visibility == Visibility.Collapsed && !rows.Values.Any(r => r.IsSelected);
-        var returned = FocusIsIn(row);
-        var finishedOffers = rows.Values.Any(r => r.Job.List == JobList.Finished && r.Job.LogPath.Length > 0 && r.OpenLogVisible) || monitor.Latest!.Jobs.All(j => j.List != JobList.Finished || j.LogPath.Length == 0);
+        // The keyboard on the row itself stays on the row when a change restores it, instead of jumping to a button.
+        row.Focus(FocusState.Programmatic);
+        var memory = CaptureFocus();
+        Apply(SnapshotParser.Parse(edit.ToJsonString(), "detail status"));
+        RestoreFocus(memory);
+        var rowFocusKept = memory is { OnRow: true } && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), rows[(JobList.Running, id)]);
+
+        // The menu, against a list written out for this job: a running job with resources and a log.
+        var expected = new[] { "Show details", "Open learned workload", "Open log", "Cancel job…" };
+        var labels = row.MenuItems.Select(i => i.Text).ToArray();
+        var menuEnabled = row.MenuItems.All(i => i.IsEnabled == (monitor.Error is null && (i.Text != "Cancel job…" || job.Actions.Cancel.Enabled)));
+
+        // Copy, with nothing running or waiting so the command is really on offer.
+        var copyEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
+        var kept = copyEdit["jobs"]!.AsArray().Where(j => (string?)j!["list"] == "finished").Select(j => j!.DeepClone()).ToList();
+        copyEdit["jobs"] = new System.Text.Json.Nodes.JsonArray([.. kept]);
+        Apply(SnapshotParser.Parse(copyEdit.ToJsonString(), "empty status"));
+        new ButtonAutomationPeer(running.CopySnippet).Invoke();
+        await desktop.WhenAsync(3).WaitAsync(TimeSpan.FromSeconds(10));
+        var copied = desktop.Requests.Count >= 3 && desktop.Requests[2] == ("copy", "agent-heavy run -- <command>");
+
+        // Put the recorded queue back, and nothing of the proof on screen for the captures that follow.
         desktop.Requests.Clear();
+        Open(notice, false);
         Apply(monitor.Latest);
-        return new DetailProof(shown, selected, shown, rowsShown, link, output, output == "Sample output. A fixture run reads no log file.", opened, refreshed, copied, menuOk, string.Join(" | ", menuItems), string.Join(" | ", macsItems), closed, returned, finishedOffers);
-    }
-
-    private TaskCompletionSource? closing;
-
-    private static async Task Invoke(Button button, RecordingDesktop desktop, int requests)
-    {
-        new ButtonAutomationPeer(button).Invoke();
-        // The click is delivered through the dispatcher; the desktop says when it has the request.
-        await desktop.WhenAsync(requests).WaitAsync(TimeSpan.FromSeconds(10));
+        var clean = inspectorHost.Visibility == Visibility.Collapsed;
+        return new DetailProof(tapOnButton, click, enter, space, buttonKeyLeftAlone, invoked, selectionItem, menuOpens, onDone, escaped, returned, rowsShown, link, output,
+            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, enabledWhileReading, refreshKeptFocus, reopenReads, finishedOpens, copied, fits, compact,
+            string.Join(" | ", labels), string.Join(" | ", expected), menuEnabled && labels.SequenceEqual(expected), clean && !notice.IsOpen);
     }
 
     /// <summary>Hides the window as closing it does, and says whether the elapsed timer stopped; then shows it and says whether it ran again.</summary>
@@ -921,9 +973,9 @@ internal sealed class QueuePage : UserControl
             SnippetRow = Ui.Row(Ui.Space(2));
             SnippetRow.Visibility = Visibility.Collapsed;
             var code = new TextBlock { Text = SnippetText, FontFamily = new FontFamily("Cascadia Mono, Consolas"), IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center };
-            AutomationProperties.SetName(code, "Command to run through the queue");
             SnippetRow.Children.Add(new Border { Child = code, Padding = new Thickness(Ui.Space(3), Ui.Space(1), Ui.Space(3), Ui.Space(1)), CornerRadius = Ui.Radius("S"), Background = (Brush)Ui.Resources["ControlFillColorDefaultBrush"] });
             CopySnippet = Ui.IconButton("\uE8C8", "Copy");
+            AutomationProperties.SetName(CopySnippet, "Copy command");
             SnippetRow.Children.Add(CopySnippet);
             if (snippet is not null) Empty.Children.Add(SnippetRow);
             Root.Children.Add(Empty);

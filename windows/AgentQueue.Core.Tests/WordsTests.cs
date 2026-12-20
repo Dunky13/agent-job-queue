@@ -38,10 +38,11 @@ public class WordsTests
         {
             var culture = CultureInfo.GetCultureInfo(name);
             var text = Words.FinishedAt(finished, today, culture);
-            Assert.EndsWith(", " + finished.ToLocalTime().ToString("t", culture), text, StringComparison.Ordinal);
+            Assert.EndsWith(" at " + finished.ToLocalTime().ToString("t", culture), text, StringComparison.Ordinal);
             Assert.StartsWith("finished ", text, StringComparison.Ordinal);
             Assert.Contains(finished.ToLocalTime().ToString("MMM", culture), text, StringComparison.Ordinal);
-            Assert.DoesNotMatch(@", \p{L}$", text); // never a bare AM/PM letter standing in for the time
+            Assert.Contains("2026", text, StringComparison.Ordinal);
+            Assert.DoesNotMatch(@" at \p{L}$", text); // never a bare AM/PM letter standing in for the time
         }
         Assert.Equal("finished " + finished.ToLocalTime().ToString("t", CultureInfo.GetCultureInfo("en-US")),
             Words.FinishedAt(finished, finished.ToLocalTime().DateTime, CultureInfo.GetCultureInfo("en-US")));

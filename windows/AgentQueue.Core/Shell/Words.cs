@@ -33,17 +33,15 @@ public static partial class Words
     public static string MoreWaiting(int count) => $"Show {count} more waiting";
 
     /// <summary>
-    /// "finished 4:33 PM" for today and "finished Dec 18, 4:33 PM" for an earlier day, in the culture's own month-day
-    /// order and clock. The date and the time are formatted apart: in a custom pattern a lone <c>t</c> is only the
+    /// "finished 4:33 PM" for today and "finished Dec 18, 2026 at 4:33 PM" for another day (the Mac's abbreviated date, "at" and
+    /// the short time), in the culture's own date order and clock. The date and the time are formatted apart: in a custom pattern a lone <c>t</c> is only the
     /// first letter of the AM/PM designator.
     /// </summary>
     public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture)
     {
         var local = finished.ToLocalTime();
-        var time = local.ToString("t", culture);
-        if (local.Date == today.Date) return "finished " + time;
-        var monthDay = culture.DateTimeFormat.MonthDayPattern.Replace("MMMM", "MMM", StringComparison.Ordinal);
-        return $"finished {local.ToString(monthDay, culture)}, {time}";
+        if (local.Date == today.Date) return "finished " + local.ToString("t", culture);
+        return "finished " + Abbreviated(local, "t", culture);
     }
 
     /// <summary>"2.5 CPU cores", "1 CPU core": at most one decimal, rounded away from zero, in the culture's own number format.</summary>

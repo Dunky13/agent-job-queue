@@ -21,6 +21,7 @@ internal sealed class JobDetailView : UserControl
     private readonly IQueueBackend backend;
     private readonly Action<string> openLearning;
     private readonly Func<string, Action<IDesktop>, bool> desktop;
+    private readonly Action done;
     private readonly TextBlock title = Ui.Text("", "SubtitleTextBlockStyle"), status = Ui.Text("");
     private readonly StackPanel details = Ui.Column(Ui.Space(2));
     private readonly TextBlock output = new()
@@ -41,6 +42,7 @@ internal sealed class JobDetailView : UserControl
         this.backend = backend;
         this.openLearning = openLearning;
         this.desktop = desktop;
+        this.done = done;
         Job = null!;
 
         var header = new Grid { ColumnSpacing = Ui.Space(3) };
@@ -75,7 +77,11 @@ internal sealed class JobDetailView : UserControl
         Grid.SetColumn(buttons, 2);
         outputHeader.Children.Add(buttons);
 
-        refresh.Click += (_, _) => StartLoad();
+        // Refresh stays enabled while it reads, so the keyboard never loses it; a press during a read waits for that read.
+        refresh.Click += (_, _) =>
+        {
+            if (!loading) StartLoad();
+        };
         openLog.Click += (_, _) => desktop("open the log", d => d.Open(Job.LogPath));
 
         var outputBox = new ScrollViewer
@@ -112,15 +118,18 @@ internal sealed class JobDetailView : UserControl
         // Escape closes the inspector, as it does on the Mac. Enter stays with the focused control: a window-wide
         // default button would also fire when Refresh or Open log has the keyboard.
         var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
-        escape.Invoked += (_, args) =>
-        {
-            args.Handled = true;
-            done();
-        };
+        escape.Invoked += (_, args) => args.Handled = PressEscape();
         KeyboardAccelerators.Add(escape);
     }
 
     public Job Job { get; private set; }
+
+    /// <summary>What Escape does: closes the detail. The launch check presses it through here.</summary>
+    internal bool PressEscape()
+    {
+        done();
+        return true;
+    }
 
     /// <summary>The output text, which the launch check reads.</summary>
     public string OutputText => output.Text;
@@ -233,31 +242,35 @@ internal sealed class JobDetailView : UserControl
         details.Children.Add(grid);
     }
 
-    // Reading the output is asynchronous and the operator may open another job meanwhile: only the latest read lands.
+    // Reading the output is asynchronous and the operator may open another job meanwhile: only the latest read lands, and
+    // whichever way a read ends (no log, a failure, being replaced) it leaves the state ready for the next.
     private async Task LoadAsync()
     {
         var job = Job;
         var token = ++loads;
-        if (job.LogPath.Length == 0)
-        {
-            output.Text = JobDetailText.NoOutputLog;
-            return;
-        }
         loading = true;
-        refresh.IsEnabled = false;
-        output.Text = JobDetailText.LoadingOutput;
-        string text;
         try
         {
-            text = await backend.ReadLogAsync(job.LogPath, CancellationToken.None);
+            if (job.LogPath.Length == 0)
+            {
+                output.Text = JobDetailText.NoOutputLog;
+                return;
+            }
+            output.Text = JobDetailText.LoadingOutput;
+            string text;
+            try
+            {
+                text = await backend.ReadLogAsync(job.LogPath, CancellationToken.None);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                text = $"Cannot read output: {error.Message}";
+            }
+            if (token == loads) output.Text = text;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        finally
         {
-            text = $"Cannot read output: {error.Message}";
+            if (token == loads) loading = false;
         }
-        if (token != loads) return;
-        output.Text = text;
-        loading = false;
-        refresh.IsEnabled = true;
     }
 }

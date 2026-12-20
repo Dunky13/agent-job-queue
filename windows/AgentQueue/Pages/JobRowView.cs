@@ -22,8 +22,12 @@ internal sealed class JobRowView : UserControl
     private readonly Border card;
     private readonly TextBlock position = new(), glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons"), VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle");
-    private readonly StackPanel detail = Ui.Row(Ui.Space(1)), tags = Ui.Row(Ui.Space(1)), reasons = Ui.Column(Ui.Space(1));
+    private readonly FlowPanel detail = new() { Spacing = Ui.Space(1) }, tags = new() { Spacing = Ui.Space(1) };
+    private readonly StackPanel reasons = Ui.Column(Ui.Space(1));
     private readonly Button next, start, cancel, openLogButton;
+    private readonly (Button Button, string Glyph, string Label)[] actionButtons;
+    private bool compact;
+    private const double LabelledActionsWidth = 560;
     private readonly MenuFlyoutItem menuShow = new() { Text = "Show details" }, menuLearning = new() { Text = "Open learned workload" }, menuLog = new() { Text = "Open log" };
     private readonly MenuFlyoutItem menuNext = new() { Text = "Run next" }, menuLast = new() { Text = "Move to end" }, menuStart = new() { Text = "Start now…" }, menuCancel = new() { Text = "Cancel job…" };
     private string detailKey = "", tagsKey = "", reasonsKey = "", glyphKey = "";
@@ -34,10 +38,13 @@ internal sealed class JobRowView : UserControl
     {
         this.commands = commands;
         Job = null!;
-        next = RowButton("Run next", "next", destructive: false);
-        start = RowButton("Start now", "start", destructive: false);
-        cancel = RowButton("Cancel", "cancel", destructive: true);
-        openLogButton = new Button { Content = "Open log" };
+        next = RowButton("next", destructive: false);
+        start = RowButton("start", destructive: false);
+        cancel = RowButton("cancel", destructive: true);
+        openLogButton = new Button();
+        // The Mac's symbols and short labels; a narrow row keeps the symbol and the accessible name and shows the label as a tooltip.
+        actionButtons = [(next, "\uE74A", "Run next"), (start, "\uE768", "Start now"), (cancel, "\uE711", "Cancel"), (openLogButton, "\uE8A5", "Open log")];
+        Reshape();
         openLogButton.Click += (_, _) => Fault.Run(() =>
         {
             commands.OpenLog(Job);
@@ -54,6 +61,10 @@ internal sealed class JobRowView : UserControl
         grid.Children.Add(position);
         grid.Children.Add(glyph);
 
+        // One line, as the Mac's row (lineLimit 1), so a narrow row shortens the title and never hides it.
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.MaxLines = 1;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
         var text = Ui.Column(Ui.Space(1));
         text.Children.Add(title);
         text.Children.Add(detail);
@@ -84,21 +95,22 @@ internal sealed class JobRowView : UserControl
         // A click, or Enter or Space on the row itself, shows the job's detail beside the page; the buttons keep their own.
         IsTabStop = true;
         UseSystemFocusVisuals = true;
+        ActualThemeChanged += (_, _) => ApplyBrushes();
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        Tapped += (_, args) =>
+        Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject);
+        KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource);
+        SizeChanged += (_, args) =>
         {
-            if (!InsideButton(args.OriginalSource as DependencyObject)) commands.Show(Job);
-        };
-        KeyDown += (_, args) =>
-        {
-            if (args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) || !ReferenceEquals(args.OriginalSource, this)) return;
-            args.Handled = true;
-            commands.Show(Job);
+            var narrow = args.NewSize.Width < LabelledActionsWidth;
+            if (narrow == compact) return;
+            compact = narrow;
+            Reshape();
+            ShowTips();
         };
 
         // The Mac's row context menu (a right click, Shift+F10 or the Menu key): every visible action.
         var menu = new MenuFlyout();
-        menuShow.Click += (_, _) => commands.Show(Job);
+        menuShow.Click += (_, _) => Activate();
         menuLearning.Click += (_, _) => commands.OpenLearning(Job);
         menuLog.Click += (_, _) => commands.OpenLog(Job);
         menu.Items.Add(menuShow);
@@ -114,6 +126,56 @@ internal sealed class JobRowView : UserControl
     }
 
     public Job Job { get; private set; }
+
+    /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
+    internal Button CancelButton => cancel;
+
+    internal Button OpenLogRowButton => openLogButton;
+
+    internal bool IsCompact => compact;
+
+    /// <summary>
+    /// Whether the row shows everything it has beside an open inspector: a title with room to be read (shortened, never
+    /// gone), every visible button inside the row, and the tags and the detail line inside it too.
+    /// </summary>
+    internal bool IsFullyVisible()
+    {
+        UpdateLayout();
+        var width = ActualWidth;
+        if (title.ActualWidth < 40 || ActualHeight <= 0) return false;
+        foreach (var button in new[] { next, start, cancel, openLogButton }.Where(b => b.Visibility == Visibility.Visible))
+        {
+            var right = button.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(button.ActualWidth, 0)).X;
+            if (button.ActualWidth <= 0 || right > width + 0.5) return false;
+        }
+        foreach (var panel in new FlowPanel[] { detail, tags }.Where(p => p.Visibility == Visibility.Visible && p.Children.Count > 0))
+        {
+            if (panel.ActualHeight <= 0 || panel.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(panel.ActualWidth, 0)).X > width + 0.5) return false;
+        }
+        return true;
+    }
+
+    public void Activate() => commands.Show(Job);
+
+    /// <summary>A click lands here: anywhere on the row but its buttons shows the detail.</summary>
+    internal void OnTapped(DependencyObject? source)
+    {
+        if (!InsideButton(source)) Activate();
+    }
+
+    /// <summary>Enter and Space on the row itself show the detail; on one of its buttons they are the button's. True when handled.</summary>
+    internal bool OnKey(Windows.System.VirtualKey key, object? source)
+    {
+        if (key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) || !ReferenceEquals(source, this)) return false;
+        Activate();
+        return true;
+    }
+
+    /// <summary>The visible labels of the row's context menu, in order, and a way to press one as UI Automation does (the menu itself is native and modal).</summary>
+    internal IReadOnlyList<MenuFlyoutItem> MenuItems => ((MenuFlyout)ContextFlyout).Items.OfType<MenuFlyoutItem>().Where(i => i.Visibility == Visibility.Visible).ToList();
+
+    internal void PressMenuItem(string label) =>
+        new MenuFlyoutItemAutomationPeer(MenuItems.First(i => i.Text == label)).Invoke();
 
     protected override AutomationPeer OnCreateAutomationPeer() => new JobRowPeer(this);
 
@@ -138,12 +200,42 @@ internal sealed class JobRowView : UserControl
         }
     }
 
-    private Button RowButton(string label, string name, bool destructive)
+    private Button RowButton(string name, bool destructive)
     {
-        var button = new Button { Content = label };
+        var button = new Button();
         if (destructive) Ui.MakeDestructive(button);
         button.Click += (_, _) => Fault.Run(() => Invoke(name, destructive));
         return button;
+    }
+
+    // The buttons show the symbol and the short label, or the symbol alone in a narrow row, as the Mac's do.
+    private void Reshape()
+    {
+        foreach (var (button, glyph, label) in actionButtons)
+        {
+            var icon = new FontIcon { Glyph = glyph, FontSize = 14 };
+            if (compact)
+            {
+                button.Content = icon;
+                continue;
+            }
+            var content = Ui.Row(Ui.Space(1));
+            content.Children.Add(icon);
+            content.Children.Add(new TextBlock { Text = label });
+            button.Content = content;
+        }
+    }
+
+    // A disabled action's tooltip is Go's reason; otherwise a narrow row's icon-only button says what it is.
+    private void ShowTips()
+    {
+        if (Job is null) return;
+        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (cancel, Job.Actions.Cancel) })
+        {
+            var reason = !state.Enabled && state.Reason is { Length: > 0 } text ? text : null;
+            ToolTipService.SetToolTip(button, reason ?? (compact ? AutomationProperties.GetName(button) : null));
+        }
+        ToolTipService.SetToolTip(openLogButton, compact ? AutomationProperties.GetName(openLogButton) : null);
     }
 
     private ActionState StateOf(string name) => name switch
@@ -168,14 +260,22 @@ internal sealed class JobRowView : UserControl
     /// <summary>Marks the row whose detail is open: an accent outline, and the state in its accessible description.</summary>
     public bool IsSelected { get; private set; }
 
+    // The card's colors are looked up when they are applied, so a theme change redraws them in the new theme's.
+    private void ApplyBrushes()
+    {
+        card.Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"];
+        card.BorderBrush = (Brush)Ui.Resources[IsSelected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
+    }
+
     public bool OpenLogVisible => openLogButton.Visibility == Visibility.Visible;
 
     public void SetSelected(bool selected)
     {
+        var changed = IsSelected != selected;
         IsSelected = selected;
-        card.BorderBrush = (Brush)Ui.Resources[selected ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
-        card.BorderThickness = new Thickness(selected ? 2 : 1);
+        ApplyBrushes();
         AutomationProperties.SetFullDescription(this, selected ? "Showing details" : "");
+        if (changed) FrameworkElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(SelectionItemPatternIdentifiers.IsSelectedProperty, !selected, selected);
     }
 
     /// <summary>
@@ -249,6 +349,7 @@ internal sealed class JobRowView : UserControl
         var hasLog = job.LogPath.Length > 0;
         openLogButton.Visibility = job.List == JobList.Finished && hasLog ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(openLogButton, $"Open the log of job {job.Id}");
+        ShowTips();
         menuLog.Visibility = hasLog ? Visibility.Visible : Visibility.Collapsed;
         menuLearning.Visibility = job.Resources?.Learning is null ? Visibility.Collapsed : Visibility.Visible;
         menuLast.Visibility = job.Actions.Last.Visible ? Visibility.Visible : Visibility.Collapsed;
