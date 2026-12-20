@@ -1036,21 +1036,21 @@ fn queue_review(shell: &Rc<Shell>) {
     let history: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
     let asked = Rc::new(std::cell::RefCell::new(String::from("before the resizes")));
     {
-        let (log, asked) = (history.clone(), asked.clone());
+        let (focus_log, focus_asked) = (history.clone(), asked.clone());
         shell.window.connect_focus_widget_notify(move |window| {
-            log.borrow_mut().push(format!(
+            focus_log.borrow_mut().push(format!(
                 "[{}] focus -> {}",
-                asked.borrow(),
+                focus_asked.borrow(),
                 agent_queue::ui::describe_widget(
                     gtk::prelude::GtkWindowExt::focus(window).as_ref()
                 )
             ));
         });
-        let (log, asked) = (history.clone(), asked.clone());
+        let (split_log, split_asked) = (history.clone(), asked.clone());
         shell.on_inspector_change(Box::new(move |collapsed, shown| {
-            log.borrow_mut().push(format!(
+            split_log.borrow_mut().push(format!(
                 "[{}] inspector collapsed {collapsed} shows-sidebar {shown}",
-                asked.borrow()
+                split_asked.borrow()
             ));
         }));
     }
