@@ -984,6 +984,12 @@ fn queue_review(shell: &Rc<Shell>) {
     shell.open_detail(first);
     frames(&shell.window, 6);
     let detail = shell.detail().widget.clone();
+    // Focus is in the inspector once it is on screen (checked before any resize moves the widgets about).
+    assert!(
+        gtk::prelude::GtkWindowExt::focus(&shell.window)
+            .is_some_and(|f| f.is_ancestor(&detail) || f == detail.clone().upcast::<gtk::Widget>()),
+        "focus moves into the inspector when it opens"
+    );
     // At the default size, a size just under it, the smallest a person is likely to use and a wide one (where the
     // inspector sits beside the page), every control is on screen: bounds are read after drawn frames.
     for (width, height) in [(0, 0), (950, 670), (700, 500), (1400, 800)] {
@@ -1014,11 +1020,6 @@ fn queue_review(shell: &Rc<Shell>) {
         gtk_warning_count(),
         before,
         "no widget is allocated at a negative width"
-    );
-    assert!(
-        gtk::prelude::GtkWindowExt::focus(&shell.window)
-            .is_some_and(|f| f.is_ancestor(&detail) || f == detail.clone().upcast::<gtk::Widget>()),
-        "focus moves into the inspector when it opens"
     );
     // Escape closes it and focus returns to the row; a second Escape has nothing to close.
     assert!(shell.escape());

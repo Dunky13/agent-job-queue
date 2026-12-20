@@ -128,6 +128,8 @@ pub struct Detail {
     refresh: gtk::Button,
     open_log: gtk::Button,
     done: gtk::Button,
+    /// Focus was asked for before the inspector was on screen; it is given when the inspector is mapped.
+    wants_focus: Cell<bool>,
     job: Cell<Option<i64>>,
     log_path: RefCell<String>,
     loading: Cell<bool>,
@@ -266,11 +268,24 @@ impl Detail {
             refresh,
             open_log,
             done: done.clone(),
+            wants_focus: Cell::new(false),
             job: Cell::new(None),
             log_path: RefCell::default(),
             loading: Cell::new(false),
             generation: Cell::new(0),
             hooks,
+        });
+        // A widget that is not on screen cannot take focus, so a request made while the inspector slides in or is still
+        // hidden waits for the moment it is mapped.
+        detail.widget.connect_map({
+            let detail = Rc::downgrade(&detail);
+            move |_| {
+                if let Some(detail) = detail.upgrade() {
+                    if detail.wants_focus.replace(false) {
+                        detail.done.grab_focus();
+                    }
+                }
+            }
         });
         done.connect_clicked({
             let detail = Rc::downgrade(&detail);
@@ -425,6 +440,7 @@ impl Detail {
     /// Forgets the job shown, so showing it again reads its output afresh.
     pub fn clear(&self) {
         self.job.set(None);
+        self.wants_focus.set(false);
         self.generation.set(self.generation.get() + 1);
         self.loading.set(false);
         self.refresh.set_sensitive(true);
@@ -435,9 +451,10 @@ impl Detail {
         self.done.clone()
     }
 
-    /// Puts focus on Done, the inspector's default action, when it opens.
+    /// Puts focus on Done, the inspector's default action: at once when it is on screen, else when it is mapped.
     pub fn focus_done(&self) {
-        self.done.grab_focus();
+        let taken = self.widget.is_mapped() && self.done.grab_focus();
+        self.wants_focus.set(!taken);
     }
 
     /// Reads the latest 64 KB of the log off the main thread. An answer for a read that another has replaced is dropped.
