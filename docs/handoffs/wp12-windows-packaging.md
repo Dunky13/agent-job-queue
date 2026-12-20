@@ -5,7 +5,7 @@ Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP12. Decisi
 ## Result
 
 - A per-user Inno Setup installer, `windows/installer/AgentQueue.iss`, built by `scripts/build-windows-payload.ps1` and `scripts/build-windows-installer.ps1`. No administrator rights; the install directory goes on the user's `PATH`.
-- Its `[Code]` section waits for `/WaitForPid`, takes `Local\AgentQueue.Installer`, renames both helpers to `.old-<digits>.exe` before copying and renames them back when the install does not finish. `[UninstallDelete]` removes `.old-*`.
+- Its `[Code]` section waits for `/WaitForPid`, takes `Local\AgentQueue.Installer`, renames both helpers to `.old-<UTC stamp><digits>.exe` before copying and renames them back when the install does not finish. `[UninstallDelete]` removes `.old-*`.
 - `internal/selfexec` has a Windows form: a self-spawn starts the image the process runs now, not the path `os.Executable` recorded.
 - `installWindowsHolderState` tells a daemon exiting from a renamed image from an unowned holder.
 - The distribution workflow gained a `windows` job that builds, signs (when `WINDOWS_SIGNING_THUMBPRINT` exists) and keeps the installer as an artifact. Nothing publishes it.
@@ -35,7 +35,7 @@ Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP12. Decisi
 | Windows 10 22H2: a running image is renamed and the new file written | NOT PERFORMED (the runners are Windows Server images; the rename is tested there and on no Windows 10 client) |
 | Windows 11: the same | NOT PERFORMED |
 | The manifest installs in Windows Sandbox | NOT PERFORMED |
-| An installer killed between the renames and the copy | The next install, or the app before it starts the helpers (`OldImages.Restore`), renames the newest `.old-*` back; covered by the "killed installer" case and a C# test |
+| An installer killed between the renames and the copy | The next install, or the app before every start attempt (`ImageKeeper`, `OldImages.Restore`, under the installer's lock), renames the newest `.old-*` back; when an installer holds the lock the supervisor's diagnostic says the helper was not put back yet. Covered by the "killed installer" case and C# tests, including `TheFirstRestoreIsNotSkippedWhenAnInstallerHoldsTheLockAndTheCleanupRunsOnce` |
 | A failed copy leaves the app's own files mixed | Documented in ADR 0015; [#200](https://github.com/Dunky13/agent-job-queue/issues/200) |
 | `installWindowsHolderState` has no caller | By design until Windows setup exists; the tests pin the contract |
 | Uninstall that waits for a drained queue (ADR 0015, "Install layout") | Not built |

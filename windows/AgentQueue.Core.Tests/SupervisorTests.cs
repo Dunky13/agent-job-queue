@@ -415,13 +415,19 @@ public sealed class SupervisorTests
                 mutex.ReleaseMutex();
             });
             installer.Start();
-            held.Wait();
-            // The installer is inside: nothing moves or goes, and the missing helper is said, not hidden.
-            Assert.Contains("agent-heavy.exe is missing and an installer is running", keeper.Prepare(), StringComparison.Ordinal);
-            Assert.False(File.Exists(Path.Combine(directory, "agent-heavy.exe")));
-            Assert.Equal(2, OldImages.Find(directory).Count);
-            release.Set();
-            installer.Join();
+            try
+            {
+                held.Wait();
+                // The installer is inside: nothing moves or goes, and the missing helper is said, not hidden.
+                Assert.Contains("agent-heavy.exe is missing and the installer lock is held", keeper.Prepare(), StringComparison.Ordinal);
+                Assert.False(File.Exists(Path.Combine(directory, "agent-heavy.exe")));
+                Assert.Equal(2, OldImages.Find(directory).Count);
+            }
+            finally
+            {
+                release.Set(); // an assert above must not leave the installer thread waiting for ever
+                installer.Join();
+            }
 
             Assert.Null(keeper.Prepare()); // the lock is free: restored, and the leftover goes in the same call
             Assert.Equal("newest", File.ReadAllText(Path.Combine(directory, "agent-heavy.exe")));

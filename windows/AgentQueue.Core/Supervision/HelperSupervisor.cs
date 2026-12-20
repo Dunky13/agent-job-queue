@@ -65,7 +65,8 @@ public sealed class HelperSupervisor : IAsyncDisposable
     private const string Restarting = "Agent Queue's helpers stopped unexpectedly. Restarting them.";
 
     private readonly TimeSpan exitDrain;
-    // Runs before every attempt: puts back a helper an installer left renamed. It returns why it could not, or null.
+    // Runs before every attempt: puts back a helper an installer left renamed and, once, deletes the old images that remain.
+    // It returns why a helper could not be put back, or null.
     private readonly Func<string?>? prepare;
     private readonly string installDirectory;
     private readonly int ownBuild;
