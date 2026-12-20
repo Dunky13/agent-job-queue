@@ -37,11 +37,7 @@ impl Field {
 }
 
 fn time(value: &str) -> String {
-    gtk::glib::DateTime::from_iso8601(value, None)
-        .ok()
-        .and_then(|time| time.to_local().ok())
-        .and_then(|time| time.format("%b %-d, %Y, %X").ok())
-        .map_or_else(|| value.to_string(), |text| text.to_string())
+    words::detail_time(value, words::Style::platform())
 }
 
 /// The grid, in the Mac's order. A field with no value says "Not provided" when it is shown.

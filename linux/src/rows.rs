@@ -346,8 +346,9 @@ impl JobRow {
             }
             *self.shown_detail.borrow_mut() = line;
         }
-        // One name for a screen reader, as the Mac combines the row: the position, the name, the status when the line
-        // leaves it out, the line and the tags. The ticking elapsed time is left out so it is not read again each second.
+        // One name for a screen reader (`rowName` in the shared copy): the position, the name, the status when the line
+        // leaves it out, the line's parts and the tags, joined with ", ", empty parts skipped. The ticking elapsed time is
+        // left out so it is not read again each second, and so are the line's "·" separators.
         let mut parts = Vec::new();
         if let Some(position) = job.queue_position.filter(|_| job.list == List::Waiting) {
             parts.push(format!("Position {position}"));
@@ -356,20 +357,20 @@ impl JobRow {
         if !job.status_in_line {
             parts.push(job.status_word.clone());
         }
-        let line: Vec<String> = self
-            .shown_detail
-            .borrow()
-            .iter()
-            .filter(|s| !s.live)
-            .map(|s| s.text.clone())
-            .collect();
-        parts.push(line.join(" "));
+        parts.extend(
+            self.shown_detail
+                .borrow()
+                .iter()
+                .filter(|s| !s.live)
+                .map(|s| s.text.trim().trim_start_matches('·').trim().to_string()),
+        );
         parts.extend(
             self.shown_tags
                 .borrow()
                 .iter()
                 .map(|(text, _)| text.clone()),
         );
+        parts.retain(|part| !part.is_empty());
         let name = parts.join(", ");
         if *self.shown_name.borrow() != name {
             self.row

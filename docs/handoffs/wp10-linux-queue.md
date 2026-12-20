@@ -19,6 +19,7 @@ First of the WP10 pull requests for Linux (one per parity row group, [spec](../s
 - **Layout**: below 1100 sp the inspector overlays the page; its header and output bar fit the narrowest width; below 560 px the row buttons show icons with the words as tooltips. The test asserts Done, Refresh and Open log are on screen and fully allocated and that GTK logs no negative-width allocation.
 - **Enabled actions**: menu items and buttons follow Go's `enabled`, and a refused action sends nothing.
 - **Accessibility**: a row's name is position, name, the status when the line omits it, the line and the tags, without the ticking elapsed time; the inspector opens with focus on Done (the window's default), values are labelled by their keys, Escape and Done return focus to the row.
+- **Row names and dates**: one shared template for a row's accessible name (`rowName`: ', '-joined, no '·', no empty parts, no elapsed time) and the platform-locale date rule with the Mac's structure (`dates`, pinned to en-US and UTC for fixtures and screenshots through `AGENT_QUEUE_LOCALE=en-US`); both are in the spec's shared invariants.
 - **Reloads**: a changed `logPath` for the open job is read again; each read has a generation, and closing forgets the output.
 
 ## Tests

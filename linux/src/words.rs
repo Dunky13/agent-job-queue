@@ -137,26 +137,118 @@ pub fn parse_time(text: &str) -> Option<f64> {
     Some(time.to_unix() as f64 + f64::from(time.microsecond()) / 1e6)
 }
 
-/// "finished 4:33 PM" for a finish today, "finished Dec 18, 4:33 PM" for another day, in the user's locale. A locale with
-/// no AM/PM marker gets the 24-hour clock.
+/// How dates and times are spelled: the platform's own locale, as the Mac follows its locale, in the Mac's structure.
+/// `AGENT_QUEUE_LOCALE=en-US` pins American English, month first with a 12-hour clock, for the fixture screenshots and the
+/// tests, so captures compare across machines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    order: Order,
+    twelve_hour: bool,
+    pinned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    MonthFirst,
+    DayFirst,
+    YearFirst,
+}
+
+impl Style {
+    pub const EN_US: Style = Style {
+        order: Order::MonthFirst,
+        twelve_hour: true,
+        pinned: true,
+    };
+
+    /// The pin when `AGENT_QUEUE_LOCALE` is `en-US`, else the locale GTK took from the environment.
+    pub fn platform() -> Style {
+        if std::env::var("AGENT_QUEUE_LOCALE").is_ok_and(|v| v == "en-US") {
+            return Style::EN_US;
+        }
+        // SAFETY: nl_langinfo returns a pointer to a static string of the current locale.
+        let pattern = unsafe {
+            let raw = libc::nl_langinfo(libc::D_FMT);
+            if raw.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr(raw).to_string_lossy().into_owned()
+            }
+        };
+        let at = |letters: &[char]| pattern.find(|c| letters.contains(&c));
+        let (day, month, year) = (at(&['d', 'e']), at(&['m', 'b', 'B']), at(&['Y', 'y']));
+        let order = match (day, month, year) {
+            (Some(d), Some(m), Some(y)) if y < d && y < m => Order::YearFirst,
+            (Some(d), Some(m), _) if d < m => Order::DayFirst,
+            _ => Order::MonthFirst,
+        };
+        Style {
+            order,
+            // A locale with no AM/PM marker keeps the 24-hour clock.
+            twelve_hour: !gtk::glib::DateTime::from_unix_utc(0)
+                .ok()
+                .and_then(|t| t.format("%p").ok())
+                .is_none_or(|marker| marker.is_empty()),
+            pinned: false,
+        }
+    }
+
+    /// The abbreviated date: "Dec 20, 2026", "20 Dec 2026" or "2026 Dec 20", by the locale's order.
+    pub fn date(self, time: &gtk::glib::DateTime) -> String {
+        let pattern = match self.order {
+            Order::MonthFirst => "%b %-d, %Y",
+            Order::DayFirst => "%-d %b %Y",
+            Order::YearFirst => "%Y %b %-d",
+        };
+        time.format(pattern)
+            .map_or_else(|_| String::new(), |t| t.to_string())
+    }
+
+    /// The short time: "4:33 PM", or "16:33" on a 24-hour clock.
+    pub fn short_time(self, time: &gtk::glib::DateTime) -> String {
+        let pattern = if self.twelve_hour { "%-l:%M %p" } else { "%R" };
+        time.format(pattern)
+            .map_or_else(|_| String::new(), |t| t.to_string())
+    }
+
+    /// The time with seconds: "4:33:20 PM", or the locale's own `%X`.
+    pub fn full_time(self, time: &gtk::glib::DateTime) -> String {
+        let pattern = if self.pinned { "%-l:%M:%S %p" } else { "%X" };
+        time.format(pattern)
+            .map_or_else(|_| String::new(), |t| t.to_string())
+    }
+}
+
+/// "<abbreviated date> at <time with seconds>", the job detail's timestamps, in the platform's style.
+pub fn detail_time(value: &str, style: Style) -> String {
+    gtk::glib::DateTime::from_iso8601(value, None)
+        .ok()
+        .and_then(|time| time.to_local().ok())
+        .map_or_else(
+            || value.to_string(),
+            |time| format!("{} at {}", style.date(&time), style.full_time(&time)),
+        )
+}
+
+/// "finished 4:33 PM" for a finish today, "finished Dec 18, 2026 at 4:33 PM" for another day, in the platform's style.
 pub fn finished_text(seconds: f64) -> String {
+    let now = gtk::glib::real_time() as f64 / 1_000_000.0;
+    finished_text_at(seconds, now, Style::platform())
+}
+
+/// `finished_text` with the time it is and the style named, which the tests fix.
+pub fn finished_text_at(seconds: f64, now: f64, style: Style) -> String {
     use gtk::glib::DateTime;
-    let local = DateTime::from_unix_local(seconds as i64).ok();
-    let now = DateTime::now_local().ok();
-    let (Some(local), Some(now)) = (local, now) else {
+    let (Ok(local), Ok(today)) = (
+        DateTime::from_unix_local(seconds as i64),
+        DateTime::from_unix_local(now as i64),
+    ) else {
         return String::new();
     };
-    let marker = local.format("%p").map_or(String::new(), |m| m.to_string());
-    let time = local
-        .format(if marker.is_empty() { "%R" } else { "%-l:%M %p" })
-        .map_or(String::new(), |t| t.to_string());
-    let date = local
-        .format("%-d %b %Y")
-        .map_or(String::new(), |d| d.to_string());
     finished(
-        local.year() == now.year() && local.day_of_year() == now.day_of_year(),
-        &time,
-        &date,
+        local.year() == today.year() && local.day_of_year() == today.day_of_year(),
+        &style.short_time(&local),
+        &style.date(&local),
     )
 }
 
@@ -293,4 +385,26 @@ pub fn context(job: &Job) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join(" / ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The abbreviated date follows the locale's order of day, month and year, as the Mac's does.
+    #[test]
+    fn the_date_follows_the_locales_order() {
+        let time = gtk::glib::DateTime::from_utc(2026, 12, 20, 13, 23, 14.0).unwrap();
+        let style = |order| Style {
+            order,
+            twelve_hour: false,
+            pinned: false,
+        };
+        assert_eq!(Style::EN_US.date(&time), "Dec 20, 2026");
+        assert_eq!(style(Order::MonthFirst).date(&time), "Dec 20, 2026");
+        assert_eq!(style(Order::DayFirst).date(&time), "20 Dec 2026");
+        assert_eq!(style(Order::YearFirst).date(&time), "2026 Dec 20");
+        assert_eq!(Style::EN_US.short_time(&time), "1:23 PM");
+        assert_eq!(style(Order::DayFirst).short_time(&time), "13:23");
+    }
 }

@@ -177,3 +177,28 @@ fn the_elapsed_segment_is_live_and_toned_by_go() {
             .all(|s| s.tone != Some(Tone::Caution))
     );
 }
+
+fn utc() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // Before any local time is asked for; the cases in the shared copy are pinned to UTC and en-US.
+    ONCE.call_once(|| unsafe { std::env::set_var("TZ", "UTC") });
+}
+
+/// The platform's own date spelling in the Mac's structure; the shared cases are the en-US ones.
+#[test]
+fn dates_follow_the_shared_cases() {
+    utc();
+    let copy = copy();
+    for case in copy["dates"]["cases"].as_array().unwrap() {
+        let at = seconds(case["at"].as_str().unwrap()).unwrap();
+        let now = seconds(case["now"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            words::finished_text_at(at, now, words::Style::EN_US),
+            case["finished"].as_str().unwrap()
+        );
+        assert_eq!(
+            words::detail_time(case["at"].as_str().unwrap(), words::Style::EN_US),
+            case["detail"].as_str().unwrap()
+        );
+    }
+}

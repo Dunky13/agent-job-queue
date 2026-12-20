@@ -29,6 +29,8 @@ xvfb-run -a dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -te
 # Parity evidence (WP10): the Queue page and a job's detail, light and dark, from the Mac's capture fixture shifted to
 # now (the fixture the committed Mac screenshot shows). Only when a destination is named; CI uploads the PNGs.
 if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
+  # Dates and times are pinned to en-US and UTC, so the pairs compare whatever the machine's locale is.
+  export AGENT_QUEUE_LOCALE=en-US TZ=UTC
   mkdir -p "$AGENT_QUEUE_SCREENSHOTS"
   for appearance in light dark; do
     xvfb-run -a dbus-run-session -- "$AGENT_QUEUE_APP_BIN" --fixture "$AGENT_QUEUE_TEST_BIN/fixture.json" \

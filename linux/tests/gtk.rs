@@ -59,6 +59,11 @@ fn rgb(rgba: &gtk::gdk::RGBA) -> String {
 fn main() {
     // Set before GTK starts any thread; libadwaita 1.6 and later read it, 1.5 ignores it.
     unsafe { std::env::set_var("ADW_DEBUG_ACCENT_COLOR", "pink") };
+    // The dates in the shared copy are pinned to en-US and UTC.
+    unsafe {
+        std::env::set_var("AGENT_QUEUE_LOCALE", "en-US");
+        std::env::set_var("TZ", "UTC");
+    }
     adw::init().expect("a display (run under xvfb-run)");
     // Libadwaita slides the inspector in over about 200 ms; the checks read geometry, not motion.
     if let Some(settings) = gtk::Settings::default() {
@@ -970,6 +975,36 @@ fn queue_review(shell: &Rc<Shell>) {
         .find(|c| c["id"] == 2)
         .unwrap();
     assert_eq!(row_detail(shell, 2), text_of(&case["text"]));
+
+    // A row's name for a screen reader is the shared template: no "·", no empty parts, no elapsed time.
+    for case in shared["rowName"]["cases"].as_array().unwrap() {
+        let id = case["id"].as_i64().unwrap();
+        let mut value = fresh();
+        if case["edit"].is_string() {
+            let job = value["jobs"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|j| j["id"] == id)
+                .unwrap();
+            job.as_object_mut().unwrap().remove("resources");
+            job["startedAt"] = Value::Null;
+        }
+        render_value(shell, &value, at);
+        let name = shell.row_name(id).unwrap();
+        assert!(
+            !name.contains('·') && !name.contains(", ,") && !name.ends_with(','),
+            "{name}"
+        );
+        match case["text"].as_str() {
+            Some(text) => assert_eq!(name, text, "row name of job {id}"),
+            None => {
+                assert!(name.starts_with(case["prefix"].as_str().unwrap()), "{name}");
+                assert!(name.ends_with(case["suffix"].as_str().unwrap()), "{name}");
+            }
+        }
+    }
+    render_value(shell, &fresh(), at);
 
     // The inspector fits the default window: Done, Refresh and Open log are on screen and fully allocated, and GTK
     // allocates nothing at a negative width.

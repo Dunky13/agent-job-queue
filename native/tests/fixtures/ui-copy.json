@@ -65,6 +65,25 @@
     { "id": 4, "elapsed": 600, "text": "Leased · 10m" },
     { "id": 3, "prefix": "Failed (exit 7) · ran 1m · finished " }
   ],
+  "rowName": {
+    "order": ["position", "name", "status", "line", "tags"],
+    "separator": ", ",
+    "rule": "Position only for a waiting job; the status word only when the detail line leaves it out; the line's parts without their separators and without the ticking elapsed time; empty parts skipped.",
+    "cases": [
+      { "id": 1, "text": "Fixture validation, Running, 1 GiB of est. 2 GiB, Browser tests, flag:--headed, scope:subset, Example, main" },
+      { "id": 4, "text": "QA session, Leased, qa, Lease" },
+      { "id": 2, "text": "Position 1, Fixture validation, Waiting, for memory headroom, est. 2 GiB, Example, main" },
+      { "id": 3, "prefix": "Validation batch, Failed (exit 7), ran 1m, finished ", "suffix": ", project" },
+      { "id": 1, "edit": "a running job with no resources and no start", "text": "Fixture validation, Running, Browser tests, flag:--headed, scope:subset, Example, main" }
+    ]
+  },
+  "dates": {
+    "rule": "The platform's own locale spelling, in the Mac's structure: other-day finish 'finished <abbreviated date> at <short time>', detail '<abbreviated date> at <time with seconds>'. These cases are pinned to en-US and UTC.",
+    "cases": [
+      { "at": "2026-10-18T19:09:00Z", "now": "2026-12-20T12:00:00Z", "finished": "finished Oct 18, 2026 at 7:09 PM", "detail": "Oct 18, 2026 at 7:09:00 PM" },
+      { "at": "2026-10-18T19:09:00Z", "now": "2026-10-18T22:00:00Z", "finished": "finished 7:09 PM", "detail": "Oct 18, 2026 at 7:09:00 PM" }
+    ]
+  },
   "system": [
     "Resources", "Scheduler now", "Swap brake",
     "Queue advice", "From the last 7 days at the current limit", "Advice only; nothing changes by itself.",
