@@ -130,13 +130,12 @@ internal sealed class JobRowView : UserControl
     internal string FocusedPart(object? focused) =>
         ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
 
-    /// <summary>Gives the keyboard to a part of the row: that button when it is still there, else the row's first button, else the row.</summary>
+    /// <summary>Gives the keyboard to the same part of this row: that button when it is there, else the row itself.</summary>
     internal bool FocusPart(string part)
     {
         UpdateLayout();
         var target = part switch { "next" => next, "start" => start, "cancel" => cancel, "log" => openLogButton, _ => null };
-        if (target is { Visibility: Visibility.Visible, IsEnabled: true } && target.Focus(FocusState.Programmatic)) return true;
-        return part == "row" ? Focus(FocusState.Programmatic) : FocusFirstButton() || Focus(FocusState.Programmatic);
+        return target is { Visibility: Visibility.Visible, IsEnabled: true } && target.Focus(FocusState.Programmatic) || Focus(FocusState.Programmatic);
     }
 
     internal Button CancelButton => cancel;
