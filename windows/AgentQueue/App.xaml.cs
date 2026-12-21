@@ -50,6 +50,13 @@ public partial class App : Application, IDisposable
             throw;
         }
         if (options.FixedNow is { } now) Clock.Now = () => now;
+        // Captures pin the culture, so the dates and times of both platforms' screenshots read the same way.
+        if (options.Culture is { } culture)
+        {
+            var pinned = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.CurrentCulture = pinned;
+            System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = System.Globalization.CultureInfo.CurrentUICulture = pinned;
+        }
         if (options.Theme is { } theme) RequestedTheme = theme == "dark" ? ApplicationTheme.Dark : ApplicationTheme.Light;
     }
 

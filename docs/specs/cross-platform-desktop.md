@@ -107,9 +107,9 @@ Status values: **done**; **planned**; **deferred**, only with a link to the owne
 | Keyboard shortcuts and app commands | done | planned | planned | |
 | Single instance and reopen | done | planned | planned | |
 | Queue page | done | planned (Pause of a running job: deferral proposed, pending owner approval; the shell must not offer it; the scaffold renders Go's status and actions and offers no Pause) | planned | Windows scaffold: `QueuePage.cs`, C# contract tests on `queue.json` and `status-variants.json`; Linux scaffold (WP9): `linux/tests/gtk.rs` renders `queue.json` with Go's words and action state; no job detail yet |
-| Job detail and log | done | planned | planned | |
-| File reveal | done | planned | planned | |
-| Clipboard copy | done | planned | planned | |
+| Job detail and log | done | in progress (WP10 Queue PR: the detail in a column beside the page, with the facts and resources in the Mac's order and words, the latest 64 KB of output, Refresh and Open log; Escape closes it and returns the keyboard to the row; in a page narrower than 860 px the detail replaces the page, and beside it the navigation pane shrinks to its icons) | planned | Windows: `JobDetailView.cs`, `JobDetailText.cs` and `JobDetailTests.cs`, the `detail` launch proof and the `job-detail` captures paired with `docs/screenshots/mac-job-detail-light.png` and `-dark.png` |
+| File reveal | done | planned (the Mac reveals files only from Phone access, so this lands with that page, through `explorer.exe /select,`) | planned | |
+| Clipboard copy | done | in progress (WP10 Queue PR: the agent command's Copy in the empty Running section, through `IDesktop.Copy` and the WinRT clipboard) | planned | Windows: `Desktop.cs`, the `detail` launch proof records the request |
 | Learning | done | planned (no peak memory on Windows yet, so predictions never become confident: [#184](https://github.com/Dunky13/agent-job-queue/issues/184)) | planned | |
 | System (meters, pressure, hogs, advice) | done | planned (hogs: deferral proposed, pending owner approval) | planned | |
 | Scheduling settings | done | planned | planned | |

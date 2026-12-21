@@ -8,12 +8,20 @@ internal interface IQueueBackend
 {
     Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation);
     Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation);
+
+    /// <summary>The latest 64 KB of a job's output, for the inspector.</summary>
+    Task<string> ReadLogAsync(string path, CancellationToken cancellation);
+
+    /// <summary>Open a file, show it in Explorer and copy text, which the fixture backends record instead of doing.</summary>
+    IDesktop Desktop { get; }
 }
 
 internal sealed class CliBackend(QueueClient client) : IQueueBackend
 {
     public Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation) => client.StatusAsync(cancellation);
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => client.ChangeAsync(command, cancellation);
+    public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => LogTail.ReadAsync(path, cancellation);
+    public IDesktop Desktop { get; } = new ShellDesktop();
 }
 
 /// <summary>
@@ -24,8 +32,25 @@ internal sealed class FixtureBackend(string path) : IQueueBackend
 {
     private System.Text.Json.Nodes.JsonObject? state;
 
+    public IDesktop Desktop { get; } = new RecordingDesktop();
+
+    /// <summary>A read of a log to hold open and a status read to fail, which the launch check uses to prove what happens meanwhile.</summary>
+    public TaskCompletionSource<string>? HeldRead { get; set; }
+    public bool FailNextStatus { get; set; }
+
+    // A recorded run has no log file; the Mac's fixture says the same.
+    public Task<string> ReadLogAsync(string path, CancellationToken cancellation)
+    {
+        return HeldRead is { } held ? held.Task : Task.FromResult("Sample output. A fixture run reads no log file.");
+    }
+
     public Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation)
     {
+        if (FailNextStatus)
+        {
+            FailNextStatus = false;
+            throw new ClientException("The recorded queue did not answer.");
+        }
         state ??= System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
         var raw = state.ToJsonString();
         return Task.FromResult((SnapshotParser.Parse(raw, "status fixture"), raw));
@@ -68,5 +93,9 @@ internal sealed class PendingBackend : IQueueBackend
     }
 
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => Task.FromResult("");
+
+    public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => Task.FromResult("");
+
+    public IDesktop Desktop { get; } = new RecordingDesktop();
 }
 #endif
