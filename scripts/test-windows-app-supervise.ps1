@@ -1,6 +1,7 @@
 # Acceptance of the Windows app's supervisor wiring, with the real app binary and the real Go helpers, in three scenarios:
 #   kill   the app is ended with TerminateProcess (Task Manager's End task): no shutdown code runs;
-#   quit   the app quits itself the way the notification-area menu's Quit does (supervise stops gracefully);
+#   quit   the app quits itself the way the notification-area menu's Quit does (supervise stops gracefully), once the script has
+#          seen the queue job's command run;
 #   forced the same Quit while supervise is suspended, so it cannot finish its graceful stop and the app ends it by force
 #          (the grace is one millisecond only to keep the scenario short; the outcome does not depend on it) while a queue job runs.
 # In each, a queue job is running when the app ends. supervise and every helper must be gone, and the job's command must
@@ -21,11 +22,44 @@ $Output = Resolve-Path $Output
 $state = Join-Path $env:LOCALAPPDATA 'agent-heavy'
 $crashLog = Join-Path $env:LOCALAPPDATA 'AgentQueue\app\crash.log' # where an unhandled app failure is written
 
+# What the running scenario can show when a wait runs out: its app and queue client, with the files their output went to.
+$script:Current = $null
+
+function Tail([string]$Path, [int]$Lines = 30) {
+  if (-not (Test-Path $Path)) { return '(missing)' }
+  $text = @(Get-Content -Tail $Lines -ErrorAction SilentlyContinue $Path) -join "`n"
+  if ($text.Length -gt 4000) { $text = $text.Substring($text.Length - 4000) }
+  if ($text) { $text } else { '(empty)' }
+}
+
+# Said once a wait has run out, before the failure is thrown, so the log explains a job that never started without the
+# artifact: the queue's own answer, how the app and the client ended, the tails of the job and daemon logs, and what runs.
+# Each part is bounded and guarded: a diagnostic that fails must not hide the failure it explains.
+function Write-WaitDiagnostics([string]$What) {
+  Write-Host "::group::diagnostics: $What"
+  $parts = [ordered]@{
+    'agent-heavy status --json' = { $text = (& $heavy status --json 2>&1 | Out-String); if ($text.Length -gt 4000) { $text.Substring(0, 4000) } else { $text } }
+    'app' = { if ($script:Current -and $script:Current.App) { $app = $script:Current.App; "exited=$($app.HasExited) exit code=$(if ($app.HasExited) { $app.ExitCode } else { 'running' })`ncrash log: $(Tail $crashLog 10)" } else { '(no app)' } }
+    'queue client' = { if ($script:Current -and $script:Current.Client) { $client = $script:Current.Client; "exited=$($client.HasExited) exit code=$(if ($client.HasExited) { $client.ExitCode } else { 'running' })`nstdout:`n$(Tail $script:Current.ClientOut 20)`nstderr:`n$(Tail $script:Current.ClientErr 20)" } else { '(no client started)' } }
+    'job logs' = { (Get-ChildItem $state -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+\.log$' } | Select-Object -First 4 | ForEach-Object { "$($_.Name):`n$(Tail $_.FullName 20)" }) -join "`n" }
+    'daemon log' = { (Get-ChildItem $state -Recurse -File -Filter 'daemon.log' -ErrorAction SilentlyContinue | Select-Object -First 2 | ForEach-Object { "$($_.FullName):`n$(Tail $_.FullName 30)" }) -join "`n" }
+    'processes' = { (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(AgentQueue|agent-heavy|agent-remote|ping)$' } | Select-Object Id, ProcessName, StartTime | Format-Table -AutoSize | Out-String).TrimEnd() }
+  }
+  foreach ($name in $parts.Keys) {
+    try { Write-Host "--- $name"; Write-Host (& $parts[$name]) } catch { Write-Host "(the $name diagnostic failed: $($_.Exception.Message))" }
+  }
+  Write-Host '::endgroup::'
+}
+
 # $Failure is the message, or a script block that builds it when the wait ends (what is still running by then).
 function Wait-Until([scriptblock]$Condition, [int]$Seconds, $Failure) {
   $deadline = (Get-Date).AddSeconds($Seconds)
   while (-not (& $Condition)) {
-    if ((Get-Date) -gt $deadline) { throw "$(if ($Failure -is [scriptblock]) { & $Failure } else { $Failure }) (after $Seconds seconds)" }
+    if ((Get-Date) -gt $deadline) {
+      $message = "$(if ($Failure -is [scriptblock]) { & $Failure } else { $Failure }) (after $Seconds seconds)"
+      Write-WaitDiagnostics $message
+      throw $message
+    }
     Start-Sleep -Milliseconds 500
   }
 }
@@ -79,12 +113,14 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
   Stop-Everything
   if (Test-Path $state) { Remove-Item -Recurse -Force $state }
   $report = Join-Path $Output "supervise-$Name.json"
-  Remove-Item -ErrorAction SilentlyContinue $report, "$report.quit", $crashLog
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.quit", "$report.command-running", $crashLog
   $first = $Name -eq 'kill'
   # The installer's renamed images, which the app removes at launch once nothing runs them.
   $old = @('agent-heavy.old-ci1a.exe', 'agent-remote.old-ci2b.exe') | ForEach-Object { Join-Path $directory $_ }
   if ($first) { $old | ForEach-Object { Set-Content -Path $_ -Value 'old image' } }
+  $client = $null
   $app = Start-Process -FilePath $exe -ArgumentList (@('--smoke-report', $report, '--await-startup') + $AppArguments) -PassThru
+  $script:Current = @{ App = $app; Client = $null; ClientOut = (Join-Path $Output "$Name-client.out.txt"); ClientErr = (Join-Path $Output "$Name-client.err.txt") }
   try {
     Wait-Until { (Test-Path $report) -or $app.HasExited } 180 'the app wrote no startup report'
     Assert-That (Test-Path $report) "the app exited with code $($app.ExitCode) before it reported."
@@ -129,11 +165,20 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     Assert-That (@(Alive @($supervise)).Count -eq 1) "Alive does not see supervise ($superviseId) while it runs: its start times from CIM and Get-Process disagree."
 
     # A queue job that must outlive the app.
-    $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
+    # Its output goes to files, which a wait that runs out prints the tails of: what a client says when the queue refuses it.
+    $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden -RedirectStandardOutput $script:Current.ClientOut -RedirectStandardError $script:Current.ClientErr
+    # Keeps the exit code readable after the process has ended; a client that already ended has no handle to take, and the
+    # wait that follows is the one that explains it.
+    try { $null = $client.Handle } catch { }
+    $script:Current.Client = $client
     Wait-Until { $status = & $heavy status --json 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue; $status -and @($status.jobs | Where-Object { $_.list -eq 'running' -and $_.kind -eq 'command' }).Count -ge 1 } 90 'the queue job never started'
     # The queue lists a job as running when it admits it; its command follows.
     Wait-Until { Get-Process ping -ErrorAction SilentlyContinue } 60 'the queue job has no running command'
     $ping = @(Get-Process ping -ErrorAction SilentlyContinue)
+    # The app quits itself on the queue listing the job as running, which happens when the job is admitted, before its command
+    # starts: a forced stop then ends the daemon the worker still needs. The app waits for this file instead, as the other
+    # scenarios wait for the command before they end the app.
+    if ($AppEndsItself) { Set-Content -Path "$report.command-running" -Value $ping[0].Id }
 
     # The helpers are supervise's children as they stand right before the app ends (a restart may have replaced one).
     if ($AppEndsItself) {
@@ -166,6 +211,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
     Save-Diagnostics $Name
     if ($client) { Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue }
     Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+    $script:Current = $null # a wait of the next scenario or of the final cleanup must not describe this one
   }
 }
 

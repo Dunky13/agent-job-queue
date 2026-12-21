@@ -53,7 +53,11 @@ public partial class App
             if (monitor is null || tray is null || window is null) return;
             // The quit proofs end the app once the real queue is running a job: graceful, or forced by a grace of a few milliseconds.
             // They run after the startup report, which is written as soon as the helpers are ready, so the timer keeps going.
+            // The queue lists a job as running when it admits it and its command follows, and a forced stop that lands between the
+            // two ends the daemon the worker still needs. So the script, which sees the command's process, says when it runs by
+            // writing <report>.command-running, and the app quits only then.
             if (options.QuitWhenJobRuns && Interlocked.CompareExchange(ref quitting, 0, 0) == 0
+                && options.SmokeReport is { } reportPath && File.Exists(reportPath + ".command-running")
                 && monitor.Latest?.Jobs.Any(j => j.List == Core.Contract.JobList.Running && j.Kind == "command") == true)
             {
                 Fault.Run(() => QuitAsync(options.QuitGraceMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null));
