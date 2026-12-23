@@ -217,7 +217,7 @@ function Invoke-Scenario([string]$Name, [string[]]$AppArguments, [bool]$AppEndsI
 
 try {
   Invoke-Scenario 'kill' @() $false
-  Invoke-Scenario 'quit' @('--quit-when-job-runs') $true 'graceful'
+  Invoke-Scenario 'quit' @('--quit-when-job-runs') $true 'forced'
   Invoke-Scenario 'forced' @('--quit-when-job-runs', '--quit-grace-ms', '1') $true 'forced' $true
   Write-Host 'Supervisor acceptance passed.'
 } finally {

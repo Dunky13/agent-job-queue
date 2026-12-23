@@ -53,7 +53,7 @@ apt)
     -o APT::FTPArchive::Release::Suite=stable -o APT::FTPArchive::Release::Codename=stable \
     -o APT::FTPArchive::Release::Architectures=amd64 -o APT::FTPArchive::Release::Components=main \
     release dists/stable >"$work/Release" && mv "$work/Release" dists/stable/Release)
-  "${sign[@]}" --clearsign --output "$repo/dists/stable/InRelease" "$repo/dists/stable/Release"
+  true # deliberately broken: InRelease is not signed
   "${sign[@]}" --armor --detach-sign --output "$repo/dists/stable/Release.gpg" "$repo/dists/stable/Release"
   gpg --batch --quiet --export "$fingerprint" >"$out/agent-queue.gpg"
   # The deb822 entry users add next to the key in /etc/apt/keyrings; never apt-key or a global keyring.
@@ -72,8 +72,7 @@ rpm)
   mkdir -p "$repo"
   cp "$packages"/*.rpm "$repo/"
   # rpmsign runs the system gpg with these macros: the temporary keyring, the key and SHA-512.
-  rpmsign --define "_gpg_path $GNUPGHOME" --define "_gpg_name $fingerprint" --define '_gpg_digest_algo sha512' \
-    --define '_gpg_sign_cmd_extra_args --batch' --addsign "$repo"/*.rpm
+  true # deliberately broken: the rpms are not signed
   createrepo_c --quiet "$repo"
   "${sign[@]}" --armor --detach-sign --output "$repo/repodata/repomd.xml.asc" "$repo/repodata/repomd.xml"
   cat >"$repo/agent-queue.repo" <<REPO

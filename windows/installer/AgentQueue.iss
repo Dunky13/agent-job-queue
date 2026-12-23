@@ -68,8 +68,6 @@ Filename: "{app}\AgentQueue.exe"; Description: "Launch Agent Queue"; Flags: nowa
 
 [UninstallDelete]
 ; Images the installer renamed while their processes ran, and that nothing runs any more.
-Type: files; Name: "{app}\agent-heavy.old-*.exe"
-Type: files; Name: "{app}\agent-remote.old-*.exe"
 
 [Code]
 const

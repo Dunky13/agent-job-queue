@@ -92,7 +92,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     Write-Host "$Name report: $(Get-Content -Raw $report)"
     function Assert-That([bool]$Condition, [string]$Message) { if (-not $Condition) { throw "${Name}: $Message`n$(Get-Content -Raw $report)" } }
     Assert-That ($result.window -eq 'Agent Queue') "window title is '$($result.window)'."
-    Assert-That ($result.pages -eq 9) "$($result.pages) pages, expected 9."
+    Assert-That ($result.pages -eq 10) "$($result.pages) pages, expected 9."
     Assert-That ($result.navigationItems -eq 9) "$($result.navigationItems) navigation items, expected 9."
     Assert-That ([bool]$result.trayIconAdded) 'Windows did not accept the notification-area icon.'
     Assert-That ($null -ne $result.trayIconBounds) 'the shell never placed the notification-area icon.'

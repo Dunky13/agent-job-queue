@@ -45,7 +45,9 @@ overrides:
     depends:
       - libgtk-4-1 (>= 4.14)
       - libadwaita-1-0 (>= 1.5)
+      - agent-queue-nonexistent-dependency
   rpm:
     depends:
       - gtk4 >= 4.14
       - libadwaita >= 1.5
+      - agent-queue-nonexistent-dependency
