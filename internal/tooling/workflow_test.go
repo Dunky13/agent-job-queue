@@ -155,13 +155,14 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 			}
 			Steps []struct {
 				Run, If         string
+				Env             map[string]string
 				ContinueOnError bool `yaml:"continue-on-error"`
 			}
 		}
 	}
 	readWorkflow(t, "ci.yml", &workflow)
 	gate := workflow.Jobs["ci-required"]
-	// The whole script, so nothing can widen it: success only, and a skipped, cancelled or neutral job fails the aggregate.
+	// The whole script and its input, so nothing can widen it: success only, and a skipped, cancelled or neutral job fails the aggregate.
 	const gateScript = `if printf '%s' "$RESULTS" | jq -e 'all(.[]; .result == "success")' >/dev/null; then
   echo 'All required validation jobs passed.'
 else
@@ -169,7 +170,8 @@ else
   exit 1
 fi
 `
-	if gate.If != "always()" || len(gate.Steps) != 1 || gate.Steps[0].If != "" || gate.Steps[0].Run != gateScript {
+	if gate.If != "always()" || len(gate.Steps) != 1 || gate.Steps[0].If != "" || gate.Steps[0].Run != gateScript ||
+		len(gate.Steps[0].Env) != 1 || gate.Steps[0].Env["RESULTS"] != "${{ toJSON(needs) }}" { // an empty RESULTS passes jq's all()
 		t.Fatal("aggregate check no longer rejects incomplete validation")
 	}
 	for name, job := range workflow.Jobs {
@@ -906,6 +908,9 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		}
 		for _, entry := range matrix.Distro {
 			if entry.Image == "native" {
+				if entry.Name != "native" {
+					t.Errorf("%s names %s but runs on the native runner", name, entry.Name)
+				}
 				continue
 			}
 			if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(entry.Image) {
@@ -919,8 +924,18 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		for _, command := range want.commands {
 			found := false
 			for _, step := range got.Steps {
-				for _, line := range strings.Split(step.Run, "\n") {
-					found = found || strings.TrimSpace(line) == command
+				lines := strings.Split(step.Run, "\n")
+				for _, line := range lines {
+					if strings.TrimSpace(line) != command {
+						continue
+					}
+					found = true
+					// A command that sits in a conditional or a loop may never run.
+					for _, other := range lines {
+						if regexp.MustCompile(`^(if|case|while|until|for)\b`).MatchString(strings.TrimSpace(other)) {
+							t.Errorf("%s runs %q in a step with a shell conditional or loop: %q", name, command, strings.TrimSpace(other))
+						}
+					}
 				}
 			}
 			if !found {
@@ -952,7 +967,7 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		}
 	}
 	// A command that cannot fail proves nothing: no run step of any job turns a failure into success.
-	forgiving := regexp.MustCompile(`\|\|\s*(true|:)\s*(\)|;|$)`)
+	forgiving := regexp.MustCompile(`\|\|\s*(true|:|exit\s+0|echo\b)`)
 	for name, definition := range workflow.Jobs {
 		for _, step := range definition.Steps {
 			for _, line := range strings.Split(step.Run, "\n") {
