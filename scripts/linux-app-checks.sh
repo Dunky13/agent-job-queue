@@ -84,4 +84,7 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
   # The narrow detail with the Queue page hidden: what is left is the inspector's own, which shows whether anything at its foot
   # is the page behind it.
   capture job-detail-narrow-page-hidden 700x500 light --select 101 --debug-hide-page yes
+  # The same with the inspector's opaque widget painted magenta: anything drawn over it is above the inspector, and where the
+  # magenta stops is where the inspector's own paint stops.
+  capture job-detail-narrow-probe 700x500 light --select 101 --debug-probe yes
 fi

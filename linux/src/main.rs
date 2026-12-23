@@ -72,6 +72,7 @@ fn main() -> ExitCode {
     let (mut screenshot, mut select, mut size) = (None, None, None);
     let mut icon_theme = None;
     let mut hide_page = false;
+    let mut probe = false;
     while let Some(arg) = args.next() {
         let value = args.next();
         match (arg.as_str(), value) {
@@ -81,6 +82,7 @@ fn main() -> ExitCode {
             ("--screenshot", Some(value)) => screenshot = Some(value),
             ("--icon-theme", Some(value)) => icon_theme = Some(value),
             ("--debug-hide-page", Some(_)) => hide_page = true,
+            ("--debug-probe", Some(_)) => probe = true,
             ("--select", Some(value)) => select = value.parse::<i64>().ok(),
             ("--size", Some(value)) => {
                 size = value
@@ -214,6 +216,9 @@ fn main() -> ExitCode {
             window.refresh();
             if hide_page {
                 window.hide_page_for_debug();
+            }
+            if probe {
+                window.probe_inspector();
             }
             if let (Some(path), Source::Fixture(_)) = (screenshot.clone(), &source) {
                 let quit_app = app.clone();

@@ -1306,6 +1306,20 @@ impl Shell {
         out
     }
 
+    /// For a debug capture: paints the inspector's opaque widget magenta, so whatever shows on top of it in the capture is drawn
+    /// above the inspector, and where the magenta stops is where the inspector's own paint stops.
+    #[doc(hidden)]
+    pub fn probe_inspector(&self) {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(".background.aq-probe { background-color: #ff00ff; }");
+        gtk::style_context_add_provider_for_display(
+            &gtk::prelude::WidgetExt::display(&self.window),
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_USER,
+        );
+        self.detail().widget.add_css_class("aq-probe");
+    }
+
     /// The page area (the stack of pages), for the check that it lies inside the window.
     #[doc(hidden)]
     pub fn page_area(&self) -> gtk::Widget {
