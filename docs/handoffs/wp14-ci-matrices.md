@@ -40,7 +40,7 @@ The Arch package job stayed green in run 2: its package is built from the `PKGBU
 
 - arm64 runners (not in scope, owner decision pending).
 - The Arch package-test install assertions were not shown red (see run 2).
-- Lint went red in run 1 only because the one-line broken test file was not gofmt-clean; that is collateral, not a planned break.
+- Lint went red in both runs as collateral, not as a planned break: in run 1 the one-line broken test file was not gofmt-clean; in run 2 I did not examine why (its logs were gone once the PR closed).
 - The scratch run broke Windows, Linux and the two packaging jobs only; macOS jobs are outside WP14.
 
 ## Next
