@@ -107,8 +107,13 @@ func (s *queueStore) jobIDByToken(value string) (int, error) {
 	return id, e
 }
 
-// enqueue atomically creates a queued job and reserves the next ID. publish runs
-// inside the transaction, so a failed side effect leaves no job behind.
+// enqueue creates a queued job and reserves the next ID in one transaction. publish makes the job's private files and
+// runs first, before the write lock is taken: a failed side effect leaves no job behind, and the lock is never held while
+// the files are written. That matters on Windows, where a scanner holding a new file makes the private writes retry for
+// seconds, and every other connection (a starting worker's claim, the status readers) gives up on a lock held longer than
+// the busy timeout. Only the daemon enqueues, one job at a time, so the ID is its own; a row that already has it refuses
+// before anything is published, and a transaction that fails after the files exist leaves files for an ID the next
+// submission rewrites.
 func (s *queueStore) enqueue(id int, value string, task Object, publish func() error) error {
 	if e := queueJobAgreement(queueJob{id: id, phase: "queued", task: task}); e != nil {
 		return e
@@ -116,6 +121,18 @@ func (s *queueStore) enqueue(id int, value string, task Object, publish func() e
 	data, e := queueJSON(task)
 	if e != nil {
 		return e
+	}
+	if publish != nil {
+		var taken int
+		if e = s.db.QueryRow("SELECT COUNT(*) FROM queue_jobs WHERE id=?", id).Scan(&taken); e != nil {
+			return e
+		}
+		if taken != 0 {
+			return fmt.Errorf("Queue job %d already exists", id)
+		}
+		if e = publish(); e != nil {
+			return e
+		}
 	}
 	tx, e := s.db.Begin()
 	if e != nil {
@@ -127,11 +144,6 @@ func (s *queueStore) enqueue(id int, value string, task Object, publish func() e
 	}
 	if _, e = tx.Exec("UPDATE queue_settings SET next_id=? WHERE id=1", id+1); e != nil {
 		return e
-	}
-	if publish != nil {
-		if e = publish(); e != nil {
-			return e
-		}
 	}
 	return tx.Commit()
 }
@@ -267,7 +279,7 @@ func (s *queueStore) claimWorker(id int, value, attempt string, worker Object) e
 		return errQueueAttemptRevoked
 	}
 	if e != nil {
-		return e
+		return fmt.Errorf("Cannot read job %d to claim its worker: %w", id, e)
 	}
 	if j.token != value || j.attempt != attempt || j.phase != "starting" {
 		return errQueueAttemptRevoked
@@ -280,7 +292,12 @@ func (s *queueStore) claimWorker(id int, value, attempt string, worker Object) e
 		return e
 	}
 	j.phase, j.worker = "running", worker
-	return s.swapJob(j, errQueueAttemptRevoked, "UPDATE queue_jobs SET phase='running',worker=? WHERE id=? AND token=? AND attempt=? AND phase='starting'", data, id, value, attempt)
+	e = s.swapJob(j, errQueueAttemptRevoked, "UPDATE queue_jobs SET phase='running',worker=? WHERE id=? AND token=? AND attempt=? AND phase='starting'", data, id, value, attempt)
+	if e != nil && !errors.Is(e, errQueueAttemptRevoked) && !errors.Is(e, errQueueChanged) {
+		// A statement that failed, as when the database stays locked past the busy timeout, says which one.
+		return fmt.Errorf("Cannot record the worker of job %d: %w", id, e)
+	}
+	return e
 }
 
 // recordOutcome publishes a command's result. A queued job gets here through

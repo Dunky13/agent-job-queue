@@ -1288,7 +1288,7 @@ func ExecuteAttempt(g *Gate, id int, value, attempt string) (code int, err error
 	}
 	s, e := openQueueStore(g.State, false)
 	if e != nil {
-		return 125, e
+		return 125, fmt.Errorf("Cannot open the queue database for job %d: %w", id, e)
 	}
 	defer s.close()
 	// Before the worker starts anything, so its command is born inside the group.
