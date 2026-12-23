@@ -1198,7 +1198,16 @@ fn queue_review(shell: &Rc<Shell>) {
             );
         }
         // Whatever the size, the layout fits the window and the header bar's controls are inside it.
-        assert_eq!(shell.layout_overflows(), None, "asked {width}x{height}");
+        if let Some(first) = shell.layout_overflows() {
+            // Say whether it is a layout still moving or a standing overflow, and which widget reaches past the edge.
+            let before = shell.layout_chain();
+            frames(&shell.window, 60);
+            let still = shell.layout_overflows().unwrap_or_else(|| "it fits".into());
+            let after = shell.layout_chain();
+            panic!(
+                "asked {width}x{height}: {first}\nafter 60 more frames: {still}\nbefore them: {before}\nafter them: {after}"
+            );
+        }
         // The behaviour under test: the inspector overlays when the content is narrower than the breakpoint, and sits beside
         // the page when it is wider.
         assert_eq!(

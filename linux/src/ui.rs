@@ -1283,6 +1283,23 @@ impl Shell {
         })
     }
 
+    /// The header bar and each widget above it up to the window: type, and bounds in the window's coordinates against the
+    /// window's own size, to say which one reaches past the edge when `layout_overflows` reports something.
+    #[doc(hidden)]
+    pub fn layout_chain(&self) -> String {
+        let mut out = format!("window {}x{}", self.window.width(), self.window.height());
+        let mut widget = Some(self.content_bar.clone().upcast::<gtk::Widget>());
+        while let Some(current) = widget {
+            let bounds = current
+                .compute_bounds(&self.window)
+                .map(|b| format!("x {} w {} (ends {})", b.x(), b.width(), b.x() + b.width()))
+                .unwrap_or_else(|| "no bounds".to_string());
+            out.push_str(&format!("\n  {}: {bounds}", current.type_().name()));
+            widget = current.parent();
+        }
+        out
+    }
+
     /// Whether the page behind the inspector can take focus now: false only while the inspector overlays it.
     #[doc(hidden)]
     pub fn page_can_focus(&self) -> bool {
