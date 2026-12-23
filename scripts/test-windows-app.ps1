@@ -172,6 +172,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('RefreshKeepsTheOutput', 'Refresh replaced the output with "Loading output…" while it read'),
           @('FinishPreconditionHolds', 'the proof could not put the keyboard on the job it then finishes'),
           @('TheLastRowOfAListGoingHandsTheKeyboardOn', 'the last running job leaving the queue left the keyboard to WinUI''s tab order, not Refresh'),
+          @('FinishingIntoAnEmptyListKeepsTheKeyboard', 'a job finishing into an empty Finished list lost the keyboard'),
+          @('StartingIntoAnEmptyListKeepsTheKeyboard', 'a job starting into an empty Running list lost the keyboard'),
           @('KeyboardFollowsAFinishedJob', 'the keyboard did not follow a job the daemon finished to its new row and button'),
           @('ReorderKeepsTheKeyboardOnItsButton', 'a reorder moved the keyboard off the button it was on'),
           @('FoldHandsTheKeyboardToItsToggle', 'folding the focused job away did not hand the keyboard to the fold toggle'),
@@ -181,6 +183,12 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
         # Name the field and print the detail proof alone: the whole report is long and the other fields are not the point.
         if (-not [bool]$detail.($check[0])) { throw "${Name}: $($check[1]) [$($check[0])]`n$($detail | ConvertTo-Json -Compress)" }
+      }
+      $pane = $result.pane
+      Assert-That ($null -ne $pane) 'the navigation pane proof did not run.'
+      if ($pane.PSObject.Properties['Error']) { throw "${Name}: the pane proof stopped: $($pane.Error)" }
+      foreach ($check in @(@('Restored', 'the pane''s mode was not put back as it was after the detail'), @('NotOverTheContent', 'the pane floated open over the page after the window was narrowed while the detail was open'), @('RestoredAfterTheWidthWasBack', 'the pane was not as it was once the width was back'))) {
+        if (-not [bool]$pane.($check[0])) { throw "${Name}: $($check[1]) [$($check[0])] $($pane.Seen)" }
       }
       Assert-That ($detail.DetailRows -ge 10) "the detail shows $($detail.DetailRows) rows, expected the job's facts and resources."
       # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.
@@ -243,7 +251,7 @@ foreach ($theme in 'light', 'dark') {
   # The running job's detail beside the page, with its output: the Mac's inspector.
   Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
   # In a page too narrow for both, the detail is the page: Done goes back.
-  Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--queue-width', '700') $false
+  Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--window-width', '700') $false
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true

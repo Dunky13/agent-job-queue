@@ -28,7 +28,7 @@ public sealed partial class MainWindow : Window
         // (a hosted runner's display is small).
         var scale = Math.Max(96, Tray.NativeMethods.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96.0;
         var work = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
-        var size = new Windows.Graphics.SizeInt32(Math.Min((int)(1100 * scale), work.Width), Math.Min((int)(760 * scale), work.Height));
+        var size = new Windows.Graphics.SizeInt32(Math.Min((int)((options.WindowWidth ?? 1100) * scale), work.Width), Math.Min((int)(760 * scale), work.Height));
         AppWindow.Resize(size);
         AppWindow.Move(new Windows.Graphics.PointInt32(work.X + ((work.Width - size.Width) / 2), work.Y + ((work.Height - size.Height) / 2)));
         // Section pages, then the Settings header and its pages. The built-in Settings item is hidden (spec section 2).
@@ -167,13 +167,44 @@ public sealed partial class MainWindow : Window
     private QueuePage NewQueuePage()
     {
         var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"));
-        // A capture can ask for a narrow page, to show the detail as a page.
-        if (options.QueueWidth is { } width) page.Width = width;
         page.InspectorChanged += SetPaneForInspector;
         return page;
     }
 
     private (NavigationViewPaneDisplayMode Mode, bool Open)? savedPane;
+
+#if TEST_HOOKS
+    /// <summary>
+    /// The launch check's proof of the pane: it is saved and put back as it was around the detail, including when the window is narrowed while
+    /// the detail is open, where an open Auto pane would float over the page.
+    /// </summary>
+    internal async Task<(bool Restored, bool NotOverTheContent, bool RestoredAfterTheWidthWasBack, string Seen)> ProvePaneAsync()
+    {
+        var (mode, open) = (Navigation.PaneDisplayMode, Navigation.IsPaneOpen);
+        var original = AppWindow.Size;
+        SetPaneForInspector(true);
+        var narrow = new Windows.Graphics.SizeInt32(Math.Min(original.Width, 800), original.Height);
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnMode(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args) => changed.TrySetResult();
+        Navigation.DisplayModeChanged += OnMode;
+        try
+        {
+            AppWindow.Resize(narrow);
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        catch (TimeoutException)
+        {
+            // The window kept its display mode (a work area too small to tell): the checks below still hold.
+        }
+        SetPaneForInspector(false);
+        var over = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded && Navigation.IsPaneOpen;
+        var restored = Navigation.PaneDisplayMode == mode;
+        var seen = $"narrow: display {Navigation.DisplayMode}, mode {Navigation.PaneDisplayMode}, open {Navigation.IsPaneOpen}";
+        Navigation.DisplayModeChanged -= OnMode;
+        AppWindow.Resize(original);
+        return (restored, !over, Navigation.PaneDisplayMode == mode && (Navigation.IsPaneOpen == open || Navigation.DisplayMode != NavigationViewDisplayMode.Expanded), seen);
+    }
+#endif
 
     // While a job's detail is open the pane is icons only and closed (an open compact pane would float over the page); what it was is
     // saved and put back as it was, on closing the detail and on leaving the Queue page.
@@ -188,7 +219,9 @@ public sealed partial class MainWindow : Window
         else if (!compact && savedPane is { } saved)
         {
             Navigation.PaneDisplayMode = saved.Mode;
-            Navigation.IsPaneOpen = saved.Open;
+            // Auto decides by the width the window has now, which may have changed while the detail was open: an open pane is put
+            // back only where the pane is expanded; open in a narrower window it would float over the page.
+            Navigation.IsPaneOpen = saved.Open && (saved.Mode != NavigationViewPaneDisplayMode.Auto || Navigation.DisplayMode == NavigationViewDisplayMode.Expanded);
             savedPane = null;
         }
     }

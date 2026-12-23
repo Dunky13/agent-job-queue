@@ -38,6 +38,9 @@ internal sealed class FixtureBackend(string path) : IQueueBackend
     public TaskCompletionSource<string>? HeldRead { get; set; }
     public bool FailNextStatus { get; set; }
 
+    /// <summary>Replaces the recorded queue, as the daemon changing it would; the next read shows it.</summary>
+    public void Replace(string json) => state = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+
     // A recorded run has no log file; the Mac's fixture says the same.
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation)
     {

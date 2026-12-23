@@ -120,12 +120,19 @@ internal sealed class JobRowView : UserControl
             item.Click += (_, _) => Fault.Run(() => Invoke(name, destructive));
             menu.Items.Add(item);
         }
+        // A row whose menu is open holds the keyboard in the menu's popup; the page treats it as the focused row.
+        menu.Opened += (_, _) => MenuIsOpen = true;
+        menu.Closed += (_, _) => MenuIsOpen = false;
         ContextFlyout = menu;
     }
 
+    /// <summary>True while the row's context menu is showing.</summary>
+    internal bool MenuIsOpen { get; private set; }
+
+    internal void HideMenu() => ((MenuFlyout)ContextFlyout).Hide();
+
     public Job Job { get; private set; }
 
-    /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
     /// <summary>Which part of the row holds the keyboard ("row", or the button's name), so it can be put back on the same one.</summary>
     internal string FocusedPart(object? focused) =>
         ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
@@ -139,6 +146,8 @@ internal sealed class JobRowView : UserControl
     }
 
     internal Button CancelButton => cancel;
+
+    internal Button StartButton => start;
 
     internal Button OpenLogRowButton => openLogButton;
 
@@ -178,6 +187,7 @@ internal sealed class JobRowView : UserControl
         return true;
     }
 
+    /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
     public void Activate(bool moveFocus = true) => commands.Show(Job, moveFocus);
 
     /// <summary>A click lands here: anywhere on the row but its buttons shows the detail.</summary>
