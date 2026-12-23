@@ -203,13 +203,14 @@ internal sealed class QueuePage : UserControl
     // still in that job's row, or has fallen to the window, it goes to the job's row wherever it is, else to a neighbour,
     // else to the page's first control, so it never stays lost. When the operator has moved on to something else it is left
     // alone.
-    // After a declined confirmation the operator cannot have moved on (the dialog was modal), so WinUI's own fallback is not read as that.
-    private bool RestoreFocus(FocusMemory? memory, bool declined = false)
+    // Right after a confirmation closes, accepted or declined, the operator cannot have moved on (the dialog was modal), so WinUI's own
+    // fallback is not read as that.
+    private bool RestoreFocus(FocusMemory? memory, bool afterModal = false)
     {
         if (memory is null || XamlRoot is null) return false;
         var current = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         var inRow = RowContaining(current);
-        var movedOn = !declined && current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
+        var movedOn = !afterModal && current is not null && IsInsidePage(current) && inRow?.Job.Id != memory.Id;
         if (movedOn) return false;
         // Already on the job's row (the page put it back as the rows moved): there is nothing to restore.
         if (inRow is not null && inRow.Job.Id == memory.Id) return true;
@@ -696,11 +697,16 @@ internal sealed class QueuePage : UserControl
     {
         if (changing) return;
         var focus = CaptureFocus();
-        if (state.Confirm is { } confirm && !await ConfirmAsync(confirm, destructive, job))
+        if (state.Confirm is { } confirm)
         {
-            // Declined: the dialog's own focus return has no target if the row moved meanwhile, so put the keyboard back.
-            RestoreFocus(focus, declined: true);
-            return;
+            var accepted = await ConfirmAsync(confirm, destructive, job);
+#if TEST_HOOKS
+            confirmationFallback = DescribeFocus(FocusManager.GetFocusedElement(XamlRoot));
+#endif
+            // Either way the dialog's own focus return has no target if the row moved meanwhile, so put the keyboard back now; the
+            // restore after the change still respects the operator moving on during it.
+            RestoreFocus(focus, afterModal: true);
+            if (!accepted) return;
         }
         changing = true;
         ShowFooter();
@@ -764,8 +770,9 @@ internal sealed class QueuePage : UserControl
     }
 
 #if TEST_HOOKS
-    // The confirmation on screen, which the launch check declines through Hide().
+    // The confirmation on screen, which the launch check closes, and where the keyboard was when it had closed.
     private ContentDialog? confirming;
+    private string confirmationFallback = "no confirmation";
 #endif
 
     // The screenshots show the same confirmation the Mac's capture shows, over the recorded queue.
@@ -982,7 +989,7 @@ internal sealed class QueuePage : UserControl
         bool FocusOnDone, bool EscapeCloses, bool FocusReturnedToTheRow, int DetailRows, bool LearningLink, string Output, bool OutputIsTheSample,
         bool OpenLogRequested, bool RowFocusSurvivesARestore, bool NeighbourRowGetsTheKeyboard, string FocusAfterRemoval, bool FinishPreconditionHolds, bool TheLastRowOfAListGoingHandsTheKeyboardOn, bool FinishingIntoAnEmptyListKeepsTheKeyboard, bool StartingIntoAnEmptyListKeepsTheKeyboard, bool KeyboardFollowsAFinishedJob, string KeyboardAfterTheMove, bool ReorderKeepsTheKeyboardOnItsButton, bool FoldHandsTheKeyboardToItsToggle, bool NarrowPageKeepsTheKeyboardFlow, bool ClosingFindsTheMovedRow, bool LastChangeIgnoresRepeatsAndRecoveries,
         bool RefreshStaysEnabled, bool RefreshDropsAPressDuringARead, bool RefreshWorksAfterAJobWithoutALog, bool AStaleReadIsIgnored, bool RefreshKeepsFocus, bool RefreshKeepsTheOutput, bool ReopenReadsAgain, bool FinishedRowOpensItsLog, bool CopyRequested,
-        bool DeclinedConfirmationKeepsTheKeyboard, bool OpenMenuHandsTheKeyboardToTheMovedJob, bool OpenMenuHandsTheKeyboardOnWhenTheJobLeaves, bool HiddenButtonHandsTheKeyboardToItsRow, bool DisabledButtonHandsTheKeyboardToItsRow, bool CopyHandsTheKeyboardToTheFirstJob,
+        bool DeclinedConfirmationKeepsTheKeyboard, string DeclinedFallback, bool AcceptedConfirmationKeepsTheKeyboard, string AcceptedFallback, bool OpenMenuHandsTheKeyboardToTheMovedJob, bool OpenMenuHandsTheKeyboardOnWhenTheJobLeaves, bool HiddenButtonHandsTheKeyboardToItsRow, bool DisabledButtonHandsTheKeyboardToItsRow, bool CopyHandsTheKeyboardToTheFirstJob,
         bool RowsFitBesideTheInspector, string RowFit, bool RowsCompact, bool ANarrowPageShowsTheDetailAsAPage, string MenuItems, string ExpectedMenuItems, bool MenuEnabledAsGoSays, bool NothingLeftOver);
 
     // A finished job that kept its log, which the recorded queue does not have: added to the status for the proof.
@@ -1302,16 +1309,11 @@ internal sealed class QueuePage : UserControl
 
         // A confirmation is open while the daemon finishes the job; declined, the keyboard goes to the job's new row, not wherever WinUI's
         // own fallback put it.
-        var confirmRow = rows[(JobList.Running, id)];
-        _ = confirmRow.CancelButton.Focus(FocusState.Programmatic);
-        var confirmHeld = FocusIsIn(confirmRow);
-        var declining = RequestChangeAsync(confirmRow.Job, "cancel", confirmRow.Job.Actions.Cancel, true);
-        for (var pass = 0; pass < 50 && VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Count == 0; pass++) await Bounded(NextLayoutAsync(), "the confirmation to open");
-        var confirmOpen = confirming is not null && VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Count > 0;
-        await SendAsync(finishEdit, "the job finishes while its confirmation is open");
-        confirming?.Hide();
-        await Bounded(declining, "the declined confirmation to finish");
-        var declinedKept = confirmHeld && confirmOpen && rows.TryGetValue((JobList.Finished, id), out var declinedRow) && FocusIsIn(declinedRow);
+        var declinedKept = await ConfirmationProofAsync(rows[(JobList.Running, id)], finishEdit, id, accept: false);
+        var declinedFallback = confirmationFallback;
+        await SendAsync(edit, "detail status");
+        var acceptedKept = await ConfirmationProofAsync(rows[(JobList.Running, id)], finishEdit, id, accept: true);
+        var acceptedFallback = confirmationFallback;
         await SendAsync(edit, "detail status");
 
         // A row's open menu when the job finishes (the row moves) and when the job leaves the queue: the menu closes and the keyboard is on
@@ -1333,7 +1335,7 @@ internal sealed class QueuePage : UserControl
         firstWaiting["actions"]!["next"]!["visible"] = false;
         var hidingRow = rows[(JobList.Waiting, 103)];
         _ = hidingRow.FocusFirstButton();
-        var hiddenHeld = FocusIsIn(hidingRow) && !ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), hidingRow);
+        var hiddenHeld = hidingRow.FocusedPart(FocusManager.GetFocusedElement(XamlRoot)) == "next" && FocusIsIn(hidingRow);
         await SendAsync(hideEdit, "the focused job's Run next is hidden");
         var hiddenKept = hiddenHeld && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), hidingRow);
         await SendAsync(edit, "detail status");
@@ -1381,11 +1383,43 @@ internal sealed class QueuePage : UserControl
         await SendAsync(original, "put the recorded queue back");
         var clean = inspectorHost.Visibility == Visibility.Collapsed;
         return new DetailProof(tapOnButton, click, enter, space, buttonKeyLeftAlone, invoked, selectionItem, menuOpens, onDone, escaped, returned, rowsShown, link, output,
-            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, focusAfterRemoval, preconditionHolds, lastRowGone, finishedFromEmpty, startedIntoEmpty, followed, moveReport, reorderKept, foldToggle, narrowFlow, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, declinedKept, menuMoved, menuGone, hiddenKept, disabledKept, copyHanded, fits, fitDetail, compact, asPage,
+            output == "Sample output. A fixture run reads no log file.", openedLog, rowFocusKept, neighbourFocus, focusAfterRemoval, preconditionHolds, lastRowGone, finishedFromEmpty, startedIntoEmpty, followed, moveReport, reorderKept, foldToggle, narrowFlow, closingFound, lastChangeStill, enabledWhileReading, oneRead, worksAfterNoLog, staleIgnored, refreshKeptFocus, keptOutput, reopenReads, finishedOpens, copied, declinedKept, declinedFallback, acceptedKept, acceptedFallback, menuMoved, menuGone, hiddenKept, disabledKept, copyHanded, fits, fitDetail, compact, asPage,
             string.Join(" | ", labels), string.Join(" | ", expected), menuEnabled && labels.SequenceEqual(expected), clean && !notice.IsOpen);
     }
 
 #if TEST_HOOKS
+    // A confirmation is open on a row's Cancel while the daemon moves the job; it is declined or accepted, and the keyboard must be on
+    // the job's new row. The fallback (where WinUI put the keyboard before the restore) is kept in confirmationFallback for the report.
+    private async Task<bool> ConfirmationProofAsync(JobRowView row, System.Text.Json.Nodes.JsonObject moved, int id, bool accept)
+    {
+        _ = row.CancelButton.Focus(FocusState.Programmatic);
+        var held = FocusIsIn(row);
+        confirmationFallback = "no confirmation";
+        var change = RequestChangeAsync(row.Job, "cancel", row.Job.Actions.Cancel, true);
+        for (var pass = 0; pass < 50 && confirming is not { IsLoaded: true }; pass++) await Bounded(NextLayoutAsync(), "the confirmation to open");
+        var dialog = confirming;
+        var open = dialog is { IsLoaded: true };
+        await SendAsync(moved, "the job moves while its confirmation is open");
+        if (dialog is not null)
+        {
+            if (accept && FindButton(dialog, dialog.PrimaryButtonText) is { } primary) new ButtonAutomationPeer(primary).Invoke();
+            else dialog.Hide();
+        }
+        await Bounded(change, "the confirmation to finish");
+        return held && open && rows.TryGetValue((JobList.Finished, id), out var after) && FocusIsIn(after);
+    }
+
+    private static Button? FindButton(DependencyObject root, string label)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Button { Content: string text } button && text == label) return button;
+            if (FindButton(child, label) is { } found) return found;
+        }
+        return null;
+    }
+
     // Opens the row's context menu, sends a status that makes the row leave (moved to another list, or gone from the queue), waits for the
     // menu to say it closed, and says whether the keyboard is on the row the job (or its neighbour) has now.
     private async Task<bool> MenuProofAsync(JobRowView leaving, System.Text.Json.Nodes.JsonObject status, Func<JobRowView?> destination, string step)
@@ -1399,7 +1433,8 @@ internal sealed class QueuePage : UserControl
         await Task.Yield();
         var target = destination();
         var focused = FocusManager.GetFocusedElement(XamlRoot);
-        return opened && !leaving.MenuIsOpen && target is not null && FocusIsIn(target) && !ReferenceEquals(RowContaining(focused as DependencyObject), leaving);
+        // The old row is gone from the page (it was held until the hand-off, then released), and the menu was really open when the status came.
+        return opened && !leaving.MenuIsOpen && VisualTreeHelper.GetParent(leaving) is null && target is not null && FocusIsIn(target) && !ReferenceEquals(RowContaining(focused as DependencyObject), leaving);
     }
 
 #endif

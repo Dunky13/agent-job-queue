@@ -199,8 +199,9 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(wide);
         await WidthAsync(() => Navigation.ActualWidth >= wideWidth, "the width to come back");
         seen += $"; back: display {Navigation.DisplayMode}, mode {Navigation.PaneDisplayMode}, open {Navigation.IsPaneOpen}";
+        var backAsItWas = Navigation.PaneDisplayMode == mode && Navigation.IsPaneOpen == open;
         AppWindow.Resize(original);
-        return (started, restored, !over, Navigation.PaneDisplayMode == mode && Navigation.IsPaneOpen == open, seen);
+        return (started, restored, !over, backAsItWas, seen);
     }
 
     // Waits for the navigation view's width to satisfy a condition, on its size changes, and names the step when it never does.

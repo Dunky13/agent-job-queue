@@ -402,6 +402,7 @@ internal sealed class JobRowView : UserControl
         Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel job {job.Id}", focused, this);
         // Open log is for a job that has ended; the menu has it for any job with a log, as on the Mac.
         var hasLog = job.LogPath.Length > 0;
+        if (ReferenceEquals(focused, openLogButton) && !(job.List == JobList.Finished && hasLog)) _ = Focus(FocusState.Programmatic);
         openLogButton.Visibility = job.List == JobList.Finished && hasLog ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(openLogButton, $"Open the log of job {job.Id}");
         ShowTips();

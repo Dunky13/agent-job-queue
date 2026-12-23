@@ -54,8 +54,11 @@ public static class Words
     /// A moment as the Mac's detail prints it (an abbreviated date, "at" and the time with seconds): "Dec 20, 2026 at 3:04:05 PM".
     /// A value that is not a moment is shown as it came.
     /// </summary>
-    public static string Timestamp(string value, CultureInfo culture) =>
-        TryMoment(value) is { } moment ? Abbreviated(moment.ToLocalTime(), "T", culture) : value;
+    public static string Timestamp(string value, CultureInfo culture) => Timestamp(value, culture, TimeZoneInfo.Local);
+
+    /// <summary>The same in a given time zone (the tests fix one).</summary>
+    public static string Timestamp(string value, CultureInfo culture, TimeZoneInfo zone) =>
+        TryMoment(value) is { } moment ? Abbreviated(TimeZoneInfo.ConvertTime(moment, zone), "T", culture) : value;
 
     internal static DateTimeOffset? TryMoment(string? value) =>
         value is not null && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var moment) ? moment : null;
@@ -68,7 +71,7 @@ public static class Words
     private static string Abbreviated(DateTimeOffset local, string timeFormat, CultureInfo culture)
     {
         // Only the pattern's date tokens count: quoted literals and escaped characters are dropped, and the weekday (ddd, dddd) is not the day.
-        var order = System.Text.RegularExpressions.Regex.Replace(culture.DateTimeFormat.ShortDatePattern, @"'[^']*'|""[^""]*""|\\.", "");
+        var order = System.Text.RegularExpressions.Regex.Replace(culture.DateTimeFormat.ShortDatePattern, @"'(?:[^'\\]|\\.)*'|""(?:[^""\\]|\\.)*""|\\.", " ");
         int Of(string token) => System.Text.RegularExpressions.Regex.Match(order, token) is { Success: true } found ? found.Index : int.MaxValue;
         var (day, month, year) = (Of("(?<!d)dd?(?!d)"), Of("M+"), Of("y+"));
         var monthName = CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(local.Month);

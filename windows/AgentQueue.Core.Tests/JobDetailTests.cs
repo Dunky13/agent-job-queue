@@ -39,7 +39,7 @@ public class JobDetailTests
     [InlineData("sv-SE", false)]
     public void TheClockIsTheLocalesOwn(string name, bool twelveHours)
     {
-        var text = Words.Timestamp("2026-12-20T15:04:05Z", CultureInfo.GetCultureInfo(name));
+        var text = Words.Timestamp("2026-12-20T15:04:05Z", CultureInfo.GetCultureInfo(name), TimeZoneInfo.Utc);
         var time = text[(text.IndexOf(" at ", StringComparison.Ordinal) + 4)..];
         if (twelveHours) Assert.Matches(@"^\d{1,2}:04:05\s?[AaPp]\.?\s?[Mm]\.?$", time);
         else Assert.Matches(@"^\d{1,2}:04:05$", time);
@@ -51,7 +51,7 @@ public class JobDetailTests
     [InlineData("en-GB", "15 Sep 2026")]
     [InlineData("nl-NL", "15 Sep 2026")]
     public void SeptemberIsSep(string name, string date) =>
-        Assert.StartsWith(date, Words.Timestamp("2026-09-15T12:00:00Z", CultureInfo.GetCultureInfo(name)), StringComparison.Ordinal);
+        Assert.StartsWith(date, Words.Timestamp("2026-09-15T12:00:00Z", CultureInfo.GetCultureInfo(name), TimeZoneInfo.Utc), StringComparison.Ordinal);
 
     // The order comes from the date tokens only: literals, escapes and the weekday do not count, and an ISO pattern is year first.
     [Theory]
@@ -60,11 +60,13 @@ public class JobDetailTests
     [InlineData("\\d MM/dd/yyyy", "Sep 15, 2026")]
     [InlineData("yyyy-MM-dd", "15 Sep 2026")]
     [InlineData("M/d/yyyy", "Sep 15, 2026")]
+    [InlineData("'d\\'d' MM/dd/yyyy", "Sep 15, 2026")]
+    [InlineData("d'x'dd/MM/yyyy", "15 Sep 2026")]
     public void TheOrderReadsOnlyTheDateTokens(string pattern, string date)
     {
         var culture = (CultureInfo)CultureInfo.GetCultureInfo("en-US").Clone();
         culture.DateTimeFormat.ShortDatePattern = pattern;
-        Assert.StartsWith(date, Words.Timestamp("2026-09-15T12:00:00Z", culture), StringComparison.Ordinal);
+        Assert.StartsWith(date, Words.Timestamp("2026-09-15T12:00:00Z", culture, TimeZoneInfo.Utc), StringComparison.Ordinal);
     }
 
     private static Snapshot Queue() => StrictJson.Parse<Snapshot>(Repository.Fixture("queue.json"), "status");
