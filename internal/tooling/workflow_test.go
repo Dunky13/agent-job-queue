@@ -161,7 +161,15 @@ func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	}
 	readWorkflow(t, "ci.yml", &workflow)
 	gate := workflow.Jobs["ci-required"]
-	if gate.If != "always()" || len(gate.Steps) != 1 || gate.Steps[0].If != "" || !strings.Contains(gate.Steps[0].Run, `all(.[]; .result == "success")`) {
+	// The whole script, so nothing can widen it: success only, and a skipped, cancelled or neutral job fails the aggregate.
+	const gateScript = `if printf '%s' "$RESULTS" | jq -e 'all(.[]; .result == "success")' >/dev/null; then
+  echo 'All required validation jobs passed.'
+else
+  echo 'Required validation jobs did not pass.' >&2
+  exit 1
+fi
+`
+	if gate.If != "always()" || len(gate.Steps) != 1 || gate.Steps[0].If != "" || gate.Steps[0].Run != gateScript {
 		t.Fatal("aggregate check no longer rejects incomplete validation")
 	}
 	for name, job := range workflow.Jobs {
@@ -822,15 +830,17 @@ func evaluateAndOr(output, operator, yes, no string) string {
 	return yes
 }
 
-// Every Windows and Linux job feeds ci-required, runs the command that tests its platform, and runs the platforms and
-// distributions the support floor names. A dropped distribution, a matrix `exclude`, a runner swapped for another or a job
-// whose command was removed would otherwise leave ci-required green with a platform unchecked (spec WP14).
+// Every Windows and Linux job feeds ci-required, runs the commands that test its platform exactly as written, and runs the
+// platforms and distributions the support floor names. A dropped distribution, a matrix `exclude`, a runner swapped for
+// another, a distribution pointing at another's image, a hard-coded scope or a command made unable to fail would otherwise
+// leave ci-required green with a platform unchecked (spec WP14).
 func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 	type distro struct{ Name, Image string }
 	type job struct {
 		RunsOn   string `yaml:"runs-on"`
 		Strategy struct {
-			Matrix struct {
+			FailFast *bool `yaml:"fail-fast"`
+			Matrix   struct {
 				OS      []string
 				Scope   []string
 				Distro  []distro
@@ -838,7 +848,7 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 				Exclude []any
 			}
 		}
-		Steps []struct{ Run, Uses string }
+		Steps []struct{ Run, Uses, If string }
 	}
 	var workflow struct{ Jobs map[string]job }
 	readWorkflow(t, "ci.yml", &workflow)
@@ -850,26 +860,28 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		}
 		return out
 	}
-	// The distributions, scopes and runners each job must run, and the command whose presence proves it tests the platform.
+	const image, scope = "'${{ matrix.distro.image }}'", "'${{ matrix.scope }}'"
+	// The distributions, scopes and runners each job must run, and the command lines that test the platform, whole.
 	for name, want := range map[string]struct {
 		runsOn   string
 		os       []string
 		distros  []string
 		scopes   []string
+		matrix   bool // a matrix job: every entry must run and none may stop the others
 		commands []string
 	}{
-		"linux-tests":           {runsOn: "${{ matrix.os }}", os: []string{"ubuntu-24.04"}, scopes: []string{"core-1", "core-2", "core-3", "https"}, commands: []string{"bash scripts/test-go-runtime.sh"}},
-		"linux-distro-tests":    {runsOn: "ubuntu-24.04", distros: []string{"debian:13", "fedora:45"}, scopes: []string{"core-1", "core-2", "core-3", "https"}, commands: []string{"bash scripts/test-go-linux-container.sh"}},
-		"linux-app":             {runsOn: "ubuntu-24.04", distros: []string{"native", "debian:13", "fedora:45", "archlinux"}, commands: []string{"bash scripts/test-linux-app.sh"}},
+		"linux-tests":           {runsOn: "${{ matrix.os }}", os: []string{"ubuntu-24.04"}, scopes: []string{"core-1", "core-2", "core-3", "https"}, matrix: true, commands: []string{"bash scripts/test-go-runtime.sh " + scope}},
+		"linux-distro-tests":    {runsOn: "ubuntu-24.04", distros: []string{"debian:13", "fedora:45"}, scopes: []string{"core-1", "core-2", "core-3", "https"}, matrix: true, commands: []string{"bash scripts/test-go-linux-container.sh " + image + " " + scope}},
+		"linux-app":             {runsOn: "ubuntu-24.04", distros: []string{"native", "debian:13", "fedora:45", "archlinux"}, matrix: true, commands: []string{"bash scripts/test-linux-app.sh " + image}},
 		"linux-packages":        {runsOn: "ubuntu-24.04", commands: []string{"bash scripts/build-linux.sh"}},
-		"linux-package-tests":   {runsOn: "ubuntu-24.04", distros: []string{"ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:45", "archlinux", "almalinux:10"}, commands: []string{"bash scripts/test-linux-package.sh"}},
-		"linux-repo-tests":      {runsOn: "ubuntu-24.04", distros: []string{"ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:45", "almalinux:10"}, commands: []string{"bash scripts/test-linux-repo.sh"}},
-		"windows-tests":         {runsOn: "${{ matrix.os }}", os: []string{"windows-2022", "windows-2025"}, scopes: []string{"backend-1", "backend-2", "backend-3", "other"}, commands: []string{"bash scripts/test-go-windows.sh"}},
-		"windows-app-tests":     {runsOn: "windows-2025", commands: []string{"dotnet test windows/AgentQueue.Core.Tests"}},
-		"windows-app":           {runsOn: "windows-2025", commands: []string{"./scripts/test-windows-app.ps1"}},
-		"windows-app-supervise": {runsOn: "windows-2025", commands: []string{"./scripts/test-windows-app-supervise.ps1"}},
-		"windows-installer":     {runsOn: "windows-2025", commands: []string{"./scripts/test-windows-installer.ps1"}},
-		"windows-winget":        {runsOn: "windows-2025", commands: []string{"./scripts/test-winget-manifest.ps1"}},
+		"linux-package-tests":   {runsOn: "ubuntu-24.04", distros: []string{"ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:45", "archlinux", "almalinux:10"}, matrix: true, commands: []string{"bash scripts/test-linux-package.sh " + image + " dist/linux"}},
+		"linux-repo-tests":      {runsOn: "ubuntu-24.04", distros: []string{"ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:45", "almalinux:10"}, matrix: true, commands: []string{"bash scripts/test-linux-repo.sh " + image}},
+		"windows-tests":         {runsOn: "${{ matrix.os }}", os: []string{"windows-2022", "windows-2025"}, scopes: []string{"backend-1", "backend-2", "backend-3", "other"}, matrix: true, commands: []string{"bash scripts/test-go-windows.sh " + scope, "bash scripts/test-go-windows-clock.sh " + scope}},
+		"windows-app-tests":     {runsOn: "windows-2025", commands: []string{"dotnet test windows/AgentQueue.Core.Tests --configuration Release -p:RestoreLockedMode=true"}},
+		"windows-app":           {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-app.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app"`}},
+		"windows-app-supervise": {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-app-supervise.ps1 -Publish windows/publish -Output "$env:RUNNER_TEMP/windows-app-supervise"`}},
+		"windows-installer":     {runsOn: "windows-2025", commands: []string{`./scripts/test-windows-installer.ps1 -Output "$env:RUNNER_TEMP/windows-installer"`}},
+		"windows-winget":        {runsOn: "windows-2025", commands: []string{`./scripts/test-winget-manifest.ps1 -Output "$env:RUNNER_TEMP/winget"`}},
 	} {
 		got, ok := workflow.Jobs[name]
 		if !ok {
@@ -889,29 +901,42 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		if !slices.Equal(matrix.Scope, want.scopes) {
 			t.Errorf("%s runs the scopes %v, want %v", name, matrix.Scope, want.scopes)
 		}
-		// A matrix entry added or removed by include and exclude would change the set without touching the lists above.
-		if len(matrix.Include)+len(matrix.Exclude) != 0 {
-			t.Errorf("%s adjusts its matrix with include or exclude", name)
+		if want.matrix && (got.Strategy.FailFast == nil || *got.Strategy.FailFast) {
+			t.Errorf("%s must run every matrix entry (fail-fast: false)", name)
 		}
 		for _, entry := range matrix.Distro {
-			if entry.Image != "native" && !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(entry.Image) {
+			if entry.Image == "native" {
+				continue
+			}
+			if !regexp.MustCompile(`@sha256:[0-9a-f]{64}$`).MatchString(entry.Image) {
 				t.Errorf("%s runs %s from an image that is not pinned by digest: %s", name, entry.Name, entry.Image)
+			}
+			// The name is what the logs and the required checks show, so it must be the image that runs.
+			if repository := strings.TrimSuffix(strings.SplitN(entry.Image, "@", 2)[0], ":latest"); repository != entry.Name {
+				t.Errorf("%s names %s but runs %s", name, entry.Name, entry.Image)
 			}
 		}
 		for _, command := range want.commands {
 			found := false
 			for _, step := range got.Steps {
-				found = found || strings.Contains(step.Run, command)
+				for _, line := range strings.Split(step.Run, "\n") {
+					found = found || strings.TrimSpace(line) == command
+				}
 			}
 			if !found {
-				t.Errorf("%s omits %q", name, command)
+				t.Errorf("%s omits the command line %q", name, command)
 			}
 		}
 	}
-	// The Rust app's dependency check is an action, not a command.
+	// The Rust app's dependency check is an action, and it must run unconditionally.
 	deny := false
 	for _, step := range workflow.Jobs["linux-app-deny"].Steps {
-		deny = deny || strings.HasPrefix(step.Uses, "EmbarkStudios/cargo-deny-action@")
+		if strings.HasPrefix(step.Uses, "EmbarkStudios/cargo-deny-action@") {
+			deny = true
+			if step.If != "" {
+				t.Errorf("the cargo-deny step is conditional: %q", step.If)
+			}
+		}
 	}
 	if !deny {
 		t.Error("linux-app-deny no longer runs cargo-deny")
@@ -926,24 +951,15 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 			t.Errorf("%s adjusts its matrix with include or exclude", name)
 		}
 	}
-}
-
-// ci-required passes only when every needed job succeeded, and a skipped job is not a success: a job that GitHub skips
-// (an unmet `needs`, an empty matrix) turns the aggregate red instead of passing unseen.
-func TestRequiredCheckTreatsASkippedJobAsAFailure(t *testing.T) {
-	var workflow struct {
-		Jobs map[string]struct {
-			Steps []struct{ Run string }
-		}
-	}
-	readWorkflow(t, "ci.yml", &workflow)
-	run := workflow.Jobs["ci-required"].Steps[0].Run
-	if !strings.Contains(run, `all(.[]; .result == "success")`) {
-		t.Fatalf("ci-required no longer demands success from every job:\n%s", run)
-	}
-	for _, lenient := range []string{"skipped", "neutral", "cancelled", "!= \"failure\""} {
-		if strings.Contains(run, lenient) {
-			t.Errorf("ci-required mentions %q: it must accept success only", lenient)
+	// A command that cannot fail proves nothing: no run step of any job turns a failure into success.
+	forgiving := regexp.MustCompile(`\|\|\s*(true|:)\s*(\)|;|$)`)
+	for name, definition := range workflow.Jobs {
+		for _, step := range definition.Steps {
+			for _, line := range strings.Split(step.Run, "\n") {
+				if forgiving.MatchString(strings.TrimSpace(line)) {
+					t.Errorf("%s ignores a failure: %s", name, strings.TrimSpace(line))
+				}
+			}
 		}
 	}
 }
