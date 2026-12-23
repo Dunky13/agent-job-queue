@@ -24,6 +24,7 @@ pub fn when_ready(
 ) {
     let frames = Cell::new(0_u32);
     let opened = Cell::new(false);
+    let attempts = Cell::new(0_u32);
     let window = shell.window.clone();
     window.add_tick_callback(move |window, _| {
         if shell.snapshot_ref().is_none() {
@@ -63,7 +64,20 @@ pub fn when_ready(
             done(Err(format!("the window does not fit its size: {problem}")));
             return glib::ControlFlow::Break;
         }
-        done(save(window, &path));
+        // The window's paintable has nothing to draw until a frame at this size has been painted: wait for it, within a bound,
+        // and when it never comes say what state the window was in.
+        let Some(node) = node_of(window) else {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() < PAINT_ATTEMPTS {
+                return glib::ControlFlow::Continue;
+            }
+            done(Err(format!(
+                "the window drew nothing in {PAINT_ATTEMPTS} frames: {}",
+                state_of(window)
+            )));
+            return glib::ControlFlow::Break;
+        };
+        done(write(window, &node, &path));
         glib::ControlFlow::Break
     });
 }
@@ -82,17 +96,46 @@ fn done_is_shown(shell: &Shell, window: &adw::ApplicationWindow) -> bool {
         })
 }
 
-fn save(window: &adw::ApplicationWindow, path: &str) -> Result<(), String> {
-    let (width, height) = (window.width(), window.height());
+/// The frames to wait for the window to have something painted before giving up.
+const PAINT_ATTEMPTS: u32 = 120;
+
+/// What the window has drawn, if anything.
+fn node_of(window: &adw::ApplicationWindow) -> Option<gtk::gsk::RenderNode> {
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let snapshot = gtk::Snapshot::new();
-    paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
-    let node = snapshot.to_node().ok_or("the window drew nothing")?;
+    paintable.snapshot(
+        &snapshot,
+        f64::from(window.width()),
+        f64::from(window.height()),
+    );
+    snapshot.to_node()
+}
+
+/// The window's state, for the error when it draws nothing.
+fn state_of(window: &adw::ApplicationWindow) -> String {
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    format!(
+        "{}x{}, mapped {}, visible {}, paintable {}x{}, frame {:?}",
+        window.width(),
+        window.height(),
+        window.is_mapped(),
+        window.is_visible(),
+        paintable.intrinsic_width(),
+        paintable.intrinsic_height(),
+        window.frame_clock().map(|clock| clock.frame_counter())
+    )
+}
+
+fn write(
+    window: &adw::ApplicationWindow,
+    node: &gtk::gsk::RenderNode,
+    path: &str,
+) -> Result<(), String> {
     let renderer = window
         .native()
         .and_then(|native| native.renderer())
         .ok_or("the window has no renderer")?;
-    let texture = renderer.render_texture(&node, None);
+    let texture = renderer.render_texture(node, None);
     std::fs::write(path, texture.save_to_png_bytes())
         .map_err(|e| format!("cannot write {path}: {e}"))
 }
