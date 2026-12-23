@@ -103,14 +103,7 @@ func TestManagedLoadedBundleProgramRequiresThisHelper(t *testing.T) {
 	// The executable the loaded service runs is read by pid; this test is about what is done with it, so the process answers
 	// for itself with a fixed path instead of asking the kernel (which can fail, and then fails the check closed).
 	self := "/private/var/test-self/agent-heavy"
-	old := managedProcessExecutable
-	managedProcessExecutable = func(pid int) (string, error) {
-		if pid != os.Getpid() {
-			return "", errors.New("no such process")
-		}
-		return self, nil
-	}
-	t.Cleanup(func() { managedProcessExecutable = old })
+	loadedProcessAnswers(t, os.Getpid(), self, nil)
 	output := func(identifier, bundle, pid string, arguments ...string) []byte {
 		text := "gui/501/io.went.agent-heavy = {\n\tstate = running\n\n\tprogram identifier = " + identifier + " (mode: 2)\n" +
 			"\tparent bundle identifier = " + bundle + "\n\targuments = {\n\t\t" + strings.Join(arguments, "\n\t\t") + "\n\t}\n"
@@ -148,7 +141,7 @@ func TestManagedLoadedBundleProgramRequiresThisHelper(t *testing.T) {
 		{"contradictory stopped program", append([]byte("\tprogram = /another/helper\n"), []byte(strings.Replace(string(output("Contents/MacOS/agent-heavy", "io.went.agent-queue", "", "agent-heavy", "daemon")), "\tstate = running", "\tstate = spawn scheduled", 1))...), self, false},
 		{"stopped without pid or location", []byte(strings.Replace(string(output("Contents/MacOS/agent-heavy", "io.went.agent-queue", "", "agent-heavy", "daemon")), "\tstate = running", "\tstate = spawn scheduled", 1)), self, false},
 	} {
-		if got := managedLoadedBundleProgram(test.raw, test.executable, "agent-heavy", "daemon"); got != test.want {
+		if got := managedCustody(test.raw, test.executable, "agent-heavy", "daemon"); got != test.want {
 			t.Errorf("%s: custody %v, want %v", test.name, got, test.want)
 		}
 	}
@@ -171,7 +164,7 @@ func TestManagedStoppedBundleProgramRequiresCanonicalLocation(t *testing.T) {
 		{"duplicate definition", "\tpath = " + plist + "\n\tpath = " + plist + "\n", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := managedLoadedBundleProgram([]byte(raw+test.location), executable, "agent-heavy", "daemon"); got != test.want {
+			if got := managedCustody([]byte(raw+test.location), executable, "agent-heavy", "daemon"); got != test.want {
 				t.Fatalf("custody %v, want %v", got, test.want)
 			}
 		})
@@ -301,4 +294,24 @@ func TestManagedAppBundleKeepsCustodyThatStillGuardsABundle(t *testing.T) {
 			t.Fatal("a retained receipt did not keep the pending build authoritative", superseded, err)
 		}
 	})
+}
+
+// managedCustody is managedLoadedBundleProgram where only the verdict matters: a read failure is not custody.
+func managedCustody(raw []byte, executable, helper, command string) bool {
+	ok, _ := managedLoadedBundleProgram(raw, executable, helper, command)
+	return ok
+}
+
+// loadedProcessAnswers makes the process pid answer with path, or with err, for the managed-service check, so a test does not
+// depend on the kernel answering for its own pid.
+func loadedProcessAnswers(t *testing.T, pid int, path string, err error) {
+	t.Helper()
+	old := readProcessExecutable
+	readProcessExecutable = func(asked int) (string, error) {
+		if asked != pid {
+			return "", errors.New("no such process")
+		}
+		return path, err
+	}
+	t.Cleanup(func() { readProcessExecutable = old })
 }

@@ -14,10 +14,14 @@ const ioctlReadTermios = unix.TIOCGETA
 
 // procArguments reads kern.procargs2 for pid. A variable so a test can make the kernel fail it.
 //
-// XNU answers it (sysctl_procargsx, bsd/kern/kern_sysctl.c) by copying the target's argument area out of its own address
-// space, and returns EIO when that copy fails, for the size probe as well as the read. sysctl(3) lists no EIO for it, so
-// nothing documents that failure as transient, and the callers do not retry: an error refuses, and the ownership checks
-// that use it stay closed. One CI run saw it for the test process's own pid; the cause of that failure is not known.
+// XNU answers it in sysctl_procargsx (bsd/kern/kern_sysctl.c, checked in xnu-11215.81.4 and main). The size probe, with a
+// null buffer, returns the length before any memory is touched unless the call has to omit environment variables (a target
+// that is code-signing restricted, read by another process); a read of one's own or an unrestricted process is the call
+// that copies. The copy takes the target's argument area out of its address space, and EIO comes from either step of it:
+// vm_map_copyin from the target's map, or vm_map_copy_overwrite into the kernel buffer. sysctl(3) lists no EIO for the call.
+// Other projects report it for processes that are exiting or still finishing exec (OpenJDK JDK-8276651); nothing found
+// documents a cause for a live process reading itself, and this one run is the only sighting here. The callers do not
+// retry: an error refuses, so the ownership checks that use it stay closed, and they say it was a read failure.
 var procArguments = func(pid int) ([]byte, error) { return unix.SysctlRaw("kern.procargs2", pid) }
 
 // installProcessExecutable returns the path pid was executed from, independent

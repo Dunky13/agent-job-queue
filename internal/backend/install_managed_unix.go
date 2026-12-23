@@ -632,7 +632,11 @@ func (install *installer) managedLoaded(raw []byte, label, app string) error {
 			return nil
 		}
 	}
-	if managedLoadedBundleProgram(raw, executable, helper, command) {
+	matches, err := managedLoadedBundleProgram(raw, executable, helper, command)
+	if err != nil {
+		return fmt.Errorf("Loaded service %s cannot be verified as the canonical managed helper: %w; it was left running", label, err)
+	}
+	if matches {
 		return nil
 	}
 	return errors.New("Loaded service differs from the canonical managed helper; it was left running")
@@ -647,7 +651,7 @@ func (install *installer) managedLoaded(raw []byte, label, app string) error {
 // canonical absolute location or is a Service Management submission.
 // Bundle identifiers alone cannot distinguish two installed copies, so a live
 // process still requires the exact executable.
-func managedLoadedBundleProgram(raw []byte, executable, helper, command string) bool {
+func managedLoadedBundleProgram(raw []byte, executable, helper, command string) (bool, error) {
 	identifiers, bundles, pids, blocks := 0, 0, 0, 0
 	programs, paths := 0, 0
 	label := "io.went.agent-heavy"
@@ -675,7 +679,7 @@ func managedLoadedBundleProgram(raw []byte, executable, helper, command string) 
 		case strings.HasPrefix(trimmed, "program = "):
 			programs++
 			if trimmed != "program = "+executable {
-				return false
+				return false, nil
 			}
 		case strings.HasPrefix(trimmed, "path = "):
 			paths++
@@ -687,11 +691,11 @@ func managedLoadedBundleProgram(raw []byte, executable, helper, command string) 
 				// live PID's kernel-recorded executable can bind it below.
 				value, found := strings.CutPrefix(trimmed, "path = (submitted by smd.")
 				if !found || !strings.HasSuffix(value, ")") {
-					return false
+					return false, nil
 				}
 				submitter, err := strconv.Atoi(strings.TrimSuffix(value, ")"))
 				if err != nil || submitter <= 1 {
-					return false
+					return false, nil
 				}
 				submitted = true
 			}
@@ -720,21 +724,21 @@ func managedLoadedBundleProgram(raw []byte, executable, helper, command string) 
 	}
 	if identifiers != 1 || bundles != 1 || pids > 1 || programs > 1 || paths > 1 || blocks != 1 || inArguments || !identified || !bundled ||
 		!slices.Equal(arguments, []string{helper, command}) {
-		return false
+		return false, nil
 	}
 	if pids == 0 {
-		return !running && (programs == 1 || definitionPath || submitted)
+		return !running && (programs == 1 || definitionPath || submitted), nil
 	}
 	if pid <= 1 {
-		return false
+		return false, nil
 	}
-	path, err := managedProcessExecutable(pid)
-	return err == nil && path == executable
+	path, err := readProcessExecutable(pid)
+	if err != nil {
+		// Not a mismatch: the kernel would not say. It still refuses, with the read error in its words.
+		return false, fmt.Errorf("its process %d cannot be read: %w", pid, err)
+	}
+	return path == executable, nil
 }
-
-// managedProcessExecutable is the path a loaded service's process was executed from; a variable so a test does not depend on
-// the kernel answering for its own pid.
-var managedProcessExecutable = installProcessExecutable
 
 func (install *installer) stopManagedLegacy(ctx context.Context, p *managedPlan) error {
 	if definition := p.legacy["io.went.agent-remote"]; definition != nil {

@@ -44,7 +44,7 @@ func managedCrashLoopOutput(domain string) []byte {
 func TestManagedLoadedBundleProgramAcceptsCrashLoopWithoutProcess(t *testing.T) {
 	executable := "/Applications/Agent Queue.app/Contents/MacOS/agent-heavy"
 	raw := managedCrashLoopOutput("gui/502")
-	if !managedLoadedBundleProgram(raw, executable, "agent-heavy", "daemon") {
+	if !managedCustody(raw, executable, "agent-heavy", "daemon") {
 		t.Fatal("a crash-looping registration with no process was not accepted for unregistration")
 	}
 	for _, test := range []struct {
@@ -58,13 +58,19 @@ func TestManagedLoadedBundleProgramAcceptsCrashLoopWithoutProcess(t *testing.T) 
 		{"another program", "\tpath = (submitted by smd.24419)\n", "\tprogram = /another/helper\n\tpath = (submitted by smd.24419)\n"},
 		{"no location at all", "\tpath = (submitted by smd.24419)\n", ""},
 	} {
-		if managedLoadedBundleProgram([]byte(strings.Replace(string(raw), test.from, test.to, 1)), executable, "agent-heavy", "daemon") {
+		if managedCustody([]byte(strings.Replace(string(raw), test.from, test.to, 1)), executable, "agent-heavy", "daemon") {
 			t.Errorf("%s: custody accepted", test.name)
 		}
 	}
 	withProcess := strings.Replace(string(raw), "\tstate = spawn scheduled\n", "\tstate = running\n\tpid = "+fmt.Sprint(os.Getpid())+"\n", 1)
-	if managedLoadedBundleProgram([]byte(withProcess), executable, "agent-heavy", "daemon") {
-		t.Fatal("a live process running another executable was accepted")
+	// A real mismatch, and a read the kernel refused, both refuse; they are told apart by the reason.
+	loadedProcessAnswers(t, os.Getpid(), "/private/var/test-self/agent-heavy", nil)
+	if ok, err := managedLoadedBundleProgram([]byte(withProcess), executable, "agent-heavy", "daemon"); ok || err != nil {
+		t.Fatalf("a live process running another executable was not refused as a mismatch: %v %v", ok, err)
+	}
+	loadedProcessAnswers(t, os.Getpid(), "", syscall.EIO)
+	if ok, err := managedLoadedBundleProgram([]byte(withProcess), executable, "agent-heavy", "daemon"); ok || !errors.Is(err, syscall.EIO) {
+		t.Fatalf("a process the kernel would not read was not refused with the read error: %v %v", ok, err)
 	}
 }
 
@@ -287,7 +293,10 @@ func TestManagedAppBundleUnregistersCrashLoopingRegistrationWithoutProcess(t *te
 	}
 }
 
-func TestManagedAppBundleRefusesRegistrationWhoseProcessIsNotThisHelper(t *testing.T) {
+// managedRefusalForLiveProcess runs setup with the helper's registration loaded and a live process, whose executable the
+// kernel reports as path or fails to report with err, and returns what it refuses with after checking that nothing changed.
+func managedRefusalForLiveProcess(t *testing.T, path string, readErr error) error {
+	t.Helper()
 	m := managedTestFixture(t)
 	if err := m.run(t); err != nil {
 		t.Fatal(err)
@@ -295,10 +304,11 @@ func TestManagedAppBundleRefusesRegistrationWhoseProcessIsNotThisHelper(t *testi
 	i := m.installer
 	m.statuses["queue"] = "enabled"
 	m.loaded["io.went.agent-heavy"] = true
+	loadedProcessAnswers(t, os.Getpid(), path, readErr)
 	original := m.services.print
 	m.services.print = func(label string) ([]byte, error) {
 		if label == "io.went.agent-heavy" && m.loaded[label] {
-			// A live process whose executable is the test binary, not the helper.
+			// A live process, whose executable is what the kernel is made to say.
 			output := strings.Replace(string(managedCrashLoopOutput(i.domain())), "\tstate = spawn scheduled\n", fmt.Sprintf("\tstate = running\n\tpid = %d\n", os.Getpid()), 1)
 			return []byte(output), nil
 		}
@@ -306,13 +316,30 @@ func TestManagedAppBundleRefusesRegistrationWhoseProcessIsNotThisHelper(t *testi
 	}
 	before := installTreeWitness(t, i.home)
 	m.calls = nil
-	if err := m.run(t); err == nil || !strings.Contains(err.Error(), "differs from the canonical managed helper") {
-		t.Fatal("a live process outside this app's helper was unregistered", err)
+	err := m.run(t)
+	if err == nil {
+		t.Fatal("a live process outside this app's helper was unregistered")
 	}
 	if !reflect.DeepEqual(before, installTreeWitness(t, i.home)) {
 		t.Fatal("refusal changed the installation")
 	}
 	managedRequireNoServiceMutation(t, m.calls)
+	return err
+}
+
+func TestManagedAppBundleRefusesRegistrationWhoseProcessIsNotThisHelper(t *testing.T) {
+	err := managedRefusalForLiveProcess(t, "/private/var/test-self/agent-heavy", nil)
+	if !strings.Contains(err.Error(), "differs from the canonical managed helper") {
+		t.Fatalf("a process running another executable was refused for another reason: %v", err)
+	}
+}
+
+// A process the kernel will not read is refused too, and the user is told that, not that the service differs.
+func TestManagedAppBundleRefusalNamesAReadFailure(t *testing.T) {
+	err := managedRefusalForLiveProcess(t, "", syscall.EIO)
+	if !strings.Contains(err.Error(), "cannot be verified") || !strings.Contains(err.Error(), "cannot be read") || !errors.Is(err, syscall.EIO) || strings.Contains(err.Error(), "differs") {
+		t.Fatalf("the refusal does not say the process could not be read: %v", err)
+	}
 }
 
 func TestManagedAppBundlePreflightIgnoresOldRegistrations(t *testing.T) {
