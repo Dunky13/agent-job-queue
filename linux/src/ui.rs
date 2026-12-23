@@ -1302,6 +1302,12 @@ impl Shell {
         out
     }
 
+    /// For a debug capture: hides the Queue page behind the inspector, to show what remains is the inspector's own.
+    #[doc(hidden)]
+    pub fn hide_page_for_debug(&self) {
+        self.stack.set_visible(false);
+    }
+
     /// Whether the page behind the inspector can take focus now: false only while the inspector overlays it.
     #[doc(hidden)]
     pub fn page_can_focus(&self) -> bool {

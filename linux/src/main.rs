@@ -71,6 +71,7 @@ fn main() -> ExitCode {
     let (mut fixture, mut page, mut appearance) = (None, None, None);
     let (mut screenshot, mut select, mut size) = (None, None, None);
     let mut icon_theme = None;
+    let mut hide_page = false;
     while let Some(arg) = args.next() {
         let value = args.next();
         match (arg.as_str(), value) {
@@ -79,6 +80,7 @@ fn main() -> ExitCode {
             ("--appearance", Some(value)) => appearance = Some(value),
             ("--screenshot", Some(value)) => screenshot = Some(value),
             ("--icon-theme", Some(value)) => icon_theme = Some(value),
+            ("--debug-hide-page", Some(_)) => hide_page = true,
             ("--select", Some(value)) => select = value.parse::<i64>().ok(),
             ("--size", Some(value)) => {
                 size = value
@@ -210,6 +212,9 @@ fn main() -> ExitCode {
                 *ctx.supervisor.borrow_mut() = Some(supervisor);
             }
             window.refresh();
+            if hide_page {
+                window.hide_page_for_debug();
+            }
             if let (Some(path), Source::Fixture(_)) = (screenshot.clone(), &source) {
                 let quit_app = app.clone();
                 agent_queue::capture::when_ready(

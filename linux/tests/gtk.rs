@@ -635,6 +635,26 @@ fn the_overflow_guard_fires(shell: &Rc<Shell>) {
     settle(shell, 960, true, decoration);
 }
 
+/// The widget and each ancestor up to the window: type, style classes, and y, height and bottom in the window's coordinates.
+fn ancestry(widget: &gtk::Widget, window: &adw::ApplicationWindow) -> String {
+    let mut out = String::new();
+    let mut current = Some(widget.clone());
+    while let Some(w) = current {
+        let at = w
+            .compute_bounds(window)
+            .map(|b| format!("y {} h {} (ends {})", b.y(), b.height(), b.y() + b.height()))
+            .unwrap_or_else(|| "no bounds".to_string());
+        out.push_str(&format!(
+            "  {} {:?}: {at}, window is {} high\n",
+            w.type_().name(),
+            w.css_classes(),
+            window.height()
+        ));
+        current = w.parent();
+    }
+    out
+}
+
 fn frames(window: &adw::ApplicationWindow, count: u32) {
     let painted = Rc::new(std::cell::Cell::new(0_u32));
     let seen = painted.clone();
@@ -1323,6 +1343,21 @@ fn queue_review(shell: &Rc<Shell>) {
             (detail.width(), detail.height()),
             (pane.width(), pane.height()),
             "the inspector fills its pane at {width}x{height}"
+        );
+        // In window coordinates: the opaque widget runs from the top of its pane to the window's bottom, whatever the pane's own
+        // container does (libadwaita 1.5 left the page showing through at the foot).
+        let chain = ancestry(detail.upcast_ref(), &shell.window);
+        if width == 700 {
+            println!("the inspector at {width}x{height}, up to the window:\n{chain}");
+        }
+        let bounds = detail
+            .compute_bounds(&shell.window)
+            .expect("the inspector has bounds");
+        let window_height = shell.window.height() as f32;
+        assert!(
+            bounds.y() + bounds.height() >= window_height - 0.5,
+            "the inspector ends at {} in a window {window_height} high at {width}x{height}\n{chain}",
+            bounds.y() + bounds.height()
         );
         assert_eq!(
             shell.detail_open(),
