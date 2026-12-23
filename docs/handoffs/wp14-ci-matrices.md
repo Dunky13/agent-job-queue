@@ -10,7 +10,7 @@ Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP14. Decisi
 
 ## Evidence: a deliberately broken change fails each required job
 
-Two throwaway pull requests broke one area each; neither was merged, both are closed and their branches deleted.
+Three throwaway pull requests (#206, #210, #212) broke one area each; none was merged, all are closed and their branches deleted.
 
 **Run 1** (#206), [50596711217](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217): 15 jobs red, `ci-required` red ([job](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156143074152)).
 
@@ -40,7 +40,7 @@ The Arch package job stayed green in run 2: its package is built from the `PKGBU
 
 | Breakage | Red job | Why |
 |---|---|---|
-| The apt `InRelease` kept but altered after it was signed (`Components: main` changed) | Linux repository keys on ubuntu:24.04 [158559725524](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725524), ubuntu:26.04 [158559725495](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725495), debian:13 [158559725747](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725747) | apt itself rejects it (`sqv ... Message has been manipulated`, `The repository ... is not signed`) and the harness reports `FAILED  bad-package: refused, but not for the signature`, because every repository it builds now fails the same way. The rpm half was intact: fedora:45 and almalinux:10 stayed green |
+| The apt `InRelease` kept but altered after it was signed (`Components: main` changed) | Linux repository keys on ubuntu:24.04 [158559725524](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725524), ubuntu:26.04 [158559725495](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725495), debian:13 [158559725747](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725747) | All three print `FAILED  good: the good repository did not install the package`, the primary assertion. apt's own refusal is in each log: `BADSIG` on both Ubuntu jobs, and sqv's `Message has been manipulated` on debian:13. (`bad-package: refused, but not for the signature` also prints, first, only because the harness ran the scenarios in directory order; it now runs `good` first.) The rpm half was intact: fedora:45 and almalinux:10 stayed green |
 | The generated PKGBUILD depends on a package that does not exist | Linux package (archlinux) [158574171110](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158574171110) | makepkg, `.SRCINFO` and namcap passed (namcap only warned); `pacman -U` stopped with `error: failed to prepare transaction (could not satisfy dependencies)`. The other five package jobs stayed green: this break lives in the PKGBUILD only |
 
 `ci-required` was not waited for in run 3: the macOS queue held it for hours, and the aggregate was shown red in runs 1 and 2.
@@ -48,7 +48,6 @@ The Arch package job stayed green in run 2: its package is built from the `PKGBU
 ## Not done
 
 - arm64 runners (not in scope, owner decision pending).
-- The Arch package-test install assertions were not shown red (see run 2).
 - Lint went red in run 1 as collateral, not as a planned break: the one-line broken test file was not gofmt-clean. In run 2 Lint (like seven other macOS jobs) was cancelled because no hosted runner picked it up; it never ran.
 - The scratch runs broke Windows, Linux and the two packaging jobs only; macOS jobs are outside WP14.
 

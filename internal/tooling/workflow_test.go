@@ -922,24 +922,14 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 			}
 		}
 		for _, command := range want.commands {
+			// The whole step, so no line before or around the command can stop it from running (an early exit, a conditional,
+			// a function, `set +e`): the step's script is the command and nothing else.
 			found := false
 			for _, step := range got.Steps {
-				lines := strings.Split(step.Run, "\n")
-				for _, line := range lines {
-					if strings.TrimSpace(line) != command {
-						continue
-					}
-					found = true
-					// A command that sits in a conditional or a loop may never run.
-					for _, other := range lines {
-						if regexp.MustCompile(`^(if|case|while|until|for)\b`).MatchString(strings.TrimSpace(other)) {
-							t.Errorf("%s runs %q in a step with a shell conditional or loop: %q", name, command, strings.TrimSpace(other))
-						}
-					}
-				}
+				found = found || strings.TrimSpace(step.Run) == command
 			}
 			if !found {
-				t.Errorf("%s omits the command line %q", name, command)
+				t.Errorf("%s has no step that is exactly %q", name, command)
 			}
 		}
 	}
