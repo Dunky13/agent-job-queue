@@ -85,6 +85,8 @@ pub struct Shell {
     stack: gtk::Stack,
     content: adw::NavigationPage,
     toasts: adw::ToastOverlay,
+    /// The Queue page's header bar, whose end holds the window controls: it must lie inside the window.
+    content_bar: adw::HeaderBar,
     banner: adw::Banner,
     summary: gtk::Box,
     word: gtk::Label,
@@ -396,8 +398,9 @@ impl Shell {
         window.set_height_request(MINIMUM_HEIGHT);
         // libadwaita applies the last of the breakpoints whose condition holds (adw-breakpoint-bin.c), never several. So the
         // wider condition is added first and the narrower one after it carries everything that holds below it too: below
-        // 400 sp the navigation pane collapses and the inspector overlays; below 1100 sp only the inspector overlays (the
-        // default window has no room for it beside the page, spec section 2). Done or Escape closes the overlay.
+        // `NAVIGATION_COLLAPSES_BELOW` the navigation pane collapses and the inspector overlays; below 1100 sp only the
+        // inspector overlays (the default window has no room for it beside the page, spec section 2). Done or Escape closes
+        // the overlay.
         let overlay = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             INSPECTOR_OVERLAY_BELOW,
@@ -407,7 +410,7 @@ impl Shell {
         window.add_breakpoint(overlay);
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            400.0,
+            NAVIGATION_COLLAPSES_BELOW,
             adw::LengthUnit::Sp,
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
@@ -427,6 +430,7 @@ impl Shell {
             stack,
             content,
             toasts,
+            content_bar,
             banner,
             summary,
             word,
@@ -1253,6 +1257,32 @@ impl Shell {
         self.selected.get()
     }
 
+    /// What is wrong with the layout if it does not fit the window: the navigation split view allocated less than it needs
+    /// (its content overflows the window, as at a width between the pane and the page fitting), or the content header bar,
+    /// with the window controls at its end, reaches past the window's edge. `None` when everything is inside.
+    #[doc(hidden)]
+    pub fn layout_overflows(&self) -> Option<String> {
+        let (width, needed) = (
+            self.split.width(),
+            self.split.measure(gtk::Orientation::Horizontal, -1).0,
+        );
+        if needed > width {
+            return Some(format!(
+                "the split view needs {needed} px and has {width} (window {}, collapsed {})",
+                self.window.width(),
+                self.split.is_collapsed()
+            ));
+        }
+        let bar = self.content_bar.compute_bounds(&self.window)?;
+        (bar.x() + bar.width() > self.window.width() as f32 + 0.5).then(|| {
+            format!(
+                "the content header bar ends at {} in a window {} wide",
+                bar.x() + bar.width(),
+                self.window.width()
+            )
+        })
+    }
+
     /// Whether the page behind the inspector can take focus now: false only while the inspector overlays it.
     #[doc(hidden)]
     pub fn page_can_focus(&self) -> bool {
@@ -1672,6 +1702,10 @@ impl Shell {
         });
     }
 }
+
+/// The width, in sp, below which the navigation pane collapses. Beside the page it needs its least width (180 sp) and the page
+/// its own (`MINIMUM_WIDTH`, 360 px): narrower than that sum the two overflow the window, so the pane collapses before.
+const NAVIGATION_COLLAPSES_BELOW: f64 = 560.0;
 
 /// The window width, in sp, below which the inspector overlays the page instead of sitting beside it.
 const INSPECTOR_OVERLAY_BELOW: f64 = 1100.0;

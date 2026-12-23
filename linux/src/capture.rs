@@ -49,6 +49,10 @@ pub fn when_ready(
         if frames.get() < SETTLE {
             return glib::ControlFlow::Continue;
         }
+        if let Some(problem) = shell.layout_overflows() {
+            done(Err(format!("the window does not fit its size: {problem}")));
+            return glib::ControlFlow::Break;
+        }
         done(save(window, &path));
         glib::ControlFlow::Break
     });

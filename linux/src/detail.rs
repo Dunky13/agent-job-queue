@@ -181,6 +181,7 @@ impl Detail {
             .editable(false)
             .cursor_visible(false)
             .monospace(true)
+            .wrap_mode(gtk::WrapMode::WordChar)
             .left_margin(12)
             .right_margin(12)
             .top_margin(12)

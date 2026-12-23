@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The symbolic icons the app uses whose names a current Adwaita icon theme no longer has (Adwaita 48 moved them to a
+     legacy package some distributions leave out). The theme finds them under this prefix (GNOME HIG: ship your own). -->
+<gresources>
+  <gresource prefix="/io/went/AgentQueue/icons">
+    <file>scalable/actions/computer-symbolic.svg</file>
+    <file>scalable/actions/document-properties-symbolic.svg</file>
+    <file>scalable/actions/go-top-symbolic.svg</file>
+    <file>scalable/actions/help-about-symbolic.svg</file>
+    <file>scalable/actions/phone-symbolic.svg</file>
+    <file>scalable/actions/preferences-system-symbolic.svg</file>
+    <file>scalable/actions/preferences-system-time-symbolic.svg</file>
+    <file>scalable/actions/security-high-symbolic.svg</file>
+    <file>scalable/actions/utilities-terminal-symbolic.svg</file>
+  </gresource>
+</gresources>

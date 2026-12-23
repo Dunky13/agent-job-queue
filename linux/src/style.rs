@@ -23,6 +23,7 @@ pub fn install() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
+    crate::icons::install(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_string(TOKENS);
     gtk::style_context_add_provider_for_display(

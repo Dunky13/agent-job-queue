@@ -70,6 +70,23 @@ fn main() {
         settings.set_gtk_enable_animations(false);
     }
     style::install();
+    // Every icon the app names resolves from the theme or its own resources, whichever icon theme the system has.
+    let theme = gtk::IconTheme::for_display(&gtk::gdk::Display::default().expect("a display"));
+    for name in agent_queue::icons::USED {
+        let icon = theme.lookup_icon(
+            name,
+            &[],
+            16,
+            1,
+            gtk::TextDirection::Ltr,
+            gtk::IconLookupFlags::FORCE_SYMBOLIC,
+        );
+        assert!(
+            theme.has_icon(name) && icon.intrinsic_width() > 0,
+            "the icon {name} does not resolve (theme {:?})",
+            theme.theme_name()
+        );
+    }
     let app = adw::Application::builder()
         .application_id("io.went.AgentQueue.Test")
         .build();
@@ -1164,20 +1181,24 @@ fn queue_review(shell: &Rc<Shell>) {
         (950, 670, true),
         (700, 500, true),
         (1400, 800, false),
+        (500, 700, true),
+        (370, 500, true),
     ] {
         *asked.borrow_mut() = format!("{width}x{height}");
         if width > 0 {
             shell.window.set_default_size(width, height);
         }
         settle(shell, width, overlay, decoration);
-        if width == 370 {
-            // 360 px of content, under the 400 sp breakpoint: the navigation pane collapses too, and nothing clips.
-            assert!(shell.window.width() < 400, "{} wide", shell.window.width());
+        if width > 0 && shell.window.width() < 560 {
+            // Under the 560 sp breakpoint the navigation pane would not fit beside the page: it collapses.
             assert!(
                 shell.split.is_collapsed(),
-                "the navigation pane collapses below 400 sp"
+                "the navigation pane collapses below 560 sp ({} wide)",
+                shell.window.width()
             );
         }
+        // Whatever the size, the layout fits the window and the header bar's controls are inside it.
+        assert_eq!(shell.layout_overflows(), None, "asked {width}x{height}");
         // The behaviour under test: the inspector overlays when the content is narrower than the breakpoint, and sits beside
         // the page when it is wider.
         assert_eq!(

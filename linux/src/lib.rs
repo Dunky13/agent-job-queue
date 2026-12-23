@@ -7,6 +7,7 @@ pub mod capture;
 pub mod client;
 pub mod desktop;
 pub mod detail;
+pub mod icons;
 pub mod model;
 pub mod notify;
 pub mod pages;

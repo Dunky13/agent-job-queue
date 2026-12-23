@@ -56,7 +56,7 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
     elif command -v dnf >/dev/null; then
       dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel adwaita-icon-theme xorg-x11-server-Xvfb xdpyinfo xrandr dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
     else
-      pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel gtk4 libadwaita adwaita-icon-theme xorg-server-xvfb xorg-xdpyinfo xorg-xrandr dbus rust util-linux shadow procps-ng
+      pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel glib2-devel gtk4 libadwaita adwaita-icon-theme xorg-server-xvfb xorg-xdpyinfo xorg-xrandr dbus rust util-linux shadow procps-ng
     fi
     # What the distribution installed this run, so a package update that changes behaviour is visible in the log.
     echo "::group::Installed packages in $(. /etc/os-release; echo "$PRETTY_NAME")"

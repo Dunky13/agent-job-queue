@@ -1,6 +1,16 @@
 // A release build passes the Go build number as AGENT_QUEUE_BUILD (ADR 0014); a value that is set but
 // is not a positive decimal integer would silently become an untracked build, so it stops the build.
 fn main() {
+    // The app's own symbolic icons, compiled into the binary (src/icons.rs).
+    println!("cargo:rerun-if-changed=data");
+    let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    let status = std::process::Command::new("glib-compile-resources")
+        .args(["--sourcedir=data/icons", "--target"])
+        .arg(format!("{out}/icons.gresource"))
+        .arg("data/icons.gresource.xml")
+        .status()
+        .expect("glib-compile-resources is not installed (libglib2.0-dev-bin, glib2-devel)");
+    assert!(status.success(), "glib-compile-resources failed");
     println!("cargo:rerun-if-env-changed=AGENT_QUEUE_BUILD");
     if let Ok(value) = std::env::var("AGENT_QUEUE_BUILD") {
         let valid =
