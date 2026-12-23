@@ -87,6 +87,7 @@ pub struct Shell {
     toasts: adw::ToastOverlay,
     /// The Queue page's header bar, whose end holds the window controls: it must lie inside the window.
     content_bar: adw::HeaderBar,
+    refresh: gtk::Button,
     banner: adw::Banner,
     summary: gtk::Box,
     word: gtk::Label,
@@ -431,6 +432,7 @@ impl Shell {
             content,
             toasts,
             content_bar,
+            refresh,
             banner,
             summary,
             word,
@@ -1273,14 +1275,32 @@ impl Shell {
                 self.split.is_collapsed()
             ));
         }
-        let bar = self.content_bar.compute_bounds(&self.window)?;
-        (bar.x() + bar.width() > self.window.width() as f32 + 0.5).then(|| {
-            format!(
-                "the content header bar ends at {} in a window {} wide",
-                bar.x() + bar.width(),
-                self.window.width()
-            )
-        })
+        // The header bar's own bounds are not the measure: libadwaita's stylesheet gives it a 1 px negative side margin (seen at
+        // runtime: the bar is 1 px outside the box that allocates it on each side, every ancestor fits exactly), so it
+        // always sticks out by that. What must lie inside the window are the controls at its end: the window buttons
+        // (close, maximize) and the page's own end button.
+        let mut ends = Vec::new();
+        collect_end_controls(self.content_bar.upcast_ref(), &mut ends);
+        ends.push(self.refresh.clone().upcast());
+        for control in ends {
+            let Some(bounds) = control.compute_bounds(&self.window) else {
+                continue;
+            };
+            if bounds.width() > 0.0
+                && control.is_mapped()
+                && (bounds.x() < -0.5
+                    || bounds.x() + bounds.width() > self.window.width() as f32 + 0.5)
+            {
+                return Some(format!(
+                    "{} reaches {}..{} in a window {} wide",
+                    control.type_().name(),
+                    bounds.x(),
+                    bounds.x() + bounds.width(),
+                    self.window.width()
+                ));
+            }
+        }
+        None
     }
 
     /// The header bar and each widget above it up to the window: type, and bounds in the window's coordinates against the
@@ -1717,6 +1737,30 @@ impl Shell {
             shell.busy.set(false);
             shell.refresh();
         });
+    }
+}
+
+/// Every window-controls widget below `widget` (the close, minimize and maximize buttons live in them).
+fn collect_end_controls(widget: &gtk::Widget, found: &mut Vec<gtk::Widget>) {
+    if widget.type_().name() == "GtkWindowControls" {
+        found.push(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        collect_end_controls(&current, found);
+        child = current.next_sibling();
+    }
+}
+
+/// Every window-controls widget below `widget` (the close, minimize and maximize buttons live in them).
+fn collect_end_controls(widget: &gtk::Widget, found: &mut Vec<gtk::Widget>) {
+    if widget.type_().name() == "GtkWindowControls" {
+        found.push(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        collect_end_controls(&current, found);
+        child = current.next_sibling();
     }
 }
 
