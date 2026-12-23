@@ -14,6 +14,19 @@ $fixture = Join-Path $root 'docs/screenshots/native-fixture.json'
 $exe = Join-Path (Resolve-Path $Publish) 'AgentQueue.exe'
 # The recorded running job started a moment before the capture: pin the clock 95 seconds after its start, so the
 # elapsed time matches the Mac's capture of the same fixture ("1m 35s") instead of growing with the fixture's age.
+# The Mac's capture shifts the recorded times to the moment it runs (queue-tool shift-fixture); this run does the same, so the
+# dates in the detail are the same day's, and pins the culture, so both read "Dec 20, 2026 at 3:04:05 PM".
+$shifted = Join-Path ([System.IO.Path]::GetTempPath()) "native-fixture-$PID.json"
+$text = Get-Content -Raw $fixture
+$updated = [datetimeoffset]::Parse(([regex]::Match($text, '"updatedAt":\s*"([^"]+)"')).Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+$offset = [datetimeoffset]::UtcNow - $updated
+$text = [regex]::Replace($text, '"(submittedAt|startedAt|finishedAt|updatedAt)":\s*"([^"]+)"', {
+    param($m)
+    $moment = [datetimeoffset]::Parse($m.Groups[2].Value, [System.Globalization.CultureInfo]::InvariantCulture) + $offset
+    '"' + $m.Groups[1].Value + '": "' + $moment.ToUniversalTime().ToString('o') + '"'
+  })
+[System.IO.File]::WriteAllText($shifted, $text)
+$fixture = $shifted
 $recorded = Get-Content -Raw $fixture | ConvertFrom-Json
 $started = [datetimeoffset]::Parse(($recorded.jobs | Where-Object { $_.list -eq 'running' } | Select-Object -First 1).startedAt, [System.Globalization.CultureInfo]::InvariantCulture)
 $fixedNow = $started.AddSeconds(95).ToString('o')
@@ -65,7 +78,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
   # (PowerShell names are case-insensitive: this list must not be called $arguments beside the parameter $Arguments.)
   $launch = @()
   if (-not $NoFixture) { $launch += @('--status-fixture', $fixture) }
-  $launch += @('--smoke-report', $report, '--fixed-now', $fixedNow)
+  $launch += @('--smoke-report', $report, '--fixed-now', $fixedNow, '--culture', 'en-US')
   $launch += $Arguments
   $process = Start-Process -FilePath $exe -ArgumentList $launch -PassThru
   try {
@@ -124,14 +137,60 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ([bool]$tick.Ticked) 'a running job''s elapsed time did not advance when the clock did.'
       Assert-That ([bool]$tick.Restored) 'the elapsed time did not return when the clock did.'
       Assert-That ($tick.Timer -ge 2) "the page's own timer ticked $($tick.Timer) times, expected at least 2."
+      $detail = $result.detail
+      Assert-That ($null -ne $detail) 'the job detail proof did not run.'
+      if ($detail.PSObject.Properties['Error']) { throw "${Name}: the job detail proof stopped: $($detail.Error)" }
+      foreach ($check in @(
+          @('TapOnAButtonIgnored', 'a tap on one of the row''s buttons opened the detail instead of being the button''s'),
+          @('ClickOpens', 'a click on the row did not open the detail beside the page'),
+          @('EnterOpens', 'Enter on the row did not open the detail'),
+          @('SpaceOpens', 'Space on the row did not open the detail'),
+          @('EnterOnAButtonLeftAlone', 'Enter on a row''s button was taken for the row'),
+          @('InvokeOpens', 'UI Automation''s Invoke on the row did not open the detail'),
+          @('SelectionItem', 'the row whose detail is open is not the selected item to UI Automation'),
+          @('MenuOpens', 'Show details in the row menu did not open the detail'),
+          @('FocusOnDone', 'opening the detail did not put the keyboard on Done'),
+          @('EscapeCloses', 'Escape did not close the detail'),
+          @('FocusReturnedToTheRow', 'closing the detail did not return the keyboard to the job''s row'),
+          @('LearningLink', 'a job with a learning reference has no link to its learned workload'),
+          @('OutputIsTheSample', "the detail's output is '$($detail.Output)'"),
+          @('OpenLogRequested', 'Open log did not ask the desktop to open the job''s log'),
+          @('RowFocusSurvivesARestore', 'a restored keyboard jumped off the row it was on'),
+          @('RefreshStaysEnabled', 'Refresh disabled itself while it read, which drops the keyboard'),
+          @('RefreshKeepsFocus', 'Refresh lost the keyboard'),
+          @('ReopenReadsAgain', 'reopening a job after Done did not read its output again'),
+          @('FinishedRowOpensItsLog', 'a finished job''s own Open log button did not reach the desktop'),
+          @('CopyRequested', 'Copy did not put the agent command on the clipboard'),
+          @('RowsFitBesideTheInspector', 'a row''s title, buttons or tags are cut off beside the inspector'),
+          @('ANarrowPageShowsTheDetailAsAPage', 'a page too narrow for the detail beside it did not show the detail as a page'),
+          @('NeighbourRowGetsTheKeyboard', 'the keyboard on a removed row did not go to its neighbour row'),
+          @('ClosingFindsTheMovedRow', 'closing the detail of a job that moved lists did not return the keyboard to its new row'),
+          @('LastChangeIgnoresRepeatsAndRecoveries', 'Last change moved on a repeated read or a recovery to the same queue'),
+          @('RefreshDropsAPressDuringARead', 'presses during a read started more reads'),
+          @('RefreshWorksAfterAJobWithoutALog', 'Refresh was stuck after a job without a log was opened during a read'),
+          @('AStaleReadIsIgnored', 'a replaced read replaced the output on screen'),
+          @('RefreshKeepsTheOutput', 'Refresh replaced the output with "Loading output…" while it read'),
+          @('FinishPreconditionHolds', 'the proof could not put the keyboard on the job it then finishes'),
+          @('TheLastRowOfAListGoingHandsTheKeyboardOn', 'the last running job leaving the queue left the keyboard to WinUI''s tab order, not Refresh'),
+          @('KeyboardFollowsAFinishedJob', 'the keyboard did not follow a job the daemon finished to its new row and button'),
+          @('ReorderKeepsTheKeyboardOnItsButton', 'a reorder moved the keyboard off the button it was on'),
+          @('FoldHandsTheKeyboardToItsToggle', 'folding the focused job away did not hand the keyboard to the fold toggle'),
+          @('NarrowPageKeepsTheKeyboardFlow', 'in a narrow page the keyboard did not go to Done and back to the row'),
+          @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
+          @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
+          @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
+        # Name the field and print the detail proof alone: the whole report is long and the other fields are not the point.
+        if (-not [bool]$detail.($check[0])) { throw "${Name}: $($check[1]) [$($check[0])]`n$($detail | ConvertTo-Json -Compress)" }
+      }
+      Assert-That ($detail.DetailRows -ge 10) "the detail shows $($detail.DetailRows) rows, expected the job's facts and resources."
       # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.
       $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id) | ConvertFrom-Json
       if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read failed." }
       Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
       $byName = @{}; foreach ($list in @($uia)) { $byName[$list.name] = $list }
       foreach ($expected in @(
-          @{ list = 'Running jobs'; items = @('Build API and run unit tests, Running') },
-          @{ list = 'Waiting jobs'; items = @('Run browser tests, Waiting', 'Typecheck client, Waiting') })) {
+          @{ list = 'Running jobs'; items = @('Build API and run unit tests, Running, example-api, feature/search') },
+          @{ list = 'Waiting jobs'; items = @('Position 1, Run browser tests, Waiting, for a free slot, example-web, fix/login', 'Position 2, Typecheck client, Waiting, for a free slot, example-client, feature/dashboard') })) {
         $list = $byName[$expected.list]
         Assert-That ($null -ne $list) "UI Automation has no List named '$($expected.list)': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
         $items = @($list.items)
@@ -139,12 +198,13 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         for ($i = 0; $i -lt $items.Count; $i++) {
           Assert-That ($items[$i].type -eq 'ControlType.ListItem') "an item of '$($expected.list)' is $($items[$i].type), not a ListItem."
           Assert-That ($items[$i].name -eq $expected.items[$i]) "item $($i + 1) of '$($expected.list)' is named '$($items[$i].name)', expected '$($expected.items[$i])'."
+          Assert-That ([bool]$items[$i].invokable -and [bool]$items[$i].selectable) "item $($i + 1) of '$($expected.list)' does not expose Invoke and SelectionItem to UI Automation."
           Assert-That ($items[$i].position -eq $i + 1 -and $items[$i].size -eq $items.Count) "item $($i + 1) of '$($expected.list)' reports position $($items[$i].position) of $($items[$i].size)."
         }
       }
       $names = @($moves.RowNames -split '\|')
       Assert-That ($names.Count -eq 3 -and -not ($names | Where-Object { [string]::IsNullOrWhiteSpace($_) })) "rows have no accessible name: '$($moves.RowNames)'."
-      Assert-That ($names -contains 'Build API and run unit tests, Running') "the running row's name is not its title and status word: '$($moves.RowNames)'."
+      Assert-That ($names -contains 'Build API and run unit tests, Running, example-api, feature/search') "the running row's name is not its title, status word and tags: '$($moves.RowNames)'."
     }
     if ($TrayMenu) {
       # The menu is open and modal: capture the whole screen, where it stands over the taskbar.
@@ -180,6 +240,10 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
 foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
+  # The running job's detail beside the page, with its output: the Mac's inspector.
+  Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
+  # In a page too narrow for both, the detail is the page: Done goes back.
+  Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--queue-width', '700') $false
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true

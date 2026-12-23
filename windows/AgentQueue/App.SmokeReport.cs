@@ -13,8 +13,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer;
-    private bool changeStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail;
+    private bool changeStarted, detailStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -53,7 +53,11 @@ public partial class App
             if (monitor is null || tray is null || window is null) return;
             // The quit proofs end the app once the real queue is running a job: graceful, or forced by a grace of a few milliseconds.
             // They run after the startup report, which is written as soon as the helpers are ready, so the timer keeps going.
+            // The queue lists a job as running when it admits it and its command follows, and a forced stop that lands between the
+            // two ends the daemon the worker still needs. So the script, which sees the command's process, says when it runs by
+            // writing <report>.command-running, and the app quits only then.
             if (options.QuitWhenJobRuns && Interlocked.CompareExchange(ref quitting, 0, 0) == 0
+                && options.SmokeReport is { } reportPath && File.Exists(reportPath + ".command-running")
                 && monitor.Latest?.Jobs.Any(j => j.List == Core.Contract.JobList.Running && j.Kind == "command") == true)
             {
                 Fault.Run(() => QuitAsync(options.QuitGraceMilliseconds is { } ms ? TimeSpan.FromMilliseconds(ms) : null));
@@ -73,7 +77,7 @@ public partial class App
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
-            var waiting = bounds is null || (options.Confirm is not null && popups == 0);
+            var waiting = bounds is null || (options.Confirm is not null && popups == 0) || !window.DetailReady;
             if (waiting && DateTime.UtcNow - started < TimeSpan.FromSeconds(20)) return;
             reported = true;
             if (!options.QuitWhenJobRuns) smokeTimer.Stop();
@@ -97,6 +101,7 @@ public partial class App
                 ["reorder"] = reorder,
                 ["elapsedTick"] = elapsedTick,
                 ["change"] = change,
+                ["detail"] = detail,
                 ["hiddenTimer"] = hiddenTimer,
                 ["startup"] = supervisor?.Startup.ToString(),
                 ["startupMessage"] = supervisor?.Message,
@@ -145,6 +150,27 @@ public partial class App
                 {
                     var result = await proving;
                     change = new { result.Acquired, result.NoticeShown, result.FocusKept };
+                });
+            }
+            return false;
+        }
+        if (detail is null)
+        {
+            // The job detail and its desktop requests, through the real controls; asynchronous, so it runs once and is waited for.
+            if (!detailStarted && window!.ProveDetailAsync() is { } showing)
+            {
+                detailStarted = true;
+                Fault.Run(async () =>
+                {
+                    try
+                    {
+                        detail = await showing;
+                    }
+                    catch (Exception error)
+                    {
+                        // A proof that cannot finish says where, in the report, instead of ending the app before it writes one.
+                        detail = new { Error = error.ToString() };
+                    }
                 });
             }
             return false;

@@ -14,25 +14,43 @@ namespace AgentQueue.Pages;
 /// menu change, the elements do not. That keeps the keyboard focus and Narrator's place in the list. The words, the
 /// tone and each action's visibility, enablement, reason and confirmation are Go's.
 /// </summary>
+internal sealed record RowCommands(Func<Job, string, ActionState, bool, Task> Request, Action<Job, bool> Show, Action<Job> OpenLog, Action<Job> OpenLearning);
+
 internal sealed class JobRowView : UserControl
 {
-    private readonly Func<Job, string, ActionState, bool, Task> request;
+    private readonly RowCommands commands;
+    private readonly Border card;
     private readonly TextBlock position = new(), glyph = new() { FontFamily = new FontFamily("Segoe Fluent Icons"), VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock title = Ui.Text("", "BodyStrongTextBlockStyle");
-    private readonly StackPanel detail = Ui.Row(Ui.Space(1)), tags = Ui.Row(Ui.Space(1)), reasons = Ui.Column(Ui.Space(1));
-    private readonly Button next, start, cancel;
+    private readonly OneLinePanel detail = new() { Spacing = Ui.Space(1) };
+    private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
+    private readonly StackPanel reasons = Ui.Column(Ui.Space(1));
+    private readonly Button next, start, cancel, openLogButton;
+    private readonly (Button Button, string Glyph, string Label)[] actionButtons;
+    private bool compact;
+    private const double LabelledActionsWidth = 560;
+    private readonly MenuFlyoutItem menuShow = new() { Text = "Show details" }, menuLearning = new() { Text = "Open learned workload" }, menuLog = new() { Text = "Open log" };
     private readonly MenuFlyoutItem menuNext = new() { Text = "Run next" }, menuLast = new() { Text = "Move to end" }, menuStart = new() { Text = "Start now…" }, menuCancel = new() { Text = "Cancel job…" };
     private string detailKey = "", tagsKey = "", reasonsKey = "", glyphKey = "";
     private TextBlock? elapsedBlock;
     private Tone elapsedTone;
 
-    public JobRowView(Func<Job, string, ActionState, bool, Task> request)
+    public JobRowView(RowCommands commands)
     {
-        this.request = request;
+        this.commands = commands;
         Job = null!;
-        next = RowButton("Run next", "next", destructive: false);
-        start = RowButton("Start now", "start", destructive: false);
-        cancel = RowButton("Cancel", "cancel", destructive: true);
+        next = RowButton("next", destructive: false);
+        start = RowButton("start", destructive: false);
+        cancel = RowButton("cancel", destructive: true);
+        openLogButton = new Button();
+        // The Mac's symbols and short labels; a narrow row keeps the symbol and the accessible name and shows the label as a tooltip.
+        actionButtons = [(next, "\uE74A", "Run next"), (start, "\uE768", "Start now"), (cancel, "\uE711", "Cancel"), (openLogButton, "\uE8A5", "Open log")];
+        Reshape();
+        openLogButton.Click += (_, _) => Fault.Run(() =>
+        {
+            commands.OpenLog(Job);
+            return Task.CompletedTask;
+        });
 
         var grid = new Grid { ColumnSpacing = Ui.Space(3) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Space(5)) });
@@ -44,6 +62,10 @@ internal sealed class JobRowView : UserControl
         grid.Children.Add(position);
         grid.Children.Add(glyph);
 
+        // One line, as the Mac's row (lineLimit 1), so a narrow row shortens the title and never hides it.
+        title.TextWrapping = TextWrapping.NoWrap;
+        title.MaxLines = 1;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
         var text = Ui.Column(Ui.Space(1));
         text.Children.Add(title);
         text.Children.Add(detail);
@@ -57,24 +79,42 @@ internal sealed class JobRowView : UserControl
         buttons.Children.Add(next);
         buttons.Children.Add(start);
         buttons.Children.Add(cancel);
+        buttons.Children.Add(openLogButton);
         Grid.SetColumn(buttons, 2);
         grid.Children.Add(buttons);
 
         // Border is sealed in WinUI, so the card is hosted in the control.
-        Content = new Border
+        Content = card = new Border
         {
             Child = grid,
             Padding = new Thickness(Ui.Space(3)),
             CornerRadius = Ui.Radius("M"),
-            BorderThickness = new Thickness(1),
-            Background = (Brush)Ui.Resources["CardBackgroundFillColorDefaultBrush"],
-            BorderBrush = (Brush)Ui.Resources["CardStrokeColorDefaultBrush"],
+            Style = Ui.Style("AqRowCardStyle"),
         };
-        IsTabStop = false;
+        // A click, or Enter or Space on the row itself, shows the job's detail beside the page; the buttons keep their own.
+        IsTabStop = true;
+        UseSystemFocusVisuals = true;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        Tapped += (_, args) => OnTapped(args.OriginalSource as DependencyObject);
+        KeyDown += (_, args) => args.Handled = OnKey(args.Key, args.OriginalSource);
+        SizeChanged += (_, args) =>
+        {
+            var narrow = args.NewSize.Width < LabelledActionsWidth;
+            if (narrow == compact) return;
+            compact = narrow;
+            Reshape();
+            ShowTips();
+        };
 
         // The Mac's row context menu (a right click, Shift+F10 or the Menu key): every visible action.
         var menu = new MenuFlyout();
+        menuShow.Click += (_, _) => Activate();
+        menuLearning.Click += (_, _) => commands.OpenLearning(Job);
+        menuLog.Click += (_, _) => commands.OpenLog(Job);
+        menu.Items.Add(menuShow);
+        menu.Items.Add(menuLearning);
+        menu.Items.Add(menuLog);
+        menu.Items.Add(new MenuFlyoutSeparator());
         foreach (var (item, name, destructive) in new[] { (menuNext, "next", false), (menuLast, "last", false), (menuStart, "start", false), (menuCancel, "cancel", true) })
         {
             item.Click += (_, _) => Fault.Run(() => Invoke(name, destructive));
@@ -84,6 +124,81 @@ internal sealed class JobRowView : UserControl
     }
 
     public Job Job { get; private set; }
+
+    /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
+    /// <summary>Which part of the row holds the keyboard ("row", or the button's name), so it can be put back on the same one.</summary>
+    internal string FocusedPart(object? focused) =>
+        ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
+
+    /// <summary>Gives the keyboard to the same part of this row: that button when it is there, else the row itself.</summary>
+    internal bool FocusPart(string part)
+    {
+        UpdateLayout();
+        var target = part switch { "next" => next, "start" => start, "cancel" => cancel, "log" => openLogButton, _ => null };
+        return target is { Visibility: Visibility.Visible, IsEnabled: true } && target.Focus(FocusState.Programmatic) || Focus(FocusState.Programmatic);
+    }
+
+    internal Button CancelButton => cancel;
+
+    internal Button OpenLogRowButton => openLogButton;
+
+    internal bool IsCompact => compact;
+
+    /// <summary>
+    /// Whether the row shows everything it has beside an open inspector: its title in full (not shortened), every visible button
+    /// inside the row, and every chip and every part of the detail line arranged at the width it asked for.
+    /// </summary>
+    internal bool IsFullyVisible(out string why)
+    {
+        UpdateLayout();
+        var width = ActualWidth;
+        why = $"job {Job.Id}: row {ActualWidth:0}x{ActualHeight:0}, title {title.ActualWidth:0} trimmed={title.IsTextTrimmed}, compact={compact}";
+        if (ActualHeight <= 0 || title.ActualWidth <= 0 || title.IsTextTrimmed) return false;
+        foreach (var button in new[] { next, start, cancel, openLogButton }.Where(b => b.Visibility == Visibility.Visible))
+        {
+            var right = button.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(button.ActualWidth, 0)).X;
+            why += $", button {AutomationProperties.GetName(button)} right {right:0}";
+            if (button.ActualWidth <= 0 || right > width + 0.5) return false;
+        }
+        foreach (var panel in new Panel[] { detail, tags }.Where(p => p.Visibility == Visibility.Visible))
+        {
+            foreach (var child in panel.Children.OfType<FrameworkElement>())
+            {
+                var label = child as TextBlock ?? (child as Border)?.Child as TextBlock;
+                // What the operator sees: the text is not shortened and is on one line, and the part lies inside its panel and the
+                // row. (Its arranged width can be a physical pixel under the width it asked for: layout rounding, not clipping.)
+                var left = child.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
+                var rightInPanel = left + child.ActualWidth;
+                var rightInRow = child.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(child.ActualWidth, 0)).X;
+                var oneLine = label is null || label.ActualHeight <= label.FontSize * 2;
+                why += $", part '{label?.Text}' width {child.ActualWidth:0.##} (asked {child.DesiredSize.Width:0.##}) in panel {panel.ActualWidth:0.##} trimmed={label?.IsTextTrimmed} oneLine={oneLine}";
+                if (label is { IsTextTrimmed: true } || !oneLine || rightInPanel > panel.ActualWidth + 0.01 || rightInRow > width + 0.01) return false;
+            }
+        }
+        return true;
+    }
+
+    public void Activate(bool moveFocus = true) => commands.Show(Job, moveFocus);
+
+    /// <summary>A click lands here: anywhere on the row but its buttons shows the detail.</summary>
+    internal void OnTapped(DependencyObject? source)
+    {
+        if (!InsideButton(source)) Activate();
+    }
+
+    /// <summary>Enter and Space on the row itself show the detail; on one of its buttons they are the button's. True when handled.</summary>
+    internal bool OnKey(Windows.System.VirtualKey key, object? source)
+    {
+        if (key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) || !ReferenceEquals(source, this)) return false;
+        Activate();
+        return true;
+    }
+
+    /// <summary>The visible labels of the row's context menu, in order, and a way to press one as UI Automation does (the menu itself is native and modal).</summary>
+    internal IReadOnlyList<MenuFlyoutItem> MenuItems => ((MenuFlyout)ContextFlyout).Items.OfType<MenuFlyoutItem>().Where(i => i.Visibility == Visibility.Visible).ToList();
+
+    internal void PressMenuItem(string label) =>
+        new MenuFlyoutItemAutomationPeer(MenuItems.First(i => i.Text == label)).Invoke();
 
     protected override AutomationPeer OnCreateAutomationPeer() => new JobRowPeer(this);
 
@@ -108,12 +223,42 @@ internal sealed class JobRowView : UserControl
         }
     }
 
-    private Button RowButton(string label, string name, bool destructive)
+    private Button RowButton(string name, bool destructive)
     {
-        var button = new Button { Content = label };
+        var button = new Button();
         if (destructive) Ui.MakeDestructive(button);
         button.Click += (_, _) => Fault.Run(() => Invoke(name, destructive));
         return button;
+    }
+
+    // The buttons show the symbol and the short label, or the symbol alone in a narrow row, as the Mac's do.
+    private void Reshape()
+    {
+        foreach (var (button, glyph, label) in actionButtons)
+        {
+            var icon = new FontIcon { Glyph = glyph, FontSize = 14 };
+            if (compact)
+            {
+                button.Content = icon;
+                continue;
+            }
+            var content = Ui.Row(Ui.Space(1));
+            content.Children.Add(icon);
+            content.Children.Add(new TextBlock { Text = label });
+            button.Content = content;
+        }
+    }
+
+    // A disabled action's tooltip is Go's reason; otherwise a narrow row's icon-only button says what it is.
+    private void ShowTips()
+    {
+        if (Job is null) return;
+        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (cancel, Job.Actions.Cancel) })
+        {
+            var reason = !state.Enabled && state.Reason is { Length: > 0 } text ? text : null;
+            ToolTipService.SetToolTip(button, reason ?? (compact ? AutomationProperties.GetName(button) : null));
+        }
+        ToolTipService.SetToolTip(openLogButton, compact ? AutomationProperties.GetName(openLogButton) : null);
     }
 
     private ActionState StateOf(string name) => name switch
@@ -124,7 +269,33 @@ internal sealed class JobRowView : UserControl
         _ => Job.Actions.Cancel,
     };
 
-    private Task Invoke(string name, bool destructive) => request(Job, name, StateOf(name), destructive);
+    private Task Invoke(string name, bool destructive) => commands.Request(Job, name, StateOf(name), destructive);
+
+    private static bool InsideButton(DependencyObject? element)
+    {
+        for (; element is not null; element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
+        {
+            if (element is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Marks the row whose detail is open: an accent outline, and the state in its accessible description.</summary>
+    public bool IsSelected { get; private set; }
+
+    // The card is a styled border, so a theme or high-contrast change restyles it; selecting swaps the style.
+    private void ApplyBrushes() => card.Style = Ui.Style(IsSelected ? "AqRowCardSelectedStyle" : "AqRowCardStyle");
+
+    public bool OpenLogVisible => openLogButton.Visibility == Visibility.Visible;
+
+    public void SetSelected(bool selected)
+    {
+        var changed = IsSelected != selected;
+        IsSelected = selected;
+        ApplyBrushes();
+        AutomationProperties.SetFullDescription(this, selected ? "Showing details" : "");
+        if (changed) FrameworkElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(SelectionItemPatternIdentifiers.IsSelectedProperty, !selected, selected);
+    }
 
     /// <summary>
     /// Names the row for assistive technology and places it in its list: Narrator hears the name, the status word
@@ -132,7 +303,7 @@ internal sealed class JobRowView : UserControl
     /// </summary>
     public void SetPosition(int index, int count)
     {
-        AutomationProperties.SetName(this, $"{Job.Title}, {Job.StatusWord}");
+        AutomationProperties.SetName(this, JobLine.AccessibleName(Job, Clock.Now(), CultureInfo.CurrentCulture));
         AutomationProperties.SetPositionInSet(this, index);
         AutomationProperties.SetSizeOfSet(this, count);
     }
@@ -141,7 +312,7 @@ internal sealed class JobRowView : UserControl
 
     /// <summary>Puts the keyboard on the row's first available button; false when it has none to take it.</summary>
     public bool FocusFirstButton() =>
-        new[] { next, start, cancel }.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)?.Focus(FocusState.Programmatic) ?? false;
+        new[] { next, start, cancel, openLogButton }.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)?.Focus(FocusState.Programmatic) ?? false;
 
     public void Update(Job job, bool actionsEnabled)
     {
@@ -155,6 +326,10 @@ internal sealed class JobRowView : UserControl
             position.Text = job.QueuePosition!.Value.ToString(CultureInfo.InvariantCulture);
             AutomationProperties.SetName(position, $"Position {position.Text}");
         }
+        // The row's help, as the Mac's row has it.
+        var help = $"Show details and output for job #{job.Id}";
+        ToolTipService.SetToolTip(this, help);
+        AutomationProperties.SetHelpText(this, help);
         var key = $"{job.Icon}/{job.Tone}";
         if (key != glyphKey)
         {
@@ -171,6 +346,10 @@ internal sealed class JobRowView : UserControl
             foreach (var part in DetailParts(job))
             {
                 var block = part.Tone is null ? Ui.Secondary(part.Text) : Ui.Text(part.Text, tone: Ui.ToneStyle(part.Tone.Value));
+                // One line, shortened at its end when the row is narrow (the Mac's lineLimit 1).
+                block.TextWrapping = TextWrapping.NoWrap;
+                block.MaxLines = 1;
+                block.TextTrimming = TextTrimming.CharacterEllipsis;
                 if (part.Elapsed) (elapsedBlock, elapsedTone) = (block, part.Tone ?? Tone.Neutral);
                 detail.Children.Add(block);
             }
@@ -186,9 +365,16 @@ internal sealed class JobRowView : UserControl
             tagsKey = tagKey;
         }
 
-        Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run next, job {job.Id}");
-        Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start now, job {job.Id}");
-        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel, job {job.Id}");
+        Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run job {job.Id} next");
+        Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start job {job.Id} now");
+        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel job {job.Id}");
+        // Open log is for a job that has ended; the menu has it for any job with a log, as on the Mac.
+        var hasLog = job.LogPath.Length > 0;
+        openLogButton.Visibility = job.List == JobList.Finished && hasLog ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(openLogButton, $"Open the log of job {job.Id}");
+        ShowTips();
+        menuLog.Visibility = hasLog ? Visibility.Visible : Visibility.Collapsed;
+        menuLearning.Visibility = job.Resources?.Learning is null ? Visibility.Collapsed : Visibility.Visible;
         menuLast.Visibility = job.Actions.Last.Visible ? Visibility.Visible : Visibility.Collapsed;
         menuLast.IsEnabled = actionsEnabled && job.Actions.Last.Enabled;
 
@@ -227,64 +413,22 @@ internal sealed class JobRowView : UserControl
 
     private static Border Chip(Tag tag)
     {
-        var label = Ui.Text(tag.Text, "CaptionTextBlockStyle");
-        label.Foreground = (Brush)Ui.Resources[tag.Accent ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"];
+        // One line that shortens at its end when the row is narrower than the chip (the Mac's chip shortens in the middle).
+        var label = Ui.Text(tag.Text, tag.Accent ? "AqChipAccentText" : "AqChipText");
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.MaxLines = 1;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
         return new Border
         {
             Child = label,
             Padding = new Thickness(Ui.Space(2), Ui.Space(1) / 2, Ui.Space(2), Ui.Space(1) / 2),
             CornerRadius = Ui.Radius("S"),
-            Background = (Brush)Ui.Resources[tag.Accent ? "AccentFillColorDefaultBrush" : "ControlFillColorDefaultBrush"],
+            Style = Ui.Style(tag.Accent ? "AqChipAccentStyle" : "AqChipStyle"),
         };
     }
 
     // The elapsed time is not part of the key: it changes every second and is updated in place by Tick.
     private static string DetailKey(Job job) => string.Join("\u001f", DetailParts(job).Select(p => (p.Elapsed ? "elapsed" : p.Text) + "|" + p.Tone));
 
-    // What the Mac's detail line says per section: the elapsed time and memory against the estimate for a running
-    // job, why a waiting job waits, and the outcome with how long it ran and when it finished.
-    private readonly record struct Part(string Text, Tone? Tone, bool Elapsed = false);
-
-    private static List<Part> DetailParts(Job job)
-    {
-        var parts = new List<Part>();
-        var prediction = job.Resources?.Prediction;
-        void Plain(string text) => parts.Add(new Part(text, null));
-        void Word() => parts.Add(new Part(job.StatusWord, job.Tone));
-        switch (job.List)
-        {
-            case JobList.Running:
-                var showWord = job.State != "running";
-                if (showWord) Word();
-                if (Parse(job.StartedAt) is { } began)
-                {
-                    if (showWord) Plain("·");
-                    var elapsed = Math.Max(0, (Clock.Now() - began).TotalSeconds);
-                    if (prediction?.DurationSeconds is { } expected && elapsed > expected)
-                        parts.Add(new Part($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", Tone.Caution, Elapsed: true));
-                    else
-                        parts.Add(new Part(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""), null, Elapsed: true));
-                }
-                if (job.Resources?.Observed is { } observed)
-                {
-                    if (showWord || job.StartedAt is not null) Plain("·");
-                    Plain(Words.Gibibytes(observed.MemoryBytes) + (prediction is null ? "" : $" of est. {Words.Gibibytes(prediction.MemoryBytes)}"));
-                }
-                break;
-            case JobList.Waiting:
-                Word();
-                Plain(job.WaitInline ? job.WaitDetail : "· " + job.WaitDetail);
-                if (prediction is not null) Plain($"· est. {Words.Gibibytes(prediction.MemoryBytes)}");
-                break;
-            default:
-                Word();
-                if (Parse(job.StartedAt) is { } from && Parse(job.FinishedAt) is { } to) Plain($"· ran {Words.Duration(Math.Max(0, (to - from).TotalSeconds))}");
-                if (Parse(job.FinishedAt) is { } at) Plain("· " + Words.FinishedAt(at, Clock.Now().LocalDateTime, CultureInfo.CurrentCulture));
-                break;
-        }
-        return parts;
-    }
-
-    private static DateTimeOffset? Parse(string? text) =>
-        text is not null && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ? value : null;
+    private static List<LinePart> DetailParts(Job job) => JobLine.Parts(job, Clock.Now(), CultureInfo.CurrentCulture);
 }
