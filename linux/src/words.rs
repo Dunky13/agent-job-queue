@@ -167,12 +167,16 @@ impl Style {
     /// The style of a locale's date and time patterns, as `nl_langinfo` gives them: the order is that of the day, the
     /// month and the year in `d_fmt`, and the clock is 12-hour when `t_fmt` names an AM/PM marker or a 12-hour field.
     pub fn from_patterns(d_fmt: &str, t_fmt: &str) -> Style {
-        // Month-first only when the locale's numeric short date puts the month before the day (en_US). Any other order,
-        // day-first (en_GB, nl_NL, de_DE) or year-first (sv_SE, en_CA, ISO `%F`), is written day, month, year with an
-        // abbreviated month: "20 Dec 2026".
+        // Month-first only when the locale's numeric short date puts the month before both the day and the year (en_US,
+        // `%m/%d/%Y`). Any other order, day-first (en_GB, nl_NL, de_DE) or year-first (sv_SE and en_CA `%Y-%m-%d`, ISO
+        // `%F`: the month is before the day there, but after the year), is written day, month, year with an abbreviated
+        // month: "20 Dec 2026".
         let at = |letters: &[char]| d_fmt.find(|c| letters.contains(&c));
+        let year = at(&['Y', 'y']);
         let order = match (at(&['d', 'e']), at(&['m', 'b', 'B'])) {
-            (Some(day), Some(month)) if month < day => Order::Mdy,
+            (Some(day), Some(month)) if month < day && year.is_none_or(|year| month < year) => {
+                Order::Mdy
+            }
             _ => Order::Dmy,
         };
         let twelve_hour = ["%p", "%P", "%r", "%I", "%l"]
@@ -422,45 +426,62 @@ mod tests {
     /// the words around them are the copy's: en_US, en_GB, nl_NL, sv_SE and en_CA as glibc defines them.
     #[test]
     fn dates_and_times_follow_the_locales_patterns_in_english_words() {
-        for (locale, d_fmt, t_fmt, date, short, full) in [
-            (
-                "en_US",
-                "%m/%d/%Y",
-                "%r",
-                "Dec 20, 2026",
-                "1:23 PM",
-                "1:23:14 PM",
-            ),
-            (
-                "en_GB",
-                "%d/%m/%y",
-                "%T",
-                "20 Dec 2026",
-                "13:23",
-                "13:23:14",
-            ),
-            (
-                "nl_NL",
-                "%d-%m-%y",
-                "%T",
-                "20 Dec 2026",
-                "13:23",
-                "13:23:14",
-            ),
-            (
-                "sv_SE",
-                "%Y-%m-%d",
-                "%H:%M:%S",
-                "2026 Dec 20",
-                "13:23",
-                "13:23:14",
-            ),
-        ] {
+        let check = |locale: &str, d_fmt, t_fmt, date: &str, short: &str, full: &str| {
             let style = Style::from_patterns(d_fmt, t_fmt);
             assert_eq!(style.date(&time()), date, "{locale} date");
             assert_eq!(style.short_time(&time()), short, "{locale} short time");
             assert_eq!(style.full_time(&time()), full, "{locale} time with seconds");
-        }
+        };
+        // Month first only for en_US; every other order, year-first included, is day, month, year.
+        check(
+            "en_US",
+            "%m/%d/%Y",
+            "%r",
+            "Dec 20, 2026",
+            "1:23 PM",
+            "1:23:14 PM",
+        );
+        check(
+            "en_GB",
+            "%d/%m/%y",
+            "%T",
+            "20 Dec 2026",
+            "13:23",
+            "13:23:14",
+        );
+        check(
+            "nl_NL",
+            "%d-%m-%y",
+            "%T",
+            "20 Dec 2026",
+            "13:23",
+            "13:23:14",
+        );
+        check(
+            "de_DE",
+            "%d.%m.%Y",
+            "%T",
+            "20 Dec 2026",
+            "13:23",
+            "13:23:14",
+        );
+        check(
+            "sv_SE",
+            "%Y-%m-%d",
+            "%H:%M:%S",
+            "20 Dec 2026",
+            "13:23",
+            "13:23:14",
+        );
+        check(
+            "en_CA",
+            "%Y-%m-%d",
+            "%r",
+            "20 Dec 2026",
+            "1:23 PM",
+            "1:23:14 PM",
+        );
+        check("ISO", "%F", "%T", "20 Dec 2026", "13:23", "13:23:14");
         assert_eq!(Style::EN_US.date(&time()), "Dec 20, 2026");
     }
 
