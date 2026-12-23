@@ -90,68 +90,95 @@ func TestParseStatMarksOnlyTheShapeOfAReleasedTask(t *testing.T) {
 	// The state letter is read before the lock, so the same shape appears with any letter.
 	for _, state := range []string{"X", "Z", "R", "S"} {
 		record := strings.Replace(releasedRecord, ") X ", ") "+state+" ", 1)
-		if _, err := ParseStat([]byte(record)); !errors.Is(err, errReleased) || !errors.Is(err, ErrInvalid) || errors.Is(err, os.ErrNotExist) {
+		stat, err := ParseStat([]byte(record))
+		if !errors.Is(err, errReleased) || !errors.Is(err, ErrInvalid) || errors.Is(err, os.ErrNotExist) {
 			t.Errorf("state %s: %v, want the released shape, still an invalid record", state, err)
 		}
+		if stat.StartTicks != 122596 {
+			t.Errorf("state %s: the released record's start time is %d, want 122596", state, stat.StartTicks)
+		}
 	}
-	// One field off the shape is an ordinary record: malformed (rejected) or well formed, never the released shape.
+	// One field off the shape is an ordinary record: well formed (read) or malformed (rejected), never the released shape.
 	mutate := func(from, to string) string { return strings.Replace(releasedRecord, from, to, 1) }
-	for name, record := range map[string]string{
-		"a parent":                mutate(") X 0 -1 -1", ") X 5 -1 -1"),
-		"a session":               mutate(") X 0 -1 -1", ") X 0 -1 9"),
-		"a terminal":              mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 1025 -1"),
-		"a foreground group":      mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 0 0"),
-		"a thread":                mutate(" 20 0 0 0 122596", " 20 0 1 0 122596"),
-		"a garbage session":       mutate(") X 0 -1 -1", ") X 0 -1 abc"),
-		"a garbage user time":     mutate(" 83 0 0 0 0 0", " 83 0 0 0 x 0"),
-		"a garbage system time":   mutate(" 83 0 0 0 0 0", " 83 0 0 0 0 x"),
-		"a garbage start time":    mutate(" 122596 ", " later "),
-		"a negative parent":       mutate(") X 0 -1 -1", ") X -1 -1 -1"),
-		"too few fields":          "29364 (sleep) X 0 -1 -1 0 -1 4227084 83",
-		"a garbage thread count":  mutate(" 20 0 0 0 122596", " 20 0 many 0 122596"),
-		"a real process group":    mutate(") X 0 -1 -1", ") X 0 9 -1"),
-		"a real group and parent": mutate(") X 0 -1 -1", ") X 5 9 9"),
+	for name, tc := range map[string]struct {
+		record string
+		want   error // nil: the record is well formed
+	}{
+		"a parent":               {mutate(") X 0 -1 -1", ") X 5 -1 -1"), ErrInvalid},
+		"a process group":        {mutate(") X 0 -1 -1", ") X 0 9 -1"), nil},
+		"a session":              {mutate(") X 0 -1 -1", ") X 0 -1 9"), ErrInvalid},
+		"a terminal":             {mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 1025 -1"), ErrInvalid},
+		"a foreground group":     {mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 0 0"), ErrInvalid},
+		"a thread":               {mutate(" 20 0 0 0 122596", " 20 0 1 0 122596"), ErrInvalid},
+		"a garbage session":      {mutate(") X 0 -1 -1", ") X 0 -1 abc"), ErrInvalid},
+		"a garbage user time":    {mutate(" 83 0 0 0 0 0", " 83 0 0 0 x 0"), ErrInvalid},
+		"a garbage system time":  {mutate(" 83 0 0 0 0 0", " 83 0 0 0 0 x"), ErrInvalid},
+		"a garbage start time":   {mutate(" 122596 ", " later "), ErrInvalid},
+		"a negative parent":      {mutate(") X 0 -1 -1", ") X -1 -1 -1"), ErrInvalid},
+		"a garbage thread count": {mutate(" 20 0 0 0 122596", " 20 0 many 0 122596"), ErrInvalid},
+		"too few fields":         {"29364 (sleep) X 0 -1 -1 0 -1 4227084 83", ErrTruncated},
 	} {
-		if _, err := ParseStat([]byte(record)); errors.Is(err, errReleased) {
+		_, err := ParseStat([]byte(tc.record))
+		if errors.Is(err, errReleased) {
 			t.Errorf("%s was taken for the released shape", name)
+		}
+		if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		}
 	}
 }
 
 // reads scripts what the kernel answers on the next reads of one process's stat record: the first is the caller's,
-// the rest are the second read.
+// the rest are the second and later reads.
 type scriptedRead struct {
 	data string
 	err  error
 }
 
-// scripted makes the stat reads of the processes in script answer in order, and everything else read for real.
-func scripted(t *testing.T, script map[int][]scriptedRead) {
+// scripts is what each read path answers, per pid, in order; a read past its script is a real read of the fake root.
+type scripts struct {
+	handle map[int][]scriptedRead // reads through a directory handle (readIn)
+	path   map[int][]scriptedRead // reads by path (readStatFile)
+}
+
+// scripted makes the stat reads of the processes in s answer in order, and everything else read for real. It returns the
+// directory handles the handle reads were made through, per pid, so a test can show a re-read used the same one or a new
+// one. A pid scripted for handle reads only fails the test if it is read by path, and the other way round.
+func scripted(t *testing.T, s scripts) map[int][]*os.File {
 	t.Helper()
 	oldIn, oldFile := readIn, readStatFile
 	t.Cleanup(func() { readIn, readStatFile = oldIn, oldFile })
-	next := func(pid int) (scriptedRead, bool) {
-		queue, ok := script[pid]
-		if !ok || len(queue) == 0 {
+	handles := map[int][]*os.File{}
+	next := func(queue map[int][]scriptedRead, pid int) (scriptedRead, bool) {
+		reads := queue[pid]
+		if len(reads) == 0 {
 			return scriptedRead{}, false
 		}
-		script[pid] = queue[1:]
-		return queue[0], true
+		queue[pid] = reads[1:]
+		return reads[0], true
 	}
 	readIn = func(directory *os.File, name string) ([]byte, error) {
 		pid, _ := strconv.Atoi(filepath.Base(directory.Name()))
-		if read, ok := next(pid); ok && name == "stat" {
+		if _, scriptedByPath := s.path[pid]; scriptedByPath && name == "stat" {
+			t.Errorf("pid %d was read through a handle, but its reads are scripted by path", pid)
+		}
+		if read, ok := next(s.handle, pid); ok && name == "stat" {
+			handles[pid] = append(handles[pid], directory)
 			return []byte(read.data), read.err
 		}
 		return oldIn(directory, name)
 	}
 	readStatFile = func(path string) ([]byte, error) {
 		pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(path)))
-		if read, ok := next(pid); ok {
+		if _, scriptedByHandle := s.handle[pid]; scriptedByHandle {
+			t.Errorf("pid %d was read by path, but its reads are scripted through a handle", pid)
+		}
+		if read, ok := next(s.path, pid); ok {
 			return []byte(read.data), read.err
 		}
 		return oldFile(path)
 	}
+	return handles
 }
 
 func gone(name string) error {
@@ -165,26 +192,38 @@ func twoProcesses(t *testing.T) string {
 	return root
 }
 
-// A record with the shape of a released task is not believed on its own: the kernel is asked again, and only an entry that
-// has gone means the task exited.
+// The captured record's start time: the same process, read again.
+const sameStart = 122596
+
+// A record with the shape of a released task is not believed on its own: the kernel is asked again, through the same
+// directory handle, and only an entry that is gone twice means the task exited.
 func TestAReleasedRecordIsReadAgainBeforeItIsBelieved(t *testing.T) {
 	observer := Observer{PID: 1, PGID: 1}
 	released := scriptedRead{data: releasedRecord}
+	missing := scriptedRead{err: gone("stat")}
+	esrch := scriptedRead{err: &os.PathError{Op: "read", Path: "stat", Err: syscall.ESRCH}}
+	live := scriptedRead{data: liveRecord(2, sameStart)}
+	reused := scriptedRead{data: liveRecord(2, 99)}
 	for name, tc := range map[string]struct {
-		second  scriptedRead
+		reads   []scriptedRead // after the released first read
 		listed  bool
-		start   string
 		wantErr error
 	}{
-		"the entry has gone":              {second: scriptedRead{err: gone("stat")}},
-		"the process is reported missing": {second: scriptedRead{err: &os.PathError{Op: "read", Path: "stat", Err: syscall.ESRCH}}},
-		"it is the live process":          {second: scriptedRead{data: liveRecord(2, 99)}, listed: true, start: "99"},
-		"it is still the released shape":  {second: released, wantErr: ErrInvalid},
-		"it is garbage":                   {second: scriptedRead{data: "2 (sleep"}, wantErr: ErrInvalid},
-		"it cannot be read":               {second: scriptedRead{err: &os.PathError{Op: "read", Path: "stat", Err: syscall.EACCES}}, wantErr: ErrUnreadable},
+		"the entry has gone twice":                   {reads: []scriptedRead{missing, missing}},
+		"the process is reported missing twice":      {reads: []scriptedRead{esrch, esrch}},
+		"gone once, then the same process (an exec)": {reads: []scriptedRead{missing, live}, listed: true},
+		"gone once, then another process on the pid": {reads: []scriptedRead{missing, reused}},
+		"the same process on the second read":        {reads: []scriptedRead{live}, listed: true},
+		"another process on the second read":         {reads: []scriptedRead{reused}},
+		"still the released shape":                   {reads: []scriptedRead{released}, wantErr: ErrInvalid},
+		"garbage":                                    {reads: []scriptedRead{{data: "2 (sleep"}}, wantErr: ErrInvalid},
+		"it cannot be read":                          {reads: []scriptedRead{{err: &os.PathError{Op: "read", Path: "stat", Err: syscall.EACCES}}}, wantErr: ErrUnreadable},
 	} {
+		queue := func() map[int][]scriptedRead {
+			return map[int][]scriptedRead{2: append([]scriptedRead{released}, tc.reads...)}
+		}
 		t.Run("listing, "+name, func(t *testing.T) {
-			scripted(t, map[int][]scriptedRead{2: {released, tc.second}})
+			scripted(t, scripts{handle: queue()})
 			table, err := ReadTable(twoProcesses(t), observer)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
@@ -193,12 +232,12 @@ func TestAReleasedRecordIsReadAgainBeforeItIsBelieved(t *testing.T) {
 				return
 			}
 			process, listed := table[2]
-			if err != nil || listed != tc.listed || listed && process.Birth != tc.start {
-				t.Fatalf("listed=%v %+v err=%v, want listed=%v start %q", listed, process, err, tc.listed, tc.start)
+			if err != nil || listed != tc.listed || listed && process.Birth != strconv.Itoa(sameStart) {
+				t.Fatalf("listed=%v %+v err=%v, want listed=%v with the process's own start time", listed, process, err, tc.listed)
 			}
 		})
 		t.Run("lookup, "+name, func(t *testing.T) {
-			scripted(t, map[int][]scriptedRead{2: {released, tc.second}})
+			scripted(t, scripts{handle: queue()})
 			process, present, err := Lookup(twoProcesses(t), 2)
 			switch {
 			case tc.wantErr != nil:
@@ -206,7 +245,7 @@ func TestAReleasedRecordIsReadAgainBeforeItIsBelieved(t *testing.T) {
 					t.Fatalf("a record that could not be trusted was found %+v present=%v", process, present)
 				}
 			case tc.listed:
-				if err != nil || !present || process.Birth != tc.start {
+				if err != nil || !present || process.Birth != strconv.Itoa(sameStart) {
 					t.Fatalf("the live process was not found: %+v %v %v", process, present, err)
 				}
 			default:
@@ -215,19 +254,34 @@ func TestAReleasedRecordIsReadAgainBeforeItIsBelieved(t *testing.T) {
 				}
 			}
 		})
-	}
-	// ReadStat and the apps listing read the same way.
-	scripted(t, map[int][]scriptedRead{2: {released, {err: gone("stat")}}})
-	if _, err := ReadStat(twoProcesses(t), 2); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a gone task did not read as exited: %v", err)
-	}
-	scripted(t, map[int][]scriptedRead{2: {released, {err: gone("stat")}}})
-	if apps, err := LinuxApps(twoProcesses(t)); err != nil || len(apps) != 1 {
-		t.Errorf("a gone task rejected the apps listing or was listed: %+v %v", apps, err)
-	}
-	scripted(t, map[int][]scriptedRead{2: {released, {data: liveRecord(2, 99)}}})
-	if stat, err := ReadStat(twoProcesses(t), 2); err != nil || stat.StartTicks != 99 {
-		t.Errorf("the live process was not read the second time: %+v %v", stat, err)
+		// ReadStat and the apps listing read by path, and count the same.
+		t.Run("by path, "+name, func(t *testing.T) {
+			scripted(t, scripts{path: queue()})
+			stat, err := ReadStat(twoProcesses(t), 2)
+			switch {
+			case tc.wantErr != nil:
+				if err == nil {
+					t.Fatalf("a record that could not be trusted was read: %+v", stat)
+				}
+			case tc.listed:
+				if err != nil || stat.StartTicks != sameStart {
+					t.Fatalf("the live process was not read: %+v %v", stat, err)
+				}
+			default:
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("an exited process did not read as exited: %+v %v", stat, err)
+				}
+			}
+			scripted(t, scripts{path: queue()})
+			apps, appsErr := LinuxApps(twoProcesses(t))
+			if tc.wantErr != nil {
+				if appsErr == nil {
+					t.Fatalf("a record that could not be trusted was listed: %+v", apps)
+				}
+			} else if want := 1 + btoi(tc.listed); appsErr != nil || len(apps) != want {
+				t.Fatalf("the apps listing has %d, want %d (%v)", len(apps), want, appsErr)
+			}
+		})
 	}
 	// A record that never changes (no reader scripted) is a released shape twice: the listing is rejected.
 	root := twoProcesses(t)
@@ -237,10 +291,40 @@ func TestAReleasedRecordIsReadAgainBeforeItIsBelieved(t *testing.T) {
 	if _, err := ReadTable(root, observer); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "pid 2") {
 		t.Errorf("a record that stays released did not reject the listing: %v", err)
 	}
-	// The observer's own record is no exception: gone means no listing shows the caller, and a stuck shape rejects.
-	scripted(t, map[int][]scriptedRead{1: {released, {err: gone("stat")}}})
+	// The observer's own record is no exception: gone means no listing shows the caller.
+	scripted(t, scripts{handle: map[int][]scriptedRead{1: {released, missing, missing}}})
 	if _, err := ReadTable(twoProcesses(t), observer); !errors.Is(err, ErrIncomplete) {
 		t.Errorf("a gone observer produced a listing: %v", err)
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// The second read of a released record goes through the handle the first came through (the same struct pid); the
+// retry of an entry that was not there is a fresh lookup.
+func TestRereadsUseTheHandleAndRetriesOpenAgain(t *testing.T) {
+	released := scriptedRead{data: releasedRecord}
+	live := scriptedRead{data: liveRecord(2, sameStart)}
+	missing := scriptedRead{err: gone("stat")}
+	handles := scripted(t, scripts{handle: map[int][]scriptedRead{2: {released, live}}})
+	if table, err := ReadTable(twoProcesses(t), Observer{PID: 1, PGID: 1}); err != nil || table[2].Birth != strconv.Itoa(sameStart) {
+		t.Fatalf("the live process was not listed: %+v %v", table, err)
+	}
+	if got := handles[2]; len(got) != 2 || got[0] != got[1] {
+		t.Errorf("the second read of a released record used %d handles, want the same one twice", len(got))
+	}
+	// Not there, then there: the first attempt's handle is not reused.
+	handles = scripted(t, scripts{handle: map[int][]scriptedRead{2: {missing, live}}})
+	if process, present, err := Lookup(twoProcesses(t), 2); err != nil || !present || process.Birth != strconv.Itoa(sameStart) {
+		t.Fatalf("a process that was missing once was not found: %+v %v %v", process, present, err)
+	}
+	if got := handles[2]; len(got) != 2 || got[0] == got[1] {
+		t.Errorf("the retry of a missing entry used %d handles (%v), want a fresh one", len(got), got)
 	}
 }
 

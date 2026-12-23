@@ -62,7 +62,8 @@ func ParseStat(data []byte) (Stat, error) {
 		return Stat{}, ErrInvalid
 	}
 	if releasedTask(fields) {
-		return Stat{}, errReleased
+		// The start time is valid in this record, and settledStat compares it with the next read's.
+		return stat, errReleased
 	}
 	if stat.PPID < 0 || stat.PGID < 0 {
 		return Stat{}, ErrInvalid
@@ -82,56 +83,106 @@ var errReleased = fmt.Errorf("%w: the record has the fields of a task whose sign
 // That is what a reaped task looks like, but it is not proof of death: the state letter is read before the lock, so the
 // same shape appears with Z and R as well as X, and a multithreaded exec from a thread other than the main one releases
 // the old leader's task while the process goes on under the same pid and start time. So the shape never decides anything
-// by itself: settledStat asks the kernel again, and only a vanished entry means gone.
+// by itself: settledStat reads again, and a vanished entry is confirmed by a fresh lookup (see vanishedTwice).
 func releasedTask(fields []string) bool {
 	const threads = 17 // num_threads is field 20; the state is field 3, index 0
 	return len(fields) > threads && fields[1] == "0" && fields[2] == "-1" && fields[3] == "-1" && fields[4] == "0" && fields[5] == "-1" && fields[threads] == "0"
 }
 
-// settledStat parses a record and, when it has the shape of a released task, reads it once more before believing it: the
-// entry gone (the kernel has unhashed the pid) is a task that exited, which reads as os.ErrNotExist; a record that parses
-// is the process as it is now; a second released shape rejects the listing, like any record that cannot be trusted. again
-// reads the same entry, so the pid cannot have been reused in between.
+// exitedAfter is the task of a released record that is not there any more: a vanished entry, with the start time the
+// record carried, so that a fresh lookup that finds another process under the pid does not pass for it.
+type exitedAfter struct{ start uint64 }
+
+func (e *exitedAfter) Error() string { return "the task exited" }
+func (e *exitedAfter) Unwrap() error { return os.ErrNotExist }
+
+// settledStat parses a record and, when it has the shape of a released task, reads it once more before believing it: a
+// record that parses is the process as it is now (if it has the same start time: another is a process that took the pid
+// after the first exited); the entry gone reads as exited; a second released shape rejects the listing, like any record
+// that cannot be trusted. again reads the same entry through the same handle where there is one.
 func settledStat(data []byte, again func() ([]byte, error)) (Stat, error) {
-	stat, err := ParseStat(data)
+	first, err := ParseStat(data)
 	if !errors.Is(err, errReleased) {
-		return stat, err
+		return first, err
 	}
 	next, readErr := again()
 	if readErr != nil {
 		if vanished(readErr) {
-			return Stat{}, fmt.Errorf("the task exited: %w", os.ErrNotExist)
+			return Stat{}, &exitedAfter{first.StartTicks}
 		}
 		return Stat{}, readErr
 	}
-	stat, err = ParseStat(next)
+	stat, err := ParseStat(next)
 	if errors.Is(err, errReleased) {
 		return Stat{}, fmt.Errorf("%w: the record of a released task twice running, %q", ErrInvalid, clip(next))
+	}
+	if err == nil && stat.StartTicks != first.StartTicks {
+		return Stat{}, &exitedAfter{first.StartTicks}
 	}
 	return stat, err
 }
 
-// readStatFile and readIn read a stat record, as variables so a test can show what the second read of a released task finds.
-var readStatFile = os.ReadFile
-
-// ReadStat reads /proc/<pid>/stat under root. A process that exited returns
-// os.ErrNotExist.
-func ReadStat(root string, pid int) (Stat, error) {
-	path := filepath.Join(root, strconv.Itoa(pid), "stat")
-	data, err := readStatFile(path)
-	if errors.Is(err, syscall.ESRCH) {
-		return Stat{}, os.ErrNotExist
-	}
+// vanishedTwice is the answer to a lookup that found no such entry: it asks once more with a fresh lookup, and only a
+// second "gone" is gone. /proc finds the task a tgid names and then binds the entry to that task's thread pid, and a
+// multithreaded exec swaps the thread ids in between, so a process that is running can answer ENOENT or ESRCH once. A
+// fresh lookup finds the new leader. If the first attempt had read a record, the second must be the same process
+// (same start time) to count; another is the pid reused after an exit.
+func vanishedTwice[T any](first error, again func() (T, error), start func(T) uint64) (T, error) {
+	var none T
+	next, err := again()
 	if err != nil {
-		return Stat{}, err
+		return none, err
 	}
-	return settledStat(data, func() ([]byte, error) { return readStatFile(path) })
+	var exited *exitedAfter
+	if errors.As(first, &exited) && start(next) != exited.start {
+		return none, exited
+	}
+	return next, nil
 }
 
-// processOf reads one process through a directory descriptor of its /proc entry,
-// opened with O_PATH, so the owner and stat always describe the same process
-// even if the PID is reused while the listing runs.
+// readStatFile and readIn read a stat record, as variables so a test can show what each read of a released task finds.
+var readStatFile = os.ReadFile
+
+// readStatByPath reads a stat record by path, settled; a vanished entry is confirmed by a fresh lookup.
+func readStatByPath(path string) (Stat, error) {
+	once := func() (Stat, error) {
+		data, err := readStatFile(path)
+		if err != nil {
+			return Stat{}, err
+		}
+		return settledStat(data, func() ([]byte, error) { return readStatFile(path) })
+	}
+	stat, err := once()
+	if !vanished(err) {
+		return stat, err
+	}
+	return vanishedTwice(err, once, func(s Stat) uint64 { return s.StartTicks })
+}
+
+// ReadStat reads /proc/<pid>/stat under root. A process that exited returns os.ErrNotExist.
+func ReadStat(root string, pid int) (Stat, error) {
+	stat, err := readStatByPath(filepath.Join(root, strconv.Itoa(pid), "stat"))
+	if vanished(err) {
+		return Stat{}, os.ErrNotExist
+	}
+	return stat, err
+}
+
+// processOf reads one process. Its owner and stat come from one directory descriptor of its /proc entry, opened with
+// O_PATH, so they describe the same process even if the PID is reused while the listing runs. An entry that is not there
+// is looked for once more by path before it is called gone (see vanishedTwice).
 func processOf(root string, pid int) (Process, error) {
+	process, err := processOnce(root, pid)
+	if !vanished(err) {
+		return process, err
+	}
+	return vanishedTwice(err, func() (Process, error) { return processOnce(root, pid) }, func(p Process) uint64 {
+		start, _ := strconv.ParseUint(p.Birth, 10, 64)
+		return start
+	})
+}
+
+func processOnce(root string, pid int) (Process, error) {
 	fd, err := unix.Open(filepath.Join(root, strconv.Itoa(pid)), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return Process{}, &os.PathError{Op: "open", Path: strconv.Itoa(pid), Err: err}
