@@ -4,30 +4,43 @@ Spec: [cross-platform desktop](../specs/cross-platform-desktop.md), WP14. Decisi
 
 ## Result
 
-- **Audit of `ci.yml`.** No job has a path filter, a job-level `if:` or `continue-on-error`; the only conditional steps are cache saves and evidence uploads. `ci-required` needs every job and accepts `success` only, so a job GitHub skips (a failed `needs`, an empty matrix) turns the aggregate red. Existing tests already pinned the first three and the Windows runners. The gaps were the Linux jobs: their distributions and scopes, their commands and their runners were not pinned, and no test refused a matrix `include` or `exclude`.
+- **Audit of `ci.yml`.** No job has a path filter, a job-level `if:` or `continue-on-error`; the only conditional steps are cache saves and evidence uploads. `ci-required` needs every job and accepts `success` only, so a job GitHub skips (a failed `needs`, an empty matrix) turns the aggregate red. Existing tests already pinned the first three and the Windows runners. The gaps were the distro jobs (`linux-distro-tests`, `linux-app`, `linux-package-tests`, `linux-repo-tests`): their distributions, commands and runners were not pinned, and no test refused a matrix `include` or `exclude`.
 - **Closed in `internal/tooling/workflow_test.go`.** `TestWindowsAndLinuxJobsCoverTheSupportedMatrix` pins, for every Windows and Linux job, the runner, the distributions (by name and by digest), the scopes, the command that tests the platform, and the absence of `include` and `exclude`; `linux-app-deny` must still run cargo-deny. `TestRequiredCheckTreatsASkippedJobAsAFailure` pins the aggregate. Dropping archlinux from `linux-app` fails the first one (checked by hand).
-- **arm64 is deferred.** `windows-11-arm` and `ubuntu-24.04-arm` are not added: the owner's brief does not put arm64 in scope and ADR 0013 D3 calls it a stretch goal. The spec's WP14 row and parity matrix say so; it needs an owner decision, then a runner entry per job.
+- **arm64 is not in scope, owner decision pending.** `windows-11-arm` and `ubuntu-24.04-arm` are not added: the owner's brief does not put arm64 in scope and ADR 0013 D3 calls it a stretch goal. The spec's WP14 row and parity matrix say so; it needs an owner decision, then a runner entry per job.
 
 ## Evidence: a deliberately broken change fails each required job
 
-Throwaway pull request #206 (scratch branch `scratch/wp14-deliberately-broken`, based on this branch) broke one area at a time in a single commit. It was never merged; it is closed and its branch deleted. One CI run, [50596711217](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217): 15 jobs red, 46 green, 1 skipped, and `ci-required` red.
+Two throwaway pull requests broke one area each; neither was merged, both are closed and their branches deleted.
 
-| Breakage | Job that went red | Why it failed |
+**Run 1** (#206), [50596711217](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217): 15 jobs red, `ci-required` red ([job](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156143074152)).
+
+| Breakage | Red job | Why |
 |---|---|---|
-| A Go test that fails only on Windows (`internal/paths`, `TestWindowsDeliberatelyBroken`) | [Windows tests (windows-2022, other)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309377), [Windows tests (windows-2025, other)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309440) | `--- FAIL: TestWindowsDeliberatelyBroken`; the Linux and macOS Go jobs of the same package stayed green |
-| A Go test that fails only on Linux (`TestLinuxDeliberatelyBroken`) | [Linux tests (ubuntu-24.04, https)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122308888), [(debian:13, https)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309012), [(fedora:45, https)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309406) | `--- FAIL: TestLinuxDeliberatelyBroken` |
-| A Rust test (`linux/tests/deliberately_broken.rs`) | [Linux app (native)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309189), [(debian:13)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309274), [(fedora:45)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309219), [(archlinux)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309351) | `test deliberately_broken ... FAILED` on all four environments |
-| A C# test | [Windows app tests (windows-2025)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309216) | `DeliberatelyBrokenTests.ThisTestIsBroken [FAIL]` |
-| The installer (the `[UninstallDelete]` section removed, leaving an invalid section tag) | [Windows installer acceptance (windows-2025)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309122) | ISCC: "Invalid section tag" while building the installers, so it is a compile failure, not one of the acceptance's own assertions. Those have each passed on real changes |
-| The AppStream metadata (`<summary>` removed) | [Linux packages (build and lint)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309165) | `appstreamcli`: `component-summary-missing`; the six `Linux package (...)` jobs that need it were skipped ([one entry](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156124870028)), and a skipped job fails the aggregate |
-| The winget manifest (`Architecture: sparc`) | [winget manifest (windows-2025)](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309039) | `winget validate`: schema error on `Architecture` |
-| Collateral: the one-line Windows test file was not gofmt-clean | [Lint](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122308882) | "Go files need formatting" |
-| The aggregate | [ci-required](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156143074152) | red |
+| Go test failing on Windows only | Windows tests (windows-2022, `other`) [156122309377](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309377), (windows-2025, `other`) [156122309440](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309440) | `--- FAIL: TestWindowsDeliberatelyBroken` |
+| Go test failing on Linux only | Linux tests (ubuntu-24.04, debian:13, fedora:45; `https`) [156122308888](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122308888) and two more | `--- FAIL: TestLinuxDeliberatelyBroken` |
+| Rust test | Linux app, all four environments, e.g. [native 156122309189](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309189) | `test deliberately_broken ... FAILED` |
+| C# test | Windows app tests [156122309216](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309216) | `ThisTestIsBroken [FAIL]` |
+| AppStream metadata (`<summary>` removed) | Linux packages (build and lint) [156122309165](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309165) | `component-summary-missing`; the package-test jobs that need it were skipped, which also fails the aggregate |
+| winget manifest (`Architecture: sparc`) | winget manifest [156122309039](https://github.com/Dunky13/agent-job-queue/actions/runs/50596711217/job/156122309039) | schema error on `Architecture` |
+
+**Run 2** (#210), [51294773720](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720): the jobs run 1 left green, 14 red, `ci-required` red ([job](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158554122793)).
+
+| Breakage | Red job | Why |
+|---|---|---|
+| The launch check (`pages -eq 9` made `10`) | Windows app build and launch [158454655081](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655081) | `queue-light: 9 pages, expected 9` |
+| The supervisor acceptance (the quit scenario expects `forced`) | Windows app supervisor acceptance [158454655172](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655172) | `supervise ended 'graceful', expected 'forced'` |
+| The installer: `[UninstallDelete]` really removed (the section is empty) | Windows installer acceptance [158454655198](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655198) | `uninstall left renamed images: [...agent-heavy.old-...exe ...]`, from the standard-user case, so the assertion itself went red, not the compile |
+| A denied crate (`serde` banned in `linux/deny.toml`) | Linux app dependencies (cargo deny) [158454655281](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655281) | `error[banned]: crate 'serde = 1.0.230' is explicitly banned` |
+| Repository signing tampered (the apt `InRelease` and the rpm signing skipped) | Linux repository keys on all five distributions, e.g. [debian:13 158454655223](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655223), [fedora:45 158454655318](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655318) | no signed `InRelease` for the apt clients; dnf's `OpenPGP check ... has failed` for the rpm |
+| A package that passes build and lint but cannot install (a dependency that does not exist, in the deb and rpm metadata) | Linux package on ubuntu:24.04, ubuntu:26.04, debian:13, fedora:45 and almalinux:10, e.g. [debian:13 158467562286](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158467562286), [fedora:45 158467562400](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158467562400) | `nothing provides agent-queue-nonexistent-dependency` (dnf), the unmet `Depends` (apt); Linux packages (build and lint) stayed green |
+
+The Arch package job stayed green in run 2: its package is built from the `PKGBUILD`, not the nfpm metadata that was broken, so this breakage does not reach it. Its install assertions have not been shown to fail on a break.
 
 ## Not done
 
-- arm64 runners (deferred above).
-- The installer break fails at compile time rather than in an acceptance assertion; the assertions themselves are exercised by the passing acceptance on every change.
+- arm64 runners (not in scope, owner decision pending).
+- The Arch package-test install assertions were not shown red (see run 2).
+- Lint went red in run 1 only because the one-line broken test file was not gofmt-clean; that is collateral, not a planned break.
 - The scratch run broke Windows, Linux and the two packaging jobs only; macOS jobs are outside WP14.
 
 ## Next
