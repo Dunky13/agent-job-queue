@@ -109,11 +109,13 @@ func (s *queueStore) jobIDByToken(value string) (int, error) {
 
 // enqueue creates a queued job and reserves the next ID in one transaction. publish makes the job's private files and
 // runs first, before the write lock is taken: a failed side effect leaves no job behind, and the lock is never held while
-// the files are written. That matters on Windows, where a scanner holding a new file makes the private writes retry for
-// seconds, and every other connection (a starting worker's claim, the status readers) gives up on a lock held longer than
-// the busy timeout. Only the daemon enqueues, one job at a time, so the ID is its own; a row that already has it refuses
-// before anything is published, and a transaction that fails after the files exist leaves files for an ID the next
-// submission rewrites.
+// the files are written. That matters on Windows, where a scanner holding a new file makes each private write retry (up
+// to about four seconds a file: winsec.Replace retries both its open and its rename), and every other connection (a
+// starting worker's claim, the status readers) gives up on a lock held longer than the busy timeout. Only the daemon
+// enqueues, one job at a time, so the ID is its own; a row that already has it refuses before anything is published. A
+// failure after publish (the lock stayed busy, the insert or the commit failed) leaves the files and no row, which the
+// next submission for the ID rewrites; the caller removes the receipt (discardUnqueuedReceipt), the one file that idle and
+// drain count.
 func (s *queueStore) enqueue(id int, value string, task Object, publish func() error) error {
 	if e := queueJobAgreement(queueJob{id: id, phase: "queued", task: task}); e != nil {
 		return e

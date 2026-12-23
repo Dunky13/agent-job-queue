@@ -2,6 +2,7 @@ package backend
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -63,6 +64,9 @@ func TestEnqueueDoesNotHoldTheWriteLockWhilePublishing(t *testing.T) {
 	}
 	t.Cleanup(other.close)
 	publishing, release := make(chan struct{}), make(chan struct{})
+	var closeRelease sync.Once
+	letGo := func() { closeRelease.Do(func() { close(release) }) }
+	t.Cleanup(letGo) // a failing test must not leave the publisher, and its transaction, blocked
 	done := make(chan error, 1)
 	value := token()
 	go func() {
@@ -76,7 +80,7 @@ func TestEnqueueDoesNotHoldTheWriteLockWhilePublishing(t *testing.T) {
 	if _, err = other.db.Exec("UPDATE queue_settings SET dirty=1-dirty WHERE id=1"); err != nil {
 		t.Fatalf("a write from another connection was blocked while the files were published: %v", err)
 	}
-	close(release)
+	letGo()
 	if err = <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +89,54 @@ func TestEnqueueDoesNotHoldTheWriteLockWhilePublishing(t *testing.T) {
 	}
 	// An ID that has a row is refused before anything is published.
 	published := false
-	if err = s.enqueue(0, token(), Object{"priority": 0, "status": Object{"Queued": Object{}}}, func() error { published = true; return nil }); err == nil || published {
-		t.Fatalf("an ID that has a row was published for: %v (published %v)", err, published)
+	if err = s.enqueue(0, token(), Object{"priority": 0, "status": Object{"Queued": Object{}}}, func() error { published = true; return nil }); err == nil || !strings.Contains(err.Error(), "already exists") || published {
+		t.Fatalf("an ID that has a row was not refused before publishing: %v (published %v)", err, published)
+	}
+}
+
+// A submission whose job fails to queue after its files were published takes its receipt back: with no row nothing would
+// clean it up, and idle and drain count every receipt as a cleanup still pending.
+func TestASubmissionThatFailsToQueueLeavesNoReceipt(t *testing.T) {
+	old := queueBusyTimeout
+	queueBusyTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { queueBusyTimeout = old })
+	d, _, _, _ := corruptedDaemon(t)
+	value := token()
+	path, _ := d.g.PayloadPath(value)
+	if err := WriteJobPayload(path, Object{"token": value, "argv": []string{"/bin/true"}, "cwd": d.g.State, "env": Object{}}); err != nil {
+		t.Fatal(err)
+	}
+	// Another connection holds the write lock, so the insert after the publish gives up.
+	holder, err := openQueueStore(d.g.State, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(holder.close)
+	tx, err := holder.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("UPDATE queue_settings SET dirty=dirty WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.g.QueueControl("submit", Object{"token": value})
+	if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") {
+		t.Fatalf("the submission was not refused for the busy database: %v", err)
+	}
+	if receipt, err := d.g.Receipt(0); err != nil || receipt != nil {
+		t.Fatalf("a receipt without a job was left: %v %v", receipt, err)
+	}
+	if state, err := readQueueIdle(d.g); err != nil || state.receipts != 0 {
+		t.Fatalf("idle counts a cleanup that is not pending: %+v %v", state, err)
+	}
+	// With the lock free the same submission succeeds, and its receipt is kept.
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.g.QueueControl("submit", Object{"token": value}); err != nil {
+		t.Fatalf("the retried submission failed: %v", err)
+	}
+	if receipt, err := d.g.Receipt(0); err != nil || receipt == nil {
+		t.Fatalf("a queued job has no receipt: %v %v", receipt, err)
 	}
 }
