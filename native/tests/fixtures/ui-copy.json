@@ -78,7 +78,7 @@
     ]
   },
   "dates": {
-    "rule": "The platform's own locale spelling, in the Mac's structure: other-day finish 'finished <abbreviated date> at <short time>', detail '<abbreviated date> at <time with seconds>'. These cases are pinned to en-US and UTC.",
+    "rule": "All copy is English, so month names are English on every platform. The month is the English abbreviation. Month first only when the locale's numeric short date puts the month before the day (\"Dec 20, 2026\"); any other order, including year-first, is \"20 Dec 2026\"; the clock is the locale's own. The Mac may write \"Dec 20, 2026\" for en_CA (a known difference). Structure: other-day finish 'finished <abbreviated date> at <short time>', detail '<abbreviated date> at <time with seconds>'. These cases are pinned to en-US and UTC.",
     "cases": [
       { "at": "2026-10-18T19:09:00Z", "now": "2026-12-20T12:00:00Z", "finished": "finished Oct 18, 2026 at 7:09 PM", "detail": "Oct 18, 2026 at 7:09:00 PM" },
       { "at": "2026-10-18T19:09:00Z", "now": "2026-10-18T22:00:00Z", "finished": "finished 7:09 PM", "detail": "Oct 18, 2026 at 7:09:00 PM" }

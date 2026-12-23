@@ -138,9 +138,9 @@ pub fn parse_time(text: &str) -> Option<f64> {
 }
 
 /// How dates and times are spelled. The copy around them is English ("finished", "at"), and the Mac's output is English
-/// month names in the locale's order ("20 Dec 2026 at 1:23:14"), so the month names are always English; the platform's
-/// locale decides the order of day, month and year and the 12- or 24-hour clock, read from its own date and time
-/// patterns (`D_FMT` and `T_FMT`). `AGENT_QUEUE_LOCALE=en-US` pins American English for the fixture screenshots and the
+/// month names in the locale's order ("20 Dec 2026 at 1:23:14 PM"), so the month names are always English; the platform's
+/// locale decides whether the day or the month comes first (a year-first numeric locale reads day, month, year) and the
+/// 12- or 24-hour clock, read from its own date and time patterns (`D_FMT` and `T_FMT`). `AGENT_QUEUE_LOCALE=en-US` pins American English for the fixture screenshots and the
 /// tests, so captures compare across machines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
@@ -152,7 +152,6 @@ pub struct Style {
 enum Order {
     Mdy,
     Dmy,
-    Ymd,
 }
 
 const MONTHS: [&str; 12] = [
@@ -168,12 +167,13 @@ impl Style {
     /// The style of a locale's date and time patterns, as `nl_langinfo` gives them: the order is that of the day, the
     /// month and the year in `d_fmt`, and the clock is 12-hour when `t_fmt` names an AM/PM marker or a 12-hour field.
     pub fn from_patterns(d_fmt: &str, t_fmt: &str) -> Style {
+        // Month-first only when the locale's numeric short date puts the month before the day (en_US). Any other order,
+        // day-first (en_GB, nl_NL, de_DE) or year-first (sv_SE, en_CA, ISO `%F`), is written day, month, year with an
+        // abbreviated month: "20 Dec 2026".
         let at = |letters: &[char]| d_fmt.find(|c| letters.contains(&c));
-        let (day, month, year) = (at(&['d', 'e']), at(&['m', 'b', 'B']), at(&['Y', 'y']));
-        let order = match (day, month, year) {
-            (Some(d), Some(m), Some(y)) if y < d && y < m => Order::Ymd,
-            (Some(d), Some(m), _) if d < m => Order::Dmy,
-            _ => Order::Mdy,
+        let order = match (at(&['d', 'e']), at(&['m', 'b', 'B'])) {
+            (Some(day), Some(month)) if month < day => Order::Mdy,
+            _ => Order::Dmy,
         };
         let twelve_hour = ["%p", "%P", "%r", "%I", "%l"]
             .iter()
@@ -200,14 +200,13 @@ impl Style {
         Style::from_patterns(&pattern(libc::D_FMT), &pattern(libc::T_FMT))
     }
 
-    /// The abbreviated date: "Dec 20, 2026", "20 Dec 2026" or "2026 Dec 20", by the locale's order.
+    /// The abbreviated date: "Dec 20, 2026" or "20 Dec 2026", by the locale's order of day and month.
     pub fn date(self, time: &gtk::glib::DateTime) -> String {
         let month = MONTHS[usize::try_from(time.month() - 1).unwrap_or(0).min(11)];
         let (day, year) = (time.day_of_month(), time.year());
         match self.order {
             Order::Mdy => format!("{month} {day}, {year}"),
             Order::Dmy => format!("{day} {month} {year}"),
-            Order::Ymd => format!("{year} {month} {day}"),
         }
     }
 
@@ -420,7 +419,7 @@ mod tests {
     }
 
     /// The order and the clock come from a locale's own patterns, the month names are English whatever the locale, and
-    /// the words around them are the copy's: en_US, en_GB, nl_NL and sv_SE as glibc defines them.
+    /// the words around them are the copy's: en_US, en_GB, nl_NL, sv_SE and en_CA as glibc defines them.
     #[test]
     fn dates_and_times_follow_the_locales_patterns_in_english_words() {
         for (locale, d_fmt, t_fmt, date, short, full) in [
@@ -463,5 +462,16 @@ mod tests {
             assert_eq!(style.full_time(&time()), full, "{locale} time with seconds");
         }
         assert_eq!(Style::EN_US.date(&time()), "Dec 20, 2026");
+    }
+
+    /// Month names are the copy's English whatever the locale: every month of the year reads as its English abbreviation.
+    #[test]
+    fn every_month_is_spelled_in_english() {
+        let style = Style::from_patterns("%d.%m.%Y", "%T");
+        for (month, name) in (1..=12).zip(MONTHS) {
+            let time = gtk::glib::DateTime::from_utc(2026, month, 5, 9, 0, 0.0).unwrap();
+            assert_eq!(style.date(&time), format!("5 {name} 2026"));
+            assert_eq!(Style::EN_US.date(&time), format!("{name} 5, 2026"));
+        }
     }
 }

@@ -74,6 +74,7 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
   }
   for appearance in light dark; do
     capture queue-wide 1400x800 "$appearance"
+    capture queue-narrow 500x700 "$appearance"
     capture job-detail-wide 1400x800 "$appearance" --select 101
     capture job-detail-narrow 700x500 "$appearance" --select 101
   done

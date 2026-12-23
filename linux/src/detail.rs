@@ -243,6 +243,9 @@ impl Detail {
         let widget = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .accessible_role(gtk::AccessibleRole::Group)
+            // Opaque and filling its pane: on libadwaita 1.5 the page behind the overlay showed through at its foot.
+            .css_classes(["background"])
+            .vexpand(true)
             .spacing(16)
             .margin_top(18)
             .margin_bottom(18)
@@ -443,7 +446,6 @@ impl Detail {
         self.wants_focus.set(false);
         self.generation.set(self.generation.get() + 1);
         self.loading.set(false);
-        self.refresh.set_sensitive(true);
         self.set_output("");
     }
 
@@ -476,12 +478,10 @@ impl Detail {
         let path = self.log_path.borrow().clone();
         if path.is_empty() {
             self.loading.set(false);
-            self.refresh.set_sensitive(true);
             self.set_output("This job has no output log.");
             return;
         }
         self.loading.set(true);
-        self.refresh.set_sensitive(false);
         self.set_output("Loading output…");
         let detail = Rc::clone(self);
         glib::spawn_future_local(async move {
@@ -494,7 +494,6 @@ impl Detail {
                     Err(_) => "Cannot read output: the reader stopped unexpectedly.".into(),
                 });
                 detail.loading.set(false);
-                detail.refresh.set_sensitive(true);
             }
         });
     }

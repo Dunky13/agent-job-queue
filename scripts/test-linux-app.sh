@@ -52,11 +52,11 @@ docker run --rm --init --tmpfs /tmp:size=768m,mode=1777,exec \
       # Downloaded packages go to the bind-mounted target directory, not the small layer of the container.
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Cache::archives=/target/apt install -y -qq --no-install-recommends \
-        build-essential pkg-config libgtk-4-dev libadwaita-1-dev xvfb x11-utils x11-xserver-utils dbus cargo rustc rustfmt rust-clippy ca-certificates util-linux procps
+        build-essential pkg-config libgtk-4-dev libadwaita-1-dev adwaita-icon-theme xvfb x11-utils x11-xserver-utils dbus cargo rustc rustfmt rust-clippy ca-certificates util-linux procps
     elif command -v dnf >/dev/null; then
-      dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel xorg-x11-server-Xvfb xdpyinfo xrandr dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
+      dnf install -y -q --setopt=cachedir=/target/dnf gcc pkgconf-pkg-config gtk4-devel libadwaita-devel adwaita-icon-theme xorg-x11-server-Xvfb xdpyinfo xrandr dbus-daemon cargo rust rustfmt clippy ca-certificates util-linux shadow-utils procps-ng
     else
-      pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel gtk4 libadwaita xorg-server-xvfb xorg-xdpyinfo xorg-xrandr dbus rust util-linux shadow procps-ng
+      pacman -Syu --noconfirm --needed --cachedir /target/pacman base-devel gtk4 libadwaita adwaita-icon-theme xorg-server-xvfb xorg-xdpyinfo xorg-xrandr dbus rust util-linux shadow procps-ng
     fi
     # What the distribution installed this run, so a package update that changes behaviour is visible in the log.
     echo "::group::Installed packages in $(. /etc/os-release; echo "$PRETTY_NAME")"

@@ -107,6 +107,8 @@ pub struct Shell {
     restore_pending: Cell<bool>,
     /// The `collapsed` value last seen, so only a real change starts a focus restore.
     collapsed_seen: Cell<bool>,
+    /// The same for the navigation split view, whose collapsing also moves the page's widgets.
+    split_collapsed_seen: Cell<bool>,
     /// The person pressed a key or a button while focus was being put back: it stops, and takes nothing back.
     restore_cancelled: Cell<bool>,
     /// The window itself is hiding the inspector (the page is not Queue), which is not the person closing it.
@@ -351,9 +353,9 @@ impl Shell {
             .sidebar(&detail.widget)
             .sidebar_position(gtk::PackType::End)
             .show_sidebar(false)
-            // libadwaita 1.7 adw-overlay-split-view.c, set_collapsed (about line 1455): unless the sidebar is pinned,
-            // collapsing hides it and expanding shows it, and set_show_sidebar (lines 294-346) moves focus between the
-            // panes as it does. The window's own selection decides whether the inspector shows, so it is pinned.
+            // adw-overlay-split-view.c (checked at 1.5, 1.6 and 1.7), set_collapsed: unless the sidebar is pinned, collapsing
+            // hides it and expanding shows it, and set_show_sidebar moves focus between the panes as it does. The window's
+            // own selection decides whether the inspector shows, so it is pinned.
             .pin_sidebar(true)
             .enable_hide_gesture(false)
             .enable_show_gesture(false)
@@ -392,15 +394,10 @@ impl Shell {
         // warning on every size change.
         window.set_width_request(MINIMUM_WIDTH);
         window.set_height_request(MINIMUM_HEIGHT);
-        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            400.0,
-            adw::LengthUnit::Sp,
-        ));
-        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-        window.add_breakpoint(narrow);
-        // Beside the page the inspector needs room the default window does not have: below this width it overlays the
-        // page instead (spec section 2), and Done or Escape closes it.
+        // libadwaita applies the last of the breakpoints whose condition holds (adw-breakpoint-bin.c), never several. So the
+        // wider condition is added first and the narrower one after it carries everything that holds below it too: below
+        // 400 sp the navigation pane collapses and the inspector overlays; below 1100 sp only the inspector overlays (the
+        // default window has no room for it beside the page, spec section 2). Done or Escape closes the overlay.
         let overlay = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             INSPECTOR_OVERLAY_BELOW,
@@ -408,6 +405,14 @@ impl Shell {
         ));
         overlay.add_setter(&inspector, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(overlay);
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            400.0,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        narrow.add_setter(&inspector, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow);
         style::follow_appearance(&window);
         // Closing the window never stops the queue or the app: it hides (spec section 2, app presence).
         window.connect_close_request(|window| {
@@ -437,6 +442,7 @@ impl Shell {
             restore_target: glib::WeakRef::new(),
             restore_pending: Cell::new(false),
             collapsed_seen: Cell::new(false),
+            split_collapsed_seen: Cell::new(false),
             restore_cancelled: Cell::new(false),
             hiding_inspector: Cell::new(false),
             restore_handlers: Cell::new(0),
@@ -460,14 +466,33 @@ impl Shell {
         });
         *me.borrow_mut() = Rc::downgrade(&shell);
         let weak = Rc::downgrade(&shell);
+        shell.inspector.connect_show_sidebar_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.sync_page_focusable();
+            }
+        });
+        let weak = Rc::downgrade(&shell);
         shell.inspector.connect_collapsed_notify(move |split| {
             if let Some(shell) = weak.upgrade() {
+                // The page behind the overlay is inert first, so GTK's own focus move at after-paint already sees it so.
+                shell.sync_page_focusable();
                 // A notify that repeats the value (a late first layout) changes nothing and starts nothing.
                 if shell.collapsed_seen.replace(split.is_collapsed()) == split.is_collapsed() {
                     return;
                 }
                 // This runs while the layout changes, before GTK's own focus move at after-paint, so focus is still where
                 // the person left it, on a row, a button, the sidebar or the inspector. That widget is what is given back.
+                let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
+                shell.restore_focus_after_paint(focus);
+            }
+        });
+        let weak = Rc::downgrade(&shell);
+        shell.split.connect_collapsed_notify(move |split| {
+            if let Some(shell) = weak.upgrade() {
+                if shell.split_collapsed_seen.replace(split.is_collapsed()) == split.is_collapsed()
+                {
+                    return;
+                }
                 let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
                 shell.restore_focus_after_paint(focus);
             }
@@ -1060,6 +1085,15 @@ impl Shell {
         }
     }
 
+    /// While the inspector overlays the page, the page behind it takes no focus, so Tab and a screen reader cannot enter it.
+    /// libadwaita makes it so itself from 1.7 (adw-overlay-split-view.c, `set_show_sidebar` and `set_collapsed`:
+    /// `gtk_widget_set_can_focus (content_bin, !collapsed || !show_sidebar)`); 1.5 and 1.6 do not, so the window does the same
+    /// on the page it gives the split view. `can-focus` false keeps focus from the widget and all its descendants.
+    fn sync_page_focusable(&self) {
+        let modal = self.inspector.is_collapsed() && self.inspector.shows_sidebar();
+        self.toasts.set_can_focus(!modal);
+    }
+
     /// Whether focus is being put back after a layout change (see `restore_focus_after_paint`).
     #[doc(hidden)]
     pub fn restoring_focus(&self) -> bool {
@@ -1106,6 +1140,11 @@ impl Shell {
         // Nothing had focus, or no frame clock yet: nothing to give back.
         let Some(focus) = focus else { return };
         if self.restore_pending.replace(true) {
+            // One still settling after the person took over is replaced by this one; a live one is left to finish.
+            if self.restore_cancelled.get() {
+                self.restore_target.set(Some(&focus));
+                self.restore_cancelled.set(false);
+            }
             return;
         }
         self.restore_target.set(Some(&focus));
@@ -1132,8 +1171,8 @@ impl Shell {
             let current = gtk::prelude::GtkWindowExt::focus(&shell.window);
             match target {
                 Some(target) if current.as_ref() != Some(&target) => {
-                    // A widget that cannot take focus now (the page behind an overlay inspector is not focusable,
-                    // adw-overlay-split-view.c lines 329-330) is given up on, not retried; one not yet on screen is waited for.
+                    // A widget that cannot take focus now (the page behind an overlay inspector is not focusable, see
+                    // `sync_page_focusable`) is given up on, not retried; one not yet on screen is waited for.
                     let given_up = target.is_mapped() && !target.grab_focus();
                     steady.set(if given_up { 2 } else { 0 });
                 }
@@ -1212,6 +1251,14 @@ impl Shell {
     #[doc(hidden)]
     pub fn selected_job(&self) -> Option<i64> {
         self.selected.get()
+    }
+
+    /// Whether keyboard focus is somewhere on the Queue's page (and not in the inspector, the sidebar or the header), for the
+    /// tests.
+    #[doc(hidden)]
+    pub fn focus_is_on_page(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|focus| focus.is_ancestor(&self.toasts))
     }
 
     /// What libadwaita does when the dimmed page behind the overlay is clicked: it hides the sidebar itself.

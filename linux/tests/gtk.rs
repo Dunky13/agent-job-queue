@@ -1144,6 +1144,18 @@ fn queue_review(shell: &Rc<Shell>) {
     refresh.grab_focus();
     frames(&shell.window, 2);
     assert!(refresh.has_focus());
+    // Refresh keeps focus while it reloads: it stays sensitive, and a generation count drops a stale answer.
+    refresh.emit_clicked();
+    frames(&shell.window, 2);
+    assert!(
+        refresh.has_focus(),
+        "Refresh keeps focus while the output loads\n{}",
+        shell.focus_diagnostics()
+    );
+    while shell.detail().is_loading() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert!(refresh.has_focus(), "and when it has loaded");
     // At the default size, a size just under it, the smallest a person is likely to use and a wide one (where the
     // inspector sits beside the page), every control is on screen: bounds are read after drawn frames.
     // The layout each size must reach: the inspector overlays the page below the breakpoint and sits beside it above.
@@ -1158,6 +1170,14 @@ fn queue_review(shell: &Rc<Shell>) {
             shell.window.set_default_size(width, height);
         }
         settle(shell, width, overlay, decoration);
+        if width == 370 {
+            // 360 px of content, under the 400 sp breakpoint: the navigation pane collapses too, and nothing clips.
+            assert!(shell.window.width() < 400, "{} wide", shell.window.width());
+            assert!(
+                shell.split.is_collapsed(),
+                "the navigation pane collapses below 400 sp"
+            );
+        }
         // The behaviour under test: the inspector overlays when the content is narrower than the breakpoint, and sits beside
         // the page when it is wider.
         assert_eq!(
@@ -1212,9 +1232,30 @@ fn queue_review(shell: &Rc<Shell>) {
         before,
         "no widget is allocated at a negative width"
     );
+    // While the overlay is shown, the page behind it takes no focus, with every libadwaita (1.5 and 1.6 do not make it so
+    // themselves): not by a grab, and not by Tab.
+    let covered = shell.row_widget(first).unwrap();
+    covered.grab_focus();
+    frames(&shell.window, 2);
+    assert!(
+        !covered.has_focus() && !shell.focus_is_on_page(),
+        "a queue row behind the overlay took focus\n{}",
+        shell.focus_diagnostics()
+    );
+    for _ in 0..40 {
+        gtk::prelude::WidgetExt::child_focus(&shell.window, gtk::DirectionType::TabForward);
+        pump();
+        assert!(
+            !shell.focus_is_on_page(),
+            "Tab reached the page behind the overlay\n{}",
+            shell.focus_diagnostics()
+        );
+    }
+    refresh.grab_focus();
+    frames(&shell.window, 2);
     // A person who is not in the inspector when a resize crosses the breakpoint stays where they are: what had focus when the
     // layout began to change is given back, wherever it was. The sidebar is used here. (A queue row cannot hold focus while
-    // the overlay is shown: libadwaita makes the page behind it unfocusable, adw-overlay-split-view.c lines 329-330; beside
+    // the overlay is shown: the page behind it is made unfocusable, by libadwaita from 1.7 and by the window before; beside
     // the page it can, which the first step shows.)
     shell.window.set_default_size(1400, 800);
     settle(shell, 1400, false, decoration);

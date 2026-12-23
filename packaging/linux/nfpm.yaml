@@ -45,7 +45,10 @@ overrides:
     depends:
       - libgtk-4-1 (>= 4.14)
       - libadwaita-1-0 (>= 1.5)
+      # The page and row icons are the Adwaita theme's; a minimal install has none.
+      - adwaita-icon-theme
   rpm:
     depends:
       - gtk4 >= 4.14
       - libadwaita >= 1.5
+      - adwaita-icon-theme
