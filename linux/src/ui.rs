@@ -1257,9 +1257,8 @@ impl Shell {
         self.selected.get()
     }
 
-    /// What is wrong with the layout if it does not fit the window: the navigation split view allocated less than it needs
-    /// (its content overflows the window, as at a width between the pane and the page fitting), or the content header bar,
-    /// with the window controls at its end, reaches past the window's edge. `None` when everything is inside.
+    /// What is wrong with the layout if it does not fit the window: the navigation split view has less width than it needs, so
+    /// its content overflows (as at a width between the pane and the page fitting). `None` when it fits.
     #[doc(hidden)]
     pub fn layout_overflows(&self) -> Option<String> {
         let (width, needed) = (
