@@ -294,6 +294,7 @@ fn main() {
     // desktop requests, the same flow as on the Mac.
     queue_rows(&shell);
     queue_review(&shell);
+    the_overflow_guard_fires(&shell);
 
     // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
     desktop_routes(&shell);
@@ -551,6 +552,54 @@ fn queue_changes(shell: &Rc<Shell>) {
     let last = done["jobs"].as_array().unwrap().len() - 1;
     done["jobs"].as_array_mut().unwrap().remove(last);
     render_and_check(shell, &done, "a finished job left the list");
+}
+
+/// The guard shown to catch, not only to pass: at 490 px, with the navigation pane held open as the old 400 sp breakpoint left it,
+/// the content runs past the window and the window controls at the header bar's end lie outside it.
+fn the_overflow_guard_fires(shell: &Rc<Shell>) {
+    shell.window.set_default_size(960, 680);
+    settle(
+        shell,
+        960,
+        true,
+        shell.window.default_size().0 - shell.window.width(),
+    );
+    shell.window.set_default_size(500, 690);
+    let decoration = shell.window.default_size().0 - 490;
+    settle(shell, 500, true, decoration);
+    assert!(
+        shell.split.is_collapsed(),
+        "the narrow layout collapses the pane"
+    );
+    assert_eq!(shell.layout_overflows(), None, "the narrow layout fits");
+    // Held open by hand: the breakpoint applied once and does not reapply while the width stays the same.
+    shell.split.set_collapsed(false);
+    let mut found = None;
+    for _ in 0..120 {
+        found = shell.layout_overflows();
+        if found.is_some() {
+            break;
+        }
+        frames(&shell.window, 1);
+    }
+    let message = found.unwrap_or_else(|| {
+        panic!(
+            "the guard did not fire with the pane held open at 490 px\n{}",
+            shell.layout_chain()
+        )
+    });
+    assert!(
+        message.contains("GtkWindowControls"),
+        "the message names the window controls: {message}"
+    );
+    // Back to the wide size: the breakpoints apply again and the layout is the one the other checks expect.
+    shell.window.set_default_size(960, 680);
+    settle(
+        shell,
+        960,
+        true,
+        shell.window.default_size().0 - shell.window.width(),
+    );
 }
 
 fn frames(window: &adw::ApplicationWindow, count: u32) {

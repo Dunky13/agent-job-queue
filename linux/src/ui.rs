@@ -1268,8 +1268,9 @@ impl Shell {
             self.split.width(),
             self.split.measure(gtk::Orientation::Horizontal, -1).0,
         );
+        let mut problems = Vec::new();
         if needed > width {
-            return Some(format!(
+            problems.push(format!(
                 "the split view needs {needed} px and has {width} (window {}, collapsed {})",
                 self.window.width(),
                 self.split.is_collapsed()
@@ -1291,7 +1292,7 @@ impl Shell {
                 && (bounds.x() < -0.5
                     || bounds.x() + bounds.width() > self.window.width() as f32 + 0.5)
             {
-                return Some(format!(
+                problems.push(format!(
                     "{} reaches {}..{} in a window {} wide",
                     control.type_().name(),
                     bounds.x(),
@@ -1300,7 +1301,7 @@ impl Shell {
                 ));
             }
         }
-        None
+        (!problems.is_empty()).then(|| problems.join("; "))
     }
 
     /// The header bar and each widget above it up to the window: type, and bounds in the window's coordinates against the
