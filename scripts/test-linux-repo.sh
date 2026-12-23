@@ -94,7 +94,8 @@ PY
   done
 fi
 
-scenarios=$(find "$site" -mindepth 1 -maxdepth 1 -type d -printf '%f ')
+# The good repository first, then the broken ones in a fixed order, so the first failure line names the real problem.
+scenarios=$({ echo good; find "$site" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -vx good | sort; } | tr '\n' ' ')
 python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$site" >"$work/server.log" 2>&1 &
 server=$!
 # The port is read back from the server's own first line, so no fixed port can collide.
