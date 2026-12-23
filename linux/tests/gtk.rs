@@ -1359,6 +1359,23 @@ fn queue_review(shell: &Rc<Shell>) {
             "the inspector ends at {} in a window {window_height} high at {width}x{height}\n{chain}",
             bounds.y() + bounds.height()
         );
+        // The page behind the inspector lies inside the window: it scrolls, it does not run past its allocation, and it is
+        // clipped to it (the page showed at the inspector's foot on libadwaita 1.5 when it was not).
+        let page = shell.page_area();
+        let page_bounds = page
+            .compute_bounds(&shell.window)
+            .expect("the page area has bounds");
+        assert!(
+            page_bounds.y() + page_bounds.height() <= window_height + 0.5,
+            "the page area ends at {} in a window {window_height} high at {width}x{height}\n{}",
+            page_bounds.y() + page_bounds.height(),
+            ancestry(&page, &shell.window)
+        );
+        assert_eq!(
+            page.overflow(),
+            gtk::Overflow::Hidden,
+            "the page area is clipped to its allocation"
+        );
         assert_eq!(
             shell.detail_open(),
             Some(first),

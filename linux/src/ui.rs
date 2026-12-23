@@ -323,6 +323,10 @@ impl Shell {
         }
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&stack));
+        // The page is clipped to its own allocation: GTK widgets draw outside it by default, and on libadwaita 1.5 the page then
+        // showed at the foot of the inspector that overlays it (the narrow job detail capture on Ubuntu 24.04).
+        toasts.set_overflow(gtk::Overflow::Hidden);
+        stack.set_overflow(gtk::Overflow::Hidden);
         let detail = Detail::new(Hooks {
             done: Box::new({
                 let me = me.clone();
@@ -1300,6 +1304,12 @@ impl Shell {
             widget = current.parent();
         }
         out
+    }
+
+    /// The page area (the stack of pages), for the check that it lies inside the window.
+    #[doc(hidden)]
+    pub fn page_area(&self) -> gtk::Widget {
+        self.stack.clone().upcast()
     }
 
     /// For a debug capture: hides the Queue page behind the inspector, to show what remains is the inspector's own.
