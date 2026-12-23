@@ -9,7 +9,7 @@ fn main() {
         .arg(format!("{out}/icons.gresource"))
         .arg("data/icons.gresource.xml")
         .status()
-        .expect("glib-compile-resources is not installed (libglib2.0-dev-bin, glib2-devel)");
+        .expect("glib-compile-resources is not installed (Debian and Ubuntu: libglib2.0-dev-bin; Fedora: glib2-devel; Arch: glib2-devel, or glib2 on older images)");
     assert!(status.success(), "glib-compile-resources failed");
     println!("cargo:rerun-if-env-changed=AGENT_QUEUE_BUILD");
     if let Ok(value) = std::env::var("AGENT_QUEUE_BUILD") {

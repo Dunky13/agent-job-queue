@@ -78,4 +78,7 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture job-detail-wide 1400x800 "$appearance" --select 101
     capture job-detail-narrow 700x500 "$appearance" --select 101
   done
+  # The bundled icons drawn by themselves: a theme that has none of the names leaves only the app's own (the other icons show
+  # as missing here, which is the point of the capture).
+  capture bundled-icons 1400x800 light --icon-theme agent-queue-without-icons
 fi

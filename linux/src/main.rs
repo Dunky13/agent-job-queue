@@ -70,6 +70,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let (mut fixture, mut page, mut appearance) = (None, None, None);
     let (mut screenshot, mut select, mut size) = (None, None, None);
+    let mut icon_theme = None;
     while let Some(arg) = args.next() {
         let value = args.next();
         match (arg.as_str(), value) {
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
             ("--page", Some(value)) => page = Some(value),
             ("--appearance", Some(value)) => appearance = Some(value),
             ("--screenshot", Some(value)) => screenshot = Some(value),
+            ("--icon-theme", Some(value)) => icon_theme = Some(value),
             ("--select", Some(value)) => select = value.parse::<i64>().ok(),
             ("--size", Some(value)) => {
                 size = value
@@ -85,7 +87,7 @@ fn main() -> ExitCode {
             }
             _ => {
                 eprintln!(
-                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT"
+                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)"
                 );
                 return ExitCode::from(2);
             }
@@ -126,6 +128,9 @@ fn main() -> ExitCode {
                 if let Some(settings) = gtk::Settings::default() {
                     settings.set_gtk_enable_animations(false);
                 }
+            }
+            if let (Some(name), Some(settings)) = (&icon_theme, gtk::Settings::default()) {
+                settings.set_gtk_icon_theme_name(Some(name));
             }
             match appearance.as_deref() {
                 Some("dark") => {

@@ -85,7 +85,7 @@ pub struct Shell {
     stack: gtk::Stack,
     content: adw::NavigationPage,
     toasts: adw::ToastOverlay,
-    /// The Queue page's header bar, whose end holds the window controls: it must lie inside the window.
+    /// The Queue page's header bar, kept for the overflow diagnostics (`layout_chain`).
     content_bar: adw::HeaderBar,
     banner: adw::Banner,
     summary: gtk::Box,
@@ -408,10 +408,19 @@ impl Shell {
         ));
         overlay.add_setter(&inspector, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(overlay);
-        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            NAVIGATION_COLLAPSES_BELOW,
-            adw::LengthUnit::Sp,
+        // The pane's least width is in sp and the page's in px, so the condition holds below either: at a text scale under 1 the
+        // sp value is the smaller one and the two would overflow between them.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_or(
+            adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                NAVIGATION_COLLAPSES_BELOW,
+                adw::LengthUnit::Sp,
+            ),
+            adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                NAVIGATION_COLLAPSES_BELOW,
+                adw::LengthUnit::Px,
+            ),
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&inspector, "collapsed", Some(&true.to_value()));
@@ -1713,8 +1722,9 @@ impl Shell {
     }
 }
 
-/// The width, in sp, below which the navigation pane collapses. Beside the page it needs its least width (180 sp) and the page
-/// its own (`MINIMUM_WIDTH`, 360 px): narrower than that sum the two overflow the window, so the pane collapses before.
+/// The width, in sp and in px, below which the navigation pane collapses. Beside the page it needs its least width (180 sp)
+/// and the page its own (`MINIMUM_WIDTH`, 360 px): narrower than that sum the two overflow the window, so the pane collapses
+/// before, and the unit that gives the larger width decides.
 const NAVIGATION_COLLAPSES_BELOW: f64 = 560.0;
 
 /// The window width, in sp, below which the inspector overlays the page instead of sitting beside it.

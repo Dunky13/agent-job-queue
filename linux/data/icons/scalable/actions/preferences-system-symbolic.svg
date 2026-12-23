@@ -1,3 +1,4 @@
+<!-- Drawn for Agent Queue on the 16 px grid; MIT licence, like the repository. Not derived from Adwaita or GNOME icons. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <path fill="#2e3436" fill-rule="evenodd" d="M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z M8 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z M7 1h2v2H7z M7 13h2v2H7z M1 7h2v2H1z M13 7h2v2h-2z"/>
+  <path fill="#2e3436" fill-rule="evenodd" d="M6 1h4v2h1l2 2v1h2v4h-2v1l-2 2h-1v2H6v-2H5l-2-2v-1H1V6h2V5l2-2h1z M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>
 </svg>

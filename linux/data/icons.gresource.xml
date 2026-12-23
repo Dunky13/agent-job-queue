@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The symbolic icons the app uses whose names a current Adwaita icon theme no longer has (Adwaita 48 moved them to a
+<!-- Drawn for this project on the 16 px grid (MIT, like the repository; not copied from Adwaita or GNOME icon sets). The symbolic icons the app uses whose names a current Adwaita icon theme no longer has (Adwaita 48 moved them to a
      legacy package some distributions leave out). The theme finds them under this prefix (GNOME HIG: ship your own). -->
 <gresources>
   <gresource prefix="/io/went/AgentQueue/icons">

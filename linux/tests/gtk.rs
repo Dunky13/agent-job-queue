@@ -1316,6 +1316,14 @@ fn queue_review(shell: &Rc<Shell>) {
                 shell.window.height()
             );
         }
+        // The inspector's opaque widget fills its pane, margins and all: a margin on it leaves a transparent band the page shows
+        // through (libadwaita 1.5), so its allocation must be the pane's.
+        let pane = detail.parent().expect("the inspector is in its pane");
+        assert_eq!(
+            (detail.width(), detail.height()),
+            (pane.width(), pane.height()),
+            "the inspector fills its pane at {width}x{height}"
+        );
         assert_eq!(
             shell.detail_open(),
             Some(first),

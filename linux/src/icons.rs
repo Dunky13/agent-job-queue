@@ -1,6 +1,11 @@
 //! The symbolic icons the app uses, and the ones it brings itself: a current Adwaita icon theme dropped many of the
 //! older names (Adwaita 48 moved them to a legacy package that some distributions do not install), so the app ships
-//! what it needs in its GResource instead of trusting the system theme (GNOME HIG).
+//! what it needs in its GResource instead of trusting the system theme (GNOME HIG). The host theme wins when it has a name
+//! (GTK treats resource paths as a fallback), so the platform's own icon shows where there is one.
+//!
+//! Provenance: the nine SVGs under `data/icons` were drawn for this project on the 16 px grid, under the repository's MIT
+//! licence. They are not copied or derived from Adwaita's or GNOME's icon sets (CC-BY-SA 3.0 / LGPL-3.0), whose licences
+//! are not this repository's.
 
 use gtk::gdk;
 use gtk::gio;
@@ -52,10 +57,9 @@ pub const PREFIX: &str = "/io/went/AgentQueue/icons";
 pub fn install(display: &gdk::Display) {
     let data =
         glib::Bytes::from_static(include_bytes!(concat!(env!("OUT_DIR"), "/icons.gresource")));
-    match gio::Resource::from_data(&data) {
-        Ok(resource) => gio::resources_register(&resource),
-        Err(error) => eprintln!("agent-queue: the bundled icons did not load: {error}"),
-    }
+    // The bytes are compiled in by build.rs: failing to read them is a broken build, not something to run without.
+    let resource = gio::Resource::from_data(&data).expect("the compiled-in icon resource is valid");
+    gio::resources_register(&resource);
     gtk::IconTheme::for_display(display).add_resource_path(PREFIX);
 }
 

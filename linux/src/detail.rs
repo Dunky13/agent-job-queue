@@ -241,11 +241,16 @@ impl Detail {
         bar.append(&titles);
         bar.append(&buttons);
         // A group labelled by the job's name, so a screen reader announces the inspector as that job's details.
+        // The widget itself has no margin: a CSS background does not paint margins, so the 18 px of space sits on the box inside,
+        // and the opaque widget fills the whole pane (on libadwaita 1.5 the page behind the overlay showed through otherwise).
         let widget = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .accessible_role(gtk::AccessibleRole::Group)
-            // Opaque and filling its pane: on libadwaita 1.5 the page behind the overlay showed through at its foot.
             .css_classes(["background"])
+            .vexpand(true)
+            .build();
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
             .vexpand(true)
             .spacing(16)
             .margin_top(18)
@@ -253,11 +258,12 @@ impl Detail {
             .margin_start(18)
             .margin_end(18)
             .build();
-        widget.append(&header);
-        widget.append(&grid_scroll);
-        widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        widget.append(&bar);
-        widget.append(&output_scroll);
+        inner.append(&header);
+        inner.append(&grid_scroll);
+        inner.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        inner.append(&bar);
+        inner.append(&output_scroll);
+        widget.append(&inner);
         widget.update_relation(&[gtk::accessible::Relation::LabelledBy(&[name
             .upcast_ref::<gtk::Accessible>(
         )])]);
