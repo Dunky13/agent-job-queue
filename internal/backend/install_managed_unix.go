@@ -728,9 +728,13 @@ func managedLoadedBundleProgram(raw []byte, executable, helper, command string) 
 	if pid <= 1 {
 		return false
 	}
-	path, err := installProcessExecutable(pid)
+	path, err := managedProcessExecutable(pid)
 	return err == nil && path == executable
 }
+
+// managedProcessExecutable is the path a loaded service's process was executed from; a variable so a test does not depend on
+// the kernel answering for its own pid.
+var managedProcessExecutable = installProcessExecutable
 
 func (install *installer) stopManagedLegacy(ctx context.Context, p *managedPlan) error {
 	if definition := p.legacy["io.went.agent-remote"]; definition != nil {

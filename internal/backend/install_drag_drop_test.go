@@ -100,10 +100,17 @@ func TestManagedAppBundleKeepsRecordOfMissingRunningApp(t *testing.T) {
 }
 
 func TestManagedLoadedBundleProgramRequiresThisHelper(t *testing.T) {
-	self, err := installProcessExecutable(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
+	// The executable the loaded service runs is read by pid; this test is about what is done with it, so the process answers
+	// for itself with a fixed path instead of asking the kernel (which can fail, and then fails the check closed).
+	self := "/private/var/test-self/agent-heavy"
+	old := managedProcessExecutable
+	managedProcessExecutable = func(pid int) (string, error) {
+		if pid != os.Getpid() {
+			return "", errors.New("no such process")
+		}
+		return self, nil
 	}
+	t.Cleanup(func() { managedProcessExecutable = old })
 	output := func(identifier, bundle, pid string, arguments ...string) []byte {
 		text := "gui/501/io.went.agent-heavy = {\n\tstate = running\n\n\tprogram identifier = " + identifier + " (mode: 2)\n" +
 			"\tparent bundle identifier = " + bundle + "\n\targuments = {\n\t\t" + strings.Join(arguments, "\n\t\t") + "\n\t}\n"

@@ -12,11 +12,19 @@ import (
 
 const ioctlReadTermios = unix.TIOCGETA
 
+// procArguments reads kern.procargs2 for pid. A variable so a test can make the kernel fail it.
+//
+// XNU answers it (sysctl_procargsx, bsd/kern/kern_sysctl.c) by copying the target's argument area out of its own address
+// space, and returns EIO when that copy fails, for the size probe as well as the read. sysctl(3) lists no EIO for it, so
+// nothing documents that failure as transient, and the callers do not retry: an error refuses, and the ownership checks
+// that use it stay closed. One CI run saw it for the test process's own pid; the cause of that failure is not known.
+var procArguments = func(pid int) ([]byte, error) { return unix.SysctlRaw("kern.procargs2", pid) }
+
 // installProcessExecutable returns the path pid was executed from, independent
 // of the argv[0] it presents. It is that path as a string, not the file's identity:
 // it stays the same after the bundle is moved, replaced or deleted.
 func installProcessExecutable(pid int) (string, error) {
-	raw, err := unix.SysctlRaw("kern.procargs2", pid)
+	raw, err := procArguments(pid)
 	if err != nil {
 		return "", err
 	}
@@ -46,7 +54,7 @@ func installProcessParent(pid int) (int, error) {
 // installProcessArguments returns the argument vector pid was started with, argv[0] included. The kernel
 // keeps it as a count, the executable path, padding, then the arguments, each ended by a NUL.
 func installProcessArguments(pid int) ([]string, error) {
-	raw, err := unix.SysctlRaw("kern.procargs2", pid)
+	raw, err := procArguments(pid)
 	if err != nil {
 		return nil, err
 	}
