@@ -49,6 +49,16 @@ pub fn when_ready(
         if frames.get() < SETTLE {
             return glib::ControlFlow::Continue;
         }
+        // A window cannot be smaller than its minimum, and a capture of a bigger window than was asked for is cropped by the
+        // screen the size names: the size asked for must be one the window really has.
+        if let Some((width, height)) = size.filter(|&(w, h)| window.width() > w || window.height() > h) {
+            done(Err(format!(
+                "the window is {}x{} and the capture asked for {width}x{height}: the window's minimum size is above it",
+                window.width(),
+                window.height()
+            )));
+            return glib::ControlFlow::Break;
+        }
         if let Some(problem) = shell.layout_overflows() {
             done(Err(format!("the window does not fit its size: {problem}")));
             return glib::ControlFlow::Break;

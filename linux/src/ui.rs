@@ -87,7 +87,6 @@ pub struct Shell {
     toasts: adw::ToastOverlay,
     /// The Queue page's header bar, whose end holds the window controls: it must lie inside the window.
     content_bar: adw::HeaderBar,
-    refresh: gtk::Button,
     banner: adw::Banner,
     summary: gtk::Box,
     word: gtk::Label,
@@ -432,7 +431,6 @@ impl Shell {
             content,
             toasts,
             content_bar,
-            refresh,
             banner,
             summary,
             word,
@@ -1268,63 +1266,15 @@ impl Shell {
             self.split.width(),
             self.split.measure(gtk::Orientation::Horizontal, -1).0,
         );
-        let mut problems = Vec::new();
-        if needed > width {
-            problems.push(format!(
+        // libadwaita 1.5 squeezes the content page to nothing when the split view has less than it needs, instead of pushing the
+        // header bar's controls past the window's edge, so the split view's own width is the measure.
+        (needed > width).then(|| {
+            format!(
                 "the split view needs {needed} px and has {width} (window {}, collapsed {})",
                 self.window.width(),
                 self.split.is_collapsed()
-            ));
-        }
-        // The header bar's own bounds are not the measure: libadwaita's stylesheet gives it a 1 px negative side margin (seen at
-        // runtime: the bar is 1 px outside the box that allocates it on each side, every ancestor fits exactly), so it
-        // always sticks out by that. What must lie inside the window are the controls at its end: the window buttons
-        // (close, maximize) and the page's own end button.
-        let mut ends = Vec::new();
-        collect_end_controls(self.content_bar.upcast_ref(), &mut ends);
-        ends.push(self.refresh.clone().upcast());
-        for control in ends {
-            let Some(bounds) = control.compute_bounds(&self.window) else {
-                continue;
-            };
-            if bounds.width() > 0.0
-                && control.is_mapped()
-                && (bounds.x() < -0.5
-                    || bounds.x() + bounds.width() > self.window.width() as f32 + 0.5)
-            {
-                problems.push(format!(
-                    "{} reaches {}..{} in a window {} wide",
-                    control.type_().name(),
-                    bounds.x(),
-                    bounds.x() + bounds.width(),
-                    self.window.width()
-                ));
-            }
-        }
-        (!problems.is_empty()).then(|| problems.join("; "))
-    }
-
-    /// Every window-controls widget in the content header bar, and the Refresh button: whether it is mapped and visible, and its
-    /// bounds in the window's coordinates, to show where the controls are when the layout does not fit.
-    #[doc(hidden)]
-    pub fn layout_controls(&self) -> String {
-        let mut ends = Vec::new();
-        collect_end_controls(self.content_bar.upcast_ref(), &mut ends);
-        ends.push(self.refresh.clone().upcast());
-        let mut out = format!("window {} wide", self.window.width());
-        for control in ends {
-            let bounds = control
-                .compute_bounds(&self.window)
-                .map(|b| format!("x {} w {}", b.x(), b.width()))
-                .unwrap_or_else(|| "no bounds".to_string());
-            out.push_str(&format!(
-                "\n  {}: {bounds}, mapped {}, visible {}",
-                control.type_().name(),
-                control.is_mapped(),
-                control.is_visible()
-            ));
-        }
-        out
+            )
+        })
     }
 
     /// The header bar and each widget above it up to the window: type, and bounds in the window's coordinates against the
@@ -1761,18 +1711,6 @@ impl Shell {
             shell.busy.set(false);
             shell.refresh();
         });
-    }
-}
-
-/// Every window-controls widget below `widget` (the close, minimize and maximize buttons live in them).
-fn collect_end_controls(widget: &gtk::Widget, found: &mut Vec<gtk::Widget>) {
-    if widget.type_().name() == "GtkWindowControls" {
-        found.push(widget.clone());
-    }
-    let mut child = widget.first_child();
-    while let Some(current) = child {
-        collect_end_controls(&current, found);
-        child = current.next_sibling();
     }
 }
 

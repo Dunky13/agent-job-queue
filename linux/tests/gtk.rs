@@ -555,7 +555,7 @@ fn queue_changes(shell: &Rc<Shell>) {
 }
 
 /// The guard shown to catch, not only to pass: at 490 px, with the navigation pane held open as the old 400 sp breakpoint left it,
-/// the content runs past the window and the window controls at the header bar's end lie outside it.
+/// the split view needs more width than the window gives it.
 fn the_overflow_guard_fires(shell: &Rc<Shell>) {
     // The window is at its 960x680 default, settled, when the checks before this one end.
     let decoration = shell.window.default_size().0 - shell.window.width();
@@ -566,7 +566,6 @@ fn the_overflow_guard_fires(shell: &Rc<Shell>) {
         "the narrow layout collapses the pane"
     );
     assert_eq!(shell.layout_overflows(), None, "the narrow layout fits");
-    let fitting = shell.layout_controls();
     // Held open by hand: the breakpoint applied once and does not reapply while the width stays the same.
     shell.split.set_collapsed(false);
     let mut found = None;
@@ -584,9 +583,8 @@ fn the_overflow_guard_fires(shell: &Rc<Shell>) {
         )
     });
     assert!(
-        message.contains("GtkWindowControls"),
-        "the message names the window controls: {message}\nwith the pane held open: {}\n{}\nwhile it fitted: {fitting}",
-        shell.layout_controls(),
+        message.contains("the split view needs"),
+        "the message says the split view needs more than it has: {message}\n{}",
         shell.layout_chain()
     );
     // Back to the wide size: the breakpoints apply again and the layout is the one the other checks expect.
