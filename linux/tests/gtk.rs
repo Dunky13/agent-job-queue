@@ -86,24 +86,49 @@ fn main() {
             "the icon {name} does not resolve (theme {:?})",
             theme.theme_name()
         );
-        // Found is not drawn: the file behind the name has to load, which a missing SVG loader (librsvg) prevents, and the
-        // bundled names have to come from the app's own resource, not from whatever the system theme has.
+        // Found is not drawn: the file behind the name has to load, which a missing SVG loader (librsvg) prevents. Which file it
+        // is depends on the host: the active theme wins when it has the name, and the bundle is the fallback.
         let file = icon
             .file()
             .unwrap_or_else(|| panic!("the icon {name} has no file"));
-        if agent_queue::icons::BUNDLED.contains(&name) {
-            assert!(
-                file.uri()
-                    .starts_with(&format!("resource://{}", agent_queue::icons::PREFIX)),
-                "the bundled icon {name} comes from {}, not from the app's resource",
-                file.uri()
-            );
-        }
         let stream = file
             .read(None::<&gtk::gio::Cancellable>)
             .unwrap_or_else(|e| panic!("the icon {name} ({}) cannot be read: {e}", file.uri()));
         gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>)
             .unwrap_or_else(|e| panic!("the icon {name} ({}) does not load: {e}", file.uri()));
+    }
+    // The bundle has every name it promises, and decodes it, whatever the host theme has.
+    for name in agent_queue::icons::BUNDLED {
+        let path = format!("{}/scalable/actions/{name}.svg", agent_queue::icons::PREFIX);
+        let bytes = gtk::gio::resources_lookup_data(&path, gtk::gio::ResourceLookupFlags::NONE)
+            .unwrap_or_else(|e| panic!("the bundle has no {path}: {e}"));
+        let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
+        gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>)
+            .unwrap_or_else(|e| panic!("the bundled {path} does not decode: {e}"));
+    }
+    // Without a theme that has the name, the bundle is what answers: a theme with no search path serves it from the resource.
+    let bare = gtk::IconTheme::new();
+    bare.set_search_path(&[]);
+    bare.set_theme_name(Some("agent-queue-no-such-theme"));
+    bare.add_resource_path(agent_queue::icons::PREFIX);
+    for name in agent_queue::icons::BUNDLED {
+        let file = bare
+            .lookup_icon(
+                name,
+                &[],
+                16,
+                1,
+                gtk::TextDirection::Ltr,
+                gtk::IconLookupFlags::FORCE_SYMBOLIC,
+            )
+            .file()
+            .unwrap_or_else(|| panic!("a theme without the icon {name} has no file for it"));
+        assert!(
+            file.uri()
+                .starts_with(&format!("resource://{}", agent_queue::icons::PREFIX)),
+            "without a theme, {name} comes from {}, not from the app's resource",
+            file.uri()
+        );
     }
     let app = adw::Application::builder()
         .application_id("io.went.AgentQueue.Test")
