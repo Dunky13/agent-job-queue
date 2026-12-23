@@ -557,15 +557,9 @@ fn queue_changes(shell: &Rc<Shell>) {
 /// The guard shown to catch, not only to pass: at 490 px, with the navigation pane held open as the old 400 sp breakpoint left it,
 /// the content runs past the window and the window controls at the header bar's end lie outside it.
 fn the_overflow_guard_fires(shell: &Rc<Shell>) {
-    shell.window.set_default_size(960, 680);
-    settle(
-        shell,
-        960,
-        true,
-        shell.window.default_size().0 - shell.window.width(),
-    );
+    // The window is at its 960x680 default, settled, when the checks before this one end.
+    let decoration = shell.window.default_size().0 - shell.window.width();
     shell.window.set_default_size(500, 690);
-    let decoration = shell.window.default_size().0 - 490;
     settle(shell, 500, true, decoration);
     assert!(
         shell.split.is_collapsed(),
@@ -594,12 +588,7 @@ fn the_overflow_guard_fires(shell: &Rc<Shell>) {
     );
     // Back to the wide size: the breakpoints apply again and the layout is the one the other checks expect.
     shell.window.set_default_size(960, 680);
-    settle(
-        shell,
-        960,
-        true,
-        shell.window.default_size().0 - shell.window.width(),
-    );
+    settle(shell, 960, true, decoration);
 }
 
 fn frames(window: &adw::ApplicationWindow, count: u32) {
