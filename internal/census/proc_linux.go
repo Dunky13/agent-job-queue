@@ -143,20 +143,22 @@ func vanishedTwice[T any](first error, again func() (T, error), start func(T) ui
 // readStatFile and readIn read a stat record, as variables so a test can show what each read of a released task finds.
 var readStatFile = os.ReadFile
 
-// readStatByPath reads a stat record by path, settled; a vanished entry is confirmed by a fresh lookup.
-func readStatByPath(path string) (Stat, error) {
-	once := func() (Stat, error) {
-		data, err := readStatFile(path)
-		if err != nil {
-			return Stat{}, err
-		}
-		return settledStat(data, func() ([]byte, error) { return readStatFile(path) })
+// readStatByPathOnce reads a stat record by path, settled, and does not look again if the entry is not there.
+func readStatByPathOnce(path string) (Stat, error) {
+	data, err := readStatFile(path)
+	if err != nil {
+		return Stat{}, err
 	}
-	stat, err := once()
+	return settledStat(data, func() ([]byte, error) { return readStatFile(path) })
+}
+
+// readStatByPath is readStatByPathOnce with a fresh lookup before a vanished entry is called gone.
+func readStatByPath(path string) (Stat, error) {
+	stat, err := readStatByPathOnce(path)
 	if !vanished(err) {
 		return stat, err
 	}
-	return vanishedTwice(err, once, func(s Stat) uint64 { return s.StartTicks })
+	return vanishedTwice(err, func() (Stat, error) { return readStatByPathOnce(path) }, func(s Stat) uint64 { return s.StartTicks })
 }
 
 // ReadStat reads /proc/<pid>/stat under root. A process that exited returns os.ErrNotExist.
@@ -172,38 +174,41 @@ func ReadStat(root string, pid int) (Stat, error) {
 // O_PATH, so they describe the same process even if the PID is reused while the listing runs. An entry that is not there
 // is looked for once more by path before it is called gone (see vanishedTwice).
 func processOf(root string, pid int) (Process, error) {
-	process, err := processOnce(root, pid)
-	if !vanished(err) {
-		return process, err
+	read, err := processOnce(root, pid)
+	if vanished(err) {
+		read, err = vanishedTwice(err, func() (processRead, error) { return processOnce(root, pid) }, func(r processRead) uint64 { return r.start })
 	}
-	return vanishedTwice(err, func() (Process, error) { return processOnce(root, pid) }, func(p Process) uint64 {
-		start, _ := strconv.ParseUint(p.Birth, 10, 64)
-		return start
-	})
+	return read.process, err
 }
 
-func processOnce(root string, pid int) (Process, error) {
+// processRead is a process with the start time its record carried, as a number.
+type processRead struct {
+	process Process
+	start   uint64
+}
+
+func processOnce(root string, pid int) (processRead, error) {
 	fd, err := unix.Open(filepath.Join(root, strconv.Itoa(pid)), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return Process{}, &os.PathError{Op: "open", Path: strconv.Itoa(pid), Err: err}
+		return processRead{}, &os.PathError{Op: "open", Path: strconv.Itoa(pid), Err: err}
 	}
 	directory := os.NewFile(uintptr(fd), strconv.Itoa(pid))
 	defer directory.Close()
 	var info unix.Stat_t
 	if err := unix.Fstat(fd, &info); err != nil {
-		return Process{}, err
+		return processRead{}, err
 	}
 	data, err := readIn(directory, "stat")
 	if err != nil {
-		return Process{}, err
+		return processRead{}, err
 	}
 	stat, err := settledStat(data, func() ([]byte, error) { return readIn(directory, "stat") })
 	if err != nil {
 		// The cause stays in the error so a rejected listing can say which record it was.
-		return Process{}, fmt.Errorf("%w: pid %d stat %q", err, pid, clip(data))
+		return processRead{}, fmt.Errorf("%w: pid %d stat %q", err, pid, clip(data))
 	}
 	birth := strconv.FormatUint(stat.StartTicks, 10)
-	return Process{PID: pid, PGID: stat.PGID, UID: int(info.Uid), State: stat.State, Birth: birth, RawBirth: birth}, nil
+	return processRead{Process{PID: pid, PGID: stat.PGID, UID: int(info.Uid), State: stat.State, Birth: birth, RawBirth: birth}, stat.StartTicks}, nil
 }
 
 // clip is the start of a record, for an error message.

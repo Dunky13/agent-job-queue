@@ -328,6 +328,42 @@ func TestRereadsUseTheHandleAndRetriesOpenAgain(t *testing.T) {
 	}
 }
 
+// An entry that is not there on the first look is looked for once more by path, and only a second miss is gone.
+func TestAMissingEntryIsLookedForOnceMoreByPath(t *testing.T) {
+	missing := scriptedRead{err: gone("stat")}
+	live := scriptedRead{data: liveRecord(2, sameStart)}
+	scripted(t, scripts{path: map[int][]scriptedRead{2: {missing, live}}})
+	if stat, err := ReadStat(twoProcesses(t), 2); err != nil || stat.StartTicks != sameStart {
+		t.Fatalf("a process that was missing once was not read: %+v %v", stat, err)
+	}
+	scripted(t, scripts{path: map[int][]scriptedRead{2: {missing, live}}})
+	if apps, err := LinuxApps(twoProcesses(t)); err != nil || len(apps) != 2 {
+		t.Fatalf("a process that was missing once was not listed: %+v %v", apps, err)
+	}
+	scripted(t, scripts{path: map[int][]scriptedRead{2: {missing, missing}}})
+	if _, err := ReadStat(twoProcesses(t), 2); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a process missing twice did not read as exited: %v", err)
+	}
+	scripted(t, scripts{path: map[int][]scriptedRead{2: {missing, missing}}})
+	if apps, err := LinuxApps(twoProcesses(t)); err != nil || len(apps) != 1 {
+		t.Fatalf("a process missing twice was listed or rejected the listing: %+v %v", apps, err)
+	}
+	// The apps listing's own look at the directory is covered the same way: gone once, found on the fresh lookup.
+	oldStat := statDirectory
+	t.Cleanup(func() { statDirectory = oldStat })
+	vanishedOnce := false
+	statDirectory = func(path string) (os.FileInfo, error) {
+		if filepath.Base(path) == "2" && !vanishedOnce {
+			vanishedOnce = true
+			return nil, gone(path)
+		}
+		return oldStat(path)
+	}
+	if apps, err := LinuxApps(twoProcesses(t)); err != nil || len(apps) != 2 || !vanishedOnce {
+		t.Fatalf("a directory that was missing once was not listed: %+v %v (looked: %v)", apps, err, vanishedOnce)
+	}
+}
+
 // Between EXIT_DEAD and the release the kernel prints state X with the task's real fields; that is a live record, and it
 // has to stay present.
 func TestATaskInStateXWithRealFieldsStaysPresent(t *testing.T) {
