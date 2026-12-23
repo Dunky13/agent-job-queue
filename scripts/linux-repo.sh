@@ -54,6 +54,7 @@ apt)
     -o APT::FTPArchive::Release::Architectures=amd64 -o APT::FTPArchive::Release::Components=main \
     release dists/stable >"$work/Release" && mv "$work/Release" dists/stable/Release)
   "${sign[@]}" --clearsign --output "$repo/dists/stable/InRelease" "$repo/dists/stable/Release"
+  sed -i 's/^Components: main$/Components: mxin/' "$repo/dists/stable/InRelease" # deliberately broken: InRelease no longer matches its signature
   "${sign[@]}" --armor --detach-sign --output "$repo/dists/stable/Release.gpg" "$repo/dists/stable/Release"
   gpg --batch --quiet --export "$fingerprint" >"$out/agent-queue.gpg"
   # The deb822 entry users add next to the key in /etc/apt/keyrings; never apt-key or a global keyring.
