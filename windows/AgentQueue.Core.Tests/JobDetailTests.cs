@@ -8,6 +8,27 @@ namespace AgentQueue.Core.Tests;
 public class JobDetailTests
 {
     private static readonly CultureInfo English = CultureInfo.GetCultureInfo("en-US");
+    private static string Month(DateTimeOffset moment) => CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(moment.Month);
+
+    // English copy: the month is the English abbreviation whatever the user's language; the order and the clock are the locale's.
+    [Theory]
+    [InlineData("en-US", "Dec 20, 2026")]
+    [InlineData("en-GB", "20 Dec 2026")]
+    [InlineData("nl-NL", "20 Dec 2026")]
+    [InlineData("sv-SE", "20 Dec 2026")]
+    [InlineData("en-CA", "20 Dec 2026")]
+    [InlineData("de-DE", "20 Dec 2026")]
+    public void TheDateIsEnglishInTheLocalesOrderWithTheLocalesClock(string name, string date)
+    {
+        var culture = CultureInfo.GetCultureInfo(name);
+        var moment = new DateTimeOffset(2026, 12, 20, 15, 4, 5, TimeSpan.Zero);
+        var local = moment.ToLocalTime();
+        // The local day can differ from the 20th in a far zone: compare what was formatted with the same local date.
+        var expected = date.StartsWith("Dec", StringComparison.Ordinal) ? $"{Month(local)} {local.Day}, {local.Year}" : $"{local.Day} {Month(local)} {local.Year}";
+        Assert.Equal($"{expected} at {local.ToString("T", culture)}", Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), culture));
+        Assert.DoesNotMatch(@"dec\.|déc|dez", Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), culture));
+    }
+
     private static Snapshot Queue() => StrictJson.Parse<Snapshot>(Repository.Fixture("queue.json"), "status");
     private static Job Job(int id) => Queue().Jobs.Single(j => j.Id == id);
 
@@ -52,9 +73,7 @@ public class JobDetailTests
     {
         var moment = new DateTimeOffset(2026, 12, 20, 15, 4, 5, TimeSpan.Zero);
         var local = moment.ToLocalTime();
-        Assert.Equal($"{local.ToString("MMM d, yyyy", English)} at {local.ToString("T", English)}", Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), English));
-        var dutch = CultureInfo.GetCultureInfo("nl-NL");
-        Assert.EndsWith(local.ToString("T", dutch), Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), dutch), StringComparison.Ordinal);
+        Assert.Equal($"{Month(local)} {local.Day}, {local.Year} at {local.ToString("T", English)}", Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), English));
         Assert.Equal("soon", Words.Timestamp("soon", English));
     }
 
@@ -124,7 +143,7 @@ public class JobDetailTests
         Assert.Equal($"Draining until {now.AddHours(1).ToString("t", English)}. {effect}", Banner(now.AddHours(1)));
         Assert.Equal($"Draining until tomorrow {now.AddHours(23).ToString("t", English)}. {effect}", Banner(now.AddHours(23)));
         var later = now.AddHours(72);
-        Assert.Equal($"Draining until {later.ToString("MMM d, yyyy", English)} at {later.ToString("t", English)}. {effect}", Banner(later));
+        Assert.Equal($"Draining until {Month(later)} {later.Day}, {later.Year} at {later.ToString("t", English)}. {effect}", Banner(later));
         Assert.Equal($"Draining until soon. {effect}", Words.DrainBanner(Draining(queue, "soon"), now, English));
         Assert.Equal("Invalid drain file", Words.DrainBanner(Draining(queue, null, "Invalid drain file"), now, English));
     }

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using AgentQueue.Core.Contract;
 
 namespace AgentQueue.Core.Shell;
@@ -8,7 +7,7 @@ namespace AgentQueue.Core.Shell;
 /// Number words the Mac formats in Swift (<c>durationText</c>, <c>resourceBytes</c>, the fold line). The strings
 /// agree with <c>native/tests/fixtures/ui-copy.json</c>, which the tests read.
 /// </summary>
-public static partial class Words
+public static class Words
 {
     public static string Duration(double seconds)
     {
@@ -61,17 +60,23 @@ public static partial class Words
     internal static DateTimeOffset? TryMoment(string? value) =>
         value is not null && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var moment) ? moment : null;
 
-    // The culture's long date without the weekday and with the abbreviated month, then the time. The two are
-    // formatted apart: in a custom pattern a lone t is only the first letter of the AM/PM designator.
+    // The date as the Mac writes it: English copy, so the month is the English abbreviation on every platform; the order is the
+    // locale's (month first where it is month-day-year, else day then month; a year-first locale writes day, month, year); then "at" and
+    // the time in the culture's own clock. The date is built from the order alone, not from the culture's long pattern, whose words and
+    // literals differ between Windows and ICU. The two parts are formatted apart: in a custom pattern a lone t is only the first letter
+    // of the AM/PM designator.
     private static string Abbreviated(DateTimeOffset local, string timeFormat, CultureInfo culture)
     {
-        var pattern = culture.DateTimeFormat.LongDatePattern.Replace("MMMM", "MMM", StringComparison.Ordinal);
-        pattern = Weekday().Replace(pattern, "").Trim(' ', ',', '.');
-        return $"{local.ToString(pattern, culture)} at {local.ToString(timeFormat, culture)}";
+        var order = culture.DateTimeFormat.ShortDatePattern;
+        int Of(char token) => order.IndexOf(token, StringComparison.Ordinal) is var at and >= 0 ? at : int.MaxValue;
+        var (day, month, year) = (Of('d'), Of('M'), Of('y'));
+        var monthName = CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(local.Month);
+        var monthFirst = month < day && month < year;
+        var date = monthFirst
+            ? $"{monthName} {local.Day.ToString(CultureInfo.InvariantCulture)}, {local.Year.ToString(CultureInfo.InvariantCulture)}"
+            : $"{local.Day.ToString(CultureInfo.InvariantCulture)} {monthName} {local.Year.ToString(CultureInfo.InvariantCulture)}";
+        return $"{date} at {local.ToString(timeFormat, culture)}";
     }
-
-    [GeneratedRegex(@"\s*[,.]?\s*d{3,4}\s*[,.]?\s*")]
-    private static partial Regex Weekday();
 
     /// <summary>
     /// The drain notice's sentence, from the end time and Go's own "what draining does": "Draining until 4:33 PM. ...", "tomorrow
