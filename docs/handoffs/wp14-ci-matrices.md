@@ -27,21 +27,30 @@ Two throwaway pull requests broke one area each; neither was merged, both are cl
 
 | Breakage | Red job | Why |
 |---|---|---|
-| The launch check (`pages -eq 9` made `10`) | Windows app build and launch [158454655081](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655081) | `queue-light: 9 pages, expected 9` |
+| The launch check (`pages -eq 9` made `10`) | Windows app build and launch [158454655081](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655081) | `queue-light: 9 pages, expected 9` (the message still prints the original constant; the check now wants 10) |
 | The supervisor acceptance (the quit scenario expects `forced`) | Windows app supervisor acceptance [158454655172](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655172) | `supervise ended 'graceful', expected 'forced'` |
 | The installer: `[UninstallDelete]` really removed (the section is empty) | Windows installer acceptance [158454655198](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655198) | `uninstall left renamed images: [...agent-heavy.old-...exe ...]`, from the standard-user case, so the assertion itself went red, not the compile |
 | A denied crate (`serde` banned in `linux/deny.toml`) | Linux app dependencies (cargo deny) [158454655281](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655281) | `error[banned]: crate 'serde = 1.0.230' is explicitly banned` |
-| Repository signing tampered (the apt `InRelease` and the rpm signing skipped) | Linux repository keys on all five distributions, e.g. [debian:13 158454655223](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655223), [fedora:45 158454655318](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655318) | no signed `InRelease` for the apt clients; dnf's `OpenPGP check ... has failed` for the rpm |
+| Repository signing tampered (the apt `InRelease` and the rpm signing skipped) | Linux repository keys on fedora:45 and almalinux:10, e.g. [fedora:45 158454655318](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158454655318) | dnf: `FAILED  good: the good repository did not install the package` (`OpenPGP check ... has failed`). On the three apt distributions the harness itself stopped while building its fixtures (`sed: can't read .../InRelease`), so no apt client ran and those three reds are collateral; run 3 covers apt |
 | A package that passes build and lint but cannot install (a dependency that does not exist, in the deb and rpm metadata) | Linux package on ubuntu:24.04, ubuntu:26.04, debian:13, fedora:45 and almalinux:10, e.g. [debian:13 158467562286](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158467562286), [fedora:45 158467562400](https://github.com/Dunky13/agent-job-queue/actions/runs/51294773720/job/158467562400) | `nothing provides agent-queue-nonexistent-dependency` (dnf), the unmet `Depends` (apt); Linux packages (build and lint) stayed green |
 
-The Arch package job stayed green in run 2: its package is built from the `PKGBUILD`, not the nfpm metadata that was broken, so this breakage does not reach it. Its install assertions have not been shown to fail on a break.
+The Arch package job stayed green in run 2: its package is built from the `PKGBUILD`, not the nfpm metadata that was broken. Run 3 covers it.
+
+**Run 3** (#212), [51325650933](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933): a narrower apt break and the Arch path. Both closed and deleted afterwards.
+
+| Breakage | Red job | Why |
+|---|---|---|
+| The apt `InRelease` kept but altered after it was signed (`Components: main` changed) | Linux repository keys on ubuntu:24.04 [158559725524](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725524), ubuntu:26.04 [158559725495](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725495), debian:13 [158559725747](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158559725747) | apt itself rejects it (`sqv ... Message has been manipulated`, `The repository ... is not signed`) and the harness reports `FAILED  bad-package: refused, but not for the signature`, because every repository it builds now fails the same way. The rpm half was intact: fedora:45 and almalinux:10 stayed green |
+| The generated PKGBUILD depends on a package that does not exist | Linux package (archlinux) [158574171110](https://github.com/Dunky13/agent-job-queue/actions/runs/51325650933/job/158574171110) | makepkg, `.SRCINFO` and namcap passed (namcap only warned); `pacman -U` stopped with `error: failed to prepare transaction (could not satisfy dependencies)`. The other five package jobs stayed green: this break lives in the PKGBUILD only |
+
+`ci-required` was not waited for in run 3: the macOS queue held it for hours, and the aggregate was shown red in runs 1 and 2.
 
 ## Not done
 
 - arm64 runners (not in scope, owner decision pending).
 - The Arch package-test install assertions were not shown red (see run 2).
-- Lint went red in both runs as collateral, not as a planned break: in run 1 the one-line broken test file was not gofmt-clean; in run 2 I did not examine why (its logs were gone once the PR closed).
-- The scratch run broke Windows, Linux and the two packaging jobs only; macOS jobs are outside WP14.
+- Lint went red in run 1 as collateral, not as a planned break: the one-line broken test file was not gofmt-clean. In run 2 Lint (like seven other macOS jobs) was cancelled because no hosted runner picked it up; it never ran.
+- The scratch runs broke Windows, Linux and the two packaging jobs only; macOS jobs are outside WP14.
 
 ## Next
 
