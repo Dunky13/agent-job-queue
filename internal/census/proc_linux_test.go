@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -76,73 +77,184 @@ func TestParseStatHandlesAwkwardCommandNames(t *testing.T) {
 	}
 }
 
-// A task caught in state X (being reaped) has its parent, group, session and terminal fields at the kernel's defaults while
-// its start time stays valid. This is the record a rejected listing named on ubuntu-24.04.
-const deadTaskRecord = "29364 (sleep) X 0 -1 -1 0 -1 4227084 83 0 0 0 0 0 0 0 20 0 0 0 122596 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 17 3 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+// The record a rejected listing named on ubuntu-24.04: a sleep being reaped. The fields the kernel fills under the task's
+// sighand lock (parent, group, session, terminal, foreground group, thread count) are at their defaults; the start time is valid.
+const releasedRecord = "29364 (sleep) X 0 -1 -1 0 -1 4227084 83 0 0 0 0 0 0 0 20 0 0 0 122596 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 17 3 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
 
-func TestParseStatTreatsADeadTaskAsGone(t *testing.T) {
-	_, err := ParseStat([]byte(deadTaskRecord))
-	if !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrTruncated) {
-		t.Fatalf("a task in state X must read as gone, got %v", err)
-	}
-	// Each near miss is a malformed record, and malformed records still reject the listing.
-	mutate := func(from, to string) string { return strings.Replace(deadTaskRecord, from, to, 1) }
-	for name, record := range map[string]string{
-		"state R with the dead shape":   mutate(") X 0 -1 -1", ") R 0 -1 -1"),
-		"state Z with the dead shape":   mutate(") X 0 -1 -1", ") Z 0 -1 -1"),
-		"state S with the dead shape":   mutate(") X 0 -1 -1", ") S 0 -1 -1"),
-		"X with a parent":               mutate(") X 0 -1 -1", ") X 5 -1 -1"),
-		"X with a session":              mutate(") X 0 -1 -1", ") X 0 -1 9"),
-		"X with a garbage session":      mutate(") X 0 -1 -1", ") X 0 -1 abc"),
-		"X with a terminal":             mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 1025 -1"),
-		"X with a foreground group":     mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 0 0"),
-		"X with a garbage user time":    mutate(" 0 0 0 0 0 0 0 20", " 0 0 0 0 x 0 0 20"),
-		"X with a garbage start time":   mutate(" 122596 ", " later "),
-		"X with a negative parent":      mutate(") X 0 -1 -1", ") X -1 -1 -1"),
-		"X without the fields it needs": "29364 (sleep) X 0 -1 -1 0 -1 4227084 83",
-	} {
-		if _, err := ParseStat([]byte(record)); err == nil || errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: read as %v, want a rejected record", name, err)
+// A live process's record, for the second read.
+func liveRecord(pid int, start uint64) string {
+	return statLine(pid, "sleep", "S", 1, pid, 3, 4, start)
+}
+
+func TestParseStatMarksOnlyTheShapeOfAReleasedTask(t *testing.T) {
+	// The state letter is read before the lock, so the same shape appears with any letter.
+	for _, state := range []string{"X", "Z", "R", "S"} {
+		record := strings.Replace(releasedRecord, ") X ", ") "+state+" ", 1)
+		if _, err := ParseStat([]byte(record)); !errors.Is(err, errReleased) || !errors.Is(err, ErrInvalid) || errors.Is(err, os.ErrNotExist) {
+			t.Errorf("state %s: %v, want the released shape, still an invalid record", state, err)
 		}
-	} // A task in state X that still has a process group is not the dead shape: it is read like any other record.
-	if stat, err := ParseStat([]byte(mutate(") X 0 -1 -1", ") X 0 9 -1"))); err != nil || stat.State != "X" || stat.PGID != 9 {
-		t.Errorf("an X record with a process group was read as %+v %v", stat, err)
+	}
+	// One field off the shape is an ordinary record: malformed (rejected) or well formed, never the released shape.
+	mutate := func(from, to string) string { return strings.Replace(releasedRecord, from, to, 1) }
+	for name, record := range map[string]string{
+		"a parent":                mutate(") X 0 -1 -1", ") X 5 -1 -1"),
+		"a session":               mutate(") X 0 -1 -1", ") X 0 -1 9"),
+		"a terminal":              mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 1025 -1"),
+		"a foreground group":      mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 0 0"),
+		"a thread":                mutate(" 20 0 0 0 122596", " 20 0 1 0 122596"),
+		"a garbage session":       mutate(") X 0 -1 -1", ") X 0 -1 abc"),
+		"a garbage user time":     mutate(" 83 0 0 0 0 0", " 83 0 0 0 x 0"),
+		"a garbage system time":   mutate(" 83 0 0 0 0 0", " 83 0 0 0 0 x"),
+		"a garbage start time":    mutate(" 122596 ", " later "),
+		"a negative parent":       mutate(") X 0 -1 -1", ") X -1 -1 -1"),
+		"too few fields":          "29364 (sleep) X 0 -1 -1 0 -1 4227084 83",
+		"a garbage thread count":  mutate(" 20 0 0 0 122596", " 20 0 many 0 122596"),
+		"a real process group":    mutate(") X 0 -1 -1", ") X 0 9 -1"),
+		"a real group and parent": mutate(") X 0 -1 -1", ") X 5 9 9"),
+	} {
+		if _, err := ParseStat([]byte(record)); errors.Is(err, errReleased) {
+			t.Errorf("%s was taken for the released shape", name)
+		}
 	}
 }
 
-func TestADeadTaskIsLeftOutOfTheListingButAMalformedOneRejectsIt(t *testing.T) {
-	observer := Observer{PID: 1, PGID: 1}
+// reads scripts what the kernel answers on the next reads of one process's stat record: the first is the caller's,
+// the rest are the second read.
+type scriptedRead struct {
+	data string
+	err  error
+}
+
+// scripted makes the stat reads of the processes in script answer in order, and everything else read for real.
+func scripted(t *testing.T, script map[int][]scriptedRead) {
+	t.Helper()
+	oldIn, oldFile := readIn, readStatFile
+	t.Cleanup(func() { readIn, readStatFile = oldIn, oldFile })
+	next := func(pid int) (scriptedRead, bool) {
+		queue, ok := script[pid]
+		if !ok || len(queue) == 0 {
+			return scriptedRead{}, false
+		}
+		script[pid] = queue[1:]
+		return queue[0], true
+	}
+	readIn = func(directory *os.File, name string) ([]byte, error) {
+		pid, _ := strconv.Atoi(filepath.Base(directory.Name()))
+		if read, ok := next(pid); ok && name == "stat" {
+			return []byte(read.data), read.err
+		}
+		return oldIn(directory, name)
+	}
+	readStatFile = func(path string) ([]byte, error) {
+		pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(path)))
+		if read, ok := next(pid); ok {
+			return []byte(read.data), read.err
+		}
+		return oldFile(path)
+	}
+}
+
+func gone(name string) error {
+	return &os.PathError{Op: "open", Path: name, Err: syscall.ENOENT}
+}
+
+func twoProcesses(t *testing.T) string {
+	t.Helper()
 	root := t.TempDir()
-	writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "S", start: 1}, fakeProcess{pid: 2, pgrp: 2, comm: "sleep", state: "S", start: 1})
-	if err := os.WriteFile(filepath.Join(root, "2", "stat"), []byte(deadTaskRecord), 0o644); err != nil {
+	writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "S", start: 1}, fakeProcess{pid: 2, pgrp: 2, comm: "sleep", state: "S", start: 5})
+	return root
+}
+
+// A record with the shape of a released task is not believed on its own: the kernel is asked again, and only an entry that
+// has gone means the task exited.
+func TestAReleasedRecordIsReadAgainBeforeItIsBelieved(t *testing.T) {
+	observer := Observer{PID: 1, PGID: 1}
+	released := scriptedRead{data: releasedRecord}
+	for name, tc := range map[string]struct {
+		second  scriptedRead
+		listed  bool
+		start   string
+		wantErr error
+	}{
+		"the entry has gone":              {second: scriptedRead{err: gone("stat")}},
+		"the process is reported missing": {second: scriptedRead{err: &os.PathError{Op: "read", Path: "stat", Err: syscall.ESRCH}}},
+		"it is the live process":          {second: scriptedRead{data: liveRecord(2, 99)}, listed: true, start: "99"},
+		"it is still the released shape":  {second: released, wantErr: ErrInvalid},
+		"it is garbage":                   {second: scriptedRead{data: "2 (sleep"}, wantErr: ErrInvalid},
+		"it cannot be read":               {second: scriptedRead{err: &os.PathError{Op: "read", Path: "stat", Err: syscall.EACCES}}, wantErr: ErrUnreadable},
+	} {
+		t.Run("listing, "+name, func(t *testing.T) {
+			scripted(t, map[int][]scriptedRead{2: {released, tc.second}})
+			table, err := ReadTable(twoProcesses(t), observer)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("want %v, got %v %v", tc.wantErr, table, err)
+				}
+				return
+			}
+			process, listed := table[2]
+			if err != nil || listed != tc.listed || listed && process.Birth != tc.start {
+				t.Fatalf("listed=%v %+v err=%v, want listed=%v start %q", listed, process, err, tc.listed, tc.start)
+			}
+		})
+		t.Run("lookup, "+name, func(t *testing.T) {
+			scripted(t, map[int][]scriptedRead{2: {released, tc.second}})
+			process, present, err := Lookup(twoProcesses(t), 2)
+			switch {
+			case tc.wantErr != nil:
+				if err == nil {
+					t.Fatalf("a record that could not be trusted was found %+v present=%v", process, present)
+				}
+			case tc.listed:
+				if err != nil || !present || process.Birth != tc.start {
+					t.Fatalf("the live process was not found: %+v %v %v", process, present, err)
+				}
+			default:
+				if err != nil || present {
+					t.Fatalf("an exited process was found: %+v %v %v", process, present, err)
+				}
+			}
+		})
+	}
+	// ReadStat and the apps listing read the same way.
+	scripted(t, map[int][]scriptedRead{2: {released, {err: gone("stat")}}})
+	if _, err := ReadStat(twoProcesses(t), 2); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a gone task did not read as exited: %v", err)
+	}
+	scripted(t, map[int][]scriptedRead{2: {released, {err: gone("stat")}}})
+	if apps, err := LinuxApps(twoProcesses(t)); err != nil || len(apps) != 1 {
+		t.Errorf("a gone task rejected the apps listing or was listed: %+v %v", apps, err)
+	}
+	scripted(t, map[int][]scriptedRead{2: {released, {data: liveRecord(2, 99)}}})
+	if stat, err := ReadStat(twoProcesses(t), 2); err != nil || stat.StartTicks != 99 {
+		t.Errorf("the live process was not read the second time: %+v %v", stat, err)
+	}
+	// A record that never changes (no reader scripted) is a released shape twice: the listing is rejected.
+	root := twoProcesses(t)
+	if err := os.WriteFile(filepath.Join(root, "2", "stat"), []byte(releasedRecord), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	table, err := ReadTable(root, observer)
-	if err != nil || len(table) != 1 {
-		t.Fatalf("a dead task rejected the listing or was kept: %v %v", table, err)
+	if _, err := ReadTable(root, observer); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "pid 2") {
+		t.Errorf("a record that stays released did not reject the listing: %v", err)
 	}
-	if process, present, err := Lookup(root, 2); err != nil || present {
-		t.Fatalf("a dead task was found present: %+v %v %v", process, present, err)
+	// The observer's own record is no exception: gone means no listing shows the caller, and a stuck shape rejects.
+	scripted(t, map[int][]scriptedRead{1: {released, {err: gone("stat")}}})
+	if _, err := ReadTable(twoProcesses(t), observer); !errors.Is(err, ErrIncomplete) {
+		t.Errorf("a gone observer produced a listing: %v", err)
 	}
-	// The apps listing and the resource sampler's single-process read take it for gone as well.
-	if apps, err := LinuxApps(root); err != nil || len(apps) != 1 {
-		t.Fatalf("a dead task rejected the apps listing or was listed: %+v %v", apps, err)
+}
+
+// Between EXIT_DEAD and the release the kernel prints state X with the task's real fields; that is a live record, and it
+// has to stay present.
+func TestATaskInStateXWithRealFieldsStaysPresent(t *testing.T) {
+	root := t.TempDir()
+	writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "S", start: 1}, fakeProcess{pid: 2, pgrp: 9, ppid: 5, comm: "sleep", state: "X", start: 5})
+	table, err := ReadTable(root, Observer{PID: 1, PGID: 1})
+	if err != nil || table[2].State != "X" || table[2].PGID != 9 {
+		t.Fatalf("a state X record with real fields was left out: %+v %v", table, err)
 	}
-	if _, err := ReadStat(root, 2); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a dead task did not read as an exited process: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "2", "stat"), []byte(strings.Replace(deadTaskRecord, ") X 0 -1 -1", ") R 0 -1 -1", 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadTable(root, observer); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a live-looking record with the dead task's fields was not rejected: %v", err)
-	}
-	// The observer itself being dead is not a listing: nothing shows the caller as running.
-	if err := os.WriteFile(filepath.Join(root, "1", "stat"), []byte(deadTaskRecord), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadTable(root, observer); !errors.Is(err, ErrIncomplete) && !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a dead observer produced a listing: %v", err)
+	if process, present, err := Lookup(root, 2); err != nil || !present || process.PGID != 9 {
+		t.Fatalf("a state X record with real fields was not found: %+v %v %v", process, present, err)
 	}
 }
 

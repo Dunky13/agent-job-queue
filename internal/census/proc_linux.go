@@ -61,8 +61,8 @@ func ParseStat(data []byte) (Stat, error) {
 	if errors.Join(err[:]...) != nil || len(stat.State) != 1 {
 		return Stat{}, ErrInvalid
 	}
-	if deadTask(fields) {
-		return Stat{}, errDead
+	if releasedTask(fields) {
+		return Stat{}, errReleased
 	}
 	if stat.PPID < 0 || stat.PGID < 0 {
 		return Stat{}, ErrInvalid
@@ -70,30 +70,62 @@ func ParseStat(data []byte) (Stat, error) {
 	return stat, nil
 }
 
-// errDead is a task that has exited and is being reaped: no process any more, so a listing leaves it out exactly as
-// it leaves out one whose /proc entry vanished. It wraps os.ErrNotExist, which callers already read as "exited".
-var errDead = fmt.Errorf("the task is dead and being reaped: %w", os.ErrNotExist)
+// errReleased marks a record whose fields were never filled in: see releasedTask. It is still ErrInvalid, so a caller that
+// does not ask the kernel again (ParseStat's callers outside this file) rejects it as it always did.
+var errReleased = fmt.Errorf("%w: the record has the fields of a task whose signal structure is released", ErrInvalid)
 
-// deadTask is the record of a task in state X (EXIT_DEAD, being reaped). The kernel has already released the task's signal
-// structure, so the fields it fills from there keep their defaults: parent 0, process group and session -1, no controlling
-// terminal (tty 0, its foreground group -1), while the start time and counters survive. A zombie (Z) is not this: it keeps
-// its parent, group and session, so a Z record with this shape is malformed, not dead. Every one of the six fields has to
-// match, so no live process's record and no other malformed record is taken for a dead task.
-func deadTask(fields []string) bool {
-	return fields[0] == "X" && fields[1] == "0" && fields[2] == "-1" && fields[3] == "-1" && fields[4] == "0" && fields[5] == "-1"
+// releasedTask is the record the kernel prints for a task whose signal structure is already released. do_task_stat starts
+// with parent 0, process group and session -1, no controlling terminal (tty 0, its foreground group -1) and zero threads,
+// and overwrites them only under the task's sighand lock, which cannot be taken once the task is released. The start time
+// and counters come from elsewhere and stay valid.
+//
+// That is what a reaped task looks like, but it is not proof of death: the state letter is read before the lock, so the
+// same shape appears with Z and R as well as X, and a multithreaded exec from a thread other than the main one releases
+// the old leader's task while the process goes on under the same pid and start time. So the shape never decides anything
+// by itself: settledStat asks the kernel again, and only a vanished entry means gone.
+func releasedTask(fields []string) bool {
+	const threads = 17 // num_threads is field 20; the state is field 3, index 0
+	return len(fields) > threads && fields[1] == "0" && fields[2] == "-1" && fields[3] == "-1" && fields[4] == "0" && fields[5] == "-1" && fields[threads] == "0"
 }
+
+// settledStat parses a record and, when it has the shape of a released task, reads it once more before believing it: the
+// entry gone (the kernel has unhashed the pid) is a task that exited, which reads as os.ErrNotExist; a record that parses
+// is the process as it is now; a second released shape rejects the listing, like any record that cannot be trusted. again
+// reads the same entry, so the pid cannot have been reused in between.
+func settledStat(data []byte, again func() ([]byte, error)) (Stat, error) {
+	stat, err := ParseStat(data)
+	if !errors.Is(err, errReleased) {
+		return stat, err
+	}
+	next, readErr := again()
+	if readErr != nil {
+		if vanished(readErr) {
+			return Stat{}, fmt.Errorf("the task exited: %w", os.ErrNotExist)
+		}
+		return Stat{}, readErr
+	}
+	stat, err = ParseStat(next)
+	if errors.Is(err, errReleased) {
+		return Stat{}, fmt.Errorf("%w: the record of a released task twice running, %q", ErrInvalid, clip(next))
+	}
+	return stat, err
+}
+
+// readStatFile and readIn read a stat record, as variables so a test can show what the second read of a released task finds.
+var readStatFile = os.ReadFile
 
 // ReadStat reads /proc/<pid>/stat under root. A process that exited returns
 // os.ErrNotExist.
 func ReadStat(root string, pid int) (Stat, error) {
-	data, err := os.ReadFile(filepath.Join(root, strconv.Itoa(pid), "stat"))
+	path := filepath.Join(root, strconv.Itoa(pid), "stat")
+	data, err := readStatFile(path)
 	if errors.Is(err, syscall.ESRCH) {
 		return Stat{}, os.ErrNotExist
 	}
 	if err != nil {
 		return Stat{}, err
 	}
-	return ParseStat(data)
+	return settledStat(data, func() ([]byte, error) { return readStatFile(path) })
 }
 
 // processOf reads one process through a directory descriptor of its /proc entry,
@@ -114,7 +146,7 @@ func processOf(root string, pid int) (Process, error) {
 	if err != nil {
 		return Process{}, err
 	}
-	stat, err := ParseStat(data)
+	stat, err := settledStat(data, func() ([]byte, error) { return readIn(directory, "stat") })
 	if err != nil {
 		// The cause stays in the error so a rejected listing can say which record it was.
 		return Process{}, fmt.Errorf("%w: pid %d stat %q", err, pid, clip(data))
@@ -132,7 +164,7 @@ func clip(data []byte) []byte {
 }
 
 // readIn reads name relative to an open directory.
-func readIn(directory *os.File, name string) ([]byte, error) {
+var readIn = func(directory *os.File, name string) ([]byte, error) {
 	fd, err := unix.Openat(int(directory.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}

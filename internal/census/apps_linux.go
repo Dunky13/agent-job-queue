@@ -59,11 +59,12 @@ func readUptime(root string) (float64, error) {
 }
 
 func appOf(directory string, pid int, uptime float64, pageSize int64) (AppProcess, error) {
-	data, err := os.ReadFile(filepath.Join(directory, "stat"))
+	path := filepath.Join(directory, "stat")
+	data, err := readStatFile(path)
 	if err != nil {
 		return AppProcess{}, err
 	}
-	stat, err := ParseStat(data)
+	stat, err := settledStat(data, func() ([]byte, error) { return readStatFile(path) })
 	if err != nil {
 		return AppProcess{}, err
 	}
