@@ -15,6 +15,8 @@ PR: the Queue row group of WP10 ([cross-platform desktop](../specs/cross-platfor
 
 ## Differs from the Mac
 
+- Dates take their order from the locale's short date pattern, so a locale whose short pattern is year-first (sv-SE, en-CA) writes "20 Dec 2026". The Mac may write "Dec 20, 2026" for en_CA, because CLDR's English for Canada is month-first; this one difference is accepted.
+
 - A chip too wide for its row shortens at its end (WinUI's ellipsis), the Mac's in the middle.
 - The detail proof closes the detail through the same method the Escape accelerator calls; it does not send a keystroke. Enter and Space on a row are likewise driven through the row's key handler.
 
