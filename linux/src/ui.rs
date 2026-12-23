@@ -1304,6 +1304,29 @@ impl Shell {
         (!problems.is_empty()).then(|| problems.join("; "))
     }
 
+    /// Every window-controls widget in the content header bar, and the Refresh button: whether it is mapped and visible, and its
+    /// bounds in the window's coordinates, to show where the controls are when the layout does not fit.
+    #[doc(hidden)]
+    pub fn layout_controls(&self) -> String {
+        let mut ends = Vec::new();
+        collect_end_controls(self.content_bar.upcast_ref(), &mut ends);
+        ends.push(self.refresh.clone().upcast());
+        let mut out = format!("window {} wide", self.window.width());
+        for control in ends {
+            let bounds = control
+                .compute_bounds(&self.window)
+                .map(|b| format!("x {} w {}", b.x(), b.width()))
+                .unwrap_or_else(|| "no bounds".to_string());
+            out.push_str(&format!(
+                "\n  {}: {bounds}, mapped {}, visible {}",
+                control.type_().name(),
+                control.is_mapped(),
+                control.is_visible()
+            ));
+        }
+        out
+    }
+
     /// The header bar and each widget above it up to the window: type, and bounds in the window's coordinates against the
     /// window's own size, to say which one reaches past the edge when `layout_overflows` reports something.
     #[doc(hidden)]

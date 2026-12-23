@@ -566,6 +566,7 @@ fn the_overflow_guard_fires(shell: &Rc<Shell>) {
         "the narrow layout collapses the pane"
     );
     assert_eq!(shell.layout_overflows(), None, "the narrow layout fits");
+    let fitting = shell.layout_controls();
     // Held open by hand: the breakpoint applied once and does not reapply while the width stays the same.
     shell.split.set_collapsed(false);
     let mut found = None;
@@ -584,7 +585,9 @@ fn the_overflow_guard_fires(shell: &Rc<Shell>) {
     });
     assert!(
         message.contains("GtkWindowControls"),
-        "the message names the window controls: {message}"
+        "the message names the window controls: {message}\nwith the pane held open: {}\n{}\nwhile it fitted: {fitting}",
+        shell.layout_controls(),
+        shell.layout_chain()
     );
     // Back to the wide size: the breakpoints apply again and the layout is the one the other checks expect.
     shell.window.set_default_size(960, 680);
