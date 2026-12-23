@@ -1253,6 +1253,21 @@ impl Shell {
         self.selected.get()
     }
 
+    /// Whether the page behind the inspector can take focus now: false only while the inspector overlays it.
+    #[doc(hidden)]
+    pub fn page_can_focus(&self) -> bool {
+        self.toasts.can_focus()
+    }
+
+    /// The title of the page on show.
+    #[doc(hidden)]
+    pub fn current_page(&self) -> String {
+        self.stack
+            .visible_child_name()
+            .map(|name| name.to_string())
+            .unwrap_or_default()
+    }
+
     /// Whether keyboard focus is somewhere on the Queue's page (and not in the inspector, the sidebar or the header), for the
     /// tests.
     #[doc(hidden)]

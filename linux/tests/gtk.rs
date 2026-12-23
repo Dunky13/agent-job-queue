@@ -1233,7 +1233,26 @@ fn queue_review(shell: &Rc<Shell>) {
         "no widget is allocated at a negative width"
     );
     // While the overlay is shown, the page behind it takes no focus, with every libadwaita (1.5 and 1.6 do not make it so
-    // themselves): not by a grab, and not by Tab.
+    // themselves): not by a grab, and not by Tab. The state is set up here and checked first: the Queue page, job `first`'s
+    // detail open, the inspector overlaying the page.
+    shell.show(Page::Queue);
+    shell.open_detail(first);
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+    let overlaid = |shell: &Rc<Shell>| {
+        shell.inspector_collapsed()
+            && shell.detail_open() == Some(first)
+            && shell.current_page() == Page::Queue.title()
+    };
+    assert!(
+        overlaid(shell),
+        "the overlay is up on the Queue\n{}",
+        shell.focus_diagnostics()
+    );
+    assert!(
+        !shell.page_can_focus(),
+        "the page behind the overlay is inert"
+    );
     let covered = shell.row_widget(first).unwrap();
     covered.grab_focus();
     frames(&shell.window, 2);
@@ -1242,15 +1261,31 @@ fn queue_review(shell: &Rc<Shell>) {
         "a queue row behind the overlay took focus\n{}",
         shell.focus_diagnostics()
     );
+    // Tab goes round the window; it may reach the navigation pane, whose rows select pages, and that ends the overlay on
+    // the Queue. So each press is checked while the state holds, and enough presses must have been made in it.
+    let mut presses = 0;
     for _ in 0..40 {
         gtk::prelude::WidgetExt::child_focus(&shell.window, gtk::DirectionType::TabForward);
         pump();
+        if !overlaid(shell) {
+            break;
+        }
+        presses += 1;
         assert!(
             !shell.focus_is_on_page(),
             "Tab reached the page behind the overlay\n{}",
             shell.focus_diagnostics()
         );
     }
+    assert!(
+        presses >= 3,
+        "only {presses} Tab presses were made inside the overlay state"
+    );
+    // Back on the Queue with the overlay up, ready for what follows.
+    shell.show(Page::Queue);
+    shell.open_detail(first);
+    settle(shell, 960, true, decoration);
+    assert!(overlaid(shell));
     refresh.grab_focus();
     frames(&shell.window, 2);
     // A person who is not in the inspector when a resize crosses the breakpoint stays where they are: what had focus when the
@@ -1287,6 +1322,10 @@ fn queue_review(shell: &Rc<Shell>) {
     shell.show(Page::Learning);
     frames(&shell.window, 2);
     assert_eq!(shell.detail_open(), None, "no job inspector on Learning");
+    assert!(
+        shell.page_can_focus(),
+        "another page is not inert: no overlay is up"
+    );
     assert!(!shell.escape());
     assert_eq!(
         shell.selected_job(),
