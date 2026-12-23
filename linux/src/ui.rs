@@ -1753,18 +1753,6 @@ fn collect_end_controls(widget: &gtk::Widget, found: &mut Vec<gtk::Widget>) {
     }
 }
 
-/// Every window-controls widget below `widget` (the close, minimize and maximize buttons live in them).
-fn collect_end_controls(widget: &gtk::Widget, found: &mut Vec<gtk::Widget>) {
-    if widget.type_().name() == "GtkWindowControls" {
-        found.push(widget.clone());
-    }
-    let mut child = widget.first_child();
-    while let Some(current) = child {
-        collect_end_controls(&current, found);
-        child = current.next_sibling();
-    }
-}
-
 /// The width, in sp, below which the navigation pane collapses. Beside the page it needs its least width (180 sp) and the page
 /// its own (`MINIMUM_WIDTH`, 360 px): narrower than that sum the two overflow the window, so the pane collapses before.
 const NAVIGATION_COLLAPSES_BELOW: f64 = 560.0;
