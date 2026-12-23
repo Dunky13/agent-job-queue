@@ -10,6 +10,7 @@ use agent_queue::pages::{Page, SETTINGS_HEADING};
 use agent_queue::style;
 use agent_queue::ui::{RowReport, Shell, Source};
 use agent_queue::words::{self, Clock};
+use gtk::gio::prelude::FileExt as _;
 use gtk::glib;
 use serde_json::Value;
 use std::path::Path;
@@ -82,10 +83,28 @@ fn main() {
             gtk::IconLookupFlags::FORCE_SYMBOLIC,
         );
         assert!(
-            theme.has_icon(name) && icon.intrinsic_width() > 0,
+            theme.has_icon(name),
             "the icon {name} does not resolve (theme {:?})",
             theme.theme_name()
         );
+        // Found is not drawn: the file behind the name has to load, which a missing SVG loader (librsvg) prevents, and the
+        // bundled names have to come from the app's own resource, not from whatever the system theme has.
+        let file = icon
+            .file()
+            .unwrap_or_else(|| panic!("the icon {name} has no file"));
+        if agent_queue::icons::BUNDLED.contains(&name) {
+            assert!(
+                file.uri()
+                    .starts_with(&format!("resource://{}", agent_queue::icons::PREFIX)),
+                "the bundled icon {name} comes from {}, not from the app's resource",
+                file.uri()
+            );
+        }
+        let stream = file
+            .read(None::<&gtk::gio::Cancellable>)
+            .unwrap_or_else(|e| panic!("the icon {name} ({}) cannot be read: {e}", file.uri()));
+        gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>)
+            .unwrap_or_else(|e| panic!("the icon {name} ({}) does not load: {e}", file.uri()));
     }
     let app = adw::Application::builder()
         .application_id("io.went.AgentQueue.Test")

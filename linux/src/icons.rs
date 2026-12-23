@@ -6,8 +6,6 @@ use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 
-const PREFIX: &str = "/io/went/AgentQueue/icons";
-
 /// Every themed icon name the app puts on screen (the tray's own mark icons are written by `tray`).
 pub const USED: [&str; 22] = [
     "computer-symbolic",
@@ -33,6 +31,22 @@ pub const USED: [&str; 22] = [
     "view-refresh-symbolic",
     "window-close-symbolic",
 ];
+
+/// The names the app brings itself (`data/icons.gresource.xml`): a test checks each is served from the resource.
+pub const BUNDLED: [&str; 9] = [
+    "computer-symbolic",
+    "document-properties-symbolic",
+    "go-top-symbolic",
+    "help-about-symbolic",
+    "phone-symbolic",
+    "preferences-system-symbolic",
+    "preferences-system-time-symbolic",
+    "security-high-symbolic",
+    "utilities-terminal-symbolic",
+];
+
+/// The resource path the bundled icons are served from.
+pub const PREFIX: &str = "/io/went/AgentQueue/icons";
 
 /// Registers the compiled resource and adds its icons to the display's theme. Call once, after GTK is initialized.
 pub fn install(display: &gdk::Display) {
