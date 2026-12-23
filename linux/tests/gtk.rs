@@ -10,7 +10,6 @@ use agent_queue::pages::{Page, SETTINGS_HEADING};
 use agent_queue::style;
 use agent_queue::ui::{RowReport, Shell, Source};
 use agent_queue::words::{self, Clock};
-use gtk::gio::prelude::FileExt as _;
 use gtk::glib;
 use serde_json::Value;
 use std::path::Path;
