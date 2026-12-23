@@ -17,6 +17,8 @@ extension AppDelegate {
             NSApp.appearance = NSAppearance(named: arguments[index + 1] == "light" ? .aqua : .darkAqua)
         }
         coordinator.show(.queue)
+        // The window and everything in it, the inspector's column included, follow the requested appearance, not the system's.
+        coordinator.mainWindow?.appearance = NSApp.appearance
         // `--snapshot-size WIDTHxHEIGHT` resizes the window, for pages taller than the default.
         if let size = option("--snapshot-size", in: arguments)?.split(separator: "x").compactMap({ Double($0) }), size.count == 2 {
             coordinator.mainWindow?.setContentSize(NSSize(width: size[0], height: size[1]))

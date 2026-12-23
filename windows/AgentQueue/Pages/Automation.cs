@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 
 namespace AgentQueue.Pages;
@@ -21,9 +22,39 @@ internal sealed class JobListPeer(JobListPanel owner) : FrameworkElementAutomati
     protected override string GetClassNameCore() => nameof(JobListPanel);
 }
 
-internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationPeer(owner)
+// A row opens the job's detail, so it is invokable, and the row whose detail is open is the selected item of its list.
+internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationPeer(owner), IInvokeProvider, ISelectionItemProvider
 {
     protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.ListItem;
+
+    protected override object GetPatternCore(PatternInterface pattern) =>
+        pattern is PatternInterface.Invoke or PatternInterface.SelectionItem ? this : base.GetPatternCore(pattern);
+
+    public void Invoke()
+    {
+        if (!owner.IsEnabled) throw new ElementNotEnabledException();
+        owner.Activate(moveFocus: true);
+        RaiseAutomationEvent(AutomationEvents.InvokePatternOnInvoked);
+    }
+
+    public bool IsSelected => owner.IsSelected;
+
+    // The sections are separate lists and only one job's detail is open, so there is no container to name.
+    public IRawElementProviderSimple SelectionContainer => null!;
+
+    // Selecting a row shows its detail without taking the keyboard from the screen reader's cursor.
+    public void AddToSelection() => Select();
+
+    // One detail is open or none: a row cannot be deselected on its own (Done closes the detail), and a pattern asks for that.
+    public void RemoveFromSelection() => throw new InvalidOperationException("A row is deselected by closing the detail.");
+
+    public void Select()
+    {
+        if (!owner.IsEnabled) throw new ElementNotEnabledException();
+        if (owner.IsSelected) return;
+        owner.Activate(moveFocus: false);
+        RaiseAutomationEvent(AutomationEvents.SelectionItemPatternOnElementSelected);
+    }
 
     protected override string GetClassNameCore() => nameof(JobRowView);
 

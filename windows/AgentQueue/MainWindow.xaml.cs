@@ -123,6 +123,8 @@ public sealed partial class MainWindow : Window
 
     internal int RenderedJobRows() => queuePage?.RenderedRows ?? 0;
 
+    internal bool DetailReady => queuePage?.DetailReady ?? true;
+
     internal bool ErrorBarOpen() => queuePage?.ShowsError ?? false;
 
     internal int QueueLoads => queuePage?.Loads ?? 0;
@@ -141,6 +143,8 @@ public sealed partial class MainWindow : Window
         HideToTray,
         Reveal);
 
+    internal Task<QueuePage.DetailProof>? ProveDetailAsync() => queuePage?.ProveDetailAsync();
+
     internal bool StartElapsedProof() => queuePage?.StartElapsedProof() ?? false;
 
     internal (bool Ticked, bool Restored, int Timer)? ElapsedProofResult() => queuePage?.ElapsedProofResult();
@@ -158,12 +162,44 @@ public sealed partial class MainWindow : Window
     /// <summary>Open popups, which include an open <see cref="ContentDialog"/>; the launch check uses it to see the confirmation.</summary>
     internal int OpenPopups() => Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot).Count;
 
+    // The page's detail takes the Mac's column beside it; the pane shrinks to its icons meanwhile, so the rows keep the room the
+    // Mac's keep (the window is narrower than the Mac's minimum plus a 260 px pane).
+    private QueuePage NewQueuePage()
+    {
+        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"));
+        // A capture can ask for a narrow page, to show the detail as a page.
+        if (options.QueueWidth is { } width) page.Width = width;
+        page.InspectorChanged += SetPaneForInspector;
+        return page;
+    }
+
+    private (NavigationViewPaneDisplayMode Mode, bool Open)? savedPane;
+
+    // While a job's detail is open the pane is icons only and closed (an open compact pane would float over the page); what it was is
+    // saved and put back as it was, on closing the detail and on leaving the Queue page.
+    private void SetPaneForInspector(bool compact)
+    {
+        if (compact && savedPane is null)
+        {
+            savedPane = (Navigation.PaneDisplayMode, Navigation.IsPaneOpen);
+            Navigation.PaneDisplayMode = NavigationViewPaneDisplayMode.LeftCompact;
+            Navigation.IsPaneOpen = false;
+        }
+        else if (!compact && savedPane is { } saved)
+        {
+            Navigation.PaneDisplayMode = saved.Mode;
+            Navigation.IsPaneOpen = saved.Open;
+            savedPane = null;
+        }
+    }
+
     private void OnSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
+        SetPaneForInspector(id == "queue" && queuePage?.InspectorIsOpen == true);
         sender.Content = id == "queue"
-            ? queuePage ??= new QueuePage(monitor, options.Confirm)
+            ? queuePage ??= NewQueuePage()
             : PageScaffold.Placeholder(page);
     }
 }

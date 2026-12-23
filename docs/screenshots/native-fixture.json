@@ -51,7 +51,7 @@
       "icon": "running",
       "id": 101,
       "list": "running",
-      "logPath": "",
+      "logPath": "/example/state/logs/101.log",
       "phase": "Running",
       "phaseText": "",
       "priority": 0,

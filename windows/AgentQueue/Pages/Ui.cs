@@ -38,6 +38,18 @@ internal static class Ui
     public static void MakeDestructive(FrameworkElement element) =>
         element.Resources = new ResourceDictionary { Source = new Uri("ms-appx:///Themes/DestructiveButton.xaml") };
 
+    /// <summary>A caption-size tone style, for the status line under a title.</summary>
+    public static Style ToneCaptionStyle(Tone tone) => Style($"AqTone{tone}CaptionText");
+
+    /// <summary>A button with a Segoe Fluent Icons glyph before its label; the label is also its accessible name.</summary>
+    public static Button IconButton(string glyph, string label)
+    {
+        var content = Row(Space(1));
+        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14 });
+        content.Children.Add(new TextBlock { Text = label });
+        return Named(new Button { Content = content }, label);
+    }
+
     public static StackPanel Column(double spacing) => new() { Orientation = Orientation.Vertical, Spacing = spacing };
 
     public static StackPanel Row(double spacing) => new() { Orientation = Orientation.Horizontal, Spacing = spacing };

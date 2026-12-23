@@ -27,6 +27,12 @@ internal sealed class QueueMonitor(IQueueBackend backend)
     public IQueueBackend Backend { get; } = backend;
     public event Action? Changed;
 
+    /// <summary>When the queue last changed; the Queue page's footer says "Last change" with it, as the Mac's does.</summary>
+    public DateTimeOffset? LastRefreshed { get; private set; }
+
+    /// <summary>How many reads changed what the queue shows; the launch check proves a repeated or recovered read does not count.</summary>
+    public int ChangeCount { get; private set; }
+
     /// <summary>True once a read has ended, in either a snapshot or an error; the launch check waits for it.</summary>
     public bool HasOutcome => Latest is not null || Error is not null;
 
@@ -60,11 +66,13 @@ internal sealed class QueueMonitor(IQueueBackend backend)
         reading = true;
         var previousError = Error;
         var changed = false;
+        var contentChanged = false;
         try
         {
             var (snapshot, raw) = await Backend.ReadStatusAsync(CancellationToken.None);
             var next = SnapshotParser.Fingerprint(raw);
-            changed = next != fingerprint || Error is not null;
+            contentChanged = next != fingerprint;
+            changed = contentChanged || Error is not null;
             fingerprint = next;
             Latest = snapshot;
             LatestRaw = raw;
@@ -78,6 +86,13 @@ internal sealed class QueueMonitor(IQueueBackend backend)
         finally
         {
             reading = false;
+        }
+        // "Last change" moves when what the queue shows changes, not at every poll and not when a failed read recovers to the same
+        // queue (the Mac's lastRefreshed moves only when a read's content differs).
+        if (contentChanged)
+        {
+            LastRefreshed = Clock.Now();
+            ChangeCount++;
         }
         if (changed) Changed?.Invoke();
     }

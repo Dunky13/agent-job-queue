@@ -19,6 +19,8 @@ $lists = foreach ($list in (Find-All 'Descendants' $window ([System.Windows.Auto
       [pscustomobject]@{
         name     = $item.Current.Name
         type     = $item.Current.ControlType.ProgrammaticName
+        invokable = (@($item.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }) -contains 'InvokePatternIdentifiers.Pattern')
+        selectable = (@($item.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }) -contains 'SelectionItemPatternIdentifiers.Pattern')
         position = $item.GetCurrentPropertyValue($position)
         size     = $item.GetCurrentPropertyValue($size)
       }
