@@ -187,7 +187,7 @@ public partial class App
                     try
                     {
                         var result = await window!.ProvePaneAsync();
-                        pane = new { result.Restored, result.NotOverTheContent, result.RestoredAfterTheWidthWasBack, result.Seen };
+                        pane = new { result.Started, result.Restored, result.NotOverTheContent, result.RestoredAfterTheWidthWasBack, result.Seen };
                     }
                     catch (Exception error)
                     {

@@ -178,31 +178,44 @@ public sealed partial class MainWindow : Window
     /// The launch check's proof of the pane: it is saved and put back as it was around the detail, including when the window is narrowed while
     /// the detail is open, where an open Auto pane would float over the page.
     /// </summary>
-    internal async Task<(bool Restored, bool NotOverTheContent, bool RestoredAfterTheWidthWasBack, string Seen)> ProvePaneAsync()
+    internal async Task<(bool Started, bool Restored, bool NotOverTheContent, bool RestoredAfterTheWidthWasBack, string Seen)> ProvePaneAsync()
     {
-        var (mode, open) = (Navigation.PaneDisplayMode, Navigation.IsPaneOpen);
         var original = AppWindow.Size;
+        // A known wide start: the window is as wide as the screen allows, then the state the proof begins from is read and reported.
+        var wide = new Windows.Graphics.SizeInt32(Math.Max(original.Width, 1400), original.Height);
+        AppWindow.Resize(wide);
+        await WidthAsync(() => Navigation.ActualWidth >= Navigation.ExpandedModeThresholdWidth, "the window to be wide enough for an expanded pane");
+        var (mode, open) = (Navigation.PaneDisplayMode, Navigation.IsPaneOpen);
+        var started = mode == NavigationViewPaneDisplayMode.Auto && open && Navigation.DisplayMode == NavigationViewDisplayMode.Expanded;
+        var startedSeen = $"start: display {Navigation.DisplayMode}, mode {mode}, open {open}";
+        var wideWidth = Navigation.ActualWidth;
         SetPaneForInspector(true);
-        var narrow = new Windows.Graphics.SizeInt32(Math.Min(original.Width, 800), original.Height);
-        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnMode(NavigationView sender, NavigationViewDisplayModeChangedEventArgs args) => changed.TrySetResult();
-        Navigation.DisplayModeChanged += OnMode;
-        try
-        {
-            AppWindow.Resize(narrow);
-            await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        }
-        catch (TimeoutException)
-        {
-            // The window kept its display mode (a work area too small to tell): the checks below still hold.
-        }
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(Math.Min(wide.Width, 800), wide.Height));
+        await WidthAsync(() => Navigation.ActualWidth < Navigation.ExpandedModeThresholdWidth, "the window to be narrower than an expanded pane needs");
         SetPaneForInspector(false);
         var over = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded && Navigation.IsPaneOpen;
         var restored = Navigation.PaneDisplayMode == mode;
-        var seen = $"narrow: display {Navigation.DisplayMode}, mode {Navigation.PaneDisplayMode}, open {Navigation.IsPaneOpen}";
-        Navigation.DisplayModeChanged -= OnMode;
+        var seen = $"{startedSeen}; narrow: display {Navigation.DisplayMode}, mode {Navigation.PaneDisplayMode}, open {Navigation.IsPaneOpen}";
+        AppWindow.Resize(wide);
+        await WidthAsync(() => Navigation.ActualWidth >= wideWidth, "the width to come back");
+        seen += $"; back: display {Navigation.DisplayMode}, mode {Navigation.PaneDisplayMode}, open {Navigation.IsPaneOpen}";
         AppWindow.Resize(original);
-        return (restored, !over, Navigation.PaneDisplayMode == mode && (Navigation.IsPaneOpen == open || Navigation.DisplayMode != NavigationViewDisplayMode.Expanded), seen);
+        return (started, restored, !over, Navigation.PaneDisplayMode == mode && Navigation.IsPaneOpen == open, seen);
+    }
+
+    // Waits for the navigation view's width to satisfy a condition, on its size changes, and names the step when it never does.
+    private async Task WidthAsync(Func<bool> reached, string step)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnSize(object sender, SizeChangedEventArgs args) { if (reached()) changed.TrySetResult(); }
+        Navigation.SizeChanged += OnSize;
+        try
+        {
+            if (reached()) return;
+            try { await changed.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (TimeoutException) { throw new InvalidOperationException("Timed out waiting for " + step + $" (width {Navigation.ActualWidth})."); }
+        }
+        finally { Navigation.SizeChanged -= OnSize; }
     }
 #endif
 

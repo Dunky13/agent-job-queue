@@ -67,9 +67,10 @@ public static class Words
     // of the AM/PM designator.
     private static string Abbreviated(DateTimeOffset local, string timeFormat, CultureInfo culture)
     {
-        var order = culture.DateTimeFormat.ShortDatePattern;
-        int Of(char token) => order.IndexOf(token, StringComparison.Ordinal) is var at and >= 0 ? at : int.MaxValue;
-        var (day, month, year) = (Of('d'), Of('M'), Of('y'));
+        // Only the pattern's date tokens count: quoted literals and escaped characters are dropped, and the weekday (ddd, dddd) is not the day.
+        var order = System.Text.RegularExpressions.Regex.Replace(culture.DateTimeFormat.ShortDatePattern, @"'[^']*'|""[^""]*""|\\.", "");
+        int Of(string token) => System.Text.RegularExpressions.Regex.Match(order, token) is { Success: true } found ? found.Index : int.MaxValue;
+        var (day, month, year) = (Of("(?<!d)dd?(?!d)"), Of("M+"), Of("y+"));
         var monthName = CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(local.Month);
         var monthFirst = month < day && month < year;
         var date = monthFirst

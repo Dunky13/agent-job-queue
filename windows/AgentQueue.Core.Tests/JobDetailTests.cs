@@ -29,6 +29,44 @@ public class JobDetailTests
         Assert.DoesNotMatch(@"dec\.|déc|dez", Words.Timestamp(moment.ToString("O", CultureInfo.InvariantCulture), culture));
     }
 
+    // The clock is the culture's: 12 hours with an AM/PM marker for en-US and en-CA, 24 hours without one for the others.
+    [Theory]
+    [InlineData("en-US", true)]
+    [InlineData("en-CA", true)]
+    [InlineData("en-GB", false)]
+    [InlineData("nl-NL", false)]
+    [InlineData("de-DE", false)]
+    [InlineData("sv-SE", false)]
+    public void TheClockIsTheLocalesOwn(string name, bool twelveHours)
+    {
+        var text = Words.Timestamp("2026-12-20T15:04:05Z", CultureInfo.GetCultureInfo(name));
+        var time = text[(text.IndexOf(" at ", StringComparison.Ordinal) + 4)..];
+        if (twelveHours) Assert.Matches(@"^\d{1,2}:04:05\s?[AaPp]\.?\s?[Mm]\.?$", time);
+        else Assert.Matches(@"^\d{1,2}:04:05$", time);
+    }
+
+    // September is "Sep" on every platform (the Mac's ICU writes "Sep" for these regions).
+    [Theory]
+    [InlineData("en-US", "Sep 15, 2026")]
+    [InlineData("en-GB", "15 Sep 2026")]
+    [InlineData("nl-NL", "15 Sep 2026")]
+    public void SeptemberIsSep(string name, string date) =>
+        Assert.StartsWith(date, Words.Timestamp("2026-09-15T12:00:00Z", CultureInfo.GetCultureInfo(name)), StringComparison.Ordinal);
+
+    // The order comes from the date tokens only: literals, escapes and the weekday do not count, and an ISO pattern is year first.
+    [Theory]
+    [InlineData("ddd, MMM d yyyy", "Sep 15, 2026")]
+    [InlineData("'day' MM/dd/yyyy", "Sep 15, 2026")]
+    [InlineData("\\d MM/dd/yyyy", "Sep 15, 2026")]
+    [InlineData("yyyy-MM-dd", "15 Sep 2026")]
+    [InlineData("M/d/yyyy", "Sep 15, 2026")]
+    public void TheOrderReadsOnlyTheDateTokens(string pattern, string date)
+    {
+        var culture = (CultureInfo)CultureInfo.GetCultureInfo("en-US").Clone();
+        culture.DateTimeFormat.ShortDatePattern = pattern;
+        Assert.StartsWith(date, Words.Timestamp("2026-09-15T12:00:00Z", culture), StringComparison.Ordinal);
+    }
+
     private static Snapshot Queue() => StrictJson.Parse<Snapshot>(Repository.Fixture("queue.json"), "status");
     private static Job Job(int id) => Queue().Jobs.Single(j => j.Id == id);
 

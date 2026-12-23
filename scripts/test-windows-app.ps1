@@ -177,6 +177,12 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('KeyboardFollowsAFinishedJob', 'the keyboard did not follow a job the daemon finished to its new row and button'),
           @('ReorderKeepsTheKeyboardOnItsButton', 'a reorder moved the keyboard off the button it was on'),
           @('FoldHandsTheKeyboardToItsToggle', 'folding the focused job away did not hand the keyboard to the fold toggle'),
+          @('DeclinedConfirmationKeepsTheKeyboard', 'declining a confirmation, after its job moved, left the keyboard where WinUI''s fallback put it'),
+          @('OpenMenuHandsTheKeyboardToTheMovedJob', 'a job moving while its row''s menu was open did not hand the keyboard to its new row'),
+          @('OpenMenuHandsTheKeyboardOnWhenTheJobLeaves', 'a job leaving the queue while its row''s menu was open did not hand the keyboard to its neighbour'),
+          @('HiddenButtonHandsTheKeyboardToItsRow', 'a button hidden by an update while it held the keyboard did not hand it to its row'),
+          @('DisabledButtonHandsTheKeyboardToItsRow', 'a button disabled by an unreachable queue while it held the keyboard did not hand it to its row'),
+          @('CopyHandsTheKeyboardToTheFirstJob', 'the first job arriving while Copy held the keyboard did not hand it to that job'),
           @('NarrowPageKeepsTheKeyboardFlow', 'in a narrow page the keyboard did not go to Done and back to the row'),
           @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
@@ -187,7 +193,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       $pane = $result.pane
       Assert-That ($null -ne $pane) 'the navigation pane proof did not run.'
       if ($pane.PSObject.Properties['Error']) { throw "${Name}: the pane proof stopped: $($pane.Error)" }
-      foreach ($check in @(@('Restored', 'the pane''s mode was not put back as it was after the detail'), @('NotOverTheContent', 'the pane floated open over the page after the window was narrowed while the detail was open'), @('RestoredAfterTheWidthWasBack', 'the pane was not as it was once the width was back'))) {
+      foreach ($check in @(@('Started', 'the pane did not start expanded and open, so the proof could not tell anything'), @('Restored', 'the pane''s mode was not put back as it was after the detail'), @('NotOverTheContent', 'the pane floated open over the page after the window was narrowed while the detail was open'), @('RestoredAfterTheWidthWasBack', 'the pane was not as it was once the width was back'))) {
         if (-not [bool]$pane.($check[0])) { throw "${Name}: $($check[1]) [$($check[0])] $($pane.Seen)" }
       }
       Assert-That ($detail.DetailRows -ge 10) "the detail shows $($detail.DetailRows) rows, expected the job's facts and resources."

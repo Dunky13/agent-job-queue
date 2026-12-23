@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
@@ -130,6 +131,24 @@ internal sealed class JobRowView : UserControl
     internal bool MenuIsOpen { get; private set; }
 
     internal void HideMenu() => ((MenuFlyout)ContextFlyout).Hide();
+
+#if TEST_HOOKS
+    internal void ShowMenu() => ((MenuFlyout)ContextFlyout).ShowAt(this);
+
+    /// <summary>Completes when the menu next closes.</summary>
+    internal Task NextMenuClosed()
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var flyout = (MenuFlyout)ContextFlyout;
+        void Done(object? sender, object args)
+        {
+            flyout.Closed -= Done;
+            closed.TrySetResult();
+        }
+        flyout.Closed += Done;
+        return closed.Task;
+    }
+#endif
 
     public Job Job { get; private set; }
 
@@ -375,9 +394,12 @@ internal sealed class JobRowView : UserControl
             tagsKey = tagKey;
         }
 
-        Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run job {job.Id} next");
-        Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start job {job.Id} now");
-        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel job {job.Id}");
+        // A button that holds the keyboard and is about to be hidden or disabled hands it to the row first: WinUI would otherwise pick the
+        // next tab stop, which can be another row.
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run job {job.Id} next", focused, this);
+        Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start job {job.Id} now", focused, this);
+        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel job {job.Id}", focused, this);
         // Open log is for a job that has ended; the menu has it for any job with a log, as on the Mac.
         var hasLog = job.LogPath.Length > 0;
         openLogButton.Visibility = job.List == JobList.Finished && hasLog ? Visibility.Visible : Visibility.Collapsed;
@@ -401,8 +423,9 @@ internal sealed class JobRowView : UserControl
         }
     }
 
-    private static void Set(Button button, MenuFlyoutItem item, ActionState state, bool actionsEnabled, string name)
+    private static void Set(Button button, MenuFlyoutItem item, ActionState state, bool actionsEnabled, string name, object? focused, Control row)
     {
+        if (ReferenceEquals(focused, button) && !(state.Visible && actionsEnabled && state.Enabled)) _ = row.Focus(FocusState.Programmatic);
         var visibility = state.Visible ? Visibility.Visible : Visibility.Collapsed;
         button.Visibility = item.Visibility = visibility;
         button.IsEnabled = item.IsEnabled = actionsEnabled && state.Enabled;
