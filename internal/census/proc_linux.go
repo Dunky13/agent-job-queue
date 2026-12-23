@@ -58,10 +58,29 @@ func ParseStat(data []byte) (Stat, error) {
 	stat.UserTicks, err[2] = strconv.ParseUint(fields[11], 10, 64)
 	stat.SystemTicks, err[3] = strconv.ParseUint(fields[12], 10, 64)
 	stat.StartTicks, err[4] = strconv.ParseUint(fields[starttime], 10, 64)
-	if errors.Join(err[:]...) != nil || len(stat.State) != 1 || stat.PPID < 0 || stat.PGID < 0 {
+	if errors.Join(err[:]...) != nil || len(stat.State) != 1 {
+		return Stat{}, ErrInvalid
+	}
+	if deadTask(fields) {
+		return Stat{}, errDead
+	}
+	if stat.PPID < 0 || stat.PGID < 0 {
 		return Stat{}, ErrInvalid
 	}
 	return stat, nil
+}
+
+// errDead is a task that has exited and is being reaped: no process any more, so a listing leaves it out exactly as
+// it leaves out one whose /proc entry vanished. It wraps os.ErrNotExist, which callers already read as "exited".
+var errDead = fmt.Errorf("the task is dead and being reaped: %w", os.ErrNotExist)
+
+// deadTask is the record of a task in state X (EXIT_DEAD, being reaped). The kernel has already released the task's signal
+// structure, so the fields it fills from there keep their defaults: parent 0, process group and session -1, no controlling
+// terminal (tty 0, its foreground group -1), while the start time and counters survive. A zombie (Z) is not this: it keeps
+// its parent, group and session, so a Z record with this shape is malformed, not dead. Every one of the six fields has to
+// match, so no live process's record and no other malformed record is taken for a dead task.
+func deadTask(fields []string) bool {
+	return fields[0] == "X" && fields[1] == "0" && fields[2] == "-1" && fields[3] == "-1" && fields[4] == "0" && fields[5] == "-1"
 }
 
 // ReadStat reads /proc/<pid>/stat under root. A process that exited returns

@@ -76,6 +76,76 @@ func TestParseStatHandlesAwkwardCommandNames(t *testing.T) {
 	}
 }
 
+// A task caught in state X (being reaped) has its parent, group, session and terminal fields at the kernel's defaults while
+// its start time stays valid. This is the record a rejected listing named on ubuntu-24.04.
+const deadTaskRecord = "29364 (sleep) X 0 -1 -1 0 -1 4227084 83 0 0 0 0 0 0 0 20 0 0 0 122596 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 17 3 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+
+func TestParseStatTreatsADeadTaskAsGone(t *testing.T) {
+	_, err := ParseStat([]byte(deadTaskRecord))
+	if !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrInvalid) || errors.Is(err, ErrTruncated) {
+		t.Fatalf("a task in state X must read as gone, got %v", err)
+	}
+	// Each near miss is a malformed record, and malformed records still reject the listing.
+	mutate := func(from, to string) string { return strings.Replace(deadTaskRecord, from, to, 1) }
+	for name, record := range map[string]string{
+		"state R with the dead shape":   mutate(") X 0 -1 -1", ") R 0 -1 -1"),
+		"state Z with the dead shape":   mutate(") X 0 -1 -1", ") Z 0 -1 -1"),
+		"state S with the dead shape":   mutate(") X 0 -1 -1", ") S 0 -1 -1"),
+		"X with a parent":               mutate(") X 0 -1 -1", ") X 5 -1 -1"),
+		"X with a session":              mutate(") X 0 -1 -1", ") X 0 -1 9"),
+		"X with a garbage session":      mutate(") X 0 -1 -1", ") X 0 -1 abc"),
+		"X with a terminal":             mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 1025 -1"),
+		"X with a foreground group":     mutate(") X 0 -1 -1 0 -1", ") X 0 -1 -1 0 0"),
+		"X with a garbage user time":    mutate(" 0 0 0 0 0 0 0 20", " 0 0 0 0 x 0 0 20"),
+		"X with a garbage start time":   mutate(" 122596 ", " later "),
+		"X with a negative parent":      mutate(") X 0 -1 -1", ") X -1 -1 -1"),
+		"X without the fields it needs": "29364 (sleep) X 0 -1 -1 0 -1 4227084 83",
+	} {
+		if _, err := ParseStat([]byte(record)); err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: read as %v, want a rejected record", name, err)
+		}
+	} // A task in state X that still has a process group is not the dead shape: it is read like any other record.
+	if stat, err := ParseStat([]byte(mutate(") X 0 -1 -1", ") X 0 9 -1"))); err != nil || stat.State != "X" || stat.PGID != 9 {
+		t.Errorf("an X record with a process group was read as %+v %v", stat, err)
+	}
+}
+
+func TestADeadTaskIsLeftOutOfTheListingButAMalformedOneRejectsIt(t *testing.T) {
+	observer := Observer{PID: 1, PGID: 1}
+	root := t.TempDir()
+	writeProc(t, root, fakeProcess{pid: 1, pgrp: 1, comm: "x", state: "S", start: 1}, fakeProcess{pid: 2, pgrp: 2, comm: "sleep", state: "S", start: 1})
+	if err := os.WriteFile(filepath.Join(root, "2", "stat"), []byte(deadTaskRecord), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	table, err := ReadTable(root, observer)
+	if err != nil || len(table) != 1 {
+		t.Fatalf("a dead task rejected the listing or was kept: %v %v", table, err)
+	}
+	if process, present, err := Lookup(root, 2); err != nil || present {
+		t.Fatalf("a dead task was found present: %+v %v %v", process, present, err)
+	}
+	// The apps listing and the resource sampler's single-process read take it for gone as well.
+	if apps, err := LinuxApps(root); err != nil || len(apps) != 1 {
+		t.Fatalf("a dead task rejected the apps listing or was listed: %+v %v", apps, err)
+	}
+	if _, err := ReadStat(root, 2); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a dead task did not read as an exited process: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "2", "stat"), []byte(strings.Replace(deadTaskRecord, ") X 0 -1 -1", ") R 0 -1 -1", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTable(root, observer); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a live-looking record with the dead task's fields was not rejected: %v", err)
+	}
+	// The observer itself being dead is not a listing: nothing shows the caller as running.
+	if err := os.WriteFile(filepath.Join(root, "1", "stat"), []byte(deadTaskRecord), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTable(root, observer); !errors.Is(err, ErrIncomplete) && !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a dead observer produced a listing: %v", err)
+	}
+}
+
 func TestAStartTimeOfZeroIsValid(t *testing.T) {
 	// Some container kernels report 0 for their first processes.
 	root := t.TempDir()
