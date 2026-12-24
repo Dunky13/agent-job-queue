@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+# The Actions step shell has no job control, so this script would share its group with the runner's step shell. Leading its own
+# group makes "every process in the group" mean what this script started, including children launchd adopted.
+if [[ ${NATIVE_TESTS_OWN_GROUP:-} != 1 ]]; then NATIVE_TESTS_OWN_GROUP=1 exec perl -e 'use POSIX; setpgid(0, 0); exec @ARGV or die "exec: $!"' /bin/bash "$0" "$@"; fi
+# shellcheck source=native/tests/process-tools.sh
 . "$root/native/tests/process-tools.sh"
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
@@ -30,12 +34,15 @@ list_processes() {
 }
 # The step wrappers' descendants, plus every process in this script's group when it leads one, which reaches a child that
 # launchd adopted after its parent exited. $1 lists pids to leave out (the diagnostics' own helpers).
+# adopted_in_group: processes of this script's group that launchd adopted (parent 1), which no descendant walk can reach.
+adopted_in_group() {
+  ps -axo pid=,ppid=,pgid= | awk -v group="$$" '$3 == group && $2 == 1 { print $1 }'
+}
 stalled_processes() {
-  local pid group wrapper
+  local pid wrapper
   {
     for wrapper in $(pgrep -P "$$" -f run-with-deadline.sh 2>/dev/null); do printf '%s\n' "$wrapper"; descendants "$wrapper"; done
-    group=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
-    if [[ $group == "$$" ]]; then ps -axo pid=,pgid= | awk -v group="$group" '$2 == group { print $1 }'; fi
+    adopted_in_group
   } | sort -un | while read -r pid; do
     case " $1 " in *" $pid "*) ;; *) printf '%s\n' "$pid" ;; esac
   done
@@ -55,12 +62,13 @@ dump_processes() {
     cat "$phases"
   } 2>&1 | tee "$diagnostics/$1.txt" >&2
 }
-# One line every 30 s in the live log: a runner that freezes mid-step leaves its trend up to the freeze, not a lost job.
+# One line every 30 s in the live log, for whoever watches a run. Whether these lines survive a frozen runner is unconfirmed: the
+# job log of the one frozen job examined was lost.
 (
   while :; do
-    printf '[%s] resources: %ss in, %s processes, load %s, swap %s, %s\n' "$(date -u +%H:%M:%S)" "$SECONDS" \
-      "$(bounded 10 ps -ax | wc -l | tr -d ' ')" "$(sysctl -n vm.loadavg | tr -d '{}')" \
-      "$(sysctl -n vm.swapusage | sed 's/  */ /g' | cut -d' ' -f3-6)" \
+    printf '[%s] resources: %ss in, %s processes, load %s, swap used %s of %s, %s\n' "$(date -u +%H:%M:%S)" "$SECONDS" \
+      "$(bounded 10 ps -ax | wc -l | tr -d ' ')" "$(sysctl -n vm.loadavg | tr -d '{}' | xargs)" \
+      "$(sysctl -n vm.swapusage | sed -n 's/.*used = \([^ ]*\).*/\1/p')" "$(sysctl -n vm.swapusage | sed -n 's/total = \([^ ]*\).*/\1/p')" \
       "$(bounded 10 memory_pressure -Q | grep -o 'free percentage: .*' || echo 'free percentage: unknown')" | tee -a "$diagnostics/resources.log" >&2
     sleep 30
   done
@@ -79,6 +87,8 @@ sample_budget=${NATIVE_TESTS_SAMPLE_BUDGET:-45}
   dump_processes stall "$helpers"
   end=$((SECONDS + sample_budget))
   for target in $(stalled_processes "$helpers"); do
+    # The wrappers hold no stack worth sampling, and neither does a sleep: spend the budget on the phase's own processes.
+    [[ $(ps -o ppid= -p "$target" 2>/dev/null | tr -d ' ') == "$$" || $(ps -o comm= -p "$target" 2>/dev/null) == sleep || $(ps -o comm= -p "$target" 2>/dev/null) == */sleep ]] && continue
     ((SECONDS < end)) || { printf 'Sampling budget of %ss used up.\n' "$sample_budget" >&2; break; }
     printf -- '--- %s (pid %s) ---\n' "$(ps -o comm= -p "$target" 2>/dev/null)" "$target" >&2
     if bounded 15 /usr/bin/sample "$target" 1 -mayDie -file "$diagnostics/sample-$target.txt" >/dev/null; then head -80 "$diagnostics/sample-$target.txt" >&2; fi
@@ -142,4 +152,4 @@ step "CrashReportTests" "$temporary/CrashReportTests"
 # The steps are done. Anything still running here is what could keep the job's step open after this script ends.
 printf '[%s] native steps finished after %ss\n' "$(date -u +%H:%M:%S)" "$SECONDS" >&2
 stop_watchdog
-if [[ -n $(descendants "$$") ]]; then dump_processes leftovers; else echo "no child processes left behind" >&2; fi
+if [[ -n $(descendants "$$"; adopted_in_group) ]]; then dump_processes leftovers; else echo "no child processes left behind" >&2; fi

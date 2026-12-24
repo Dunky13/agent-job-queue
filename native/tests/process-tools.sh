@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the native test scripts, which run on macOS's Bash 3.2: no $BASHPID, no associative arrays,
 # and no expansion of an empty array under set -u.
 

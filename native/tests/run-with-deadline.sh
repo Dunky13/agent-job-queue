@@ -6,6 +6,7 @@ set -uo pipefail
 name=${1:?Usage: run-with-deadline.sh NAME SECONDS COMMAND...}
 seconds=${2:?}
 shift 2
+# shellcheck source=native/tests/process-tools.sh
 . "$(dirname "${BASH_SOURCE[0]}")/process-tools.sh"
 # Stops the step's whole tree: TERM first so cleanup traps run, then KILL after about 5 seconds.
 stop_step() {

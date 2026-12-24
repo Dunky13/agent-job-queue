@@ -291,7 +291,8 @@ loading. On `macos-26-intel` that agent never answered the first icon lookup of 
 run in one job, `native-ui`, on `macos-26` (Xcode 26.6) and `macos-15-intel` (Xcode 26.3,
 17C529, the newest Xcode on that image). `native-tests` keeps only the non-graphical
 regression tests on `macos-26` and `macos-15-intel` (Xcode 26.3), both required. The same tests also run on
-`macos-26-intel` in a separate informational job that `ci-required` does not need, because that image freezes
+`macos-26-intel` in a separate informational workflow (`native-tests-intel.yml`) that `ci-required` does not need and
+that cannot fail the CI run, because that image freezes
 (docs/handoffs/ci-runner-health.md). `native-ui` verifies its Xcode, waits
 for IconServices (the fixtures also wait up to 90 s, or `AGENT_QUEUE_ICON_SERVICES_SECONDS`,
 and print the latency) and runs the Resume and bootstrap fixtures. The sample-based
