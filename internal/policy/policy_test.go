@@ -517,3 +517,55 @@ func TestConfidenceWordsAndUnicodePhase(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestRowDetailRulesAreGos(t *testing.T) {
+	started := "2026-10-18T21:07:00Z"
+	expected := json.Number("60")
+	running := job(1, "running", func(j *wire.Job) {
+		j.StartedAt = &started
+		j.Resources = &wire.Resources{Prediction: wire.Prediction{DurationSeconds: &expected}}
+	})
+	begin := time.Date(2026, 10, 18, 21, 7, 0, 0, time.UTC)
+	for name, test := range map[string]struct {
+		job  wire.Job
+		now  time.Time
+		tone string
+	}{
+		"within the estimate": {running, begin.Add(30 * time.Second), wire.ToneNeutral},
+		"at the estimate":     {running, begin.Add(60 * time.Second), wire.ToneNeutral},
+		"over the estimate":   {running, begin.Add(61 * time.Second), wire.ToneCaution},
+		"no estimate":         {job(2, "running", func(j *wire.Job) { j.StartedAt = &started }), begin.Add(time.Hour), wire.ToneNeutral},
+		"a waiting job":       {job(3, "queued", nil), begin.Add(time.Hour), wire.ToneNeutral},
+	} {
+		if got := ElapsedTone(test.job, test.now); got != test.tone {
+			t.Errorf("%s: elapsed tone %q, want %q", name, got, test.tone)
+		}
+	}
+	// A plain running job does not say Running again; Paused, a lease and every other job say their word.
+	for state, want := range map[string]bool{"running": false, "paused": true, "queued": true, "done": true} {
+		if got := StatusInLine(job(1, state, nil)); got != want {
+			t.Errorf("state %s: status in line %v, want %v", state, got, want)
+		}
+	}
+	if !StatusInLine(job(1, "held", lease)) {
+		t.Error("a held lease names its status, Leased")
+	}
+}
+
+func TestOpenLogIsOfferedOnlyForAFinishedJobWithALog(t *testing.T) {
+	logged := func(j *wire.Job) { j.LogPath = "/state/logs/1.log" }
+	for name, test := range map[string]struct {
+		job     wire.Job
+		visible bool
+	}{
+		"finished with a log":    {job(1, "done", logged), true},
+		"finished without a log": {job(2, "done", nil), false},
+		"running with a log":     {job(3, "running", logged), false},
+		"waiting with a log":     {job(4, "queued", logged), false},
+	} {
+		action := JobActions(test.job, []wire.Job{test.job}).OpenLog
+		if action.Visible != test.visible || action.Enabled != test.visible || (!action.Enabled && action.Reason == "") {
+			t.Errorf("%s: open log %+v, want visible %v and a reason when refused", name, action, test.visible)
+		}
+	}
+}

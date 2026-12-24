@@ -203,7 +203,28 @@ func JobActions(job wire.Job, jobs []wire.Job) wire.JobActions {
 	if List(job) == "finished" {
 		cancel.Confirm, start.Confirm = nil, nil
 	}
-	return wire.JobActions{Cancel: cancel, Last: reorder(job, jobs, false), Next: reorder(job, jobs, true), Start: start}
+	openLog := wire.Action{Enabled: List(job) == "finished" && job.LogPath != "", Visible: List(job) == "finished" && job.LogPath != ""}
+	if !openLog.Enabled {
+		openLog.Reason = openLogUnavailable
+	}
+	return wire.JobActions{Cancel: cancel, Last: reorder(job, jobs, false), Next: reorder(job, jobs, true), OpenLog: openLog, Start: start}
+}
+
+// StatusInLine is whether a row's detail line names the status word: not for a plain running job, whose glyph and
+// section already say it.
+func StatusInLine(job wire.Job) bool { return !(List(job) == "running" && job.State == "running") }
+
+// ElapsedTone is caution once a running job has run longer than its estimate, neutral before and for every other job.
+func ElapsedTone(job wire.Job, now time.Time) string {
+	if List(job) != "running" || job.StartedAt == nil || job.Resources == nil || job.Resources.Prediction.DurationSeconds == nil {
+		return wire.ToneNeutral
+	}
+	started, err := time.Parse(time.RFC3339Nano, *job.StartedAt)
+	expected, parseErr := job.Resources.Prediction.DurationSeconds.Float64()
+	if err != nil || parseErr != nil || now.Sub(started).Seconds() <= expected {
+		return wire.ToneNeutral
+	}
+	return wire.ToneCaution
 }
 
 // List names the list a job belongs to: running, waiting or finished.
@@ -561,6 +582,7 @@ func Apply(snapshot *wire.Snapshot, settings wire.Settings, now time.Time) {
 			job.WaitDetail, job.WaitInline = waitDetail(*job)
 		}
 		job.Actions = JobActions(*job, snapshot.Jobs)
+		job.StatusInLine, job.ElapsedTone = StatusInLine(*job), ElapsedTone(*job, now)
 	}
 	queue := &snapshot.Queue
 	queue.Mark = QueueMark(*queue)

@@ -96,6 +96,7 @@ public sealed class JobActions
     public required ActionState Cancel { get; init; }
     public required ActionState Last { get; init; }
     public required ActionState Next { get; init; }
+    public required ActionState OpenLog { get; init; }
     public required ActionState Start { get; init; }
 }
 
@@ -113,6 +114,8 @@ public sealed class Job
     public required bool CanReorder { get; init; }
     public required bool CanStart { get; init; }
     public required string Directory { get; init; }
+    /// <summary>Go's tone for a running job's elapsed time: caution once it passes its estimate.</summary>
+    public required Tone ElapsedTone { get; init; }
     public required string Executable { get; init; }
     public required int? ExitCode { get; init; }
     public required string? FinishedAt { get; init; }
@@ -130,6 +133,8 @@ public sealed class Job
     public Resources? Resources { get; init; }
     public required string? StartedAt { get; init; }
     public required string State { get; init; }
+    /// <summary>Whether the row's detail line names the status word; a plain running job's does not.</summary>
+    public required bool StatusInLine { get; init; }
     public required string StatusWord { get; init; }
     public required string? SubmittedAt { get; init; }
     public required List<Tag> Tags { get; init; }

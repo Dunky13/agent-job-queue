@@ -60,6 +60,7 @@ struct BehaviorTests {
         try checkLaneStatusDecoding(check)
         try checkJobStates(check)
         try checkPolicyDecoding(check)
+        try checkRowRulesAreGos(check)
         try checkFlowLayout(check)
         let fixture = QueueFixture(arguments: CommandLine.arguments)
         let coordinator = fixture.coordinator()
@@ -108,7 +109,7 @@ struct BehaviorTests {
         try check(navigation.unavailability(in: store) != nil && navigation.confirm(in: store) == nil, "A stale job cannot be confirmed")
         store.snapshot = original
         var measured = queued
-        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, start: .fixture(false, confirm: JobActions.fixtureConfirm))
+        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, openLog: queued.actions.openLog, start: .fixture(false, confirm: JobActions.fixtureConfirm))
         measured.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 2_147_483_648,
             cpuCores: 2, durationSeconds: nil, samples: 3, confidence: "low", source: "family"),
             observed: ResourceObservation(memoryBytes: 1_073_741_824, peakMemoryBytes: 1_610_612_736,
@@ -677,4 +678,29 @@ func checkPolicyDecoding(_ check: (Bool, String) throws -> Void) throws {
     }
     let range = #"{"cpuError":"c","max":5,"memoryError":"m","min":50,"text":"t"}"#
     try check((try? JSONDecoder().decode(ResourceSettings.Range.self, from: Data(range.utf8))) == nil, "A headroom range that runs backwards is refused")
+}
+
+// The row follows Go's rules instead of working them out: Open log from `actions.openLog`, the "over ~" segment from
+// `elapsedTone` and the status word in the detail line from `statusInLine`.
+func checkRowRulesAreGos(_ check: (Bool, String) throws -> Void) throws {
+    let snapshot = try JSONDecoder().decode(QueueSnapshot.self, from: Golden.data("queue"))
+    guard let plain = snapshot.jobs.first(where: { $0.state == "running" }), let lease = snapshot.jobs.first(where: \.isLease),
+          let finished = snapshot.jobs.first(where: { $0.list == .finished }) else {
+        throw ClientError.message("The fixture needs a running job, a lease and a finished job.")
+    }
+    try check(plain.detailLineStatusWord == nil && lease.detailLineStatusWord == lease.statusWord && finished.detailLineStatusWord == finished.statusWord,
+              "The detail line names the status exactly when Go's statusInLine says so")
+    try check(plain.runsOverEstimate == (plain.elapsedTone != .neutral) && finished.runsOverEstimate == (finished.elapsedTone != .neutral),
+              "The over-estimate segment follows Go's elapsed tone")
+    var edited = plain
+    edited.elapsedTone = .neutral
+    var late = plain
+    late.elapsedTone = .caution
+    try check(!edited.runsOverEstimate && late.runsOverEstimate, "A caution tone reads over the estimate, a neutral one does not")
+    try check(finished.showsOpenLogButton == finished.actions.openLog.visible && !plain.showsOpenLogButton,
+              "Open log shows exactly when Go shows the action, and a running job has none")
+    var withLog = finished
+    withLog.actions = JobActions(cancel: finished.actions.cancel, last: finished.actions.last, next: finished.actions.next,
+                                 openLog: .fixture(true), start: finished.actions.start)
+    try check(withLog.showsOpenLogButton, "An allowed Open log shows the button")
 }
