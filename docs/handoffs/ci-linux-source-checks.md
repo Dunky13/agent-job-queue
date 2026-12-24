@@ -45,5 +45,5 @@ The Ubuntu runner's shellcheck is 0.9.0, the Mac runner's was newer. 0.9.0 repor
 
 ## Not done
 
-- The Go vulnerability scan covers the packages as built for Linux. The macOS-only files are not scanned: `govulncheck` run for `GOOS=darwin` from Linux needs the tool built for the host, and cgo for the darwin files needs a Mac. They add no dependencies beyond `golang.org/x/sys`, which the Linux scan covers. If that stops being true, add a vulnerability pass to the darwin job.
+- The Go vulnerability scan covers the packages as built for Linux. The four macOS-only files import only the standard library and `golang.org/x/sys/unix`, so no module they use goes unscanned (module advisories do not depend on the platform), but a standard-library vulnerability that only exists in macOS code paths would not be reported. `govulncheck` for `GOOS=darwin` from Linux does not work (`go run` builds the tool for darwin and cannot start it), and cgo for `monitor_darwin.go` needs a Mac. If that gap matters, add a scan to the darwin job.
 - The Intel runners are scarce too, if the shortage widens.
