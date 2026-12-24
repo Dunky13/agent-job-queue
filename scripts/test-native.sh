@@ -53,6 +53,17 @@ dump_processes() {
     cat "$phases"
   } 2>&1 | tee "$diagnostics/$1.txt" >&2
 }
+# One line every 30 s in the live log: a runner that freezes mid-step leaves its trend up to the freeze, not a lost job.
+(
+  while :; do
+    printf '[%s] resources: %ss in, %s processes, load %s, swap %s, %s\n' "$(date -u +%H:%M:%S)" "$SECONDS" \
+      "$(bounded 10 ps -ax | wc -l | tr -d ' ')" "$(sysctl -n vm.loadavg | tr -d '{}')" \
+      "$(sysctl -n vm.swapusage | sed 's/  */ /g' | cut -d' ' -f3-6)" \
+      "$(bounded 10 memory_pressure -Q 2>/dev/null | grep -o 'free percentage: .*' || echo 'free percentage: unknown')" | tee -a "$diagnostics/resources.log" >&2
+    sleep 30
+  done
+) </dev/null &
+sampler=$!
 # The watchdog is a subshell, not a trap: bash holds a trap until the step in the foreground ends, which is the stall.
 (
   sleep "$whole"
@@ -60,7 +71,8 @@ dump_processes() {
   dump_processes stall
   targets=()
   for target in $(descendants "$$"); do
-    [[ $target == "$BASHPID" ]] || [[ $(ps -o ppid= -p "$target" 2>/dev/null | tr -d ' ') == "$BASHPID" ]] || targets+=("$target")
+    [[ $target == "$BASHPID" || $target == "$sampler" ]] || [[ $(ps -o ppid= -p "$target" 2>/dev/null | tr -d ' ') == "$BASHPID" ]] ||
+      [[ $(ps -o ppid= -p "$target" 2>/dev/null | tr -d ' ') == "$sampler" ]] || targets+=("$target")
   done
   for target in "${targets[@]}"; do
     printf -- '--- %s (pid %s) ---\n' "$(ps -o comm= -p "$target" 2>/dev/null)" "$target" >&2
@@ -72,10 +84,12 @@ dump_processes() {
 ) </dev/null &
 watchdog=$!
 stop_watchdog() {
-  local child
-  for child in $(pgrep -P "$watchdog" 2>/dev/null); do kill "$child" 2>/dev/null || true; done
-  kill "$watchdog" 2>/dev/null || true
-  wait "$watchdog" 2>/dev/null || true
+  local process child
+  for process in "$watchdog" "$sampler"; do
+    for child in $(pgrep -P "$process" 2>/dev/null); do kill "$child" 2>/dev/null || true; done
+    kill "$process" 2>/dev/null || true
+    wait "$process" 2>/dev/null || true
+  done
 }
 # The step summary is written here, not by a later workflow step: a conditional run step is not allowed in a required job.
 summarize() {
