@@ -41,12 +41,14 @@ type Confirm struct {
 }
 
 // JobActions are the actions on one job. Next and Last are visible only while
-// they would change the job's place in its lane.
+// they would change the job's place in its lane. OpenLog is the row's button for a
+// finished job that kept a log.
 type JobActions struct {
-	Cancel Action `json:"cancel"`
-	Last   Action `json:"last"`
-	Next   Action `json:"next"`
-	Start  Action `json:"start"`
+	Cancel  Action `json:"cancel"`
+	Last    Action `json:"last"`
+	Next    Action `json:"next"`
+	OpenLog Action `json:"openLog"`
+	Start   Action `json:"start"`
 }
 
 // Choice is one allowed value of a queue action. A choice is disabled while it

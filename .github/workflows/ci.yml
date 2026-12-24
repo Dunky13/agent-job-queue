@@ -378,7 +378,7 @@ jobs:
         run: |
           if [ "$IMAGE" = native ]; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev pkg-config xvfb xauth dbus procps
+            sudo apt-get install -y -qq --no-install-recommends libgtk-4-dev libadwaita-1-dev adwaita-icon-theme librsvg2-common pkg-config xvfb x11-utils x11-xserver-utils dbus procps
           fi
       # Only main pushes save, and each job keeps exactly what it compiled.
       - id: go-cache
@@ -410,7 +410,16 @@ jobs:
             exit 1
           fi
       - name: Format, lint and test the app, and run the real-app acceptance tests, on ${{ matrix.distro.name }}
+        env:
+          # The fixture screenshots, light and dark, wide and narrow: the Linux half of the parity evidence for the Queue page.
+          SCREENSHOTS: ${{ runner.temp }}/linux-screenshots/${{ strategy.job-index }}
         run: bash scripts/test-linux-app.sh '${{ matrix.distro.image }}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-screenshots-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/linux-screenshots/${{ strategy.job-index }}
+          if-no-files-found: error
+          retention-days: 14
       - name: Save the Cargo cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

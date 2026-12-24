@@ -3,10 +3,13 @@
 
 use adw::prelude::*;
 use agent_queue::client::parse_status;
+use agent_queue::desktop::{self, Request};
+use agent_queue::detail;
 use agent_queue::model::{Job, List, Snapshot, Tone};
 use agent_queue::pages::{Page, SETTINGS_HEADING};
 use agent_queue::style;
 use agent_queue::ui::{RowReport, Shell, Source};
+use agent_queue::words::{self, Clock};
 use gtk::glib;
 use serde_json::Value;
 use std::path::Path;
@@ -15,6 +18,21 @@ use std::rc::Rc;
 fn fixture() -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json"))
         .expect("fixture")
+}
+
+/// The words the Mac and every port share (`native/tests/fixtures/ui-copy.json`).
+fn copy() -> Value {
+    serde_json::from_slice(
+        &std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/ui-copy.json"),
+        )
+        .expect("ui-copy.json"),
+    )
+    .expect("ui-copy.json parses")
+}
+
+fn text_of(value: &Value) -> String {
+    value.as_str().expect("a string in the copy").to_string()
 }
 
 fn labels(widget: &gtk::Widget, out: &mut Vec<String>) {
@@ -41,8 +59,77 @@ fn rgb(rgba: &gtk::gdk::RGBA) -> String {
 fn main() {
     // Set before GTK starts any thread; libadwaita 1.6 and later read it, 1.5 ignores it.
     unsafe { std::env::set_var("ADW_DEBUG_ACCENT_COLOR", "pink") };
+    // The dates in the shared copy are pinned to en-US and UTC.
+    unsafe {
+        std::env::set_var("AGENT_QUEUE_LOCALE", "en-US");
+        std::env::set_var("TZ", "UTC");
+    }
     adw::init().expect("a display (run under xvfb-run)");
+    // Libadwaita slides the inspector in over about 200 ms; the checks read geometry, not motion.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
     style::install();
+    // Every icon the app names resolves from the theme or its own resources, whichever icon theme the system has.
+    let theme = gtk::IconTheme::for_display(&gtk::gdk::Display::default().expect("a display"));
+    for name in agent_queue::icons::USED {
+        let icon = theme.lookup_icon(
+            name,
+            &[],
+            16,
+            1,
+            gtk::TextDirection::Ltr,
+            gtk::IconLookupFlags::FORCE_SYMBOLIC,
+        );
+        assert!(
+            theme.has_icon(name),
+            "the icon {name} does not resolve (theme {:?})",
+            theme.theme_name()
+        );
+        // Found is not drawn: the file behind the name has to load, which a missing SVG loader (librsvg) prevents. Which file it
+        // is depends on the host: the active theme wins when it has the name, and the bundle is the fallback.
+        let file = icon
+            .file()
+            .unwrap_or_else(|| panic!("the icon {name} has no file"));
+        let stream = file
+            .read(None::<&gtk::gio::Cancellable>)
+            .unwrap_or_else(|e| panic!("the icon {name} ({}) cannot be read: {e}", file.uri()));
+        gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>)
+            .unwrap_or_else(|e| panic!("the icon {name} ({}) does not load: {e}", file.uri()));
+    }
+    // The bundle has every name it promises, and decodes it, whatever the host theme has.
+    for name in agent_queue::icons::BUNDLED {
+        let path = format!("{}/scalable/actions/{name}.svg", agent_queue::icons::PREFIX);
+        let bytes = gtk::gio::resources_lookup_data(&path, gtk::gio::ResourceLookupFlags::NONE)
+            .unwrap_or_else(|e| panic!("the bundle has no {path}: {e}"));
+        let stream = gtk::gio::MemoryInputStream::from_bytes(&bytes);
+        gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>)
+            .unwrap_or_else(|e| panic!("the bundled {path} does not decode: {e}"));
+    }
+    // Without a theme that has the name, the bundle is what answers: a theme with no search path serves it from the resource.
+    let bare = gtk::IconTheme::new();
+    bare.set_search_path(&[]);
+    bare.set_theme_name(Some("agent-queue-no-such-theme"));
+    bare.add_resource_path(agent_queue::icons::PREFIX);
+    for name in agent_queue::icons::BUNDLED {
+        let file = bare
+            .lookup_icon(
+                name,
+                &[],
+                16,
+                1,
+                gtk::TextDirection::Ltr,
+                gtk::IconLookupFlags::FORCE_SYMBOLIC,
+            )
+            .file()
+            .unwrap_or_else(|| panic!("a theme without the icon {name} has no file for it"));
+        assert!(
+            file.uri()
+                .starts_with(&format!("resource://{}", agent_queue::icons::PREFIX)),
+            "without a theme, {name} comes from {}, not from the app's resource",
+            file.uri()
+        );
+    }
     let app = adw::Application::builder()
         .application_id("io.went.AgentQueue.Test")
         .build();
@@ -50,6 +137,21 @@ fn main() {
         .expect("register");
     let shell = Shell::new(&app, Source::Fixture(fixture()));
     shell.window.present();
+    // The buttons' words or icons follow the window's width; these checks are about the words, so they are fixed.
+    shell.pin_compact(Some(false));
+    // The first layout applies the narrow breakpoint (the window is under 1100 sp wide). Wait for that state, so a focus
+    // restore it may start is over before any check moves focus on purpose.
+    for _ in 0..240 {
+        if shell.inspector_collapsed() && !shell.restoring_focus() {
+            break;
+        }
+        frames(&shell.window, 1);
+    }
+    assert!(
+        shell.inspector_collapsed() && !shell.restoring_focus(),
+        "the first layout did not settle: {}",
+        shell.focus_diagnostics()
+    );
     shell.render(parse_status(&fixture()).expect("fixture parses"));
 
     // 1. All nine pages in order, and the Settings heading.
@@ -70,8 +172,14 @@ fn main() {
     for want in [
         &snapshot.queue.status_word,
         &snapshot.queue.active_text,
-        &snapshot.jobs[0].status_word,
         &snapshot.jobs[0].title,
+        // A waiting job's detail line names its state; a plain running job's does not say Running again.
+        &snapshot
+            .jobs
+            .iter()
+            .find(|job| job.list == List::Waiting)
+            .expect("a waiting job")
+            .status_word,
     ] {
         assert!(
             words.iter().any(|w| w == want),
@@ -80,24 +188,16 @@ fn main() {
     }
     // Go decides which actions each row shows: one visible button per visible action, in the rows' order
     // (Running, Waiting, Finished) and the Mac's action order.
-    let buttons: Vec<String> = row_buttons(shell.window.upcast_ref())
-        .iter()
-        .filter_map(|button| button.label().map(|l| l.to_string()))
+    // The job rows' own buttons, list by list: the inspector's buttons are not row actions.
+    let buttons: Vec<String> = shell
+        .row_report()
+        .into_iter()
+        .flat_map(|row| row.buttons)
         .collect();
     let mut expected_buttons = Vec::new();
     for list in [List::Running, List::Waiting, List::Finished] {
         for job in snapshot.jobs.iter().filter(|job| job.list == list) {
-            let a = &job.actions;
-            for (label, action) in [
-                ("Run next", &a.next),
-                ("Move to end", &a.last),
-                ("Start now", &a.start),
-                ("Cancel", &a.cancel),
-            ] {
-                if action.visible {
-                    expected_buttons.push(label.to_string());
-                }
-            }
+            expected_buttons.extend(visible_labels(job));
         }
     }
     assert_eq!(
@@ -233,21 +333,34 @@ fn main() {
     // 10. Rows follow Go's reading through every kind of change, with the right group, buttons and confirmations.
     queue_changes(&shell);
 
-    println!("ok: 10 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    // 11. The Queue row group: detail lines and tags, empty states, the fold, the detail, the context menu and the
+    // desktop requests, the same flow as on the Mac.
+    queue_rows(&shell);
+    queue_review(&shell);
+    the_overflow_guard_fires(&shell);
+
+    // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
+    desktop_routes(&shell);
+
+    println!("ok: 12 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
+/// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Cancel, and Open log
+/// from Go's own action.
 fn visible_labels(job: &Job) -> Vec<String> {
+    let shared = copy();
+    let rows = &shared["queueRows"];
     let a = &job.actions;
-    [
-        ("Run next", &a.next),
-        ("Move to end", &a.last),
-        ("Start now", &a.start),
-        ("Cancel", &a.cancel),
-    ]
-    .into_iter()
-    .filter(|(_, action)| action.visible)
-    .map(|(label, _)| label.to_string())
-    .collect()
+    let mut labels: Vec<String> = [&a.next, &a.start, &a.cancel]
+        .into_iter()
+        .zip(rows["actions"].as_array().unwrap())
+        .filter(|(action, _)| action.visible)
+        .map(|(_, entry)| text_of(&entry[1]))
+        .collect();
+    if a.open_log.visible {
+        labels.push(text_of(&rows["openLog"][0]));
+    }
+    labels
 }
 
 /// Renders `value` and checks every row against it: the right group and position, the widget really inside
@@ -279,7 +392,12 @@ fn render_and_check(shell: &Rc<Shell>, value: &Value, what: &str) {
                 "{what}: job {} is inside its group",
                 job.id
             );
-            assert_eq!(row.title, job.title, "{what}: title of job {}", job.id);
+            assert_eq!(
+                row.title,
+                words::name(job),
+                "{what}: title of job {}",
+                job.id
+            );
             assert_eq!(
                 row.buttons,
                 visible_labels(job),
@@ -364,7 +482,9 @@ fn queue_changes(shell: &Rc<Shell>) {
     frames(&shell.window, 3);
     assert!(
         focused.has_focus(),
-        "focus stays on the button whose row moved, after the frame"
+        "focus stays on the button whose row moved, after the frame\nthe button: {}\n{}",
+        agent_queue::ui::describe_widget(Some(focused.upcast_ref())),
+        shell.focus_diagnostics()
     );
 
     // A new job finishes: Finished is newest first, so it leads the list; Running keeps its focus.
@@ -445,14 +565,18 @@ fn queue_changes(shell: &Rc<Shell>) {
     frames(&shell.window, 3);
     let landed =
         gtk::prelude::GtkWindowExt::focus(&shell.window).expect("focus is not lost to nothing");
-    let row = landed.ancestor(adw::ActionRow::static_type()).or_else(|| {
+    let row = landed.ancestor(gtk::ListBoxRow::static_type()).or_else(|| {
         landed
-            .downcast_ref::<adw::ActionRow>()
+            .downcast_ref::<gtk::ListBoxRow>()
             .map(|r| r.clone().upcast())
     });
+    let id: Option<i64> = row.and_then(|r| r.widget_name().parse().ok());
     assert_eq!(
-        row.and_then(|r| r.downcast::<adw::ActionRow>().ok())
-            .map(|r| r.title().to_string())
+        shell
+            .row_report()
+            .into_iter()
+            .find(|r| Some(r.id) == id)
+            .map(|r| r.title)
             .as_deref(),
         Some("Neighbour"),
         "focus goes to the neighbouring row: {landed:?}"
@@ -471,6 +595,64 @@ fn queue_changes(shell: &Rc<Shell>) {
     let last = done["jobs"].as_array().unwrap().len() - 1;
     done["jobs"].as_array_mut().unwrap().remove(last);
     render_and_check(shell, &done, "a finished job left the list");
+}
+
+/// The guard shown to catch, not only to pass: at 490 px, with the navigation pane held open as the old 400 sp breakpoint left it,
+/// the split view needs more width than the window gives it.
+fn the_overflow_guard_fires(shell: &Rc<Shell>) {
+    // The window is at its 960x680 default, settled, when the checks before this one end.
+    let decoration = shell.window.default_size().0 - shell.window.width();
+    shell.window.set_default_size(500, 690);
+    settle(shell, 500, true, decoration);
+    assert!(
+        shell.split.is_collapsed(),
+        "the narrow layout collapses the pane"
+    );
+    assert_eq!(shell.layout_overflows(), None, "the narrow layout fits");
+    // Held open by hand: the breakpoint applied once and does not reapply while the width stays the same.
+    shell.split.set_collapsed(false);
+    let mut found = None;
+    for _ in 0..120 {
+        found = shell.layout_overflows();
+        if found.is_some() {
+            break;
+        }
+        frames(&shell.window, 1);
+    }
+    let message = found.unwrap_or_else(|| {
+        panic!(
+            "the guard did not fire with the pane held open at 490 px\n{}",
+            shell.layout_chain()
+        )
+    });
+    assert!(
+        message.contains("the split view needs"),
+        "the message says the split view needs more than it has: {message}\n{}",
+        shell.layout_chain()
+    );
+    // Back to the wide size: the breakpoints apply again and the layout is the one the other checks expect.
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+}
+
+/// The widget and each ancestor up to the window: type, style classes, and y, height and bottom in the window's coordinates.
+fn ancestry(widget: &gtk::Widget, window: &adw::ApplicationWindow) -> String {
+    let mut out = String::new();
+    let mut current = Some(widget.clone());
+    while let Some(w) = current {
+        let at = w
+            .compute_bounds(window)
+            .map(|b| format!("y {} h {} (ends {})", b.y(), b.height(), b.y() + b.height()))
+            .unwrap_or_else(|| "no bounds".to_string());
+        out.push_str(&format!(
+            "  {} {:?}: {at}, window is {} high\n",
+            w.type_().name(),
+            w.css_classes(),
+            window.height()
+        ));
+        current = w.parent();
+    }
+    out
 }
 
 fn frames(window: &adw::ApplicationWindow, count: u32) {
@@ -521,4 +703,1075 @@ fn collect(widget: &gtk::Widget, out: &mut Vec<gtk::Button>) {
         collect(&c, out);
         child = c.next_sibling();
     }
+}
+
+// ---- The Queue row group ----
+
+/// Everything the window asked of the desktop, in order.
+fn recorder(shell: &Shell) -> Rc<std::cell::RefCell<Vec<Request>>> {
+    let seen: Rc<std::cell::RefCell<Vec<Request>>> = Rc::default();
+    let sink = seen.clone();
+    shell.set_desktop(Box::new(move |request| sink.borrow_mut().push(request)));
+    seen
+}
+
+fn render_value(shell: &Rc<Shell>, value: &Value, now: f64) -> Snapshot {
+    // A read still in flight (the one a finished action asks for) renders when it lands, over whatever is shown by then:
+    // wait for it first, on the shell's own state, so the reading under test is the last one rendered.
+    while shell.is_refreshing() {
+        glib::MainContext::default().iteration(true);
+    }
+    let bytes = value.to_string().into_bytes();
+    shell.render_at(parse_status(&bytes).expect("the reading parses"), now);
+    pump();
+    parse_status(&bytes).unwrap()
+}
+
+fn clock_at(now: f64) -> Clock<'static> {
+    // The finish words are the window's own, so the test reads them the same way.
+    Clock {
+        now,
+        parse: &words::parse_time,
+        finished: &words::finished_text,
+    }
+}
+
+fn row_detail(shell: &Shell, id: i64) -> String {
+    shell
+        .row_report()
+        .into_iter()
+        .find(|r| r.id == id)
+        .expect("a row")
+        .detail
+}
+
+fn queue_rows(shell: &Rc<Shell>) {
+    shell.show(Page::Queue);
+    pump();
+    let desktop = recorder(shell);
+    let fresh = || -> Value { serde_json::from_slice(&fixture()).unwrap() };
+    let at = words::parse_time("2026-10-18T21:07:00+02:00").unwrap() + 90.0;
+
+    // Each row says what the Mac's row says: the detail line from Go's words and the numbers, the tags, and a waiting
+    // job's position in place of its glyph.
+    let snapshot = render_value(shell, &fresh(), at);
+    let report = shell.row_report();
+    for job in &snapshot.jobs {
+        let row = report.iter().find(|r| r.id == job.id).expect("a row");
+        let line = words::detail_line(job, &clock_at(at));
+        let want: Vec<&str> = line.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(row.detail, want.join(" "), "detail line of job {}", job.id);
+        assert_eq!(
+            row.tags,
+            job.tags.iter().map(|t| t.text.clone()).collect::<Vec<_>>(),
+            "tags of job {}",
+            job.id
+        );
+        assert_eq!(
+            row.position,
+            job.queue_position
+                .filter(|_| job.list == List::Waiting)
+                .map(|p| p.to_string()),
+            "position of job {}",
+            job.id
+        );
+    }
+
+    // The elapsed time moves with the clock, in place.
+    let running = snapshot
+        .jobs
+        .iter()
+        .find(|j| j.list == List::Running && j.state == "running" && j.started_at.is_some())
+        .expect("a plain running job");
+    let before = row_detail(shell, running.id);
+    shell.tick_at(at + 35.0);
+    let after = row_detail(shell, running.id);
+    assert_ne!(
+        before, after,
+        "a running job's elapsed time moves on each tick"
+    );
+    assert!(
+        after.starts_with("2m 5s"),
+        "125 seconds after the start: {after}"
+    );
+
+    // Empty lists say so, and Running offers the command to copy only when nothing waits either.
+    let mut empty = fresh();
+    empty["jobs"] = serde_json::json!([]);
+    render_value(shell, &empty, at);
+    let shared = copy();
+    let empty_copy = &shared["queueRows"]["empty"];
+    let pair = |key: &str| (text_of(&empty_copy[key][0]), text_of(&empty_copy[key][1]));
+    let with = |pair: (String, String), snippet| (pair.0, pair.1, snippet);
+    assert_eq!(
+        shell.empty_texts(),
+        vec![
+            with(pair("idle"), true),
+            with(pair("noWaiting"), false),
+            with(pair("noFinished"), false),
+        ]
+    );
+    // Copy asks the desktop to put the command on the clipboard, as on the Mac.
+    shell
+        .copy_button()
+        .expect("the copy button of the Running list")
+        .emit_clicked();
+    assert_eq!(
+        desktop.borrow().last(),
+        Some(&Request::Copy(text_of(&shared["queueRows"]["snippet"])))
+    );
+    // A paused queue says so instead.
+    let mut paused = empty.clone();
+    paused["queue"]["actions"]["resume"]["enabled"] = true.into();
+    render_value(shell, &paused, at);
+    assert_eq!(shell.empty_texts()[0], with(pair("paused"), false));
+
+    // The fold: past five waiting jobs the rest hide behind "Show N more waiting", then "Show fewer".
+    let mut many = fresh();
+    let template = many["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["list"] == "waiting")
+        .unwrap()
+        .clone();
+    for (offset, id) in (100..108_i64).enumerate() {
+        let mut job = template.clone();
+        job["id"] = id.into();
+        job["title"] = format!("Waiting {id}").into();
+        job["queuePosition"] = (offset as i64 + 1).into();
+        many["jobs"].as_array_mut().unwrap().push(job);
+    }
+    // The fixture's own waiting job goes, so the count is exactly eight.
+    many["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|j| j["id"] != 2);
+    render_value(shell, &many, at);
+    let shown = |shell: &Rc<Shell>| -> Vec<i64> {
+        shell
+            .row_report()
+            .into_iter()
+            .filter(|r| r.group == 1 && r.shown)
+            .map(|r| r.id)
+            .collect()
+    };
+    assert_eq!(
+        shown(shell),
+        (100..105).collect::<Vec<_>>(),
+        "five waiting jobs show"
+    );
+    assert_eq!(shell.fold_label().as_deref(), Some("Show 3 more waiting"));
+    shell.fold_button().emit_clicked();
+    assert_eq!(
+        shown(shell),
+        (100..108).collect::<Vec<_>>(),
+        "all eight show"
+    );
+    assert_eq!(shell.fold_label().as_deref(), Some("Show fewer"));
+    shell.fold_button().emit_clicked();
+    assert_eq!(shown(shell).len(), 5, "and the fold closes again");
+    // With five or fewer there is no fold.
+    let mut few = many.clone();
+    few["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|j| j["list"] != "waiting" || j["id"].as_i64().unwrap() < 103);
+    render_value(shell, &few, at);
+    assert_eq!(shell.fold_label(), None, "three waiting jobs need no fold");
+
+    // The detail: Show details opens it with the job's words, in the Mac's order; its log is read off the main thread.
+    let dir = std::env::temp_dir().join(format!("agent-queue-gtk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("job.log");
+    std::fs::write(&log, "first line\nlast line\n").unwrap();
+    let mut with_log = fresh();
+    let finished_at = with_log["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|j| j["list"] == "finished")
+        .unwrap();
+    with_log["jobs"][finished_at]["logPath"] = log.display().to_string().into();
+    let snapshot = render_value(shell, &with_log, at);
+    let job = snapshot
+        .jobs
+        .iter()
+        .find(|j| j.list == List::Finished)
+        .unwrap();
+    let words_of = copy();
+    let items = words_of["queueRows"]["menu"].as_array().unwrap();
+    let item = |n: usize| text_of(&items[n]);
+    let mut menu = vec![item(0)];
+    if job.resources.as_ref().is_some_and(|r| r.learning.is_some()) {
+        menu.push(item(1));
+    }
+    menu.push(item(2));
+    for (visible, at) in [
+        (job.actions.next.visible, 3),
+        (job.actions.last.visible, 4),
+        (job.actions.start.visible, 5),
+        (job.actions.cancel.visible, 6),
+    ] {
+        if visible {
+            menu.push(item(at));
+        }
+    }
+    assert_eq!(
+        shell.menu_labels(job.id),
+        menu,
+        "the context menu follows the Mac's items and Go's visible actions"
+    );
+    shell.menu_action("details", job.id);
+    assert_eq!(
+        shell.detail_open(),
+        Some(job.id),
+        "Show details opens the detail"
+    );
+    let (name, status) = shell.detail().heading();
+    assert_eq!(name, words::name(job));
+    assert_eq!(status, format!("Job #{} · {}", job.id, job.status_word));
+    assert_eq!(
+        shell.detail().shown_fields(),
+        detail::fields(job),
+        "the grid, in the Mac's order"
+    );
+    while shell.detail().is_loading() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert_eq!(shell.detail().output_text(), "first line\nlast line\n");
+    // Open log, from the detail and from the row's menu, asks the desktop to open the file.
+    let want = Request::Open(log.clone());
+    desktop.borrow_mut().clear();
+    find_button(shell.detail().widget.upcast_ref(), "Open log").emit_clicked();
+    shell.menu_action("log", job.id);
+    assert_eq!(*desktop.borrow(), vec![want.clone(), want]);
+    // A log that cannot be read says so; a job with no log says that.
+    let mut missing = with_log.clone();
+    missing["jobs"][finished_at]["logPath"] = dir.join("gone.log").display().to_string().into();
+    render_value(shell, &missing, at);
+    shell.detail().load();
+    while shell.detail().is_loading() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert!(
+        shell
+            .detail()
+            .output_text()
+            .starts_with("Cannot read output: ")
+    );
+    let mut none = with_log.clone();
+    none["jobs"][finished_at]["logPath"] = "".into();
+    render_value(shell, &none, at);
+    shell.detail().load();
+    assert_eq!(shell.detail().output_text(), "This job has no output log.");
+    // Done closes it; opening the row again shows it once more.
+    find_button(shell.detail().widget.upcast_ref(), "Done").emit_clicked();
+    assert_eq!(shell.detail_open(), None);
+    shell.open_detail(job.id);
+    assert_eq!(shell.detail_open(), Some(job.id));
+    shell.close_detail();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn find_button(widget: &gtk::Widget, text: &str) -> gtk::Button {
+    fn walk(widget: &gtk::Widget, text: &str, out: &mut Option<gtk::Button>) {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            let label = button.label().map(|l| l.to_string()).or_else(|| {
+                button
+                    .child()
+                    .and_then(|c| c.downcast::<adw::ButtonContent>().ok())
+                    .map(|c| c.label().to_string())
+            });
+            if label.as_deref() == Some(text) {
+                *out = Some(button.clone());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            walk(&c, text, out);
+            child = c.next_sibling();
+        }
+    }
+    let mut found = None;
+    walk(widget, text, &mut found);
+    found.unwrap_or_else(|| panic!("no {text} button"))
+}
+
+/// The window's own desktop routes: the clipboard really takes the text, and a file that cannot be opened is told in words.
+fn desktop_routes(shell: &Rc<Shell>) {
+    use std::cell::{Cell, RefCell};
+    let context = glib::MainContext::default();
+    let window: &gtk::Window = shell.window.upcast_ref();
+    desktop::perform(
+        window,
+        Request::Copy("agent-heavy run -- <command>".into()),
+        |text| panic!("a copy cannot fail: {text}"),
+    );
+    let copied: Rc<RefCell<Option<String>>> = Rc::default();
+    let sink = copied.clone();
+    window
+        .clipboard()
+        .read_text_async(gtk::gio::Cancellable::NONE, move |text| {
+            *sink.borrow_mut() = Some(
+                text.ok()
+                    .flatten()
+                    .map(|t| t.to_string())
+                    .unwrap_or_default(),
+            );
+        });
+    let expired = Rc::new(Cell::new(false));
+    let flag = expired.clone();
+    let guard =
+        glib::timeout_add_local_once(std::time::Duration::from_secs(20), move || flag.set(true));
+    while copied.borrow().is_none() && !expired.get() {
+        context.iteration(true);
+    }
+    if !expired.get() {
+        guard.remove();
+    }
+    assert!(
+        copied.borrow().is_some(),
+        "the clipboard answered within 20 seconds"
+    );
+    assert_eq!(
+        copied.borrow().as_deref(),
+        Some("agent-heavy run -- <command>")
+    );
+
+    // A missing file cannot be opened or shown, and the window says which. A guard ends the wait if nothing answers.
+    for reveal in [false, true] {
+        let told: Rc<RefCell<Option<String>>> = Rc::default();
+        let sink = told.clone();
+        let path = std::path::PathBuf::from("/nonexistent/agent-queue-test.log");
+        let request = if reveal {
+            Request::Reveal(path)
+        } else {
+            Request::Open(path)
+        };
+        desktop::perform(window, request, move |text| *sink.borrow_mut() = Some(text));
+        let expired = Rc::new(Cell::new(false));
+        let flag = expired.clone();
+        let guard = glib::timeout_add_local_once(std::time::Duration::from_secs(20), move || {
+            flag.set(true)
+        });
+        while told.borrow().is_none() && !expired.get() {
+            context.iteration(true);
+        }
+        if !expired.get() {
+            guard.remove();
+        }
+        let text = told.borrow().clone().expect("the failure is told");
+        assert!(
+            text.starts_with("Cannot open /nonexistent/agent-queue-test.log: "),
+            "{text}"
+        );
+    }
+}
+
+// ---- The review round: layout, enabled actions, names, focus and reloads ----
+
+/// Counts GTK's allocation warnings from now on (see `gtk_warning_count`).
+fn watch_allocation_warnings() {
+    glib::log_set_handler(
+        Some("Gtk"),
+        glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
+        false,
+        false,
+        |_, _, message| {
+            if message.contains("size_allocate") {
+                WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        },
+    );
+    // Every libadwaita warning counts too: a window with no stated least size logs one on each size change.
+    glib::log_set_handler(
+        Some("Adwaita"),
+        glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
+        false,
+        false,
+        |_, _, _| {
+            WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        },
+    );
+}
+
+/// Whether `widget` is shown and lies wholly inside `window`.
+fn fits(widget: &impl IsA<gtk::Widget>, window: &adw::ApplicationWindow) -> bool {
+    let widget = widget.as_ref();
+    widget.is_mapped()
+        && widget.compute_bounds(window).is_some_and(|b| {
+            b.width() > 0.0
+                && b.x() >= 0.0
+                && b.x() + b.width() <= window.width() as f32 + 0.5
+                && b.y() >= 0.0
+                && b.y() + b.height() <= window.height() as f32 + 0.5
+        })
+}
+
+/// Draws frames until the window has the asked width (0 asks for none), the inspector has the layout that width calls for
+/// and focus restoring is done: a wait on state, bounded so a window that never gets there fails with what it did.
+fn settle(shell: &Rc<Shell>, width: i32, overlay: bool, decoration: i32) {
+    // The window must reach the width asked for: a page that cannot shrink that far is a bug, not a reason to settle for
+    // the width it can manage, and the narrow layout is what these sizes exist to prove. `set_default_size` names the
+    // window with its client-side frame, and `width()` is the content inside it; `decoration` is the difference GTK itself
+    // reports for this window, so the two are compared like with like, exactly.
+    for _ in 0..240 {
+        let sized = width == 0 || shell.window.width() == width - decoration;
+        if sized && shell.inspector_collapsed() == overlay && !shell.restoring_focus() {
+            return;
+        }
+        frames(&shell.window, 1);
+    }
+    panic!(
+        "the window did not settle (asked {width} wide, {} of frame, with the inspector {}): {}\n{}",
+        decoration,
+        if overlay {
+            "overlaid"
+        } else {
+            "beside the page"
+        },
+        shell.size_diagnostics(),
+        shell.focus_diagnostics()
+    );
+}
+
+/// The largest monitor of the window's display, in pixels.
+fn screen_size(window: &adw::ApplicationWindow) -> (i32, i32) {
+    // `display()` is also a method of other traits in scope, so it is named by its trait.
+    let monitors = gtk::prelude::WidgetExt::display(window).monitors();
+    (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gtk::gdk::Monitor>())
+        .map(|m| (m.geometry().width(), m.geometry().height()))
+        .fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
+/// Draws frames until `widget` has focus, within a bound: focus follows a grab only once the window is mapped and drawn.
+fn wait_for_focus(shell: &Rc<Shell>, widget: &impl IsA<gtk::Widget>) {
+    for _ in 0..120 {
+        if widget.as_ref().has_focus() {
+            return;
+        }
+        frames(&shell.window, 1);
+    }
+    panic!(
+        "focus never reached the widget\n{}",
+        shell.focus_diagnostics()
+    );
+}
+
+fn queue_review(shell: &Rc<Shell>) {
+    shell.show(Page::Queue);
+    pump();
+    let fresh = || -> Value { serde_json::from_slice(&fixture()).unwrap() };
+    let at = words::parse_time("2026-10-18T21:07:00+02:00").unwrap() + 90.0;
+    let shared = copy();
+    let rows = &shared["queueRows"];
+
+    // Row text is the Mac's words: a waiting job's line is the shared case, not Linux's own reading of itself.
+    let snapshot = render_value(shell, &fresh(), at);
+    let case = shared["detailLines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == 2)
+        .unwrap();
+    assert_eq!(row_detail(shell, 2), text_of(&case["text"]));
+
+    // A row's name for a screen reader is the shared template: no "·", no empty parts, no elapsed time.
+    for case in shared["rowName"]["cases"].as_array().unwrap() {
+        let id = case["id"].as_i64().unwrap();
+        let mut value = fresh();
+        if case["edit"].is_string() {
+            let job = value["jobs"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|j| j["id"] == id)
+                .unwrap();
+            job.as_object_mut().unwrap().remove("resources");
+            job["startedAt"] = Value::Null;
+        }
+        render_value(shell, &value, at);
+        let name = shell.row_name(id).unwrap();
+        assert!(
+            !name.contains('·') && !name.contains(", ,") && !name.ends_with(','),
+            "{name}"
+        );
+        match case["text"].as_str() {
+            Some(text) => assert_eq!(name, text, "row name of job {id}"),
+            None => {
+                assert!(name.starts_with(case["prefix"].as_str().unwrap()), "{name}");
+                assert!(name.ends_with(case["suffix"].as_str().unwrap()), "{name}");
+            }
+        }
+    }
+    render_value(shell, &fresh(), at);
+
+    // The inspector fits the default window: Done, Refresh and Open log are on screen and fully allocated, and GTK
+    // allocates nothing at a negative width.
+    watch_allocation_warnings();
+    let before = gtk_warning_count();
+    let first = snapshot
+        .jobs
+        .iter()
+        .find(|j| j.list == List::Running)
+        .unwrap()
+        .id;
+    shell.open_detail(first);
+    frames(&shell.window, 6);
+    let detail = shell.detail().widget.clone();
+    // Focus is in the inspector once it is on screen (checked before any resize moves the widgets about).
+    assert!(
+        gtk::prelude::GtkWindowExt::focus(&shell.window)
+            .is_some_and(|f| f.is_ancestor(&detail) || f == detail.clone().upcast::<gtk::Widget>()),
+        "focus moves into the inspector when it opens"
+    );
+    // What moves focus and the split view during the resizes, in order, for the failure message.
+    let history: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+    let asked = Rc::new(std::cell::RefCell::new(String::from("before the resizes")));
+    {
+        let (focus_log, focus_asked) = (history.clone(), asked.clone());
+        shell.window.connect_focus_widget_notify(move |window| {
+            focus_log.borrow_mut().push(format!(
+                "[{}] focus -> {}",
+                focus_asked.borrow(),
+                agent_queue::ui::describe_widget(
+                    gtk::prelude::GtkWindowExt::focus(window).as_ref()
+                )
+            ));
+        });
+        let (split_log, split_asked) = (history.clone(), asked.clone());
+        shell.on_inspector_change(Box::new(move |collapsed, shown| {
+            split_log.borrow_mut().push(format!(
+                "[{}] inspector collapsed {collapsed} shows-sidebar {shown}",
+                split_asked.borrow()
+            ));
+        }));
+    }
+    // Focus sits on Refresh when the window is resized across the breakpoint; the inspector stays open and focus returns.
+    // The windows below are clamped to the screen, so the screen must hold the largest of them: fail by naming it, not by a
+    // wait that times out. (scripts/linux-app-checks.sh starts every Xvfb with the same 1920x1200 screen.)
+    let (screen_width, screen_height) = screen_size(&shell.window);
+    assert!(
+        screen_width >= 1400 && screen_height >= 800,
+        "the screen is {screen_width}x{screen_height}, too small for the 1400x800 window these checks open; start Xvfb with `-screen 0 1920x1200x24`"
+    );
+    // What the frame takes from the size asked for: the default size and the content's size, as GTK reports them now.
+    let decoration = shell.window.default_size().0 - shell.window.width();
+    let refresh = find_button(detail.upcast_ref(), "Refresh");
+    refresh.grab_focus();
+    frames(&shell.window, 2);
+    assert!(refresh.has_focus());
+    // Refresh keeps focus while it reloads: it stays sensitive, and a generation count drops a stale answer.
+    refresh.emit_clicked();
+    frames(&shell.window, 2);
+    assert!(
+        refresh.has_focus(),
+        "Refresh keeps focus while the output loads\n{}",
+        shell.focus_diagnostics()
+    );
+    while shell.detail().is_loading() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert!(refresh.has_focus(), "and when it has loaded");
+    // At the default size, a size just under it, the smallest a person is likely to use and a wide one (where the
+    // inspector sits beside the page), every control is on screen: bounds are read after drawn frames.
+    // The layout each size must reach: the inspector overlays the page below the breakpoint and sits beside it above.
+    for (width, height, overlay) in [
+        (0, 0, true),
+        (950, 670, true),
+        (700, 500, true),
+        (1400, 800, false),
+        (500, 700, true),
+        (370, 500, true),
+    ] {
+        *asked.borrow_mut() = format!("{width}x{height}");
+        if width > 0 {
+            shell.window.set_default_size(width, height);
+        }
+        settle(shell, width, overlay, decoration);
+        if width > 0 && shell.window.width() < 560 {
+            // Under the 560 sp breakpoint the navigation pane would not fit beside the page: it collapses.
+            assert!(
+                shell.split.is_collapsed(),
+                "the navigation pane collapses below 560 sp ({} wide)",
+                shell.window.width()
+            );
+        }
+        // Whatever the size, the layout fits the window and the header bar's controls are inside it.
+        if let Some(first) = shell.layout_overflows() {
+            // Say whether it is a layout still moving or a standing overflow, and which widget reaches past the edge.
+            let before = shell.layout_chain();
+            frames(&shell.window, 60);
+            let still = shell.layout_overflows().unwrap_or_else(|| "it fits".into());
+            let after = shell.layout_chain();
+            panic!(
+                "asked {width}x{height}: {first}\nafter 60 more frames: {still}\nbefore them: {before}\nafter them: {after}"
+            );
+        }
+        // The behaviour under test: the inspector overlays when the content is narrower than the breakpoint, and sits beside
+        // the page when it is wider.
+        assert_eq!(
+            shell.window.width() < 1100,
+            overlay,
+            "the {} wide content is on the {} side of the 1100 sp breakpoint",
+            shell.window.width(),
+            if overlay { "narrow" } else { "wide" }
+        );
+        assert_eq!(shell.inspector_collapsed(), overlay);
+        for label in ["Done", "Refresh", "Open log"] {
+            let button = find_button(detail.upcast_ref(), label);
+            // The resize and the inspector's opening settle over some frames: draw until it fits, within a bound.
+            for _ in 0..120 {
+                if fits(&button, &shell.window) {
+                    break;
+                }
+                frames(&shell.window, 1);
+            }
+            assert!(
+                fits(&button, &shell.window),
+                "{label} is on screen and inside the {}x{} window (asked {width}x{height})",
+                shell.window.width(),
+                shell.window.height()
+            );
+        }
+        // The inspector's opaque widget fills its pane, margins and all: a margin on it leaves a transparent band the page shows
+        // through (libadwaita 1.5), so its allocation must be the pane's.
+        let pane = detail.parent().expect("the inspector is in its pane");
+        assert_eq!(
+            (detail.width(), detail.height()),
+            (pane.width(), pane.height()),
+            "the inspector fills its pane at {width}x{height}"
+        );
+        // In window coordinates: the opaque widget runs from the top of its pane to the window's bottom, whatever the pane's own
+        // container does (libadwaita 1.5 left the page showing through at the foot).
+        let chain = ancestry(detail.upcast_ref(), &shell.window);
+        if width == 700 {
+            println!("the inspector at {width}x{height}, up to the window:\n{chain}");
+        }
+        let bounds = detail
+            .compute_bounds(&shell.window)
+            .expect("the inspector has bounds");
+        let window_height = shell.window.height() as f32;
+        assert!(
+            bounds.y() + bounds.height() >= window_height - 0.5,
+            "the inspector ends at {} in a window {window_height} high at {width}x{height}\n{chain}",
+            bounds.y() + bounds.height()
+        );
+        // The page behind the inspector lies inside the window: it scrolls, it does not run past its allocation, and it is
+        // clipped to it (the page showed at the inspector's foot on libadwaita 1.5 when it was not).
+        let page = shell.page_area();
+        let page_bounds = page
+            .compute_bounds(&shell.window)
+            .expect("the page area has bounds");
+        assert!(
+            page_bounds.y() + page_bounds.height() <= window_height + 0.5,
+            "the page area ends at {} in a window {window_height} high at {width}x{height}\n{}",
+            page_bounds.y() + page_bounds.height(),
+            ancestry(&page, &shell.window)
+        );
+        assert_eq!(
+            page.overflow(),
+            gtk::Overflow::Hidden,
+            "the page area is clipped to its allocation"
+        );
+        assert_eq!(
+            shell.detail_open(),
+            Some(first),
+            "the inspector stays open across a resize to {width}x{height}"
+        );
+        // No searching for focus: a resize that moves the inspector must not change where focus is, so the answer is
+        // read once, when the layout and the focus restoring have both settled (`settle` waited on that state).
+        assert!(
+            refresh.has_focus(),
+            "focus is back on Refresh after the resize to {width}x{height}\nRefresh: {}\n{}\nwhat happened, in order:\n{}",
+            agent_queue::ui::describe_widget(Some(refresh.upcast_ref())),
+            shell.focus_diagnostics(),
+            history.borrow().join("\n")
+        );
+    }
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+    assert!(
+        refresh.has_focus(),
+        "wide to narrow again left focus on Refresh\n{}\nwhat happened, in order:\n{}",
+        shell.focus_diagnostics(),
+        history.borrow().join("\n")
+    );
+    assert_eq!(
+        gtk_warning_count(),
+        before,
+        "no widget is allocated at a negative width"
+    );
+    // While the overlay is shown, the page behind it takes no focus, with every libadwaita (1.5 and 1.6 do not make it so
+    // themselves): not by a grab, and not by Tab. The state is set up here and checked first: the Queue page, job `first`'s
+    // detail open, the inspector overlaying the page.
+    shell.show(Page::Queue);
+    shell.open_detail(first);
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+    let overlaid = |shell: &Rc<Shell>| {
+        shell.inspector_collapsed()
+            && shell.detail_open() == Some(first)
+            && shell.current_page() == Page::Queue.title()
+    };
+    assert!(
+        overlaid(shell),
+        "the overlay is up on the Queue\n{}",
+        shell.focus_diagnostics()
+    );
+    assert!(
+        !shell.page_can_focus(),
+        "the page behind the overlay is inert"
+    );
+    let covered = shell.row_widget(first).unwrap();
+    covered.grab_focus();
+    frames(&shell.window, 2);
+    assert!(
+        !covered.has_focus() && !shell.focus_is_on_page(),
+        "a queue row behind the overlay took focus\n{}",
+        shell.focus_diagnostics()
+    );
+    // Tab goes round the window; it may reach the navigation pane, whose rows select pages, and that ends the overlay on
+    // the Queue. So each press is checked while the state holds, and enough presses must have been made in it.
+    let mut presses = 0;
+    for _ in 0..40 {
+        gtk::prelude::WidgetExt::child_focus(&shell.window, gtk::DirectionType::TabForward);
+        pump();
+        if !overlaid(shell) {
+            break;
+        }
+        presses += 1;
+        assert!(
+            !shell.focus_is_on_page(),
+            "Tab reached the page behind the overlay\n{}",
+            shell.focus_diagnostics()
+        );
+    }
+    assert!(
+        presses >= 3,
+        "only {presses} Tab presses were made inside the overlay state"
+    );
+    // Back on the Queue with the overlay up, ready for what follows.
+    shell.show(Page::Queue);
+    shell.open_detail(first);
+    settle(shell, 960, true, decoration);
+    assert!(overlaid(shell));
+    refresh.grab_focus();
+    frames(&shell.window, 2);
+    // A person who is not in the inspector when a resize crosses the breakpoint stays where they are: what had focus when the
+    // layout began to change is given back, wherever it was. The sidebar is used here. (A queue row cannot hold focus while
+    // the overlay is shown: the page behind it is made unfocusable, by libadwaita from 1.7 and by the window before; beside
+    // the page it can, which the first step shows.)
+    shell.window.set_default_size(1400, 800);
+    settle(shell, 1400, false, decoration);
+    let on_row = shell.row_widget(first).unwrap();
+    on_row.grab_focus();
+    wait_for_focus(shell, &on_row);
+    let page_row = shell.sidebar.row_at_index(0).unwrap();
+    page_row.grab_focus();
+    wait_for_focus(shell, &page_row);
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+    assert!(
+        page_row.has_focus(),
+        "a resize narrower left focus on the sidebar\n{}",
+        shell.focus_diagnostics()
+    );
+    shell.window.set_default_size(1400, 800);
+    settle(shell, 1400, false, decoration);
+    assert!(
+        page_row.has_focus(),
+        "a resize wider left focus on the sidebar\n{}",
+        shell.focus_diagnostics()
+    );
+    shell.window.set_default_size(960, 680);
+    settle(shell, 960, true, decoration);
+
+    // The inspector belongs to the Queue: another page does not show it (Escape there closes nothing), and the Queue shows
+    // it again with the same job.
+    shell.show(Page::Learning);
+    frames(&shell.window, 2);
+    assert_eq!(shell.detail_open(), None, "no job inspector on Learning");
+    assert!(
+        shell.page_can_focus(),
+        "another page is not inert: no overlay is up"
+    );
+    assert!(!shell.escape());
+    assert_eq!(
+        shell.selected_job(),
+        Some(first),
+        "the selection is kept meanwhile"
+    );
+    shell.show(Page::Queue);
+    frames(&shell.window, 2);
+    assert_eq!(
+        shell.detail_open(),
+        Some(first),
+        "back on the Queue it is shown again"
+    );
+
+    // Clicking the dimmed page behind the overlay makes libadwaita hide the inspector itself (released_cb calls
+    // set_show_sidebar (FALSE)): the close path still runs, as for Done.
+    shell.hide_inspector_as_libadwaita_does();
+    frames(&shell.window, 3);
+    assert_eq!(shell.detail_open(), None);
+    assert_eq!(shell.selected_job(), None, "the selection is cleared");
+    assert_eq!(shell.detail().output_text(), "", "the output is forgotten");
+    assert!(
+        gtk::prelude::GtkWindowExt::default_widget(&shell.window).is_none(),
+        "Done is no longer the window's default"
+    );
+    assert!(
+        shell.row_widget(first).unwrap().has_focus(),
+        "focus returns to the row"
+    );
+    shell.open_detail(first);
+    frames(&shell.window, 6);
+    assert_eq!(shell.detail_open(), Some(first));
+
+    // Escape closes it and focus returns to the row; a second Escape has nothing to close.
+    assert!(shell.escape());
+    frames(&shell.window, 3);
+    assert_eq!(shell.detail_open(), None);
+    assert!(!shell.escape());
+    let row = shell.row_widget(first).unwrap();
+    assert!(
+        gtk::prelude::GtkWindowExt::focus(&shell.window)
+            .is_some_and(|f| f == row.clone().upcast::<gtk::Widget>() || f.is_ancestor(&row)),
+        "focus returns to the row that opened the inspector"
+    );
+
+    // A narrow page drops the buttons' words for icons, with the words as tooltips; a wide one brings them back.
+    let labelled = shell.row_button_states(first);
+    assert!(
+        labelled
+            .iter()
+            .all(|(label, icon, _)| label.is_some() && icon.is_none())
+    );
+    shell.set_compact(true);
+    let icons = shell.row_button_states(first);
+    assert_eq!(icons.len(), labelled.len());
+    for ((_, icon, tooltip), (label, _, _)) in icons.iter().zip(&labelled) {
+        assert!(icon.is_some(), "an icon in place of the words");
+        assert_eq!(tooltip, label, "the words are the tooltip");
+    }
+    shell.set_compact(false);
+    assert_eq!(shell.row_button_states(first), labelled);
+
+    // Actions Go shows but refuses send nothing, from the menu or the buttons.
+    let mut refused = fresh();
+    let waiting = refused["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|j| j["id"] == 2)
+        .unwrap();
+    refused["jobs"][waiting]["actions"]["last"] =
+        serde_json::json!({"visible": true, "enabled": false, "reason": "It is already last."});
+    refused["jobs"][waiting]["actions"]["next"] =
+        serde_json::json!({"visible": true, "enabled": true});
+    render_value(shell, &refused, at);
+    assert!(
+        shell.menu_labels(2).contains(&text_of(&rows["menu"][4])),
+        "Move to end is listed"
+    );
+    assert!(
+        !shell.menu_item_enabled(2, "last"),
+        "Go refuses Move to end, so its item is off"
+    );
+    assert!(shell.menu_item_enabled(2, "next"));
+    let sent = shell.actions_sent();
+    shell.menu_action("last", 2);
+    assert_eq!(shell.actions_sent(), sent, "a refused action is not sent");
+    shell.menu_action("next", 2);
+    assert_eq!(shell.actions_sent(), sent + 1, "an allowed one is");
+    while shell.actions_locked() {
+        glib::MainContext::default().iteration(true);
+    }
+
+    // What a screen reader hears: the position, the name, the status when the line leaves it out, the line and the tags.
+    let snapshot = render_value(shell, &fresh(), at);
+    let plain = snapshot
+        .jobs
+        .iter()
+        .find(|j| j.list == List::Running && !j.status_in_line)
+        .unwrap();
+    let name = shell.row_name(plain.id).unwrap();
+    assert!(
+        name.starts_with(&format!("{}, {}", words::name(plain), plain.status_word)),
+        "a plain running job is announced as Running: {name}"
+    );
+    for tag in &plain.tags {
+        assert!(
+            name.contains(&tag.text),
+            "{name} lacks the tag {}",
+            tag.text
+        );
+    }
+    let waiting_job = snapshot
+        .jobs
+        .iter()
+        .find(|j| j.list == List::Waiting)
+        .unwrap();
+    assert!(
+        shell
+            .row_name(waiting_job.id)
+            .unwrap()
+            .starts_with(&format!(
+                "{}, {}",
+                text_of(&rows["position"])
+                    .replace("{}", &waiting_job.queue_position.unwrap().to_string()),
+                words::name(waiting_job)
+            ))
+    );
+    // The elapsed time ticks, the row widget stays the same object and its name does not change.
+    let widget = shell.row_widget(plain.id).unwrap();
+    let spoken = shell.row_name(plain.id).unwrap();
+    shell.tick_at(at + 100.0);
+    assert_eq!(shell.row_widget(plain.id).unwrap(), widget);
+    assert_eq!(
+        shell.row_name(plain.id).unwrap(),
+        spoken,
+        "a tick does not rename the row"
+    );
+
+    // Past the fold, a row that holds focus hands it to the fold's button when the fold closes.
+    let mut many = fresh();
+    let template = many["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["list"] == "waiting")
+        .unwrap()
+        .clone();
+    for (offset, id) in (100..108_i64).enumerate() {
+        let mut job = template.clone();
+        job["id"] = id.into();
+        job["title"] = format!("Waiting {id}").into();
+        job["queuePosition"] = (offset as i64 + 1).into();
+        many["jobs"].as_array_mut().unwrap().push(job);
+    }
+    many["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|j| j["id"] != 2);
+    render_value(shell, &many, at);
+    shell.fold_button().emit_clicked();
+    frames(&shell.window, 2);
+    let hidden_later = shell.row_widget(106).unwrap_or_else(|| {
+        panic!(
+            "looked for the row of job 106 after eight waiting jobs were rendered; the window has rows {:?}",
+            shell
+                .row_report()
+                .iter()
+                .map(|r| (r.id, r.group, r.shown))
+                .collect::<Vec<_>>()
+        )
+    });
+    hidden_later.grab_focus();
+    shell.fold_button().emit_clicked();
+    frames(&shell.window, 3);
+    assert_eq!(
+        gtk::prelude::GtkWindowExt::focus(&shell.window),
+        Some(shell.fold_button().upcast::<gtk::Widget>()),
+        "focus is not lost to nothing when the fold closes over it"
+    );
+
+    // Only waiting jobs: Running says so, with no command to copy.
+    let mut only_waiting = fresh();
+    only_waiting["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|j| j["list"] == "waiting");
+    render_value(shell, &only_waiting, at);
+    assert_eq!(
+        shell.empty_texts()[0],
+        (
+            text_of(&rows["empty"]["waitingOnly"][0]),
+            text_of(&rows["empty"]["waitingOnly"][1]),
+            false
+        )
+    );
+
+    // The detail's grid uses the shared labels, in the shared order.
+    let shared_labels: Vec<String> = rows["detail"]["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(text_of)
+        .collect();
+    let snapshot = render_value(shell, &fresh(), at);
+    for job in &snapshot.jobs {
+        let fields = detail::fields(job);
+        let mut last = 0;
+        for field in &fields {
+            let label = match field {
+                detail::Field::Text { label, .. } => (*label).to_string(),
+                detail::Field::Learning { .. } => "Learning".to_string(),
+            };
+            let at = shared_labels
+                .iter()
+                .position(|l| *l == label)
+                .unwrap_or_else(|| panic!("{label} is not in the copy"));
+            assert!(at >= last, "{label} is out of the copy's order");
+            last = at;
+        }
+    }
+
+    // A job's log path that changes while its detail is open is read again, with no hand to ask; closing forgets it.
+    let dir = std::env::temp_dir().join(format!("agent-queue-gtk-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.log"), dir.join("b.log"));
+    std::fs::write(&a, "from a\n").unwrap();
+    std::fs::write(&b, "from b\n").unwrap();
+    let mut value = fresh();
+    let finished = value["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|j| j["list"] == "finished")
+        .unwrap();
+    let id = value["jobs"][finished]["id"].as_i64().unwrap();
+    value["jobs"][finished]["logPath"] = a.display().to_string().into();
+    render_value(shell, &value, at);
+    shell.open_detail(id);
+    while shell.detail().is_loading() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert_eq!(shell.detail().output_text(), "from a\n");
+    value["jobs"][finished]["logPath"] = b.display().to_string().into();
+    render_value(shell, &value, at);
+    while shell.detail().is_loading() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert_eq!(
+        shell.detail().output_text(),
+        "from b\n",
+        "the changed log is read without asking"
+    );
+    shell.close_detail();
+    assert_eq!(
+        shell.detail().output_text(),
+        "",
+        "closing forgets the output"
+    );
+    shell.open_detail(id);
+    while shell.detail().is_loading() {
+        glib::MainContext::default().iteration(true);
+    }
+    assert_eq!(
+        shell.detail().output_text(),
+        "from b\n",
+        "opening again reads it afresh"
+    );
+    shell.close_detail();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+static WARNINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn gtk_warning_count() -> usize {
+    WARNINGS.load(std::sync::atomic::Ordering::SeqCst)
 }

@@ -7,7 +7,7 @@ pkgdesc='Run heavy commands one at a time, or as many as fit'
 arch=('x86_64')
 url='https://dunky13.github.io/agent-job-queue/'
 license=('MIT')
-depends=('gtk4>=4.14' 'libadwaita>=1.5' 'glibc' 'gcc-libs' 'glib2' 'cairo' 'pango' 'gdk-pixbuf2' 'hicolor-icon-theme')
+depends=('gtk4>=4.14' 'libadwaita>=1.5' 'glibc' 'gcc-libs' 'glib2' 'cairo' 'pango' 'gdk-pixbuf2' 'hicolor-icon-theme' 'adwaita-icon-theme' 'librsvg')
 provides=("agent-queue=$pkgver")
 conflicts=('agent-queue')
 options=('!debug')
