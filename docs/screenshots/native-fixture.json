@@ -22,6 +22,11 @@
           "reason": "This job cannot be moved from its current state.",
           "visible": false
         },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
         "start": {
           "confirm": {
             "action": "Start now",
@@ -39,6 +44,7 @@
       "canReorder": false,
       "canStart": false,
       "directory": "/example/example-api",
+      "elapsedTone": "neutral",
       "executable": "go",
       "exitCode": null,
       "finishedAt": null,
@@ -53,6 +59,7 @@
       "queuePosition": null,
       "startedAt": "2026-10-19T07:59:00+00:00",
       "state": "running",
+      "statusInLine": false,
       "statusWord": "Running",
       "submittedAt": "2026-10-19T07:58:04+00:00",
       "tags": [
@@ -90,6 +97,11 @@
           "enabled": true,
           "visible": false
         },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
         "start": {
           "confirm": {
             "action": "Start now",
@@ -106,6 +118,7 @@
       "canReorder": true,
       "canStart": true,
       "directory": "/example/example-web",
+      "elapsedTone": "neutral",
       "executable": "npm",
       "exitCode": null,
       "finishedAt": null,
@@ -120,6 +133,7 @@
       "queuePosition": 1,
       "startedAt": null,
       "state": "queued",
+      "statusInLine": true,
       "statusWord": "Waiting",
       "submittedAt": "2026-10-19T07:58:04+00:00",
       "tags": [
@@ -157,6 +171,11 @@
           "enabled": true,
           "visible": true
         },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
         "start": {
           "confirm": {
             "action": "Start now",
@@ -173,6 +192,7 @@
       "canReorder": true,
       "canStart": true,
       "directory": "/example/example-client",
+      "elapsedTone": "neutral",
       "executable": "npm",
       "exitCode": null,
       "finishedAt": null,
@@ -187,6 +207,7 @@
       "queuePosition": 2,
       "startedAt": null,
       "state": "queued",
+      "statusInLine": true,
       "statusWord": "Waiting",
       "submittedAt": "2026-10-19T07:58:04+00:00",
       "tags": [

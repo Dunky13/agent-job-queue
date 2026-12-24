@@ -95,6 +95,8 @@ struct JobActions: Codable, Sendable, Equatable {
     let cancel: ActionState
     let last: ActionState
     let next: ActionState
+    /// Open the log: Go shows it for a finished job that kept one.
+    let openLog: ActionState
     let start: ActionState
 }
 
@@ -438,6 +440,10 @@ struct QueueJob: Codable, Identifiable, Sendable, Equatable {
     var tags: [JobTag] = []
     var waitDetail: String = ""
     var waitInline: Bool = false
+    /// Go's rules for the row's detail line: the tone of the elapsed time (caution once past its estimate), and whether the
+    /// line names the status (a plain running job's does not).
+    var elapsedTone: QueueTone = .neutral
+    var statusInLine: Bool = true
     // The controller's word for the job, its color, and what the operator may do with it.
     let statusWord: String
     let tone: QueueTone
