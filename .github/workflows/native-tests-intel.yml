@@ -46,10 +46,10 @@ jobs:
           path: |
             ~/Library/Caches/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ runner.arch }}-native-tests-macos-26-intel-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-native-intel-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-${{ runner.os }}-${{ runner.arch }}-native-tests-macos-26-intel-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-${{ runner.arch }}-native-tests-macos-26-intel-
+            go-${{ runner.os }}-${{ runner.arch }}-native-intel-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-native-intel-
       - name: Verify the selected Xcode
         timeout-minutes: 3
         run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"

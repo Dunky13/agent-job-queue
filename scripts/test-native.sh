@@ -1,9 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-# The Actions step shell has no job control, so this script would share its group with the runner's step shell. Leading its own
-# group makes "every process in the group" mean what this script started, including children launchd adopted.
-if [[ ${NATIVE_TESTS_OWN_GROUP:-} != 1 ]]; then NATIVE_TESTS_OWN_GROUP=1 exec perl -e 'use POSIX; setpgid(0, 0); exec @ARGV or die "exec: $!"' /bin/bash "$0" "$@"; fi
+# On Actions only: the step shell has no job control, so this script would share its group with the runner's step shell. Leading
+# its own group makes "every process in the group" mean what this script started, including children launchd adopted. Anywhere
+# else the caller owns the group (agent-heavy and Ctrl-C signal it), and a script that left it would escape them.
+if [[ ${GITHUB_ACTIONS:-} == true && ${NATIVE_TESTS_OWN_GROUP:-} != 1 ]]; then
+  NATIVE_TESTS_OWN_GROUP=1 exec perl -e 'use POSIX; setpgid(0, 0) or die "setpgid: $!"; exec @ARGV or die "exec: $!"' /bin/bash "$0" "$@"
+fi
 # shellcheck source=native/tests/process-tools.sh
 . "$root/native/tests/process-tools.sh"
 temporary=$(mktemp -d)
@@ -32,12 +35,17 @@ list_processes() {
   [[ $# -gt 0 ]] || return 0
   bounded 20 ps -o pid,ppid,pgid,etime,stat,comm -p "$(IFS=,; echo "$*")" || true
 }
-# The step wrappers' descendants, plus every process in this script's group when it leads one, which reaches a child that
-# launchd adopted after its parent exited. $1 lists pids to leave out (the diagnostics' own helpers).
-# adopted_in_group: processes of this script's group that launchd adopted (parent 1), which no descendant walk can reach.
+# adopted_in_group: processes of this script's own group that launchd adopted (parent 1) and what they started, which no descendant
+# walk from the script can reach. Only a script that leads its group (on Actions, see the top) can say which processes are its own.
 adopted_in_group() {
-  ps -axo pid=,ppid=,pgid= | awk -v group="$$" '$3 == group && $2 == 1 { print $1 }'
+  local adopted
+  [[ $(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ') == "$$" ]] || return 0
+  for adopted in $(ps -axo pid=,ppid=,pgid= | awk -v group="$$" '$3 == group && $2 == 1 { print $1 }'); do
+    printf '%s\n' "$adopted"
+    descendants "$adopted"
+  done
 }
+# The step wrappers' descendants plus the adopted processes. $1 lists pids to leave out (the diagnostics' own helpers).
 stalled_processes() {
   local pid wrapper
   {
@@ -87,8 +95,9 @@ sample_budget=${NATIVE_TESTS_SAMPLE_BUDGET:-45}
   dump_processes stall "$helpers"
   end=$((SECONDS + sample_budget))
   for target in $(stalled_processes "$helpers"); do
-    # The wrappers hold no stack worth sampling, and neither does a sleep: spend the budget on the phase's own processes.
-    [[ $(ps -o ppid= -p "$target" 2>/dev/null | tr -d ' ') == "$$" || $(ps -o comm= -p "$target" 2>/dev/null) == sleep || $(ps -o comm= -p "$target" 2>/dev/null) == */sleep ]] && continue
+    # The wrappers and their timer subshells hold no stack worth sampling, and neither does a sleep: spend the budget on the phase's own processes.
+    # The command line only picks what to skip; it is never printed.
+    [[ $(ps -o command= -p "$target" 2>/dev/null) == *run-with-deadline.sh* || $(ps -o comm= -p "$target" 2>/dev/null) == sleep || $(ps -o comm= -p "$target" 2>/dev/null) == */sleep ]] && continue
     ((SECONDS < end)) || { printf 'Sampling budget of %ss used up.\n' "$sample_budget" >&2; break; }
     printf -- '--- %s (pid %s) ---\n' "$(ps -o comm= -p "$target" 2>/dev/null)" "$target" >&2
     if bounded 15 /usr/bin/sample "$target" 1 -mayDie -file "$diagnostics/sample-$target.txt" >/dev/null; then head -80 "$diagnostics/sample-$target.txt" >&2; fi

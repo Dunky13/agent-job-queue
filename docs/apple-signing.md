@@ -280,8 +280,8 @@ See GitHub's [rerun rules](https://docs.github.com/en/actions/how-tos/manage-wor
 and [artifact API](https://docs.github.com/en/rest/actions/artifacts).
 
 Build and signing jobs explicitly select Xcode 26.6 (17F113) on `macos-26`
-(the native tests also use `macos-26-intel`; the notarized app is verified on
-`macos-15` and `macos-15-intel`), and verify that selection with `scripts/apple-toolchain.sh`
+(the required native tests also run on `macos-15-intel` with Xcode 26.3, and informationally on
+`macos-26-intel`; the notarized app is verified on `macos-15` and `macos-15-intel`), and verify that selection with `scripts/apple-toolchain.sh`
 before credentials. Hosted qualification is required for this pin; a local run on
 another Xcode is not its proof.
 

@@ -189,9 +189,10 @@ fi
 	// in its own workflow: a failed job there cannot make the CI run's conclusion a failure, and Distribution and the Linux
 	// repositories build only from a successful CI run.
 	var intel struct {
-		Name string
-		On   map[string]any `yaml:"on"`
-		Jobs map[string]struct {
+		Name        string
+		On          map[string]any `yaml:"on"`
+		Concurrency struct{ Group string }
+		Jobs        map[string]struct {
 			Name   string
 			RunsOn string `yaml:"runs-on"`
 			Steps  []struct{ Run string }
@@ -205,6 +206,20 @@ fi
 	}
 	if len(intel.Jobs) != 1 || info.RunsOn != "macos-26-intel" || !strings.Contains(info.Name, "informational") || !runsNative {
 		t.Error("native-tests-intel.yml must keep running the native tests on macos-26-intel as one job named informational")
+	}
+	// A group shared with ci.yml would let the two workflows cancel each other on a pull request.
+	if !strings.HasPrefix(intel.Concurrency.Group, "native-intel-") {
+		t.Errorf("native-tests-intel.yml needs its own concurrency group, got %q", intel.Concurrency.Group)
+	}
+	// The script leads its own process group only on Actions: elsewhere its caller (agent-heavy, Ctrl-C) owns the group, and a
+	// script that left it would survive their signals.
+	script, err := os.ReadFile("../../scripts/test-native.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), `if [[ ${GITHUB_ACTIONS:-} == true && ${NATIVE_TESTS_OWN_GROUP:-} != 1 ]]; then`) ||
+		!strings.Contains(string(script), `setpgid(0, 0) or die`) {
+		t.Error("scripts/test-native.sh must move into its own process group only when GITHUB_ACTIONS is true, and fail if that fails")
 	}
 	for _, trigger := range []string{"push", "pull_request", "workflow_dispatch"} {
 		if _, ok := intel.On[trigger]; !ok {
