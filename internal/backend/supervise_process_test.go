@@ -216,8 +216,18 @@ func TestSuperviseRunsTheHelpersAndStopsOnCommand(t *testing.T) {
 	if queue.PID == 0 || !processAlive(queue.PID) {
 		t.Fatalf("the daemon %d is not running", queue.PID)
 	}
-	// "running" says the helper's process started (ADR 0014); each takes its lock a moment later, the scheduler after its own
-	// start-up, so the lock is what is waited for, as in the tests below.
+	// "running" says the helper's process started (ADR 0014), not that it holds its lock. The daemon's is held by the time the
+	// queue answers ("ready"); only the scheduler takes its lock a moment later, after its own start-up. So the locks are
+	// waited for, as in the tests below.
+	defer func() {
+		if t.Failed() {
+			t.Logf("the helpers do not hold their locks: queue-daemon.lock held=%v, resource-controller.lock held=%v", w.locked("queue-daemon.lock"), w.locked("resource-controller.lock"))
+			for _, name := range []string{"daemon.log", "resources.log"} {
+				raw, _ := os.ReadFile(filepath.Join(w.state, name))
+				t.Logf("%s: %.3000s", name, raw)
+			}
+		}
+	}()
 	fixtureUntil(t, 30*time.Second, func() bool { return w.locked("queue-daemon.lock") && w.locked("resource-controller.lock") })
 	// Both helpers log privately in the state directory.
 	for _, name := range []string{"daemon.log", "resources.log"} {
