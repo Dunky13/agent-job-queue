@@ -221,7 +221,7 @@ func TestSuperviseRunsTheHelpersAndStopsOnCommand(t *testing.T) {
 	// waited for, as in the tests below.
 	defer func() {
 		if t.Failed() {
-			t.Logf("the helpers do not hold their locks: queue-daemon.lock held=%v, resource-controller.lock held=%v", w.locked("queue-daemon.lock"), w.locked("resource-controller.lock"))
+			t.Logf("on failure: queue-daemon.lock held=%v, resource-controller.lock held=%v", w.locked("queue-daemon.lock"), w.locked("resource-controller.lock"))
 			for _, name := range []string{"daemon.log", "resources.log"} {
 				raw, _ := os.ReadFile(filepath.Join(w.state, name))
 				t.Logf("%s: %.3000s", name, raw)
