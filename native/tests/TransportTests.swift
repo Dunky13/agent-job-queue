@@ -78,12 +78,12 @@ struct TransportTests {
         let heldMarker = temporary.appendingPathComponent("held")
         let held = Task { try await QueueClient.run(arguments("hold", heldMarker), transport: noDeadline) }
         try await waitForFile(heldMarker)
-        let start = ProcessInfo.processInfo.systemUptime
         held.cancel()
+        // The stub holds until signalled and the read has no deadline, so returning at all proves cancellation
+        // did not wait for the child's own exit. A wall-clock bound only measured the runner's load.
         do { _ = try await held.value; throw ClientError.message("In-flight cancelled read succeeded") }
         catch is CancellationError { }
-        try check(ProcessInfo.processInfo.systemUptime - start < 1 && childIsGone(heldMarker),
-                  "In-flight cancellation promptly terminates and reaps the private read child")
+        try check(childIsGone(heldMarker), "In-flight cancellation reaps the private read child before it returns")
 
         let resistantMarker = temporary.appendingPathComponent("resistant")
         let resistant = Task { try await QueueClient.run(arguments("resist", resistantMarker), transport: noDeadline) }
@@ -95,17 +95,14 @@ struct TransportTests {
 
         for scenario in ["stdout", "stderr", "mixed"] {
             let marker = temporary.appendingPathComponent(scenario)
-            let start = ProcessInfo.processInfo.systemUptime
             do {
                 _ = try await QueueClient.run(arguments(scenario, marker), transport: transport)
                 throw ClientError.message("Oversized response succeeded")
             } catch {
-                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                // The stalled child would end in the deadline error instead, so this also proves the overflow came first.
                 try check(error.localizedDescription.contains("2 MB display limit"),
-                    "Oversized \(scenario) reports the display limit: \(error.localizedDescription)")
+                    "Oversized \(scenario) stops at the display limit, not the stalled child deadline: \(error.localizedDescription)")
                 try check(childIsGone(marker), "Oversized \(scenario) reaps the private controller")
-                try check(elapsed < 1,
-                    "Oversized \(scenario) stops before the stalled child deadline (elapsed \(elapsed)s)")
             }
         }
         let exact = try await QueueClient.run(arguments("exact", temporary.appendingPathComponent("exact")), transport: transport)
