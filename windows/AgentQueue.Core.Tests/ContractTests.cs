@@ -141,6 +141,22 @@ public class ParserTests
         Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["scheduler"]!.AsObject()["mode"] = 1), "status"));
     }
 
+    // The fields Go decides a row with are required and strict: a job without one, or with an elapsed tone the app does not know, is refused.
+    [Theory]
+    [InlineData("statusInLine")]
+    [InlineData("elapsedTone")]
+    public void AJobWithoutAGoRowFieldIsRefused(string member)
+    {
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["jobs"]![0]!.AsObject().Remove(member)), "status"));
+    }
+
+    [Fact]
+    public void AJobWithoutItsOpenLogActionOrWithAnUnknownElapsedToneIsRefused()
+    {
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["jobs"]![0]!["actions"]!.AsObject().Remove("openLog")), "status"));
+        Assert.Throws<ContractException>(() => SnapshotParser.Parse(Edit(r => r["jobs"]![0]!.AsObject()["elapsedTone"] = "orange"), "status"));
+    }
+
     [Fact]
     public void ADuplicateMemberIsRefused()
     {

@@ -282,12 +282,11 @@ internal sealed class JobRowView : UserControl
     private void ShowTips()
     {
         if (Job is null) return;
-        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (cancel, Job.Actions.Cancel) })
+        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (cancel, Job.Actions.Cancel), (openLogButton, Job.Actions.OpenLog) })
         {
             var reason = !state.Enabled && state.Reason is { Length: > 0 } text ? text : null;
             ToolTipService.SetToolTip(button, reason ?? (compact ? AutomationProperties.GetName(button) : null));
         }
-        ToolTipService.SetToolTip(openLogButton, compact ? AutomationProperties.GetName(openLogButton) : null);
     }
 
     private ActionState StateOf(string name) => name switch
@@ -403,9 +402,10 @@ internal sealed class JobRowView : UserControl
         // Open log is Go's action (a finished job that kept its log); the menu has it for any job with a log, as on the Mac.
         var hasLog = job.LogPath.Length > 0;
         var logButton = job.Actions.OpenLog.Visible;
-        if (ReferenceEquals(focused, openLogButton) && !logButton) _ = Focus(FocusState.Programmatic);
+        if (ReferenceEquals(focused, openLogButton) && !(logButton && job.Actions.OpenLog.Enabled)) _ = Focus(FocusState.Programmatic);
         openLogButton.Visibility = logButton ? Visibility.Visible : Visibility.Collapsed;
         openLogButton.IsEnabled = job.Actions.OpenLog.Enabled;
+        QueuePage.ReasonFor(openLogButton, job.Actions.OpenLog);
         AutomationProperties.SetName(openLogButton, RowWords.OpenLogName(job.Id));
         ShowTips();
         menuLog.Visibility = hasLog ? Visibility.Visible : Visibility.Collapsed;
@@ -414,7 +414,7 @@ internal sealed class JobRowView : UserControl
         menuLast.IsEnabled = actionsEnabled && job.Actions.Last.Enabled;
 
         // A disabled button takes no focus and shows no tooltip, so Go's reason for it is printed on the row.
-        var reasonLines = new[] { (RowWords.RunNext, job.Actions.Next), (RowWords.MoveToEnd, job.Actions.Last), (RowWords.StartNow, job.Actions.Start), (RowWords.Cancel, job.Actions.Cancel) }
+        var reasonLines = new[] { (RowWords.RunNext, job.Actions.Next), (RowWords.MoveToEnd, job.Actions.Last), (RowWords.StartNow, job.Actions.Start), (RowWords.Cancel, job.Actions.Cancel), (RowWords.OpenLog, job.Actions.OpenLog) }
             .Where(a => a.Item2 is { Visible: true, Enabled: false, Reason: { Length: > 0 } })
             .Select(a => $"{a.Item1}: {a.Item2.Reason}").ToList();
         var reasonText = string.Join("\n", reasonLines);

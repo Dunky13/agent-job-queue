@@ -17,7 +17,7 @@ public class RowWordsTests
     private static string Fill(string template, int id) => template.Replace("{}", id.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
 
     // The job as the shared fixture has it, with the fields a case edits: when it started and Go's elapsed tone.
-    private static Job Job(int id, double? elapsed = null, string? tone = null, bool noResources = false, bool noStart = false)
+    private static Job Job(int id, double? elapsed = null, string? tone = null, bool noResources = false, bool noStart = false, bool? statusInLine = null)
     {
         var status = JsonNode.Parse(Repository.Fixture("queue.json"))!.AsObject();
         var node = status["jobs"]!.AsArray().First(j => (int)j!["id"]! == id)!;
@@ -25,6 +25,7 @@ public class RowWordsTests
         if (tone is not null) node["elapsedTone"] = tone;
         if (noResources) node["resources"] = null;
         if (noStart) node["startedAt"] = null;
+        if (statusInLine is { } inLine) node["statusInLine"] = inLine;
         return StrictJson.Parse<Snapshot>(status.ToJsonString(), "status").Jobs.Single(j => j.Id == id);
     }
 
@@ -86,6 +87,53 @@ public class RowWordsTests
         Assert.DoesNotContain(JobLine.Parts(late, Now, English), p => p.Tone == Tone.Caution);
         var early = Job(1, elapsed: 10, tone: "caution");
         Assert.Contains(JobLine.Parts(early, Now, English), p => p.Elapsed && p.Tone == Tone.Caution);
+    }
+
+    [Fact]
+    public void AnyToneGoSendsColoursTheOverrunLine()
+    {
+        var job = Job(1, elapsed: 600, tone: "critical");
+        var elapsed = JobLine.Parts(job, Now, English).Single(p => p.Elapsed);
+        Assert.Equal(Tone.Critical, elapsed.Tone);
+        Assert.Contains("over ~", elapsed.Text, StringComparison.Ordinal);
+    }
+
+    // Go's statusInLine decides whether the line (and the row's name) says the status word; the old local rule (running and "running" state)
+    // would answer the other way for both of these.
+    [Fact]
+    public void TheStatusWordFollowsGoNotTheState()
+    {
+        var plain = Job(1, statusInLine: true);
+        Assert.Equal("Running", JobLine.Parts(plain, Now, English).First().Text);
+        Assert.Equal(1, JobLine.AccessibleName(plain, Now, English).Split(", ").Count(w => w == "Running"));
+        Assert.DoesNotContain(", Running, Running", JobLine.AccessibleName(plain, Now, English), StringComparison.Ordinal);
+        var leased = Job(4, statusInLine: false);
+        Assert.DoesNotContain(JobLine.Parts(leased, Now, English), p => p.Text == "Leased");
+        Assert.Contains("Leased", JobLine.AccessibleName(leased, Now, English), StringComparison.Ordinal); // said once, in the name, where the line leaves it out
+    }
+
+    [Fact]
+    public void TheDetailsWordsAreTheSharedOnes()
+    {
+        var detail = Copy("queueRows").GetProperty("detail");
+        var heading = detail.GetProperty("heading").GetString()!;
+        var first = heading.IndexOf("{}", StringComparison.Ordinal);
+        Assert.Equal(string.Concat(heading.AsSpan(0, first), "7", heading.AsSpan(first + 2)).Replace("{}", "Running", StringComparison.Ordinal), DetailWords.Heading(7, "Running"));
+        Assert.Equal(detail.GetProperty("labels").EnumerateArray().Select(l => l.GetString()), DetailWords.Labels);
+        Assert.Equal(DetailWords.Done, detail.GetProperty("done").GetString());
+        Assert.Equal(DetailWords.Refresh, detail.GetProperty("refresh").GetString());
+        Assert.Equal(DetailWords.OpenLog, detail.GetProperty("openLog").GetString());
+        Assert.Equal(DetailWords.Output, detail.GetProperty("output").GetString());
+        Assert.Equal(DetailWords.Tail, detail.GetProperty("tail").GetString());
+        Assert.Equal(DetailWords.NotProvided, detail.GetProperty("notProvided").GetString());
+        Assert.Equal(DetailWords.NoMeasurements, detail.GetProperty("noMeasurements").GetString());
+        Assert.Equal(DetailWords.NoResources, detail.GetProperty("noResources").GetString());
+        Assert.Equal(DetailWords.Loading, detail.GetProperty("loading").GetString());
+        Assert.Equal(DetailWords.NoLog, detail.GetProperty("noLog").GetString());
+        Assert.Equal(Fill(detail.GetProperty("cannotRead").GetString()!, 0).Replace("0", "denied", StringComparison.Ordinal), DetailWords.CannotRead("denied"));
+        Assert.Equal(DetailWords.Cut, detail.GetProperty("cut").GetString());
+        Assert.Equal(DetailWords.NoOutput, detail.GetProperty("noOutput").GetString());
+        Assert.Equal(Words.ShowFewer, Copy("queue")[3].GetString());
     }
 
     [Fact]

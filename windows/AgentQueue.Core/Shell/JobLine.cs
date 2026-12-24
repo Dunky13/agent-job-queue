@@ -29,8 +29,8 @@ public static class JobLine
                 {
                     if (showWord) Plain("·");
                     var elapsed = Math.Max(0, (now - began).TotalSeconds);
-                    if (prediction?.DurationSeconds is { } expected && job.ElapsedTone == Tone.Caution)
-                        parts.Add(new LinePart($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", Tone.Caution, Elapsed: true));
+                    if (prediction?.DurationSeconds is { } expected && job.ElapsedTone != Tone.Neutral)
+                        parts.Add(new LinePart($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", job.ElapsedTone, Elapsed: true));
                     else
                         parts.Add(new LinePart(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""), null, Elapsed: true));
                 }

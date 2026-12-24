@@ -22,7 +22,7 @@ public static class RowWords
     public static string Position(int position) => $"Position {position.ToString(CultureInfo.InvariantCulture)}";
 
     /// <summary>The context menu, in order.</summary>
-    public static readonly string[] Menu = [ShowDetails, OpenLearning, OpenLog, RunNext, MoveToEnd, StartNowMenu, CancelMenu];
+    public static readonly IReadOnlyList<string> Menu = [ShowDetails, OpenLearning, OpenLog, RunNext, MoveToEnd, StartNowMenu, CancelMenu];
 
     public static readonly (string Title, string Subtitle) Running = ("Running", ""), Waiting = ("Waiting", "In start order"), Finished = ("Finished", "Newest first");
 
