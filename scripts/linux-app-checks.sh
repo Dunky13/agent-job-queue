@@ -16,12 +16,75 @@ cargo clippy -j 2 --locked --all-targets ${AGENT_QUEUE_DENY_WARNINGS:+-- -D warn
 # One session bus per run keeps GTK and the portal lookups from reaching the host's.
 # The software renderer needs no GL libraries, which a minimal image may lack, and no accessibility bus.
 export GSK_RENDERER=cairo GTK_A11Y=none
-xvfb-run -a dbus-run-session -- cargo test -j 2 --locked
+# One virtual screen for every command and every distribution, large enough for the largest window the tests and the
+# screenshots ask for (1400 wide): a window is clamped to its monitor, and the distributions' `xvfb-run` scripts and Xvfb
+# builds differ. So the server is started here, with the same arguments everywhere, and Xvfb itself picks a free display
+# number and reports it on a pipe. RandR is off for the reason given at `screen_log`.
+xvfb() {
+  local fifo number status=0
+  fifo=$(mktemp -u) && mkfifo "$fifo"
+  Xvfb -screen 0 1920x1200x24 -nolisten tcp -ac -extension RANDR -displayfd 3 3>"$fifo" &
+  xvfb_pid=$!
+  # An interrupted run must not leave the server behind.
+  trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
+  read -r number <"$fifo"
+  rm -f "$fifo"
+  screen_log ":$number"
+  DISPLAY=:$number "$@" || status=$?
+  kill "$xvfb_pid" 2>/dev/null || true
+  wait "$xvfb_pid" 2>/dev/null || true
+  trap - EXIT
+  return "$status"
+}
+
+# GDK takes its monitor from RandR, not from the X screen, and a current Xvfb (Arch's, xorg-server 26) exposes one RandR
+# output with one fixed 1280x1024 mode whatever `-screen` says; no mode can be added to it, and GTK clamps a window to its
+# monitor. With the RANDR extension off GDK's X11 backend falls back to one monitor the size of the screen, the same on
+# every distribution. The screen and what RandR says are logged so a run shows which it got.
+screen_log() {
+  local display=$1 info query
+  # Each tool's output is captured before it is matched, so a match that stops early cannot kill the tool with SIGPIPE.
+  info=$(DISPLAY=$display xdpyinfo 2>&1 || true)
+  echo "Xvfb $display: $(grep dimensions <<<"$info" || echo 'no dimensions line')"
+  query=$(DISPLAY=$display xrandr --query 2>&1 || true)
+  echo "xrandr: $query"
+}
+xvfb dbus-run-session -- cargo test -j 2 --locked
 
 # Acceptance with the real app: the Go chain check accepts the real app, supervise and helper as the lock
 # holder, and killing the app ends every helper while a queue job runs on. The app is the GTK binary cargo
 # just built, run under the same virtual display.
 export AGENT_QUEUE_APP_BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug/agent-queue"
 cd "$root/internal/backend"
-xvfb-run -a dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
+xvfb dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
+
+# Parity evidence (WP10): the Queue page and a job's detail, light and dark, from the Mac's capture fixture shifted to
+# now. The wide size (the inspector beside the page) is the layout the Mac shows; the narrow one is the Linux overlay.
+# Only when a destination is named; CI uploads the PNGs.
+if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
+  # Dates and times are pinned to en-US and UTC, so the pairs compare whatever the machine's locale is.
+  export AGENT_QUEUE_LOCALE=en-US TZ=UTC
+  mkdir -p "$AGENT_QUEUE_SCREENSHOTS"
+  capture() { # NAME SIZE APPEARANCE [extra options]
+    local name=$1 size=$2 appearance=$3
+    shift 3
+    xvfb dbus-run-session -- "$AGENT_QUEUE_APP_BIN" --fixture "$AGENT_QUEUE_TEST_BIN/fixture.json" \
+      --appearance "$appearance" --size "$size" "$@" --screenshot "$AGENT_QUEUE_SCREENSHOTS/linux-$name-$appearance.png"
+  }
+  for appearance in light dark; do
+    capture queue-wide 1400x800 "$appearance"
+    capture queue-narrow 500x700 "$appearance"
+    capture job-detail-wide 1400x800 "$appearance" --select 101
+    capture job-detail-narrow 700x500 "$appearance" --select 101
+  done
+  # The bundled icons drawn by themselves: a theme that has none of the names leaves only the app's own (the other icons show
+  # as missing here, which is the point of the capture).
+  capture bundled-icons 1400x800 light --icon-theme agent-queue-without-icons
+  # The narrow detail with the Queue page hidden: what is left is the inspector's own, which shows whether anything at its foot
+  # is the page behind it.
+  capture job-detail-narrow-page-hidden 700x500 light --select 101 --debug-hide-page yes
+  # The same with the inspector's opaque widget painted magenta: anything drawn over it is above the inspector, and where the
+  # magenta stops is where the inspector's own paint stops.
+  capture job-detail-narrow-probe 700x500 light --select 101 --debug-probe yes
+fi

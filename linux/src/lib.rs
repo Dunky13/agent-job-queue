@@ -3,15 +3,21 @@
 //! `agent-heavy status --json`.
 
 pub mod buildinfo;
+pub mod capture;
 pub mod client;
+pub mod desktop;
+pub mod detail;
+pub mod icons;
 pub mod model;
 pub mod notify;
 pub mod pages;
+pub mod rows;
 pub mod setup;
 pub mod style;
 pub mod supervisor;
 pub mod tray;
 pub mod ui;
+pub mod words;
 
 /// The application id, the desktop file name and the D-Bus name (ADR 0016).
 pub const APP_ID: &str = "io.went.AgentQueue";

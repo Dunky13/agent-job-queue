@@ -226,7 +226,8 @@ function actionButton(text, job, action) {
 function elapsedText(node) {
   const elapsed = Math.max(0, (Date.now() - Number(node.dataset.start)) / 1000);
   const expected = node.dataset.expected ? Number(node.dataset.expected) : null;
-  const over = expected !== null && elapsed > expected;
+  // Whether it has run past its estimate is the controller's call (the job's `elapsedTone`), carried on the node.
+  const over = expected !== null && node.dataset.over === "yes";
   const text = over ? `${durationText(elapsed)}, over ~${durationText(expected)}` : `${durationText(elapsed)}${expected === null ? "" : ` of ~${durationText(expected)}`}`;
   // Unchanged text is not rewritten, so a quiet queue leaves the page alone.
   if (node.textContent !== text) node.textContent = text;
@@ -238,11 +239,12 @@ function elapsedText(node) {
 function detailLine(job) {
   const word = el("span", { class: statusTone(job), text: job.statusWord });
   const prediction = job.resources?.prediction;
-  // Under Running, beside its green mark, a running job need not say Running again; screen readers still hear it.
-  const parts = [job.state === "running" ? el("span", { class: "visually-hidden", text: `${job.statusWord}, ` }) : word];
+  // Under Running, beside its green mark, a running job need not say Running again; screen readers still hear it. The
+  // controller says which jobs those are (`statusInLine`).
+  const parts = [job.statusInLine ? word : el("span", { class: "visually-hidden", text: `${job.statusWord}, ` })];
   if (running(job)) {
     if (job.startedAt) {
-      const elapsed = el("span", { "data-start": String(Date.parse(job.startedAt)), "data-expected": prediction?.durationSeconds?.toString() });
+      const elapsed = el("span", { "data-start": String(Date.parse(job.startedAt)), "data-expected": prediction?.durationSeconds?.toString(), "data-over": job.elapsedTone === "neutral" ? "no" : "yes" });
       elapsedText(elapsed);
       parts.push(elapsed);
     }

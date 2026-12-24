@@ -28,6 +28,62 @@
     "Reset Measurements…", "Reset measured runs?", "Reset", "Reload Group"
   ],
   "queue": ["Run next", "Start now", "Cancel", "Show fewer"],
+  "queueRows": {
+    "actions": [["next", "Run next", "Run job {} next"], ["start", "Start now", "Start job {} now"], ["cancel", "Cancel", "Cancel job {}"]],
+    "openLog": ["Open log", "Open the log of job {}"],
+    "rowHelp": "Show details and output for job #{}",
+    "position": "Position {}",
+    "menu": ["Show details", "Open learned workload", "Open log", "Run next", "Move to end", "Start now…", "Cancel job…"],
+    "sections": [["Running", ""], ["Waiting", "In start order"], ["Finished", "Newest first"]],
+    "empty": {
+      "paused": ["Queue paused", "Resume the queue to start waiting jobs."],
+      "idle": ["Nothing running", "Agents add heavy commands by running them through the queue:"],
+      "waitingOnly": ["Nothing running", "Waiting jobs start when the queue has room."],
+      "noWaiting": ["Nothing waiting", "Jobs wait here while the queue is full or paused."],
+      "noFinished": ["Nothing finished yet", "Jobs appear here with their outcome once they end."]
+    },
+    "snippet": "agent-heavy run -- <command>",
+    "copyCommand": "Copy command",
+    "detail": {
+      "heading": "Job #{} · {}",
+      "labels": ["Project", "Branch", "Directory", "Executable", "Phase", "Submitted", "Started", "Finished", "Prediction", "Expected duration", "Measured usage", "CPU cost", "Admission", "Learning", "Resources"],
+      "done": "Done", "refresh": "Refresh", "openLog": "Open log", "output": "Output", "tail": "Latest 64 KB",
+      "notProvided": "Not provided",
+      "noMeasurements": "No measurements available.",
+      "noResources": "No measurements or predictions available.",
+      "loading": "Loading output…",
+      "noLog": "This job has no output log.",
+      "cannotRead": "Cannot read output: {}",
+      "cut": "[Showing the latest 64 KB]",
+      "noOutput": "No output yet."
+    }
+  },
+  "detailLines": [
+    { "id": 2, "text": "Waiting for memory headroom · est. 2 GiB" },
+    { "id": 1, "elapsed": 30, "elapsedTone": "neutral", "text": "30s of ~1m · 1 GiB of est. 2 GiB" },
+    { "id": 1, "elapsed": 90, "elapsedTone": "caution", "text": "1m 30s, over ~1m · 1 GiB of est. 2 GiB" },
+    { "id": 4, "elapsed": 600, "text": "Leased · 10m" },
+    { "id": 3, "prefix": "Failed (exit 7) · ran 1m · finished " }
+  ],
+  "rowName": {
+    "order": ["position", "name", "status", "line", "tags"],
+    "separator": ", ",
+    "rule": "Position only for a waiting job; the status word only when the detail line leaves it out; the line's parts without their separators and without the ticking elapsed time; empty parts skipped.",
+    "cases": [
+      { "id": 1, "text": "Fixture validation, Running, 1 GiB of est. 2 GiB, Browser tests, flag:--headed, scope:subset, Example, main" },
+      { "id": 4, "text": "QA session, Leased, qa, Lease" },
+      { "id": 2, "text": "Position 1, Fixture validation, Waiting, for memory headroom, est. 2 GiB, Example, main" },
+      { "id": 3, "prefix": "Validation batch, Failed (exit 7), ran 1m, finished ", "suffix": ", project" },
+      { "id": 1, "edit": "a running job with no resources and no start", "text": "Fixture validation, Running, Browser tests, flag:--headed, scope:subset, Example, main" }
+    ]
+  },
+  "dates": {
+    "rule": "All copy is English, so month names are English on every platform. The month is the English abbreviation. Month first only when the locale's numeric short date puts the month before the day (\"Dec 20, 2026\"); any other order, including year-first, is \"20 Dec 2026\"; the clock is the locale's own. The Mac may write \"Dec 20, 2026\" for en_CA (a known difference). Structure: other-day finish 'finished <abbreviated date> at <short time>', detail '<abbreviated date> at <time with seconds>'. These cases are pinned to en-US and UTC.",
+    "cases": [
+      { "at": "2026-10-18T19:09:00Z", "now": "2026-12-20T12:00:00Z", "finished": "finished Oct 18, 2026 at 7:09 PM", "detail": "Oct 18, 2026 at 7:09:00 PM" },
+      { "at": "2026-10-18T19:09:00Z", "now": "2026-10-18T22:00:00Z", "finished": "finished 7:09 PM", "detail": "Oct 18, 2026 at 7:09:00 PM" }
+    ]
+  },
   "system": [
     "Resources", "Scheduler now", "Swap brake",
     "Queue advice", "From the last 7 days at the current limit", "Advice only; nothing changes by itself.",
