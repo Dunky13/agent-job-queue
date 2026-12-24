@@ -3,9 +3,11 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -39,6 +41,7 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 		return nil, err
 	}
 	var holders []int
+	budget := unreadableAttempts
 	for _, process := range processes {
 		pid, err := strconv.Atoi(process.Name())
 		if err != nil || pid <= 1 {
@@ -50,7 +53,7 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 		}
 		if err != nil {
 			var settled bool
-			descriptors, settled, err = settleUnreadable(process.Name(), err)
+			descriptors, settled, err = settleUnreadable(process.Name(), err, &budget)
 			if err != nil {
 				comm, _ := readProcFile("/proc/" + process.Name() + "/comm")
 				return nil, fmt.Errorf("process %d (%s) cannot be inspected: %w", pid, strings.TrimSpace(string(comm)), err)
@@ -80,7 +83,8 @@ var (
 	pauseForProc = time.Sleep
 )
 
-// unreadableAttempts and unreadablePause bound how long a process that /proc will not show is given to settle.
+// unreadableAttempts and unreadablePause bound how long processes that /proc will not show are given to settle: one
+// budget for the whole scan of a lock, so a scan that settles late costs about a second and a refusal no more.
 const (
 	unreadableAttempts = 100
 	unreadablePause    = 10 * time.Millisecond
@@ -88,34 +92,37 @@ const (
 
 // settleUnreadable decides what a refused read of /proc/PID/fd means. The kernel also refuses it to the owner for a
 // moment while a process execs or exits: a short-lived helper (a zombie not yet reaped, a child between fork and exec)
-// answers "permission denied" and is gone or readable a moment later. So the entry is asked again until it shows its
-// descriptors (returned), no longer exists, or is proven to hold none: a zombie that is its own whole thread group has
-// closed every descriptor, so it cannot hold the lock. A process that is still there, still the same one (same start
-// time) and still unreadable stays refused: its error is returned. Only an agent-* program of this user or root could
-// hold the lock, and any other unreadable program never could, so it is settled at once without waiting.
-func settleUnreadable(name string, first error) (descriptors []os.DirEntry, settled bool, err error) {
+// answers "permission denied" and is gone or readable a moment later. So a permission refusal is asked again, out of the
+// scan's shared budget, until the entry shows its descriptors (returned), no longer exists, is a program that could never
+// hold the lock, or is proven to hold none: a zombie that is its own whole thread group has closed every descriptor. A
+// process that is still there and still unreadable when the budget is used up stays refused: its error is returned.
+// Any other error, or a program that could never hold the lock (only an agent-* program of this user or root could), is
+// decided at once without waiting.
+func settleUnreadable(name string, first error, budget *int) (descriptors []os.DirEntry, settled bool, err error) {
 	err = first
-	for attempt := 0; attempt < unreadableAttempts; attempt++ {
-		// Asked on every attempt: the pid may by now be another program, one that could never hold the lock.
+	for {
+		// Asked again each time: by now the process may have exec'd, or the pid may be another program, either of which
+		// can be one that could never hold the lock. The rule is the one that applied before, a prefix of the command name.
 		if !holderMatters(name) {
 			return nil, true, nil
 		}
-		if attempt > 0 {
-			pauseForProc(unreadablePause)
-			entries, readErr := readProcDir("/proc/" + name + "/fd")
-			if readErr == nil {
-				return entries, false, nil
-			}
-			if errors.Is(readErr, os.ErrNotExist) {
-				return nil, true, nil
-			}
-			err = readErr
+		if !errors.Is(err, fs.ErrPermission) || *budget <= 0 {
+			return nil, false, err
 		}
 		if soleZombie(name) {
 			return nil, true, nil
 		}
+		*budget--
+		pauseForProc(unreadablePause)
+		entries, readErr := readProcDir("/proc/" + name + "/fd")
+		if readErr == nil {
+			return entries, false, nil
+		}
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil, true, nil
+		}
+		err = readErr
 	}
-	return nil, false, err
 }
 
 // holderMatters says whether the process now at this pid could hold our lock if /proc will not show its descriptors.
@@ -126,42 +133,21 @@ func holderMatters(name string) bool {
 }
 
 // soleZombie reports a process that has exited, is not yet reaped and has no other thread: it has closed every
-// descriptor, so it holds no lock. The record is read before and after the thread count, and must be the same process
-// both times, so a pid reused in between is not taken for it.
+// descriptor, so it holds no lock. One read of its stat record says so: state Z and a thread count of 1 (field 20). A
+// zombie whose group still has threads shows more, and a record the kernel never filled in shows 0 (see
+// census.releasedTask), so neither passes.
 func soleZombie(name string) bool {
-	read := func() (census.Stat, bool) {
-		data, err := readProcFile("/proc/" + name + "/stat")
-		if err != nil {
-			return census.Stat{}, false
-		}
-		stat, err := census.ParseStat(data)
-		return stat, err == nil && stat.State == "Z"
-	}
-	before, ok := read()
-	if !ok {
+	data, err := readProcFile("/proc/" + name + "/stat")
+	if err != nil {
 		return false
 	}
-	status, err := readProcFile("/proc/" + name + "/status")
-	if err != nil || procThreads(string(status)) != 1 {
+	end := bytes.LastIndexByte(data, ')')
+	if end < 0 {
 		return false
 	}
-	after, ok := read()
-	return ok && after.StartTicks == before.StartTicks
-}
-
-// procThreads reads the thread count from the text of /proc/PID/status; 0 says it was not readable. A zombie that is
-// the only thread of its group has released its descriptor table, while one whose group still has threads has not.
-func procThreads(status string) int {
-	for _, line := range strings.Split(status, "\n") {
-		if value, ok := strings.CutPrefix(line, "Threads:"); ok {
-			count, err := strconv.Atoi(strings.TrimSpace(value))
-			if err != nil {
-				return 0
-			}
-			return count
-		}
-	}
-	return 0
+	fields := strings.Fields(string(data[end+1:]))
+	const threads = 17 // num_threads is field 20; the state is field 3, index 0
+	return len(fields) > threads && fields[0] == "Z" && fields[threads] == "1"
 }
 
 // procUIDs reads the real, effective, saved and file-system user IDs from the text of /proc/PID/status, which any
