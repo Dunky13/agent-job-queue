@@ -59,8 +59,13 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   tokens:
-    name: Design tokens
-    runs-on: ubuntu-24.04
+    name: Design tokens (${{ matrix.os }})
+    # The icon is generated with floating point, which Go fuses differently on arm64, so its digest is checked on both architectures.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,14 +127,24 @@ jobs:
         with:
           node-version: '26.12.1'
           cache: npm
-      # shellcheck is on the runner image. zsh is for `zsh -n` on the zsh scripts, and actionlint (the version the Mac
-      # runners used) is built by Go, which the job already has.
-      - name: Install zsh and actionlint
+      # shellcheck 0.12.0, the version the Mac runner had: the runner image's 0.9.0 misses checks (SC2327, SC2328), in the scripts
+      # and, through actionlint, in the workflow run: blocks. The tarball is verified against the hash GitHub shows for the
+      # release. zsh is for `zsh -n` on the zsh scripts; actionlint 1.7.12 (also the Mac runner's version) is built by Go.
+      - name: Install shellcheck 0.12.0, zsh and actionlint
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends zsh
+          curl -fsSL -o "$RUNNER_TEMP/shellcheck.tar.xz" https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          mkdir -p "$HOME/shellcheck"
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" --strip-components=1 -C "$HOME/shellcheck"
+          echo "$HOME/shellcheck" >> "$GITHUB_PATH"
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Check the linter versions
+        run: |
+          shellcheck --version | grep -qx 'version: 0.12.0'
+          actionlint -version | head -n 1 | grep -qx '1.7.12'
       - run: npm ci
       - run: bash scripts/lint.sh
       - name: Save the Go cache from main
@@ -141,13 +156,14 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  # Lint runs on Linux, where `go vet` skips the files built only for macOS: internal/backend/monitor_darwin.go uses cgo, so a
-  # Linux cross-vet without cgo cannot read it either. This job vets the whole module where those files build. One
-  # Intel runner, because it checks source and not the built binaries, and Apple Silicon runners are the scarce ones.
-  vet-darwin:
-    name: Go vet (darwin)
+  # What only a Mac can check, in one job so a scarce Intel runner is asked for once. Lint, the vulnerability scan and the
+  # tooling tests run on Linux, but Linux `go vet` and govulncheck skip the macOS-only files (monitor_darwin.go uses cgo, so
+  # no cross-check from Linux can read it), and the tooling tests of the macOS signing and build scripts call tools only a Mac
+  # has. Intel, because these check source and scripts, not built binaries, and Apple Silicon runners are the scarce ones.
+  macos-source-checks:
+    name: Source checks on macOS (vet, vulnerability scan, tooling)
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,12 +179,16 @@ jobs:
           path: |
             ~/Library/Caches/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ runner.arch }}-vet-darwin-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-macos-source-checks-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-${{ runner.os }}-${{ runner.arch }}-vet-darwin-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-${{ runner.arch }}-vet-darwin-
+            go-${{ runner.os }}-${{ runner.arch }}-macos-source-checks-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-macos-source-checks-
       - name: Vet every package where the macOS files build
         run: go vet -p 2 ./cmd/... ./internal/... ./remote/static
+      - name: Scan the macOS build's call graph for known vulnerabilities
+        run: go run -p 2 golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/agent-heavy ./cmd/agent-remote ./cmd/queue-tool
+      - name: Tooling regression tests that need macOS
+        run: bash scripts/test-go-tooling.sh macos
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -723,42 +743,6 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  # The tests that run the macOS signing, notarization and build scripts against the tools a Mac has. One Intel runner:
-  # they check scripts, not the built binaries, and Apple Silicon runners are the scarce ones.
-  tooling-tests-macos:
-    name: Tooling tests (macOS)
-    runs-on: macos-15-intel
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      # Only main pushes save, and each job keeps exactly what it compiled.
-      - id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/Library/Caches/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-macos-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: |
-            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-macos-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-macos-
-      - name: Complete tooling regression tests that need macOS
-        run: bash scripts/test-go-tooling.sh macos
-      - name: Save the Go cache from main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/Library/Caches/go-build
-            ~/go/pkg/mod
-          key: ${{ steps.go-cache.outputs.cache-primary-key }}
-
   native-tests:
     name: Native tests (${{ matrix.os }})
     strategy:
@@ -1231,7 +1215,7 @@ jobs:
 
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, vet-darwin, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, windows-installer, windows-winget, tooling-tests, tooling-tests-macos, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, macos-source-checks, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, windows-installer, windows-winget, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
