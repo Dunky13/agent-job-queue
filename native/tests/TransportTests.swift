@@ -32,9 +32,9 @@ struct TransportTests {
         let transport = QueueClient.Transport(executable: executable, timeout: 2)
         let short = QueueClient.Transport(executable: executable, timeout: 0.15)
         // A stalled host must not fail checks about something else, so most run without a
-        // deadline. The 2-second transport stays at the 5 call sites that need it to fail:
-        // pipe deadlock, a read that waits for EOF, and overflow before the deadline. Stop
-        // requests have their own detector, `.unsignalled`. A real hang elsewhere has no
+        // deadline. The 2-second transport stays at the few call sites that need it to fail:
+        // pipe deadlock and a read that waits for EOF. Stop requests and overflow have their
+        // own detector, `.unsignalled`. A real hang elsewhere has no
         // backstop here: it waits for the CI job limit, and locally for nothing.
         let noDeadline = QueueClient.Transport(executable: executable, timeout: .infinity)
         let automaticTarget = QueueClient.InstallTarget(option: .appBundle, path: "/Applications/Agent Queue.app")
@@ -78,12 +78,13 @@ struct TransportTests {
         let heldMarker = temporary.appendingPathComponent("held")
         let held = Task { try await QueueClient.run(arguments("hold", heldMarker), transport: noDeadline) }
         try await waitForFile(heldMarker)
-        let start = ProcessInfo.processInfo.systemUptime
         held.cancel()
+        // The stub writes `.unsignalled` only if it outlives its own sleep, so a cancel that waited for the
+        // child's natural exit fails by name. A wall-clock bound only measured the runner's load.
         do { _ = try await held.value; throw ClientError.message("In-flight cancelled read succeeded") }
         catch is CancellationError { }
-        try check(ProcessInfo.processInfo.systemUptime - start < 1 && childIsGone(heldMarker),
-                  "In-flight cancellation promptly terminates and reaps the private read child")
+        try check(childIsGone(heldMarker), "In-flight cancellation reaps the private read child before it returns")
+        try check(stopSignalArrived(heldMarker), "In-flight cancellation stops the private read child instead of waiting for its own exit")
 
         let resistantMarker = temporary.appendingPathComponent("resistant")
         let resistant = Task { try await QueueClient.run(arguments("resist", resistantMarker), transport: noDeadline) }
@@ -91,21 +92,21 @@ struct TransportTests {
         resistant.cancel()
         do { _ = try await resistant.value; throw ClientError.message("Resistant read succeeded") }
         catch is CancellationError { }
-        try check(childIsGone(resistantMarker), "Cancellation escalates for a private child that ignores termination")
+        try check(childIsGone(resistantMarker) && stopSignalArrived(resistantMarker),
+                  "Cancellation escalates for a private child that ignores termination")
 
         for scenario in ["stdout", "stderr", "mixed"] {
             let marker = temporary.appendingPathComponent(scenario)
-            let start = ProcessInfo.processInfo.systemUptime
             do {
-                _ = try await QueueClient.run(arguments(scenario, marker), transport: transport)
+                _ = try await QueueClient.run(arguments(scenario, marker), transport: noDeadline)
                 throw ClientError.message("Oversized response succeeded")
             } catch {
-                let elapsed = ProcessInfo.processInfo.systemUptime - start
+                // No deadline applies, so only the overflow can end the call. The child stalls after writing and would
+                // write `.unsignalled` if the call waited for its natural exit instead of stopping it.
                 try check(error.localizedDescription.contains("2 MB display limit"),
                     "Oversized \(scenario) reports the display limit: \(error.localizedDescription)")
-                try check(childIsGone(marker), "Oversized \(scenario) reaps the private controller")
-                try check(elapsed < 1,
-                    "Oversized \(scenario) stops before the stalled child deadline (elapsed \(elapsed)s)")
+                try check(childIsGone(marker) && stopSignalArrived(marker),
+                    "Oversized \(scenario) stops and reaps the stalled private controller without waiting for its exit")
             }
         }
         let exact = try await QueueClient.run(arguments("exact", temporary.appendingPathComponent("exact")), transport: transport)
@@ -139,7 +140,7 @@ struct TransportTests {
             read.cancel()
             do { _ = try await read.value; throw ClientError.message("Cancelled setup preflight succeeded") }
             catch is CancellationError { }
-            try check(childIsGone(marker), "Cancelling \(target.rawValue) setup preflight reaps its private read controller")
+            try check(childIsGone(marker) && stopSignalArrived(marker), "Cancelling \(target.rawValue) setup preflight stops and reaps its private read controller")
             try FileManager.default.removeItem(at: marker)
         }
         // The app cannot combine preflight with other options. Its real mutating
@@ -637,8 +638,8 @@ struct TransportTests {
         default: break
         }
         Thread.sleep(forTimeInterval: 5)
-        // The stop signal's handler exits without reaching this.
-        if ["automatic-wait", "automatic-hint"].contains(scenario) {
+        // A stop signal or a kill ends the stub without reaching this.
+        if ["automatic-wait", "automatic-hint", "hold", "resist", "stdout", "stderr", "mixed"].contains(scenario) {
             try Data().write(to: marker.appendingPathExtension("unsignalled"))
         }
     }
