@@ -58,23 +58,39 @@ func readUptime(root string) (float64, error) {
 	return uptime, nil
 }
 
+// statDirectory is os.Stat, as a variable so a test can make the entry vanish once.
+var statDirectory = os.Stat
+
+// appRead is an app with the start time its record carried.
+type appRead struct {
+	app   AppProcess
+	start uint64
+}
+
+// appOf reads one process for the apps listing. An entry that is not there is looked for once more with a fresh lookup
+// before it is called gone: a live process can answer "no such entry" once while it execs (see vanishedTwice).
 func appOf(directory string, pid int, uptime float64, pageSize int64) (AppProcess, error) {
-	data, err := os.ReadFile(filepath.Join(directory, "stat"))
-	if err != nil {
-		return AppProcess{}, err
+	read, err := appOnce(directory, pid, uptime, pageSize)
+	if vanished(err) {
+		read, err = vanishedTwice(err, func() (appRead, error) { return appOnce(directory, pid, uptime, pageSize) }, func(r appRead) uint64 { return r.start })
 	}
-	stat, err := ParseStat(data)
+	return read.app, err
+}
+
+func appOnce(directory string, pid int, uptime float64, pageSize int64) (appRead, error) {
+	// One look: appOf looks again for the whole entry, the stat and the directory alike.
+	stat, err := readStatByPathOnce(filepath.Join(directory, "stat"))
 	if err != nil {
-		return AppProcess{}, err
+		return appRead{}, err
 	}
 	process := AppProcess{PID: pid, PPID: stat.PPID, PGID: stat.PGID}
-	info, err := os.Stat(directory)
+	info, err := statDirectory(directory)
 	if err != nil {
-		return AppProcess{}, err
+		return appRead{}, err
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return AppProcess{}, ErrInvalid
+		return appRead{}, ErrInvalid
 	}
 	process.UID = int(owner.Uid)
 	// statm's second field is the resident set in pages.
@@ -89,7 +105,7 @@ func appOf(directory string, pid int, uptime float64, pageSize int64) (AppProces
 		process.CPUPercent = float64(stat.UserTicks+stat.SystemTicks) / ClockTicks / running * 100
 	}
 	process.Command, process.Name = linuxNames(directory)
-	return process, nil
+	return appRead{process, stat.StartTicks}, nil
 }
 
 // linuxNames reads what names a process without the comm truncation.
