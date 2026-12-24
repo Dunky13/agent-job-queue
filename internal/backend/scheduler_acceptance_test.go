@@ -3,6 +3,7 @@ package backend
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -209,6 +210,72 @@ func acceptanceWaitStartedCount(t *testing.T, prefix string, want int) {
 	fixtureUntil(t, 60*time.Second, func() bool { return acceptanceStarted(prefix) >= want })
 }
 
+// acceptanceWaitStartedExplained is acceptanceWaitStartedCount that says why when the starts do not arrive. The 60 second
+// bound is unchanged and still a bound to fail by, not a measurement; what changes is that the failure names the admission
+// state it ended in, so a job that stays unadmitted is told apart from a worker that never reached its command.
+func acceptanceWaitStartedExplained(t *testing.T, f *daemonFixture, prefix string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		if acceptanceStarted(prefix) >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Log(acceptanceStalledState(f, prefix, want))
+	t.Fatal("isolated queue condition did not become true before deadline")
+}
+
+// acceptanceStalledState reports the controller's resource status and, for every queued job, its task state, the
+// admission reason, and whether its worker exists and has started a child (the command's shell, whose start marker is
+// what the wait counts).
+func acceptanceStalledState(f *daemonFixture, prefix string, want int) string {
+	var report strings.Builder
+	fmt.Fprintf(&report, "start markers: %d of %d\n", acceptanceStarted(prefix), want)
+	view, e := SchedulingView(f.gate)
+	if e != nil {
+		fmt.Fprintf(&report, "scheduling view: %v\n", e)
+		view = Object{}
+	}
+	host := obj(view["host"])
+	fmt.Fprintf(&report, "controller: available=%v admissionReady=%v reason=%q updatedAt=%v host.complete=%v memoryPressure=%v now=%s\n",
+		view["available"], view["admissionReady"], text(view["reason"]), view["updatedAt"], host["complete"], host["memoryPressure"], time.Now().UTC().Format(time.RFC3339Nano))
+	if status, e := ReadPrivate(filepath.Join(f.gate.State, "resource-status.json")); e == nil {
+		fmt.Fprintf(&report, "resource status: sampledAt age=%.2fs updatedAt=%v admissionReady=%v\n", resourceNow()-metric(status["sampledAt"]), status["updatedAt"], status["admissionReady"])
+	}
+	snapshot, e := f.gate.ActiveSnapshot()
+	if e != nil {
+		fmt.Fprintf(&report, "active snapshot: %v\n", e)
+		return report.String()
+	}
+	ids := []int{}
+	for key := range obj(snapshot["tasks"]) {
+		if id, e := strconv.Atoi(key); e == nil {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		task := obj(obj(snapshot["tasks"])[strconv.Itoa(id)])
+		state, _, _ := TaskStatus(task)
+		decision := obj(obj(obj(view["jobs"])[CommandToken(task)])["decision"])
+		worker, children := acceptanceWorker(id)
+		fmt.Fprintf(&report, "job %d: state=%s decision=%q worker=%s children=%s\n", id, state, text(decision["reason"]), worker, children)
+	}
+	return report.String()
+}
+
+// acceptanceWorker names the execute-attempt worker of a job and how many children it has, from the process table.
+func acceptanceWorker(id int) (worker, children string) {
+	out, e := exec.Command("pgrep", "-f", fmt.Sprintf("execute-attempt %d ", id)).Output()
+	pids := strings.Fields(string(out))
+	if e != nil || len(pids) == 0 {
+		return "none", "-"
+	}
+	count, _ := exec.Command("pgrep", "-P", pids[0]).Output()
+	return pids[0], strconv.Itoa(len(strings.Fields(string(count))))
+}
+
 // acceptanceReason is the controller's latest admission reason for a job.
 func acceptanceReason(f *daemonFixture, id int) string {
 	task, e := f.gate.Task(id)
@@ -340,7 +407,7 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	acceptanceWaitStartedCount(t, prefix, 2)
 	resumed := len(controller.runningHistory())
 	controller.backend.setAvailable(12 * GiB)
-	acceptanceWaitStartedCount(t, prefix, jobs)
+	acceptanceWaitStartedExplained(t, f, prefix, jobs)
 	elapsed := time.Since(began)
 	// A tick records its count after its own writes, so the twelfth start can precede the tick that shows it.
 	fixtureUntil(t, 60*time.Second, func() bool { return slices.Max(controller.runningHistory()) >= jobs })
