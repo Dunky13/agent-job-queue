@@ -50,17 +50,18 @@ public static class Native {
 }
 '@
 
-# What a captured frame is made of: the share of the most common colour, and a hash of every pixel. A window that has not drawn yet
+# What a captured frame is made of: the share of the most common colour, and every pixel (the script hashes them). A window that has not drawn yet
 # is one colour (black or white, 99.5 % of the frame with its caption buttons); one that is still fading in is a flat colour mixed with
 # the desktop; a drawn page is under 72 % of one colour.
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+# The assemblies that hold the drawing types where this PowerShell runs: System.Drawing.Common and System.Drawing.Primitives on
+# PowerShell 7 (.NET), System.Drawing on Windows PowerShell. They are compiled here, before any app is launched.
+$drawing = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Rectangle].Assembly.Location) | Select-Object -Unique
+Add-Type -ReferencedAssemblies $drawing -TypeDefinition @'
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.Security.Cryptography;
 public static class Frames {
-  static byte[] Pixels(Bitmap bitmap) {
+  public static byte[] Pixels(Bitmap bitmap) {
     var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
     try {
       var bytes = new byte[data.Stride * data.Height];
@@ -70,19 +71,14 @@ public static class Frames {
   }
   public static double DominantShare(Bitmap bitmap) {
     var bytes = Pixels(bitmap);
-    var counts = new Dictionary<int, int>();
+    var keys = new int[bytes.Length / 4];
+    for (var i = 0; i < keys.Length; i++) keys[i] = bytes[i * 4] | (bytes[i * 4 + 1] << 8) | (bytes[i * 4 + 2] << 16);
+    Array.Sort(keys);
     var best = 0;
-    for (var i = 0; i + 3 < bytes.Length; i += 4) {
-      var key = bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16);
-      int n;
-      counts.TryGetValue(key, out n);
-      counts[key] = ++n;
-      if (n > best) best = n;
+    for (int start = 0, i = 1; i <= keys.Length; i++) {
+      if (i == keys.Length || keys[i] != keys[start]) { if (i - start > best) best = i - start; start = i; }
     }
-    return (double)best / (bytes.Length / 4);
-  }
-  public static string Hash(Bitmap bitmap) {
-    using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Pixels(bitmap)));
+    return (double)best / keys.Length;
   }
 }
 '@
@@ -127,7 +123,7 @@ function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process)
       $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
       $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
       $graphics.Dispose()
-      $hash = [Frames]::Hash($bitmap)
+      $hash = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Frames]::Pixels($bitmap)))
       $share = [Frames]::DominantShare($bitmap)
       $settled = $share -le $MaxDominantShare -and $hash -eq $previous
       if ($settled) {
