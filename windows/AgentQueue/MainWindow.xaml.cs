@@ -25,7 +25,9 @@ public sealed partial class MainWindow : Window
         if (options.SmokeReport is not null)
         {
             var off = 1;
-            _ = Tray.NativeMethods.DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(this), Tray.NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref off, sizeof(int));
+            // A refusal stops the app, so the launch check fails ("the app exited before its report") instead of capturing a fading window.
+            System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(
+                Tray.NativeMethods.DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(this), Tray.NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref off, sizeof(int)));
         }
 #endif
         // Windows 11 caption: the title bar is part of the window's content, over the Mica backdrop.

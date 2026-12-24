@@ -51,8 +51,8 @@ public static class Native {
 '@
 
 # What a captured frame is made of: the share of the most common colour, and every pixel (the script hashes them). A window that has not drawn yet
-# is one colour (black or white, 99.5 % of the frame with its caption buttons); one that is still fading in is a flat colour mixed with
-# the desktop; a drawn page is under 72 % of one colour.
+# is one colour (black or white, 99.5 % of the frame with its caption buttons); a drawn page is under 72 % of one colour. A window that is
+# fading in keeps that share, so only its pixels still changing from one frame to the next show it.
 # The assemblies that hold the drawing types where this PowerShell runs: System.Drawing.Common and System.Drawing.Primitives on
 # PowerShell 7 (.NET), System.Drawing on Windows PowerShell. They are compiled here, before any app is launched.
 $drawing = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Rectangle].Assembly.Location) | Select-Object -Unique
