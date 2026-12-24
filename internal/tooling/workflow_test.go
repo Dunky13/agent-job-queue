@@ -3,6 +3,7 @@ package tooling
 import (
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -1063,6 +1064,34 @@ func TestSourceChecksRunOnLinuxAndTheMacOSRemainderStaysOnAMac(t *testing.T) {
 		}
 	}
 	readWorkflow(t, "ci.yml", &tokens)
+	// The digest test must be named exactly, declared in the package and shown passing in the log, or `go test` could
+	// pass on both architectures having run nothing.
+	const digestTest = "TestAppIconBytesAreIdenticalOnEveryPlatform"
+	declared := false
+	files, _ := filepath.Glob("*_test.go")
+	for _, name := range files {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		declared = declared || strings.Contains(string(source), "func "+digestTest+"(t *testing.T)")
+	}
+	if !declared {
+		t.Errorf("%s is no longer declared in internal/tooling", digestTest)
+	}
+	var tokenSteps struct {
+		Jobs map[string]struct{ Steps []struct{ Run, Shell string } }
+	}
+	readWorkflow(t, "ci.yml", &tokenSteps)
+	proven := false
+	for _, s := range tokenSteps.Jobs["tokens"].Steps {
+		proven = proven || (s.Shell == "bash" &&
+			strings.Contains(s.Run, "go test -p 2 -v ./internal/tooling -run '^"+digestTest+"$' | tee ") &&
+			strings.Contains(s.Run, "grep -q -- '^--- PASS: "+digestTest+" '"))
+	}
+	if !proven {
+		t.Errorf("the tokens job must run %s by its exact name and require its PASS line", digestTest)
+	}
 	if job := tokens.Jobs["tokens"]; job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, []string{"ubuntu-24.04", "ubuntu-24.04-arm"}) || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 		t.Errorf("tokens must run on x64 and arm64 Linux, every entry: %+v", job)
 	}

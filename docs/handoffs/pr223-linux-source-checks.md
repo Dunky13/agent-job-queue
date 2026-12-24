@@ -10,11 +10,13 @@ GitHub has been short of Apple Silicon macOS runners since December 23, and most
 | Go vulnerability scan | macos-15 | ubuntu-24.04, and again in the macOS job | the Linux scan covers the Linux build only. The macOS job runs the same command natively, with cgo, so the call graph of the macOS-only files is scanned as before |
 | Tooling tests, 3 shards | macos-15 | ubuntu-24.04 | the 90 tests that do not call a macOS tool |
 | Source checks on macOS, new | parts of the jobs above | macos-15-intel, one job | `go vet` (Linux vet skips the four macOS-only files and the three macOS-only test files; `monitor_darwin.go` uses cgo, so no cross-check from Linux can read it), the vulnerability scan, and the 41 tooling tests named `TestMacOS*`, `TestAppleSigning*` or `TestBuildApp*`, which run the signing, notarization and build scripts against the tools a Mac has (16 of them fail on Linux; the other 25 pass there and stay with their siblings) |
-| Design tokens | ubuntu-24.04 | x64 and `ubuntu-24.04-arm` | `TestAppIconBytesAreIdenticalOnEveryPlatform` exists to catch the arm64 floating-point fusing; the jobs that ran it on arm64 (the tooling shards on macos-15) moved to x64, so the tokens job now runs it on both. This is the only arm64 job; the WP14 decision on arm64 runners for the apps is unchanged |
+| Design tokens | ubuntu-24.04 | x64 and `ubuntu-24.04-arm` | `TestAppIconBytesAreIdenticalOnEveryPlatform` exists to catch the arm64 floating-point fusing; the jobs that ran it on arm64 (the tooling shards on macos-15) moved to x64, so the tokens job now runs it on both. The job now also requires the test's `--- PASS` line in its log, because `go test` passes with "no tests to run" when `-run` matches nothing. This is the only Linux arm64 job (the Apple Silicon macOS jobs are arm64 too); the WP14 decision on arm64 runners for the apps is unchanged |
 
 `scripts/test-go-tooling.sh SHARD` runs a third of the non-macOS tests and `... macos` the macOS ones; a new test falls into one set by its name, so none goes unrun (`TestGoToolingMacOSPartitionAndLinuxShardsCoverTheInventoryExactlyOnce`). `validate.sh` runs both partitions. `ci-required` needs the macOS job. The workflow tests pin each job's runner, command and Go cache path, tie the macOS job's vet line to `scripts/lint.sh`'s, and pin the shellcheck release and the tokens matrix.
 
 ## Coverage compared
+
+The macOS numbers below come from runs before the three macOS pieces were merged into one job (the partition ran as its own job); the merged job `Source checks on macOS` had not run when this was written, and its result is in the pull request.
 
 | | macOS before (run [50754718525](https://github.com/Dunky13/agent-job-queue/actions/runs/50754718525)) | After (runs [51594519196](https://github.com/Dunky13/agent-job-queue/actions/runs/51594519196), [51591319960](https://github.com/Dunky13/agent-job-queue/actions/runs/51591319960)) |
 |---|---|---|
@@ -41,7 +43,7 @@ A vet error planted in `internal/remote/lan_darwin.go`: `go vet` on the Mac fail
 
 ## Changes to scripts, and one difference to know
 
-- Ubuntu's shellcheck 0.9.0 reports SC2015 on two lines the Mac accepted (`scripts/test-linux-package-inner.sh` and my own `validate.sh`); both are rewritten as `if` statements. The `validate.sh` rewrite is not only a lint fix: a failing `dotnet --list-sdks` now stops `validate.sh` instead of taking the skip branch, which fails closed. The other rewrite is equivalent to the original.
+- Ubuntu's shellcheck 0.9.0 reports SC2015 on two lines the Mac accepted (`scripts/test-linux-package-inner.sh` and `validate.sh`); both are rewritten as `if` statements. The `validate.sh` rewrite is not only a lint fix: a failing `dotnet --list-sdks` now stops `validate.sh` instead of taking the skip branch, which fails closed. The other rewrite is equivalent to the original.
 - Pinning shellcheck 0.12.0 on Linux also makes this SC2015 report disappear in CI; the rewrites stay because they are clearer, and 0.9.0 is what a developer's Ubuntu box has.
 
 ## Not done
