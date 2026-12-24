@@ -130,10 +130,27 @@ public class RowWordsTests
         Assert.Equal(DetailWords.NoResources, detail.GetProperty("noResources").GetString());
         Assert.Equal(DetailWords.Loading, detail.GetProperty("loading").GetString());
         Assert.Equal(DetailWords.NoLog, detail.GetProperty("noLog").GetString());
-        Assert.Equal(Fill(detail.GetProperty("cannotRead").GetString()!, 0).Replace("0", "denied", StringComparison.Ordinal), DetailWords.CannotRead("denied"));
+        Assert.Equal(detail.GetProperty("cannotRead").GetString()!.Replace("{}", "denied", StringComparison.Ordinal), DetailWords.CannotRead("denied"));
         Assert.Equal(DetailWords.Cut, detail.GetProperty("cut").GetString());
         Assert.Equal(DetailWords.NoOutput, detail.GetProperty("noOutput").GetString());
         Assert.Equal(Words.ShowFewer, Copy("queue")[3].GetString());
+    }
+
+    // Every fixture job's detail rows come in the shared order (an ordered subsequence of the labels).
+    [Fact]
+    public void TheDetailRowsComeInTheSharedOrder()
+    {
+        var order = Copy("queueRows").GetProperty("detail").GetProperty("labels").EnumerateArray().Select(l => l.GetString()!).ToList();
+        foreach (var id in new[] { 1, 2, 3, 4 })
+        {
+            var at = -1;
+            foreach (var label in JobDetailText.Rows(Job(id), English).Select(r => r.Label))
+            {
+                var next = order.IndexOf(label);
+                Assert.True(next > at, $"job {id}: '{label}' is out of the shared order");
+                at = next;
+            }
+        }
     }
 
     [Fact]

@@ -14,7 +14,7 @@ namespace AgentQueue.Pages;
 /// <summary>
 /// The selected job's detail, shown in a column beside the whole Queue page (the Mac's inspector): the job's name and
 /// status, its facts and resources in the Mac's order and words, and the latest 64 KB of its output with Refresh, Open
-/// log. Every word is Go's or the shared <see cref="JobDetailText"/>; the page only lays them out.
+/// log. Every word is Go's, one of the shared <see cref="DetailWords"/> or a value sentence of <see cref="JobDetailText"/>; the page only lays them out.
 /// </summary>
 internal sealed class JobDetailView : UserControl
 {
