@@ -30,6 +30,19 @@ stop_timer() {
   for child in $(pgrep -P "$timer" 2>/dev/null); do kill "$child" 2>/dev/null; done
   kill "$timer" 2>/dev/null
 }
+# bounded SECONDS COMMAND...: the sample of a process stuck in the kernel can itself hang, and then the deadline never ends.
+bounded() {
+  local limit=$1 command_pid watch status
+  shift
+  "$@" &
+  command_pid=$!
+  (sleep "$limit"; kill -KILL "$command_pid" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+  watch=$!
+  wait "$command_pid" 2>/dev/null
+  status=$?
+  kill "$watch" 2>/dev/null
+  return "$status"
+}
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/deadline.XXXXXX") || exit 1
 pid=
 timer=
@@ -48,7 +61,7 @@ if [[ $fired == 1 ]] && kill -0 "$pid" 2>/dev/null; then
   printf 'Native test step "%s" exceeded its %s-second deadline.\n' "$name" "$seconds" >&2
   for target in $pid $(descendants "$pid"); do
     printf -- '--- %s (pid %s) ---\n' "$(ps -o comm= -p "$target" 2>/dev/null)" "$target" >&2
-    if /usr/bin/sample "$target" 1 -mayDie -file "$work/$target.txt" >/dev/null 2>&1; then cat "$work/$target.txt" >&2; fi
+    if bounded 25 /usr/bin/sample "$target" 1 -mayDie -file "$work/$target.txt" >/dev/null 2>&1; then head -80 "$work/$target.txt" >&2; fi
   done
   stop_step
   stop_timer

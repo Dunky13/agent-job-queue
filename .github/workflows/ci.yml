@@ -696,8 +696,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # apple-toolchain.sh records the Go version, so Go must be on PATH.
+      # apple-toolchain.sh records the Go version, so Go must be on PATH. One run sat in this step until the job was cancelled; it takes
+      # seconds, so a step limit turns that into a failure with a log.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 3
         with:
           go-version-file: go.mod
           cache: false
@@ -713,8 +715,22 @@ jobs:
             go-${{ runner.os }}-${{ runner.arch }}-native-tests-
       - name: Verify the selected Xcode
         run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
+      # The step stops itself well before the job's limit (scripts/test-native.sh bounds the whole run at 12 minutes), and this stops
+      # it a little later if even that does not: a job that is cancelled at its limit loses its log, a step that times out does not,
+      # and the steps below still run.
       - name: Native regression tests
+        env:
+          NATIVE_DIAGNOSTICS: ${{ runner.temp }}/native-diagnostics
+        timeout-minutes: 14
         run: bash scripts/test-native.sh
+      - name: Retain the native test phases and any stall dump
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Native-diagnostics-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-diagnostics
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
