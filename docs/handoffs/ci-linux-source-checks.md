@@ -8,7 +8,7 @@ GitHub has been short of Apple Silicon macOS runners since December 23, and most
 |---|---|---|---|
 | Lint | macos-15 | ubuntu-24.04 | none: shellcheck is on the runner image, zsh comes from apt, actionlint 1.7.12 (the Mac runner's version) from `go install` |
 | Go vulnerability scan | macos-15 | ubuntu-24.04 | none |
-| Tooling tests, 3 shards | macos-15 | ubuntu-24.04 | the 88 tests that do not call a macOS tool |
+| Tooling tests, 3 shards | macos-15 | ubuntu-24.04 | the 90 tests that do not call a macOS tool |
 | Tooling tests (macOS), new | part of the shards | macos-15-intel | 41 tests, `TestMacOS*`, `TestAppleSigning*` and `TestBuildApp*`, that run the signing, notarization and build scripts against the tools a Mac has. 16 of them failed on Linux when I ran the old shards there; the other 25 passed, and stay with their siblings |
 | Go vet (darwin), new | part of Lint | macos-15-intel | `internal/backend/monitor_darwin.go` uses cgo, so no Linux cross-vet can read it; Linux `go vet` also skips the three other darwin-only files |
 
