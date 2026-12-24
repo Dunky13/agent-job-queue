@@ -1,10 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+. "$root/native/tests/process-tools.sh"
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
-# What a stall leaves behind survives a job that is cancelled: the phases, one line each as it ends, and the dump below go to
-# a directory the workflow uploads, and every phase prints a line before it starts, so a log that stops says where.
+# What a stall leaves behind survives a job that is cancelled: the phases, written as each starts and ends, and the dump below
+# go to a directory the workflow uploads. Every phase prints a line before it starts, so a log that stops says where.
+# A phase that started and never ended is the last line of phases.csv, with exit "running".
 diagnostics=${NATIVE_DIAGNOSTICS:-$temporary/diagnostics}
 mkdir -p "$diagnostics"
 phases="$diagnostics/phases.csv"
@@ -14,41 +16,41 @@ printf 'name,start_seconds,elapsed_seconds,exit\n' >"$phases"
 step() {
   local name=$1 began=$SECONDS status=0
   printf '[%s] native step "%s" starting\n' "$(date -u +%H:%M:%S)" "$name" >&2
+  printf '"%s",%s,,running\n' "$name" "$began" >>"$phases"
   bash "$root/native/tests/run-with-deadline.sh" "$name" 480 "${@:2}" || status=$?
   printf '"%s",%s,%s,%s\n' "$name" "$began" "$((SECONDS - began))" "$status" >>"$phases"
   printf '[%s] native step "%s" ended with %s after %ss\n' "$(date -u +%H:%M:%S)" "$name" "$status" "$((SECONDS - began))" >&2
   return "$status"
 }
-# The steps are bounded one by one, but a step's own wrapper is not, and neither is anything between the steps: this bounds the
-# whole run. It names where the run is, lists every process, samples this script's descendants, then stops them.
-# shortcut: the budget is a fixed 720 s, about a third more than the slowest macos-26-intel run seen (555 s); raise it only with a measured need.
-whole=${NATIVE_TESTS_DEADLINE:-720}
-descendants() {
-  local child
-  for child in $(pgrep -P "$1" 2>/dev/null); do printf '%s\n' "$child"; descendants "$child"; done
+# Only names and numbers go to the artifact of this public repository: executable names, never arguments or environments.
+# list_processes PID...: our processes by pid, parent, group, age, state and name.
+list_processes() {
+  [[ $# -gt 0 ]] || return 0
+  bounded 20 ps -o pid,ppid,pgid,etime,stat,comm -p "$(IFS=,; echo "$*")" || true
 }
-# bounded SECONDS COMMAND...: a command that can itself hang (sample, ps) is killed after the limit.
-bounded() {
-  local limit=$1 command_pid timer status
-  shift
-  "$@" &
-  command_pid=$!
-  (sleep "$limit"; kill -KILL "$command_pid" 2>/dev/null) </dev/null >/dev/null 2>&1 &
-  timer=$!
-  wait "$command_pid" 2>/dev/null
-  status=$?
-  kill "$timer" 2>/dev/null
-  return "$status"
+# The step wrappers' descendants, plus every process in this script's group when it leads one, which reaches a child that
+# launchd adopted after its parent exited. $1 lists pids to leave out (the diagnostics' own helpers).
+stalled_processes() {
+  local pid group wrapper
+  {
+    for wrapper in $(pgrep -P "$$" -f run-with-deadline.sh 2>/dev/null); do printf '%s\n' "$wrapper"; descendants "$wrapper"; done
+    group=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
+    if [[ $group == "$$" ]]; then ps -axo pid=,pgid= | awk -v group="$group" '$2 == group { print $1 }'; fi
+  } | sort -un | while read -r pid; do
+    case " $1 " in *" $pid "*) ;; *) printf '%s\n' "$pid" ;; esac
+  done
 }
 dump_processes() {
   local tree
   {
     printf '=== processes at %s (script %ss in)\n' "$(date -u +%H:%M:%S)" "$SECONDS"
-    tree=$(descendants "$$" | paste -sd, -)
-    printf '== this script and what it started\n'
-    [[ -z $tree ]] || bounded 20 ps -o pid,ppid,etime,stat,command -p "$tree" || true
+    printf '== running phase: %s\n' "$(tail -n 1 "$phases")"
+    tree=$(stalled_processes "${2:-}")
+    printf '== this script, what it started and its process group\n'
+    # shellcheck disable=SC2086
+    list_processes $tree
     printf '== the busiest processes on the machine\n'
-    bounded 20 ps -axo pid,etime,pcpu,command -r | head -15 || true
+    bounded 20 ps -axo pid,etime,pcpu,comm -r | head -15 || true
     printf '=== phases so far\n'
     cat "$phases"
   } 2>&1 | tee "$diagnostics/$1.txt" >&2
@@ -59,28 +61,28 @@ dump_processes() {
     printf '[%s] resources: %ss in, %s processes, load %s, swap %s, %s\n' "$(date -u +%H:%M:%S)" "$SECONDS" \
       "$(bounded 10 ps -ax | wc -l | tr -d ' ')" "$(sysctl -n vm.loadavg | tr -d '{}')" \
       "$(sysctl -n vm.swapusage | sed 's/  */ /g' | cut -d' ' -f3-6)" \
-      "$(bounded 10 memory_pressure -Q 2>/dev/null | grep -o 'free percentage: .*' || echo 'free percentage: unknown')" | tee -a "$diagnostics/resources.log" >&2
+      "$(bounded 10 memory_pressure -Q | grep -o 'free percentage: .*' || echo 'free percentage: unknown')" | tee -a "$diagnostics/resources.log" >&2
     sleep 30
   done
 ) </dev/null &
 sampler=$!
-# The watchdog is a subshell, not a trap: bash holds a trap until the step in the foreground ends, which is the stall.
+# Evidence only, it stops nothing: the step's own limit ends a stall. It fires above the slowest healthy macos-26-intel step
+# seen (640 s of 81 recent runs) and leaves its sampling budget before that limit (15 minutes in the workflow).
+# shortcut: fixed at 780 s, raise it with a slower healthy run.
+dump_after=${NATIVE_TESTS_DUMP_AFTER:-780}
+sample_budget=${NATIVE_TESTS_SAMPLE_BUDGET:-45}
 (
-  sleep "$whole"
-  printf 'Native tests exceeded %s seconds in total.\n' "$whole" >&2
-  dump_processes stall
-  targets=()
-  for target in $(descendants "$$"); do
-    [[ $target == "$BASHPID" || $target == "$sampler" ]] || [[ $(ps -o ppid= -p "$target" 2>/dev/null | tr -d ' ') == "$BASHPID" ]] ||
-      [[ $(ps -o ppid= -p "$target" 2>/dev/null | tr -d ' ') == "$sampler" ]] || targets+=("$target")
-  done
-  for target in "${targets[@]}"; do
+  sh -c 'echo $PPID' >"$temporary/watchdog.pid"
+  sleep "$dump_after"
+  printf 'Native tests are still running after %s seconds.\n' "$dump_after" >&2
+  helpers="$sampler $(descendants "$sampler" | paste -sd' ' -) $(cat "$temporary/watchdog.pid") $(descendants "$(cat "$temporary/watchdog.pid")" | paste -sd' ' -)"
+  dump_processes stall "$helpers"
+  end=$((SECONDS + sample_budget))
+  for target in $(stalled_processes "$helpers"); do
+    ((SECONDS < end)) || { printf 'Sampling budget of %ss used up.\n' "$sample_budget" >&2; break; }
     printf -- '--- %s (pid %s) ---\n' "$(ps -o comm= -p "$target" 2>/dev/null)" "$target" >&2
-    if bounded 25 /usr/bin/sample "$target" 1 -mayDie -file "$diagnostics/sample-$target.txt" >/dev/null 2>&1; then head -80 "$diagnostics/sample-$target.txt" >&2; fi
+    if bounded 15 /usr/bin/sample "$target" 1 -mayDie -file "$diagnostics/sample-$target.txt" >/dev/null; then head -80 "$diagnostics/sample-$target.txt" >&2; fi
   done
-  # TERM first, so the step wrapper stops its own tree and cleanup traps run.
-  for target in "${targets[@]}"; do kill -TERM "$target" 2>/dev/null || true; done
-  kill -TERM "$$" 2>/dev/null
 ) </dev/null &
 watchdog=$!
 stop_watchdog() {
@@ -96,6 +98,7 @@ summarize() {
   [[ -n ${GITHUB_STEP_SUMMARY:-} ]] || return 0
   {
     echo '### Native test phases'
+    echo 'A last line with exit "running" is the phase that never finished.'
     echo '```'
     if [[ -f $phases ]]; then cat "$phases"; else echo 'no phases were recorded'; fi
     echo '```'
@@ -105,7 +108,10 @@ trap 'stop_watchdog; summarize; rm -rf "$temporary"' EXIT
 # Every suite below links this one build of the app's code.
 export AGENT_QUEUE_TEST_LIBRARY="$temporary/library"
 # Every suite also links the pinned Sparkle framework.
-export SPARKLE_DIR=${SPARKLE_DIR:-$(step "fetch Sparkle" bash "$root/packaging/sparkle/fetch.sh")}
+# A failed fetch stops here, not later as a build with an empty framework path.
+if [[ -z ${SPARKLE_DIR:-} ]]; then SPARKLE_DIR=$(step "fetch Sparkle" bash "$root/packaging/sparkle/fetch.sh"); fi
+[[ -d $SPARKLE_DIR ]] || { echo "Sparkle is not at '$SPARKLE_DIR'." >&2; exit 1; }
+export SPARKLE_DIR
 step "build library" bash "$root/native/build-library.sh" "$AGENT_QUEUE_TEST_LIBRARY" "$(uname -m)" test
 step "refresh tests" zsh "$root/native/tests/run-refresh-tests.sh"
 step "bootstrap tests" bash "$root/native/tests/run-bootstrap-tests.sh"

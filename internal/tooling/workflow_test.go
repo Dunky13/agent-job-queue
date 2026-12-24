@@ -968,3 +968,44 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 		}
 	}
 }
+
+// A native test that stalls must still leave its evidence: every step before the tests ends on its own limit, the tests
+// end on one below the job's so the artifact upload still runs, and the upload runs whatever came before it.
+func TestNativeTestsKeepTheirEvidenceWhenTheyStall(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Timeout int `yaml:"timeout-minutes"`
+			Steps   []struct {
+				Name    string
+				Uses    string
+				Run     string
+				If      string
+				Timeout int `yaml:"timeout-minutes"`
+			}
+		}
+	}
+	readWorkflow(t, "ci.yml", &workflow)
+	job := workflow.Jobs["native-tests"]
+	var tests, upload bool
+	for _, step := range job.Steps {
+		switch {
+		case strings.Contains(step.Run, "bash scripts/test-native.sh"):
+			tests = true
+			if step.Timeout == 0 || step.Timeout >= job.Timeout {
+				t.Errorf("the native tests need a step limit below the job's %d minutes, got %d", job.Timeout, step.Timeout)
+			}
+		case strings.HasPrefix(step.Uses, "actions/upload-artifact@") && strings.HasPrefix(step.Name, "Retain the native test phases"):
+			upload = true
+			if step.If != "always()" {
+				t.Error("the native diagnostics must upload after a failed or timed-out step")
+			}
+		case !tests && (strings.HasPrefix(step.Uses, "actions/setup-go@") || strings.HasPrefix(step.Uses, "actions/cache/restore@") || step.Name == "Verify the selected Xcode"):
+			if step.Timeout == 0 {
+				t.Errorf("%s can hang the job before the tests start and needs a step limit", step.Uses+step.Name)
+			}
+		}
+	}
+	if !tests || !upload {
+		t.Fatalf("native-tests must run scripts/test-native.sh (%t) and upload its diagnostics (%t)", tests, upload)
+	}
+}
