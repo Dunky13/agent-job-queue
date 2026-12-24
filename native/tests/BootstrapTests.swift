@@ -162,7 +162,11 @@ struct BootstrapTests {
         let stalledPID = temporary.appendingPathComponent("native-startup-read.pid")
         let quotedPID = "'" + stalledPID.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let stalledLauncher = stalled.environment.app.appendingPathComponent("Contents/MacOS/AgentQueue")
-        try BootstrapFixture.write(Data("#!/bin/sh\nprintf '%s' \"$$\" > \(quotedPID)\nexec /bin/sleep 30\n".utf8),
+        // The launcher writes `.ran-to-end` only if its sleep finishes, so stopping it is proved by cause, not by a clock.
+        let ranToEnd = stalledPID.appendingPathExtension("ran-to-end")
+        let quotedRanToEnd = "'" + ranToEnd.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        try BootstrapFixture.write(Data(("#!/bin/sh\n/bin/sleep 30 &\nsleeper=$!\ntrap 'kill $sleeper; exit 0' TERM\n" +
+            "printf '%s' \"$$\" > \(quotedPID)\nwait $sleeper\n: > \(quotedRanToEnd)\n").utf8),
             to: stalledLauncher, executable: true)
         var stalledCompleted = false
         let stalledModel = QueueBootstrapModel(environment: stalled.environment) { stalledCompleted = true }
@@ -176,12 +180,11 @@ struct BootstrapTests {
             }
             try await Task.sleep(for: .milliseconds(5))
         }
-        let stoppedAt = ProcessInfo.processInfo.systemUptime
         await stalledModel.cancelWaiting()?.value
         await stalledTask?.value
         let childPID = Int32(try String(contentsOf: stalledPID, encoding: .utf8)) ?? -1
         try check(childPID > 1 && kill(childPID, 0) == -1 && errno == ESRCH &&
-            ProcessInfo.processInfo.systemUptime - stoppedAt < 1 && !stalledCompleted && !stalledModel.isRunning,
+            !FileManager.default.fileExists(atPath: ranToEnd.path) && !stalledCompleted && !stalledModel.isRunning,
             "Stopping ordinary startup cancels and reaps the actual private native status child")
 
         // notRegistered and notFound are the healthy supervised state. enabled or requiresApproval is a

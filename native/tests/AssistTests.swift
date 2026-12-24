@@ -124,10 +124,18 @@ struct AssistTests {
         try check(output.contains("USER=tester") && !output.contains("SECRET_TOKEN") && !output.contains("AGENT_HEAVY_STATE"), "the environment is the allowlist: \(output)")
         try check(output.contains("PATH=\(directory.path):/usr/bin:/bin:/usr/sbin:/sbin"), "PATH starts with the harness directory")
         try check(!FileManager.default.fileExists(atPath: marker.path), "an argument is never run by a shell")
-        let slow = try script(directory, "slow-harness", "sleep 30 & sleep 30")
-        let started = Date()
+        // Each slow harness records its pid and writes `-done` only if it outlives its own sleep. A stop must have
+        // ended it (gone) and must not have waited for its natural end (no `-done`), whatever the machine's speed.
+        func stopped(_ name: String) -> Bool {
+            guard let text = try? String(contentsOf: directory.appendingPathComponent(name + "-pid"), encoding: .utf8), let pid = Int32(text) else { return false }
+            return kill(pid, 0) == -1 && errno == ESRCH && !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name + "-done").path)
+        }
+        func slowBody(_ name: String, _ prefix: String = "") -> String {
+            "printf '%s' $$ > '\(directory.path)/\(name)-pid.tmp' && mv '\(directory.path)/\(name)-pid.tmp' '\(directory.path)/\(name)-pid'; \(prefix)sleep 30 & sleep 30; : > '\(directory.path)/\(name)-done'"
+        }
+        let slow = try script(directory, "slow-harness", slowBody("slow-harness"))
         let timeout = await failure { try await AssistHarness.run(AssistRun(command: [slow], prompt: Data()), timeout: 1, environment: environment) }
-        try check(timeout?.contains("did not answer") == true && Date().timeIntervalSince(started) < 3, "a timeout stops the harness and its children: \(timeout ?? "none")")
+        try check(timeout?.contains("did not answer") == true && stopped("slow-harness"), "a timeout stops the harness and its children: \(timeout ?? "none")")
         let big = try script(directory, "big-harness", "head -c 2000000 /dev/zero; sleep 30")
         let overflow = await failure { try await AssistHarness.run(AssistRun(command: [big], prompt: Data()), timeout: 20, environment: environment) }
         try check(overflow?.contains("1 MiB") == true, "oversized output stops the harness: \(overflow ?? "none")")
@@ -137,16 +145,19 @@ struct AssistTests {
         let relative = await failure { try await AssistHarness.run(AssistRun(command: ["claude"], prompt: Data()), timeout: 10, environment: environment) }
         try check(relative != nil, "a relative executable is refused")
         // Stopping a run kills it.
-        let task = Task { try await AssistHarness.run(AssistRun(command: [slow], prompt: Data()), timeout: 60, environment: environment) }
-        try await Task.sleep(for: .milliseconds(300))
+        let stoppable = try script(directory, "stoppable-harness", slowBody("stoppable-harness"))
+        let task = Task { try await AssistHarness.run(AssistRun(command: [stoppable], prompt: Data()), timeout: 60, environment: environment) }
+        let launchDeadline = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: directory.appendingPathComponent("stoppable-harness-pid").path) {
+            guard Date() < launchDeadline else { throw ClientError.message("The stoppable harness did not launch") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
         task.cancel()
-        let stopStarted = Date()
-        try check(await failure { try await task.value } != nil && Date().timeIntervalSince(stopStarted) < 3, "a stopped run ends")
+        try check(await failure { try await task.value } != nil && stopped("stoppable-harness"), "a stopped run ends")
         // A harness that closes its output and keeps running still meets the deadline.
-        let quiet = try script(directory, "quiet-harness", "exec >&- 2>&-; sleep 30")
-        let quietStarted = Date()
+        let quiet = try script(directory, "quiet-harness", slowBody("quiet-harness", "exec >&- 2>&-; "))
         let silent = await failure { try await AssistHarness.run(AssistRun(command: [quiet], prompt: Data()), timeout: 1, environment: environment) }
-        try check(silent?.contains("did not answer") == true && Date().timeIntervalSince(quietStarted) < 3, "a closed-output harness is stopped at the deadline: \(silent ?? "none")")
+        try check(silent?.contains("did not answer") == true && stopped("quiet-harness"), "a closed-output harness is stopped at the deadline: \(silent ?? "none")")
         try check(AssistHarness.display(["/bin/h", "-p", "", "a b", "it's", "$(x)", "--x=y"]) == #"/bin/h -p '' 'a b' 'it'\''s' '$(x)' --x=y"#, "command display quotes unambiguously")
     }
 
