@@ -20,6 +20,14 @@ public sealed partial class MainWindow : Window
         this.monitor = monitor;
         this.options = options;
         InitializeComponent();
+#if TEST_HOOKS
+        // The launch check captures the window: it appears without the show animation (the normal build keeps it).
+        if (options.SmokeReport is not null)
+        {
+            var off = 1;
+            _ = Tray.NativeMethods.DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(this), Tray.NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref off, sizeof(int));
+        }
+#endif
         // Windows 11 caption: the title bar is part of the window's content, over the Mica backdrop.
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);

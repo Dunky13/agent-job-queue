@@ -37,3 +37,7 @@ PR: the Queue row group of WP10 ([cross-platform desktop](../specs/cross-platfor
 ## Remaining in the row group
 
 Context menu pixels are not captured (a native menu closes on capture); the launch proof asserts its items.
+
+## Known limits
+
+- The launch check's captures assume 100 % display scaling and one monitor (the hosted runner's): `CopyFromScreen` in a process that is not DPI-aware, and `Save-Screen` on the primary screen only, would differ on a scaled or multi-monitor desktop. This predates the settle check and does not affect CI.

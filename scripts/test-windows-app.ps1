@@ -105,56 +105,96 @@ function Save-Screen([string]$Name) {
   } finally { $bitmap.Dispose() }
 }
 
-# A captured window is saved only once it is a drawn page and has stopped changing: not one colour (nothing drawn yet, or fading in over
-# the desktop), and the same pixels twice running (the window's own show animation is over). Whatever the window is still doing is
-# watched, not waited for by a fixed time; it fails, naming the case, when it never settles.
+# A capture is saved only once it is a drawn page and has stopped changing. Two things are checked, each for a different failure: the
+# share of the most common colour catches a window that has not drawn yet (blank), and the same pixels twice running catches one that is
+# still changing (a half faded window keeps its colour share, so only its pixels moving betray it). The app also shows its window
+# without the show animation in this mode, so the fade does not happen at all. A frame equal to another case's saved frame is not settled
+# either. Whatever the window is still doing is watched, not waited for by a fixed time; it fails, naming the case, when it never settles.
 $MaxDominantShare = 0.9
 $savedFrames = @{}
-function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process) {
+function Test-Settled([double]$Share, [string]$Hash, [string]$Previous, [hashtable]$Saved) {
+  return $Share -le $MaxDominantShare -and $Hash -eq $Previous -and -not $Saved.ContainsKey($Hash)
+}
+
+# Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took.
+function Save-Settled([string]$Name, [scriptblock]$Grab) {
   $deadline = (Get-Date).AddSeconds(30)
   $previous = $null
   $share = 1.0
   $frames = 0
-  while ($true) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    while ($true) {
+      $bitmap = & $Grab
+      try {
+        $hash = [BitConverter]::ToString($sha.ComputeHash([Frames]::Pixels($bitmap)))
+        $share = [Frames]::DominantShare($bitmap)
+        $frames++
+        if (Test-Settled $share $hash $previous $savedFrames) {
+          $savedFrames[$hash] = $Name
+          $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+          Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
+          return
+        }
+        if ((Get-Date) -gt $deadline) {
+          # Named apart from the whole-screen frame the failure handler saves.
+          $bitmap.Save((Join-Path $Output "$Name-unsettled.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+          $why = if ($share -gt $MaxDominantShare) { "one colour covers {0:P1} of it (at most {1:P0} is a page)" -f $share, $MaxDominantShare }
+                 elseif ($savedFrames.ContainsKey($hash)) { "it is pixel for pixel the frame saved for '$($savedFrames[$hash])'" }
+                 else { 'it was still changing' }
+          throw "${Name}: the capture never settled into a drawn page within 30 seconds: $why."
+        }
+        $previous = $hash
+      } finally { $bitmap.Dispose() }
+      Start-Sleep -Milliseconds 250
+    }
+  } finally { $sha.Dispose() }
+}
+
+# The app's window, its bounds read again on every poll.
+function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process) {
+  Save-Settled $Name {
     $rect = New-Object Native+RECT
     $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
     if ($status -ne 0) { throw "${Name}: could not read the window bounds (HRESULT $status)." }
-    $bitmap = New-Object System.Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
-    try {
-      $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-      $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
-      $graphics.Dispose()
-      $hash = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Frames]::Pixels($bitmap)))
-      $share = [Frames]::DominantShare($bitmap)
-      $frames++
-      $settled = $share -le $MaxDominantShare -and $hash -eq $previous
-      if ($settled) {
-        if ($savedFrames.ContainsKey($hash)) { throw "${Name}: the frame is pixel for pixel the one saved for '$($savedFrames[$hash])'." }
-        $savedFrames[$hash] = $Name
-        $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-        Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
-        return
-      }
-      if ((Get-Date) -gt $deadline) {
-        $bitmap.Save((Join-Path $Output "$Name-failed.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-        throw ("${Name}: the window never settled into a drawn page within 30 seconds: one colour covers {0:P1} of it (at most {1:P0} is a page), and it " -f $share, $MaxDominantShare) + $(if ($hash -eq $previous) { 'had stopped changing.' } else { 'was still changing.' })
-      }
-      $previous = $hash
-    } finally { $bitmap.Dispose() }
-    Start-Sleep -Milliseconds 250
+    $width = $rect.Right - $rect.Left
+    $height = $rect.Bottom - $rect.Top
+    if ($width -le 0 -or $height -le 0) { throw "${Name}: the window has no size ($width x $height)." }
+    $bitmap = New-Object System.Drawing.Bitmap $width, $height
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
+    return $bitmap
   }
 }
 
-# The check itself must be able to fail: one colour is refused, and a drawn page (two colours here) is not.
+# The whole primary screen, where an open notification-area menu stands over the taskbar.
+function Save-SettledScreen([string]$Name) {
+  Save-Settled $Name {
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size) } finally { $graphics.Dispose() }
+    return $bitmap
+  }
+}
+
+# The check itself must be able to fail: one colour is refused, a drawn page (two colours here) is not, and a frame settles only when it
+# is drawn, equal to the one before and not a copy of a saved one.
 $probe = New-Object System.Drawing.Bitmap 64, 64
 try {
-  [System.Drawing.Graphics]::FromImage($probe).Clear([System.Drawing.Color]::Black)
-  if ([Frames]::DominantShare($probe) -le $MaxDominantShare) { throw 'the frame check accepts a blank frame.' }
-  $half = [System.Drawing.Graphics]::FromImage($probe)
-  $half.FillRectangle([System.Drawing.Brushes]::White, 0, 0, 32, 64)
-  $half.Dispose()
-  if ([Frames]::DominantShare($probe) -gt $MaxDominantShare) { throw 'the frame check refuses a drawn frame.' }
-  Write-Host 'frame check self-test: a blank frame is refused, a half-and-half frame is accepted.'
+  $graphics = [System.Drawing.Graphics]::FromImage($probe)
+  try { $graphics.Clear([System.Drawing.Color]::Black) } finally { $graphics.Dispose() }
+  $blank = [Frames]::DominantShare($probe)
+  $graphics = [System.Drawing.Graphics]::FromImage($probe)
+  try { $graphics.FillRectangle([System.Drawing.Brushes]::White, 0, 0, 32, 64) } finally { $graphics.Dispose() }
+  $drawn = [Frames]::DominantShare($probe)
+  if ($blank -le $MaxDominantShare) { throw 'the frame check accepts a blank frame.' }
+  if ($drawn -gt $MaxDominantShare) { throw 'the frame check refuses a drawn frame.' }
+  if (Test-Settled $blank 'a' 'a' @{}) { throw 'a blank frame settles.' }
+  if (Test-Settled $drawn 'a' 'b' @{}) { throw 'a frame that is still changing settles.' }
+  if (Test-Settled $drawn 'a' 'a' @{ 'a' = 'another case' }) { throw 'a copy of another case''s frame settles.' }
+  if (-not (Test-Settled $drawn 'a' 'a' @{})) { throw 'a drawn frame that stopped changing does not settle.' }
+  Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
 } finally { $probe.Dispose() }
 
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false) {
@@ -309,8 +349,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($TrayMenu) {
       # The menu is open and modal: capture the whole screen, where it stands over the taskbar.
       Wait-Until { [Menus]::FindWindowW('#32768', $null) -ne [IntPtr]::Zero } 15 "${Name}: the notification-area menu never opened"
-      Save-Screen $Name
-      Move-Item -Force (Join-Path $Output "$Name-failed.png") (Join-Path $Output "$Name.png")
+      Save-SettledScreen $Name
       return
     }
     $process.Refresh()
