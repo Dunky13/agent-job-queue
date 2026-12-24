@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -214,13 +215,12 @@ func acceptanceWaitStartedCount(t *testing.T, prefix string, want int) {
 
 // acceptanceWaitStartedExplained is acceptanceWaitStartedCount that says why when the starts do not arrive. The 60 second
 // bound is unchanged and still a bound to fail by, not a measurement; what changes is that the failure names the admission
-// state it ended in, so a job that stays unadmitted is told apart from a worker that never reached its command. After a
-// successful wait the report is built once and logged, so a mistake in it shows on an ordinary run and not only on a failure.
+// state it ended in, so a job that stays unadmitted is told apart from a worker that never reached its command. Callers log
+// acceptanceStalledState once after a successful wait, so a mistake in it shows on an ordinary run and not only on a failure.
 func acceptanceWaitStartedExplained(t *testing.T, f *daemonFixture, prefix string, want int) {
 	t.Helper()
 	fixtureUntilExplained(t, 60*time.Second, func() bool { return acceptanceStarted(prefix) >= want },
 		func() string { return acceptanceStalledState(f, prefix, want, true) })
-	t.Log(acceptanceStalledState(f, prefix, want, false))
 }
 
 // acceptanceProbe runs a process probe with the repo's usual bound.
@@ -278,7 +278,11 @@ func acceptanceStalledState(f *daemonFixture, prefix string, want int, quit bool
 		}
 	}
 	slices.Sort(ids)
-	stuck := []string{}
+	type stuckWorker struct {
+		id  int
+		pid string
+	}
+	stuck := []stuckWorker{}
 	for _, id := range ids {
 		task := obj(obj(snapshot["tasks"])[strconv.Itoa(id)])
 		state, _, _ := TaskStatus(task)
@@ -292,19 +296,39 @@ func acceptanceStalledState(f *daemonFixture, prefix string, want int, quit bool
 		worker, children := acceptanceWorker(id, token)
 		fmt.Fprintf(&report, "job %d: state=%s decision=%q grant={%s} worker=%s children=%s\n", id, state, text(decision["reason"]), grantText, worker, children)
 		if _, number := strconv.Atoi(worker); number == nil && children == "[]" {
-			stuck = append(stuck, worker)
+			stuck = append(stuck, stuckWorker{id, worker})
 		}
 	}
 	if quit && len(stuck) > 0 {
-		for _, pid := range stuck {
-			_, _ = acceptanceProbe("kill", "-QUIT", pid)
+		for _, worker := range stuck {
+			_, _ = acceptanceProbe("kill", "-QUIT", worker.pid)
 		}
-		// The runtime writes the dump to the worker's stderr, which is its job log.
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) && !strings.Contains(f.jobLogs(), "goroutine ") {
-			time.Sleep(50 * time.Millisecond)
+		fmt.Fprintf(&report, "workers without a command child sent SIGQUIT: %v\n", stuck)
+		for _, worker := range stuck {
+			// The runtime writes its dump to the worker's stderr, its job log, and then exits: read the log whole after it has.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := acceptanceProbe("kill", "-0", worker.pid); err != nil {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			body, err := os.ReadFile(filepath.Join(f.gate.State, "logs", strconv.Itoa(worker.id)+".log"))
+			if err != nil {
+				fmt.Fprintf(&report, "job %d log: %v\n", worker.id, err)
+				continue
+			}
+			dump := string(body[:min(len(body), 256*1024)])
+			// The lease loop is on the main goroutine; show it before the rest.
+			if at := strings.Index(dump, "\ngoroutine 1 "); at >= 0 {
+				end := strings.Index(dump[at+1:], "\n\n")
+				if end < 0 {
+					end = len(dump) - at - 1
+				}
+				fmt.Fprintf(&report, "job %d main goroutine:\n%s\n", worker.id, dump[at+1:at+1+end])
+			}
+			fmt.Fprintf(&report, "job %d log (%d bytes):\n%s\n", worker.id, len(body), dump)
 		}
-		fmt.Fprintf(&report, "workers without a command child sent SIGQUIT: %v\njob logs:\n%s", stuck, f.jobLogs())
 	}
 	return report.String()
 }
@@ -312,6 +336,9 @@ func acceptanceStalledState(f *daemonFixture, prefix string, want int, quit bool
 // acceptanceWorker names the execute-attempt worker of a job, found by its id and token, and its children by name. A probe
 // that fails is reported as an error, never as no worker.
 func acceptanceWorker(id int, token string) (worker, children string) {
+	if runtime.GOOS == "windows" {
+		return "not inspected on this OS", "-"
+	}
 	out, err := acceptanceProbe("pgrep", "-f", fmt.Sprintf("execute-attempt %d %s ", id, token))
 	pids := strings.Fields(out)
 	var exit *exec.ExitError
@@ -470,6 +497,7 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	controller.backend.setAvailable(12 * GiB)
 	acceptanceWaitStartedExplained(t, f, prefix, jobs)
 	elapsed := time.Since(began)
+	t.Log(acceptanceStalledState(f, prefix, jobs, false))
 	// A tick records its count after its own writes, so the twelfth start can precede the tick that shows it.
 	fixtureUntil(t, 60*time.Second, func() bool { return slices.Max(controller.runningHistory()) >= jobs })
 	history := controller.runningHistory()
