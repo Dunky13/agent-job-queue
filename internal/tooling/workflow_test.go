@@ -1047,7 +1047,7 @@ func TestSourceChecksRunOnLinuxAndTheMacOSRemainderStaysOnAMac(t *testing.T) {
 	for _, s := range workflow.Jobs["lint"].Steps {
 		install = install || (strings.Contains(s.Run, "shellcheck-v0.12.0.linux.x86_64.tar.xz") &&
 			strings.Contains(s.Run, "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754") && strings.Contains(s.Run, "sha256sum -c"))
-		check = check || strings.Contains(s.Run, "grep -qx 'version: 0.12.0'")
+		check = check || (strings.Contains(s.Run, `[ "$shellcheck_version" = 0.12.0 ] ||`) && strings.Contains(s.Run, `= 1.7.12 ] ||`))
 	}
 	if !install || !check {
 		t.Error("lint must install shellcheck 0.12.0 from its release, verify the hash and check the version")

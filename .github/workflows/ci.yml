@@ -143,8 +143,11 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Check the linter versions
         run: |
-          shellcheck --version | grep -qx 'version: 0.12.0'
-          actionlint -version | head -n 1 | grep -qx '1.7.12'
+          shellcheck_version=$(shellcheck --version | sed -n 's/^version: //p')
+          actionlint_version=$(actionlint -version | head -n 1)
+          echo "shellcheck $shellcheck_version at $(command -v shellcheck); actionlint $actionlint_version at $(command -v actionlint)"
+          [ "$shellcheck_version" = 0.12.0 ] || { echo "::error::Expected shellcheck 0.12.0, found $shellcheck_version at $(command -v shellcheck)"; exit 1; }
+          [ "${actionlint_version#v}" = 1.7.12 ] || { echo "::error::Expected actionlint 1.7.12, found $actionlint_version"; exit 1; }
       - run: npm ci
       - run: bash scripts/lint.sh
       - name: Save the Go cache from main
