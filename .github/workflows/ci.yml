@@ -97,7 +97,56 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Only main pushes save, and each job keeps exactly what it compiled.
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-lint-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-lint-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-lint-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.12.1'
+          cache: npm
+      # shellcheck is on the runner image. zsh is for `zsh -n` on the zsh scripts, and actionlint (the version the Mac
+      # runners used) is built by Go, which the job already has.
+      - name: Install zsh and actionlint
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zsh
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: bash scripts/lint.sh
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # Lint runs on Linux, where `go vet` skips the files built only for macOS: internal/backend/monitor_darwin.go uses cgo, so a
+  # Linux cross-vet without cgo cannot read it either. This job vets the whole module where those files build. One
+  # Intel runner, because it checks source and not the built binaries, and Apple Silicon runners are the scarce ones.
+  vet-darwin:
+    name: Go vet (darwin)
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,19 +163,12 @@ jobs:
           path: |
             ~/Library/Caches/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ runner.arch }}-lint-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-vet-darwin-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-${{ runner.os }}-${{ runner.arch }}-lint-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-${{ runner.arch }}-lint-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26.12.1'
-          cache: npm
-      - run: brew install actionlint shellcheck
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-      - run: npm ci
-      - run: bash scripts/lint.sh
+            go-${{ runner.os }}-${{ runner.arch }}-vet-darwin-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-vet-darwin-
+      - name: Vet every package where the macOS files build
+        run: go vet -p 2 ./cmd/... ./internal/... ./remote/static
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -172,7 +214,7 @@ jobs:
 
   vulnerability-check:
     name: Go vulnerability scan
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,7 +229,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/Library/Caches/go-build
+            ~/.cache/go-build
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ runner.arch }}-vulnerability-check-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
@@ -200,7 +242,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/Library/Caches/go-build
+            ~/.cache/go-build
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
@@ -647,8 +689,45 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    # Apple Silicon only: these check scripts and workflows, not the built binaries.
-    runs-on: macos-15
+    # These check scripts and workflows, not the built binaries, so they run on Linux. The tests of the macOS signing and build
+    # scripts need a Mac and run in tooling-tests-macos; scripts/test-go-tooling.sh splits the package between the two.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Only main pushes save, and each job keeps exactly what it compiled.
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-${{ matrix.shard }}-
+      - name: Complete tooling and installer regression shard
+        run: bash scripts/test-go-tooling.sh '${{ matrix.shard }}'
+      - name: Save the Go cache from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # The tests that run the macOS signing, notarization and build scripts against the tools a Mac has. One Intel runner:
+  # they check scripts, not the built binaries, and Apple Silicon runners are the scarce ones.
+  tooling-tests-macos:
+    name: Tooling tests (macOS)
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -665,12 +744,12 @@ jobs:
           path: |
             ~/Library/Caches/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-macos-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
-            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-${{ matrix.shard }}-
-      - name: Complete tooling and installer regression shard
-        run: bash scripts/test-go-tooling.sh '${{ matrix.shard }}'
+            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-macos-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ runner.arch }}-tooling-tests-macos-
+      - name: Complete tooling regression tests that need macOS
+        run: bash scripts/test-go-tooling.sh macos
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1152,7 +1231,7 @@ jobs:
 
   ci-required:
     name: ci-required
-    needs: [commit-policy, tokens, lint, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, windows-installer, windows-winget, tooling-tests, native-tests, native-ui, web-tests, app, app-macos-15]
+    needs: [commit-policy, tokens, lint, vet-darwin, cross-platform-vet, vulnerability-check, macos-tests, linux-tests, linux-distro-tests, linux-app, linux-app-deny, linux-packages, linux-package-tests, linux-repo-tests, windows-tests, windows-app-tests, windows-app, windows-app-supervise, windows-installer, windows-winget, tooling-tests, tooling-tests-macos, native-tests, native-ui, web-tests, app, app-macos-15]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

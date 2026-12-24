@@ -200,6 +200,7 @@ fi
 		"windows-installer":     {"./scripts/test-windows-installer.ps1"},
 		"windows-winget":        {"./scripts/test-winget-manifest.ps1"},
 		"tooling-tests":         {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
+		"tooling-tests-macos":   {"bash scripts/test-go-tooling.sh macos"},
 		"native-tests":          {"bash scripts/test-native.sh"},
 		"native-ui":             {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
 		"cross-platform-vet":    {"bash scripts/cross-vet.sh"},
@@ -965,6 +966,57 @@ func TestWindowsAndLinuxJobsCoverTheSupportedMatrix(t *testing.T) {
 					t.Errorf("%s ignores a failure: %s", name, strings.TrimSpace(line))
 				}
 			}
+		}
+	}
+}
+
+// Lint, the vulnerability scan and most of the tooling tests check source and scripts, not built binaries, so they run on
+// Linux, where hosted runners are plentiful; what only a Mac can check stays on macOS in a job of its own. Moving one back,
+// or dropping one from ci-required, must turn this red.
+func TestSourceChecksRunOnLinuxAndTheMacOSRemainderStaysOnAMac(t *testing.T) {
+	type job struct {
+		RunsOn string `yaml:"runs-on"`
+		Steps  []struct{ Run, Uses string }
+	}
+	var workflow struct{ Jobs map[string]job }
+	readWorkflow(t, "ci.yml", &workflow)
+	body, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]struct{ runsOn, command string }{
+		"lint":                {"ubuntu-24.04", "bash scripts/lint.sh"},
+		"vulnerability-check": {"ubuntu-24.04", "go run -p 2 golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/agent-heavy ./cmd/agent-remote ./cmd/queue-tool"},
+		"tooling-tests":       {"ubuntu-24.04", "bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
+		// macos-15-intel: these two check source and scripts, and Apple Silicon runners are the scarce ones.
+		"vet-darwin":          {"macos-15-intel", "go vet -p 2 ./cmd/... ./internal/... ./remote/static"},
+		"tooling-tests-macos": {"macos-15-intel", "bash scripts/test-go-tooling.sh macos"},
+	} {
+		got, ok := workflow.Jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no job %s", name)
+			continue
+		}
+		if got.RunsOn != want.runsOn {
+			t.Errorf("%s runs on %q, want %q", name, got.RunsOn, want.runsOn)
+		}
+		found := false
+		for _, step := range got.Steps {
+			found = found || strings.TrimSpace(step.Run) == want.command
+		}
+		if !found {
+			t.Errorf("%s has no step that is exactly %q", name, want.command)
+		}
+	}
+	// A Linux job keeps a Linux cache; a macOS job's cache path is the macOS one.
+	for _, name := range []string{"lint", "vulnerability-check", "tooling-tests"} {
+		start := strings.Index(string(body), "\n  "+name+":\n")
+		section := string(body)[start:]
+		if next := regexp.MustCompile(`\n  [a-z0-9-]+:\n`).FindStringIndex(section[1:]); next != nil {
+			section = section[:next[0]+1]
+		}
+		if strings.Contains(section, "Library/Caches") {
+			t.Errorf("%s runs on Linux but caches the macOS Go build directory", name)
 		}
 	}
 }
