@@ -170,6 +170,14 @@ func inspectPrivateFiles(path string, lstat func(string) (os.FileInfo, error), j
 	}
 	return nil, nil
 }
+
+// queueBusyTimeout is how long a connection to the queue database waits for another's lock before it returns SQLITE_BUSY;
+// a variable so a test need not hold a lock for seconds. SQLite waits only when a wait can end: a connection that holds a
+// read lock and asks for a write while another holds one is refused at once (sqlite3_busy_handler). No transaction here
+// reads before its first write, so that case does not arise; the statements that read and then write (claimWorker) are
+// separate autocommit statements, and hold no read lock between them.
+var queueBusyTimeout = 5 * time.Second
+
 func openQueueStore(state string, create bool) (*queueStore, error) {
 	info, err := lstat(state)
 	if err != nil {
@@ -194,7 +202,7 @@ func openQueueStore(state string, create bool) (*queueStore, error) {
 	u := url.URL{Scheme: "file", Path: uriPath}
 	q := u.Query()
 	q.Set("mode", "rw")
-	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", queueBusyTimeout.Milliseconds()))
 	q.Add("_pragma", "synchronous(FULL)")
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
