@@ -81,9 +81,9 @@ internal sealed class QueuePage : UserControl
         this.confirmationToShow = confirmationToShow;
         this.openLearning = openLearning;
         inspector = new JobDetailView(monitor.Backend, openLearning, CloseDetails, RequestDesktop);
-        running = new SectionView("Running", "", "Nothing running", "", snippet: "agent-heavy run -- <command>");
-        waiting = new SectionView("Waiting", "In start order", "Nothing waiting", "Jobs wait here while the queue is full or paused.");
-        finished = new SectionView("Finished", "Newest first", "Nothing finished yet", "Jobs appear here with their outcome once they end.");
+        running = new SectionView(RowWords.Running.Title, RowWords.Running.Subtitle, RowWords.Idle.Title, "", snippet: RowWords.Snippet);
+        waiting = new SectionView(RowWords.Waiting.Title, RowWords.Waiting.Subtitle, RowWords.NoWaiting.Title, RowWords.NoWaiting.Body);
+        finished = new SectionView(RowWords.Finished.Title, RowWords.Finished.Subtitle, RowWords.NoFinished.Title, RowWords.NoFinished.Body);
         resume = Ui.Named(new Button { Content = "Resume queue", Style = Ui.Style("AccentButtonStyle"), Visibility = Visibility.Collapsed }, "Resume queue");
         resume.Click += (_, _) => Fault.Run(() => ChangeAsync(QueueCommand.Resume, resumeState!));
         stopDraining = Ui.Named(new Button { Content = "Stop draining" }, "Stop draining");
@@ -338,14 +338,12 @@ internal sealed class QueuePage : UserControl
         var waitingJobs = snapshot.Jobs.Where(j => j.List == JobList.Waiting).ToList();
         // Go decides: the queue is paused when it lets the operator resume it (the Mac's isPaused is the resume action's allowance).
         var paused = queue.Actions?.Resume is { Enabled: true };
-        running.EmptyMessage.Text = paused ? "Resume the queue to start waiting jobs."
-            : waitingJobs.Count == 0 ? "Agents add heavy commands by running them through the queue:"
-            : "Waiting jobs start when the queue has room.";
+        running.EmptyMessage.Text = (paused ? RowWords.Paused : waitingJobs.Count == 0 ? RowWords.Idle : RowWords.WaitingOnly).Body;
         // The snippet and its Copy button hide only after the keyboard has left them (below), so hiding never moves it.
         var snippet = !paused && waitingJobs.Count == 0;
         var copyHeld = ReferenceEquals(focused, running.CopySnippet);
         if (snippet) running.SnippetRow.Visibility = Visibility.Visible;
-        running.EmptyTitle.Text = paused ? "Queue paused" : "Nothing running";
+        running.EmptyTitle.Text = (paused ? RowWords.Paused : RowWords.Idle).Title;
         try
         {
             Sync(running, JobList.Running, runningJobs, enabled);
@@ -1051,7 +1049,7 @@ internal sealed class QueuePage : UserControl
         var invoked = Shown();
         var selectionItem = peer.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider { IsSelected: true };
         CloseWithEscape();
-        row.PressMenuItem("Show details");
+        row.PressMenuItem(RowWords.ShowDetails);
         var menuOpens = Shown();
 
         // Open, with the output read and the resources shown.
@@ -1360,10 +1358,10 @@ internal sealed class QueuePage : UserControl
         var lastChangeStill = monitor.ChangeCount == changes && failedShown && monitor.Error is null;
 
         // The menu, against a list written out for this job: a running job with resources and a log.
-        var expected = new[] { "Show details", "Open learned workload", "Open log", "Cancel job…" };
+        var expected = new[] { RowWords.ShowDetails, RowWords.OpenLearning, RowWords.OpenLog, RowWords.CancelMenu };
         var labels = row.MenuItems.Select(i => i.Text).ToArray();
         // Show details, Open learned workload and Open log are never disabled; Cancel is enabled as Go says (and not while the queue is unreachable).
-        var menuEnabled = row.MenuItems.All(i => i.Text == "Cancel job…" ? i.IsEnabled == (monitor.Error is null && job.Actions.Cancel.Enabled) : i.IsEnabled);
+        var menuEnabled = row.MenuItems.All(i => i.Text == RowWords.CancelMenu ? i.IsEnabled == (monitor.Error is null && job.Actions.Cancel.Enabled) : i.IsEnabled);
 
         // Copy, with nothing running or waiting so the command is really on offer.
         var copyEdit = System.Text.Json.Nodes.JsonNode.Parse(edit.ToJsonString())!.AsObject();
@@ -1523,7 +1521,7 @@ internal sealed class QueuePage : UserControl
             var code = new TextBlock { Text = SnippetText, FontFamily = new FontFamily("Cascadia Mono, Consolas"), IsTextSelectionEnabled = true, VerticalAlignment = VerticalAlignment.Center };
             SnippetRow.Children.Add(new Border { Child = code, Padding = new Thickness(Ui.Space(3), Ui.Space(1), Ui.Space(3), Ui.Space(1)), CornerRadius = Ui.Radius("S"), Style = Ui.Style("AqCodeStyle") });
             CopySnippet = Ui.IconButton("\uE8C8", "Copy");
-            AutomationProperties.SetName(CopySnippet, "Copy command");
+            AutomationProperties.SetName(CopySnippet, RowWords.CopyCommand);
             SnippetRow.Children.Add(CopySnippet);
             if (snippet is not null) Empty.Children.Add(SnippetRow);
             Root.Children.Add(Empty);

@@ -36,9 +36,12 @@ public static class Words
     /// the short time), in the culture's own date order and clock. The date and the time are formatted apart: in a custom pattern a lone <c>t</c> is only the
     /// first letter of the AM/PM designator.
     /// </summary>
-    public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture)
+    public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture) => FinishedAt(finished, today, culture, TimeZoneInfo.Local);
+
+    /// <summary>The same in a given time zone (the tests fix one).</summary>
+    public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture, TimeZoneInfo zone)
     {
-        var local = finished.ToLocalTime();
+        var local = TimeZoneInfo.ConvertTime(finished, zone);
         if (local.Date == today.Date) return "finished " + local.ToString("t", culture);
         return "finished " + Abbreviated(local, "t", culture);
     }
