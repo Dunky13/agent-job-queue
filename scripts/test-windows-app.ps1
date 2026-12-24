@@ -50,6 +50,43 @@ public static class Native {
 }
 '@
 
+# What a captured frame is made of: the share of the most common colour, and a hash of every pixel. A window that has not drawn yet
+# is one colour (black or white, 99.5 % of the frame with its caption buttons); one that is still fading in is a flat colour mixed with
+# the desktop; a drawn page is under 72 % of one colour.
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Security.Cryptography;
+public static class Frames {
+  static byte[] Pixels(Bitmap bitmap) {
+    var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    try {
+      var bytes = new byte[data.Stride * data.Height];
+      System.Runtime.InteropServices.Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+      return bytes;
+    } finally { bitmap.UnlockBits(data); }
+  }
+  public static double DominantShare(Bitmap bitmap) {
+    var bytes = Pixels(bitmap);
+    var counts = new Dictionary<int, int>();
+    var best = 0;
+    for (var i = 0; i + 3 < bytes.Length; i += 4) {
+      var key = bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16);
+      int n;
+      counts.TryGetValue(key, out n);
+      counts[key] = ++n;
+      if (n > best) best = n;
+    }
+    return (double)best / (bytes.Length / 4);
+  }
+  public static string Hash(Bitmap bitmap) {
+    using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Pixels(bitmap)));
+  }
+}
+'@
+
 Write-Host ('explorer processes: ' + @(Get-Process explorer -ErrorAction SilentlyContinue).Count)
 
 # A failed check still captures whatever is on screen, so the artifact shows what the app drew.
@@ -71,6 +108,54 @@ function Save-Screen([string]$Name) {
     $bitmap.Save((Join-Path $Output "$Name-failed.png"), [System.Drawing.Imaging.ImageFormat]::Png)
   } finally { $bitmap.Dispose() }
 }
+
+# A captured window is saved only once it is a drawn page and has stopped changing: not one colour (nothing drawn yet, or fading in over
+# the desktop), and the same pixels twice running (the window's own show animation is over). Whatever the window is still doing is
+# watched, not waited for by a fixed time; it fails, naming the case, when it never settles.
+$MaxDominantShare = 0.9
+$savedFrames = @{}
+function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process) {
+  $deadline = (Get-Date).AddSeconds(30)
+  $previous = $null
+  $share = 1.0
+  while ($true) {
+    $rect = New-Object Native+RECT
+    $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
+    if ($status -ne 0) { throw "${Name}: could not read the window bounds (HRESULT $status)." }
+    $bitmap = New-Object System.Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
+    try {
+      $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+      $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
+      $graphics.Dispose()
+      $hash = [Frames]::Hash($bitmap)
+      $share = [Frames]::DominantShare($bitmap)
+      $settled = $share -le $MaxDominantShare -and $hash -eq $previous
+      if ($settled) {
+        if ($savedFrames.ContainsKey($hash)) { throw "${Name}: the frame is pixel for pixel the one saved for '$($savedFrames[$hash])'." }
+        $savedFrames[$hash] = $Name
+        $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        return
+      }
+      if ((Get-Date) -gt $deadline) {
+        $bitmap.Save((Join-Path $Output "$Name-failed.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        throw ("${Name}: the window never settled into a drawn page within 30 seconds: one colour covers {0:P1} of it (at most {1:P0} is a page), and it " -f $share, $MaxDominantShare) + $(if ($hash -eq $previous) { 'had stopped changing.' } else { 'was still changing.' })
+      }
+      $previous = $hash
+    } finally { $bitmap.Dispose() }
+    Start-Sleep -Milliseconds 250
+  }
+}
+
+# The check itself must be able to fail: one colour is refused, and a drawn page (two colours here) is not.
+$probe = New-Object System.Drawing.Bitmap 64, 64
+try {
+  [System.Drawing.Graphics]::FromImage($probe).Clear([System.Drawing.Color]::Black)
+  if ([Frames]::DominantShare($probe) -le $MaxDominantShare) { throw 'the frame check accepts a blank frame.' }
+  $half = [System.Drawing.Graphics]::FromImage($probe)
+  $half.FillRectangle([System.Drawing.Brushes]::White, 0, 0, 32, 64)
+  $half.Dispose()
+  if ([Frames]::DominantShare($probe) -gt $MaxDominantShare) { throw 'the frame check refuses a drawn frame.' }
+} finally { $probe.Dispose() }
 
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false) {
   $report = Join-Path $Output "$Name.json"
@@ -232,18 +317,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($process.HasExited) { throw "${Name}: the app exited." }
     if ($process.MainWindowHandle -eq 0) { throw "${Name}: the app has no main window." }
     [void][Native]::SetForegroundWindow($process.MainWindowHandle)
-    $rect = New-Object Native+RECT
-    $status = [Native]::DwmGetWindowAttribute($process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
-    if ($status -ne 0) { throw "${Name}: could not read the window bounds (HRESULT $status)." }
-    $width = $rect.Right - $rect.Left
-    $height = $rect.Bottom - $rect.Top
-    $bitmap = New-Object System.Drawing.Bitmap $width, $height
-    try {
-      $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-      $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
-      $graphics.Dispose()
-      $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-    } finally { $bitmap.Dispose() }
+    Save-SettledWindow $Name $process
   } catch {
     Save-Screen $Name
     throw
