@@ -81,12 +81,21 @@ func TestXcodeToolchainAndMacOS15Coverage(t *testing.T) {
 		ui.Env["EXPECTED_XCODE_BUILD"] != "${{ matrix.xcode_build }}" {
 		t.Errorf("native-ui must run on exactly macos-26 with app's Xcode pin and macos-15-intel with Xcode 26.3: %+v", ui.Strategy.Matrix.Include)
 	}
-	for _, name := range []string{"native-tests"} {
-		env := ci.Jobs[name].Env
-		for _, key := range []string{"DEVELOPER_DIR", "EXPECTED_XCODE_VERSION", "EXPECTED_XCODE_BUILD"} {
-			if env[key] != app[key] {
-				t.Errorf("%s must share app's %s: %q vs %q", name, key, env[key], app[key])
-			}
+	// native-tests has the same two entries as native-ui: macos-26 with app's pin and macos-15-intel with Xcode 26.3, because
+	// macos-26-intel freezes (docs/handoffs/ci-runner-health.md). macos-26-intel keeps the app's pin in its informational job.
+	tests := ci.Jobs["native-tests"]
+	if !slices.EqualFunc(tests.Strategy.Matrix.Include, wantUI, maps.Equal[map[string]string]) || tests.RunsOn != "${{ matrix.os }}" ||
+		tests.Env["DEVELOPER_DIR"] != "${{ matrix.developer_dir }}" || tests.Env["EXPECTED_XCODE_VERSION"] != "${{ matrix.xcode_version }}" ||
+		tests.Env["EXPECTED_XCODE_BUILD"] != "${{ matrix.xcode_build }}" {
+		t.Errorf("native-tests must run on exactly macos-26 with app's Xcode pin and macos-15-intel with Xcode 26.3: %+v", tests.Strategy.Matrix.Include)
+	}
+	informational := ci.Jobs["native-tests-macos-26-intel"]
+	if informational.RunsOn != "macos-26-intel" {
+		t.Errorf("the informational Intel job must stay on macos-26-intel: %q", informational.RunsOn)
+	}
+	for _, key := range []string{"DEVELOPER_DIR", "EXPECTED_XCODE_VERSION", "EXPECTED_XCODE_BUILD"} {
+		if informational.Env[key] != app[key] {
+			t.Errorf("native-tests-macos-26-intel must share app's %s: %q vs %q", key, informational.Env[key], app[key])
 		}
 	}
 	if release.Jobs["notarize"].Env["DEVELOPER_DIR"] != app["DEVELOPER_DIR"] {
@@ -140,6 +149,7 @@ func TestIconServicesWarmUpPrecedesGraphicalSteps(t *testing.T) {
 func TestRequiredCheckCoversEveryValidation(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {
+			Name            string
 			If              string
 			RunsOn          string `yaml:"runs-on"`
 			Timeout         int    `yaml:"timeout-minutes"`
@@ -174,8 +184,22 @@ fi
 		len(gate.Steps[0].Env) != 1 || gate.Steps[0].Env["RESULTS"] != "${{ toJSON(needs) }}" { // an empty RESULTS passes jq's all()
 		t.Fatal("aggregate check no longer rejects incomplete validation")
 	}
+	// macos-26-intel freezes the runner (docs/handoffs/ci-runner-health.md), so its run of the native tests is informational:
+	// present and visibly named, running the same script, and the one job the aggregate must not wait for.
+	const informational = "native-tests-macos-26-intel"
+	info, present := workflow.Jobs[informational]
+	runsNative := false
+	for _, step := range info.Steps {
+		runsNative = runsNative || strings.Contains(step.Run, "bash scripts/test-native.sh")
+	}
+	if !present || slices.Contains(gate.Needs, informational) || info.RunsOn != "macos-26-intel" || !strings.Contains(info.Name, "informational") || !runsNative {
+		t.Error("macos-26-intel must keep running the native tests as an informational job that ci-required does not need")
+	}
+	if !slices.Contains(gate.Needs, "native-tests") {
+		t.Error("the required native tests (macos-26 and macos-15-intel) must feed ci-required")
+	}
 	for name, job := range workflow.Jobs {
-		if name != "ci-required" && (!slices.Contains(gate.Needs, name) || job.If != "") {
+		if name != "ci-required" && name != informational && (!slices.Contains(gate.Needs, name) || job.If != "") {
 			t.Errorf("%s must always run and be required", name)
 		}
 		if job.ContinueOnError {
@@ -222,7 +246,8 @@ fi
 	}
 	// The app ships for Apple Silicon and Intel, and no partition may drop out.
 	// macos-tests keeps macOS 15 (the deployment target); native-tests uses macOS 26, whose default Xcode is the pinned build.
-	for name, labels := range map[string][]string{"macos-tests": {"macos-15", "macos-15-intel"}, "native-tests": {"macos-26", "macos-26-intel"}} {
+	// native-tests has macos-26 and macos-15-intel entries, pinned in TestXcodeToolchainAndMacOS15Coverage.
+	for name, labels := range map[string][]string{"macos-tests": {"macos-15", "macos-15-intel"}} {
 		job := workflow.Jobs[name]
 		if job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, labels) {
 			t.Errorf("%s must run on both architectures: %s %v", name, job.RunsOn, job.Strategy.Matrix.OS)
@@ -985,9 +1010,22 @@ func TestNativeTestsKeepTheirEvidenceWhenTheyStall(t *testing.T) {
 		}
 	}
 	readWorkflow(t, "ci.yml", &workflow)
-	job := workflow.Jobs["native-tests"]
+	for _, name := range []string{"native-tests", "native-tests-macos-26-intel"} {
+		checkNativeEvidence(t, name, workflow.Jobs[name].Timeout, workflow.Jobs[name].Steps)
+	}
+}
+
+func checkNativeEvidence(t *testing.T, name string, jobTimeout int, steps []struct {
+	Name    string
+	Uses    string
+	Run     string
+	If      string
+	Timeout int `yaml:"timeout-minutes"`
+}) {
+	t.Helper()
+	job := struct{ Timeout int }{jobTimeout}
 	var tests, upload bool
-	for _, step := range job.Steps {
+	for _, step := range steps {
 		switch {
 		case strings.Contains(step.Run, "bash scripts/test-native.sh"):
 			tests = true
@@ -1006,6 +1044,6 @@ func TestNativeTestsKeepTheirEvidenceWhenTheyStall(t *testing.T) {
 		}
 	}
 	if !tests || !upload {
-		t.Fatalf("native-tests must run scripts/test-native.sh (%t) and upload its diagnostics (%t)", tests, upload)
+		t.Fatalf("%s must run scripts/test-native.sh (%t) and upload its diagnostics (%t)", name, tests, upload)
 	}
 }

@@ -12,6 +12,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Cancel ownership race](cancel-ownership-race.md)
 - [CI cache and backend shard balance handoff](ci-cache-and-shards.md)
 - [CI runner drift: Homebrew cask path loading and OpenTelemetry advisory](ci-runner-drift.md)
+- [macos-26-intel runner freezes](ci-runner-health.md)
 - [CI signature verification follow-up](ci-signature-verification.md)
 - [Recognizable notarization submission names](clarify-notarization-artifact.md)
 - [Complete installation and live upgrades](complete-installation.md)
