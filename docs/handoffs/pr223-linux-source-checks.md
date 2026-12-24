@@ -16,7 +16,7 @@ GitHub has been short of Apple Silicon macOS runners since December 23, and most
 
 ## Coverage compared
 
-The macOS numbers below come from runs before the three macOS pieces were merged into one job (the partition ran as its own job); the merged job `Source checks on macOS` had not run when this was written, and its result is in the pull request.
+The merged job `Source checks on macOS` ran green on the final head (run [51614131543](https://github.com/Dunky13/agent-job-queue/actions/runs/51614131543), 7 minutes 20 seconds on `macos-15-intel`): `go vet` clean, `govulncheck` "Your code is affected by 0 vulnerabilities", and the macOS tooling partition 41 of 131 tests, 41 passed, 0 failed, 0 skipped. The Linux shards and the table below come from earlier runs of the same tests.
 
 | | macOS before (run [50754718525](https://github.com/Dunky13/agent-job-queue/actions/runs/50754718525)) | After (runs [51594519196](https://github.com/Dunky13/agent-job-queue/actions/runs/51594519196), [51591319960](https://github.com/Dunky13/agent-job-queue/actions/runs/51591319960)) |
 |---|---|---|
