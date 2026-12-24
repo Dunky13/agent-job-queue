@@ -124,33 +124,38 @@ struct AssistTests {
         try check(output.contains("USER=tester") && !output.contains("SECRET_TOKEN") && !output.contains("AGENT_HEAVY_STATE"), "the environment is the allowlist: \(output)")
         try check(output.contains("PATH=\(directory.path):/usr/bin:/bin:/usr/sbin:/sbin"), "PATH starts with the harness directory")
         try check(!FileManager.default.fileExists(atPath: marker.path), "an argument is never run by a shell")
-        // Each slow harness records its shell's pid and its background child's, and writes `-done` only if it outlives its
-        // own sleep. A stop must have ended both (a signal to the shell alone leaves the child running for its 30 s) and
-        // must not have waited for the natural end, whatever the machine's speed. The child is adopted and reaped
-        // asynchronously, so its end is polled for up to 10 s, far below the 30 s it lives if nothing stopped it.
-        // The pid file is written last, so its existence means both pids are recorded.
-        func processEnded(_ file: String) -> Bool {
+        // Each slow harness records its shell's pid and its background child's. The shell writes `-done` and the child writes
+        // `-child-done` only if they outlive their own 30 s sleep. A stop must have ended both (a signal to the shell alone
+        // leaves the child running, holding the output pipe, until its natural end, which writes `-child-done`) and neither
+        // may have reached its natural end, whatever the machine's speed. The child is adopted and reaped asynchronously, so
+        // its end is polled for up to 10 s, far below the 30 s it lives if nothing stopped it. The child's end is checked
+        // before its marker, so a child that outlived the stop has written it by then. The pid file is written last, so its
+        // existence means both pids are recorded.
+        func processEnded(_ file: String) async throws -> Bool {
             let deadline = ProcessInfo.processInfo.systemUptime + 10
             guard let text = try? String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8), let pid = Int32(text) else { return false }
             while kill(pid, 0) == 0 || errno != ESRCH {
                 guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
-                Thread.sleep(forTimeInterval: 0.05)
+                try await Task.sleep(for: .milliseconds(50))
             }
             return true
         }
-        func stopped(_ name: String) -> Bool {
-            processEnded(name + "-pid") && processEnded(name + "-child") && !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name + "-done").path)
+        func stopped(_ name: String) async throws -> Bool {
+            let shellEnded = try await processEnded(name + "-pid"), childEnded = try await processEnded(name + "-child")
+            return shellEnded && childEnded && !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name + "-done").path)
+                && !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name + "-child-done").path)
         }
         func record(_ name: String, _ value: String) -> String {
             "printf '%s' \(value) > '\(directory.path)/\(name).tmp' && mv '\(directory.path)/\(name).tmp' '\(directory.path)/\(name)'"
         }
         func slowBody(_ name: String, _ prefix: String = "") -> String {
-            "\(prefix)sleep 30 & \(record(name + "-child", "$!")); \(record(name + "-pid", "$$")); sleep 30; : > '\(directory.path)/\(name)-done'"
+            "\(prefix){ sleep 30; : > '\(directory.path)/\(name)-child-done'; } & \(record(name + "-child", "$!")); \(record(name + "-pid", "$$")); sleep 30; : > '\(directory.path)/\(name)-done'"
         }
         // The harness timeout only has to outlast launching the script on a loaded machine, so the pids exist when it fires.
         let slow = try script(directory, "slow-harness", slowBody("slow-harness"))
         let timeout = await failure { try await AssistHarness.run(AssistRun(command: [slow], prompt: Data()), timeout: 5, environment: environment) }
-        try check(timeout?.contains("did not answer") == true && stopped("slow-harness"), "a timeout stops the harness and its children: \(timeout ?? "none")")
+        let slowStopped = try await stopped("slow-harness")
+        try check(timeout?.contains("did not answer") == true && slowStopped, "a timeout stops the harness and its children: \(timeout ?? "none")")
         let big = try script(directory, "big-harness", "head -c 2000000 /dev/zero; sleep 30")
         let overflow = await failure { try await AssistHarness.run(AssistRun(command: [big], prompt: Data()), timeout: 20, environment: environment) }
         try check(overflow?.contains("1 MiB") == true, "oversized output stops the harness: \(overflow ?? "none")")
@@ -168,11 +173,14 @@ struct AssistTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         task.cancel()
-        try check(await failure { try await task.value } != nil && stopped("stoppable-harness"), "a stopped run ends")
+        let stopFailure = await failure { try await task.value }
+        let stoppableStopped = try await stopped("stoppable-harness")
+        try check(stopFailure != nil && stoppableStopped, "a stopped run ends and leaves no child behind")
         // A harness that closes its output and keeps running still meets the deadline.
         let quiet = try script(directory, "quiet-harness", slowBody("quiet-harness", "exec >&- 2>&-; "))
         let silent = await failure { try await AssistHarness.run(AssistRun(command: [quiet], prompt: Data()), timeout: 5, environment: environment) }
-        try check(silent?.contains("did not answer") == true && stopped("quiet-harness"), "a closed-output harness is stopped at the deadline: \(silent ?? "none")")
+        let quietStopped = try await stopped("quiet-harness")
+        try check(silent?.contains("did not answer") == true && quietStopped, "a closed-output harness is stopped at the deadline: \(silent ?? "none")")
         try check(AssistHarness.display(["/bin/h", "-p", "", "a b", "it's", "$(x)", "--x=y"]) == #"/bin/h -p '' 'a b' 'it'\''s' '$(x)' --x=y"#, "command display quotes unambiguously")
     }
 
