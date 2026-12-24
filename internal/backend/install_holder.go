@@ -6,7 +6,8 @@ import (
 	"fmt"
 )
 
-// The reads the chain makes, as variables so a test can watch their order.
+// The reads the chain makes, and the managed-service check that reads a loaded service's executable, as variables so a
+// test can watch their order or make the kernel answer.
 var (
 	readProcessStart      = installProcessStart
 	readProcessExecutable = installProcessExecutable
