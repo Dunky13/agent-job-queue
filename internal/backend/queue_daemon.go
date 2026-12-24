@@ -897,6 +897,7 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 		return WritePrivate(d.g.ReceiptPath(next), Object{"task_id": next, "token": value})
 	})
 	if e != nil {
+		d.discardUnqueuedReceipt(next, value)
 		return nil, e
 	}
 	if lane != defaultLaneName {
@@ -905,6 +906,22 @@ func (d *queueDaemon) submitLane(p Object, lane string) (Object, error) {
 	}
 	return Object{"id": next}, nil
 }
+
+// discardUnqueuedReceipt removes the receipt a submission published when its job then failed to queue (the lock was busy,
+// the disk refused the insert, the commit failed). Without a row nothing would ever clean it up, and idle and drain count
+// every receipt as a cleanup still pending. It goes only when no row has the token and the file is still the one this
+// submission wrote; any other answer keeps it. The caller holds d.mu, so no other submission runs between the check and
+// the removal. The client discards its own payload when it is told nothing was created.
+func (d *queueDaemon) discardUnqueuedReceipt(id int, value string) {
+	if _, e := d.store.jobIDByToken(value); !errors.Is(e, sql.ErrNoRows) {
+		return
+	}
+	if receipt, e := d.g.Receipt(id); e != nil || !jsonEqual(receipt, Object{"task_id": id, "token": value}) {
+		return
+	}
+	_ = removeMissing(d.g.ReceiptPath(id))
+}
+
 func (d *queueDaemon) launch(j queueJob) error {
 	if e := d.laneRoom(taskLane(j.task)); e != nil {
 		return e
@@ -1288,7 +1305,7 @@ func ExecuteAttempt(g *Gate, id int, value, attempt string) (code int, err error
 	}
 	s, e := openQueueStore(g.State, false)
 	if e != nil {
-		return 125, e
+		return 125, fmt.Errorf("Cannot open the queue database for job %d: %w", id, e)
 	}
 	defer s.close()
 	// Before the worker starts anything, so its command is born inside the group.
