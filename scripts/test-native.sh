@@ -49,7 +49,12 @@ adopted_in_group() {
 stalled_processes() {
   local pid wrapper
   {
-    for wrapper in $(pgrep -P "$$" -f run-with-deadline.sh 2>/dev/null); do printf '%s\n' "$wrapper"; descendants "$wrapper"; done
+    # Anywhere below the script, not only its children: the Sparkle fetch runs inside $(...), one subshell down.
+    for wrapper in $(descendants "$$"); do
+      [[ $(ps -o command= -p "$wrapper" 2>/dev/null) == *run-with-deadline.sh* ]] || continue
+      printf '%s\n' "$wrapper"
+      descendants "$wrapper"
+    done
     adopted_in_group
   } | sort -un | while read -r pid; do
     case " $1 " in *" $pid "*) ;; *) printf '%s\n' "$pid" ;; esac
