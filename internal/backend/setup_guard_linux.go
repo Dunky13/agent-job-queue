@@ -106,11 +106,15 @@ func settleUnreadable(name string, first error, budget *int) (descriptors []os.D
 		if !holderMatters(name) {
 			return nil, true, nil
 		}
-		if !errors.Is(err, fs.ErrPermission) || *budget <= 0 {
+		if !errors.Is(err, fs.ErrPermission) {
 			return nil, false, err
 		}
+		// Before the budget: a zombie that one read clears is not refused because other processes used the budget up.
 		if soleZombie(name) {
 			return nil, true, nil
+		}
+		if *budget <= 0 {
+			return nil, false, err
 		}
 		*budget--
 		pauseForProc(unreadablePause)

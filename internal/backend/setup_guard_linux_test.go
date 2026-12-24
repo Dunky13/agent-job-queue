@@ -156,9 +156,10 @@ func TestUnreadableHolderSettlesOnlyWhenItStopsBeingUnreadable(t *testing.T) {
 	denied := []fdRead{{err: errDenied}}
 	for name, test := range map[string]struct {
 		proc        fakeProc
-		wantEntries bool // the descriptors became readable and come back
-		wantSettled bool // no holder, or no process
-		wantRefused bool // still unreadable, or refused for another reason: setup stays refused
+		first       error // the refusal the caller met; the permission error when nil
+		wantEntries bool  // the descriptors became readable and come back
+		wantSettled bool  // no holder, or no process
+		wantRefused bool  // still unreadable, or refused for another reason: setup stays refused
 		wantPauses  int
 	}{
 		"readable on the second look":                    {proc: fakeProc{fd: []fdRead{{entries: listed}}, files: agent(statRecord("S", 1))}, wantEntries: true, wantPauses: 1},
@@ -169,25 +170,43 @@ func TestUnreadableHolderSettlesOnlyWhenItStopsBeingUnreadable(t *testing.T) {
 		"a live helper that stays unreadable":            {proc: fakeProc{fd: denied, files: agent(statRecord("S", 4))}, wantRefused: true, wantPauses: unreadableAttempts},
 		"a pid taken by a program that never holds it":   {proc: fakeProc{fd: denied, files: agent(statRecord("S", 4)), commAfter: "ssh-agent\n"}, wantSettled: true, wantPauses: 1},
 		"another user's queue":                           {proc: fakeProc{fd: denied, files: map[string]string{"stat": statRecord("S", 1), "comm": "agent-heavy\n", "status": "Uid:\t1\t1\t1\t1\n"}}, wantSettled: true},
-		"an error that is not a refusal":                 {proc: fakeProc{fd: []fdRead{{err: syscall.EIO}}, files: agent(statRecord("S", 1))}, wantRefused: true, wantPauses: 1},
+		"an error that is not a refusal":                 {proc: fakeProc{fd: []fdRead{{err: syscall.EIO}}, files: agent(statRecord("S", 1))}, first: syscall.EIO, wantRefused: true},
+		"a refusal by EPERM is asked again too":          {proc: fakeProc{fd: []fdRead{{entries: listed}}, files: agent(statRecord("S", 1))}, first: &os.PathError{Op: "open", Path: "/proc/4242/fd", Err: syscall.EPERM}, wantEntries: true, wantPauses: 1},
+		"a zombie whose comm has a parenthesis in it":    {proc: fakeProc{fd: denied, files: agent("4242 (agent-) Z) Z 1 4242 4242 0 -1 4194560 100 0 0 0 1 1 0 0 20 0 1 0 777 0 0 18446744073709551615\n")}, wantSettled: true},
 	} {
 		proc := test.proc
 		proc.install(t)
-		first := error(errDenied)
-		if name == "an error that is not a refusal" {
-			first = syscall.EIO
+		first := test.first
+		if first == nil {
+			first = errDenied
 		}
 		budget := unreadableAttempts
 		entries, settled, err := settleUnreadable("4242", first, &budget)
 		if settled != test.wantSettled || (err != nil) != test.wantRefused || (len(entries) == 1) != test.wantEntries {
 			t.Errorf("%s: entries=%v settled=%v err=%v, want entries=%v settled=%v refused=%v", name, entries, settled, err, test.wantEntries, test.wantSettled, test.wantRefused)
 		}
-		if name != "an error that is not a refusal" && proc.pauses != test.wantPauses {
+		if proc.pauses != test.wantPauses {
 			t.Errorf("%s: %d pauses, want %d", name, proc.pauses, test.wantPauses)
 		}
-		if name == "an error that is not a refusal" && proc.pauses != 0 {
-			t.Errorf("%s: waited %d times for an error that is no refusal", name, proc.pauses)
-		}
+	}
+}
+
+// The attempts to settle are one budget for the whole scan, not one per process: after it is used up a process that stays
+// unreadable is refused at once, while a zombie that one read clears is still settled.
+func TestUnreadableHoldersShareOneBudgetAcrossAScan(t *testing.T) {
+	live := &fakeProc{fd: []fdRead{{err: errDenied}}, files: map[string]string{"stat": statRecord("S", 4), "comm": "agent-heavy\n", "status": ownStatus()}}
+	live.install(t)
+	budget := 5
+	if _, settled, err := settleUnreadable("4242", errDenied, &budget); settled || err == nil || live.pauses != 5 || budget != 0 {
+		t.Fatalf("the first process should use the whole budget and be refused: settled=%v err=%v pauses=%d budget=%d", settled, err, live.pauses, budget)
+	}
+	if _, settled, err := settleUnreadable("4243", errDenied, &budget); settled || err == nil || live.pauses != 5 {
+		t.Fatalf("the next process should be refused without waiting: settled=%v err=%v pauses=%d", settled, err, live.pauses)
+	}
+	zombie := &fakeProc{fd: []fdRead{{err: errDenied}}, files: map[string]string{"stat": statRecord("Z", 1), "comm": "agent-heavy\n", "status": ownStatus()}}
+	zombie.install(t)
+	if _, settled, err := settleUnreadable("4244", errDenied, &budget); !settled || err != nil {
+		t.Fatalf("a lone zombie is settled with the budget spent: settled=%v err=%v", settled, err)
 	}
 }
 
@@ -197,11 +216,15 @@ func TestLockHolderReadableOnTheSecondLookIsStillFound(t *testing.T) {
 	dir := t.TempDir()
 	sleep, err := os.ReadFile("/bin/sleep")
 	if err != nil {
-		t.Skip("no sleep binary to copy")
+		t.Skip("no /bin/sleep to copy")
 	}
 	helper := filepath.Join(dir, "agent-heavy")
 	if err := os.WriteFile(helper, sleep, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	// A multicall sleep (busybox) picks its applet from its own name and would not run as agent-heavy.
+	if err := exec.Command(helper, "0").Run(); err != nil {
+		t.Skipf("/bin/sleep is not a standalone program that runs under another name: %v", err)
 	}
 	lock := filepath.Join(dir, "queue-daemon.lock")
 	file, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o600)
