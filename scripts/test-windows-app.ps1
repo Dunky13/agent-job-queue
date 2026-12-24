@@ -114,6 +114,7 @@ function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process)
   $deadline = (Get-Date).AddSeconds(30)
   $previous = $null
   $share = 1.0
+  $frames = 0
   while ($true) {
     $rect = New-Object Native+RECT
     $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
@@ -125,11 +126,13 @@ function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process)
       $graphics.Dispose()
       $hash = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Frames]::Pixels($bitmap)))
       $share = [Frames]::DominantShare($bitmap)
+      $frames++
       $settled = $share -le $MaxDominantShare -and $hash -eq $previous
       if ($settled) {
         if ($savedFrames.ContainsKey($hash)) { throw "${Name}: the frame is pixel for pixel the one saved for '$($savedFrames[$hash])'." }
         $savedFrames[$hash] = $Name
         $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
         return
       }
       if ((Get-Date) -gt $deadline) {
@@ -151,6 +154,7 @@ try {
   $half.FillRectangle([System.Drawing.Brushes]::White, 0, 0, 32, 64)
   $half.Dispose()
   if ([Frames]::DominantShare($probe) -gt $MaxDominantShare) { throw 'the frame check refuses a drawn frame.' }
+  Write-Host 'frame check self-test: a blank frame is refused, a half-and-half frame is accepted.'
 } finally { $probe.Dispose() }
 
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false) {
