@@ -157,7 +157,9 @@ struct AssistTests {
         let slowStopped = try await stopped("slow-harness")
         try check(timeout?.contains("did not answer") == true && slowStopped, "a timeout stops the harness and its children: \(timeout ?? "none")")
         let big = try script(directory, "big-harness", "head -c 2000000 /dev/zero; sleep 30")
-        let overflow = await failure { try await AssistHarness.run(AssistRun(command: [big], prompt: Data()), timeout: 20, environment: environment) }
+        // Only the overflow may end this run: the deadline here is a backstop far beyond any load, not a measurement, because
+        // emitting 2 MB can take longer than a short deadline on a saturated machine and then reports the wrong error.
+        let overflow = await failure { try await AssistHarness.run(AssistRun(command: [big], prompt: Data()), timeout: 600, environment: environment) }
         try check(overflow?.contains("1 MiB") == true, "oversized output stops the harness: \(overflow ?? "none")")
         let failing = try script(directory, "failing-harness", "echo 'not logged in' >&2; exit 3")
         let failed = await failure { try await AssistHarness.run(AssistRun(command: [failing], prompt: Data()), timeout: 10, environment: environment) }
