@@ -97,6 +97,15 @@ func TestHolderChainFollowsAppSuperviseHelper(t *testing.T) {
 	if err := chain.owns("agent-heavy", worker); err == nil || !strings.Contains(err.Error(), "is not agent-heavy supervise") {
 		t.Fatalf("a worker of the daemon passed for a helper of supervise: %v", err)
 	}
+	// A process no app started: a child this test starts and reaps, read through the real kernel like any other.
+	stranger := exec.Command("/bin/sleep", "600")
+	if err := stranger.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stranger.Process.Kill()
+		_, _ = stranger.Process.Wait()
+	})
 	for name, test := range map[string]struct {
 		chain installHolderChain
 		pid   int
@@ -107,7 +116,7 @@ func TestHolderChainFollowsAppSuperviseHelper(t *testing.T) {
 		"the phone service's program":               {chain, daemon, ""},
 		"supervise itself, whose parent is the app": {chain, supervisePID, "runs"},
 		"the app itself":                            {chain, parent.Process.Pid, "runs"},
-		"this test, which no app started":           {chain, os.Getpid(), "runs"},
+		"a process no app started":                  {chain, stranger.Process.Pid, "runs"},
 		"no such process":                           {chain, 1 << 22, "cannot be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
