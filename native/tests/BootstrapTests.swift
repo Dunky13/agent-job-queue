@@ -169,7 +169,11 @@ struct BootstrapTests {
             "printf '%s' \"$$\" > \(quotedPID)\nwait $sleeper\n: > \(quotedRanToEnd)\n").utf8),
             to: stalledLauncher, executable: true)
         var stalledCompleted = false
-        let stalledModel = QueueBootstrapModel(environment: stalled.environment) { stalledCompleted = true }
+        // No command deadline, so only cancellation or the launcher's 30 s natural end can stop the read: the default
+        // 5 s deadline would stop it the same way a missing cancellation would.
+        let stalledModel = QueueBootstrapModel(environment: stalled.environment, execute: { request, output in
+            try await QueueClient.run(request.command, transport: .init(executable: request.executable, timeout: .infinity), onOutput: output)
+        }) { stalledCompleted = true }
         let stalledTask = stalledModel.start()
         let readDeadline = ProcessInfo.processInfo.systemUptime + 3
         while !FileManager.default.fileExists(atPath: stalledPID.path) {

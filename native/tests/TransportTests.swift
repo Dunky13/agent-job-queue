@@ -32,9 +32,9 @@ struct TransportTests {
         let transport = QueueClient.Transport(executable: executable, timeout: 2)
         let short = QueueClient.Transport(executable: executable, timeout: 0.15)
         // A stalled host must not fail checks about something else, so most run without a
-        // deadline. The 2-second transport stays at the 5 call sites that need it to fail:
-        // pipe deadlock, a read that waits for EOF, and overflow before the deadline. Stop
-        // requests have their own detector, `.unsignalled`. A real hang elsewhere has no
+        // deadline. The 2-second transport stays at the few call sites that need it to fail:
+        // pipe deadlock and a read that waits for EOF. Stop requests and overflow have their
+        // own detector, `.unsignalled`. A real hang elsewhere has no
         // backstop here: it waits for the CI job limit, and locally for nothing.
         let noDeadline = QueueClient.Transport(executable: executable, timeout: .infinity)
         let automaticTarget = QueueClient.InstallTarget(option: .appBundle, path: "/Applications/Agent Queue.app")
@@ -140,7 +140,7 @@ struct TransportTests {
             read.cancel()
             do { _ = try await read.value; throw ClientError.message("Cancelled setup preflight succeeded") }
             catch is CancellationError { }
-            try check(childIsGone(marker), "Cancelling \(target.rawValue) setup preflight reaps its private read controller")
+            try check(childIsGone(marker) && stopSignalArrived(marker), "Cancelling \(target.rawValue) setup preflight stops and reaps its private read controller")
             try FileManager.default.removeItem(at: marker)
         }
         // The app cannot combine preflight with other options. Its real mutating
