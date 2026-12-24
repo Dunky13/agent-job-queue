@@ -148,19 +148,22 @@ struct AssistTests {
         func record(_ name: String, _ value: String) -> String {
             "printf '%s' \(value) > '\(directory.path)/\(name).tmp' && mv '\(directory.path)/\(name).tmp' '\(directory.path)/\(name)'"
         }
-        func slowBody(_ name: String, _ prefix: String = "") -> String {
-            "\(prefix){ sleep 30; : > '\(directory.path)/\(name)-child-done'; } & \(record(name + "-child", "$!")); \(record(name + "-pid", "$$")); sleep 30; : > '\(directory.path)/\(name)-done'"
+        func slowBody(_ name: String, _ prefix: String = "", output: String = "") -> String {
+            "\(prefix){ sleep 30; : > '\(directory.path)/\(name)-child-done'; } & \(record(name + "-child", "$!")); \(record(name + "-pid", "$$")); \(output)sleep 30; : > '\(directory.path)/\(name)-done'"
         }
         // The harness timeout only has to outlast launching the script on a loaded machine, so the pids exist when it fires.
         let slow = try script(directory, "slow-harness", slowBody("slow-harness"))
         let timeout = await failure { try await AssistHarness.run(AssistRun(command: [slow], prompt: Data()), timeout: 5, environment: environment) }
         let slowStopped = try await stopped("slow-harness")
         try check(timeout?.contains("did not answer") == true && slowStopped, "a timeout stops the harness and its children: \(timeout ?? "none")")
-        let big = try script(directory, "big-harness", "head -c 2000000 /dev/zero; sleep 30")
-        // Only the overflow may end this run: the deadline here is a backstop far beyond any load, not a measurement, because
-        // emitting 2 MB can take longer than a short deadline on a saturated machine and then reports the wrong error.
+        // 17 full 64 KiB chunks cross the 1 MiB limit exactly on a read boundary: the harness's reader returns only when a full chunk
+        // or EOF arrives, so a total just over the limit would be noticed only at the natural end. It then stalls with its output
+        // open, so only the overflow stop can end it before its 30 s sleeps do. The 600 s deadline is a backstop for a true hang,
+        // not part of the check: a missing stop fails by name at the natural end, not at the deadline.
+        let big = try script(directory, "big-harness", slowBody("big-harness", "", output: "head -c 1114112 /dev/zero; "))
         let overflow = await failure { try await AssistHarness.run(AssistRun(command: [big], prompt: Data()), timeout: 600, environment: environment) }
-        try check(overflow?.contains("1 MiB") == true, "oversized output stops the harness: \(overflow ?? "none")")
+        let bigStopped = try await stopped("big-harness")
+        try check(overflow?.contains("1 MiB") == true && bigStopped, "oversized output stops the harness and its children: \(overflow ?? "none")")
         let failing = try script(directory, "failing-harness", "echo 'not logged in' >&2; exit 3")
         let failed = await failure { try await AssistHarness.run(AssistRun(command: [failing], prompt: Data()), timeout: 10, environment: environment) }
         try check(failed?.contains("status 3") == true && failed?.contains("not logged in") == true, "a failure shows its stderr: \(failed ?? "none")")
