@@ -265,10 +265,11 @@ func TestWindowsAPausedJobCanBeKilledAndItsHeldThreadsAreReleased(t *testing.T) 
 	if held == nil || held.Threads() == 0 {
 		t.Fatal("the pause holds no threads")
 	}
-	// Handles to the job's processes, opened before the kill: terminating a Job Object is asynchronous (a terminated process
-	// cannot exit until its pending I/O is done), and a handle is what says a process has ended.
+	// Handles to the job's processes, opened before the kill: terminating a Job Object is asynchronous, and a handle is what
+	// says a process has ended.
+	pids := []int{job.pid, job.counter}
 	ended := []windows.Handle{}
-	for _, pid := range []int{job.pid, job.counter} {
+	for _, pid := range pids {
 		handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
 		if err != nil {
 			t.Fatal(err)
@@ -281,12 +282,11 @@ func TestWindowsAPausedJobCanBeKilledAndItsHeldThreadsAreReleased(t *testing.T) 
 	}
 	for i, handle := range ended {
 		if event, err := windows.WaitForSingleObject(handle, 30000); err != nil || event != windows.WAIT_OBJECT_0 {
-			t.Fatalf("process %d of the killed job did not end: %d %v", []int{job.pid, job.counter}[i], event, err)
+			t.Fatalf("process %d of the killed job did not end: %d %v", pids[i], event, err)
 		}
 	}
-	// The daemon lets go of a group when the Job Object lists no process and the leader is gone, which is the group's
-	// contract (see settled): a process that is still ending has already left the list, so the sweep may run before its
-	// handle is signalled and the test does not claim otherwise.
+	// The daemon lets go of a group when the Job Object lists no process and the leader is gone (see settled); the test
+	// makes no claim about the order in which a process leaves that list and has its handle signalled.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		sweepWorkerGroups()
