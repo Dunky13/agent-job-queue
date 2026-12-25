@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
@@ -29,8 +30,8 @@ internal sealed class JobRowView : UserControl
     private readonly (Button Button, string Glyph, string Label)[] actionButtons;
     private bool compact;
     private const double LabelledActionsWidth = 560;
-    private readonly MenuFlyoutItem menuShow = new() { Text = "Show details" }, menuLearning = new() { Text = "Open learned workload" }, menuLog = new() { Text = "Open log" };
-    private readonly MenuFlyoutItem menuNext = new() { Text = "Run next" }, menuLast = new() { Text = "Move to end" }, menuStart = new() { Text = "Start now…" }, menuCancel = new() { Text = "Cancel job…" };
+    private readonly MenuFlyoutItem menuShow = new() { Text = RowWords.ShowDetails }, menuLearning = new() { Text = RowWords.OpenLearning }, menuLog = new() { Text = RowWords.OpenLog };
+    private readonly MenuFlyoutItem menuNext = new() { Text = RowWords.RunNext }, menuLast = new() { Text = RowWords.MoveToEnd }, menuStart = new() { Text = RowWords.StartNowMenu }, menuCancel = new() { Text = RowWords.CancelMenu };
     private string detailKey = "", tagsKey = "", reasonsKey = "", glyphKey = "";
     private TextBlock? elapsedBlock;
     private Tone elapsedTone;
@@ -44,7 +45,7 @@ internal sealed class JobRowView : UserControl
         cancel = RowButton("cancel", destructive: true);
         openLogButton = new Button();
         // The Mac's symbols and short labels; a narrow row keeps the symbol and the accessible name and shows the label as a tooltip.
-        actionButtons = [(next, "\uE74A", "Run next"), (start, "\uE768", "Start now"), (cancel, "\uE711", "Cancel"), (openLogButton, "\uE8A5", "Open log")];
+        actionButtons = [(next, "\uE74A", RowWords.RunNext), (start, "\uE768", RowWords.StartNow), (cancel, "\uE711", RowWords.Cancel), (openLogButton, "\uE8A5", RowWords.OpenLog)];
         Reshape();
         openLogButton.Click += (_, _) => Fault.Run(() =>
         {
@@ -120,12 +121,37 @@ internal sealed class JobRowView : UserControl
             item.Click += (_, _) => Fault.Run(() => Invoke(name, destructive));
             menu.Items.Add(item);
         }
+        // A row whose menu is open holds the keyboard in the menu's popup; the page treats it as the focused row.
+        menu.Opened += (_, _) => MenuIsOpen = true;
+        menu.Closed += (_, _) => MenuIsOpen = false;
         ContextFlyout = menu;
     }
 
+    /// <summary>True while the row's context menu is showing.</summary>
+    internal bool MenuIsOpen { get; private set; }
+
+    internal void HideMenu() => ((MenuFlyout)ContextFlyout).Hide();
+
+#if TEST_HOOKS
+    internal void ShowMenu() => ((MenuFlyout)ContextFlyout).ShowAt(this);
+
+    /// <summary>Completes when the menu next closes.</summary>
+    internal Task NextMenuClosed()
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var flyout = (MenuFlyout)ContextFlyout;
+        void Done(object? sender, object args)
+        {
+            flyout.Closed -= Done;
+            closed.TrySetResult();
+        }
+        flyout.Closed += Done;
+        return closed.Task;
+    }
+#endif
+
     public Job Job { get; private set; }
 
-    /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
     /// <summary>Which part of the row holds the keyboard ("row", or the button's name), so it can be put back on the same one.</summary>
     internal string FocusedPart(object? focused) =>
         ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
@@ -139,6 +165,8 @@ internal sealed class JobRowView : UserControl
     }
 
     internal Button CancelButton => cancel;
+
+    internal Button StartButton => start;
 
     internal Button OpenLogRowButton => openLogButton;
 
@@ -178,6 +206,7 @@ internal sealed class JobRowView : UserControl
         return true;
     }
 
+    /// <summary>Shows the job's detail: a click on the row, Enter or Space on it, its menu's Show details, or UI Automation's Invoke.</summary>
     public void Activate(bool moveFocus = true) => commands.Show(Job, moveFocus);
 
     /// <summary>A click lands here: anywhere on the row but its buttons shows the detail.</summary>
@@ -253,12 +282,11 @@ internal sealed class JobRowView : UserControl
     private void ShowTips()
     {
         if (Job is null) return;
-        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (cancel, Job.Actions.Cancel) })
+        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (cancel, Job.Actions.Cancel), (openLogButton, Job.Actions.OpenLog) })
         {
             var reason = !state.Enabled && state.Reason is { Length: > 0 } text ? text : null;
             ToolTipService.SetToolTip(button, reason ?? (compact ? AutomationProperties.GetName(button) : null));
         }
-        ToolTipService.SetToolTip(openLogButton, compact ? AutomationProperties.GetName(openLogButton) : null);
     }
 
     private ActionState StateOf(string name) => name switch
@@ -324,10 +352,10 @@ internal sealed class JobRowView : UserControl
         if (waiting)
         {
             position.Text = job.QueuePosition!.Value.ToString(CultureInfo.InvariantCulture);
-            AutomationProperties.SetName(position, $"Position {position.Text}");
+            AutomationProperties.SetName(position, RowWords.Position(job.QueuePosition!.Value));
         }
         // The row's help, as the Mac's row has it.
-        var help = $"Show details and output for job #{job.Id}";
+        var help = RowWords.RowHelp(job.Id);
         ToolTipService.SetToolTip(this, help);
         AutomationProperties.SetHelpText(this, help);
         var key = $"{job.Icon}/{job.Tone}";
@@ -365,13 +393,20 @@ internal sealed class JobRowView : UserControl
             tagsKey = tagKey;
         }
 
-        Set(next, menuNext, job.Actions.Next, actionsEnabled, $"Run job {job.Id} next");
-        Set(start, menuStart, job.Actions.Start, actionsEnabled, $"Start job {job.Id} now");
-        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, $"Cancel job {job.Id}");
-        // Open log is for a job that has ended; the menu has it for any job with a log, as on the Mac.
+        // A button that holds the keyboard and is about to be hidden or disabled hands it to the row first: WinUI would otherwise pick the
+        // next tab stop, which can be another row.
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        Set(next, menuNext, job.Actions.Next, actionsEnabled, RowWords.RunNextName(job.Id), focused, this);
+        Set(start, menuStart, job.Actions.Start, actionsEnabled, RowWords.StartNowName(job.Id), focused, this);
+        Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, RowWords.CancelName(job.Id), focused, this);
+        // Open log is Go's action (a finished job that kept its log); the menu has it for any job with a log, as on the Mac.
         var hasLog = job.LogPath.Length > 0;
-        openLogButton.Visibility = job.List == JobList.Finished && hasLog ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(openLogButton, $"Open the log of job {job.Id}");
+        var logButton = job.Actions.OpenLog.Visible;
+        if (ReferenceEquals(focused, openLogButton) && !(logButton && job.Actions.OpenLog.Enabled)) _ = Focus(FocusState.Programmatic);
+        openLogButton.Visibility = logButton ? Visibility.Visible : Visibility.Collapsed;
+        openLogButton.IsEnabled = job.Actions.OpenLog.Enabled;
+        QueuePage.ReasonFor(openLogButton, job.Actions.OpenLog);
+        AutomationProperties.SetName(openLogButton, RowWords.OpenLogName(job.Id));
         ShowTips();
         menuLog.Visibility = hasLog ? Visibility.Visible : Visibility.Collapsed;
         menuLearning.Visibility = job.Resources?.Learning is null ? Visibility.Collapsed : Visibility.Visible;
@@ -379,7 +414,7 @@ internal sealed class JobRowView : UserControl
         menuLast.IsEnabled = actionsEnabled && job.Actions.Last.Enabled;
 
         // A disabled button takes no focus and shows no tooltip, so Go's reason for it is printed on the row.
-        var reasonLines = new[] { ("Run next", job.Actions.Next), ("Move to end", job.Actions.Last), ("Start now", job.Actions.Start), ("Cancel", job.Actions.Cancel) }
+        var reasonLines = new[] { (RowWords.RunNext, job.Actions.Next), (RowWords.MoveToEnd, job.Actions.Last), (RowWords.StartNow, job.Actions.Start), (RowWords.Cancel, job.Actions.Cancel), (RowWords.OpenLog, job.Actions.OpenLog) }
             .Where(a => a.Item2 is { Visible: true, Enabled: false, Reason: { Length: > 0 } })
             .Select(a => $"{a.Item1}: {a.Item2.Reason}").ToList();
         var reasonText = string.Join("\n", reasonLines);
@@ -391,8 +426,9 @@ internal sealed class JobRowView : UserControl
         }
     }
 
-    private static void Set(Button button, MenuFlyoutItem item, ActionState state, bool actionsEnabled, string name)
+    private static void Set(Button button, MenuFlyoutItem item, ActionState state, bool actionsEnabled, string name, object? focused, Control row)
     {
+        if (ReferenceEquals(focused, button) && !(state.Visible && actionsEnabled && state.Enabled)) _ = row.Focus(FocusState.Programmatic);
         var visibility = state.Visible ? Visibility.Visible : Visibility.Collapsed;
         button.Visibility = item.Visibility = visibility;
         button.IsEnabled = item.IsEnabled = actionsEnabled && state.Enabled;

@@ -13,8 +13,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail;
-    private bool changeStarted, detailStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane;
+    private bool changeStarted, detailStarted, paneStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -102,6 +102,7 @@ public partial class App
                 ["elapsedTick"] = elapsedTick,
                 ["change"] = change,
                 ["detail"] = detail,
+                ["pane"] = pane,
                 ["hiddenTimer"] = hiddenTimer,
                 ["startup"] = supervisor?.Startup.ToString(),
                 ["startupMessage"] = supervisor?.Message,
@@ -170,6 +171,27 @@ public partial class App
                     {
                         // A proof that cannot finish says where, in the report, instead of ending the app before it writes one.
                         detail = new { Error = error.ToString() };
+                    }
+                });
+            }
+            return false;
+        }
+        if (pane is null)
+        {
+            // The navigation pane around the detail, with the window narrowed while it is open; asynchronous like the detail proof.
+            if (!paneStarted)
+            {
+                paneStarted = true;
+                Fault.Run(async () =>
+                {
+                    try
+                    {
+                        var result = await window!.ProvePaneAsync();
+                        pane = new { result.Started, result.Restored, result.NotOverTheContent, result.RestoredAfterTheWidthWasBack, result.Seen };
+                    }
+                    catch (Exception error)
+                    {
+                        pane = new { Error = error.ToString() };
                     }
                 });
             }

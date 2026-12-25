@@ -20,6 +20,16 @@ public sealed partial class MainWindow : Window
         this.monitor = monitor;
         this.options = options;
         InitializeComponent();
+#if TEST_HOOKS
+        // The launch check captures the window: it appears without the show animation (the normal build keeps it).
+        if (options.SmokeReport is not null)
+        {
+            var off = 1;
+            // A refusal stops the app, so the launch check fails ("the app exited before its report") instead of capturing a fading window.
+            System.Runtime.InteropServices.Marshal.ThrowExceptionForHR(
+                Tray.NativeMethods.DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(this), Tray.NativeMethods.DWMWA_TRANSITIONS_FORCEDISABLED, ref off, sizeof(int)));
+        }
+#endif
         // Windows 11 caption: the title bar is part of the window's content, over the Mica backdrop.
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -28,7 +38,7 @@ public sealed partial class MainWindow : Window
         // (a hosted runner's display is small).
         var scale = Math.Max(96, Tray.NativeMethods.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))) / 96.0;
         var work = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
-        var size = new Windows.Graphics.SizeInt32(Math.Min((int)(1100 * scale), work.Width), Math.Min((int)(760 * scale), work.Height));
+        var size = new Windows.Graphics.SizeInt32(Math.Min((int)((options.WindowWidth ?? 1100) * scale), work.Width), Math.Min((int)(760 * scale), work.Height));
         AppWindow.Resize(size);
         AppWindow.Move(new Windows.Graphics.PointInt32(work.X + ((work.Width - size.Width) / 2), work.Y + ((work.Height - size.Height) / 2)));
         // Section pages, then the Settings header and its pages. The built-in Settings item is hidden (spec section 2).
@@ -167,13 +177,58 @@ public sealed partial class MainWindow : Window
     private QueuePage NewQueuePage()
     {
         var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"));
-        // A capture can ask for a narrow page, to show the detail as a page.
-        if (options.QueueWidth is { } width) page.Width = width;
         page.InspectorChanged += SetPaneForInspector;
         return page;
     }
 
     private (NavigationViewPaneDisplayMode Mode, bool Open)? savedPane;
+
+#if TEST_HOOKS
+    /// <summary>
+    /// The launch check's proof of the pane: it is saved and put back as it was around the detail, including when the window is narrowed while
+    /// the detail is open, where an open Auto pane would float over the page.
+    /// </summary>
+    internal async Task<(bool Started, bool Restored, bool NotOverTheContent, bool RestoredAfterTheWidthWasBack, string Seen)> ProvePaneAsync()
+    {
+        var original = AppWindow.Size;
+        // A known wide start: the window is as wide as the screen allows, then the state the proof begins from is read and reported.
+        var wide = new Windows.Graphics.SizeInt32(Math.Max(original.Width, 1400), original.Height);
+        AppWindow.Resize(wide);
+        await WidthAsync(() => Navigation.ActualWidth >= Navigation.ExpandedModeThresholdWidth, "the window to be wide enough for an expanded pane");
+        var (mode, open) = (Navigation.PaneDisplayMode, Navigation.IsPaneOpen);
+        var started = mode == NavigationViewPaneDisplayMode.Auto && open && Navigation.DisplayMode == NavigationViewDisplayMode.Expanded;
+        var startedSeen = $"start: display {Navigation.DisplayMode}, mode {mode}, open {open}";
+        var wideWidth = Navigation.ActualWidth;
+        SetPaneForInspector(true);
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(Math.Min(wide.Width, 800), wide.Height));
+        await WidthAsync(() => Navigation.ActualWidth < Navigation.ExpandedModeThresholdWidth, "the window to be narrower than an expanded pane needs");
+        SetPaneForInspector(false);
+        var over = Navigation.DisplayMode != NavigationViewDisplayMode.Expanded && Navigation.IsPaneOpen;
+        var restored = Navigation.PaneDisplayMode == mode;
+        var seen = $"{startedSeen}; narrow: display {Navigation.DisplayMode}, mode {Navigation.PaneDisplayMode}, open {Navigation.IsPaneOpen}";
+        AppWindow.Resize(wide);
+        await WidthAsync(() => Navigation.ActualWidth >= wideWidth, "the width to come back");
+        seen += $"; back: display {Navigation.DisplayMode}, mode {Navigation.PaneDisplayMode}, open {Navigation.IsPaneOpen}";
+        var backAsItWas = Navigation.PaneDisplayMode == mode && Navigation.IsPaneOpen == open;
+        AppWindow.Resize(original);
+        return (started, restored, !over, backAsItWas, seen);
+    }
+
+    // Waits for the navigation view's width to satisfy a condition, on its size changes, and names the step when it never does.
+    private async Task WidthAsync(Func<bool> reached, string step)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnSize(object sender, SizeChangedEventArgs args) { if (reached()) changed.TrySetResult(); }
+        Navigation.SizeChanged += OnSize;
+        try
+        {
+            if (reached()) return;
+            try { await changed.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (TimeoutException) { throw new InvalidOperationException("Timed out waiting for " + step + $" (width {Navigation.ActualWidth})."); }
+        }
+        finally { Navigation.SizeChanged -= OnSize; }
+    }
+#endif
 
     // While a job's detail is open the pane is icons only and closed (an open compact pane would float over the page); what it was is
     // saved and put back as it was, on closing the detail and on leaving the Queue page.
@@ -188,7 +243,9 @@ public sealed partial class MainWindow : Window
         else if (!compact && savedPane is { } saved)
         {
             Navigation.PaneDisplayMode = saved.Mode;
-            Navigation.IsPaneOpen = saved.Open;
+            // Auto decides by the width the window has now, which may have changed while the detail was open: an open pane is put
+            // back only where the pane is expanded; open in a narrower window it would float over the page.
+            Navigation.IsPaneOpen = saved.Open && (saved.Mode != NavigationViewPaneDisplayMode.Auto || Navigation.DisplayMode == NavigationViewDisplayMode.Expanded);
             savedPane = null;
         }
     }
