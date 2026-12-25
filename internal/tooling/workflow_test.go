@@ -3,6 +3,7 @@ package tooling
 import (
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -269,6 +270,7 @@ fi
 		"windows-installer":     {"./scripts/test-windows-installer.ps1"},
 		"windows-winget":        {"./scripts/test-winget-manifest.ps1"},
 		"tooling-tests":         {"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"},
+		"macos-source-checks":   {"bash scripts/test-go-tooling.sh macos"},
 		"native-tests":          {"bash scripts/test-native.sh"},
 		"native-ui":             {"bash native/tests/run-resume-ui-tests.sh ", "bash native/tests/run-bootstrap-ui-tests.sh "},
 		"cross-platform-vet":    {"bash scripts/cross-vet.sh"},
@@ -1086,5 +1088,131 @@ func checkNativeEvidence(t *testing.T, name string, jobTimeout int, steps []nati
 	}
 	if !tests || !upload {
 		t.Fatalf("%s must run scripts/test-native.sh (%t) and upload its diagnostics (%t)", name, tests, upload)
+	}
+}
+
+// Lint, the vulnerability scan and most of the tooling tests check source and scripts, not built binaries, so they run on
+// Linux, where hosted runners are plentiful; what only a Mac can check stays on macOS in one job, on an Intel runner. Moving
+// one back, or dropping the job from ci-required, must turn this red.
+func TestSourceChecksRunOnLinuxAndTheMacOSRemainderStaysOnAMac(t *testing.T) {
+	type step struct {
+		Run, Uses string
+		With      map[string]string
+	}
+	type job struct {
+		RunsOn  string `yaml:"runs-on"`
+		Timeout int    `yaml:"timeout-minutes"`
+		Steps   []step
+	}
+	var workflow struct{ Jobs map[string]job }
+	readWorkflow(t, "ci.yml", &workflow)
+	lintScript, err := os.ReadFile("../../scripts/lint.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The darwin vet is lint.sh's vet, so if lint.sh widens its targets the darwin job follows or this goes red.
+	vet := ""
+	for _, line := range strings.Split(string(lintScript), "\n") {
+		if strings.HasPrefix(line, "go vet ") {
+			vet = line
+		}
+	}
+	const scan = "go run -p 2 golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/agent-heavy ./cmd/agent-remote ./cmd/queue-tool"
+	for name, want := range map[string]struct {
+		runsOn   string
+		commands []string
+		cache    string // the Go build directory its cache must hold
+	}{
+		"lint":                {"ubuntu-24.04", []string{"bash scripts/lint.sh"}, "~/.cache/go-build"},
+		"vulnerability-check": {"ubuntu-24.04", []string{scan}, "~/.cache/go-build"},
+		"tooling-tests":       {"ubuntu-24.04", []string{"bash scripts/test-go-tooling.sh '${{ matrix.shard }}'"}, "~/.cache/go-build"},
+		// macos-15-intel: one job for what needs a Mac, and Apple Silicon runners are the scarce ones.
+		"macos-source-checks": {"macos-15-intel", []string{vet, scan, "bash scripts/test-go-tooling.sh macos"}, "~/Library/Caches/go-build"},
+	} {
+		got, ok := workflow.Jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no job %s", name)
+			continue
+		}
+		if got.RunsOn != want.runsOn {
+			t.Errorf("%s runs on %q, want %q", name, got.RunsOn, want.runsOn)
+		}
+		for _, command := range want.commands {
+			found := false
+			for _, s := range got.Steps {
+				found = found || strings.TrimSpace(s.Run) == command
+			}
+			if !found {
+				t.Errorf("%s has no step that is exactly %q", name, command)
+			}
+		}
+		cached := false
+		for _, s := range got.Steps {
+			if strings.HasPrefix(s.Uses, "actions/cache") {
+				cached = true
+				if !strings.Contains(s.With["path"], want.cache) {
+					t.Errorf("%s caches %q, want the Go build directory %s of its runner", name, s.With["path"], want.cache)
+				}
+			}
+		}
+		if !cached {
+			t.Errorf("%s keeps no Go cache", name)
+		}
+	}
+	if vet == "" || workflow.Jobs["macos-source-checks"].Timeout != 30 {
+		t.Errorf("the macOS job needs lint.sh's vet line (%q) and its 30-minute budget", vet)
+	}
+	// Lint runs the shellcheck the Mac runner had: the image's older one misses checks in the scripts and, through
+	// actionlint, in the workflow run: blocks.
+	install, check := false, false
+	for _, s := range workflow.Jobs["lint"].Steps {
+		install = install || (strings.Contains(s.Run, "shellcheck-v0.12.0.linux.x86_64.tar.xz") &&
+			strings.Contains(s.Run, "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754") && strings.Contains(s.Run, "sha256sum -c"))
+		check = check || (strings.Contains(s.Run, `[ "$shellcheck_version" = 0.12.0 ] ||`) && strings.Contains(s.Run, `= 1.7.12 ] ||`))
+	}
+	if !install || !check {
+		t.Error("lint must install shellcheck 0.12.0 from its release, verify the hash and check the version")
+	}
+	// The icon is generated with floating point that arm64 fuses differently, so its digest is checked on both.
+	var tokens struct {
+		Jobs map[string]struct {
+			RunsOn   string `yaml:"runs-on"`
+			Strategy struct {
+				FailFast *bool `yaml:"fail-fast"`
+				Matrix   struct{ OS []string }
+			}
+		}
+	}
+	readWorkflow(t, "ci.yml", &tokens)
+	// The digest test must be named exactly, declared in the package and shown passing in the log, or `go test` could
+	// pass on both architectures having run nothing.
+	const digestTest = "TestAppIconBytesAreIdenticalOnEveryPlatform"
+	declared := false
+	files, _ := filepath.Glob("*_test.go")
+	for _, name := range files {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		declared = declared || strings.Contains(string(source), "func "+digestTest+"(t *testing.T)")
+	}
+	if !declared {
+		t.Errorf("%s is no longer declared in internal/tooling", digestTest)
+	}
+	var tokenSteps struct {
+		Jobs map[string]struct{ Steps []struct{ Run, Shell string } }
+	}
+	readWorkflow(t, "ci.yml", &tokenSteps)
+	proven := false
+	for _, s := range tokenSteps.Jobs["tokens"].Steps {
+		proven = proven || (s.Shell == "bash" &&
+			strings.Contains(s.Run, "go test -p 2 -v ./internal/tooling -run '^"+digestTest+"$' | tee ") &&
+			strings.Contains(s.Run, "grep -q -- '^--- PASS: "+digestTest+" '"))
+	}
+	if !proven {
+		t.Errorf("the tokens job must run %s by its exact name and require its PASS line", digestTest)
+	}
+	if job := tokens.Jobs["tokens"]; job.RunsOn != "${{ matrix.os }}" || !slices.Equal(job.Strategy.Matrix.OS, []string{"ubuntu-24.04", "ubuntu-24.04-arm"}) || job.Strategy.FailFast == nil || *job.Strategy.FailFast {
+		t.Errorf("tokens must run on x64 and arm64 Linux, every entry: %+v", job)
 	}
 }
