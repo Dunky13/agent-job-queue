@@ -39,12 +39,18 @@ func TestValidateBatchRunsTheCIGoPartitions(t *testing.T) {
 	var shards []int
 	runtime := regexp.MustCompile(`^bash scripts/test-go-runtime\.sh (\S+)$`)
 	tooling := regexp.MustCompile(`^bash scripts/test-go-tooling\.sh (\d+)$`)
+	macTooling := regexp.MustCompile(`^bash scripts/test-go-tooling\.sh macos$`)
+	macLines := 0
 	for _, line := range strings.Split(string(batch), "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
 		if m := runtime.FindStringSubmatch(line); m != nil {
 			scopes = append(scopes, m[1])
+			continue
+		}
+		if macTooling.MatchString(line) {
+			macLines++
 			continue
 		}
 		if m := tooling.FindStringSubmatch(line); m != nil {
@@ -60,6 +66,9 @@ func TestValidateBatchRunsTheCIGoPartitions(t *testing.T) {
 	}
 	if want := workflow.Jobs["macos-tests"].Strategy.Matrix.Scope; len(want) == 0 || !reflect.DeepEqual(scopes, want) {
 		t.Fatalf("validate.sh runtime partitions %v differ from CI %v", scopes, want)
+	}
+	if macLines != 1 {
+		t.Fatalf("validate.sh must run the macOS tooling partition once, found %d lines", macLines)
 	}
 	if want := workflow.Jobs["tooling-tests"].Strategy.Matrix.Shard; len(want) == 0 || !reflect.DeepEqual(shards, want) {
 		t.Fatalf("validate.sh tooling shards %v differ from CI %v", shards, want)

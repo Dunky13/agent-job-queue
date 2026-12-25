@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,5 +141,39 @@ func TestGoToolingShardsPreserveFailureAndRejectInvalidSelection(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, "list-args")); !os.IsNotExist(err) {
 			t.Fatal("invalid shard reached enumeration", args, err)
 		}
+	}
+}
+
+// The macOS partition and the three Linux shards together cover the inventory exactly once: the signing, notarization and
+// build-script tests run on a Mac, every other test on Linux, and a new test falls into one set or the other.
+func TestGoToolingMacOSPartitionAndLinuxShardsCoverTheInventoryExactlyOnce(t *testing.T) {
+	macNames := []string{"TestMacOSSigningSomething", "TestAppleSigningSomething", "TestBuildAppSomething"}
+	linuxNames := []string{"TestAlpha", "TestBeta", "TestGamma", "TestDelta", "TestEpsilon"}
+	inventory := strings.Join(append(append([]string{}, macNames...), linuxNames...), "\n") + "\n" + toolingInventorySummary
+	coverage := map[string]int{}
+	for _, shard := range []string{"1", "2", "3", "macos"} {
+		root, err, output := toolingShardFixture(t, inventory, []string{shard}, "0", "0")
+		if err != nil {
+			t.Fatalf("%s failed: %v: %s", shard, err, output)
+		}
+		pattern := regexp.MustCompile(goRuntimeArguments(t, root, "test")[9])
+		for _, name := range append(append([]string{}, macNames...), linuxNames...) {
+			if pattern.MatchString(name) {
+				coverage[name]++
+				if (shard == "macos") != slices.Contains(macNames, name) {
+					t.Fatalf("%s ran in %s", name, shard)
+				}
+			}
+		}
+	}
+	for _, name := range append(append([]string{}, macNames...), linuxNames...) {
+		if coverage[name] != 1 {
+			t.Fatalf("%s ran %d times across the partitions, want once", name, coverage[name])
+		}
+	}
+	// With nothing that needs a Mac, the macOS job fails instead of passing on nothing.
+	_, err, _ := toolingShardFixture(t, "TestAlpha\nTestBeta\nTestGamma\n"+toolingInventorySummary, []string{"macos"}, "0", "0")
+	if err == nil {
+		t.Fatal("the macOS partition passed with no tests to run")
 	}
 }
