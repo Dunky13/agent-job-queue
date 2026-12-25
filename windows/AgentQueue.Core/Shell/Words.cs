@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using AgentQueue.Core.Contract;
 
 namespace AgentQueue.Core.Shell;
@@ -8,7 +7,7 @@ namespace AgentQueue.Core.Shell;
 /// Number words the Mac formats in Swift (<c>durationText</c>, <c>resourceBytes</c>, the fold line). The strings
 /// agree with <c>native/tests/fixtures/ui-copy.json</c>, which the tests read.
 /// </summary>
-public static partial class Words
+public static class Words
 {
     public static string Duration(double seconds)
     {
@@ -37,9 +36,12 @@ public static partial class Words
     /// the short time), in the culture's own date order and clock. The date and the time are formatted apart: in a custom pattern a lone <c>t</c> is only the
     /// first letter of the AM/PM designator.
     /// </summary>
-    public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture)
+    public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture) => FinishedAt(finished, today, culture, TimeZoneInfo.Local);
+
+    /// <summary>The same in a given time zone (the tests fix one).</summary>
+    public static string FinishedAt(DateTimeOffset finished, DateTime today, CultureInfo culture, TimeZoneInfo zone)
     {
-        var local = finished.ToLocalTime();
+        var local = TimeZoneInfo.ConvertTime(finished, zone);
         if (local.Date == today.Date) return "finished " + local.ToString("t", culture);
         return "finished " + Abbreviated(local, "t", culture);
     }
@@ -55,23 +57,33 @@ public static partial class Words
     /// A moment as the Mac's detail prints it (an abbreviated date, "at" and the time with seconds): "Dec 20, 2026 at 3:04:05 PM".
     /// A value that is not a moment is shown as it came.
     /// </summary>
-    public static string Timestamp(string value, CultureInfo culture) =>
-        TryMoment(value) is { } moment ? Abbreviated(moment.ToLocalTime(), "T", culture) : value;
+    public static string Timestamp(string value, CultureInfo culture) => Timestamp(value, culture, TimeZoneInfo.Local);
+
+    /// <summary>The same in a given time zone (the tests fix one).</summary>
+    public static string Timestamp(string value, CultureInfo culture, TimeZoneInfo zone) =>
+        TryMoment(value) is { } moment ? Abbreviated(TimeZoneInfo.ConvertTime(moment, zone), "T", culture) : value;
 
     internal static DateTimeOffset? TryMoment(string? value) =>
         value is not null && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var moment) ? moment : null;
 
-    // The culture's long date without the weekday and with the abbreviated month, then the time. The two are
-    // formatted apart: in a custom pattern a lone t is only the first letter of the AM/PM designator.
+    // The date as the Mac writes it: English copy, so the month is the English abbreviation on every platform; the order is the
+    // locale's (month first where it is month-day-year, else day then month; a year-first locale writes day, month, year); then "at" and
+    // the time in the culture's own clock. The date is built from the order alone, not from the culture's long pattern, whose words and
+    // literals differ between Windows and ICU. The two parts are formatted apart: in a custom pattern a lone t is only the first letter
+    // of the AM/PM designator.
     private static string Abbreviated(DateTimeOffset local, string timeFormat, CultureInfo culture)
     {
-        var pattern = culture.DateTimeFormat.LongDatePattern.Replace("MMMM", "MMM", StringComparison.Ordinal);
-        pattern = Weekday().Replace(pattern, "").Trim(' ', ',', '.');
-        return $"{local.ToString(pattern, culture)} at {local.ToString(timeFormat, culture)}";
+        // Only the pattern's date tokens count: quoted literals and escaped characters are dropped, and the weekday (ddd, dddd) is not the day.
+        var order = System.Text.RegularExpressions.Regex.Replace(culture.DateTimeFormat.ShortDatePattern, @"'(?:[^'\\]|\\.)*'|""(?:[^""\\]|\\.)*""|\\.", " ");
+        int Of(string token) => System.Text.RegularExpressions.Regex.Match(order, token) is { Success: true } found ? found.Index : int.MaxValue;
+        var (day, month, year) = (Of("(?<!d)dd?(?!d)"), Of("M+"), Of("y+"));
+        var monthName = CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(local.Month);
+        var monthFirst = month < day && month < year;
+        var date = monthFirst
+            ? $"{monthName} {local.Day.ToString(CultureInfo.InvariantCulture)}, {local.Year.ToString(CultureInfo.InvariantCulture)}"
+            : $"{local.Day.ToString(CultureInfo.InvariantCulture)} {monthName} {local.Year.ToString(CultureInfo.InvariantCulture)}";
+        return $"{date} at {local.ToString(timeFormat, culture)}";
     }
-
-    [GeneratedRegex(@"\s*[,.]?\s*d{3,4}\s*[,.]?\s*")]
-    private static partial Regex Weekday();
 
     /// <summary>
     /// The drain notice's sentence, from the end time and Go's own "what draining does": "Draining until 4:33 PM. ...", "tomorrow

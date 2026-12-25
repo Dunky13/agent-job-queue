@@ -14,7 +14,7 @@ namespace AgentQueue.Pages;
 /// <summary>
 /// The selected job's detail, shown in a column beside the whole Queue page (the Mac's inspector): the job's name and
 /// status, its facts and resources in the Mac's order and words, and the latest 64 KB of its output with Refresh, Open
-/// log. Every word is Go's or the shared <see cref="JobDetailText"/>; the page only lays them out.
+/// log. Every word is Go's, one of the shared <see cref="DetailWords"/> or a value sentence of <see cref="JobDetailText"/>; the page only lays them out.
 /// </summary>
 internal sealed class JobDetailView : UserControl
 {
@@ -31,8 +31,8 @@ internal sealed class JobDetailView : UserControl
         IsTextSelectionEnabled = true,
         TextWrapping = TextWrapping.NoWrap,
     };
-    private readonly Button doneButton = new() { Content = "Done", Style = Ui.Style("AccentButtonStyle") };
-    private readonly Button refresh = Ui.IconButton("\uE72C", "Refresh"), openLog = Ui.IconButton("\uE8A7", "Open log");
+    private readonly Button doneButton = new() { Content = DetailWords.Done, Style = Ui.Style("AccentButtonStyle") };
+    private readonly Button refresh = Ui.IconButton("\uE72C", DetailWords.Refresh), openLog = Ui.IconButton("\uE8A7", DetailWords.OpenLog);
     private string detailsKey = "", statusKey = "";
     private int loads;
     private bool loading;
@@ -58,16 +58,16 @@ internal sealed class JobDetailView : UserControl
         Grid.SetColumn(doneButton, 1);
         header.Children.Add(doneButton);
         doneButton.Click += (_, _) => done();
-        AutomationProperties.SetName(doneButton, "Done");
+        AutomationProperties.SetName(doneButton, DetailWords.Done);
 
         var outputHeader = new Grid { ColumnSpacing = Ui.Space(2) };
         outputHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         outputHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         outputHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var outputHeading = Ui.Text("Output", "BodyStrongTextBlockStyle");
+        var outputHeading = Ui.Text(DetailWords.Output, "BodyStrongTextBlockStyle");
         AutomationProperties.SetHeadingLevel(outputHeading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         outputHeader.Children.Add(outputHeading);
-        var latest = Ui.Secondary("Latest 64 KB");
+        var latest = Ui.Secondary(DetailWords.Tail);
         latest.VerticalAlignment = VerticalAlignment.Bottom;
         Grid.SetColumn(latest, 1);
         outputHeader.Children.Add(latest);
@@ -156,7 +156,7 @@ internal sealed class JobDetailView : UserControl
         var changed = Job is null || Job.Id != job.Id;
         Job = job;
         title.Text = job.Title;
-        var line = $"Job #{job.Id} · {job.StatusWord}";
+        var line = DetailWords.Heading(job.Id, job.StatusWord);
         var key = line + "/" + job.Tone;
         if (key != statusKey)
         {
@@ -238,7 +238,7 @@ internal sealed class JobDetailView : UserControl
             var reason = Ui.Secondary(learning.Reason);
             reason.IsTextSelectionEnabled = true;
             learned.Children.Add(reason);
-            AddRow("Learning", learned);
+            AddRow(DetailWords.Learning, learned);
         }
         details.Children.Add(grid);
     }
@@ -266,7 +266,7 @@ internal sealed class JobDetailView : UserControl
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
-                text = $"Cannot read output: {error.Message}";
+                text = DetailWords.CannotRead(error.Message);
             }
             if (token == loads) output.Text = text;
         }
