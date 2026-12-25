@@ -68,10 +68,11 @@ agent-heavy limit 2              # run up to two jobs at once (1 to 8)
 agent-heavy next 17              # move job 17 to the front of its lane
 agent-heavy move 17 --before 12  # place job 17 just ahead of waiting job 12 (or --after)
 agent-heavy start 17             # start job 17 now, beyond the limit
+agent-heavy pause-job 17         # stop job 17's processes until resume-job 17
 agent-heavy cancel 17
 ```
 
-The menu-bar app has the same controls: **Run next**, **Move to end**, **Start now…** and **Cancel job…** on each job, and the **Parallel job limit** at the top. See [View and manage jobs](docs/usage.md#view-and-manage-jobs).
+The menu-bar app has the same controls: **Run next**, **Move to end**, **Start now…**, **Pause job**, **Resume job** and **Cancel job…** on each job, and the **Parallel job limit** at the top. See [View and manage jobs](docs/usage.md#view-and-manage-jobs).
 
 ## Guides
 

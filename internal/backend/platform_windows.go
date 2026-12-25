@@ -165,6 +165,9 @@ func defaultConfigDirectory(string) (string, error) {
 // platformEnvironment is the allowlisted helper environment; see winsec.Environment.
 func platformEnvironment() (map[string]string, error) { return winsec.Environment() }
 
+// strictPauseState makes the daemon refuse a pause of a job that is not running and a resume of one that is not paused.
+const strictPauseState = true
+
 // Windows has no stop and continue signals; these numbers are only the names signalProcessGroup maps onto suspending and resuming the Job Object.
 const (
 	sigStop = syscall.Signal(0x13)

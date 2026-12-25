@@ -4,6 +4,7 @@ package winproc
 
 import (
 	"errors"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -34,14 +35,28 @@ type memoryCountersEx2 struct {
 	SharedCommitUsage                        uint64
 }
 
-// residentBytes is the physical memory the process holds that no other process shares: its private working set. The
-// plain working set also counts the DLL and mapped-file pages every process of a browser maps, so summing it over a
-// group counts them once per process. The working set stands in on a Windows that has no private working set.
-func (p *Process) residentBytes() (uint64, bool) {
+// privateWorkingSetKnown says this Windows reports a private working set: a running process, this one, never has none.
+// Without that check a Windows that accepts the structure and does not fill it would read every process as empty.
+var privateWorkingSetKnown = sync.OnceValue(func() bool {
+	self := &Process{windows.CurrentProcess()}
+	size, ok := self.privateWorkingSet()
+	return ok && size > 0
+})
+
+func (p *Process) privateWorkingSet() (uint64, bool) {
 	var memory memoryCountersEx2
 	memory.Size = uint32(unsafe.Sizeof(memory))
-	if r, _, _ := procGetProcessMemoryInfo.Call(uintptr(p.handle), uintptr(unsafe.Pointer(&memory)), uintptr(memory.Size)); r != 0 && memory.PrivateWorkingSetSize != 0 {
-		return uint64(memory.PrivateWorkingSetSize), true
+	r, _, _ := procGetProcessMemoryInfo.Call(uintptr(p.handle), uintptr(unsafe.Pointer(&memory)), uintptr(memory.Size))
+	return uint64(memory.PrivateWorkingSetSize), r != 0
+}
+
+// residentBytes is the physical memory the process holds that no other process shares: its private working set. The
+// plain working set also counts the DLL and mapped-file pages every process of a browser maps, so summing it over a
+// group counts them once per process. The working set stands in only on a Windows that has no private working set; a
+// process whose private pages are all trimmed away honestly reads zero.
+func (p *Process) residentBytes() (uint64, bool) {
+	if privateWorkingSetKnown() {
+		return p.privateWorkingSet()
 	}
 	var basic struct {
 		Size                                     uint32
@@ -79,7 +94,7 @@ func Apps() ([]App, error) {
 			continue
 		}
 		app := App{PID: pid, ParentPID: int(entry.ParentProcessID), Image: windows.UTF16ToString(entry.ExeFile[:])}
-		process, openErr := OpenProcess(pid, windows.PROCESS_VM_READ)
+		process, openErr := OpenProcess(pid, 0)
 		if errors.Is(openErr, ErrExited) {
 			continue
 		}
@@ -89,10 +104,8 @@ func Apps() ([]App, error) {
 				continue
 			}
 			app.Mine = owner(process, me)
-			buffer := make([]uint16, windows.MAX_PATH*4)
-			size := uint32(len(buffer))
-			if windows.QueryFullProcessImageName(process.handle, 0, &buffer[0], &size) == nil {
-				app.Image = windows.UTF16ToString(buffer[:size])
+			if path := process.image(); path != "" {
+				app.Image = path
 			}
 			if memory, ok := process.residentBytes(); ok {
 				app.MemoryBytes = memory

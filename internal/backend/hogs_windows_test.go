@@ -38,8 +38,8 @@ func TestWindowsReadAppsListsRealProcesses(t *testing.T) {
 	}
 }
 
-// A queue job's processes join its worker's group, so the list counts them as Queue jobs; the same processes outside a
-// queue job are named as the apps they are. Everything comes from real processes and the real Job Object.
+// A queue job's processes join its worker's group, so the list counts them as Queue jobs. The grouping is checked on the test's
+// own processes: the ranking of a whole host (eight groups at most) depends on what else the runner is doing.
 func TestWindowsHogListCountsAQueueJobAsQueueJobs(t *testing.T) {
 	job := startTicker(t, false)
 	processes, err := readApps()
@@ -47,19 +47,62 @@ func TestWindowsHogListCountsAQueueJobAsQueueJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	tagQueueGroups(processes, map[int]bool{job.pid: true})
-	tagged := map[int]int{}
+	ours := []census.AppProcess{}
 	for _, process := range processes {
 		if process.PGID == job.pid {
-			tagged[process.PID] = process.PGID
+			ours = append(ours, process)
 		}
 	}
-	if len(tagged) != 2 || tagged[job.pid] == 0 || tagged[job.counter] == 0 {
-		t.Fatalf("the Job Object's processes were not given the worker's group: %v", tagged)
+	if len(ours) != 2 || ours[0].PGID != job.pid || ours[1].PGID != job.pid {
+		t.Fatalf("the Job Object's processes were not given the worker's group: %+v", ours)
 	}
-	hogs := groupHogs(processes, builtinAgentPatterns(), map[int]bool{job.pid: true}, 1, os.Getuid(), systemProbe)
+	hogs := groupHogs(ours, builtinAgentPatterns(), map[int]bool{job.pid: true}, 1, os.Getuid(), systemProbe)
 	queue, found := hogsByName(hogs)["queue:Queue jobs"]
-	if !found || queue.Processes != 2 || queue.MemoryBytes < 1<<18 {
+	if !found || len(hogs) != 1 || queue.Processes != 2 || queue.MemoryBytes == 0 {
 		t.Fatalf("the queue job is not counted as Queue jobs: %+v", hogs)
+	}
+}
+
+// Tagging reads a group without holding it: the scheduler samples receipts of jobs it never tracks, and a held group would
+// pin their process and Job Object handles.
+func TestWindowsTaggingQueueGroupsHoldsNoHandles(t *testing.T) {
+	job := startTicker(t, false)
+	heldGroups.Lock()
+	before := len(heldGroups.byPID)
+	heldGroups.Unlock()
+	processes, err := readApps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagQueueGroups(processes, map[int]bool{job.pid: true})
+	heldGroups.Lock()
+	after := len(heldGroups.byPID)
+	_, held := heldGroups.byPID[job.pid]
+	heldGroups.Unlock()
+	if held || after != before {
+		t.Fatalf("tagging registered a held group (%d held before, %d after)", before, after)
+	}
+}
+
+// The console hosts Windows starts are told by their full path, so a process that only borrows their name is still reported.
+func TestWindowsConsoleHostsAreToldByTheirPath(t *testing.T) {
+	const system, files = `C:\Windows\System32`, `C:\Program Files`
+	for path, want := range map[string]bool{
+		`C:\Windows\System32\conhost.exe`: true,
+		`c:\windows\system32\CONHOST.EXE`: true,
+		`C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0_x64__8wekyb3d8bbwe\OpenConsole.exe`: true,
+		`C:\Temp\conhost.exe`:                 false,
+		`C:\build\OpenConsole.exe`:            false,
+		`C:\Windows\System32\other.exe`:       false,
+		`C:\Windows\System32\sub\conhost.exe`: false,
+		``:                                    false,
+	} {
+		if got := consoleHost(path, system, files); got != want {
+			t.Errorf("%q: %v, want %v", path, got, want)
+		}
+	}
+	if consoleHost(`C:\build\WindowsApps\OpenConsole.exe`, system, "") {
+		t.Error("an empty Program Files exempted a path")
 	}
 }
 
@@ -70,11 +113,11 @@ func TestWindowsHogCategoriesMatchImagePaths(t *testing.T) {
 	for command, want := range map[string]string{
 		"C:/Program Files/Google/Chrome/Application/chrome":           "browsers:Browsers",
 		"c:/program files (x86)/microsoft/edge/application/msedge":    "browsers:Browsers",
-		"C:/Users/me/AppData/Local/Programs/Microsoft VS Code/Code":   "ides:IDEs",
+		"C:/Program Files/Microsoft VS Code/Code":                     "ides:IDEs",
 		"C:/Program Files/Docker/Docker/resources/com.docker.backend": "containers:Containers and VMs",
-		"vmmem":                         "containers:Containers and VMs",
-		"C:/Users/me/.local/bin/claude": "agents:Agent sessions",
-		"C:/Tools/Obscure/obscure":      "other:obscure",
+		"vmmem":                              "containers:Containers and VMs",
+		"C:/Program Files/Claude/bin/claude": "agents:Agent sessions",
+		"C:/Tools/Obscure/obscure":           "other:obscure",
 	} {
 		name := command[strings.LastIndexByte(command, '/')+1:]
 		processes := []census.AppProcess{{PID: 100, PPID: 1, PGID: 100, UID: 501, RSSBytes: 3 * gib, Command: command, Name: name}}

@@ -267,3 +267,6 @@ func replaceSocket(staging, path string) error { return os.Rename(staging, path)
 
 // tagQueueGroups is a no-op here: ps and /proc already say each process's process group, which is the worker's.
 func tagQueueGroups([]census.AppProcess, map[int]bool) {}
+
+// strictPauseState is false here: SIGSTOP and SIGCONT are idempotent, so a repeated pause or resume has always been allowed.
+const strictPauseState = false

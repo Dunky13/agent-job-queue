@@ -389,7 +389,7 @@ func (api *queueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			api.log(w, r, id)
 			return
 		}
-		if r.Method == http.MethodPost && (parts[3] == "next" || parts[3] == "last" || parts[3] == "start" || parts[3] == "cancel") {
+		if r.Method == http.MethodPost && (parts[3] == "next" || parts[3] == "last" || parts[3] == "start" || parts[3] == "cancel" || parts[3] == "pause" || parts[3] == "resume") {
 			value, ok := readObject(w, r, true)
 			if !ok {
 				return
@@ -398,7 +398,11 @@ func (api *queueAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				jsonError(w, 400, "This action does not accept parameters")
 				return
 			}
-			api.mutate(w, r, []string{parts[3], strconv.FormatInt(id, 10)})
+			command := parts[3]
+			if command == "pause" || command == "resume" {
+				command += "-job" // the CLI's names, which keep the queue's own pause and resume apart
+			}
+			api.mutate(w, r, []string{command, strconv.FormatInt(id, 10)})
 			return
 		}
 		jsonError(w, 404, "Unknown queue action")

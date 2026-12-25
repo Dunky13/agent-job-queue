@@ -69,6 +69,17 @@ fn durations_cores_loads_and_the_fold_agree_with_the_shared_copy() {
             have.0
         );
     }
+    // The row's own buttons add Pause and Resume to the shared three and keep their order.
+    let shared_in_row: Vec<_> = agent_queue::rows::ROW_BUTTONS
+        .iter()
+        .filter(|b| !matches!(b.0, "pause-job" | "resume-job"))
+        .map(|b| [b.0, b.1, b.2])
+        .collect();
+    let shared_actions: Vec<_> = agent_queue::rows::ROW_ACTIONS
+        .iter()
+        .map(|a| [a.0, a.1, a.2])
+        .collect();
+    assert_eq!(shared_in_row, shared_actions);
     for top_app in copy["topApp"]
         .as_array()
         .expect("ui-copy.json has a topApp list")

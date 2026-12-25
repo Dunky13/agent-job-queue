@@ -50,8 +50,8 @@ func OpenProcess(pid int, extra uint32) (*Process, error) {
 
 func (p *Process) Close() { _ = windows.CloseHandle(p.handle) }
 
-// Image is the file name of the process's executable, or "" when it cannot be read.
-func Image(pid int) string {
+// ImagePath is the full path of the process's executable, or "" when it cannot be read.
+func ImagePath(pid int) string {
 	process, err := OpenProcess(pid, 0)
 	if err != nil {
 		return ""
@@ -61,12 +61,12 @@ func Image(pid int) string {
 }
 
 func (p *Process) image() string {
-	buffer := make([]uint16, windows.MAX_PATH)
+	buffer := make([]uint16, windows.MAX_PATH*4)
 	size := uint32(len(buffer))
 	if windows.QueryFullProcessImageName(p.handle, 0, &buffer[0], &size) != nil {
 		return ""
 	}
-	return filepath.Base(windows.UTF16ToString(buffer[:size]))
+	return windows.UTF16ToString(buffer[:size])
 }
 
 // Describe names a process for a diagnostic: pid, image file name and whether it still runs.
@@ -80,9 +80,9 @@ func Describe(pid int) string {
 	if process.Running() {
 		state = "running"
 	}
-	image := process.image()
-	if image == "" {
-		image = "unknown image"
+	image := "unknown image"
+	if path := process.image(); path != "" {
+		image = filepath.Base(path)
 	}
 	return fmt.Sprintf("%d %s %s", pid, image, state)
 }

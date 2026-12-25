@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,6 +107,9 @@ type workerGroup struct {
 	refs       int
 	base       bool
 	escalating bool
+	// suspension is the threads this daemon paused, held so a resume starts exactly those. A restarted daemon has none and
+	// resumes by bringing every suspend count in the Job Object to zero.
+	suspension *winproc.Suspension
 }
 
 var heldGroups = struct {
@@ -139,22 +141,15 @@ var errNotJoined = errors.New("the process is not in the Job Object its identity
 // slot must be kept: the same answer kill(-pgid, 0) gives on Unix while any member lives.
 var errOrphans = errors.New("Processes started by a worker whose group cannot be reopened may still run")
 
-// acquireGroup returns the group led by pgid with a reference the caller must put, opening and holding it on
-// first use. It reports ESRCH when the group is not there: no such process, or no Job Object under the name
-// the process's PID and creation time give.
-func acquireGroup(pgid int) (*workerGroup, error) {
-	heldGroups.Lock()
-	defer heldGroups.Unlock()
-	if group := heldGroups.byPID[pgid]; group != nil {
-		group.refs++
-		return group, nil
-	}
+// openGroup opens the leader and the Job Object of the group led by pgid, which the caller closes. It reports ESRCH when
+// the group is not there: no such process, or no Job Object under the name the process's PID and creation time give.
+func openGroup(pgid int) (*winproc.Process, *winproc.Job, error) {
 	process, err := winproc.OpenProcess(pgid, 0)
 	if errors.Is(err, winproc.ErrExited) {
-		return nil, syscall.ESRCH
+		return nil, nil, syscall.ESRCH
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// An exited leader that another handle pins still has a creation time, which names its group.
 	birth, err := process.Birth()
@@ -169,16 +164,32 @@ func acquireGroup(pgid int) (*workerGroup, error) {
 	if err != nil {
 		process.Close()
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
-			return nil, syscall.ESRCH
+			return nil, nil, syscall.ESRCH
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	if process.Running() {
 		if member, memberErr := process.InJob(job); memberErr != nil || !member {
 			job.Close()
 			process.Close()
-			return nil, errNotJoined
+			return nil, nil, errNotJoined
 		}
+	}
+	return process, job, nil
+}
+
+// acquireGroup returns the group led by pgid with a reference the caller must put, opening and holding it on
+// first use. It reports ESRCH when the group is not there.
+func acquireGroup(pgid int) (*workerGroup, error) {
+	heldGroups.Lock()
+	defer heldGroups.Unlock()
+	if group := heldGroups.byPID[pgid]; group != nil {
+		group.refs++
+		return group, nil
+	}
+	process, job, err := openGroup(pgid)
+	if err != nil {
+		return nil, err
 	}
 	group := &workerGroup{pgid: pgid, process: process, job: job, refs: 2, base: true}
 	heldGroups.byPID[pgid] = group
@@ -192,6 +203,9 @@ func (g *workerGroup) closeIfDone() {
 	}
 	if heldGroups.byPID[g.pgid] == g {
 		delete(heldGroups.byPID, g.pgid)
+	}
+	if g.suspension != nil {
+		g.suspension.Release()
 	}
 	g.job.Close()
 	g.process.Close()
@@ -463,10 +477,7 @@ func signalProcessGroup(pgid int, signal syscall.Signal) error {
 		return pauseGroup(group)
 	case sigCont:
 		defer group.put()
-		if _, err := group.job.ResumeAll(); err != nil {
-			return fmt.Errorf("The job was not fully resumed: %v; resume it again to start the rest", err)
-		}
-		return nil
+		return resumeGroup(group)
 	case syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT:
 		heldGroups.Lock()
 		if group.escalating {
@@ -501,6 +512,12 @@ func signalProcessGroup(pgid int, signal syscall.Signal) error {
 // error says what happened. A process that left the Job Object (an msys or Cygwin child can, issue 185) would keep
 // running while the row said Paused, so one that is found refuses the pause the same way.
 func pauseGroup(group *workerGroup) error {
+	heldGroups.Lock()
+	paused := group.suspension != nil
+	heldGroups.Unlock()
+	if paused {
+		return errors.New("The job was not paused: it is already paused")
+	}
 	suspension, err := group.job.Suspend()
 	if err != nil {
 		return fmt.Errorf("The job was not paused: %v. Anything that had been paused was resumed", err)
@@ -519,13 +536,42 @@ func pauseGroup(group *workerGroup) error {
 		}
 		return fmt.Errorf("The job was not paused: %s. Anything that had been paused was resumed", cause)
 	}
-	suspension.Release()
+	heldGroups.Lock()
+	group.suspension = suspension
+	heldGroups.Unlock()
 	return nil
 }
 
-// consoleHosts are the console window host processes Windows starts for a console process. They show as the worker's
-// children, belong to no job, and hold no work, so they are not a process that escaped.
-var consoleHosts = []string{"conhost.exe", "openconsole.exe"}
+// resumeGroup starts what pauseGroup stopped: exactly the threads it suspended while this daemon holds them, else every
+// suspended thread of the Job Object (after a daemon restart). A failure leaves the rest suspended and the row Paused,
+// so the operator can resume again, and that resume finds nothing held and finishes the job.
+func resumeGroup(group *workerGroup) error {
+	heldGroups.Lock()
+	held := group.suspension
+	group.suspension = nil
+	heldGroups.Unlock()
+	var err error
+	if held != nil {
+		err = held.Resume()
+	} else {
+		_, err = group.job.ResumeAll()
+	}
+	if err != nil {
+		return fmt.Errorf("The job was not fully resumed: %v; resume it again to start the rest", err)
+	}
+	return nil
+}
+
+// consoleHost says path is a console window host Windows starts for a console process: conhost.exe in the system
+// directory, or Windows Terminal's OpenConsole.exe in the packaged-apps directory. Such a host shows as the worker's
+// child, belongs to no job and holds no work, so it is not a process that escaped. A process of another file with the
+// same name is not exempt.
+func consoleHost(path, systemDirectory, programFiles string) bool {
+	path = strings.ToLower(filepath.ToSlash(path))
+	system := strings.ToLower(filepath.ToSlash(systemDirectory))
+	apps := strings.ToLower(filepath.ToSlash(programFiles)) + "/windowsapps/"
+	return path == system+"/conhost.exe" || programFiles != "" && strings.HasPrefix(path, apps) && strings.HasSuffix(path, "/openconsole.exe")
+}
 
 // leftJobObject describes the live descendants of the worker that its Job Object does not hold.
 func leftJobObject(group *workerGroup) ([]string, error) {
@@ -545,9 +591,10 @@ func leftJobObject(group *workerGroup) ([]string, error) {
 	for _, pid := range inside {
 		held[pid] = true
 	}
+	system, _ := windows.GetSystemDirectory()
 	outside := []string{}
 	for _, pid := range below {
-		if !held[pid] && !slices.Contains(consoleHosts, strings.ToLower(winproc.Image(pid))) {
+		if !held[pid] && !consoleHost(winproc.ImagePath(pid), system, os.Getenv("ProgramFiles")) {
 			outside = append(outside, winproc.Describe(pid))
 		}
 	}
@@ -583,12 +630,15 @@ func readApps() ([]census.AppProcess, error) {
 // that is gone or whose Job Object cannot be opened is skipped: its processes then count as the apps they are.
 func tagQueueGroups(processes []census.AppProcess, queued map[int]bool) {
 	for pgid := range queued {
-		group, err := acquireGroup(pgid)
+		// Opened and closed here, not held: the hog sample reads receipts of jobs the scheduler never samples, and a held
+		// group would pin their handles until a sweep this process does not run.
+		process, job, err := openGroup(pgid)
 		if err != nil {
 			continue
 		}
-		pids, err := group.job.PIDs()
-		group.put()
+		pids, err := job.PIDs()
+		job.Close()
+		process.Close()
 		if err != nil {
 			continue
 		}

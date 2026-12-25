@@ -106,6 +106,12 @@ struct QueueJobRow: View {
         if job.actions.start.visible {
             RowAction(title: "Start job \(job.id) now", symbol: "play", label: "Start now") { navigation.perform(.start(job), in: store) }
         }
+        if job.actions.pause.visible {
+            RowAction(title: "Pause job \(job.id)", symbol: "pause.circle", label: "Pause") { navigation.perform(.pauseJob(job), in: store) }
+        }
+        if job.actions.resume.visible {
+            RowAction(title: "Resume job \(job.id)", symbol: "play.circle", label: "Resume") { navigation.perform(.resumeJob(job), in: store) }
+        }
         if job.actions.cancel.visible {
             RowAction(title: "Cancel job \(job.id)", symbol: "xmark.circle", label: "Cancel", role: .destructive) { navigation.perform(.cancel(job), in: store) }
         }
@@ -131,6 +137,8 @@ struct QueueJobRow: View {
                 Button("Move to end", systemImage: "arrow.down.to.line") { navigation.perform(.last(job), in: store) }
             }
             if job.actions.start.visible { Button("Start now…", systemImage: "play") { navigation.perform(.start(job), in: store) } }
+            if job.actions.pause.visible { Button("Pause job", systemImage: "pause.circle") { navigation.perform(.pauseJob(job), in: store) } }
+            if job.actions.resume.visible { Button("Resume job", systemImage: "play.circle") { navigation.perform(.resumeJob(job), in: store) } }
             if job.actions.cancel.visible {
                 Button("Cancel job…", systemImage: "xmark.circle", role: .destructive) { navigation.perform(.cancel(job), in: store) }
             }

@@ -751,6 +751,14 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		if name != "Running" && name != "Paused" {
 			return nil, errors.New("Only active jobs can be paused or resumed")
 		}
+		// Windows holds the threads it paused so that a resume starts exactly those; a pause of a paused job or a resume of
+		// a running one would have nothing to match (and a resume would start threads something else suspended).
+		if strictPauseState && op == "pause-job" && name != "Running" {
+			return nil, errors.New("Only a running job can be paused")
+		}
+		if strictPauseState && op == "resume-job" && name != "Paused" {
+			return nil, errors.New("Only a paused job can be resumed")
+		}
 		// A refusal must send nothing: a stopped process with no record stays stopped.
 		if e = checkQueuePausable(j); e != nil {
 			return nil, e

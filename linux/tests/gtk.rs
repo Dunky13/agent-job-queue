@@ -345,18 +345,25 @@ fn main() {
     println!("ok: 12 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
-/// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Cancel, and Open log
-/// from Go's own action.
+/// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
+/// and Open log from Go's own action.
 fn visible_labels(job: &Job) -> Vec<String> {
     let shared = copy();
     let rows = &shared["queueRows"];
     let a = &job.actions;
-    let mut labels: Vec<String> = [&a.next, &a.start, &a.cancel]
-        .into_iter()
-        .zip(rows["actions"].as_array().unwrap())
-        .filter(|(action, _)| action.visible)
-        .map(|(_, entry)| text_of(&entry[1]))
-        .collect();
+    let shared = rows["actions"].as_array().unwrap();
+    // Pause and Resume sit between Start now and Cancel; the shared copy has no words for them, so they are the row's own.
+    let mut labels: Vec<String> = [
+        (&a.next, text_of(&shared[0][1])),
+        (&a.start, text_of(&shared[1][1])),
+        (&a.pause, "Pause".to_string()),
+        (&a.resume, "Resume".to_string()),
+        (&a.cancel, text_of(&shared[2][1])),
+    ]
+    .into_iter()
+    .filter(|(action, _)| action.visible)
+    .map(|(_, label)| label)
+    .collect();
     if a.open_log.visible {
         labels.push(text_of(&rows["openLog"][0]));
     }
@@ -907,14 +914,16 @@ fn queue_rows(shell: &Rc<Shell>) {
         menu.push(item(1));
     }
     menu.push(item(2));
-    for (visible, at) in [
-        (job.actions.next.visible, 3),
-        (job.actions.last.visible, 4),
-        (job.actions.start.visible, 5),
-        (job.actions.cancel.visible, 6),
+    for (visible, label) in [
+        (job.actions.next.visible, item(3)),
+        (job.actions.last.visible, item(4)),
+        (job.actions.start.visible, item(5)),
+        (job.actions.pause.visible, "Pause job".to_string()),
+        (job.actions.resume.visible, "Resume job".to_string()),
+        (job.actions.cancel.visible, item(6)),
     ] {
         if visible {
-            menu.push(item(at));
+            menu.push(label);
         }
     }
     assert_eq!(

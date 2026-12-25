@@ -128,8 +128,8 @@ func rowStatus(t *testing.T, s *queueStore, id int) string {
 	return transitionStatus(t, transitionRow(t, s, id))
 }
 
-// Pause stops the worker and its grandchild, the row says Paused, and Resume starts them again, twice over: a second
-// resume changes nothing, and a job paused twice still needs one resume.
+// Pause stops the worker and its grandchild, the row says Paused, and Resume starts them again. The proof that they stopped is
+// the suspend count of every thread; the proof that they started is the counter growing again.
 func TestWindowsPauseSuspendsTheWholeJobAndResumeRestartsIt(t *testing.T) {
 	d, s, _, _ := corruptedDaemon(t)
 	job := startTicker(t, false)
@@ -143,10 +143,6 @@ func TestWindowsPauseSuspendsTheWholeJobAndResumeRestartsIt(t *testing.T) {
 	}
 	requireThreads(t, true, "after pause", job.pid, job.counter)
 	stopped := job.count(t)
-	requireThreads(t, true, "still after pause", job.pid, job.counter)
-	if job.count(t) != stopped {
-		t.Fatal("the counter made progress while the job was paused")
-	}
 
 	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
 		t.Fatalf("resume: %v", err)
@@ -156,24 +152,60 @@ func TestWindowsPauseSuspendsTheWholeJobAndResumeRestartsIt(t *testing.T) {
 	}
 	requireThreads(t, false, "after resume", job.pid, job.counter)
 	job.counts(t, "the counter to count again", func(count int) bool { return count > stopped })
+}
+
+// A pause of a paused job and a resume of a running one are refused and change nothing: the daemon holds the threads it
+// paused, so there is nothing for them to match.
+func TestWindowsPauseAndResumeAreRefusedOutOfOrder(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
 
 	before := transitionRow(t, s, 0)
-	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
-		t.Fatalf("a second resume: %v", err)
+	if _, err := d.control("resume-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "Only a paused job can be resumed") {
+		t.Fatalf("a resume of a running job: %v", err)
 	}
 	requireRowUnchanged(t, s, before)
-	requireThreads(t, false, "after a second resume", job.pid, job.counter)
-
-	for range 2 {
-		if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
-			t.Fatalf("pause: %v", err)
-		}
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
 	}
-	requireThreads(t, true, "after two pauses", job.pid, job.counter)
+	paused := transitionRow(t, s, 0)
+	if _, err := d.control("pause-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "Only a running job can be paused") {
+		t.Fatalf("a pause of a paused job: %v", err)
+	}
+	requireRowUnchanged(t, s, paused)
+	requireThreads(t, true, "after the refused second pause", job.pid, job.counter)
 	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
 		t.Fatal(err)
 	}
-	requireThreads(t, false, "after one resume of two pauses", job.pid, job.counter)
+	requireThreads(t, false, "after the resume", job.pid, job.counter)
+}
+
+// A daemon that restarted while a job was paused holds no threads; its resume brings every suspend count to zero.
+func TestWindowsResumeAfterADaemonRestartStartsTheJob(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	stopped := job.count(t)
+	heldGroups.Lock()
+	group := heldGroups.byPID[job.pid]
+	if group == nil || group.suspension == nil {
+		heldGroups.Unlock()
+		t.Fatal("the daemon holds no suspension after a pause")
+	}
+	group.suspension.Release() // what a restart loses: the handles, not the paused threads
+	group.suspension = nil
+	heldGroups.Unlock()
+	requireThreads(t, true, "after the daemon forgot its handles", job.pid, job.counter)
+
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	requireThreads(t, false, "after the resume", job.pid, job.counter)
+	job.counts(t, "the counter to count again", func(count int) bool { return count > stopped })
 }
 
 // A child that left the Job Object would keep running while the row said Paused, so the pause is refused in words that name

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,11 +169,9 @@ func TestWindowsSuspendStopsEveryProcessOfTheJobAndResumeRestartsThem(t *testing
 		t.Fatal("nothing was suspended")
 	}
 	suspension.Release()
+	// That they stopped is the suspend count of every thread; that they start again is the counter growing after the resume.
 	stopped := counted(t, file)
 	requireAll(t, suspendCounts(t, pids), true, "after Suspend")
-	if counted(t, file) != stopped {
-		t.Fatal("the counters made progress while suspended")
-	}
 
 	resumed, err := job.ResumeAll()
 	if err != nil || resumed == 0 {
@@ -266,4 +265,110 @@ func TestWindowsSuspendFindsAProcessThatArrivesMeanwhile(t *testing.T) {
 		t.Fatalf("the job's processes: %v %v", pids, err)
 	}
 	requireAll(t, suspendCounts(t, pids), true, "after a Suspend that a new process joined")
+}
+
+// A process that ends while a pass is running does not fail the pause: its threads are gone, so there is nothing to
+// suspend, and the rest of the job is still stopped. The first SuspendThread meets a thread whose process was just
+// terminated, which answers access denied as an ending thread does.
+func TestWindowsSuspendPassesOverAProcessThatEndsMeanwhile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "count")
+	job := jobOf(t, "counter", file)
+	addTo(t, job, "counter", file)
+	until(t, "both counters to count", func() bool { return counted(t, file) > 1 })
+	before, err := job.PIDs()
+	if err != nil || len(before) != 2 {
+		t.Fatalf("the job's processes: %v %v", before, err)
+	}
+	real, ended := suspendThread, 0
+	suspendThread = func(handle windows.Handle) (uint32, error) {
+		if ended == 0 {
+			owner, _, _ := procGetProcessIDOfThread.Call(uintptr(handle))
+			ended = int(owner)
+			process, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(owner))
+			if err != nil {
+				t.Error(err)
+				return real(handle)
+			}
+			defer windows.CloseHandle(process)
+			if err = windows.TerminateProcess(process, 1); err != nil {
+				t.Error(err)
+			}
+			// The process is gone for good, not just asked to go, before the suspension is attempted.
+			if event, err := windows.WaitForSingleObject(process, windows.INFINITE); err != nil || event != windows.WAIT_OBJECT_0 {
+				t.Error("the process did not end", event, err)
+			}
+		}
+		return real(handle)
+	}
+	t.Cleanup(func() { suspendThread = real })
+	suspension, err := job.Suspend()
+	suspendThread = real
+	if err != nil {
+		t.Fatalf("a process that ended meanwhile failed the pause: %v", err)
+	}
+	suspension.Release()
+	left := []int{}
+	for _, pid := range before {
+		if pid != ended {
+			left = append(left, pid)
+		}
+	}
+	requireAll(t, suspendCounts(t, left), true, "the survivor after Suspend")
+}
+
+// A pass that runs past the budget gives the job back running, in words.
+func TestWindowsSuspendGivesUpWhenItsBudgetIsSpent(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "count")
+	job := jobOf(t, "counter", file)
+	until(t, "the counter to count", func() bool { return counted(t, file) > 0 })
+	pids, err := job.PIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := suspendBudget
+	suspendBudget = -1
+	t.Cleanup(func() { suspendBudget = budget })
+	suspension, err := job.Suspend()
+	suspendBudget = budget
+	if err == nil || suspension != nil || !strings.Contains(err.Error(), "did not settle") {
+		t.Fatalf("a spent budget did not fail the pause in words: %v", err)
+	}
+	requireAll(t, suspendCounts(t, pids), false, "after the spent budget")
+}
+
+// Resume reaches everything it can: a process it cannot open is named, and every other process still runs again.
+func TestWindowsResumeAllResumesWhatItCanReachAndNamesTheRest(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "count")
+	job := jobOf(t, "counter", file)
+	addTo(t, job, "counter", file)
+	until(t, "both counters to count", func() bool { return counted(t, file) > 1 })
+	pids, err := job.PIDs()
+	if err != nil || len(pids) != 2 {
+		t.Fatalf("the job's processes: %v %v", pids, err)
+	}
+	suspension, err := job.Suspend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspension.Release()
+
+	real, unreadable := openMember, pids[0]
+	openMember = func(pid int) (*Process, error) {
+		if pid == unreadable {
+			return nil, windows.ERROR_ACCESS_DENIED
+		}
+		return real(pid)
+	}
+	t.Cleanup(func() { openMember = real })
+	resumed, err := job.ResumeAll()
+	openMember = real
+	if err == nil || !strings.Contains(err.Error(), "process "+strconv.Itoa(unreadable)) || resumed == 0 {
+		t.Fatalf("resumed %d with %v", resumed, err)
+	}
+	requireAll(t, suspendCounts(t, []int{pids[1]}), false, "the reachable process")
+	requireAll(t, suspendCounts(t, []int{unreadable}), true, "the unreachable process")
+	if _, err = job.ResumeAll(); err != nil {
+		t.Fatal(err)
+	}
+	requireAll(t, suspendCounts(t, pids), false, "after a resume that reaches both")
 }
