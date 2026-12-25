@@ -44,14 +44,22 @@ const (
 	// SYNCHRONIZE lets the handle be waited on, which is how a thread that has exited is told from one that refuses.
 	threadAccess = windows.THREAD_SUSPEND_RESUME | windows.THREAD_QUERY_LIMITED_INFORMATION | windows.SYNCHRONIZE
 	stillActive  = 259
-	// terminatingGrace is how long a thread that SuspendThread or ResumeThread refused with access denied, which is what a
-	// thread that is ending answers, has to be signalled as exited before the refusal counts as real.
-	terminatingGrace = 100
+	// gracePerOperation is the most one Suspend, one rollback, one Resume or one ResumeAll waits in all for threads that
+	// answered access denied, which is what a thread that is still ending answers, to be signalled as exited before the
+	// refusal counts as real. The wait is shared by the operation, not given to each thread.
+	gracePerOperation = 250 * time.Millisecond
 )
 
-// suspendBudget bounds a whole Suspend, so a job that keeps starting threads is given up on well inside the 15 seconds
-// the CLI allows the daemon for one control request and the 25 the Windows app allows the CLI. A variable for a test.
+// suspendBudget bounds a whole Suspend, checked after every thread it suspends and before every pass after the first, so a
+// job that keeps starting threads is given up on well inside the 15 seconds the CLI allows the daemon for one control
+// request and the 25 the Windows app allows the CLI. The rollback that follows waits at most gracePerOperation more, and
+// the pass itself at most gracePerOperation. A variable for a test.
 var suspendBudget = 10 * time.Second
+
+// patience is the waiting one operation may still spend on threads that are ending.
+type patience struct{ left time.Duration }
+
+func newPatience() *patience { return &patience{gracePerOperation} }
 
 type suspendedThread struct {
 	handle   windows.Handle
@@ -61,8 +69,10 @@ type suspendedThread struct {
 // Suspension is the threads one Suspend call stopped. Resume starts exactly those, so a thread that something else had
 // suspended before stays suspended.
 type Suspension struct {
-	threads []suspendedThread
-	seen    map[uint32]bool
+	threads  []suspendedThread
+	seen     map[uint32]bool
+	patience *patience
+	deadline time.Time
 }
 
 // Threads is how many threads the suspension holds.
@@ -80,8 +90,10 @@ func (s *Suspension) Release() {
 // thread that could not be resumed is named in the error and stays suspended.
 func (s *Suspension) Resume() error {
 	var failed []string
+	// Its own wait, so a pause resumed much later is not short of the time its Suspend used.
+	wait := newPatience()
 	for _, thread := range s.threads {
-		if _, err := windows.ResumeThread(thread.handle); err != nil && !threadGone(thread.handle, err) {
+		if _, err := windows.ResumeThread(thread.handle); err != nil && !wait.threadGone(thread.handle, err) {
 			failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", thread.tid, thread.pid, err))
 		}
 		_ = windows.CloseHandle(thread.handle)
@@ -94,17 +106,20 @@ func (s *Suspension) Resume() error {
 }
 
 // threadGone says the thread has ended: its exit code is set, or its handle is signalled. A thread that is still ending
-// answers access denied before it is signalled, so for that error the signal is waited for, briefly.
-func threadGone(handle windows.Handle, cause error) bool {
+// answers access denied before it is signalled, so for that error the signal is waited for, out of what is left of the
+// operation's patience.
+func (p *patience) threadGone(handle windows.Handle, cause error) bool {
 	var code uint32
 	if r, _, _ := procGetExitCodeThread.Call(uintptr(handle), uintptr(unsafe.Pointer(&code))); r != 0 && code != stillActive {
 		return true
 	}
-	wait := uint32(0)
+	wait := time.Duration(0)
 	if errors.Is(cause, windows.ERROR_ACCESS_DENIED) {
-		wait = terminatingGrace
+		wait = p.left
 	}
-	event, err := windows.WaitForSingleObject(handle, wait)
+	start := time.Now()
+	event, err := windows.WaitForSingleObject(handle, uint32(wait.Milliseconds()))
+	p.left = max(0, p.left-time.Since(start))
 	return err == nil && event == windows.WAIT_OBJECT_0
 }
 
@@ -198,7 +213,7 @@ func (j *Job) suspendPass(s *Suspension) (int, error) {
 	added := 0
 	failures, err := eachThread(pinned, s.seen, func(handle windows.Handle, pid, tid uint32) error {
 		if _, callErr := suspendThread(handle); callErr != nil {
-			gone := threadGone(handle, callErr)
+			gone := s.patience.threadGone(handle, callErr)
 			_ = windows.CloseHandle(handle)
 			if gone {
 				return nil
@@ -208,6 +223,9 @@ func (j *Job) suspendPass(s *Suspension) (int, error) {
 		s.threads = append(s.threads, suspendedThread{handle, pid, tid})
 		s.seen[tid] = true
 		added++
+		if time.Now().After(s.deadline) {
+			return fmt.Errorf("the job did not settle within %v", suspendBudget)
+		}
 		return nil
 	})
 	if err != nil {
@@ -224,17 +242,19 @@ func (j *Job) suspendPass(s *Suspension) (int, error) {
 // that does not settle within suspendBudget resumes everything this call suspended before it returns the error. A held
 // Suspension keeps its thread handles, so a thread id it holds cannot name another thread.
 func (j *Job) Suspend() (*Suspension, error) {
-	s := &Suspension{seen: map[uint32]bool{}}
+	s := &Suspension{seen: map[uint32]bool{}, patience: newPatience(), deadline: time.Now().Add(suspendBudget)}
 	fail := func(cause error) (*Suspension, error) {
 		if err := s.Resume(); err != nil {
 			return nil, fmt.Errorf("%w; and %v", cause, err)
 		}
 		return nil, cause
 	}
-	deadline := time.Now().Add(suspendBudget)
 	for pass, clean := 0, 0; clean < suspendCleanPasses; pass++ {
 		if pass == maxSuspendPasses {
 			return fail(fmt.Errorf("the job kept starting threads through %d passes", maxSuspendPasses))
+		}
+		if pass > 0 && time.Now().After(s.deadline) {
+			return fail(fmt.Errorf("the job did not settle within %v", suspendBudget))
 		}
 		added, err := j.suspendPass(s)
 		if err != nil {
@@ -242,11 +262,8 @@ func (j *Job) Suspend() (*Suspension, error) {
 		}
 		if added == 0 {
 			clean++
-			continue
-		}
-		clean = 0
-		if time.Now().After(deadline) {
-			return fail(fmt.Errorf("the job did not settle within %v", suspendBudget))
+		} else {
+			clean = 0
 		}
 	}
 	return s, nil
@@ -264,6 +281,7 @@ func (j *Job) ResumeAll() (int, error) {
 	defer closeAll(pinned)
 	resumed := 0
 	failed := unreadable
+	wait := newPatience()
 	failures, err := eachThread(pinned, nil, func(handle windows.Handle, pid, tid uint32) error {
 		defer windows.CloseHandle(handle)
 		started := false
@@ -271,7 +289,7 @@ func (j *Job) ResumeAll() (int, error) {
 		for range 128 {
 			previous, err := windows.ResumeThread(handle)
 			if err != nil {
-				if !threadGone(handle, err) {
+				if !wait.threadGone(handle, err) {
 					failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", tid, pid, err))
 				}
 				break

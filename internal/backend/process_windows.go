@@ -592,9 +592,10 @@ func leftJobObject(group *workerGroup) ([]string, error) {
 		held[pid] = true
 	}
 	system, _ := windows.GetSystemDirectory()
+	programFiles, _ := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	outside := []string{}
 	for _, pid := range below {
-		if !held[pid] && !consoleHost(winproc.ImagePath(pid), system, os.Getenv("ProgramFiles")) {
+		if !held[pid] && !consoleHost(winproc.ImagePath(pid), system, programFiles) {
 			outside = append(outside, winproc.Describe(pid))
 		}
 	}

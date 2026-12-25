@@ -11,7 +11,7 @@ public static class RowWords
     public const string RunNext = "Run next", StartNow = "Start now", Cancel = "Cancel", OpenLog = "Open log";
     public const string ShowDetails = "Show details", OpenLearning = "Open learned workload", MoveToEnd = "Move to end";
     public const string StartNowMenu = "Start now…", CancelMenu = "Cancel job…";
-    // Pause and Resume are the Windows app's own words: the Mac and Linux rows do not offer them (the shared record has none).
+    // Pause and Resume, as the shared record's queueRows.jobState words them (the Mac's, which the other shells follow).
     public const string Pause = "Pause", Resume = "Resume", PauseMenu = "Pause job", ResumeMenu = "Resume job";
     public const string Snippet = "agent-heavy run -- <command>", CopyCommand = "Copy command";
 

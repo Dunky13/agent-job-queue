@@ -356,8 +356,8 @@ fn visible_labels(job: &Job) -> Vec<String> {
     let mut labels: Vec<String> = [
         (&a.next, text_of(&shared[0][1])),
         (&a.start, text_of(&shared[1][1])),
-        (&a.pause, "Pause".to_string()),
-        (&a.resume, "Resume".to_string()),
+        (&a.pause, text_of(&rows["jobState"][0][1])),
+        (&a.resume, text_of(&rows["jobState"][1][1])),
         (&a.cancel, text_of(&shared[2][1])),
     ]
     .into_iter()
@@ -448,6 +448,55 @@ fn queue_changes(shell: &Rc<Shell>) {
             .position(|j| j["list"] == list)
             .unwrap()
     };
+
+    // A running job is paused: Go swaps Pause for Resume, and the row, its Resume button and its menu follow Go's words.
+    let mut paused = fresh();
+    let at = paused["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|j| j["list"] == "running" && j["kind"] != "lease")
+        .unwrap();
+    assert_eq!(
+        paused["jobs"][at]["actions"]["pause"]["visible"], true,
+        "the fixture's running job offers Pause"
+    );
+    let id = paused["jobs"][at]["id"].as_i64().unwrap();
+    paused["jobs"][at]["state"] = "paused".into();
+    paused["jobs"][at]["icon"] = "paused".into();
+    paused["jobs"][at]["statusWord"] = "Paused".into();
+    paused["jobs"][at]["tone"] = "caution".into();
+    paused["jobs"][at]["actions"]["pause"] = serde_json::json!({"visible": false, "enabled": false, "reason": "Only a running command can be paused."});
+    paused["jobs"][at]["actions"]["resume"] = serde_json::json!({"visible": true, "enabled": true});
+    render_and_check(shell, &paused, "a paused job");
+    let shared = copy();
+    let state = &shared["queueRows"]["jobState"];
+    let labels = shell
+        .row_report()
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap()
+        .buttons;
+    assert!(
+        labels.contains(&text_of(&state[1][1])) && !labels.contains(&text_of(&state[0][1])),
+        "a paused job shows Resume and not Pause: {labels:?}"
+    );
+    let menu = shell.menu_labels(id);
+    assert!(
+        menu.contains(&text_of(&state[1][3])) && !menu.contains(&text_of(&state[0][3])),
+        "its menu lists Resume job and not Pause job: {menu:?}"
+    );
+    let sent = shell.actions_sent();
+    shell.menu_action("resume", id);
+    assert_eq!(
+        shell.actions_sent(),
+        sent + 1,
+        "Resume, which Go allows, is sent"
+    );
+    while shell.actions_locked() {
+        glib::MainContext::default().iteration(true);
+    }
+    render_and_check(shell, &fresh(), "the fixture after the resume");
 
     // A waiting job starts: it moves to Running, and a second render of the same reading changes nothing.
     let mut started = fresh();
@@ -908,6 +957,7 @@ fn queue_rows(shell: &Rc<Shell>) {
         .unwrap();
     let words_of = copy();
     let items = words_of["queueRows"]["menu"].as_array().unwrap();
+    let items_state = &words_of["queueRows"]["jobState"];
     let item = |n: usize| text_of(&items[n]);
     let mut menu = vec![item(0)];
     if job.resources.as_ref().is_some_and(|r| r.learning.is_some()) {
@@ -918,8 +968,8 @@ fn queue_rows(shell: &Rc<Shell>) {
         (job.actions.next.visible, item(3)),
         (job.actions.last.visible, item(4)),
         (job.actions.start.visible, item(5)),
-        (job.actions.pause.visible, "Pause job".to_string()),
-        (job.actions.resume.visible, "Resume job".to_string()),
+        (job.actions.pause.visible, text_of(&items_state[0][3])),
+        (job.actions.resume.visible, text_of(&items_state[1][3])),
         (job.actions.cancel.visible, item(6)),
     ] {
         if visible {

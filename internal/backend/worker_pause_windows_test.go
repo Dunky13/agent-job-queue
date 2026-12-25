@@ -84,9 +84,9 @@ func (j tickerJob) counts(t *testing.T, what string, condition func(int) bool) {
 	}
 }
 
-// requireThreads reads every thread of the processes by its suspend count, which it does by suspending the thread once more
-// and resuming it, and requires them all suspended or all running.
-func requireThreads(t *testing.T, suspended bool, when string, pids ...int) {
+// threadCounts reads each thread of the processes by the suspend count it had, which it does by suspending the thread once
+// more and resuming it, so the thread ends as it began. The key is the thread's id.
+func threadCounts(t *testing.T, pids ...int) map[uint32]uint32 {
 	t.Helper()
 	wanted := map[uint32]bool{}
 	for _, pid := range pids {
@@ -98,7 +98,7 @@ func requireThreads(t *testing.T, suspended bool, when string, pids ...int) {
 	}
 	defer windows.CloseHandle(snapshot)
 	suspend := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread")
-	seen := 0
+	counts := map[uint32]uint32{}
 	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
 	for err = windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
 		if !wanted[entry.OwnerProcessID] {
@@ -111,15 +111,24 @@ func requireThreads(t *testing.T, suspended bool, when string, pids ...int) {
 		previous, _, _ := suspend.Call(uintptr(handle))
 		if uint32(previous) != ^uint32(0) {
 			_, _ = windows.ResumeThread(handle)
-			seen++
-			if (previous > 0) != suspended {
-				t.Fatalf("%s: thread %d of process %d has suspend count %d, want suspended=%v", when, entry.ThreadID, entry.OwnerProcessID, previous, suspended)
-			}
+			counts[entry.ThreadID] = uint32(previous)
 		}
 		_ = windows.CloseHandle(handle)
 	}
-	if seen == 0 {
+	return counts
+}
+
+// requireThreads requires every thread of the processes suspended, or every one running.
+func requireThreads(t *testing.T, suspended bool, when string, pids ...int) {
+	t.Helper()
+	counts := threadCounts(t, pids...)
+	if len(counts) == 0 {
 		t.Fatalf("%s: found no threads of %v", when, pids)
+	}
+	for tid, count := range counts {
+		if (count > 0) != suspended {
+			t.Fatalf("%s: thread %d has suspend count %d, want suspended=%v", when, tid, count, suspended)
+		}
 	}
 }
 
@@ -241,22 +250,122 @@ func TestWindowsPauseOfAStaleRowSuspendsNothing(t *testing.T) {
 	requireThreads(t, false, "after the stale pause", job.pid, job.counter)
 }
 
-// A paused job can still be killed: terminating the Job Object ends threads that are suspended.
-func TestWindowsAPausedJobCanBeKilled(t *testing.T) {
+// A paused job can still be killed: terminating the Job Object ends threads that are suspended. Once the job is gone the
+// daemon's sweep lets go of the group, and with it the thread handles the pause held.
+func TestWindowsAPausedJobCanBeKilledAndItsHeldThreadsAreReleased(t *testing.T) {
 	d, s, _, _ := corruptedDaemon(t)
 	job := startTicker(t, false)
 	runningWithWorker(t, s, 0, job.worker)
 	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
 		t.Fatal(err)
 	}
+	heldGroups.Lock()
+	held := heldGroups.byPID[job.pid].suspension
+	heldGroups.Unlock()
+	if held == nil || held.Threads() == 0 {
+		t.Fatal("the pause holds no threads")
+	}
 	if err := d.signal(transitionRow(t, s, 0), syscall.SIGKILL); err != nil {
 		t.Fatalf("kill: %v", err)
 	}
 	deadline := time.Now().Add(30 * time.Second)
-	for pidRunning(job.counter) {
+	for {
+		sweepWorkerGroups()
+		heldGroups.Lock()
+		_, still := heldGroups.byPID[job.pid]
+		heldGroups.Unlock()
+		if !still {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("the paused job's counter is still running after a kill")
+			t.Fatal("the daemon still holds the group of a job that was killed")
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if pidRunning(job.counter) || held.Threads() != 0 {
+		t.Fatalf("the killed job's counter runs (%v) or its held threads were not released (%d)", pidRunning(job.counter), held.Threads())
+	}
+}
+
+// A pause that cannot be recorded leaves the job running: the row still says Running, so a stopped job would be one the
+// operator can neither pause again (it would say already paused) nor resume (the row is not Paused).
+func TestWindowsPauseIsUndoneWhenTheRowCannotBeWritten(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	before := transitionRow(t, s, 0)
+	if _, err := s.db.Exec(`CREATE TRIGGER refuse_writes BEFORE UPDATE ON queue_jobs BEGIN SELECT RAISE(ABORT, 'the store refused the write'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.control("pause-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "the store refused the write") {
+		t.Fatalf("a refused write was not reported: %v", err)
+	}
+	if _, err := s.db.Exec(`DROP TRIGGER refuse_writes`); err != nil {
+		t.Fatal(err)
+	}
+	requireRowUnchanged(t, s, before)
+	requireThreads(t, false, "after the pause that could not be recorded", job.pid, job.counter)
+	heldGroups.Lock()
+	holds := heldGroups.byPID[job.pid].suspension != nil
+	heldGroups.Unlock()
+	if holds {
+		t.Fatal("the daemon still holds the pause it undid")
+	}
+	// The job can be paused and resumed as if nothing had happened.
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatalf("a pause after the undone one: %v", err)
+	}
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	requireThreads(t, false, "after the resume", job.pid, job.counter)
+}
+
+// A resume starts what the pause stopped and nothing else: a thread that something else had suspended stays suspended, and
+// the daemon lets go of its handles once the pause is undone.
+func TestWindowsResumeStartsOnlyWhatThePauseStopped(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	var other uint32
+	for tid := range threadCounts(t, job.counter) {
+		other = max(other, tid)
+	}
+	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspend := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread")
+	if previous, _, _ := suspend.Call(uintptr(handle)); uint32(previous) == ^uint32(0) {
+		t.Fatal("cannot suspend the thread the test holds")
+	}
+	t.Cleanup(func() {
+		_, _ = windows.ResumeThread(handle)
+		_ = windows.CloseHandle(handle)
+	})
+
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	if got := threadCounts(t, job.counter)[other]; got != 2 {
+		t.Fatalf("the thread has suspend count %d after the pause, want 2", got)
+	}
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	for tid, count := range threadCounts(t, job.pid, job.counter) {
+		want := uint32(0)
+		if tid == other {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("thread %d has suspend count %d after the resume, want %d (the test's own suspension is thread %d)", tid, count, want, other)
+		}
+	}
+	heldGroups.Lock()
+	holds := heldGroups.byPID[job.pid].suspension != nil
+	heldGroups.Unlock()
+	if holds {
+		t.Fatal("the daemon still holds a pause it has resumed")
 	}
 }

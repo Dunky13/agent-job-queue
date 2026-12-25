@@ -49,12 +49,21 @@ func TestWindowsHogListCountsAQueueJobAsQueueJobs(t *testing.T) {
 	tagQueueGroups(processes, map[int]bool{job.pid: true})
 	ours := []census.AppProcess{}
 	for _, process := range processes {
-		if process.PGID == job.pid {
+		if process.PID == job.pid || process.PID == job.counter {
+			if process.PGID != job.pid {
+				t.Fatalf("process %d has group %d, not its worker's %d", process.PID, process.PGID, job.pid)
+			}
 			ours = append(ours, process)
 		}
 	}
-	if len(ours) != 2 || ours[0].PGID != job.pid || ours[1].PGID != job.pid {
-		t.Fatalf("the Job Object's processes were not given the worker's group: %+v", ours)
+	if len(ours) != 2 {
+		t.Fatalf("the worker and its counter are not both listed: %+v", ours)
+	}
+	// Nothing else is in the worker's group: the tagging reached the Job Object's processes and no others.
+	for _, process := range processes {
+		if process.PGID == job.pid && process.PID != job.pid && process.PID != job.counter {
+			t.Fatalf("process %d was given a worker's group it does not belong to", process.PID)
+		}
 	}
 	hogs := groupHogs(ours, builtinAgentPatterns(), map[int]bool{job.pid: true}, 1, os.Getuid(), systemProbe)
 	queue, found := hogsByName(hogs)["queue:Queue jobs"]
@@ -64,23 +73,42 @@ func TestWindowsHogListCountsAQueueJobAsQueueJobs(t *testing.T) {
 }
 
 // Tagging reads a group without holding it: the scheduler samples receipts of jobs it never tracks, and a held group would
-// pin their process and Job Object handles.
+// pin their process and Job Object handles. Starting the ticker registered its group (the setup asks for its members), so the
+// test lets go of that first; a tagging that used acquireGroup would then put it back, and a group that was already held
+// would gain a reference it never put.
 func TestWindowsTaggingQueueGroupsHoldsNoHandles(t *testing.T) {
 	job := startTicker(t, false)
-	heldGroups.Lock()
-	before := len(heldGroups.byPID)
-	heldGroups.Unlock()
+	forgetGroup(job.pid)
+	registered := func() (refs int, held bool) {
+		heldGroups.Lock()
+		defer heldGroups.Unlock()
+		group := heldGroups.byPID[job.pid]
+		if group == nil {
+			return 0, false
+		}
+		return group.refs, true
+	}
+	if _, held := registered(); held {
+		t.Fatal("the group is still held after it was forgotten: the test has nothing to start from")
+	}
 	processes, err := readApps()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tagQueueGroups(processes, map[int]bool{job.pid: true})
-	heldGroups.Lock()
-	after := len(heldGroups.byPID)
-	_, held := heldGroups.byPID[job.pid]
-	heldGroups.Unlock()
-	if held || after != before {
-		t.Fatalf("tagging registered a held group (%d held before, %d after)", before, after)
+	if refs, held := registered(); held {
+		t.Fatalf("tagging registered a held group (%d references)", refs)
+	}
+
+	group, err := acquireGroup(job.pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer group.put()
+	before, _ := registered()
+	tagQueueGroups(processes, map[int]bool{job.pid: true})
+	if after, _ := registered(); after != before {
+		t.Fatalf("tagging changed the references of a held group from %d to %d", before, after)
 	}
 }
 

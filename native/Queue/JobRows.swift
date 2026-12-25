@@ -7,6 +7,9 @@ extension QueueJob {
     var runsOverEstimate: Bool { elapsedTone != .neutral }
     /// Whether the row offers Open log: Go shows the action for a finished job that kept a log.
     var showsOpenLogButton: Bool { actions.openLog.visible }
+    /// Whether the row offers Pause (a running command) or Resume (a paused one): Go shows exactly one of them.
+    var showsPauseButton: Bool { actions.pause.visible }
+    var showsResumeButton: Bool { actions.resume.visible }
 }
 
 /// What one job row says, shared by the main window and the menu bar panel: its state, name,
@@ -106,10 +109,10 @@ struct QueueJobRow: View {
         if job.actions.start.visible {
             RowAction(title: "Start job \(job.id) now", symbol: "play", label: "Start now") { navigation.perform(.start(job), in: store) }
         }
-        if job.actions.pause.visible {
+        if job.showsPauseButton {
             RowAction(title: "Pause job \(job.id)", symbol: "pause.circle", label: "Pause") { navigation.perform(.pauseJob(job), in: store) }
         }
-        if job.actions.resume.visible {
+        if job.showsResumeButton {
             RowAction(title: "Resume job \(job.id)", symbol: "play.circle", label: "Resume") { navigation.perform(.resumeJob(job), in: store) }
         }
         if job.actions.cancel.visible {
@@ -137,8 +140,8 @@ struct QueueJobRow: View {
                 Button("Move to end", systemImage: "arrow.down.to.line") { navigation.perform(.last(job), in: store) }
             }
             if job.actions.start.visible { Button("Start now…", systemImage: "play") { navigation.perform(.start(job), in: store) } }
-            if job.actions.pause.visible { Button("Pause job", systemImage: "pause.circle") { navigation.perform(.pauseJob(job), in: store) } }
-            if job.actions.resume.visible { Button("Resume job", systemImage: "play.circle") { navigation.perform(.resumeJob(job), in: store) } }
+            if job.showsPauseButton { Button("Pause job", systemImage: "pause.circle") { navigation.perform(.pauseJob(job), in: store) } }
+            if job.showsResumeButton { Button("Resume job", systemImage: "play.circle") { navigation.perform(.resumeJob(job), in: store) } }
             if job.actions.cancel.visible {
                 Button("Cancel job…", systemImage: "xmark.circle", role: .destructive) { navigation.perform(.cancel(job), in: store) }
             }

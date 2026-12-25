@@ -80,6 +80,28 @@ fn durations_cores_loads_and_the_fold_agree_with_the_shared_copy() {
         .map(|a| [a.0, a.1, a.2])
         .collect();
     assert_eq!(shared_in_row, shared_actions);
+    // Pause and Resume are the record's `jobState` words: command, label, accessible label and menu item.
+    let job_state = rows["jobState"].as_array().unwrap();
+    assert_eq!(job_state.len(), 2);
+    for (entry, menu) in job_state.iter().zip([
+        agent_queue::rows::PAUSE_MENU,
+        agent_queue::rows::RESUME_MENU,
+    ]) {
+        let words: Vec<&str> = entry
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|word| word.as_str().unwrap())
+            .collect();
+        let button = agent_queue::rows::ROW_BUTTONS
+            .iter()
+            .find(|b| b.0 == words[0])
+            .unwrap_or_else(|| panic!("no row button for {}", words[0]));
+        assert_eq!(
+            [button.0, button.1, button.2, menu],
+            [words[0], words[1], words[2], words[3]]
+        );
+    }
     for top_app in copy["topApp"]
         .as_array()
         .expect("ui-copy.json has a topApp list")

@@ -41,6 +41,28 @@ public class ContractTests
     }
 
     [Fact]
+    public void APausedJobOffersResumeAndNotPause()
+    {
+        var json = WithQueueEdit(root =>
+        {
+            var job = root["jobs"]![0]!.AsObject();
+            job["state"] = "paused";
+            job["icon"] = "paused";
+            job["statusWord"] = "Paused";
+            job["tone"] = "caution";
+            job["statusInLine"] = true;
+            var actions = job["actions"]!.AsObject();
+            actions["pause"] = System.Text.Json.Nodes.JsonNode.Parse("""{"enabled":false,"reason":"Only a running command can be paused.","visible":false}""");
+            actions["resume"] = System.Text.Json.Nodes.JsonNode.Parse("""{"enabled":true,"visible":true}""");
+        });
+        var paused = StrictJson.Parse<Snapshot>(json, "status").Jobs[0];
+        Assert.True(paused.Actions.Resume.Visible && paused.Actions.Resume.Enabled);
+        Assert.False(paused.Actions.Pause.Visible);
+        Assert.Equal("Only a running command can be paused.", paused.Actions.Pause.Reason);
+        Assert.Equal(JobIcon.Paused, paused.Icon);
+    }
+
+    [Fact]
     public void TheScreenshotFixtureParses()
     {
         var snapshot = StrictJson.Parse<Snapshot>(File.ReadAllText(Path.Combine(Repository.Root, "docs", "screenshots", "native-fixture.json")), "screenshot fixture");

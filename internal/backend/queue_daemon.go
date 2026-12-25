@@ -769,6 +769,13 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		}
 		if e = d.signal(j, sig); e == nil {
 			e = d.store.setPaused(j, op == "pause-job")
+			if e != nil && strictPauseState && op == "pause-job" {
+				// The row still says Running, so the job must not stay stopped: a held pause would otherwise block the next
+				// pause ("already paused") and the resume (the row is not Paused).
+				if undo := d.signal(j, sigCont); undo != nil {
+					e = fmt.Errorf("%w; and the job could not be resumed: %v", e, undo)
+				}
+			}
 		}
 	default:
 		return nil, errors.New("Unknown queue operation")

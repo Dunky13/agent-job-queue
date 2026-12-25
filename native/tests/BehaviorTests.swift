@@ -703,4 +703,20 @@ func checkRowRulesAreGos(_ check: (Bool, String) throws -> Void) throws {
     withLog.actions = JobActions(cancel: finished.actions.cancel, last: finished.actions.last, next: finished.actions.next,
                                  openLog: .fixture(true), pause: finished.actions.pause, resume: finished.actions.resume, start: finished.actions.start)
     try check(withLog.showsOpenLogButton, "An allowed Open log shows the button")
+    // Pause and Resume follow Go the same way: a running job shows Pause, a paused one Resume, and the action sends Go's command.
+    var paused = plain
+    paused.actions = JobActions(cancel: plain.actions.cancel, last: plain.actions.last, next: plain.actions.next, openLog: plain.actions.openLog,
+                                pause: .fixture(false), resume: .fixture(true), start: plain.actions.start)
+    try check(plain.showsPauseButton == plain.actions.pause.visible && plain.showsPauseButton && !plain.showsResumeButton,
+              "A running job shows Pause, as Go says, and not Resume")
+    try check(paused.showsResumeButton && !paused.showsPauseButton, "A paused job shows Resume and not Pause")
+    try check(!finished.showsPauseButton && !finished.showsResumeButton && !lease.showsPauseButton && !lease.showsResumeButton,
+              "A finished job and a lease offer neither")
+    try check(QueueAction.pauseJob(plain).isAllowed(in: snapshot) == plain.actions.pause.enabled
+              && QueueAction.resumeJob(paused).isAllowed(in: snapshot) && !QueueAction.resumeJob(plain).isAllowed(in: snapshot),
+              "Pause and Resume are allowed exactly when Go's action is enabled")
+    try check(QueueAction.pauseJob(plain).command == .jobAction("pause-job", id: plain.id)
+              && QueueAction.resumeJob(paused).command == .jobAction("resume-job", id: paused.id),
+              "Pause and Resume send the controller's pause-job and resume-job")
+    try check(QueueAction.pauseJob(plain).confirmation == nil && QueueAction.resumeJob(paused).confirmation == nil, "Neither asks for confirmation")
 }

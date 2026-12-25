@@ -40,6 +40,9 @@ pub const ROW_BUTTONS: [(&str, &str, &str, &str); 5] = [
     ),
     ("cancel", "Cancel", "Cancel job {}", "window-close-symbolic"),
 ];
+/// The menu's words for Pause and Resume, as the shared copy's `queueRows.jobState` words them.
+pub const PAUSE_MENU: &str = "Pause job";
+pub const RESUME_MENU: &str = "Resume job";
 const OPEN_LOG_ICON: &str = "document-open-symbolic";
 const OPEN_LOG_LABEL: &str = "Open log";
 

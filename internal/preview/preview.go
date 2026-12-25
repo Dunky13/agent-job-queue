@@ -162,6 +162,14 @@ func (q *fakeQueue) run(_ context.Context, arguments []string, input []byte) (ma
 			job.CanReorder = false
 			job.StartedAt = new("2026-01-01T10:02:00+00:00")
 			message = policy.Started(id)
+		case "pause-job":
+			job.State = "paused"
+			job.Phase = "Paused"
+			message = policy.JobPaused(id)
+		case "resume-job":
+			job.State = "running"
+			job.Phase = "Running"
+			message = policy.JobResumed(id)
 		case "cancel":
 			job.State = "cancelled"
 			job.Phase = "Cancelled"

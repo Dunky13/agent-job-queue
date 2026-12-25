@@ -11,7 +11,7 @@ use crate::desktop::{self, Request};
 use crate::detail::{Detail, Hooks};
 use crate::model::{Job, List, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
-use crate::rows::{Confirmation, JobRow, ROW_BUTTONS};
+use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::style;
 use crate::words::{self, Clock};
 use adw::prelude::*;
@@ -1813,8 +1813,8 @@ fn job_menu(job: &Job) -> gio::Menu {
         (job.actions.next.visible, "Run next", "job.next"),
         (job.actions.last.visible, "Move to end", "job.last"),
         (job.actions.start.visible, "Start now…", "job.start"),
-        (job.actions.pause.visible, "Pause job", "job.pause"),
-        (job.actions.resume.visible, "Resume job", "job.resume"),
+        (job.actions.pause.visible, PAUSE_MENU, "job.pause"),
+        (job.actions.resume.visible, RESUME_MENU, "job.resume"),
         (job.actions.cancel.visible, "Cancel job…", "job.cancel"),
     ] {
         if visible {

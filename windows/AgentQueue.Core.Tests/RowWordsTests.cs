@@ -42,6 +42,17 @@ public class RowWordsTests
             Assert.Equal(Fill(actions[i][2].GetString()!, 7), names[i](7));
         }
         Assert.Equal(3, actions.Count);
+        // Pause and Resume: command, row label, the button's accessible name and the menu item.
+        var jobState = rows.GetProperty("jobState").EnumerateArray().ToList();
+        Assert.Equal(2, jobState.Count);
+        string?[][] expected = [["pause-job", RowWords.Pause, RowWords.PauseName(7), RowWords.PauseMenu], ["resume-job", RowWords.Resume, RowWords.ResumeName(7), RowWords.ResumeMenu]];
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal(expected[i][0], jobState[i][0].GetString());
+            Assert.Equal(expected[i][1], jobState[i][1].GetString());
+            Assert.Equal(expected[i][2], Fill(jobState[i][2].GetString()!, 7));
+            Assert.Equal(expected[i][3], jobState[i][3].GetString());
+        }
         Assert.Equal(RowWords.OpenLog, rows.GetProperty("openLog")[0].GetString());
         Assert.Equal(Fill(rows.GetProperty("openLog")[1].GetString()!, 7), RowWords.OpenLogName(7));
         Assert.Equal(Fill(rows.GetProperty("rowHelp").GetString()!, 7), RowWords.RowHelp(7));
