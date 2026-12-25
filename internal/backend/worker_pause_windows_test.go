@@ -265,9 +265,28 @@ func TestWindowsAPausedJobCanBeKilledAndItsHeldThreadsAreReleased(t *testing.T) 
 	if held == nil || held.Threads() == 0 {
 		t.Fatal("the pause holds no threads")
 	}
+	// Handles to the job's processes, opened before the kill: terminating a Job Object is asynchronous, and a handle is what
+	// says a process has ended.
+	pids := []int{job.pid, job.counter}
+	ended := []windows.Handle{}
+	for _, pid := range pids {
+		handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(handle)
+		ended = append(ended, handle)
+	}
 	if err := d.signal(transitionRow(t, s, 0), syscall.SIGKILL); err != nil {
 		t.Fatalf("kill: %v", err)
 	}
+	for i, handle := range ended {
+		if event, err := windows.WaitForSingleObject(handle, 30000); err != nil || event != windows.WAIT_OBJECT_0 {
+			t.Fatalf("process %d of the killed job did not end: %d %v", pids[i], event, err)
+		}
+	}
+	// The daemon lets go of a group when the Job Object lists no process and the leader is gone (see settled); the test
+	// makes no claim about the order in which a process leaves that list and has its handle signalled.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		sweepWorkerGroups()
@@ -282,8 +301,8 @@ func TestWindowsAPausedJobCanBeKilledAndItsHeldThreadsAreReleased(t *testing.T) 
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if pidRunning(job.counter) || held.Threads() != 0 {
-		t.Fatalf("the killed job's counter runs (%v) or its held threads were not released (%d)", pidRunning(job.counter), held.Threads())
+	if held.Threads() != 0 {
+		t.Fatalf("the killed job's held threads were not released (%d)", held.Threads())
 	}
 }
 
