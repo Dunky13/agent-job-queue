@@ -277,3 +277,44 @@ func members(value any) ([]map[string]any, error) {
 	var result []map[string]any
 	return result, json.Unmarshal(data, &result)
 }
+
+// The fixture queue pauses and resumes a running job as the daemon does, so a shell's browser test can press the buttons
+// Go offers and see them swap.
+func TestPreviewPausesAndResumesAJob(t *testing.T) {
+	q := &fakeQueue{root: t.TempDir()}
+	if err := q.reset(); err != nil {
+		t.Fatal(err)
+	}
+	offered := func() (pause, resume bool) {
+		status, err := q.run(context.Background(), []string{"status", "--json"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range status["jobs"].([]any) {
+			if job, _ := object(raw); fmt.Sprint(job["id"]) == "101" {
+				actions, _ := object(job["actions"])
+				pauseAction, _ := object(actions["pause"])
+				resumeAction, _ := object(actions["resume"])
+				return pauseAction["visible"] == true, resumeAction["visible"] == true
+			}
+		}
+		t.Fatal("the fixture has no job 101")
+		return false, false
+	}
+	if pause, resume := offered(); !pause || resume {
+		t.Fatalf("a running job offers pause %v and resume %v", pause, resume)
+	}
+	result, err := q.run(context.Background(), []string{"pause-job", "101", "--json"}, nil)
+	if err != nil || result["message"] != "Job #101 paused." {
+		t.Fatalf("pause: %v %v", result, err)
+	}
+	if pause, resume := offered(); pause || !resume {
+		t.Fatalf("a paused job offers pause %v and resume %v", pause, resume)
+	}
+	if result, err = q.run(context.Background(), []string{"resume-job", "101", "--json"}, nil); err != nil || result["message"] != "Job #101 resumed." {
+		t.Fatalf("resume: %v %v", result, err)
+	}
+	if pause, resume := offered(); !pause || resume {
+		t.Fatalf("a resumed job offers pause %v and resume %v", pause, resume)
+	}
+}

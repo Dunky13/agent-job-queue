@@ -141,10 +141,14 @@ func TestAPIStrictQueueMutations(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 	}
-	for _, action := range []string{"next", "last", "start", "cancel"} {
+	for _, action := range []string{"next", "last", "start", "cancel", "pause", "resume"} {
 		if w := f.request("POST", "/api/jobs/4/"+action, `{}`, nil); w.Code != 200 {
 			t.Fatal(w.Body.String())
 		}
+	}
+	// The job's pause and resume reach the CLI under their own names, not the queue's pause and resume.
+	if last := f.calls[len(f.calls)-2:]; !reflect.DeepEqual(last[0].args, []string{"pause-job", "4", "--json"}) || !reflect.DeepEqual(last[1].args, []string{"resume-job", "4", "--json"}) {
+		t.Fatalf("a job's pause and resume were not translated: %#v", last)
 	}
 	if w := f.request("POST", "/api/limit", `{"limit":8}`, nil); w.Code != 200 {
 		t.Fatal(w.Body.String())
@@ -157,7 +161,7 @@ func TestAPIStrictQueueMutations(t *testing.T) {
 	if w := f.request("POST", "/api/jobs/4/start", `{"command":"forbidden"}`, nil); w.Code != 400 {
 		t.Fatal("accepted action parameters")
 	}
-	if len(f.calls) != 7 {
+	if len(f.calls) != 9 {
 		t.Fatalf("unexpected actions: %#v", f.calls)
 	}
 	f.failure = errors.New("Resource sampler unavailable")

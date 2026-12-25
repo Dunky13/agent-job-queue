@@ -345,18 +345,25 @@ fn main() {
     println!("ok: 12 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
-/// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Cancel, and Open log
-/// from Go's own action.
+/// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
+/// and Open log from Go's own action.
 fn visible_labels(job: &Job) -> Vec<String> {
     let shared = copy();
     let rows = &shared["queueRows"];
     let a = &job.actions;
-    let mut labels: Vec<String> = [&a.next, &a.start, &a.cancel]
-        .into_iter()
-        .zip(rows["actions"].as_array().unwrap())
-        .filter(|(action, _)| action.visible)
-        .map(|(_, entry)| text_of(&entry[1]))
-        .collect();
+    let shared = rows["actions"].as_array().unwrap();
+    // Pause and Resume sit between Start now and Cancel, in the words of the shared copy's `jobState`.
+    let mut labels: Vec<String> = [
+        (&a.next, text_of(&shared[0][1])),
+        (&a.start, text_of(&shared[1][1])),
+        (&a.pause, text_of(&rows["jobState"][0][1])),
+        (&a.resume, text_of(&rows["jobState"][1][1])),
+        (&a.cancel, text_of(&shared[2][1])),
+    ]
+    .into_iter()
+    .filter(|(action, _)| action.visible)
+    .map(|(_, label)| label)
+    .collect();
     if a.open_log.visible {
         labels.push(text_of(&rows["openLog"][0]));
     }
@@ -441,6 +448,55 @@ fn queue_changes(shell: &Rc<Shell>) {
             .position(|j| j["list"] == list)
             .unwrap()
     };
+
+    // Go's own paused job (the `doneResults` variant of the status contract): it offers Resume and not Pause, and its row, its
+    // Resume button and its menu follow Go's words.
+    let variants: Value = serde_json::from_slice(
+        &std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../native/tests/fixtures/status-variants.json"),
+        )
+        .expect("status-variants.json"),
+    )
+    .expect("status-variants.json parses");
+    let paused = &variants["doneResults"];
+    let id = paused["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["state"] == "paused")
+        .expect("the variant has a paused job")["id"]
+        .as_i64()
+        .unwrap();
+    render_and_check(shell, paused, "a paused job");
+    let shared = copy();
+    let state = &shared["queueRows"]["jobState"];
+    let labels = shell
+        .row_report()
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap()
+        .buttons;
+    assert!(
+        labels.contains(&text_of(&state[1][1])) && !labels.contains(&text_of(&state[0][1])),
+        "a paused job shows Resume and not Pause: {labels:?}"
+    );
+    let menu = shell.menu_labels(id);
+    assert!(
+        menu.contains(&text_of(&state[1][3])) && !menu.contains(&text_of(&state[0][3])),
+        "its menu lists Resume job and not Pause job: {menu:?}"
+    );
+    let sent = shell.actions_sent();
+    shell.menu_action("resume", id);
+    assert_eq!(
+        shell.actions_sent(),
+        sent + 1,
+        "Resume, which Go allows, is sent"
+    );
+    while shell.actions_locked() {
+        glib::MainContext::default().iteration(true);
+    }
+    render_and_check(shell, &fresh(), "the fixture after the resume");
 
     // A waiting job starts: it moves to Running, and a second render of the same reading changes nothing.
     let mut started = fresh();
@@ -901,20 +957,23 @@ fn queue_rows(shell: &Rc<Shell>) {
         .unwrap();
     let words_of = copy();
     let items = words_of["queueRows"]["menu"].as_array().unwrap();
+    let items_state = &words_of["queueRows"]["jobState"];
     let item = |n: usize| text_of(&items[n]);
     let mut menu = vec![item(0)];
     if job.resources.as_ref().is_some_and(|r| r.learning.is_some()) {
         menu.push(item(1));
     }
     menu.push(item(2));
-    for (visible, at) in [
-        (job.actions.next.visible, 3),
-        (job.actions.last.visible, 4),
-        (job.actions.start.visible, 5),
-        (job.actions.cancel.visible, 6),
+    for (visible, label) in [
+        (job.actions.next.visible, item(3)),
+        (job.actions.last.visible, item(4)),
+        (job.actions.start.visible, item(5)),
+        (job.actions.pause.visible, text_of(&items_state[0][3])),
+        (job.actions.resume.visible, text_of(&items_state[1][3])),
+        (job.actions.cancel.visible, item(6)),
     ] {
         if visible {
-            menu.push(item(at));
+            menu.push(label);
         }
     }
     assert_eq!(

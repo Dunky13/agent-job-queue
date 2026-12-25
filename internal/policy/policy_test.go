@@ -569,3 +569,29 @@ func TestOpenLogIsOfferedOnlyForAFinishedJobWithALog(t *testing.T) {
 		}
 	}
 }
+
+// Go decides Pause and Resume: a running command offers Pause, a paused one Resume, and a lease, a waiting job and a finished
+// job offer neither, each with the reason in words.
+func TestPauseAndResumeAreOfferedByState(t *testing.T) {
+	lease := func(j *wire.Job) { j.Kind = "lease" }
+	for name, test := range map[string]struct {
+		job           wire.Job
+		pause, resume bool
+	}{
+		"running command": {job(1, "running", nil), true, false},
+		"paused command":  {job(2, "paused", nil), false, true},
+		"waiting command": {job(3, "queued", nil), false, false},
+		"finished":        {job(4, "done", nil), false, false},
+		"held lease":      {job(5, "held", lease), false, false},
+	} {
+		actions := JobActions(test.job, []wire.Job{test.job})
+		for what, got := range map[string]struct {
+			action wire.Action
+			want   bool
+		}{"pause": {actions.Pause, test.pause}, "resume": {actions.Resume, test.resume}} {
+			if got.action.Visible != got.want || got.action.Enabled != got.want || (!got.want && got.action.Reason == "") || (got.want && got.action.Reason != "") {
+				t.Errorf("%s: %s %+v, want offered %v with a reason only when refused", name, what, got.action, got.want)
+			}
+		}
+	}
+}

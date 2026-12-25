@@ -750,11 +750,19 @@ func clearHeldGroups(t *testing.T) {
 // startFixtureWorker starts a child that joins its own Job Object, as a worker does.
 func startFixtureWorker(t *testing.T) (pid int, stop func()) {
 	t.Helper()
+	pid, _, stop = startFixtureProcess(t, "fixture-worker")
+	return pid, stop
+}
+
+// startFixtureProcess starts this binary as a fixture that prints its PID and then anything more it wants to report, on one
+// line, and returns the PID, the rest of the line's fields and a way to end it by closing its stdin.
+func startFixtureProcess(t *testing.T, args ...string) (pid int, rest []string, stop func()) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(exe, "fixture-worker")
+	child := exec.Command(exe, args...)
 	stdin, err := child.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -766,12 +774,16 @@ func startFixtureWorker(t *testing.T) (pid int, stop func()) {
 	if err = child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	var line [32]byte
+	var line [64]byte
 	n, err := out.Read(line[:])
-	pid, convErr := strconv.Atoi(strings.TrimSpace(string(line[:n])))
+	fields := strings.Fields(string(line[:n]))
+	pid, convErr := 0, errors.New("no process id")
+	if len(fields) > 0 {
+		pid, convErr = strconv.Atoi(fields[0])
+	}
 	if err != nil || convErr != nil {
 		_ = child.Process.Kill()
-		t.Fatalf("the worker said %q", line[:n])
+		t.Fatalf("the fixture said %q", line[:n])
 	}
 	stopped := false
 	stop = func() {
@@ -782,7 +794,7 @@ func startFixtureWorker(t *testing.T) (pid int, stop func()) {
 		}
 	}
 	t.Cleanup(stop)
-	return pid, stop
+	return pid, fields[1:], stop
 }
 
 // A group stays usable for as long as any caller holds it: forgetting it, or sweeping it, never closes the handles

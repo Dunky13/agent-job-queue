@@ -167,6 +167,25 @@ test("limit, queue order and confirmed cancellation call only their selected con
   expect(await queueFixture.events()).toEqual([["limit", "2"], ["next", "103"], ["cancel", "101"]]);
 });
 
+test("pause and resume of a running job send only their own command and swap as Go offers them", async ({ page, queueFixture }) => {
+  await openQueue(page);
+  const announcement = page.locator("#announcement");
+  await expect(page.locator('[data-focus-key="101-pause"]')).toHaveText("Pause");
+  await expect(page.locator('[data-focus-key="101-resume"]')).toHaveCount(0);
+  await page.locator('[data-focus-key="101-pause"]').click();
+  await expect(announcement).toHaveText("Job #101 paused.");
+  await expect(page.locator('[data-focus-key="101-pause"]')).toHaveCount(0);
+  await expect(page.locator('[data-focus-key="101-resume"]')).toHaveText("Resume");
+  // The job's detail offers the same, with the same words.
+  await page.locator('[data-focus-key="101-details"]').click();
+  await expect(page.locator("#job-actions").getByRole("button", { name: /^Resume/ })).toHaveCount(1);
+  await expect(page.locator("#job-actions").getByRole("button", { name: /^Pause/ })).toHaveCount(0);
+  await page.locator("#job-actions").getByRole("button", { name: /^Resume/ }).click();
+  await expect(announcement).toHaveText("Job #101 resumed.");
+  await expect(page.locator("#job-actions").getByRole("button", { name: /^Pause/ })).toHaveCount(1);
+  expect(await queueFixture.events()).toEqual([["pause-job", "101"], ["resume-job", "101"]]);
+});
+
 test("drain, stop draining and resume send only their own command", async ({ page, queueFixture }) => {
   await openQueue(page);
   await page.locator("#drain").selectOption("60");

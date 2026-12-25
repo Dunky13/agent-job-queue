@@ -751,6 +751,14 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		if name != "Running" && name != "Paused" {
 			return nil, errors.New("Only active jobs can be paused or resumed")
 		}
+		// Windows holds the threads it paused so that a resume starts exactly those; a pause of a paused job or a resume of
+		// a running one would have nothing to match (and a resume would start threads something else suspended).
+		if strictPauseState && op == "pause-job" && name != "Running" {
+			return nil, errors.New("Only a running job can be paused")
+		}
+		if strictPauseState && op == "resume-job" && name != "Paused" {
+			return nil, errors.New("Only a paused job can be resumed")
+		}
 		// A refusal must send nothing: a stopped process with no record stays stopped.
 		if e = checkQueuePausable(j); e != nil {
 			return nil, e
@@ -761,6 +769,22 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		}
 		if e = d.signal(j, sig); e == nil {
 			e = d.store.setPaused(j, op == "pause-job")
+			if e != nil && strictPauseState {
+				// The row was not written, so the job goes back to what the row says. A pause is undone by a resume, which
+				// also drops the held pause (it would otherwise block the next pause as "already paused" and the resume,
+				// whose row is not Paused). A resume is undone by a pause, which holds the threads again: left as it is,
+				// the job would run under a row that says Paused, and the next resume would have no held threads to match
+				// and would start every suspended thread of the job, including one something else suspended.
+				back, wording := sigStop, "the job is paused again to match its row"
+				if op == "pause-job" {
+					back, wording = sigCont, "the job was resumed to match its row"
+				}
+				if undo := d.signal(j, back); undo != nil {
+					e = fmt.Errorf("%w; and the job could not be put back (%v), so it does not match its row", e, undo)
+				} else {
+					e = fmt.Errorf("%w; %s", e, wording)
+				}
+			}
 		}
 	default:
 		return nil, errors.New("Unknown queue operation")

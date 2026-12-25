@@ -277,7 +277,7 @@ function renderJob(job) {
   openButton.dataset.focusKey = `${job.id}-details`;
   const tags = job.tags.map((tag) => chip(tag.text, tag.accent));
   const actions = [];
-  for (const [text, action] of [["Run next", "next"], ["Start now", "start"], ["Cancel", "cancel"]]) {
+  for (const [text, action] of [["Run next", "next"], ["Start now", "start"], ["Pause", "pause"], ["Resume", "resume"], ["Cancel", "cancel"]]) {
     if (job.actions[action].visible) actions.push(actionButton(text, job, action));
   }
   return el("li", { class: "row" }, lead,
@@ -583,7 +583,7 @@ function renderJobDetail(disabled) {
   byId("job-title").textContent = jobName(job);
   byId("job-status").replaceChildren(`Job #${job.id} · `, el("span", { class: statusTone(job), text: job.statusWord }));
   document.title = `${jobName(job)} | Agent Queue`;
-  const actions = [["Run next", "next"], ["Move to end", "last"], ["Start now", "start"], ["Cancel", "cancel"]]
+  const actions = [["Run next", "next"], ["Move to end", "last"], ["Start now", "start"], ["Pause", "pause"], ["Resume", "resume"], ["Cancel", "cancel"]]
     .filter(([, action]) => job.actions[action].visible)
     .map(([text, action]) => actionButton(text, job, action));
   byId("job-actions").replaceChildren(...actions);

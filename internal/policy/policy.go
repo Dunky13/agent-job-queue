@@ -207,7 +207,18 @@ func JobActions(job wire.Job, jobs []wire.Job) wire.JobActions {
 	if !openLog.Enabled {
 		openLog.Reason = openLogUnavailable
 	}
-	return wire.JobActions{Cancel: cancel, Last: reorder(job, jobs, false), Next: reorder(job, jobs, true), OpenLog: openLog, Start: start}
+	// A lease has no process to pause. A command that is running or paused can be, whatever the platform: the daemon
+	// refuses what it cannot do, with its reason.
+	canPause, canResume := job.Kind != "lease" && job.State == "running", job.Kind != "lease" && job.State == "paused"
+	pause := wire.Action{Enabled: canPause, Visible: canPause}
+	if !canPause {
+		pause.Reason = pauseUnavailable
+	}
+	resume := wire.Action{Enabled: canResume, Visible: canResume}
+	if !canResume {
+		resume.Reason = resumeUnavailable
+	}
+	return wire.JobActions{Cancel: cancel, Last: reorder(job, jobs, false), Next: reorder(job, jobs, true), OpenLog: openLog, Pause: pause, Resume: resume, Start: start}
 }
 
 // StatusInLine is whether a row's detail line names the status word: not for a plain running job, whose glyph and

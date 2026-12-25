@@ -264,6 +264,8 @@ pub struct JobActions {
     pub next: Action,
     #[serde(rename = "openLog")]
     pub open_log: Action,
+    pub pause: Action,
+    pub resume: Action,
     pub start: Action,
 }
 

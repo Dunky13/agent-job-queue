@@ -64,7 +64,7 @@ Differs: Narrator's "item x of y" comes from each row's set position and size on
    - prove "quitting or killing the app stops the helpers" and "setup accepts the real app, `supervise`, helper chain as the lock holder" with a test that kills the app.
 2. Row click and the inspector (WP10 job detail); the quick panel and a Fluent context menu (WP10); Settings pages; start at sign-in; notifications.
 3. Windows 11 and Windows 10 22H2 manual launches.
-4. Owner approval of the Windows deferrals (Pause of a running job, the hog list, reopening a worker group): none is recorded, so the shell offers no Pause.
+4. Owner approval of the Windows deferrals (Pause of a running job, the hog list, reopening a worker group): none was recorded, so this PR's shell offers no Pause. The owner decided on 2026-12-25 to build Pause and the hog list instead ([WP4c](wp4c-windows-pause-hogs.md)); reopening a worker group is still a proposed deferral.
 
 ## Next steps
 

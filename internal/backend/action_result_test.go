@@ -11,6 +11,8 @@ func TestActionMessagesAreTheControllersSentences(t *testing.T) {
 		"last 7":                 "Job #7 moved to the end of its lane.",
 		"start 7":                "Job #7 requested to start outside the parallel limit.",
 		"cancel 7":               "Cancellation requested for job #7.",
+		"pause-job 7":            "Job #7 paused.",
+		"resume-job 7":           "Job #7 resumed.",
 		"resume":                 "Queue resumed.",
 		"undrain --keep-paused":  "Drain removed. New jobs are accepted.",
 		"limit 3":                "Parallel job limit changed to 3.",

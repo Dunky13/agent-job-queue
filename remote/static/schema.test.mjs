@@ -192,6 +192,12 @@ test("the dashboard uses the Mac app's shared status words, formats and labels",
   // A label is a whole quoted string or element text, as in the Swift check, so "Clear all" is not "Clear".
   const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
   const texts = new Set(Array.from(read("index.html").matchAll(/>([^<>]+)</g), (match) => match[1].trim()));
+  // Pause and Resume carry the record's words on the row and in the job's detail, and post to the job's own routes.
+  const app = read("app.js");
+  for (const [command, label] of copy.queueRows.jobState) {
+    const action = command.replace("-job", "");
+    assert.ok(app.includes(`["${label}", "${action}"]`), `${label} is offered for ${action}`);
+  }
   for (const [labels, scripts] of [[copy.learning, ["profiles.js", "ui.js"]], [copy.system, ["app.js"]], [copy.queue, ["app.js"]]]) {
     const source = scripts.map(read).join("");
     // A disclosure title carries its count, and a field its unit, so either may open a literal without closing it.
