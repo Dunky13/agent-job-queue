@@ -90,7 +90,7 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 		counts[key] = len(strs) - before
 	}
 	// Command names and the empty second halves of a section are not Mac copy.
-	skip := map[string]bool{"": true, "next": true, "start": true, "cancel": true}
+	skip := map[string]bool{"": true, "next": true, "start": true, "cancel": true, "pause-job": true, "resume-job": true}
 	for _, text := range strs {
 		if skip[text] {
 			continue

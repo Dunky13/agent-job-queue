@@ -4,6 +4,8 @@ import Foundation
 /// instead of reading job flags, so menus, confirmations and the store cannot disagree.
 enum QueueAction: Equatable {
     case next(QueueJob), last(QueueJob), start(QueueJob), cancel(QueueJob)
+    /// Stops a running job's processes, or starts a paused job's again.
+    case pauseJob(QueueJob), resumeJob(QueueJob)
     case resume
     /// Closes intake for a while; the daemon reopens it on its own when the time is up.
     case drain(minutes: Int)
@@ -14,7 +16,7 @@ enum QueueAction: Equatable {
     /// The job a job action targets.
     var job: QueueJob? {
         switch self {
-        case .next(let job), .last(let job), .start(let job), .cancel(let job): job
+        case .next(let job), .last(let job), .start(let job), .cancel(let job), .pauseJob(let job), .resumeJob(let job): job
         case .resume, .drain, .undrain, .limit, .scheduling: nil
         }
     }
@@ -26,6 +28,8 @@ enum QueueAction: Equatable {
         case .last: "last"
         case .start: "start"
         case .cancel: "cancel"
+        case .pauseJob: "pause-job"
+        case .resumeJob: "resume-job"
         case .resume: "resume"
         case .drain: "drain"
         case .undrain: "undrain"
@@ -39,7 +43,7 @@ enum QueueAction: Equatable {
         switch self {
         case .start: .start
         case .cancel: .cancel
-        case .next, .last, .resume, .drain, .undrain, .limit, .scheduling: nil
+        case .next, .last, .pauseJob, .resumeJob, .resume, .drain, .undrain, .limit, .scheduling: nil
         }
     }
 
@@ -52,6 +56,8 @@ enum QueueAction: Equatable {
         case .last(let job): return job.actions.last.enabled
         case .start(let job): return job.actions.start.enabled
         case .cancel(let job): return job.actions.cancel.enabled
+        case .pauseJob(let job): return job.actions.pause.enabled
+        case .resumeJob(let job): return job.actions.resume.enabled
         case .resume: return actions?.resume.enabled ?? false
         case .drain(let minutes): return actions.map { $0.drain.enabled && $0.drain.choices.contains { $0.value == minutes && $0.enabled } } ?? false
         case .undrain: return actions?.undrain.enabled ?? false
@@ -68,7 +74,7 @@ enum QueueAction: Equatable {
         case .undrain: .undrainKeepPausedWithMessage
         case .limit(let limit): .limit(limit)
         case .scheduling(let mode): .scheduling(mode)
-        case .next(let job), .last(let job), .start(let job), .cancel(let job): .jobAction(name, id: job.id)
+        case .next(let job), .last(let job), .start(let job), .cancel(let job), .pauseJob(let job), .resumeJob(let job): .jobAction(name, id: job.id)
         }
     }
 }

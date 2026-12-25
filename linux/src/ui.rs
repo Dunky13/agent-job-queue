@@ -11,7 +11,7 @@ use crate::desktop::{self, Request};
 use crate::detail::{Detail, Hooks};
 use crate::model::{Advice, Job, List, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
-use crate::rows::{Confirmation, JobRow, ROW_ACTIONS};
+use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::style;
 use crate::system::copy::controls as controls_copy;
 use crate::system::{AdviceView, HostMeters, System};
@@ -879,7 +879,7 @@ impl Shell {
                         .as_ref()
                         == Some(self.groups[group].upcast_ref::<gtk::Widget>()),
                     buttons,
-                    cancel_confirm: row.actions[2]
+                    cancel_confirm: row.actions[4]
                         .confirm
                         .borrow()
                         .as_ref()
@@ -1152,6 +1152,8 @@ impl Shell {
                 ("next", &job.actions.next),
                 ("last", &job.actions.last),
                 ("start", &job.actions.start),
+                ("pause", &job.actions.pause),
+                ("resume", &job.actions.resume),
                 ("cancel", &job.actions.cancel),
             ] {
                 if let Some(action) = row
@@ -1943,7 +1945,7 @@ impl Shell {
 
     fn new_row(self: &Rc<Self>, job: &Job, group: usize) -> JobRow {
         let row = JobRow::new(job, group);
-        for (entry, (command, _, _)) in row.actions.iter().zip(ROW_ACTIONS) {
+        for (entry, (command, _, _, _)) in row.actions.iter().zip(ROW_BUTTONS) {
             let (weak, id) = (Rc::downgrade(self), job.id);
             entry.button.connect_clicked(move |button| {
                 if let Some(shell) = weak.upgrade() {
@@ -1959,7 +1961,7 @@ impl Shell {
         });
         // The context menu: a secondary click, a long press, the Menu key or Shift+F10.
         for name in [
-            "details", "learning", "log", "next", "last", "start", "cancel",
+            "details", "learning", "log", "next", "last", "start", "pause", "resume", "cancel",
         ] {
             let action = gio::SimpleAction::new(name, None);
             let (weak, id) = (Rc::downgrade(self), job.id);
@@ -2132,11 +2134,13 @@ impl Shell {
             "details" => self.open_detail(id),
             "learning" => self.show(Page::Learning),
             "log" => self.open_log_of(id),
-            "next" | "last" | "start" | "cancel" => {
+            "next" | "last" | "start" | "pause" | "resume" | "cancel" => {
                 let command: &'static str = match name {
                     "next" => "next",
                     "last" => "last",
                     "start" => "start",
+                    "pause" => "pause-job",
+                    "resume" => "resume-job",
                     _ => "cancel",
                 };
                 let from = self
@@ -2183,6 +2187,8 @@ impl Shell {
                 "next" => job.actions.next.enabled,
                 "last" => job.actions.last.enabled,
                 "start" => job.actions.start.enabled,
+                "pause-job" => job.actions.pause.enabled,
+                "resume-job" => job.actions.resume.enabled,
                 "cancel" => job.actions.cancel.enabled,
                 _ => false,
             });
@@ -2193,8 +2199,8 @@ impl Shell {
             let at = match command {
                 "next" => 0,
                 "start" => 1,
-                "cancel" => 2,
-                // Move to end has no button and no confirmation.
+                "cancel" => 4,
+                // Move to end has no button, and Pause and Resume ask nothing.
                 _ => return None,
             };
             row.actions[at].confirm.borrow().clone()
@@ -2344,6 +2350,8 @@ fn job_menu(job: &Job) -> gio::Menu {
         (job.actions.next.visible, "Run next", "job.next"),
         (job.actions.last.visible, "Move to end", "job.last"),
         (job.actions.start.visible, "Start now…", "job.start"),
+        (job.actions.pause.visible, PAUSE_MENU, "job.pause"),
+        (job.actions.resume.visible, RESUME_MENU, "job.resume"),
         (job.actions.cancel.visible, "Cancel job…", "job.cancel"),
     ] {
         if visible {

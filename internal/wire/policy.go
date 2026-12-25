@@ -42,12 +42,15 @@ type Confirm struct {
 
 // JobActions are the actions on one job. Next and Last are visible only while
 // they would change the job's place in its lane. OpenLog is the row's button for a
-// finished job that kept a log.
+// finished job that kept a log. Pause is visible for a running command and
+// Resume for a paused one.
 type JobActions struct {
 	Cancel  Action `json:"cancel"`
 	Last    Action `json:"last"`
 	Next    Action `json:"next"`
 	OpenLog Action `json:"openLog"`
+	Pause   Action `json:"pause"`
+	Resume  Action `json:"resume"`
 	Start   Action `json:"start"`
 }
 

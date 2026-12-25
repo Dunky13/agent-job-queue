@@ -324,7 +324,7 @@ struct TransportTests {
             ("relative repair and continue", .installRepairAndContinue(.init(option: .appBundle, path: "relative")),
              setup(["install", "--app-bundle", "relative", "--repair-and-continue"])),
         ]
-        for action in ["next", "last", "cancel", "start"] {
+        for action in ["next", "last", "cancel", "start", "pause-job", "resume-job"] {
             table.append(("job \(action)", .jobAction(action, id: 9), queue([action, "9", "--json"])))
         }
         for operation in ["edit", "merge", "split", "combine", "reset"] {

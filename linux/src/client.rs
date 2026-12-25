@@ -98,7 +98,7 @@ impl Command {
         Self::new(&["version", "--build"], 8)
     }
 
-    /// An accepted job change (`next`, `last`, `start` or `cancel`) answers with the sentence to show.
+    /// An accepted job change (`next`, `last`, `start`, `cancel`, `pause-job` or `resume-job`) answers with the sentence to show.
     pub fn job_action(action: &str, id: i64) -> Self {
         Self::new(&[action, &id.to_string(), "--json"], 25)
     }

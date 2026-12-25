@@ -264,3 +264,9 @@ func statIdentity(_ string, info os.FileInfo) (uint64, uint64) { return fileIden
 
 // replaceSocket puts the bound socket in place of a stale one in a single step, so there is no missing-path gap.
 func replaceSocket(staging, path string) error { return os.Rename(staging, path) }
+
+// tagQueueGroups is a no-op here: ps and /proc already say each process's process group, which is the worker's.
+func tagQueueGroups([]census.AppProcess, map[int]bool) {}
+
+// strictPauseState is false here: SIGSTOP and SIGCONT are idempotent, so a repeated pause or resume has always been allowed.
+const strictPauseState = false

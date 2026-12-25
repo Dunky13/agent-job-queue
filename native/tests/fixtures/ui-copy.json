@@ -30,6 +30,7 @@
   "queue": ["Run next", "Start now", "Cancel", "Show fewer"],
   "queueRows": {
     "actions": [["next", "Run next", "Run job {} next"], ["start", "Start now", "Start job {} now"], ["cancel", "Cancel", "Cancel job {}"]],
+    "jobState": [["pause-job", "Pause", "Pause job {}", "Pause job"], ["resume-job", "Resume", "Resume job {}", "Resume job"]],
     "openLog": ["Open log", "Open the log of job {}"],
     "rowHelp": "Show details and output for job #{}",
     "position": "Position {}",

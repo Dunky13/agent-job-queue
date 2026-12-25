@@ -97,6 +97,9 @@ struct JobActions: Codable, Sendable, Equatable {
     let next: ActionState
     /// Open the log: Go shows it for a finished job that kept one.
     let openLog: ActionState
+    /// Pause a running command or resume a paused one: Go shows Pause for a running command and Resume for a paused one.
+    let pause: ActionState
+    let resume: ActionState
     let start: ActionState
 }
 

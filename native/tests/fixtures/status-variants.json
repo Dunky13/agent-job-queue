@@ -28,6 +28,15 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": true,
+            "visible": true
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "confirm": {
               "action": "Start now",
@@ -105,6 +114,16 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "confirm": {
               "action": "Start now",
@@ -179,6 +198,16 @@
           "openLog": {
             "enabled": false,
             "reason": "Only a finished job that kept a log can open it.",
+            "visible": false
+          },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
             "visible": false
           },
           "start": {
@@ -404,6 +433,15 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": true,
+            "visible": true
+          },
           "start": {
             "confirm": {
               "action": "Start now",
@@ -479,6 +517,16 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "confirm": {
               "action": "Start now",
@@ -548,6 +596,16 @@
             "enabled": true,
             "visible": true
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
@@ -611,6 +669,16 @@
             "enabled": true,
             "visible": true
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
@@ -673,6 +741,16 @@
           "openLog": {
             "enabled": true,
             "visible": true
+          },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
           },
           "start": {
             "enabled": false,
@@ -890,6 +968,15 @@
           "openLog": {
             "enabled": false,
             "reason": "Only a finished job that kept a log can open it.",
+            "visible": false
+          },
+          "pause": {
+            "enabled": true,
+            "visible": true
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
             "visible": false
           },
           "start": {
@@ -1264,6 +1351,16 @@
           "openLog": {
             "enabled": false,
             "reason": "Only a finished job that kept a log can open it.",
+            "visible": false
+          },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
             "visible": false
           },
           "start": {
@@ -1683,6 +1780,16 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "confirm": {
               "action": "Start now",
@@ -1768,6 +1875,16 @@
           "openLog": {
             "enabled": false,
             "reason": "Only a finished job that kept a log can open it.",
+            "visible": false
+          },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
             "visible": false
           },
           "start": {
@@ -1858,6 +1975,16 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "confirm": {
               "action": "Start now",
@@ -1943,6 +2070,16 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
@@ -2023,6 +2160,16 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "enabled": false,
             "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
@@ -2101,6 +2248,16 @@
           "openLog": {
             "enabled": false,
             "reason": "Only a finished job that kept a log can open it.",
+            "visible": false
+          },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
             "visible": false
           },
           "start": {
@@ -2408,6 +2565,16 @@
           "openLog": {
             "enabled": false,
             "reason": "Only a finished job that kept a log can open it.",
+            "visible": false
+          },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
             "visible": false
           },
           "start": {
@@ -2968,6 +3135,15 @@
             "reason": "Only a finished job that kept a log can open it.",
             "visible": false
           },
+          "pause": {
+            "enabled": true,
+            "visible": true
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
+          },
           "start": {
             "confirm": {
               "action": "Start now",
@@ -3040,6 +3216,16 @@
           "openLog": {
             "enabled": true,
             "visible": true
+          },
+          "pause": {
+            "enabled": false,
+            "reason": "Only a running command can be paused.",
+            "visible": false
+          },
+          "resume": {
+            "enabled": false,
+            "reason": "Only a paused job can be resumed.",
+            "visible": false
           },
           "start": {
             "enabled": false,

@@ -23,6 +23,12 @@ func Started(id int) string {
 // Cancelled is the result of Cancel.
 func Cancelled(id int) string { return fmt.Sprintf("Cancellation requested for job #%d.", id) }
 
+// JobPaused is the result of Pause on a running job.
+func JobPaused(id int) string { return fmt.Sprintf("Job #%d paused.", id) }
+
+// JobResumed is the result of Resume on a paused job.
+func JobResumed(id int) string { return fmt.Sprintf("Job #%d resumed.", id) }
+
 // Resumed is the result of Resume.
 func Resumed() string { return "Queue resumed." }
 
@@ -203,3 +209,8 @@ func Detail(detail wire.Detail) wire.Detail {
 }
 
 const openLogUnavailable = "Only a finished job that kept a log can open it."
+
+const (
+	pauseUnavailable  = "Only a running command can be paused."
+	resumeUnavailable = "Only a paused job can be resumed."
+)

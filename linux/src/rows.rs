@@ -15,12 +15,34 @@ pub const ROW_ACTIONS: [(&str, &str, &str); 3] = [
     ("cancel", "Cancel", "Cancel job {}"),
 ];
 
-/// The icon each trailing button shows instead of its label when the row is narrow, as the Mac's `RowAction` does.
-const ROW_ICONS: [&str; 3] = [
-    "go-top-symbolic",
-    "media-playback-start-symbolic",
-    "window-close-symbolic",
+/// Every trailing button in the row's order: command, visible label, accessible label and the icon it shows instead of its
+/// label when the row is narrow, as the Mac's `RowAction` does. The shared copy's `actions` are `ROW_ACTIONS`; Pause and
+/// Resume are Go's `pause` and `resume` actions, worded by its `jobState`, and sit before Cancel as on the Mac.
+pub const ROW_BUTTONS: [(&str, &str, &str, &str); 5] = [
+    ("next", "Run next", "Run job {} next", "go-top-symbolic"),
+    (
+        "start",
+        "Start now",
+        "Start job {} now",
+        "media-playback-start-symbolic",
+    ),
+    (
+        "pause-job",
+        "Pause",
+        "Pause job {}",
+        "media-playback-pause-symbolic",
+    ),
+    (
+        "resume-job",
+        "Resume",
+        "Resume job {}",
+        "media-playback-start-symbolic",
+    ),
+    ("cancel", "Cancel", "Cancel job {}", "window-close-symbolic"),
 ];
+/// The menu's words for Pause and Resume, as the shared copy's `queueRows.jobState` words them.
+pub const PAUSE_MENU: &str = "Pause job";
+pub const RESUME_MENU: &str = "Resume job";
 const OPEN_LOG_ICON: &str = "document-open-symbolic";
 const OPEN_LOG_LABEL: &str = "Open log";
 
@@ -48,8 +70,8 @@ pub struct JobRow {
     shown_name: RefCell<String>,
     /// Below the Mac's labelled-actions width the buttons show their icon; the words move to the tooltip.
     compact: Cell<bool>,
-    /// Go's reason for each button (Run next, Start now, Cancel, Open log) when it is refused.
-    reasons: RefCell<[Option<String>; 4]>,
+    /// Go's reason for each button (Run next, Start now, Pause, Resume, Cancel, Open log) when it is refused.
+    reasons: RefCell<[Option<String>; 6]>,
     tone: Cell<Tone>,
     pub actions: Vec<ActionButton>,
     pub open_log: gtk::Button,
@@ -123,7 +145,7 @@ impl JobRow {
             .valign(gtk::Align::Center)
             .build();
         let mut actions = Vec::new();
-        for (command, label, spoken) in ROW_ACTIONS {
+        for (command, label, spoken, _) in ROW_BUTTONS {
             let button = gtk::Button::builder()
                 .label(label)
                 .css_classes(["flat"])
@@ -268,7 +290,13 @@ impl JobRow {
             job.id
         )));
         self.update_detail(job, clock);
-        let states = [&job.actions.next, &job.actions.start, &job.actions.cancel];
+        let states = [
+            &job.actions.next,
+            &job.actions.start,
+            &job.actions.pause,
+            &job.actions.resume,
+            &job.actions.cancel,
+        ];
         for (entry, action) in self.actions.iter().zip(states) {
             entry.button.set_visible(action.visible);
             entry.enabled.set(action.enabled);
@@ -289,6 +317,8 @@ impl JobRow {
             for (slot, action) in reasons.iter_mut().zip([
                 &job.actions.next,
                 &job.actions.start,
+                &job.actions.pause,
+                &job.actions.resume,
                 &job.actions.cancel,
                 &job.actions.open_log,
             ]) {
@@ -308,9 +338,11 @@ impl JobRow {
     fn apply_compact(&self) {
         let compact = self.compact.get();
         let reasons = self.reasons.borrow();
-        for (index, (entry, (_, label, _))) in self.actions.iter().zip(ROW_ACTIONS).enumerate() {
+        for (index, (entry, (_, label, _, icon))) in
+            self.actions.iter().zip(ROW_BUTTONS).enumerate()
+        {
             if compact {
-                entry.button.set_icon_name(ROW_ICONS[index]);
+                entry.button.set_icon_name(icon);
             } else {
                 entry.button.set_label(label);
             }
@@ -324,7 +356,7 @@ impl JobRow {
             self.open_log.set_label(OPEN_LOG_LABEL);
         }
         self.open_log
-            .set_tooltip_text(reasons[3].as_deref().or(compact.then_some(OPEN_LOG_LABEL)));
+            .set_tooltip_text(reasons[5].as_deref().or(compact.then_some(OPEN_LOG_LABEL)));
     }
 
     /// The detail line, which depends on the clock for a running job.
@@ -384,9 +416,9 @@ impl JobRow {
     pub fn button_labels(&self) -> Vec<String> {
         self.actions
             .iter()
-            .zip(ROW_ACTIONS)
+            .zip(ROW_BUTTONS)
             .filter(|(entry, _)| entry.button.is_visible())
-            .map(|(_, (_, label, _))| label.to_string())
+            .map(|(_, (_, label, _, _))| label.to_string())
             .chain(
                 self.open_log
                     .is_visible()

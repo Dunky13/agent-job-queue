@@ -26,12 +26,12 @@ internal sealed class JobRowView : UserControl
     private readonly OneLinePanel detail = new() { Spacing = Ui.Space(1) };
     private readonly FlowPanel tags = new() { Spacing = Ui.Space(1) };
     private readonly StackPanel reasons = Ui.Column(Ui.Space(1));
-    private readonly Button next, start, cancel, openLogButton;
+    private readonly Button next, start, pause, resume, cancel, openLogButton;
     private readonly (Button Button, string Glyph, string Label)[] actionButtons;
     private bool compact;
     private const double LabelledActionsWidth = 560;
     private readonly MenuFlyoutItem menuShow = new() { Text = RowWords.ShowDetails }, menuLearning = new() { Text = RowWords.OpenLearning }, menuLog = new() { Text = RowWords.OpenLog };
-    private readonly MenuFlyoutItem menuNext = new() { Text = RowWords.RunNext }, menuLast = new() { Text = RowWords.MoveToEnd }, menuStart = new() { Text = RowWords.StartNowMenu }, menuCancel = new() { Text = RowWords.CancelMenu };
+    private readonly MenuFlyoutItem menuNext = new() { Text = RowWords.RunNext }, menuLast = new() { Text = RowWords.MoveToEnd }, menuStart = new() { Text = RowWords.StartNowMenu }, menuPause = new() { Text = RowWords.PauseMenu }, menuResume = new() { Text = RowWords.ResumeMenu }, menuCancel = new() { Text = RowWords.CancelMenu };
     private string detailKey = "", tagsKey = "", reasonsKey = "", glyphKey = "";
     private TextBlock? elapsedBlock;
     private Tone elapsedTone;
@@ -42,10 +42,12 @@ internal sealed class JobRowView : UserControl
         Job = null!;
         next = RowButton("next", destructive: false);
         start = RowButton("start", destructive: false);
+        pause = RowButton("pause-job", destructive: false);
+        resume = RowButton("resume-job", destructive: false);
         cancel = RowButton("cancel", destructive: true);
         openLogButton = new Button();
         // The Mac's symbols and short labels; a narrow row keeps the symbol and the accessible name and shows the label as a tooltip.
-        actionButtons = [(next, "\uE74A", RowWords.RunNext), (start, "\uE768", RowWords.StartNow), (cancel, "\uE711", RowWords.Cancel), (openLogButton, "\uE8A5", RowWords.OpenLog)];
+        actionButtons = [(next, "\uE74A", RowWords.RunNext), (start, "\uE768", RowWords.StartNow), (pause, "\uE769", RowWords.Pause), (resume, "\uE768", RowWords.Resume), (cancel, "\uE711", RowWords.Cancel), (openLogButton, "\uE8A5", RowWords.OpenLog)];
         Reshape();
         openLogButton.Click += (_, _) => Fault.Run(() =>
         {
@@ -79,6 +81,8 @@ internal sealed class JobRowView : UserControl
         buttons.VerticalAlignment = VerticalAlignment.Center;
         buttons.Children.Add(next);
         buttons.Children.Add(start);
+        buttons.Children.Add(pause);
+        buttons.Children.Add(resume);
         buttons.Children.Add(cancel);
         buttons.Children.Add(openLogButton);
         Grid.SetColumn(buttons, 2);
@@ -116,7 +120,7 @@ internal sealed class JobRowView : UserControl
         menu.Items.Add(menuLearning);
         menu.Items.Add(menuLog);
         menu.Items.Add(new MenuFlyoutSeparator());
-        foreach (var (item, name, destructive) in new[] { (menuNext, "next", false), (menuLast, "last", false), (menuStart, "start", false), (menuCancel, "cancel", true) })
+        foreach (var (item, name, destructive) in new[] { (menuNext, "next", false), (menuLast, "last", false), (menuStart, "start", false), (menuPause, "pause-job", false), (menuResume, "resume-job", false), (menuCancel, "cancel", true) })
         {
             item.Click += (_, _) => Fault.Run(() => Invoke(name, destructive));
             menu.Items.Add(item);
@@ -154,13 +158,13 @@ internal sealed class JobRowView : UserControl
 
     /// <summary>Which part of the row holds the keyboard ("row", or the button's name), so it can be put back on the same one.</summary>
     internal string FocusedPart(object? focused) =>
-        ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
+        ReferenceEquals(focused, next) ? "next" : ReferenceEquals(focused, start) ? "start" : ReferenceEquals(focused, pause) ? "pause" : ReferenceEquals(focused, resume) ? "resume" : ReferenceEquals(focused, cancel) ? "cancel" : ReferenceEquals(focused, openLogButton) ? "log" : "row";
 
     /// <summary>Gives the keyboard to the same part of this row: that button when it is there, else the row itself.</summary>
     internal bool FocusPart(string part)
     {
         UpdateLayout();
-        var target = part switch { "next" => next, "start" => start, "cancel" => cancel, "log" => openLogButton, _ => null };
+        var target = part switch { "next" => next, "start" => start, "pause" => pause, "resume" => resume, "cancel" => cancel, "log" => openLogButton, _ => null };
         return target is { Visibility: Visibility.Visible, IsEnabled: true } && target.Focus(FocusState.Programmatic) || Focus(FocusState.Programmatic);
     }
 
@@ -182,7 +186,7 @@ internal sealed class JobRowView : UserControl
         var width = ActualWidth;
         why = $"job {Job.Id}: row {ActualWidth:0}x{ActualHeight:0}, title {title.ActualWidth:0} trimmed={title.IsTextTrimmed}, compact={compact}";
         if (ActualHeight <= 0 || title.ActualWidth <= 0 || title.IsTextTrimmed) return false;
-        foreach (var button in new[] { next, start, cancel, openLogButton }.Where(b => b.Visibility == Visibility.Visible))
+        foreach (var button in new[] { next, start, pause, resume, cancel, openLogButton }.Where(b => b.Visibility == Visibility.Visible))
         {
             var right = button.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(button.ActualWidth, 0)).X;
             why += $", button {AutomationProperties.GetName(button)} right {right:0}";
@@ -282,7 +286,7 @@ internal sealed class JobRowView : UserControl
     private void ShowTips()
     {
         if (Job is null) return;
-        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (cancel, Job.Actions.Cancel), (openLogButton, Job.Actions.OpenLog) })
+        foreach (var (button, state) in new[] { (next, Job.Actions.Next), (start, Job.Actions.Start), (pause, Job.Actions.Pause), (resume, Job.Actions.Resume), (cancel, Job.Actions.Cancel), (openLogButton, Job.Actions.OpenLog) })
         {
             var reason = !state.Enabled && state.Reason is { Length: > 0 } text ? text : null;
             ToolTipService.SetToolTip(button, reason ?? (compact ? AutomationProperties.GetName(button) : null));
@@ -294,6 +298,8 @@ internal sealed class JobRowView : UserControl
         "next" => Job.Actions.Next,
         "last" => Job.Actions.Last,
         "start" => Job.Actions.Start,
+        "pause-job" => Job.Actions.Pause,
+        "resume-job" => Job.Actions.Resume,
         _ => Job.Actions.Cancel,
     };
 
@@ -340,7 +346,7 @@ internal sealed class JobRowView : UserControl
 
     /// <summary>Puts the keyboard on the row's first available button; false when it has none to take it.</summary>
     public bool FocusFirstButton() =>
-        new[] { next, start, cancel, openLogButton }.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)?.Focus(FocusState.Programmatic) ?? false;
+        new[] { next, start, pause, resume, cancel, openLogButton }.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)?.Focus(FocusState.Programmatic) ?? false;
 
     public void Update(Job job, bool actionsEnabled)
     {
@@ -398,6 +404,8 @@ internal sealed class JobRowView : UserControl
         var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
         Set(next, menuNext, job.Actions.Next, actionsEnabled, RowWords.RunNextName(job.Id), focused, this);
         Set(start, menuStart, job.Actions.Start, actionsEnabled, RowWords.StartNowName(job.Id), focused, this);
+        Set(pause, menuPause, job.Actions.Pause, actionsEnabled, RowWords.PauseName(job.Id), focused, this);
+        Set(resume, menuResume, job.Actions.Resume, actionsEnabled, RowWords.ResumeName(job.Id), focused, this);
         Set(cancel, menuCancel, job.Actions.Cancel, actionsEnabled, RowWords.CancelName(job.Id), focused, this);
         // Open log is Go's action (a finished job that kept its log); the menu has it for any job with a log, as on the Mac.
         var hasLog = job.LogPath.Length > 0;
@@ -414,7 +422,7 @@ internal sealed class JobRowView : UserControl
         menuLast.IsEnabled = actionsEnabled && job.Actions.Last.Enabled;
 
         // A disabled button takes no focus and shows no tooltip, so Go's reason for it is printed on the row.
-        var reasonLines = new[] { (RowWords.RunNext, job.Actions.Next), (RowWords.MoveToEnd, job.Actions.Last), (RowWords.StartNow, job.Actions.Start), (RowWords.Cancel, job.Actions.Cancel), (RowWords.OpenLog, job.Actions.OpenLog) }
+        var reasonLines = new[] { (RowWords.RunNext, job.Actions.Next), (RowWords.MoveToEnd, job.Actions.Last), (RowWords.StartNow, job.Actions.Start), (RowWords.Pause, job.Actions.Pause), (RowWords.Resume, job.Actions.Resume), (RowWords.Cancel, job.Actions.Cancel), (RowWords.OpenLog, job.Actions.OpenLog) }
             .Where(a => a.Item2 is { Visible: true, Enabled: false, Reason: { Length: > 0 } })
             .Select(a => $"{a.Item1}: {a.Item2.Reason}").ToList();
         var reasonText = string.Join("\n", reasonLines);

@@ -101,21 +101,6 @@ func TestWindowsReusedBootIsNeverSignalled(t *testing.T) {
 	}
 }
 
-// Windows has no stop and continue, so a pause is refused before any signal or row change, and the worker keeps running.
-func TestWindowsPauseOfARunningJobIsRefusedBeforeAnythingIsSentOrSaved(t *testing.T) {
-	d, s, _, _ := corruptedDaemon(t)
-	worker, pgid := windowsLiveWorker(t)
-	runningWithWorker(t, s, 0, worker)
-	before := transitionRow(t, s, 0)
-	if _, err := d.control("pause-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "not supported on Windows") {
-		t.Fatalf("pause: %v", err)
-	}
-	requireRowUnchanged(t, s, before)
-	if states, err := processGroupStates(pgid); err != nil || len(states) == 0 {
-		t.Fatalf("a refused pause disturbed the worker: %v %v", states, err)
-	}
-}
-
 // A row that is stale after its leader exited, with a descendant its record does not name, is never signalled: the group
 // cannot be reopened, but the descendant that still runs keeps the slot rather than being treated as an empty group.
 func TestWindowsSignalFromAStaleRowAfterTheLeaderExitedSignalsNothing(t *testing.T) {
