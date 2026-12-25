@@ -13,37 +13,37 @@ public sealed record DetailRow(string Label, string Value);
 /// </summary>
 public static class JobDetailText
 {
-    public const string NoValue = "Not provided";
-    public const string NoOutputLog = "This job has no output log.";
-    public const string LoadingOutput = "Loading output…";
+    public const string NoValue = DetailWords.NotProvided;
+    public const string NoOutputLog = DetailWords.NoLog;
+    public const string LoadingOutput = DetailWords.Loading;
 
     public static IReadOnlyList<DetailRow> Rows(Job job, CultureInfo culture)
     {
         var rows = new List<DetailRow>
         {
-            new("Project", job.Project),
-            new("Branch", job.Branch),
-            new("Directory", job.Directory),
-            new("Executable", job.Executable),
+            new(DetailWords.Project, job.Project),
+            new(DetailWords.Branch, job.Branch),
+            new(DetailWords.Directory, job.Directory),
+            new(DetailWords.Executable, job.Executable),
         };
         // The phase only when it says more than the status above.
-        if (job.PhaseText.Length > 0) rows.Add(new("Phase", job.PhaseText));
-        if (job.SubmittedAt is { } submitted) rows.Add(new("Submitted", Words.Timestamp(submitted, culture)));
-        if (job.StartedAt is { } started) rows.Add(new("Started", Words.Timestamp(started, culture)));
-        if (job.FinishedAt is { } finished) rows.Add(new("Finished", Words.Timestamp(finished, culture)));
+        if (job.PhaseText.Length > 0) rows.Add(new(DetailWords.Phase, job.PhaseText));
+        if (job.SubmittedAt is { } submitted) rows.Add(new(DetailWords.Submitted, Words.Timestamp(submitted, culture)));
+        if (job.StartedAt is { } started) rows.Add(new(DetailWords.Started, Words.Timestamp(started, culture)));
+        if (job.FinishedAt is { } finished) rows.Add(new(DetailWords.Finished, Words.Timestamp(finished, culture)));
         if (job.Resources is not { } resources)
         {
-            rows.Add(new("Resources", "No measurements or predictions available."));
+            rows.Add(new(DetailWords.Resources, DetailWords.NoResources));
             return rows;
         }
-        rows.Add(new("Prediction", PredictionSummary(resources.Prediction, culture)));
-        if (resources.Prediction.DurationSeconds is { } expected) rows.Add(new("Expected duration", Words.Duration(expected)));
-        rows.Add(new("Measured usage", resources.Observed is { } measured ? ObservationSummary(measured, culture) : "No measurements available."));
+        rows.Add(new(DetailWords.Prediction, PredictionSummary(resources.Prediction, culture)));
+        if (resources.Prediction.DurationSeconds is { } expected) rows.Add(new(DetailWords.ExpectedDuration, Words.Duration(expected)));
+        rows.Add(new(DetailWords.MeasuredUsage, resources.Observed is { } measured ? ObservationSummary(measured, culture) : DetailWords.NoMeasurements));
         if (resources.Observed is { } observed)
         {
-            rows.Add(new("CPU cost", $"{observed.CpuSeconds.ToString("0.0", culture)} CPU-seconds over {Words.Duration(observed.DurationSeconds)} ({Count(observed.Samples)} samples)"));
+            rows.Add(new(DetailWords.CpuCost, $"{observed.CpuSeconds.ToString("0.0", culture)} CPU-seconds over {Words.Duration(observed.DurationSeconds)} ({Count(observed.Samples)} samples)"));
         }
-        if (resources.Decision is { } decision) rows.Add(new("Admission", decision.Reason));
+        if (resources.Decision is { } decision) rows.Add(new(DetailWords.Admission, decision.Reason));
         return rows;
     }
 

@@ -34,13 +34,13 @@ public class WordsTests
     {
         var finished = new DateTimeOffset(2026, 12, 18, 16, 33, 0, TimeSpan.Zero);
         var today = finished.ToLocalTime().DateTime.AddDays(2);
-        foreach (var name in new[] { "en-US", "nl-NL" })
+        foreach (var name in new[] { "en-US", "nl-NL", "sv-SE" })
         {
             var culture = CultureInfo.GetCultureInfo(name);
             var text = Words.FinishedAt(finished, today, culture);
             Assert.EndsWith(" at " + finished.ToLocalTime().ToString("t", culture), text, StringComparison.Ordinal);
             Assert.StartsWith("finished ", text, StringComparison.Ordinal);
-            Assert.Contains(finished.ToLocalTime().ToString("MMM", culture), text, StringComparison.Ordinal);
+            Assert.Contains(CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(finished.ToLocalTime().Month), text, StringComparison.Ordinal);
             Assert.Contains("2026", text, StringComparison.Ordinal);
             Assert.DoesNotMatch(@" at \p{L}$", text); // never a bare AM/PM letter standing in for the time
         }
