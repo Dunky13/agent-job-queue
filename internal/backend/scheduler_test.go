@@ -355,6 +355,33 @@ func releaseBrake(t *testing.T, c *Controller, end float64) {
 	}
 }
 
+// calmThrough feeds a brake the calm samples a calm fixture host would have
+// reported while its controller was stalled up to now. A stall longer than
+// brakeMaxSampleGap is missing history, which restarts a real brake for a full
+// window; on a loaded CI runner that is the runner, not the fixture host.
+func calmThrough(b *swapBrake, now float64) {
+	for at := b.last + brakeMaxSampleGap/2; at < now; at += brakeMaxSampleGap / 2 {
+		b.observe(swapSample{at: at, complete: true})
+	}
+}
+
+// A released brake whose controller stalls for longer than a sample may be
+// apart engages again, and calmThrough is what keeps a calm fixture host calm.
+func TestCalmThroughKeepsAReleasedBrakeReleasedAcrossAControllerStall(t *testing.T) {
+	for _, bridged := range []bool{false, true} {
+		c := &Controller{brake: newSwapBrake()}
+		releaseBrake(t, c, 1000)
+		const stall = 3 * brakeMaxSampleGap
+		if bridged {
+			calmThrough(c.brake, 1000+stall)
+		}
+		c.brake.observe(swapSample{at: 1000 + stall, complete: true})
+		if c.brake.engaged == bridged {
+			t.Fatalf("bridged=%v: brake engaged=%v after a %.0fs stall", bridged, c.brake.engaged, stall)
+		}
+	}
+}
+
 // seedConfidentJob records enough exact runs for a prediction to be confident.
 func seedConfidentJob(t *testing.T, c *Controller, identity Object, machine string) {
 	t.Helper()

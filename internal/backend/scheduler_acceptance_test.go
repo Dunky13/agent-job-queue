@@ -58,11 +58,16 @@ type acceptanceController struct {
 	failure    error
 	// running is the number of running commands after each tick.
 	running []int
+	// reengaged explains every tick after which a released brake was engaged
+	// again, and lastTick is when the previous tick began.
+	reengaged []string
+	lastTick  time.Time
 }
 
 // startAcceptanceController starts a private controller that has already
 // observed a calm minute, so the swap brake does not delay the tests that are
-// about something else.
+// about something else. The fixture host never swaps, and calmThrough keeps a
+// stalled CI runner from restarting the brake, so the brake stays released.
 func startAcceptanceController(t *testing.T, f *daemonFixture, pressure string) *acceptanceController {
 	return startAcceptanceControllerWithBrake(t, f, pressure, false)
 }
@@ -95,6 +100,10 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 			case <-run.stop:
 				return
 			case <-ticker.C:
+				released, began := !controller.brake.engaged, time.Now()
+				if released {
+					calmThrough(controller.brake, resourceNow())
+				}
 				if _, e := controller.Tick(); e != nil {
 					run.mu.Lock()
 					run.failure = e
@@ -112,6 +121,10 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 				}
 				run.mu.Lock()
 				run.running = append(run.running, count)
+				if released && controller.brake.engaged {
+					run.reengaged = append(run.reengaged, fmt.Sprintf("tick at %s took %s after a %s gap since the previous tick began: brake reason %q", began.UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(run.lastTick).Round(time.Millisecond), controller.brake.reason))
+				}
+				run.lastTick = began
 				run.mu.Unlock()
 			}
 		}
@@ -120,6 +133,9 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 		run.close()
 		run.mu.Lock()
 		defer run.mu.Unlock()
+		for _, why := range run.reengaged {
+			t.Logf("the released swap brake engaged again: %s", why)
+		}
 		if run.failure != nil {
 			t.Errorf("private deterministic resource controller failed: %v", run.failure)
 		}
@@ -249,6 +265,7 @@ func acceptanceStalledState(f *daemonFixture, prefix string, want int, quit bool
 	host := obj(view["host"])
 	fmt.Fprintf(&report, "controller: available=%v admissionReady=%v reason=%q updatedAt=%v host.complete=%v memoryPressure=%v now=%s\n",
 		view["available"], view["admissionReady"], text(view["reason"]), view["updatedAt"], host["complete"], host["memoryPressure"], time.Now().UTC().Format(time.RFC3339Nano))
+	fmt.Fprintf(&report, "swap brake: %v\n", view["brake"])
 	if status, e := ReadPrivate(filepath.Join(f.gate.State, "resource-status.json")); e == nil {
 		fmt.Fprintf(&report, "resource status: sampledAt age=%.2fs updatedAt=%v admissionReady=%v\n", resourceNow()-metric(status["sampledAt"]), status["updatedAt"], status["admissionReady"])
 	}
