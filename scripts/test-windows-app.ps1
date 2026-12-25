@@ -383,7 +383,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       # What a screen reader sees from outside the process: two progress bars with a name and a read-only value, and the hogs as a list of items.
       $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Meters) | ConvertFrom-Json
       if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the System page failed." }
-      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 8 -Compress)"
       $bars = @($uia.meters)
       Assert-That ($bars.Count -eq 2) "UI Automation found $($bars.Count) progress bars on the System page, expected 2 (Memory and CPU)."
       Assert-That ($bars[0].name -eq 'Memory. Pressure high. Queue jobs 1 GiB · other apps 13.8 GiB · 1.2 GiB free of 16 GiB. Headroom 10%') "the memory meter is named '$($bars[0].name)'."

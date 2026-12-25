@@ -70,7 +70,10 @@ public partial class ThemeResourceTests
         string Mapped(string key) => Regex.Match((string)themes.Elements().Single(e => (string?)e.Attribute(X + "Key") == key).Attribute("Color")!, @"\{ThemeResource SystemColor(\w+)Color\}").Groups[1].Value;
         var map = MeterParts.ToDictionary(part => part, part => Mapped($"AqMeter{part}Brush"));
         Assert.Equal(["Highlight", "WindowText", "Window", "WindowText", "HighlightText", "WindowText"], map.Values.ToArray());
-        // Windows' High Contrast Black and High Contrast White.
+        // Windows' classic High Contrast Black and High Contrast White. The four Windows 11 contrast themes (Aquatic, Desert, Dusk, Night sky) are not
+        // here: Microsoft's Learn page "Contrast themes" shows their colors only as images, with no values, and users can edit them, so values recalled
+        // from memory would be presented as fact. What it does document is followed instead: SystemColor resources only, each foreground paired with its
+        // background (WindowText on Window, HighlightText on Highlight), and no hard-coded color in a HighContrast dictionary.
         var palettes = new[]
         {
             new Dictionary<string, Rgba> { ["Window"] = new(0, 0, 0), ["WindowText"] = new(255, 255, 255), ["Highlight"] = new(0x1A, 0xEB, 0xFF), ["HighlightText"] = new(0, 0, 0) },
@@ -89,7 +92,8 @@ public partial class ThemeResourceTests
 
     private static readonly string[] MeterParts = ["Queue", "Other", "Track", "Outline", "Mark", "MarkOutline"];
 
-    [GeneratedRegex(@"\bColors\.|ColorHelper\.|Color\.From|new SolidColorBrush\(|new Color\b|Windows\.UI\.Color\b")]
+    // A color made in code: the helpers and constructors, and a declaration of the Color type itself (which a target-typed "new()" would hide).
+    [GeneratedRegex(@"\bColors\.|ColorHelper\.|Color\.From|new SolidColorBrush\(|new Color\b|Windows\.UI\.Color\b|(?<![.\w])Color\??\s+\w+\s*(=|;|,|\))|<Color>|\bColor\[\]")]
     private static partial Regex ColorInCode();
 
     [Fact]

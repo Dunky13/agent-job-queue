@@ -59,6 +59,7 @@ internal sealed class SystemPage : UserControl
     private readonly InfoBar statusError = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar adviceError = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
 
+    private readonly ScrollViewer scroller;
     private Advice? advice;
     private string? adviceProblem;
     private bool reading, listening;
@@ -131,7 +132,8 @@ internal sealed class SystemPage : UserControl
         var page = new Grid();
         page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        page.Children.Add(new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        scroller = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        page.Children.Add(scroller);
         Grid.SetRow(footer, 1);
         page.Children.Add(footer);
         Content = page;
@@ -565,6 +567,9 @@ internal sealed class SystemPage : UserControl
         Check("the next read recovers", monitor.Error is null);
         // The keyboard goes back where it started without a focus rectangle, so the capture after the proof shows the page as it opens.
         _ = refresh.Focus(FocusState.Programmatic);
+        // Walking the keyboard to the advice's link scrolled the page down; the capture after the proof shows it as it opens, from the top.
+        _ = scroller.ChangeView(0, 0, null, disableAnimation: true);
+        UpdateLayout();
     }
 
     private static Rgba Resolve(Brush? brush, double opacity, Rgba under) =>

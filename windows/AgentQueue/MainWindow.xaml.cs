@@ -149,9 +149,10 @@ public sealed partial class MainWindow : Window
 
     internal Dictionary<string, string>? SystemShown() => systemPage?.Shown();
 
-    internal (bool Shown, string Text, string Name)? QueueNotes() => queuePage?.NotesButton;
+    // Anonymous objects, not tuples: the report serializes members by name, and a tuple's names exist only at compile time (it would be written as {}).
+    internal object? QueueNotes() => queuePage?.NotesButton is { } notes ? new { notes.Shown, notes.Text, notes.Name } : null;
 
-    internal (string Memory, string Pressure, string Cpu, string TopApp, string Name)? QueueMeters() => queuePage?.HostMeters is { Visibility: Visibility.Visible } meters ? meters.Shown : null;
+    internal object? QueueMeters() => queuePage?.HostMeters is { Visibility: Visibility.Visible } meters ? new { meters.Shown.Memory, meters.Shown.Pressure, meters.Shown.Cpu, meters.Shown.TopApp, meters.Shown.Name } : null;
 
     internal (bool Acquired, bool SameRows, bool FocusKept, bool Updated)? ProveInPlaceUpdate() => queuePage?.ProveInPlaceUpdate();
 
