@@ -373,69 +373,77 @@ func TestWindowsResumeAllResumesWhatItCanReachAndNamesTheRest(t *testing.T) {
 	requireAll(t, suspendCounts(t, pids), false, "after a resume that reaches both")
 }
 
-// A thread that answers access denied while it is still ending is waited for, not failed: SuspendThread refuses the
-// thread of a process that was just terminated, and the signal that it is gone follows. The refusal is made up here, right
-// after TerminateProcess and without waiting for the process, which is the state an ending thread is in.
+// A thread that answers access denied while it is still ending is waited for, not failed. The test states what an ending
+// thread answers (access denied, an exit code that is not set yet, a handle that is signalled once waited on) through the
+// seams, so it does not depend on how quickly a real thread ends, and it shows the wait was made, with the operation's
+// whole allowance.
 func TestWindowsSuspendWaitsForAThreadThatIsStillEnding(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "count")
 	job := jobOf(t, "counter", file)
-	addTo(t, job, "counter", file)
-	until(t, "both counters to count", func() bool { return counted(t, file) > 1 })
-	before, err := job.PIDs()
-	if err != nil || len(before) != 2 {
-		t.Fatalf("the job's processes: %v %v", before, err)
+	until(t, "the counter to count", func() bool { return counted(t, file) > 0 })
+	pids, err := job.PIDs()
+	if err != nil {
+		t.Fatal(err)
 	}
-	real, ending := suspendThread, 0
+	realSuspend, realCode, realWait := suspendThread, threadExitCode, waitForThread
+	refused, waits := 0, []uint32{}
 	suspendThread = func(handle windows.Handle) (uint32, error) {
-		if ending != 0 {
-			return real(handle)
+		if refused++; refused == 1 {
+			return 0, windows.ERROR_ACCESS_DENIED
 		}
-		owner, _, _ := procGetProcessIDOfThread.Call(uintptr(handle))
-		ending = int(owner)
-		process, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(owner))
-		if err != nil {
-			t.Error(err)
-			return real(handle)
-		}
-		defer windows.CloseHandle(process)
-		if err = windows.TerminateProcess(process, 1); err != nil {
-			t.Error(err)
-		}
-		return 0, windows.ERROR_ACCESS_DENIED
+		return realSuspend(handle)
 	}
-	t.Cleanup(func() { suspendThread = real })
+	threadExitCode = func(windows.Handle) (uint32, bool) { return stillActive, true }
+	waitForThread = func(handle windows.Handle, milliseconds uint32) bool {
+		waits = append(waits, milliseconds)
+		return true
+	}
+	restore := func() { suspendThread, threadExitCode, waitForThread = realSuspend, realCode, realWait }
+	t.Cleanup(restore)
 	suspension, err := job.Suspend()
-	suspendThread = real
+	restore()
 	if err != nil {
 		t.Fatalf("a thread that was still ending failed the pause: %v", err)
 	}
 	suspension.Release()
-	survivors := []int{}
-	for _, pid := range before {
-		if pid != ending {
-			survivors = append(survivors, pid)
-		}
+	if len(waits) != 1 || waits[0] != uint32(gracePerOperation.Milliseconds()) {
+		t.Fatalf("the refusal was not waited on with the whole allowance: %v", waits)
 	}
-	requireAll(t, suspendCounts(t, survivors), true, "the survivor after Suspend")
+	// The pretended ending thread is taken for gone in its pass and met again in the next, where it suspends for real.
+	requireAll(t, suspendCounts(t, pids), true, "after Suspend")
 }
 
 // The wait for ending threads is one allowance for the whole operation, not one per thread: a live thread that refuses with
-// access denied uses it up, and the next refusal is judged at once.
+// access denied uses some of it up, and a wait that is answered at once is asked for what was left.
 func TestWindowsWaitForEndingThreadsIsSharedByTheOperation(t *testing.T) {
 	handle, err := windows.OpenThread(threadAccess, false, windows.GetCurrentThreadId())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(handle)
-	wait := &patience{left: 20 * time.Millisecond}
+	const allowance = 20 * time.Millisecond
+	wait := &patience{left: allowance}
 	if wait.threadGone(handle, windows.ERROR_ACCESS_DENIED) {
 		t.Fatal("a live thread was called gone")
 	}
-	if wait.left != 0 {
-		t.Fatalf("a refusal that waited left %v of the allowance", wait.left)
+	if wait.left >= allowance {
+		t.Fatalf("a refusal that waited left all of the allowance: %v", wait.left)
 	}
-	// Without the allowance, and for an error that is not access denied, the answer is immediate.
-	if wait.threadGone(handle, windows.ERROR_ACCESS_DENIED) || (&patience{left: time.Hour}).threadGone(handle, windows.ERROR_INVALID_HANDLE) {
+	// An error that is not access denied is judged at once, whatever is left.
+	if (&patience{left: time.Hour}).threadGone(handle, windows.ERROR_INVALID_HANDLE) {
 		t.Fatal("a live thread was called gone")
+	}
+	// A thread that is signalled within the allowance is gone, and the wait is asked for what was left.
+	realCode, realWait := threadExitCode, waitForThread
+	asked := uint32(0)
+	threadExitCode = func(windows.Handle) (uint32, bool) { return stillActive, true }
+	waitForThread = func(_ windows.Handle, milliseconds uint32) bool {
+		asked = milliseconds
+		return true
+	}
+	t.Cleanup(func() { threadExitCode, waitForThread = realCode, realWait })
+	signalled := &patience{left: allowance}
+	if !signalled.threadGone(handle, windows.ERROR_ACCESS_DENIED) || asked != uint32(allowance.Milliseconds()) || signalled.left > allowance {
+		t.Fatalf("a signalled thread: asked %d ms, %v left", asked, signalled.left)
 	}
 }

@@ -769,11 +769,20 @@ func (d *queueDaemon) controlOnce(op string, p Object) (Object, error) {
 		}
 		if e = d.signal(j, sig); e == nil {
 			e = d.store.setPaused(j, op == "pause-job")
-			if e != nil && strictPauseState && op == "pause-job" {
-				// The row still says Running, so the job must not stay stopped: a held pause would otherwise block the next
-				// pause ("already paused") and the resume (the row is not Paused).
-				if undo := d.signal(j, sigCont); undo != nil {
-					e = fmt.Errorf("%w; and the job could not be resumed: %v", e, undo)
+			if e != nil && strictPauseState {
+				// The row was not written, so the job goes back to what the row says. A pause is undone by a resume, which
+				// also drops the held pause (it would otherwise block the next pause as "already paused" and the resume,
+				// whose row is not Paused). A resume is undone by a pause, which holds the threads again: left as it is,
+				// the job would run under a row that says Paused, and the next resume would have no held threads to match
+				// and would start every suspended thread of the job, including one something else suspended.
+				back, wording := sigStop, "the job is paused again to match its row"
+				if op == "pause-job" {
+					back, wording = sigCont, "the job was resumed to match its row"
+				}
+				if undo := d.signal(j, back); undo != nil {
+					e = fmt.Errorf("%w; and the job could not be put back (%v), so it does not match its row", e, undo)
+				} else {
+					e = fmt.Errorf("%w; %s", e, wording)
 				}
 			}
 		}

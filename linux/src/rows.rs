@@ -16,8 +16,8 @@ pub const ROW_ACTIONS: [(&str, &str, &str); 3] = [
 ];
 
 /// Every trailing button in the row's order: command, visible label, accessible label and the icon it shows instead of its
-/// label when the row is narrow, as the Mac's `RowAction` does. The shared copy's three are `ROW_ACTIONS`; Pause and
-/// Resume are Go's `pause` and `resume` actions, which the copy has no words for, and sit before Cancel as on the Mac.
+/// label when the row is narrow, as the Mac's `RowAction` does. The shared copy's `actions` are `ROW_ACTIONS`; Pause and
+/// Resume are Go's `pause` and `resume` actions, worded by its `jobState`, and sit before Cancel as on the Mac.
 pub const ROW_BUTTONS: [(&str, &str, &str, &str); 5] = [
     ("next", "Run next", "Run job {} next", "go-top-symbolic"),
     (

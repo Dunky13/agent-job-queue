@@ -352,7 +352,7 @@ fn visible_labels(job: &Job) -> Vec<String> {
     let rows = &shared["queueRows"];
     let a = &job.actions;
     let shared = rows["actions"].as_array().unwrap();
-    // Pause and Resume sit between Start now and Cancel; the shared copy has no words for them, so they are the row's own.
+    // Pause and Resume sit between Start now and Cancel, in the words of the shared copy's `jobState`.
     let mut labels: Vec<String> = [
         (&a.next, text_of(&shared[0][1])),
         (&a.start, text_of(&shared[1][1])),
@@ -449,26 +449,26 @@ fn queue_changes(shell: &Rc<Shell>) {
             .unwrap()
     };
 
-    // A running job is paused: Go swaps Pause for Resume, and the row, its Resume button and its menu follow Go's words.
-    let mut paused = fresh();
-    let at = paused["jobs"]
+    // Go's own paused job (the `doneResults` variant of the status contract): it offers Resume and not Pause, and its row, its
+    // Resume button and its menu follow Go's words.
+    let variants: Value = serde_json::from_slice(
+        &std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../native/tests/fixtures/status-variants.json"),
+        )
+        .expect("status-variants.json"),
+    )
+    .expect("status-variants.json parses");
+    let paused = &variants["doneResults"];
+    let id = paused["jobs"]
         .as_array()
         .unwrap()
         .iter()
-        .position(|j| j["list"] == "running" && j["kind"] != "lease")
+        .find(|j| j["state"] == "paused")
+        .expect("the variant has a paused job")["id"]
+        .as_i64()
         .unwrap();
-    assert_eq!(
-        paused["jobs"][at]["actions"]["pause"]["visible"], true,
-        "the fixture's running job offers Pause"
-    );
-    let id = paused["jobs"][at]["id"].as_i64().unwrap();
-    paused["jobs"][at]["state"] = "paused".into();
-    paused["jobs"][at]["icon"] = "paused".into();
-    paused["jobs"][at]["statusWord"] = "Paused".into();
-    paused["jobs"][at]["tone"] = "caution".into();
-    paused["jobs"][at]["actions"]["pause"] = serde_json::json!({"visible": false, "enabled": false, "reason": "Only a running command can be paused."});
-    paused["jobs"][at]["actions"]["resume"] = serde_json::json!({"visible": true, "enabled": true});
-    render_and_check(shell, &paused, "a paused job");
+    render_and_check(shell, paused, "a paused job");
     let shared = copy();
     let state = &shared["queueRows"]["jobState"];
     let labels = shell

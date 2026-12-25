@@ -43,23 +43,16 @@ public class ContractTests
     [Fact]
     public void APausedJobOffersResumeAndNotPause()
     {
-        var json = WithQueueEdit(root =>
-        {
-            var job = root["jobs"]![0]!.AsObject();
-            job["state"] = "paused";
-            job["icon"] = "paused";
-            job["statusWord"] = "Paused";
-            job["tone"] = "caution";
-            job["statusInLine"] = true;
-            var actions = job["actions"]!.AsObject();
-            actions["pause"] = System.Text.Json.Nodes.JsonNode.Parse("""{"enabled":false,"reason":"Only a running command can be paused.","visible":false}""");
-            actions["resume"] = System.Text.Json.Nodes.JsonNode.Parse("""{"enabled":true,"visible":true}""");
-        });
-        var paused = StrictJson.Parse<Snapshot>(json, "status").Jobs[0];
+        // Go's own paused job: the doneResults variant of the status contract.
+        using var document = JsonDocument.Parse(Repository.Fixture("status-variants.json"));
+        var snapshot = StrictJson.Parse<Snapshot>(document.RootElement.GetProperty("doneResults").GetRawText(), "status variant doneResults");
+        var paused = snapshot.Jobs.Single(job => job.State == "paused");
         Assert.True(paused.Actions.Resume.Visible && paused.Actions.Resume.Enabled);
         Assert.False(paused.Actions.Pause.Visible);
         Assert.Equal("Only a running command can be paused.", paused.Actions.Pause.Reason);
         Assert.Equal(JobIcon.Paused, paused.Icon);
+        Assert.True(paused.StatusInLine);
+        Assert.Equal(["resume-job", paused.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"], QueueCommand.JobAction("resume-job", paused.Id).Arguments);
     }
 
     [Fact]

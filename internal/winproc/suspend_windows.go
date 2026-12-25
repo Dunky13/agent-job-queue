@@ -56,6 +56,19 @@ const (
 // the pass itself at most gracePerOperation. A variable for a test.
 var suspendBudget = 10 * time.Second
 
+// threadExitCode and waitForThread are the two kernel questions threadGone asks about a thread, variables so a test can state
+// what an ending thread answers: its exit code is not set yet, and its handle is signalled only after a wait.
+var threadExitCode = func(handle windows.Handle) (uint32, bool) {
+	var code uint32
+	r, _, _ := procGetExitCodeThread.Call(uintptr(handle), uintptr(unsafe.Pointer(&code)))
+	return code, r != 0
+}
+
+var waitForThread = func(handle windows.Handle, milliseconds uint32) bool {
+	event, err := windows.WaitForSingleObject(handle, milliseconds)
+	return err == nil && event == windows.WAIT_OBJECT_0
+}
+
 // patience is the waiting one operation may still spend on threads that are ending.
 type patience struct{ left time.Duration }
 
@@ -109,8 +122,7 @@ func (s *Suspension) Resume() error {
 // answers access denied before it is signalled, so for that error the signal is waited for, out of what is left of the
 // operation's patience.
 func (p *patience) threadGone(handle windows.Handle, cause error) bool {
-	var code uint32
-	if r, _, _ := procGetExitCodeThread.Call(uintptr(handle), uintptr(unsafe.Pointer(&code))); r != 0 && code != stillActive {
+	if code, ok := threadExitCode(handle); ok && code != stillActive {
 		return true
 	}
 	wait := time.Duration(0)
@@ -118,9 +130,9 @@ func (p *patience) threadGone(handle windows.Handle, cause error) bool {
 		wait = p.left
 	}
 	start := time.Now()
-	event, err := windows.WaitForSingleObject(handle, uint32(wait.Milliseconds()))
+	gone := waitForThread(handle, uint32(wait.Milliseconds()))
 	p.left = max(0, p.left-time.Since(start))
-	return err == nil && event == windows.WAIT_OBJECT_0
+	return gone
 }
 
 // members opens every running process the job lists, so each PID stays this process's until the caller closes them, and

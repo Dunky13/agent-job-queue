@@ -297,8 +297,8 @@ func TestWindowsPauseIsUndoneWhenTheRowCannotBeWritten(t *testing.T) {
 	if _, err := s.db.Exec(`CREATE TRIGGER refuse_writes BEFORE UPDATE ON queue_jobs BEGIN SELECT RAISE(ABORT, 'the store refused the write'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.control("pause-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "the store refused the write") {
-		t.Fatalf("a refused write was not reported: %v", err)
+	if _, err := d.control("pause-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "the store refused the write") || !strings.Contains(err.Error(), "the job was resumed to match its row") {
+		t.Fatalf("a refused write was not reported with what was done about it: %v", err)
 	}
 	if _, err := s.db.Exec(`DROP TRIGGER refuse_writes`); err != nil {
 		t.Fatal(err)
@@ -319,6 +319,59 @@ func TestWindowsPauseIsUndoneWhenTheRowCannotBeWritten(t *testing.T) {
 		t.Fatalf("resume: %v", err)
 	}
 	requireThreads(t, false, "after the resume", job.pid, job.counter)
+}
+
+// A resume that cannot be recorded puts the job back to paused: the row still says Paused, and a job that ran under it would
+// leave the next resume no held threads to match, so it would start every suspended thread of the job.
+func TestWindowsResumeIsUndoneWhenTheRowCannotBeWritten(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	var other uint32
+	for tid := range threadCounts(t, job.counter) {
+		other = max(other, tid)
+	}
+	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previous, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread").Call(uintptr(handle)); uint32(previous) == ^uint32(0) {
+		t.Fatal("cannot suspend the thread the test holds")
+	}
+	t.Cleanup(func() {
+		_, _ = windows.ResumeThread(handle)
+		_ = windows.CloseHandle(handle)
+	})
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	paused := transitionRow(t, s, 0)
+	if _, err := s.db.Exec(`CREATE TRIGGER refuse_writes BEFORE UPDATE ON queue_jobs BEGIN SELECT RAISE(ABORT, 'the store refused the write'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.control("resume-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "the store refused the write") || !strings.Contains(err.Error(), "the job is paused again to match its row") {
+		t.Fatalf("a refused write was not reported with what was done about it: %v", err)
+	}
+	if _, err := s.db.Exec(`DROP TRIGGER refuse_writes`); err != nil {
+		t.Fatal(err)
+	}
+	requireRowUnchanged(t, s, paused)
+	if got := threadCounts(t, job.counter)[other]; got != 2 {
+		t.Fatalf("the job does not match its Paused row: the thread has suspend count %d, want 2", got)
+	}
+	heldGroups.Lock()
+	holds := heldGroups.byPID[job.pid].suspension != nil
+	heldGroups.Unlock()
+	if !holds {
+		t.Fatal("the daemon holds no pause for the job it paused again")
+	}
+	// The next resume is exact again: the thread the test suspended stays suspended.
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if got := threadCounts(t, job.counter)[other]; got != 1 {
+		t.Fatalf("the resume after the undone one started a thread it had not stopped: suspend count %d, want 1", got)
+	}
 }
 
 // A resume starts what the pause stopped and nothing else: a thread that something else had suspended stays suspended, and
