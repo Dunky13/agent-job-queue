@@ -752,29 +752,43 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
+  # macos-26-intel freezes: seven jobs from 2026-12-18 to 2026-12-24 ended with the runner never acknowledging the 20-minute cancel
+  # (docs/handoffs/ci-runner-health.md). The required Intel entry therefore runs on macos-15-intel with the Xcode that image ships,
+  # as native-ui does. The same tests still run on macos-26-intel in native-tests-intel.yml, outside this workflow.
   native-tests:
     name: Native tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel]
+        include:
+          - os: macos-26
+            developer_dir: /Applications/Xcode_26.6.app/Contents/Developer
+            xcode_version: '26.6'
+            xcode_build: 17F113
+          - os: macos-15-intel
+            developer_dir: /Applications/Xcode_26.3.app/Contents/Developer
+            xcode_version: '26.3'
+            xcode_build: 17C529
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-      EXPECTED_XCODE_VERSION: '26.6'
-      EXPECTED_XCODE_BUILD: 17F113
+      DEVELOPER_DIR: ${{ matrix.developer_dir }}
+      EXPECTED_XCODE_VERSION: ${{ matrix.xcode_version }}
+      EXPECTED_XCODE_BUILD: ${{ matrix.xcode_build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # apple-toolchain.sh records the Go version, so Go must be on PATH.
+      # apple-toolchain.sh records the Go version, so Go must be on PATH. One run sat in this step until the job was cancelled; it takes
+      # seconds, so a step limit turns that into a failure with a log.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        timeout-minutes: 3
         with:
           go-version-file: go.mod
           cache: false
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
         with:
           path: |
             ~/Library/Caches/go-build
@@ -784,9 +798,24 @@ jobs:
             go-${{ runner.os }}-${{ runner.arch }}-native-tests-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-${{ runner.arch }}-native-tests-
       - name: Verify the selected Xcode
+        timeout-minutes: 3
         run: scripts/apple-toolchain.sh "$RUNNER_TEMP/native-toolchain.json"
+      # Healthy macos-26-intel runs take up to 640 s here. A stall dumps its evidence after 13 minutes (scripts/test-native.sh) and this
+      # limit ends it at 15, inside the job's 20: a job cancelled at its limit loses its log, a step that times out does not, and the
+      # steps below still run. A runner that stops responding runs neither, which the live resource lines are there to show.
       - name: Native regression tests
+        env:
+          NATIVE_DIAGNOSTICS: ${{ runner.temp }}/native-diagnostics
+        timeout-minutes: 15
         run: bash scripts/test-native.sh
+      - name: Retain the native test phases and any stall dump
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Native-diagnostics-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-diagnostics
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Save the Go cache from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
