@@ -42,6 +42,13 @@ func fakeProbe(processes []census.AppProcess, responsible map[int]int) processPr
 	}
 }
 
+// groupOn groups processes with one platform's matching, whatever machine the test runs on.
+func groupOn(goos string, processes []census.AppProcess, queueGroups map[int]bool, totalMemory int) []wire.Hog {
+	probe := fakeProbe(processes, nil)
+	probe.platform = hogPlatformFor(goos)
+	return groupHogs(processes, builtinAgentPatterns(), queueGroups, float64(totalMemory), 501, probe)
+}
+
 func groupFake(processes []census.AppProcess, queueGroups map[int]bool, totalMemory int) []wire.Hog {
 	return groupHogs(processes, builtinAgentPatterns(), queueGroups, float64(totalMemory), 501, fakeProbe(processes, nil))
 }
@@ -480,9 +487,9 @@ func TestHogTriggersFollowTheFloorAndTheBrake(t *testing.T) {
 // macHogTable makes the controller's own listing match the macOS categories, whatever platform the test runs on.
 func macHogTable(t *testing.T) {
 	t.Helper()
-	was := systemProbe.categories
-	systemProbe.categories = nil
-	t.Cleanup(func() { systemProbe.categories = was })
+	was := systemProbe.platform
+	systemProbe.platform = hogPlatform{}
+	t.Cleanup(func() { systemProbe.platform = was })
 }
 
 func TestControllerPublishesHogsInStatusWhenMemoryIsLow(t *testing.T) {

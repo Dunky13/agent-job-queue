@@ -188,6 +188,8 @@ struct Meter {
     all: gtk::ProgressBar,
     queue: gtk::ProgressBar,
     mark: gtk::ProgressBar,
+    /// The three bars stacked, for the tests that look at what is drawn.
+    overlay: gtk::Overlay,
     name: &'static str,
 }
 
@@ -197,7 +199,6 @@ impl Meter {
             gtk::ProgressBar::builder()
                 .css_classes([class])
                 .valign(gtk::Align::Center)
-                .accessible_role(gtk::AccessibleRole::Presentation)
                 .build()
         };
         let (all, queue, mark) = (
@@ -205,6 +206,8 @@ impl Meter {
             bar("aq-meter-queue"),
             bar("aq-meter-mark"),
         );
+        // One of the three is the meter a screen reader finds, and it is a progress bar: GtkAccessibleRange is what gives an
+        // accessible its value (GTK 4.10 and later), which a plain box with a meter role never did. The other two draw only.
         let overlay = gtk::Overlay::builder()
             .child(&all)
             .css_classes(["aq-meter"])
@@ -236,8 +239,18 @@ impl Meter {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
-            .accessible_role(gtk::AccessibleRole::Meter)
             .build();
+        // What the bar's name and value text say is what the words beside it say: they are not read twice.
+        for widget in [
+            title.upcast_ref::<gtk::Widget>(),
+            state.upcast_ref(),
+            headroom.upcast_ref(),
+            legend.upcast_ref(),
+            queue.upcast_ref(),
+            mark.upcast_ref(),
+        ] {
+            widget.update_state(&[gtk::accessible::State::Hidden(true)]);
+        }
         root.append(&header);
         root.append(&overlay);
         root.append(&legend);
@@ -249,6 +262,7 @@ impl Meter {
             all,
             queue,
             mark,
+            overlay,
             name,
         }
     }
@@ -288,11 +302,9 @@ impl Meter {
         .flatten()
         .collect::<Vec<_>>()
         .join(". ");
-        self.root.update_property(&[
+        // The bar already reports its own fraction as its value; the words add the name and what the value means.
+        self.all.update_property(&[
             gtk::accessible::Property::Label(&name),
-            gtk::accessible::Property::ValueMin(0.0),
-            gtk::accessible::Property::ValueMax(100.0),
-            gtk::accessible::Property::ValueNow(((queue + other) * 100.0).round()),
             gtk::accessible::Property::ValueText(legend),
         ]);
     }
@@ -375,6 +387,8 @@ pub struct System {
     swap_line: gtk::Label,
     host_missing: gtk::Label,
     brake: adw::ActionRow,
+    brake_list: gtk::ListBox,
+    now_list: gtk::ListBox,
     brake_word: gtk::Label,
     now: adw::ActionRow,
     notice_group: adw::PreferencesGroup,
@@ -402,6 +416,8 @@ pub struct System {
 impl System {
     pub fn new(open_scheduling: Rc<dyn Fn()>) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
+        // The page's own line under its title, as the Mac's page header has it.
+        page.set_description(crate::pages::Page::System.subtitle());
         let group = |title: &str, description: &str| {
             let group = adw::PreferencesGroup::builder().title(title).build();
             if !description.is_empty() {
@@ -450,22 +466,28 @@ impl System {
             .visible(false)
             .build();
         now.add_css_class(&style::tone_class(Tone::Caution));
-        let rows = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
-        rows.append(&brake);
-        rows.append(&now);
+        let list = || {
+            gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .css_classes(["boxed-list"])
+                .visible(false)
+                .build()
+        };
+        let (brake_list, now_list) = (list(), list());
+        brake_list.append(&brake);
+        now_list.append(&now);
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(14)
             .build();
+        // The Mac's order: the meters, the swap brake, the swap line, and the scheduler's word on this moment.
         for widget in [
             memory.root.upcast_ref::<gtk::Widget>(),
             cpu.root.upcast_ref(),
+            brake_list.upcast_ref(),
             swap_line.upcast_ref(),
             host_missing.upcast_ref(),
-            rows.upcast_ref(),
+            now_list.upcast_ref(),
         ] {
             body.append(widget);
         }
@@ -547,6 +569,8 @@ impl System {
             swap_line,
             host_missing,
             brake,
+            brake_list,
+            now_list,
             brake_word,
             now,
             notice_group,
@@ -617,7 +641,9 @@ impl System {
                 widget.set_visible(false);
             }
             self.host_missing.set_visible(true);
-            self.brake_and_now(scheduler);
+            // The swap brake is part of the host's measurements, as on the Mac; the scheduler's word is not.
+            self.brake_list.set_visible(false);
+            self.now_update(scheduler);
             self.over_headroom_update(scheduler);
             return;
         };
@@ -688,25 +714,31 @@ impl System {
                 },
             ],
         ));
-        self.brake_and_now(scheduler);
+        self.brake_update(scheduler);
+        self.now_update(scheduler);
         self.over_headroom_update(scheduler);
     }
 
-    fn brake_and_now(&self, scheduler: &Scheduler) {
+    fn brake_update(&self, scheduler: &Scheduler) {
         let state = scheduler
             .brake_state
             .as_ref()
             .filter(|s| !s.word.is_empty());
+        self.brake_list.set_visible(state.is_some());
         self.brake.set_visible(state.is_some());
         if let Some(state) = state {
             self.brake.set_subtitle(&state.detail);
             self.brake_word.set_label(&state.word);
             style::set_tone(&self.brake_word, state.tone);
         }
-        // Only while the controller is unavailable or still collecting: otherwise the brake and the notice say it. Labelled, so
-        // the controller's word on this moment is not read as the 7-day advice.
+    }
+
+    /// Only while the controller is unavailable or still collecting: otherwise the brake and the notice say it. Labelled, so the
+    /// controller's word on this moment is not read as the 7-day advice.
+    fn now_update(&self, scheduler: &Scheduler) {
         let reason = (!scheduler.available && !scheduler.reason.is_empty())
             .then_some(scheduler.reason.as_str());
+        self.now_list.set_visible(reason.is_some());
         self.now.set_visible(reason.is_some());
         if let Some(reason) = reason {
             self.now.set_subtitle(reason);
@@ -785,11 +817,10 @@ impl System {
                 signals.finished_jobs.to_string(),
                 words::percent(signals.full_share),
                 words::duration(signals.wait_seconds),
-                words::plural(signals.kills, copy::KILL, "kills"),
+                words::plural(signals.kills, copy::KILL, &format!("{}s", copy::KILL)),
             ],
         ));
         self.advice_other.set_visible(advice.other_apps_pressure);
-        // The words that point at the hogs only make sense while they are listed.
     }
 
     /// The labels the page shows, in order, for the tests: hidden ones are left out.
@@ -838,6 +869,12 @@ impl System {
         let mut out = String::new();
         visit(self.page.upcast_ref(), 0, &mut out);
         out
+    }
+
+    /// The memory and CPU bars as drawn (the stacked bars), for the tests that look at pixels.
+    #[doc(hidden)]
+    pub fn meter_bars(&self) -> [gtk::Widget; 2] {
+        [&self.memory, &self.cpu].map(|meter| meter.overlay.clone().upcast())
     }
 
     /// The accessible names of the page's meters.
@@ -999,6 +1036,9 @@ impl HostMeters {
             .accessible_role(gtk::AccessibleRole::Group)
             .visible(false)
             .build();
+        // The root says it all in one name; the bars and words under it are not read again.
+        flow.update_state(&[gtk::accessible::State::Hidden(true)]);
+        top.update_state(&[gtk::accessible::State::Hidden(true)]);
         root.append(&flow);
         root.append(&top);
         root.append(&unavailable);

@@ -8,6 +8,7 @@ use crate::model::{
     Confidence, Hog, Host, Job, List, Observation, OverHeadroomValues, Prediction,
     PredictionSource, Tone,
 };
+use crate::system::copy::controls::DRAIN_BANNER;
 
 /// "4m 35s": the largest unit and the one after it, at most two, the smaller rounded to nearest.
 pub fn duration(seconds: f64) -> String {
@@ -306,15 +307,17 @@ pub fn drain_banner(
         Some(if same_day(&end, &today) {
             time
         } else if same_day(&end, &today.add_days(1).ok()?) {
-            format!("tomorrow {time}")
+            fill(DRAIN_BANNER[2], &[time])
         } else {
             format!("{} at {time}", style.date(&end))
         })
     });
-    format!(
-        "Draining until {}. {effect}",
-        end.as_deref()
-            .unwrap_or_else(|| until.unwrap_or("an unknown time"))
+    fill(
+        DRAIN_BANNER[0],
+        &[
+            end.unwrap_or_else(|| until.unwrap_or(DRAIN_BANNER[1]).to_string()),
+            effect.to_string(),
+        ],
     )
 }
 

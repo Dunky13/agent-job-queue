@@ -18,8 +18,9 @@ const CHROME: &str = "
 .aq-job-row.aq-selected { background-color: alpha(@accent_bg_color, 0.15); }
 .aq-meter progressbar > trough, .aq-bar progressbar > trough { min-height: 10px; min-width: 40px; }
 .aq-meter progressbar > trough > progress, .aq-bar progressbar > trough > progress { min-height: 10px; background-image: none; }
-.aq-meter progressbar.aq-meter-all > trough { background-color: alpha(currentColor, 0.12); }
-.aq-meter progressbar.aq-meter-all > trough > progress { background-color: alpha(currentColor, 0.55); }
+.aq-meter progressbar.aq-meter-all > trough { background-color: alpha(@window_fg_color, 0.12); }
+/* The progress node sets its own text color (the accent's foreground), so currentColor there is nearly the track's own light: the window's foreground is what reads in both appearances. */
+.aq-meter progressbar.aq-meter-all > trough > progress { background-color: alpha(@window_fg_color, 0.45); }
 .aq-meter progressbar.aq-meter-queue > trough, .aq-meter progressbar.aq-meter-mark > trough { background: none; box-shadow: none; }
 .aq-meter progressbar.aq-meter-queue > trough > progress { background-color: @accent_bg_color; border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .aq-meter progressbar.aq-meter-mark > trough > progress { background-color: transparent; border-radius: 0; border-right: 2px solid @window_fg_color; }

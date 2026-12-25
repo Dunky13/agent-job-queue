@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
@@ -76,6 +77,39 @@ func statusResources(mode string, jobs, leases Object) Object {
 	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "overHeadroom": "memory", "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 1288490188, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
 }
 
+// linuxHogsFixture is what the controller publishes on a Linux host short of memory: a process table run through the Linux
+// table, so the golden proves the names, categories and suggestions the table gives.
+func linuxHogsFixture() []any {
+	var processes []census.AppProcess
+	apps := map[int]string{}
+	pid := 100
+	// spread adds count processes of one program that together use rss bytes and cpu percent.
+	spread := func(command, unit string, count int, rss int64, cpu float64) {
+		for i := 0; i < count; i++ {
+			share := rss / int64(count)
+			if i == count-1 {
+				share = rss - share*int64(count-1)
+			}
+			processes = append(processes, census.AppProcess{PID: pid, PPID: 1, UID: 501, RSSBytes: share, CPUPercent: cpu / float64(count), Command: command, Name: command[strings.LastIndexByte(command, '/')+1:]})
+			apps[pid] = unit
+			pid++
+		}
+	}
+	spread("/usr/bin/dockerd", "", 5, 4*GiB, 125)
+	spread("/usr/lib/firefox/firefox", "firefox", 12, 5*GiB/2, 40)
+	spread("/usr/bin/rhythmbox", "rhythmbox", 1, 2*GiB, 0)
+	hogs := groupHogs(processes, builtinAgentPatterns(), nil, float64(16*GiB), 501, linuxProbe(processes, apps))
+	encoded, err := json.Marshal(hogs)
+	if err != nil {
+		panic(err)
+	}
+	var out []any
+	if err := json.Unmarshal(encoded, &out); err != nil {
+		panic(err)
+	}
+	return out
+}
+
 func statusScenarios() []statusScenario {
 	running := Object{"Running": Object{"start": "2026-10-18T21:07:00.000001+02:00"}}
 	queued := Object{"Queued": Object{}}
@@ -98,11 +132,7 @@ func statusScenarios() []statusScenario {
 	linux["brake"] = Object{"engaged": true, "reason": platformWords("linux", "Paused extra jobs: the Mac is swapping")}
 	obj(linux["host"])["availableMemoryBytes"] = 1288490188
 	obj(linux["host"])["machine"] = "x86_64"
-	linux["hogs"] = []any{
-		Object{"category": "containers", "cpuCores": 1.25, "memoryBytes": 4294967296, "name": "Containers and VMs", "processes": 5, "suggestion": linuxHogCategories[1].suggestion},
-		Object{"category": "browsers", "cpuCores": 0.4, "memoryBytes": 2684354560, "name": "firefox", "processes": 12, "suggestion": linuxHogCategories[3].suggestion},
-		Object{"category": "other", "cpuCores": 0, "memoryBytes": 2147483648, "name": "rhythmbox", "processes": 1},
-	}
+	linux["hogs"] = linuxHogsFixture()
 	return []statusScenario{
 		{name: "linux", golden: statusLinuxPath, mode: "adaptive", resources: linux, snapshot: Object{"groups": statusGroup("Running"), "lanes": lanes, "plugins": plugins, "tasks": Object{
 			"1": statusCommand(statusRunningToken, running, 0),

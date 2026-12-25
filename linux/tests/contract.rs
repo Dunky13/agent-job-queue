@@ -145,7 +145,7 @@ fn the_linux_status_parses_and_names_no_mac() {
     let hogs = scheduler.hogs.as_ref().expect("hogs");
     assert_eq!(
         hogs.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
-        ["Containers and VMs", "firefox", "rhythmbox"]
+        ["Containers and VMs", "Firefox", "rhythmbox"]
     );
     assert_eq!(
         scheduler.pressure.as_ref().map(|p| p.word.as_str()),

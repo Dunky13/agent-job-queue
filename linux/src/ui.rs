@@ -86,6 +86,8 @@ pub struct Controls<'a> {
     pub drain_button: &'a gtk::MenuButton,
     pub notes: &'a gtk::Button,
     pub notes_text: &'a gtk::Label,
+    pub resume_name: String,
+    pub drain_name: String,
     pub footer: &'a gtk::Label,
     pub footer_dot: &'a gtk::Box,
     pub error: &'a adw::Banner,
@@ -125,6 +127,9 @@ pub struct Shell {
     drain_key: RefCell<String>,
     drain_names: RefCell<Vec<String>>,
     drain_banner: adw::Banner,
+    /// What a screen reader says for the banners' buttons, which libadwaita gives no accessible name of their own.
+    resume_name: RefCell<String>,
+    drain_name: RefCell<String>,
     legacy: gtk::Label,
     meters: HostMeters,
     footer_dot: gtk::Box,
@@ -254,9 +259,6 @@ impl Shell {
             .build();
         let banner = adw::Banner::new("");
         banner.set_button_label(Some(controls_copy::RESUME[0]));
-        banner.update_property(&[gtk::accessible::Property::Description(
-            controls_copy::RESUME[3],
-        )]);
         let drain_banner = adw::Banner::new("");
         let legacy = gtk::Label::builder()
             .label(controls_copy::LEGACY)
@@ -613,6 +615,8 @@ impl Shell {
             drain_key: RefCell::default(),
             drain_names: RefCell::default(),
             drain_banner,
+            resume_name: RefCell::default(),
+            drain_name: RefCell::default(),
             legacy,
             meters,
             footer_dot,
@@ -820,9 +824,50 @@ impl Shell {
         });
         shell.window.add_action(&action);
         app.set_accels_for_action("win.refresh", &["<Control>r"]);
+        // The Mac's accessibility labels and help for the banner buttons.
+        shell.name_banner_button(
+            &shell.banner,
+            &shell.resume_name,
+            controls_copy::RESUME[2],
+            controls_copy::RESUME[3],
+        );
+        shell.name_banner_button(
+            &shell.drain_banner,
+            &shell.drain_name,
+            controls_copy::UNDRAIN[0],
+            controls_copy::UNDRAIN[3],
+        );
         shell.update_footer();
         shell.update_system(None);
         shell
+    }
+
+    /// Gives the button inside an `AdwBanner` (which has no API for it) an accessible name and a tooltip, and remembers the name.
+    fn name_banner_button(
+        &self,
+        banner: &adw::Banner,
+        spoken: &RefCell<String>,
+        name: &str,
+        help: &str,
+    ) {
+        fn find(widget: &gtk::Widget) -> Option<gtk::Button> {
+            if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+                return Some(button.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(found) = find(&c) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        if let Some(button) = find(banner.upcast_ref()) {
+            button.update_property(&[gtk::accessible::Property::Label(name)]);
+            button.set_tooltip_text(Some(help));
+        }
+        *spoken.borrow_mut() = name.to_string();
     }
 
     pub fn show(self: &Rc<Self>, page: Page) {
@@ -1619,10 +1664,13 @@ impl Shell {
             self.update_footer();
             return;
         }
+        // With nothing received yet the read still failed: the footer's dot says so, as on the Mac (`store.error != nil`).
+        self.offline.set(true);
         self.error_page.set_visible(true);
         self.error_banner
             .set_title(&format!("{}. {message}", controls_copy::ERROR[0]));
         self.error_banner.set_revealed(true);
+        self.apply_sensitivity();
         self.update_footer();
     }
 
@@ -1671,9 +1719,16 @@ impl Shell {
                     now,
                     words::Style::platform(),
                 ));
-                self.drain_banner.set_button_label(Some(
-                    controls_copy::UNDRAIN[usize::from(queue.drain_error.is_some())],
-                ));
+                let problem = usize::from(queue.drain_error.is_some());
+                self.drain_banner
+                    .set_button_label(Some(controls_copy::UNDRAIN[problem]));
+                // Stop draining, or Remove drain file: the Mac's accessibility label for each.
+                self.name_banner_button(
+                    &self.drain_banner,
+                    &self.drain_name,
+                    [controls_copy::UNDRAIN[0], controls_copy::UNDRAIN[2]][problem],
+                    controls_copy::UNDRAIN[3],
+                );
                 self.drain_banner.set_revealed(true);
             }
             None => self.drain_banner.set_revealed(false),
@@ -1907,6 +1962,8 @@ impl Shell {
             drain_button: &self.drain_button,
             notes: &self.notes,
             notes_text: &self.notes_text,
+            resume_name: self.resume_name.borrow().clone(),
+            drain_name: self.drain_name.borrow().clone(),
             footer: &self.footer_text,
             footer_dot: &self.footer_dot,
             error: &self.error_banner,

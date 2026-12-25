@@ -149,8 +149,8 @@ func TestWindowsHogCategoriesMatchImagePaths(t *testing.T) {
 	} {
 		name := command[strings.LastIndexByte(command, '/')+1:]
 		processes := []census.AppProcess{{PID: 100, PPID: 1, PGID: 100, UID: 501, RSSBytes: 3 * gib, Command: command, Name: name}}
-		if _, found := hogsByName(groupFake(processes, nil, 8*gib))[want]; !found {
-			t.Errorf("%s was not counted as %s: %+v", command, want, groupFake(processes, nil, 8*gib))
+		if _, found := hogsByName(groupOn("windows", processes, nil, 8*gib))[want]; !found {
+			t.Errorf("%s was not counted as %s: %+v", command, want, groupOn("windows", processes, nil, 8*gib))
 		}
 	}
 }

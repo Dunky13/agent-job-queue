@@ -595,7 +595,7 @@
         "category": "browsers",
         "cpuCores": 0.4,
         "memoryBytes": 2684354560,
-        "name": "firefox",
+        "name": "Firefox",
         "processes": 12,
         "suggestion": "Close unused tabs or windows."
       },

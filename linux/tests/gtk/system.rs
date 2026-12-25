@@ -78,6 +78,52 @@ fn window_with(app: &adw::Application, status: &Value, advice: Option<&Value>) -
     shell
 }
 
+/// The button inside an `AdwBanner`.
+fn banner_button(banner: &adw::Banner) -> gtk::Button {
+    fn find(widget: &gtk::Widget) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    find(banner.upcast_ref()).expect("a banner has its button")
+}
+
+/// How light the window is where `widget` is, at `x` (0 to 1 of the widget's width) and its middle height, as drawn: the whole
+/// window painted by its own renderer, so what lies behind a translucent bar counts.
+fn lightness_at(widget: &gtk::Widget, window: &adw::ApplicationWindow, x: f64) -> f64 {
+    let bounds = widget
+        .compute_bounds(window)
+        .expect("the bar is inside the window");
+    let (width, height) = (window.width(), window.height());
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(window)).snapshot(
+        &snapshot,
+        f64::from(width),
+        f64::from(height),
+    );
+    let node = snapshot.to_node().expect("the window draws something");
+    let renderer = window
+        .native()
+        .and_then(|n| n.renderer())
+        .expect("a renderer");
+    let texture = renderer.render_texture(&node, None);
+    let (w, h) = (texture.width() as usize, texture.height() as usize);
+    let mut data = vec![0_u8; w * h * 4];
+    texture.download(&mut data, w * 4);
+    let px = ((f64::from(bounds.x()) + x * f64::from(bounds.width())) as usize).min(w - 1);
+    let py = ((f64::from(bounds.y()) + f64::from(bounds.height()) / 2.0) as usize).min(h - 1);
+    let at = (py * w + px) * 4;
+    (f64::from(data[at]) + f64::from(data[at + 1]) + f64::from(data[at + 2])) / (3.0 * 255.0)
+}
+
 fn count(texts: &[String], text: &str) -> usize {
     texts.iter().filter(|t| t.as_str() == text).count()
 }
@@ -194,6 +240,26 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
         ],
         "the System page",
     );
+    // The page says what it is under its title, as the Mac's header does.
+    assert_shows(
+        &texts,
+        &[agent_queue::pages::Page::System.subtitle()],
+        "the System page",
+    );
+    // The Resources group follows the Mac's order: the meters, the swap brake, then the swap line.
+    let at = |want: &str| {
+        texts
+            .iter()
+            .position(|t| t == want)
+            .unwrap_or_else(|| panic!("{want}"))
+    };
+    assert!(
+        at("Memory") < at("CPU")
+            && at("CPU") < at(&text_of(&page["swapBrake"]))
+            && at(&text_of(&page["swapBrake"]))
+                < at("Swap 1 GiB used · disk 20 GiB free · collecting rates"),
+        "{texts:?}"
+    );
     // The groups follow the Mac's order: resources, the notice, the apps using the most, the advice.
     let order: Vec<usize> = [
         text_of(&page["resources"]),
@@ -260,15 +326,18 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
     let texts = system.shown_text();
     assert_shows(
         &texts,
-        &[
-            &text_of(&page["hostUnavailable"]),
-            &text_of(&page["swapBrake"]),
-        ],
+        &[&text_of(&page["hostUnavailable"])],
         "a page without a host",
     );
+    // The swap brake is part of the host's measurements on the Mac, so it goes with them.
     assert_lacks(
         &texts,
-        &[&text_of(&page["memory"]), &text_of(&page["cpu"])],
+        &[
+            &text_of(&page["memory"]),
+            &text_of(&page["cpu"]),
+            &text_of(&page["swapBrake"]),
+            "Holding extra jobs",
+        ],
         "a page without a host",
     );
 
@@ -370,7 +439,7 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
         &[
             "Paused extra jobs: the computer is swapping",
             "Containers and VMs",
-            "firefox",
+            "Firefox",
             "rhythmbox",
             "Browsers",
             "Listed while the computer is short of memory or CPU",
@@ -383,7 +452,7 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
     assert!(names[0].starts_with("Containers and VMs, Containers, 4 GiB · 1.3 CPU cores · 5 processes, Stop idle containers"), "{names:?}");
     assert!(
         names[1].starts_with(
-            "firefox, Browsers, 2.5 GiB · 0.4 CPU cores · 12 processes, Close unused tabs"
+            "Firefox, Browsers, 2.5 GiB · 0.4 CPU cores · 12 processes, Close unused tabs"
         ),
         "{names:?}"
     );
@@ -464,6 +533,33 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
             .any(|(name, shown)| *name == "error" && *shown)
     );
     reader.window.destroy();
+
+    // The segments of a meter read apart in light and dark: the other apps' share is darker than the free part in light and
+    // lighter in dark, by enough to see (a segment in the progress node's own colour was a faint band in light).
+    shell.show(Page::System);
+    render_value(shell, &fresh(), NOW);
+    let bars = system.meter_bars();
+    for (scheme, name) in [
+        (adw::ColorScheme::ForceLight, "light"),
+        (adw::ColorScheme::ForceDark, "dark"),
+    ] {
+        adw::StyleManager::default().set_color_scheme(scheme);
+        pump();
+        super::frames(&shell.window, 3);
+        let queue = 1_073_741_824.0 / 17_179_869_184.0;
+        let used = (17_179_869_184.0 - 1_288_490_188.0) / 17_179_869_184.0;
+        let other = lightness_at(bars[0].upcast_ref(), &shell.window, (queue + used) / 2.0);
+        let free = lightness_at(bars[0].upcast_ref(), &shell.window, 0.97);
+        let seen = if name == "light" {
+            free - other
+        } else {
+            other - free
+        };
+        assert!(
+            seen >= 0.12,
+            "other apps' share is not told from the free part in {name}: {other:.2} against {free:.2}"
+        );
+    }
 }
 
 /// Step 14: the controls above the Queue page's lists, the notices and the footer line.
@@ -577,6 +673,37 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
         text_of(&controls["footer"][2]),
         "before the first reading"
     );
+    // A first read that fails says so in the Mac's heading and turns the footer's dot orange; a good one turns it green.
+    let dot = |shell: &Shell| {
+        ["aq-tone-caution", "aq-tone-positive"]
+            .into_iter()
+            .filter(|class| shell.controls().footer_dot.has_css_class(class))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(dot(&before), ["aq-tone-positive"]);
+    before.render_error("The queue did not respond within 8 seconds.");
+    assert_eq!(
+        before.controls().error.title(),
+        format!(
+            "{}. The queue did not respond within 8 seconds.",
+            text_of(&controls["error"][0])
+        )
+    );
+    assert_eq!(
+        dot(&before),
+        ["aq-tone-caution"],
+        "the dot after a first read that failed"
+    );
+    assert_eq!(
+        before.controls().footer.label(),
+        text_of(&controls["footer"][2])
+    );
+    before.render_at(parse_status(&fixture()).unwrap(), NOW);
+    assert_eq!(
+        dot(&before),
+        ["aq-tone-positive"],
+        "and after one that worked"
+    );
     before.window.destroy();
 
     // Paused: the banner says why in Go's words and offers Resume, which asks for it.
@@ -593,6 +720,12 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
         assert_eq!(
             widgets.paused.button_label().as_deref(),
             Some(text_of(&controls["resume"][0]).as_str())
+        );
+        // The Mac's accessibility label and help for Resume.
+        assert_eq!(widgets.resume_name, text_of(&controls["resume"][2]));
+        assert_eq!(
+            banner_button(widgets.paused).tooltip_text().as_deref(),
+            Some(text_of(&controls["resume"][3]).as_str())
         );
         widgets.paused.emit_by_name::<()>("button-clicked", &[]);
         settle_reads(shell);
@@ -633,6 +766,11 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
         widgets.drain.button_label().as_deref(),
         Some(text_of(&controls["undrain"][0]).as_str())
     );
+    assert_eq!(widgets.drain_name, text_of(&controls["undrain"][0]));
+    assert_eq!(
+        banner_button(widgets.drain).tooltip_text().as_deref(),
+        Some(text_of(&controls["undrain"][3]).as_str())
+    );
     assert_eq!(
         shell.drain_menu_words().0.as_deref(),
         Some(text_of(&controls["drain"][2]).as_str())
@@ -656,6 +794,11 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
     assert_eq!(
         widgets.drain.button_label().as_deref(),
         Some(text_of(&controls["undrain"][1]).as_str())
+    );
+    assert_eq!(
+        widgets.drain_name,
+        text_of(&controls["undrain"][2]),
+        "a drain file that cannot be trusted is removed, not stopped"
     );
     // A drain that ends tomorrow, and later today, in the Mac's words.
     let mut value = variants["draining"].clone();
