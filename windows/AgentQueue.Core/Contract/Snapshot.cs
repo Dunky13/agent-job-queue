@@ -15,6 +15,8 @@ public enum JobList { Running, Waiting, Finished }
 
 public enum JobIcon { Running, Paused, Waiting, Failed, Succeeded, Stopped }
 
+public enum HogCategory { Containers, Simulators, Agents, Browsers, Ides, Queue, Other }
+
 public enum OverHeadroom { Memory, Cpu, Both }
 
 public enum SchedulingMode { Fixed, Adaptive }
@@ -265,7 +267,7 @@ public sealed class Note
 
 public sealed class Hog
 {
-    public required string Category { get; init; }
+    public required HogCategory Category { get; init; }
     public required double CpuCores { get; init; }
     public required long MemoryBytes { get; init; }
     public required string Name { get; init; }

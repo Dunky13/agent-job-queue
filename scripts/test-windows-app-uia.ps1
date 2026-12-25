@@ -1,7 +1,7 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
@@ -26,5 +26,20 @@ $lists = foreach ($list in (Find-All 'Descendants' $window ([System.Windows.Auto
       }
     })
   }
+}
+if ($Meters) {
+  # The System page's meters: progress bars with a name and the range value pattern (the used share, read-only, from 0 to 1), next to its lists.
+  $bars = foreach ($bar in (Find-All 'Descendants' $window ([System.Windows.Automation.ControlType]::ProgressBar))) {
+    $range = $bar.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+    [pscustomobject]@{
+      name     = $bar.Current.Name
+      value    = $range.Current.Value
+      minimum  = $range.Current.Minimum
+      maximum  = $range.Current.Maximum
+      readOnly = $range.Current.IsReadOnly
+    }
+  }
+  ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{ meters = @($bars); lists = @($lists) })
+  exit 0
 }
 ConvertTo-Json -Depth 5 -Compress -InputObject @($lists)

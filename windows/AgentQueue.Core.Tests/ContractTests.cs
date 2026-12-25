@@ -216,15 +216,19 @@ public class ParserTests
     }
 
     [Fact]
-    public void TheFingerprintIgnoresTheReadingTimeAndSchedulerMetrics()
+    public void TheFingerprintIgnoresTheReadingTimeAndTheSchedulersTimestampsOnly()
     {
         var a = SnapshotParser.Fingerprint(Repository.Fixture("queue.json"));
         var b = SnapshotParser.Fingerprint(Edit(root =>
         {
             root["updatedAt"] = "2030-01-01T00:00:00Z";
-            root["scheduler"]!["host"]!.AsObject()["cpuBusyCores"] = 7.5;
+            root["scheduler"]!.AsObject()["updatedAt"] = "2030-01-01T00:00:00Z";
+            root["scheduler"]!["host"]!.AsObject()["sampledAt"] = 1_900_000_000;
         }));
         Assert.Equal(a, b);
         Assert.NotEqual(a, SnapshotParser.Fingerprint(Edit(root => root["queue"]!.AsObject()["running"] = 9)));
+        // The Queue page's meters and the System page draw the host, the hogs and Go's words, so a change in them is a change.
+        Assert.NotEqual(a, SnapshotParser.Fingerprint(Edit(root => root["scheduler"]!["host"]!.AsObject()["cpuBusyCores"] = 7.5)));
+        Assert.NotEqual(a, SnapshotParser.Fingerprint(Edit(root => root["scheduler"]!["pressure"]!.AsObject()["word"] = "Pressure critical")));
     }
 }

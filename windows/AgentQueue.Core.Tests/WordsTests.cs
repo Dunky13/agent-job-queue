@@ -27,7 +27,7 @@ public class WordsTests
     [InlineData(1_610_612_736, "1.5 GiB")]
     [InlineData(2_147_483_648, "2 GiB")]
     [InlineData(4_294_967_296, "4 GiB")]
-    public void BytesAreGibibytes(double bytes, string expected) => Assert.Equal(expected, Words.Gibibytes(bytes));
+    public void BytesAreGibibytes(double bytes, string expected) => Assert.Equal(expected, Words.Gibibytes(bytes, CultureInfo.InvariantCulture));
 
     [Fact]
     public void FinishedTimesKeepTheirTimeInEveryCulture()

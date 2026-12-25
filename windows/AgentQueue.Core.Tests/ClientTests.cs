@@ -33,6 +33,21 @@ public sealed class ClientTests : IDisposable
     }
 
     [Fact]
+    public async Task AdviceIsReadWithinTheStatusDeadlineAndParsedStrictly()
+    {
+        var client = Client(new ProcessResult(0, Repository.Fixture("learning-advice.json")), out var runner);
+        var advice = await client.AdviceAsync();
+        Assert.Equal("Lower", advice.Word);
+        Assert.Equal(["advice", "--json"], runner.Arguments);
+        Assert.Equal(TimeSpan.FromSeconds(8), runner.Timeout);
+        client = Client(new ProcessResult(0, "{\"word\": \"Lower\"}"), out _);
+        await Assert.ThrowsAsync<ContractException>(() => client.AdviceAsync());
+        client = Client(new ProcessResult(1, "no history"), out _);
+        var failure = await Assert.ThrowsAsync<ClientException>(() => client.AdviceAsync());
+        Assert.Equal("no history", failure.Message);
+    }
+
+    [Fact]
     public async Task StatusRunsTheInstalledControllerWithTheSwiftArguments()
     {
         var client = Client(new ProcessResult(0, Repository.Fixture("queue.json")), out var runner);

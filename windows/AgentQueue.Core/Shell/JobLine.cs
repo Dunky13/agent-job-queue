@@ -37,13 +37,13 @@ public static class JobLine
                 if (job.Resources?.Observed is { } observed)
                 {
                     if (showWord || job.StartedAt is not null) Plain("·");
-                    Plain(Words.Gibibytes(observed.MemoryBytes) + (prediction is null ? "" : $" of est. {Words.Gibibytes(prediction.MemoryBytes)}"));
+                    Plain(Words.Gibibytes(observed.MemoryBytes, culture) + (prediction is null ? "" : $" of est. {Words.Gibibytes(prediction.MemoryBytes, culture)}"));
                 }
                 break;
             case JobList.Waiting:
                 Word();
                 Plain(job.WaitInline ? job.WaitDetail : "· " + job.WaitDetail);
-                if (prediction is not null) Plain($"· est. {Words.Gibibytes(prediction.MemoryBytes)}");
+                if (prediction is not null) Plain($"· est. {Words.Gibibytes(prediction.MemoryBytes, culture)}");
                 break;
             default:
                 Word();
