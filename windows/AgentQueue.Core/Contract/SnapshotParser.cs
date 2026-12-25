@@ -29,7 +29,8 @@ public static class SnapshotParser
     /// What the pages show, as text. Two answers with the same fingerprint need no redraw. The time of the reading and the
     /// scheduler's acquisition times are left out because no page draws them; the rest of the scheduler (the host's measurements,
     /// the hogs, the words) is in, because the Queue page's meters and the System page draw it (the Mac's <c>hasSameContent</c> compares
-    /// the scheduler without its timestamps too).
+    /// the scheduler with <c>QueueScheduler.==</c>, which leaves out <c>updatedAt</c>, and the host with <c>HostResources.==</c>, which leaves out
+    /// <c>sampledAt</c>, so these two are the same fields).
     /// </summary>
     public static string Fingerprint(string json)
     {

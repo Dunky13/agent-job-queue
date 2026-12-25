@@ -68,7 +68,7 @@ public static class SystemWords
 
     /// <summary>"4 GiB · 1.3 CPU cores · 5 processes".</summary>
     public static string HogDetailText(Hog hog, CultureInfo culture) =>
-        Words.Fill(HogDetail, Words.Gibibytes(hog.MemoryBytes, culture), Words.Cores(hog.CpuCores, culture), Words.Plural(hog.Processes, Process.One, Process.Many));
+        Words.Fill(HogDetail, Words.Gibibytes(hog.MemoryBytes, culture), Words.Cores(hog.CpuCores, culture), Words.Plural(hog.Processes, Process.One, Process.Many, culture));
 
     /// <summary>"The swap line": what the host measured about swap and disk, with a note while the rates are still being collected.</summary>
     public static string SwapText(Host host, CultureInfo culture) =>
@@ -77,5 +77,5 @@ public static class SystemWords
     /// <summary>The advice's counts, in the Mac's words.</summary>
     public static string AdviceSignalsText(AdviceSignals signals, CultureInfo culture) =>
         Words.Fill(AdviceSignals, signals.FinishedJobs.ToString(CultureInfo.InvariantCulture), Words.Percent(signals.FullShare, culture),
-            Words.Duration(signals.WaitSeconds), Words.Plural(signals.Kills, Kill, Kill + "s"));
+            Words.Duration(signals.WaitSeconds), Words.Plural(signals.Kills, Kill, Kill + "s", culture));
 }

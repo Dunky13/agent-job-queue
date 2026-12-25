@@ -17,7 +17,7 @@ namespace AgentQueue.Pages;
 internal sealed class CapacityMeterView : Grid
 {
     private readonly double thickness;
-    private readonly Border queue = new(), other = new();
+    private readonly Border track, queue = new(), other = new();
     private readonly Grid segments = new();
     private readonly Grid markLayer = new();
     private readonly Rectangle mark = new() { Width = 2, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -1, 0) };
@@ -29,7 +29,7 @@ internal sealed class CapacityMeterView : Grid
     {
         this.thickness = thickness;
         Height = thickness + 6;
-        var track = new Border { Height = thickness, CornerRadius = new CornerRadius(thickness / 2), VerticalAlignment = VerticalAlignment.Center, Style = Ui.Style("AqMeterTrackStyle") };
+        track = new Border { Height = thickness, CornerRadius = new CornerRadius(thickness / 2), VerticalAlignment = VerticalAlignment.Center, Style = Ui.Style("AqMeterTrackStyle") };
         foreach (var width in new[] { 0.0, 0.0, 1.0 }) segments.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width, GridUnitType.Star) });
         segments.Height = thickness;
         segments.VerticalAlignment = VerticalAlignment.Center;
@@ -55,6 +55,11 @@ internal sealed class CapacityMeterView : Grid
 
     /// <summary>The bar's width in the share it gives each part, for the launch check: the queue's, other apps' and the free share.</summary>
     public (double Queue, double Other, double Free) Shares => (segments.ColumnDefinitions[0].Width.Value, segments.ColumnDefinitions[1].Width.Value, segments.ColumnDefinitions[2].Width.Value);
+
+#if TEST_HOOKS
+    /// <summary>The track and the two shares, for the launch check's contrast proof.</summary>
+    public (Border Track, Border Queue, Border Other) Parts => (track, queue, other);
+#endif
 
     /// <summary>Whether the headroom mark is drawn.</summary>
     public bool MarkShown => markLayer.Visibility == Visibility.Visible;

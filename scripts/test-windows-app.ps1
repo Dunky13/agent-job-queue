@@ -367,10 +367,11 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($Prove -eq 'system') {
       $proof = $result.systemProof
       Assert-That ($null -ne $proof) 'the System page proof did not run.'
-      if ($proof.PSObject.Properties['Error']) { throw "${Name}: the System page proof stopped: $($proof.Error)" }
       $checks = @($proof.Checks.PSObject.Properties)
+      # A proof that stopped keeps what had passed before it, so the first failing run shows how far the page got.
+      if ($proof.Error) { throw "${Name}: the System page proof stopped after $($checks.Count) checks: $($proof.Error)`n$(@($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
       # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-      Assert-That ($checks.Count -ge 40) "the System page proof ran $($checks.Count) checks, expected at least 40."
+      Assert-That ($checks.Count -ge 45) "the System page proof ran $($checks.Count) checks, expected at least 45."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the System page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.system | ConvertTo-Json -Compress)" }
       Assert-That ([bool]$result.systemListening) 'the System page is not listening to the monitor.'
@@ -388,7 +389,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       Assert-That ($hogList.Count -eq 1) 'UI Automation has no List named Using the most.'
       $items = @($hogList[0].items)
       Assert-That ($items.Count -eq 4) "the hog list has $($items.Count) items, expected 4."
-      Assert-That ($items[0].name.StartsWith('Containers and VMs, Containers, 4 GiB · 1.3 CPU cores · 1 process. Stop idle containers')) "the first hog is named '$($items[0].name)'."
+      Assert-That ($items[0].name -eq 'Containers and VMs, Containers, 4 GiB · 1.3 CPU cores · 1 process') "the first hog is named '$($items[0].name)'."
       for ($i = 0; $i -lt 4; $i++) { Assert-That ($items[$i].type -eq 'ControlType.ListItem' -and $items[$i].position -eq $i + 1 -and $items[$i].size -eq 4) "hog $($i + 1) reports $($items[$i].type), position $($items[$i].position) of $($items[$i].size)." }
     }
     if ($Prove -eq 'meters') {

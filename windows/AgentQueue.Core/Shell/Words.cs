@@ -39,7 +39,7 @@ public static class Words
         Math.Round(share, 2, MidpointRounding.AwayFromZero).ToString("P0", culture);
 
     /// <summary>"1 kill", "3 kills": the Mac's <c>learningPlural</c>; <paramref name="plural"/> is the word for more than one.</summary>
-    public static string Plural(long count, string word, string plural) => $"{count.ToString("N0", CultureInfo.CurrentCulture)} {(count == 1 ? word : plural)}";
+    public static string Plural(long count, string word, string plural, CultureInfo culture) => $"{count.ToString("N0", culture)} {(count == 1 ? word : plural)}";
 
     /// <summary>Fills a shared-copy template: each <c>{}</c> in turn takes the next argument, as the Mac's <c>\(...)</c> interpolations do.</summary>
     public static string Fill(string template, params string[] arguments)

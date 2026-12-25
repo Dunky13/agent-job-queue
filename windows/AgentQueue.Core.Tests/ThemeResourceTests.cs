@@ -19,7 +19,7 @@ public partial class ThemeResourceTests
     [Fact]
     public void EveryThemeDictionaryDefinesTheSameKeys()
     {
-        foreach (var file in new[] { "Tokens.xaml", "Controls.xaml" })
+        foreach (var file in new[] { "Tokens.xaml" })
         {
             var themes = Themes(file).Descendants().Where(e => e.Name.LocalName == "ResourceDictionary" && (string?)e.Attribute(X + "Key") is "Light" or "Dark" or "HighContrast")
                 .ToDictionary(e => (string)e.Attribute(X + "Key")!, e => e);
@@ -29,6 +29,16 @@ public partial class ThemeResourceTests
             foreach (var theme in new[] { "Dark", "HighContrast" })
                 Assert.Equal(light, Keys(themes[theme]).Order(StringComparer.Ordinal).ToList());
         }
+    }
+
+    // Colors come from the tokens or the platform's own brushes (spec section 1), never a value typed into a style: a literal that looks fine in
+    // one theme is invisible in another, which is what the first Linux meter did.
+    [Fact]
+    public void TheHandWrittenStylesTypeNoColor()
+    {
+        var text = File.ReadAllText(Path.Combine(Repository.Root, "windows", "AgentQueue", "Themes", "Controls.xaml"));
+        Assert.DoesNotMatch("#[0-9A-Fa-f]{3,8}\\b", text);
+        Assert.DoesNotContain("<SolidColorBrush", text, StringComparison.Ordinal);
     }
 
     [Fact]

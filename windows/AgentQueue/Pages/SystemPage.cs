@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace AgentQueue.Pages;
 
@@ -55,6 +56,7 @@ internal sealed class SystemPage : UserControl
     private readonly TextBlock adviceWord = Ui.Text(""), adviceReason = Ui.Text(""), adviceSignals = Ui.Secondary(""), adviceOther = Ui.Secondary(Words.Platform(SystemWords.AdviceOtherApps)), adviceNone = Ui.Secondary("", caption: false);
     private readonly StackPanel adviceFoot = Ui.Row(Ui.Space(1));
     private readonly HyperlinkButton adviceLink = new() { Content = SystemWords.AdviceLink };
+    private readonly InfoBar statusError = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly InfoBar adviceError = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
 
     private Advice? advice;
@@ -124,7 +126,7 @@ internal sealed class SystemPage : UserControl
         body.Padding = new Thickness(Ui.Space(5));
         body.MaxWidth = (double)Ui.Resources["AqContentWidth"];
         body.HorizontalAlignment = HorizontalAlignment.Left;
-        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), unavailable, content, adviceError }) body.Children.Add(item);
+        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), statusError, unavailable, content, adviceError }) body.Children.Add(item);
 
         var page = new Grid();
         page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -192,9 +194,14 @@ internal sealed class SystemPage : UserControl
         }
         catch (ContractException error)
         {
-            adviceProblem = error.Message;
-            ShowAdvice();
+            // What the queue sent could not be drawn: that is the queue's problem, told on its own, and a good advice read does not clear it.
+            statusError.Message = error.Message;
+            statusError.IsOpen = true;
+            statusError.Visibility = Visibility.Visible;
+            return;
         }
+        statusError.IsOpen = false;
+        statusError.Visibility = Visibility.Collapsed;
     }
 
     private void Apply(Snapshot? snapshot)
@@ -309,7 +316,8 @@ internal sealed class SystemPage : UserControl
         }
         foreach (var part in new UIElement[] { name, chip, detail }) AutomationProperties.SetAccessibilityView(part, AccessibilityView.Raw);
         var named = $"{hog.Name}, {category}, {SystemWords.HogDetailText(hog, culture)}";
-        AutomationProperties.SetName(row, hog.Suggestion is { Length: > 0 } ? named + ". " + hog.Suggestion : named);
+        // The suggestion is the row's own child, selectable and read once there; the name carries what the other parts say.
+        AutomationProperties.SetName(row, named);
         AutomationProperties.SetPositionInSet(row, position);
         AutomationProperties.SetSizeOfSet(row, size);
         return row;
@@ -341,7 +349,7 @@ internal sealed class SystemPage : UserControl
 
 #if TEST_HOOKS
     /// <summary>What the launch check reads back: each named check and what the page showed for it.</summary>
-    internal sealed record SystemProof(Dictionary<string, bool> Checks, Dictionary<string, string> Seen);
+    internal sealed record SystemProof(Dictionary<string, bool> Checks, Dictionary<string, string> Seen, string? Error);
 
     private readonly TaskCompletionSource firstAdvice = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -405,9 +413,24 @@ internal sealed class SystemPage : UserControl
     /// </summary>
     internal async Task<SystemProof> ProveAsync()
     {
-        var fixture = (FixtureBackend)monitor.Backend;
         var checks = new Dictionary<string, bool>();
         var seen = new Dictionary<string, string>();
+        string? error = null;
+        try
+        {
+            await ProveStepsAsync(checks, seen);
+        }
+        catch (Exception failure)
+        {
+            // What had passed stays in the report with the failure, so a first run shows how far the page got.
+            error = failure.ToString();
+        }
+        return new SystemProof(checks, seen, error);
+    }
+
+    private async Task ProveStepsAsync(Dictionary<string, bool> checks, Dictionary<string, string> seen)
+    {
+        var fixture = (FixtureBackend)monitor.Backend;
         void Check(string what, bool ok) => checks[what] = ok;
         var original = monitor.LatestRaw ?? throw new InvalidOperationException("The System proof needs a recorded status.");
         var scheduler = monitor.Latest!.Scheduler!;
@@ -438,16 +461,36 @@ internal sealed class SystemPage : UserControl
         Check("each hog row is a list item with its place in the set", rows.Select((row, i) => FrameworkElementAutomationPeer.CreatePeerForElement(row) is { } peer
             && peer.GetAutomationControlType() == AutomationControlType.ListItem && peer.GetPositionInSet() == i + 1 && peer.GetSizeOfSet() == rows.Count).All(ok => ok));
         Check("the chips are the Mac's category words", string.Join(",", rows.Select(row => AutomationProperties.GetName(row).Split(", ")[1])) == "Containers,Browsers,App,Queue jobs");
-        Check("a hog's row carries Go's suggestion", AutomationProperties.GetName(rows[0]).EndsWith(scheduler.Hogs[0].Suggestion!, StringComparison.Ordinal));
+        // Read once: the suggestion is the row's selectable child and is not repeated in the row's name.
+        var suggestionText = rows[0].Children.OfType<TextBlock>().Where(text => text.IsTextSelectionEnabled).Select(text => text.Text).SingleOrDefault();
+        Check("a hog's row carries Go's suggestion as its own text", suggestionText == scheduler.Hogs[0].Suggestion);
+        Check("the suggestion is not read twice", !AutomationProperties.GetName(rows[0]).Contains(scheduler.Hogs[0].Suggestion!, StringComparison.Ordinal));
         Check("the hog list is a list to UI Automation", FrameworkElementAutomationPeer.CreatePeerForElement(hogList).GetAutomationControlType() == AutomationControlType.List);
         Check("the advice is Go's word and reason", advice is not null && adviceWord.Text == advice.Word && adviceReason.Text == advice.Reason && adviceSignals.Text == "40 finished jobs · at the limit 15% of the time · 5m waiting · 0 kills");
         Check("the footer says the last change", footer.Text.StartsWith("Last change ", StringComparison.Ordinal));
         Check("the page is listening to the monitor", listening);
 
+        // The meter's parts can be told apart in this theme: each brush resolved as the theme gives it and laid over what is under it, as the bar is.
+        var parts = memory.Bar.Parts;
+        Rgba Resolved(Border part, Rgba under) => Resolve(part.Background, part.Opacity, under);
+        var page = Resolve((SolidColorBrush)Ui.Resources["SolidBackgroundFillColorBaseBrush"], 1, new Rgba(0, 0, 0));
+        var card = Resolve((SolidColorBrush)Ui.Resources["CardBackgroundFillColorDefaultBrush"], 1, page);
+        var track = Resolved(parts.Track, card);
+        var outline = Resolve(parts.Track.BorderBrush, parts.Track.Opacity, card);
+        var (queuePart, otherPart) = (Resolved(parts.Queue, track), Resolved(parts.Other, track));
+        double Ratio(Rgba a, Rgba b) => Contrast.Ratio(a, b);
+        seen["meter contrast"] = FormattableString.Invariant($"queue/other {Ratio(queuePart, otherPart):0.00}, other/free {Ratio(otherPart, track):0.00}, queue/free {Ratio(queuePart, track):0.00}, outline/card {Ratio(outline, card):0.00}");
+        Check("a meter's queue share and other apps' share differ in lightness (at least 1.5:1)", Ratio(queuePart, otherPart) >= 1.5);
+        Check("other apps' share and the free part differ in lightness (at least 1.5:1)", Ratio(otherPart, track) >= 1.5);
+        Check("the queue's share and the free part differ in lightness (at least 3:1)", Ratio(queuePart, track) >= 3);
+        Check("the bar's outline shows its extent against the card (at least 3:1)", Ratio(outline, card) >= 3);
+
         // The keyboard: Tab from Refresh reaches the notice's link, each suggestion and the advice's link, in the page's order.
         _ = refresh.Focus(FocusState.Keyboard);
         var order = new List<string> { Describe(FocusManager.GetFocusedElement(XamlRoot)) };
-        for (var i = 0; i < 24 && FocusManager.FindNextFocusableElement(FocusNavigationDirection.Next) is UIElement next && IsInside(next); i++)
+        // The overloads without options need a CoreWindow, which WinUI desktop has none of: the search is scoped to this window's content.
+        var scope = new FindNextElementOptions { SearchRoot = XamlRoot.Content };
+        for (var i = 0; i < 24 && FocusManager.FindNextElement(FocusNavigationDirection.Next, scope) is UIElement next && IsInside(next); i++)
         {
             _ = next.Focus(FocusState.Keyboard);
             order.Add(Describe(next));
@@ -455,12 +498,13 @@ internal sealed class SystemPage : UserControl
         seen["tab order"] = string.Join(" > ", order);
         var link = order.IndexOf("link " + SystemWords.OverHeadroomLink);
         var advicePosition = order.IndexOf("link " + SystemWords.AdviceLink);
-        // Selectable text is the only text a keyboard can reach, and the only such text on the page is a suggestion. Whether Windows makes it a tab
-        // stop is Windows' rule, so the walk records it (the report's tab order) and holds what it reaches to the page's order.
+        // Selectable text is the only text a keyboard can reach, and the only such text on the page is a suggestion.
         var suggestions = order.Select((entry, i) => (entry, i)).Where(t => t.entry.StartsWith("text ", StringComparison.Ordinal)).Select(t => t.i).ToList();
         Check("Tab starts on Refresh", order[0] == "button Refresh");
         Check("Tab reaches the notice's link after Refresh", link == 1);
-        Check("a suggestion the keyboard reaches is between the notice and the advice", suggestions.All(i => i > link && i < advicePosition));
+        seen["suggestions reached"] = suggestions.Count.ToString(CultureInfo.InvariantCulture);
+        Check("the keyboard reaches a suggestion", suggestions.Count > 0);
+        Check("every suggestion the keyboard reaches is between the notice and the advice", suggestions.All(i => i > link && i < advicePosition));
         Check("Tab reaches the advice's link last", advicePosition > link && advicePosition == order.Count - 1);
 
         // The advice is read when the page opens and on Refresh, and the poll does not read it.
@@ -507,8 +551,12 @@ internal sealed class SystemPage : UserControl
         Check("the next read recovers", monitor.Error is null);
         // The keyboard goes back where it started without a focus rectangle, so the capture after the proof shows the page as it opens.
         _ = refresh.Focus(FocusState.Programmatic);
-        return new SystemProof(checks, seen);
     }
+
+    private static Rgba Resolve(Brush? brush, double opacity, Rgba under) =>
+        brush is SolidColorBrush solid
+            ? new Rgba(solid.Color.R, solid.Color.G, solid.Color.B, solid.Color.A / 255.0 * solid.Opacity * opacity).Over(under)
+            : throw new InvalidOperationException($"A meter part is painted with {brush?.GetType().Name ?? "nothing"}, which the contrast proof cannot resolve.");
 
     private bool IsInside(DependencyObject element)
     {

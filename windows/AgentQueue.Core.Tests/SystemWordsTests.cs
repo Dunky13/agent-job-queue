@@ -103,9 +103,10 @@ public class SystemWordsTests
         Assert.Equal("8%", Words.Percent(0.075, English));
         Assert.Equal("9%", Words.Percent(0.09375, English));
         Assert.Equal("100%", Words.Percent(1, English));
-        Assert.Equal("1 kill", Words.Plural(1, "kill", "kills"));
-        Assert.Equal("0 kills", Words.Plural(0, "kill", "kills"));
-        Assert.Equal("5 processes", Words.Plural(5, "process", "processes"));
+        Assert.Equal("1 kill", Words.Plural(1, "kill", "kills", English));
+        Assert.Equal("0 kills", Words.Plural(0, "kill", "kills", English));
+        Assert.Equal("1.234 kills", Words.Plural(1234, "kill", "kills", CultureInfo.GetCultureInfo("nl-NL")));
+        Assert.Equal("5 processes", Words.Plural(5, "process", "processes", English));
         Assert.Equal("a and b.", Words.Fill("{} and {}.", "a", "b"));
         Assert.Equal("none", Words.Fill("none"));
         Assert.Equal("1,25 GiB", Words.Gibibytes(1_342_177_280, CultureInfo.GetCultureInfo("nl-NL")));

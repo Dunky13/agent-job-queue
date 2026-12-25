@@ -146,7 +146,7 @@ public partial class App
                 try
                 {
                     var proof = await proving;
-                    systemProof = new { proof.Checks, proof.Seen };
+                    systemProof = new { proof.Checks, proof.Seen, proof.Error };
                 }
                 catch (Exception error)
                 {
