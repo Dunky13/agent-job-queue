@@ -8,8 +8,8 @@ use std::time::Duration;
 /// Every stand-in is written once, before any test spawns a child of any kind. A fork copies every
 /// open file, so a child forked while a script is still open for writing holds that write handle
 /// until it execs, and Linux refuses to execute the script meanwhile ("Text file busy"). That
-/// includes the child of a test that never uses a stand-in, so every test that spawns calls
-/// `scripts` first.
+/// includes the child of a test that never uses a stand-in, so every `Client` comes from `client`,
+/// which writes them first.
 const SCRIPTS: &[(&str, &str)] = &[
     (
         "status",
@@ -56,8 +56,14 @@ fn scripts() -> &'static std::path::Path {
     })
 }
 
+/// The only way a test makes a `Client`, so none can run a child before the scripts are written.
+fn client(executable: impl Into<std::path::PathBuf>) -> Client {
+    scripts();
+    Client::new(executable)
+}
+
 fn controller(name: &str) -> Client {
-    Client::new(scripts().join(name).join("agent-heavy"))
+    client(scripts().join(name).join("agent-heavy"))
 }
 
 #[test]
@@ -118,10 +124,10 @@ fn the_deadline_ends_the_child_and_says_jobs_continue() {
 #[test]
 fn output_past_two_megabytes_is_refused() {
     let client = controller("overflow");
-    assert!(matches!(
-        client.run(&Command::status()),
-        Err(ClientError::Overflow)
-    ));
+    match client.run(&Command::status()) {
+        Err(ClientError::Overflow) => {}
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -132,9 +138,8 @@ fn the_build_on_disk_is_a_positive_number() {
 
 #[test]
 fn a_missing_controller_says_so() {
-    scripts();
-    assert!(matches!(
-        Client::new("/nonexistent/agent-heavy").status(),
-        Err(ClientError::Unavailable(_))
-    ));
+    match client("/nonexistent/agent-heavy").status() {
+        Err(ClientError::Unavailable(_)) => {}
+        other => panic!("{other:?}"),
+    }
 }
