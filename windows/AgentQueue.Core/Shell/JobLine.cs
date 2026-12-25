@@ -22,14 +22,15 @@ public static class JobLine
         switch (job.List)
         {
             case JobList.Running:
-                var showWord = job.State != "running";
+                // Go decides whether the line names the status (not for a plain running job) and whether the elapsed time has passed its estimate.
+                var showWord = job.StatusInLine;
                 if (showWord) Word();
                 if (Words.TryMoment(job.StartedAt) is { } began)
                 {
                     if (showWord) Plain("·");
                     var elapsed = Math.Max(0, (now - began).TotalSeconds);
-                    if (prediction?.DurationSeconds is { } expected && elapsed > expected)
-                        parts.Add(new LinePart($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", Tone.Caution, Elapsed: true));
+                    if (prediction?.DurationSeconds is { } expected && job.ElapsedTone != Tone.Neutral)
+                        parts.Add(new LinePart($"{Words.Duration(elapsed)}, over ~{Words.Duration(expected)}", job.ElapsedTone, Elapsed: true));
                     else
                         parts.Add(new LinePart(Words.Duration(elapsed) + (prediction?.DurationSeconds is { } of ? $" of ~{Words.Duration(of)}" : ""), null, Elapsed: true));
                 }
@@ -61,9 +62,9 @@ public static class JobLine
     public static string AccessibleName(Job job, DateTimeOffset now, CultureInfo culture)
     {
         var words = new List<string>();
-        if (job is { List: JobList.Waiting, QueuePosition: { } position }) words.Add($"Position {position.ToString(CultureInfo.InvariantCulture)}");
+        if (job is { List: JobList.Waiting, QueuePosition: { } position }) words.Add(RowWords.Position(position));
         words.Add(job.Title);
-        if (job is { List: JobList.Running, State: "running" }) words.Add(job.StatusWord);
+        if (!job.StatusInLine) words.Add(job.StatusWord);
         // The separators between segments are for the eye; a screen reader pauses at each comma already.
         words.AddRange(Parts(job, now, culture).Where(p => !p.Elapsed).Select(p => p.Text.TrimStart('·', ' ')).Where(t => t.Length > 0));
         words.AddRange(job.Tags.Select(t => t.Text));

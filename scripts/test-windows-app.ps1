@@ -50,6 +50,39 @@ public static class Native {
 }
 '@
 
+# What a captured frame is made of: the share of the most common colour, and every pixel (the script hashes them). A window that has not drawn yet
+# is one colour (black or white, 99.5 % of the frame with its caption buttons); a drawn page is under 72 % of one colour. A window that is
+# fading in keeps that share, so only its pixels still changing from one frame to the next show it.
+# The assemblies that hold the drawing types where this PowerShell runs: System.Drawing.Common and System.Drawing.Primitives on
+# PowerShell 7 (.NET), System.Drawing on Windows PowerShell. They are compiled here, before any app is launched.
+$drawing = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Rectangle].Assembly.Location) | Select-Object -Unique
+Add-Type -ReferencedAssemblies $drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+public static class Frames {
+  public static byte[] Pixels(Bitmap bitmap) {
+    var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    try {
+      var bytes = new byte[data.Stride * data.Height];
+      System.Runtime.InteropServices.Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+      return bytes;
+    } finally { bitmap.UnlockBits(data); }
+  }
+  public static double DominantShare(Bitmap bitmap) {
+    var bytes = Pixels(bitmap);
+    var keys = new int[bytes.Length / 4];
+    for (var i = 0; i < keys.Length; i++) keys[i] = bytes[i * 4] | (bytes[i * 4 + 1] << 8) | (bytes[i * 4 + 2] << 16);
+    Array.Sort(keys);
+    var best = 0;
+    for (int start = 0, i = 1; i <= keys.Length; i++) {
+      if (i == keys.Length || keys[i] != keys[start]) { if (i - start > best) best = i - start; start = i; }
+    }
+    return (double)best / keys.Length;
+  }
+}
+'@
+
 Write-Host ('explorer processes: ' + @(Get-Process explorer -ErrorAction SilentlyContinue).Count)
 
 # A failed check still captures whatever is on screen, so the artifact shows what the app drew.
@@ -71,6 +104,98 @@ function Save-Screen([string]$Name) {
     $bitmap.Save((Join-Path $Output "$Name-failed.png"), [System.Drawing.Imaging.ImageFormat]::Png)
   } finally { $bitmap.Dispose() }
 }
+
+# A capture is saved only once it is a drawn page and has stopped changing. Two things are checked, each for a different failure: the
+# share of the most common colour catches a window that has not drawn yet (blank), and the same pixels twice running catches one that is
+# still changing (a half faded window keeps its colour share, so only its pixels moving betray it). The app also shows its window
+# without the show animation in this mode, so the fade does not happen at all. A frame equal to another case's saved frame is not settled
+# either. Whatever the window is still doing is watched, not waited for by a fixed time; it fails, naming the case, when it never settles.
+$MaxDominantShare = 0.9
+$savedFrames = @{}
+function Test-Settled([double]$Share, [string]$Hash, [string]$Previous, [hashtable]$Saved) {
+  return $Share -le $MaxDominantShare -and $Hash -eq $Previous -and -not $Saved.ContainsKey($Hash)
+}
+
+# Polls frames from $Grab (which returns a bitmap the caller disposes) until one has settled, saves it, and says how many it took.
+function Save-Settled([string]$Name, [scriptblock]$Grab) {
+  $deadline = (Get-Date).AddSeconds(30)
+  $previous = $null
+  $share = 1.0
+  $frames = 0
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    while ($true) {
+      $bitmap = & $Grab
+      try {
+        $hash = [BitConverter]::ToString($sha.ComputeHash([Frames]::Pixels($bitmap)))
+        $share = [Frames]::DominantShare($bitmap)
+        $frames++
+        if (Test-Settled $share $hash $previous $savedFrames) {
+          $savedFrames[$hash] = $Name
+          $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+          Write-Host ('{0}: saved after {1} frames, dominant colour {2:P1}' -f $Name, $frames, $share)
+          return
+        }
+        if ((Get-Date) -gt $deadline) {
+          # Named apart from the whole-screen frame the failure handler saves.
+          $bitmap.Save((Join-Path $Output "$Name-unsettled.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+          $why = if ($share -gt $MaxDominantShare) { "one colour covers {0:P1} of it (at most {1:P0} is a page)" -f $share, $MaxDominantShare }
+                 elseif ($savedFrames.ContainsKey($hash)) { "it is pixel for pixel the frame saved for '$($savedFrames[$hash])'" }
+                 else { 'it was still changing' }
+          throw "${Name}: the capture never settled into a drawn page within 30 seconds: $why."
+        }
+        $previous = $hash
+      } finally { $bitmap.Dispose() }
+      Start-Sleep -Milliseconds 250
+    }
+  } finally { $sha.Dispose() }
+}
+
+# The app's window, its bounds read again on every poll.
+function Save-SettledWindow([string]$Name, [System.Diagnostics.Process]$Process) {
+  Save-Settled $Name {
+    $rect = New-Object Native+RECT
+    $status = [Native]::DwmGetWindowAttribute($Process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
+    if ($status -ne 0) { throw "${Name}: could not read the window bounds (HRESULT $status)." }
+    $width = $rect.Right - $rect.Left
+    $height = $rect.Bottom - $rect.Top
+    if ($width -le 0 -or $height -le 0) { throw "${Name}: the window has no size ($width x $height)." }
+    $bitmap = New-Object System.Drawing.Bitmap $width, $height
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
+    return $bitmap
+  }
+}
+
+# The whole primary screen, where an open notification-area menu stands over the taskbar.
+function Save-SettledScreen([string]$Name) {
+  Save-Settled $Name {
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size) } finally { $graphics.Dispose() }
+    return $bitmap
+  }
+}
+
+# The check itself must be able to fail: one colour is refused, a drawn page (two colours here) is not, and a frame settles only when it
+# is drawn, equal to the one before and not a copy of a saved one.
+$probe = New-Object System.Drawing.Bitmap 64, 64
+try {
+  $graphics = [System.Drawing.Graphics]::FromImage($probe)
+  try { $graphics.Clear([System.Drawing.Color]::Black) } finally { $graphics.Dispose() }
+  $blank = [Frames]::DominantShare($probe)
+  $graphics = [System.Drawing.Graphics]::FromImage($probe)
+  try { $graphics.FillRectangle([System.Drawing.Brushes]::White, 0, 0, 32, 64) } finally { $graphics.Dispose() }
+  $drawn = [Frames]::DominantShare($probe)
+  if ($blank -le $MaxDominantShare) { throw 'the frame check accepts a blank frame.' }
+  if ($drawn -gt $MaxDominantShare) { throw 'the frame check refuses a drawn frame.' }
+  if (Test-Settled $blank 'a' 'a' @{}) { throw 'a blank frame settles.' }
+  if (Test-Settled $drawn 'a' 'b' @{}) { throw 'a frame that is still changing settles.' }
+  if (Test-Settled $drawn 'a' 'a' @{ 'a' = 'another case' }) { throw 'a copy of another case''s frame settles.' }
+  if (-not (Test-Settled $drawn 'a' 'a' @{})) { throw 'a drawn frame that stopped changing does not settle.' }
+  Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
+} finally { $probe.Dispose() }
 
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false) {
   $report = Join-Path $Output "$Name.json"
@@ -172,15 +297,30 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           @('RefreshKeepsTheOutput', 'Refresh replaced the output with "Loading output…" while it read'),
           @('FinishPreconditionHolds', 'the proof could not put the keyboard on the job it then finishes'),
           @('TheLastRowOfAListGoingHandsTheKeyboardOn', 'the last running job leaving the queue left the keyboard to WinUI''s tab order, not Refresh'),
+          @('FinishingIntoAnEmptyListKeepsTheKeyboard', 'a job finishing into an empty Finished list lost the keyboard'),
+          @('StartingIntoAnEmptyListKeepsTheKeyboard', 'a job starting into an empty Running list lost the keyboard'),
           @('KeyboardFollowsAFinishedJob', 'the keyboard did not follow a job the daemon finished to its new row and button'),
           @('ReorderKeepsTheKeyboardOnItsButton', 'a reorder moved the keyboard off the button it was on'),
           @('FoldHandsTheKeyboardToItsToggle', 'folding the focused job away did not hand the keyboard to the fold toggle'),
+          @('DeclinedConfirmationKeepsTheKeyboard', "declining a confirmation, after its job moved, left the keyboard where WinUI's fallback put it ($($detail.DeclinedFallback))"),
+          @('AcceptedConfirmationKeepsTheKeyboard', "accepting a confirmation, after its job moved, left the keyboard where WinUI's fallback put it ($($detail.AcceptedFallback))"),
+          @('OpenMenuHandsTheKeyboardToTheMovedJob', 'a job moving while its row''s menu was open did not hand the keyboard to its new row'),
+          @('OpenMenuHandsTheKeyboardOnWhenTheJobLeaves', 'a job leaving the queue while its row''s menu was open did not hand the keyboard to its neighbour'),
+          @('HiddenButtonHandsTheKeyboardToItsRow', 'a button hidden by an update while it held the keyboard did not hand it to its row'),
+          @('DisabledButtonHandsTheKeyboardToItsRow', 'a button disabled by an unreachable queue while it held the keyboard did not hand it to its row'),
+          @('CopyHandsTheKeyboardToTheFirstJob', 'the first job arriving while Copy held the keyboard did not hand it to that job'),
           @('NarrowPageKeepsTheKeyboardFlow', 'in a narrow page the keyboard did not go to Done and back to the row'),
           @('RowsCompact', 'a row''s buttons do not follow its width: labels at 560 px and over, icons only below'),
           @('MenuEnabledAsGoSays', "the row menu is '$($detail.MenuItems)', expected '$($detail.ExpectedMenuItems)', each enabled as Go says"),
           @('NothingLeftOver', 'the proof left its inspector or a notice on screen for the captures'))) {
         # Name the field and print the detail proof alone: the whole report is long and the other fields are not the point.
         if (-not [bool]$detail.($check[0])) { throw "${Name}: $($check[1]) [$($check[0])]`n$($detail | ConvertTo-Json -Compress)" }
+      }
+      $pane = $result.pane
+      Assert-That ($null -ne $pane) 'the navigation pane proof did not run.'
+      if ($pane.PSObject.Properties['Error']) { throw "${Name}: the pane proof stopped: $($pane.Error)" }
+      foreach ($check in @(@('Started', 'the pane did not start expanded and open, so the proof could not tell anything'), @('Restored', 'the pane''s mode was not put back as it was after the detail'), @('NotOverTheContent', 'the pane floated open over the page after the window was narrowed while the detail was open'), @('RestoredAfterTheWidthWasBack', 'the pane was not as it was once the width was back'))) {
+        if (-not [bool]$pane.($check[0])) { throw "${Name}: $($check[1]) [$($check[0])] $($pane.Seen)" }
       }
       Assert-That ($detail.DetailRows -ge 10) "the detail shows $($detail.DetailRows) rows, expected the job's facts and resources."
       # What a screen reader sees: sections are Lists, rows are ListItems with their name and place in the set.
@@ -209,26 +349,14 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($TrayMenu) {
       # The menu is open and modal: capture the whole screen, where it stands over the taskbar.
       Wait-Until { [Menus]::FindWindowW('#32768', $null) -ne [IntPtr]::Zero } 15 "${Name}: the notification-area menu never opened"
-      Save-Screen $Name
-      Move-Item -Force (Join-Path $Output "$Name-failed.png") (Join-Path $Output "$Name.png")
+      Save-SettledScreen $Name
       return
     }
     $process.Refresh()
     if ($process.HasExited) { throw "${Name}: the app exited." }
     if ($process.MainWindowHandle -eq 0) { throw "${Name}: the app has no main window." }
     [void][Native]::SetForegroundWindow($process.MainWindowHandle)
-    $rect = New-Object Native+RECT
-    $status = [Native]::DwmGetWindowAttribute($process.MainWindowHandle, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf($rect))
-    if ($status -ne 0) { throw "${Name}: could not read the window bounds (HRESULT $status)." }
-    $width = $rect.Right - $rect.Left
-    $height = $rect.Bottom - $rect.Top
-    $bitmap = New-Object System.Drawing.Bitmap $width, $height
-    try {
-      $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-      $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
-      $graphics.Dispose()
-      $bitmap.Save((Join-Path $Output "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-    } finally { $bitmap.Dispose() }
+    Save-SettledWindow $Name $process
   } catch {
     Save-Screen $Name
     throw
@@ -243,7 +371,7 @@ foreach ($theme in 'light', 'dark') {
   # The running job's detail beside the page, with its output: the Mac's inspector.
   Invoke-Case "job-detail-$theme" @('--theme', $theme, '--open-job', '101') $false
   # In a page too narrow for both, the detail is the page: Done goes back.
-  Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--queue-width', '700') $false
+  Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--window-width', '700') $false
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true

@@ -1,4 +1,5 @@
 using System.Text;
+using AgentQueue.Core.Shell;
 
 namespace AgentQueue.Core.Cli;
 
@@ -23,7 +24,7 @@ public static class LogTail
         }
         // A lossy decode, as the Mac's: bytes that are not UTF-8 show as the replacement character.
         var text = new UTF8Encoding(false, false).GetString(buffer, 0, filled);
-        if (start > 0) return "[Showing the latest 64 KB]\n\n" + text;
-        return text.Length == 0 ? "No output yet." : text;
+        if (start > 0) return DetailWords.Cut + "\n\n" + text;
+        return text.Length == 0 ? DetailWords.NoOutput : text;
     }
 }
