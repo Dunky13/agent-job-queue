@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentQueue.Core.Cli;
 using AgentQueue.Core.Contract;
 
 namespace AgentQueue.Core.Tests;
@@ -23,6 +24,20 @@ public class ContractTests
         Assert.Equal("lease", snapshot.Jobs[1].Kind);
         Assert.NotNull(snapshot.Jobs[1].Meta);
         Assert.Equal(2, snapshot.Lanes!.Count);
+    }
+
+    [Fact]
+    public void PauseAndResumeAreGosToOffer()
+    {
+        var snapshot = StrictJson.Parse<Snapshot>(Repository.Fixture("queue.json"), "status");
+        var running = snapshot.Jobs[0];
+        Assert.True(running.Actions.Pause.Visible && running.Actions.Pause.Enabled);
+        Assert.False(running.Actions.Resume.Visible);
+        Assert.Equal("Only a paused job can be resumed.", running.Actions.Resume.Reason);
+        // A waiting job and a lease offer neither.
+        Assert.All(snapshot.Jobs.Skip(1), job => Assert.False(job.Actions.Pause.Visible || job.Actions.Resume.Visible));
+        Assert.Equal(["pause-job", "7", "--json"], QueueCommand.JobAction("pause-job", 7).Arguments);
+        Assert.Equal(["resume-job", "7", "--json"], QueueCommand.JobAction("resume-job", 7).Arguments);
     }
 
     [Fact]

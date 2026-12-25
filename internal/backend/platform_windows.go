@@ -165,7 +165,7 @@ func defaultConfigDirectory(string) (string, error) {
 // platformEnvironment is the allowlisted helper environment; see winsec.Environment.
 func platformEnvironment() (map[string]string, error) { return winsec.Environment() }
 
-// shortcut: Windows has no stop and continue signals, replace with job suspension when pausing a running job is supported
+// Windows has no stop and continue signals; these numbers are only the names signalProcessGroup maps onto suspending and resuming the Job Object.
 const (
 	sigStop = syscall.Signal(0x13)
 	sigCont = syscall.Signal(0x12)

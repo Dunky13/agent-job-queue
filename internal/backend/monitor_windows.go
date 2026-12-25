@@ -166,22 +166,16 @@ func (b *windowsResourceBackend) Process(pid, pgid int) (Object, error) {
 	return Object{"start": started, "memoryBytes": counters.PrivateBytes, "cpuNanoseconds": counters.CPUNanoseconds, "readBytes": counters.ReadBytes, "writeBytes": counters.WriteBytes}, nil
 }
 
-func processFootprint(pid int) (int64, bool) {
-	process, err := winproc.OpenProcess(pid, windows.PROCESS_VM_READ)
-	if err != nil {
-		return 0, false
-	}
-	defer process.Close()
-	counters, err := process.Counters()
-	return int64(counters.PrivateBytes), err == nil
-}
+// processFootprint is unknown on Windows: readApps already measures every process by its private working set, so no
+// second, different figure replaces it for the largest ones.
+func processFootprint(int) (int64, bool) { return 0, false }
 
-// processPath is "" on Windows: image paths identify no one here, and the hog list does not need them.
+// processPath is "" on Windows: the hog list matches the image path readApps put in Command.
 func processPath(int) string { return "" }
 
 func responsiblePID(int) int { return 0 }
 
-// processApp is "" on Windows: the hog list has no app attribution there yet.
+// processApp is "" on Windows: there is no service unit to name an app by.
 func processApp(int) string { return "" }
 
 // resourceProcessListing is the members of a worker's group, which on Windows is its Job Object.

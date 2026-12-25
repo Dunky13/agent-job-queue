@@ -57,6 +57,10 @@ func fixtureCommand(args []string) (int, bool) {
 		return fixtureBreakaway(), true
 	case "fixture-worker":
 		return fixtureWorker(), true
+	case "fixture-ticker":
+		return fixtureTicker(args[1], len(args) > 2 && args[2] == "escape"), true
+	case "fixture-count":
+		return fixtureCount(args[1]), true
 	case "fixture-wait":
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return 0, true
@@ -173,6 +177,57 @@ func fixtureWorker() int {
 	fmt.Println(os.Getpid())
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	return 0
+}
+
+// fixtureHolds keeps the write ends of an escaped child's stdin reachable, so they close only when the worker dies.
+var fixtureHolds []io.WriteCloser
+
+// fixtureTicker is a worker with a grandchild that does measurable work: it joins its Job Object, starts a counter, and
+// reports its PID and the counter's, then the PID of a child that left the Job Object when asked for one.
+func fixtureTicker(file string, escape bool) int {
+	if err := joinWorkerGroup(); err != nil {
+		fmt.Println("error", err)
+		return 3
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return 3
+	}
+	counter := exec.Command(exe, "fixture-count", file)
+	if err = counter.Start(); err != nil {
+		return 3
+	}
+	report := fmt.Sprintf("%d %d", os.Getpid(), counter.Process.Pid)
+	if escape {
+		child := exec.Command(exe, "fixture-wait")
+		holds, err := child.StdinPipe()
+		if err != nil {
+			return 3
+		}
+		child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_BREAKAWAY_FROM_JOB}
+		if err = child.Start(); err != nil {
+			fmt.Println("breakaway-failed", err)
+			return 4
+		}
+		fixtureHolds = append(fixtureHolds, holds)
+		report += fmt.Sprintf(" %d", child.Process.Pid)
+	}
+	fmt.Println(report)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return 0
+}
+
+// fixtureCount appends one byte to the file per step, so the file's size is the work done. The one-millisecond pause is
+// its workload, not a wait for anything: it ends when its Job Object is terminated.
+func fixtureCount(file string) int {
+	out, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 3
+	}
+	for {
+		_, _ = out.Write([]byte{'x'})
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // fixtureMonitor joins its own worker Job Object, as a worker does, and samples its resource group.

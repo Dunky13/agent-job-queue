@@ -25,7 +25,7 @@ PR: the Queue row group of WP10 ([cross-platform desktop](../specs/cross-platfor
 - The Mac reveals files only from Phone access, so the job detail has no Show in File Explorer and `IDesktop` has no Reveal until that PR.
 - Enter is not a window-wide default on Windows: it stays with the focused control, so Done is closed by its button or Escape.
 - Not in this PR, by row group: the 7-day advice hint beside Parallel (Settings > Scheduling), the host meters (System), Open learned workload selecting the workload (Learning: the menu item and the link navigate to the Learning page).
-- Pause of a running job stays unoffered (deferral proposed, pending owner approval).
+- Pause of a running job stays unoffered in this PR. It is built afterwards: the owner decided on 2026-12-25 to build it ([WP4c](wp4c-windows-pause-hogs.md)).
 
 ## Evidence
 

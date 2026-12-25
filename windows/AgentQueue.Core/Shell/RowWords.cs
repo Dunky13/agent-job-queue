@@ -11,12 +11,16 @@ public static class RowWords
     public const string RunNext = "Run next", StartNow = "Start now", Cancel = "Cancel", OpenLog = "Open log";
     public const string ShowDetails = "Show details", OpenLearning = "Open learned workload", MoveToEnd = "Move to end";
     public const string StartNowMenu = "Start now…", CancelMenu = "Cancel job…";
+    // Pause and Resume are the Windows app's own words: the Mac and Linux rows do not offer them (the shared record has none).
+    public const string Pause = "Pause", Resume = "Resume", PauseMenu = "Pause job", ResumeMenu = "Resume job";
     public const string Snippet = "agent-heavy run -- <command>", CopyCommand = "Copy command";
 
     /// <summary>The row's buttons' accessible names ("Run job 3 next").</summary>
     public static string RunNextName(int id) => $"Run job {id.ToString(CultureInfo.InvariantCulture)} next";
     public static string StartNowName(int id) => $"Start job {id.ToString(CultureInfo.InvariantCulture)} now";
     public static string CancelName(int id) => $"Cancel job {id.ToString(CultureInfo.InvariantCulture)}";
+    public static string PauseName(int id) => $"Pause job {id.ToString(CultureInfo.InvariantCulture)}";
+    public static string ResumeName(int id) => $"Resume job {id.ToString(CultureInfo.InvariantCulture)}";
     public static string OpenLogName(int id) => $"Open the log of job {id.ToString(CultureInfo.InvariantCulture)}";
     public static string RowHelp(int id) => $"Show details and output for job #{id.ToString(CultureInfo.InvariantCulture)}";
     public static string Position(int position) => $"Position {position.ToString(CultureInfo.InvariantCulture)}";

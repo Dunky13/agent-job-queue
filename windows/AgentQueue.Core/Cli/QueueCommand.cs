@@ -30,7 +30,7 @@ public sealed record QueueCommand
         Timeout = TimeSpan.FromSeconds(8),
     };
 
-    /// <summary>Accepted changes ask for --json and answer with the sentence to show. Actions are next, last, start and cancel.</summary>
+    /// <summary>Accepted changes ask for --json and answer with the sentence to show. Actions are next, last, start, cancel, pause-job and resume-job.</summary>
     public static QueueCommand JobAction(string action, int id) => new() { Arguments = [action, id.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"] };
 
     public static QueueCommand Drain(int minutes) => new() { Arguments = ["drain", "--for", $"{minutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}m", "--json"] };

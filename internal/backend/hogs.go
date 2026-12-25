@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +44,16 @@ var hogCategories = []hogCategory{
 		[]string{"*/Safari.app/*", "*/Google Chrome*.app/*", "*/Firefox.app/*", "*/Arc.app/*", "*/Microsoft Edge.app/*"}},
 	{"ides", "IDEs", "Pause indexing or close unused projects.",
 		[]string{"*/Xcode.app/*", "*/Visual Studio Code.app/*", "*/Cursor.app/*", "*/Android Studio*.app/*", "*/IntelliJ IDEA*.app/*", "*/PyCharm*.app/*", "*/WebStorm*.app/*", "*/GoLand*.app/*", "*/CLion*.app/*", "*/Rider*.app/*", "*/RubyMine*.app/*", "*/PhpStorm*.app/*", "*/DataGrip*.app/*", "*/RustRover*.app/*"}},
+}
+
+// windowsHogPatterns add to the categories' patterns on Windows, where readApps gives Command as the image path with
+// forward slashes and without ".exe", and a match ignores case. Simulators has none: its suggestion names Apple tools.
+// Windows names some processes by file name alone (vmmem, an image the process cannot read), hence the bare patterns.
+var windowsHogPatterns = map[string][]string{
+	"containers": {"*/Docker/*", "*/com.docker.*", "*vmmem*", "*/vmwp", "*/VirtualBoxVM", "*/vmware-vmx"},
+	"browsers":   {"*/chrome", "*/msedge", "*/firefox", "*/brave", "*/opera", "*/vivaldi"},
+	"ides": {"*/Code", "*/Cursor", "*/devenv", "*/idea64", "*/pycharm64", "*/webstorm64", "*/goland64", "*/clion64", "*/rider64",
+		"*/rubymine64", "*/phpstorm64", "*/datagrip64", "*/rustrover64", "*/studio64"},
 }
 
 // xcodeToolchain holds git, clang, ld and the rest, which are not Xcode the app.
@@ -127,6 +138,7 @@ func (c *Controller) sampleHogs(host Object, settings ResourceSettings, running 
 		return
 	}
 	c.hogsFailing = false
+	tagQueueGroups(processes, queued)
 	// A broken registry still returns the built-ins; "agents status" reports it.
 	runners, _ := integrationRunners()
 	var agents []string
@@ -175,8 +187,13 @@ func queueProcessGroups(g *Gate) (map[int]bool, error) {
 
 func pathPatterns(patterns []string) []*regexp.Regexp {
 	compiled := make([]*regexp.Regexp, len(patterns))
+	// Windows paths are case-insensitive.
+	flags := ""
+	if runtime.GOOS == "windows" {
+		flags = "(?i)"
+	}
 	for i, pattern := range patterns {
-		compiled[i] = regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$")
+		compiled[i] = regexp.MustCompile(flags + "^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$")
 	}
 	return compiled
 }
@@ -202,6 +219,9 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 			continue
 		}
 		compiled[i] = pathPatterns(category.patterns)
+		if runtime.GOOS == "windows" {
+			compiled[i] = append(compiled[i], pathPatterns(windowsHogPatterns[category.id])...)
+		}
 	}
 	// The largest same-user processes get their physical footprint.
 	processes = slices.Clone(processes)

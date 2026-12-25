@@ -1,0 +1,257 @@
+//go:build windows
+
+package winproc
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// A Job Object has no stop and continue. Pausing it suspends every thread of every process in it, with the documented
+// calls: JobObjectBasicProcessIdList names the processes, a Toolhelp thread snapshot names their threads, and
+// SuspendThread and ResumeThread move each thread's suspend count. NtSuspendProcess does it in one call but has no
+// Microsoft documentation, so a Windows update may change or remove it; this does not depend on it.
+
+var (
+	procSuspendThread        = kernel32.NewProc("SuspendThread")
+	procGetProcessIDOfThread = kernel32.NewProc("GetProcessIdOfThread")
+)
+
+// suspendThread is SuspendThread, a variable so a test can make one thread refuse and watch the rollback.
+var suspendThread = func(handle windows.Handle) (uint32, error) {
+	previous, _, err := procSuspendThread.Call(uintptr(handle))
+	if uint32(previous) == ^uint32(0) {
+		return 0, err
+	}
+	return uint32(previous), nil
+}
+
+const (
+	// suspendCleanPasses is how many passes in a row must suspend nothing new before a job counts as stopped: a
+	// thread inside CreateProcess or CreateThread can add one more after a pass that saw nothing.
+	suspendCleanPasses = 2
+	// maxSuspendPasses bounds the search for a stable job, which a job that keeps starting threads never reaches.
+	maxSuspendPasses = 16
+	threadAccess     = windows.THREAD_SUSPEND_RESUME | windows.THREAD_QUERY_LIMITED_INFORMATION
+)
+
+type suspendedThread struct {
+	handle   windows.Handle
+	pid, tid uint32
+}
+
+// Suspension is the threads one Suspend call stopped. Resume starts exactly those, so a thread that something else had
+// suspended before stays suspended.
+type Suspension struct {
+	threads []suspendedThread
+	seen    map[uint32]bool
+}
+
+// Threads is how many threads the suspension holds.
+func (s *Suspension) Threads() int { return len(s.threads) }
+
+// Release closes the thread handles and leaves the threads suspended: the pause is kept.
+func (s *Suspension) Release() {
+	for _, thread := range s.threads {
+		_ = windows.CloseHandle(thread.handle)
+	}
+	s.threads, s.seen = nil, nil
+}
+
+// Resume undoes the suspension: one ResumeThread for each SuspendThread. A thread that has exited needs nothing. A
+// thread that could not be resumed is named in the error and stays suspended.
+func (s *Suspension) Resume() error {
+	var failed []string
+	for _, thread := range s.threads {
+		if _, err := windows.ResumeThread(thread.handle); err != nil && !threadExited(thread.handle) {
+			failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", thread.tid, thread.pid, err))
+		}
+		_ = windows.CloseHandle(thread.handle)
+	}
+	s.threads, s.seen = nil, nil
+	if len(failed) > 0 {
+		return fmt.Errorf("could not resume %s", strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+func threadExited(handle windows.Handle) bool {
+	event, err := windows.WaitForSingleObject(handle, 0)
+	return err == nil && event == windows.WAIT_OBJECT_0
+}
+
+// members opens every running process the job lists, so each PID stays this process's until the caller closes them,
+// and keeps only those the Job Object still holds: a PID that exited and was reused after the list is left out.
+func (j *Job) members() (map[uint32]*Process, error) {
+	pids, err := j.PIDs()
+	if err != nil {
+		return nil, err
+	}
+	pinned := map[uint32]*Process{}
+	for _, pid := range pids {
+		process, err := OpenProcess(pid, 0)
+		if errors.Is(err, ErrExited) {
+			continue
+		}
+		if err != nil {
+			closeAll(pinned)
+			return nil, fmt.Errorf("cannot open process %d: %w", pid, err)
+		}
+		member, err := process.InJob(j)
+		if err != nil {
+			process.Close()
+			closeAll(pinned)
+			return nil, fmt.Errorf("cannot tell whether process %d is in the Job Object: %w", pid, err)
+		}
+		if !member || !process.Running() {
+			process.Close()
+			continue
+		}
+		pinned[uint32(pid)] = process
+	}
+	return pinned, nil
+}
+
+func closeAll(processes map[uint32]*Process) {
+	for _, process := range processes {
+		process.Close()
+	}
+}
+
+// eachThread calls visit with an open handle for every thread of a pinned process that is not in skip. A thread that
+// is gone is passed over, and so is one whose id now belongs to another process. visit owns the handle.
+func eachThread(pinned map[uint32]*Process, skip map[uint32]bool, visit func(handle windows.Handle, pid, tid uint32) error) error {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return fmt.Errorf("cannot list threads: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
+	for err = windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
+		pid, tid := entry.OwnerProcessID, entry.ThreadID
+		process, ours := pinned[pid]
+		if !ours || skip[tid] || !process.Running() {
+			continue
+		}
+		handle, err := windows.OpenThread(threadAccess, false, tid)
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cannot open thread %d of process %d: %w", tid, pid, err)
+		}
+		// The process handle held above keeps pid from naming another process; the thread id could have been reused.
+		owner, _, _ := procGetProcessIDOfThread.Call(uintptr(handle))
+		if uint32(owner) != pid {
+			_ = windows.CloseHandle(handle)
+			continue
+		}
+		if err = visit(handle, pid, tid); err != nil {
+			return err
+		}
+	}
+	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+		return fmt.Errorf("cannot list threads: %w", err)
+	}
+	return nil
+}
+
+// suspendPass suspends every thread of the job's processes that the suspension does not hold yet and returns how many.
+func (j *Job) suspendPass(s *Suspension) (int, error) {
+	pinned, err := j.members()
+	if err != nil {
+		return 0, err
+	}
+	defer closeAll(pinned)
+	added := 0
+	err = eachThread(pinned, s.seen, func(handle windows.Handle, pid, tid uint32) error {
+		if _, callErr := suspendThread(handle); callErr != nil {
+			exited := threadExited(handle)
+			_ = windows.CloseHandle(handle)
+			if exited {
+				return nil
+			}
+			return fmt.Errorf("cannot suspend thread %d of process %d: %w", tid, pid, callErr)
+		}
+		s.threads = append(s.threads, suspendedThread{handle, pid, tid})
+		s.seen[tid] = true
+		added++
+		return nil
+	})
+	return added, err
+}
+
+// Suspend stops every thread of every process in the job, then looks again until a pass finds nothing new twice in a
+// row, because a process or thread can be created while the first pass runs. A failure, or a job that never settles,
+// resumes everything this call suspended before it returns the error. A held Suspension keeps its thread handles, so a
+// thread id it holds cannot name another thread.
+func (j *Job) Suspend() (*Suspension, error) {
+	s := &Suspension{seen: map[uint32]bool{}}
+	fail := func(cause error) (*Suspension, error) {
+		if err := s.Resume(); err != nil {
+			return nil, fmt.Errorf("%w; and %v", cause, err)
+		}
+		return nil, cause
+	}
+	for pass, clean := 0, 0; clean < suspendCleanPasses; pass++ {
+		if pass == maxSuspendPasses {
+			return fail(fmt.Errorf("the job kept starting threads through %d passes", maxSuspendPasses))
+		}
+		added, err := j.suspendPass(s)
+		if err != nil {
+			return fail(err)
+		}
+		if added == 0 {
+			clean++
+		} else {
+			clean = 0
+		}
+	}
+	return s, nil
+}
+
+// ResumeAll starts every suspended thread of every process in the job and returns how many it started. It brings each
+// suspend count to zero, so it is safe to repeat and also starts a thread that something else suspended. A thread it
+// cannot resume is named in the error, after the rest have been resumed.
+func (j *Job) ResumeAll() (int, error) {
+	pinned, err := j.members()
+	if err != nil {
+		return 0, err
+	}
+	defer closeAll(pinned)
+	resumed := 0
+	var failed []string
+	err = eachThread(pinned, nil, func(handle windows.Handle, pid, tid uint32) error {
+		defer windows.CloseHandle(handle)
+		started := false
+		// A count above one needs more than one call; the cap is MAXIMUM_SUSPEND_COUNT.
+		for range 128 {
+			previous, err := windows.ResumeThread(handle)
+			if err != nil {
+				if !threadExited(handle) {
+					failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", tid, pid, err))
+				}
+				break
+			}
+			started = started || previous > 0
+			if previous <= 1 {
+				break
+			}
+		}
+		if started {
+			resumed++
+		}
+		return nil
+	})
+	if err != nil {
+		return resumed, err
+	}
+	if len(failed) > 0 {
+		return resumed, fmt.Errorf("could not resume %s", strings.Join(failed, ", "))
+	}
+	return resumed, nil
+}

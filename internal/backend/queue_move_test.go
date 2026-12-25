@@ -2,6 +2,7 @@ package backend
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -450,5 +451,29 @@ func TestMoveHintsWhenTheDaemonPredatesIt(t *testing.T) {
 	code, err := dispatch(g, []string{"move", "1", "--before", "2"})
 	if err == nil || !strings.Contains(err.Error(), "restart the queue") {
 		t.Fatalf("%d %v", code, err)
+	}
+}
+
+// Pause and Resume of one job go to the daemon as its own operations, and a shell reading --json gets Go's sentence.
+func TestPauseAndResumeJobAskTheDaemonForTheirOperation(t *testing.T) {
+	g := testGate(t)
+	var asked []string
+	g.queueControl = func(operation string, payload Object) (Object, error) {
+		asked = append(asked, fmt.Sprintf("%s %v", operation, payload["id"]))
+		return Object{}, nil
+	}
+	for _, command := range []string{"pause-job", "resume-job"} {
+		if code, err := dispatch(g, []string{command, "7", "--json"}); err != nil || code != 0 {
+			t.Fatalf("%s: %d %v", command, code, err)
+		}
+	}
+	if !slices.Equal(asked, []string{"pause-job 7", "resume-job 7"}) {
+		t.Fatalf("the daemon was asked %v", asked)
+	}
+	g.queueControl = func(string, Object) (Object, error) {
+		return nil, errors.New("Only active jobs can be paused or resumed")
+	}
+	if _, err := dispatch(g, []string{"pause-job", "7"}); err == nil || !strings.Contains(err.Error(), "Only active jobs") {
+		t.Fatalf("a refusal did not reach the caller: %v", err)
 	}
 }

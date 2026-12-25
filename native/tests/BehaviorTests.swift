@@ -109,7 +109,7 @@ struct BehaviorTests {
         try check(navigation.unavailability(in: store) != nil && navigation.confirm(in: store) == nil, "A stale job cannot be confirmed")
         store.snapshot = original
         var measured = queued
-        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, openLog: queued.actions.openLog, start: .fixture(false, confirm: JobActions.fixtureConfirm))
+        measured.actions = JobActions(cancel: queued.actions.cancel, last: queued.actions.last, next: queued.actions.next, openLog: queued.actions.openLog, pause: queued.actions.pause, resume: queued.actions.resume, start: .fixture(false, confirm: JobActions.fixtureConfirm))
         measured.resources = JobResources(prediction: ResourcePrediction(memoryBytes: 2_147_483_648,
             cpuCores: 2, durationSeconds: nil, samples: 3, confidence: "low", source: "family"),
             observed: ResourceObservation(memoryBytes: 1_073_741_824, peakMemoryBytes: 1_610_612_736,
@@ -701,6 +701,6 @@ func checkRowRulesAreGos(_ check: (Bool, String) throws -> Void) throws {
               "Open log shows exactly when Go shows the action, and a running job has none")
     var withLog = finished
     withLog.actions = JobActions(cancel: finished.actions.cancel, last: finished.actions.last, next: finished.actions.next,
-                                 openLog: .fixture(true), start: finished.actions.start)
+                                 openLog: .fixture(true), pause: finished.actions.pause, resume: finished.actions.resume, start: finished.actions.start)
     try check(withLog.showsOpenLogButton, "An allowed Open log shows the button")
 }

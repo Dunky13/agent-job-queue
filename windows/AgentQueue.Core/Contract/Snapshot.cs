@@ -97,6 +97,8 @@ public sealed class JobActions
     public required ActionState Last { get; init; }
     public required ActionState Next { get; init; }
     public required ActionState OpenLog { get; init; }
+    public required ActionState Pause { get; init; }
+    public required ActionState Resume { get; init; }
     public required ActionState Start { get; init; }
 }
 

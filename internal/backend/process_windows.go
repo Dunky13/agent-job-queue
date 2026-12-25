@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -417,8 +419,8 @@ func signalProcess(pid int, signal syscall.Signal) error {
 
 // signalProcessGroup maps the Unix signals the queue sends onto Windows. Signal 0 probes. SIGKILL terminates the
 // Job Object. The interrupting signals start one escalation per group, in the background: CTRL_BREAK, then
-// termination of whatever is left after cancelGrace, or at once if the break cannot be sent. Stop and continue
-// have no Windows form yet, so pausing a running job fails.
+// termination of whatever is left after cancelGrace, or at once if the break cannot be sent. Stop suspends every thread
+// of every process in the Job Object and continue resumes them (see pauseGroup).
 func signalProcessGroup(pgid int, signal syscall.Signal) error {
 	group, err := acquireGroup(pgid)
 	if errors.Is(err, syscall.ESRCH) {
@@ -456,6 +458,15 @@ func signalProcessGroup(pgid int, signal syscall.Signal) error {
 		defer group.put()
 		fmt.Fprintf(os.Stderr, "agent-heavy: terminating the Job Object of queue job group %d\n", pgid)
 		return group.job.Terminate()
+	case sigStop:
+		defer group.put()
+		return pauseGroup(group)
+	case sigCont:
+		defer group.put()
+		if _, err := group.job.ResumeAll(); err != nil {
+			return fmt.Errorf("The job was not fully resumed: %v; resume it again to start the rest", err)
+		}
+		return nil
 	case syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT:
 		heldGroups.Lock()
 		if group.escalating {
@@ -481,11 +492,114 @@ func signalProcessGroup(pgid int, signal syscall.Signal) error {
 		return nil
 	}
 	group.put()
-	return errors.New("Pausing a running job is not supported on Windows yet")
+	return fmt.Errorf("Signal %d has no Windows form", signal)
 }
 
-// readApps has no Windows form yet, so the hog list reports its failure and stays empty.
-// shortcut: no app listing on Windows, replace with a Toolhelp scan in a later WP when the hog list reaches Windows.
+// pauseGroup suspends every thread of the worker's Job Object. The caller has verified the group's ownership from the
+// row (PID plus creation time); every process is verified again as a member of the Job Object before its threads are
+// touched. A refusal leaves nothing suspended: the threads this call stopped are resumed before it returns, and the
+// error says what happened. A process that left the Job Object (an msys or Cygwin child can, issue 185) would keep
+// running while the row said Paused, so one that is found refuses the pause the same way.
+func pauseGroup(group *workerGroup) error {
+	suspension, err := group.job.Suspend()
+	if err != nil {
+		return fmt.Errorf("The job was not paused: %v. Anything that had been paused was resumed", err)
+	}
+	if suspension.Threads() == 0 {
+		return errors.New("The job was not paused: it has no running process")
+	}
+	outside, err := leftJobObject(group)
+	if err != nil || len(outside) > 0 {
+		cause := fmt.Sprintf("processes [%s] are outside its Job Object and would keep running", strings.Join(outside, ", "))
+		if err != nil {
+			cause = fmt.Sprintf("it could not be checked for processes outside its Job Object: %v", err)
+		}
+		if resumeErr := suspension.Resume(); resumeErr != nil {
+			return fmt.Errorf("The job was not paused: %s. Resuming what had been paused also failed: %v", cause, resumeErr)
+		}
+		return fmt.Errorf("The job was not paused: %s. Anything that had been paused was resumed", cause)
+	}
+	suspension.Release()
+	return nil
+}
+
+// consoleHosts are the console window host processes Windows starts for a console process. They show as the worker's
+// children, belong to no job, and hold no work, so they are not a process that escaped.
+var consoleHosts = []string{"conhost.exe", "openconsole.exe"}
+
+// leftJobObject describes the live descendants of the worker that its Job Object does not hold.
+func leftJobObject(group *workerGroup) ([]string, error) {
+	birth, err := group.process.Birth()
+	if err != nil {
+		return nil, err
+	}
+	below, err := winproc.Descendants(group.pgid, birth)
+	if err != nil {
+		return nil, err
+	}
+	inside, err := group.job.PIDs()
+	if err != nil {
+		return nil, err
+	}
+	held := map[int]bool{}
+	for _, pid := range inside {
+		held[pid] = true
+	}
+	outside := []string{}
+	for _, pid := range below {
+		if !held[pid] && !slices.Contains(consoleHosts, strings.ToLower(winproc.Image(pid))) {
+			outside = append(outside, winproc.Describe(pid))
+		}
+	}
+	return outside, nil
+}
+
+// readApps lists every process for the hog list. Memory is each process's private working set (see winproc.App). Windows
+// has no process groups, so a process leads its own; tagQueueGroups gives a queue job's processes their worker's group.
 func readApps() ([]census.AppProcess, error) {
-	return nil, errors.New("The app listing is not available on Windows yet")
+	apps, err := winproc.Apps()
+	if err != nil {
+		return nil, err
+	}
+	processes := make([]census.AppProcess, 0, len(apps))
+	for _, app := range apps {
+		uid := -2 // anyone else, as the census listing says
+		if app.Mine {
+			uid = os.Getuid()
+		}
+		// Without ".exe", so the patterns written for other systems' executable names (codex, claude) match too.
+		command := filepath.ToSlash(app.Image)
+		if len(command) > 4 && strings.EqualFold(command[len(command)-4:], ".exe") {
+			command = command[:len(command)-4]
+		}
+		processes = append(processes, census.AppProcess{PID: app.PID, PPID: app.ParentPID, PGID: app.PID, UID: uid,
+			RSSBytes: int64(app.MemoryBytes), CPUPercent: app.CPUPercent, Command: command, Name: command[strings.LastIndexByte(command, '/')+1:]})
+	}
+	return processes, nil
+}
+
+// tagQueueGroups sets the group of every process in a queue worker's Job Object to the worker's PID, which is the
+// group the receipts name, so the hog list counts the queue's own jobs as Queue jobs and not as other apps. A worker
+// that is gone or whose Job Object cannot be opened is skipped: its processes then count as the apps they are.
+func tagQueueGroups(processes []census.AppProcess, queued map[int]bool) {
+	for pgid := range queued {
+		group, err := acquireGroup(pgid)
+		if err != nil {
+			continue
+		}
+		pids, err := group.job.PIDs()
+		group.put()
+		if err != nil {
+			continue
+		}
+		inJob := map[int]bool{}
+		for _, pid := range pids {
+			inJob[pid] = true
+		}
+		for i := range processes {
+			if inJob[processes[i].PID] {
+				processes[i].PGID = pgid
+			}
+		}
+	}
 }

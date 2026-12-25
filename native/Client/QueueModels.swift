@@ -97,6 +97,9 @@ struct JobActions: Codable, Sendable, Equatable {
     let next: ActionState
     /// Open the log: Go shows it for a finished job that kept one.
     let openLog: ActionState
+    /// Pause a running command or resume a paused one. This build shows neither: the Windows app does.
+    let pause: ActionState
+    let resume: ActionState
     let start: ActionState
 }
 

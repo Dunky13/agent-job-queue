@@ -47,7 +47,7 @@ const actionBase = z.object({
 // A refused action always says why.
 const refused = (action) => action.enabled || Boolean(action.reason);
 const actionSchema = actionBase.refine(refused);
-const jobActionsSchema = z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, openLog: actionSchema, start: actionSchema });
+const jobActionsSchema = z.object({ cancel: actionSchema, last: actionSchema, next: actionSchema, openLog: actionSchema, pause: actionSchema, resume: actionSchema, start: actionSchema });
 const choicesSchema = (value) => z.array(z.object({ enabled: z.boolean(), label: z.string().min(1), value })).min(1).max(16);
 const choiceActionSchema = (value) => actionBase.extend({ choices: choicesSchema(value) }).refine(refused);
 // Lane and lease fields are optional: daemons that predate plugin lanes omit them.

@@ -33,6 +33,7 @@ const usage = `Usage: agent-heavy <command>
   wait JOB_ID
   logs JOB_ID
   cancel|start|next|last JOB_ID [--json]
+  pause-job|resume-job JOB_ID [--json]
   move JOB_ID --before|--after TARGET_ID
   priority JOB_ID PRIORITY
   limit COUNT [--json]
@@ -144,7 +145,7 @@ func commandHelp(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "setup", "lane", "plugins":
+	case "daemon", "supervise", "update-gate", "pause", "resume", "drain", "undrain", "idle", "update-restart", "execute-attempt", "status", "wait", "cancel", "pause-job", "resume-job", "logs", "cleanup", "execute", "next", "last", "move", "priority", "limit", "start", "scheduling", "settings", "scheduler", "advice", "system", "assist", "profiles", "agents", "version", "setup", "lane", "plugins":
 		for _, arg := range args[1:] {
 			if arg == "--help" || arg == "-h" {
 				return true
@@ -241,6 +242,10 @@ func actionMessage(args []string) string {
 		return policy.Started(number())
 	case "cancel":
 		return policy.Cancelled(number())
+	case "pause-job":
+		return policy.JobPaused(number())
+	case "resume-job":
+		return policy.JobResumed(number())
 	case "limit":
 		return policy.LimitChanged(number())
 	case "scheduling":
@@ -474,7 +479,7 @@ func dispatchCommand(g *Gate, args []string) (int, error) {
 			return 125, usageError("Usage: agent-heavy wait JOB_ID")
 		}
 		return WaitJob(g, id)
-	case "cancel", "logs", "cleanup", "next", "last", "limit", "start":
+	case "cancel", "pause-job", "resume-job", "logs", "cleanup", "next", "last", "limit", "start":
 		if len(rest) != 1 {
 			if command == "limit" {
 				return 125, usageError("Usage: agent-heavy limit COUNT")
@@ -493,6 +498,11 @@ func dispatchCommand(g *Gate, args []string) (int, error) {
 			err = Cancel(g, value)
 			if err == nil {
 				fmt.Fprintf(os.Stderr, "agent-heavy: job %d cancelled\n", value)
+			}
+		case "pause-job", "resume-job":
+			err = SetJobPaused(g, value, command == "pause-job")
+			if err == nil {
+				fmt.Fprintf(os.Stderr, "agent-heavy: job %d %sd\n", value, strings.TrimSuffix(command, "-job"))
 			}
 		case "logs":
 			_, err = readLogFrom(g.LogPath(value), 0)

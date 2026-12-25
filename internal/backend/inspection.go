@@ -748,6 +748,24 @@ func StartJob(g *Gate, id int) error {
 	}
 	return nil
 }
+
+// SetJobPaused pauses or resumes a running job's whole process group through the daemon, which verifies the group's
+// owner, refuses a job that is not running or paused, and records the new state only once the processes have stopped
+// or started.
+func SetJobPaused(g *Gate, id int, paused bool) error {
+	if id < 0 {
+		return errors.New("Task ID must be nonnegative")
+	}
+	if err := g.Prepare(); err != nil {
+		return err
+	}
+	operation := "resume-job"
+	if paused {
+		operation = "pause-job"
+	}
+	_, err := g.QueueControl(operation, Object{"id": id})
+	return err
+}
 func Reorder(g *Gate, id int, action string, priority int) (int, error) {
 	if id < 0 {
 		return 0, errors.New("Task ID must be nonnegative")
