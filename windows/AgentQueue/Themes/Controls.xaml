@@ -1,6 +1,38 @@
 <!-- Hand-written: the Queue page's cards, chips and panes as styles over the system and token brushes, so a theme or
      high-contrast change restyles them while the app runs (a brush looked up in code would keep the theme it was read in). -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- The capacity meters' colors, all from the system's own color resources (nothing is typed here; a test fails on a typed color). In the
+       Light and Dark themes the queue's share is the accent Fluent uses for fills, other apps' share and the outline are the system's medium
+       text color, the track is its low list tint and the headroom mark is the high text color with the window color around it. In a contrast
+       theme the platform maps the accent fill to the window color, so the meter owns the mapping: highlight, window text, window and highlight
+       text. A queue share and an other-apps share can be the same lightness in a theme or with a user's accent, so the bar separates them with a
+       gap, never by color alone; every other pair is held to 3:1 by the launch check (and by a test for the contrast themes). -->
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+      <SolidColorBrush x:Key="AqMeterQueueBrush" Color="{ThemeResource SystemAccentColorDark1}" />
+      <SolidColorBrush x:Key="AqMeterOtherBrush" Color="{ThemeResource SystemBaseMediumColor}" />
+      <SolidColorBrush x:Key="AqMeterTrackBrush" Color="{ThemeResource SystemListLowColor}" />
+      <SolidColorBrush x:Key="AqMeterOutlineBrush" Color="{ThemeResource SystemBaseMediumColor}" />
+      <SolidColorBrush x:Key="AqMeterMarkBrush" Color="{ThemeResource SystemBaseHighColor}" />
+      <SolidColorBrush x:Key="AqMeterMarkOutlineBrush" Color="{ThemeResource SystemAltHighColor}" />
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Dark">
+      <SolidColorBrush x:Key="AqMeterQueueBrush" Color="{ThemeResource SystemAccentColorLight2}" />
+      <SolidColorBrush x:Key="AqMeterOtherBrush" Color="{ThemeResource SystemBaseMediumColor}" />
+      <SolidColorBrush x:Key="AqMeterTrackBrush" Color="{ThemeResource SystemListLowColor}" />
+      <SolidColorBrush x:Key="AqMeterOutlineBrush" Color="{ThemeResource SystemBaseMediumColor}" />
+      <SolidColorBrush x:Key="AqMeterMarkBrush" Color="{ThemeResource SystemBaseHighColor}" />
+      <SolidColorBrush x:Key="AqMeterMarkOutlineBrush" Color="{ThemeResource SystemAltHighColor}" />
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="HighContrast">
+      <SolidColorBrush x:Key="AqMeterQueueBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+      <SolidColorBrush x:Key="AqMeterOtherBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+      <SolidColorBrush x:Key="AqMeterTrackBrush" Color="{ThemeResource SystemColorWindowColor}" />
+      <SolidColorBrush x:Key="AqMeterOutlineBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+      <SolidColorBrush x:Key="AqMeterMarkBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+      <SolidColorBrush x:Key="AqMeterMarkOutlineBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
   <Style x:Key="AqRowCardStyle" TargetType="Border">
     <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
     <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
@@ -39,20 +71,16 @@
   <Style x:Key="AqFooterDotProblemStyle" TargetType="Ellipse">
     <Setter Property="Fill" Value="{ThemeResource AqCautionBrush}" />
   </Style>
-  <!-- The capacity meters, from the platform's own brushes so every theme and contrast theme restyles them: a faint track with a strong outline
-       (the free part and the bar's extent), the other apps' share in tertiary text (lighter than the queue's accent, as the Mac's is lighter than
-       its accent), the queue's share in the accent or a tone, and the headroom mark in primary text. The launch check resolves these brushes in
-       the theme it runs in and holds each pair to a contrast ratio. -->
   <Style x:Key="AqMeterTrackStyle" TargetType="Border">
-    <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
-    <Setter Property="BorderBrush" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
+    <Setter Property="Background" Value="{ThemeResource AqMeterTrackBrush}" />
+    <Setter Property="BorderBrush" Value="{ThemeResource AqMeterOutlineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
   <Style x:Key="AqMeterOtherStyle" TargetType="Border">
-    <Setter Property="Background" Value="{ThemeResource TextFillColorTertiaryBrush}" />
+    <Setter Property="Background" Value="{ThemeResource AqMeterOtherBrush}" />
   </Style>
   <Style x:Key="AqMeterFillAccentStyle" TargetType="Border">
-    <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}" />
+    <Setter Property="Background" Value="{ThemeResource AqMeterQueueBrush}" />
   </Style>
   <Style x:Key="AqMeterFillNeutralStyle" TargetType="Border">
     <Setter Property="Background" Value="{ThemeResource AqSecondaryTextBrush}" />
@@ -67,7 +95,9 @@
     <Setter Property="Background" Value="{ThemeResource AqCriticalBrush}" />
   </Style>
   <Style x:Key="AqMeterMarkStyle" TargetType="Rectangle">
-    <Setter Property="Fill" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+    <Setter Property="Fill" Value="{ThemeResource AqMeterMarkBrush}" />
+    <Setter Property="Stroke" Value="{ThemeResource AqMeterMarkOutlineBrush}" />
+    <Setter Property="StrokeThickness" Value="1" />
   </Style>
   <Style x:Key="AqDividerStyle" TargetType="Border">
     <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />

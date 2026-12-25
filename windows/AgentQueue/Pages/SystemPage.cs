@@ -314,7 +314,8 @@ internal sealed class SystemPage : UserControl
             Grid.SetColumnSpan(text, 2);
             row.Children.Add(text);
         }
-        foreach (var part in new UIElement[] { name, chip, detail }) AutomationProperties.SetAccessibilityView(part, AccessibilityView.Raw);
+        // A Border has no peer to hide, so its label is what is hidden: the category is in the row's name already.
+        foreach (var part in new UIElement[] { name, chip.Child, detail }) AutomationProperties.SetAccessibilityView(part, AccessibilityView.Raw);
         var named = $"{hog.Name}, {category}, {SystemWords.HogDetailText(hog, culture)}";
         // The suggestion is the row's own child, selectable and read once there; the name carries what the other parts say.
         AutomationProperties.SetName(row, named);
@@ -464,28 +465,48 @@ internal sealed class SystemPage : UserControl
         // Read once: the suggestion is the row's selectable child and is not repeated in the row's name.
         var suggestionText = rows[0].Children.OfType<TextBlock>().Where(text => text.IsTextSelectionEnabled).Select(text => text.Text).SingleOrDefault();
         Check("a hog's row carries Go's suggestion as its own text", suggestionText == scheduler.Hogs[0].Suggestion);
+        Check("a chip's label is hidden from the control view, so the category is read once", rows.All(row => row.Children.OfType<FlowPanel>().Single().Children.OfType<Border>().Single().Child is UIElement label && AutomationProperties.GetAccessibilityView(label) == AccessibilityView.Raw));
         Check("the suggestion is not read twice", !AutomationProperties.GetName(rows[0]).Contains(scheduler.Hogs[0].Suggestion!, StringComparison.Ordinal));
         Check("the hog list is a list to UI Automation", FrameworkElementAutomationPeer.CreatePeerForElement(hogList).GetAutomationControlType() == AutomationControlType.List);
         Check("the advice is Go's word and reason", advice is not null && adviceWord.Text == advice.Word && adviceReason.Text == advice.Reason && adviceSignals.Text == "40 finished jobs · at the limit 15% of the time · 5m waiting · 0 kills");
         Check("the footer says the last change", footer.Text.StartsWith("Last change ", StringComparison.Ordinal));
         Check("the page is listening to the monitor", listening);
 
-        // The meter's parts can be told apart in this theme: each brush resolved as the theme gives it and laid over what is under it, as the bar is.
+        // The meter's parts can be told apart in this theme: each brush resolved as the theme gives it and laid over what is under it, as the bar is,
+        // over the page and over the page with the navigation view's layer (the window is Mica, which these two bracket). WCAG 1.4.11 asks 3:1 of
+        // the parts of a graphic against what touches them, so every pair is held to that, except the queue's share against other apps' share: those
+        // are the same lightness for some accents in every theme, so the bar puts a gap between them (checked here) and the legend and name carry the
+        // numbers; the ratio is reported, not required. Accents are the user's, so the queue's share is also tried in fixed accents of both ends of the range.
         var parts = memory.Bar.Parts;
-        Rgba Resolved(Border part, Rgba under) => Resolve(part.Background, part.Opacity, under);
+        var dark = Application.Current.RequestedTheme == ApplicationTheme.Dark;
+        var fixedAccents = dark ? new[] { new Rgba(0x60, 0xCD, 0xFF), new Rgba(0xFF, 0xB9, 0x00), new Rgba(0xC9, 0xA3, 0xF0), new Rgba(0x9A, 0xE6, 0x9A) }
+            : new[] { new Rgba(0x00, 0x5A, 0x9E), new Rgba(0xC4, 0x2B, 0x1C), new Rgba(0x7A, 0x2B, 0xA3), new Rgba(0x8E, 0x6A, 0x00) };
         var page = Resolve((SolidColorBrush)Ui.Resources["SolidBackgroundFillColorBaseBrush"], 1, new Rgba(0, 0, 0));
-        var card = Resolve((SolidColorBrush)Ui.Resources["CardBackgroundFillColorDefaultBrush"], 1, page);
-        var track = Resolved(parts.Track, card);
-        var outline = Resolve(parts.Track.BorderBrush, parts.Track.Opacity, card);
-        var (queuePart, otherPart) = (Resolved(parts.Queue, track), Resolved(parts.Other, track));
+        var shares = memory.Bar.Shares;
+        var markAt = 1 - scheduler.Headroom!.MemoryShare;
         double Ratio(Rgba a, Rgba b) => Contrast.Ratio(a, b);
-        seen["meter contrast"] = FormattableString.Invariant($"queue/other {Ratio(queuePart, otherPart):0.00}, other/free {Ratio(otherPart, track):0.00}, queue/free {Ratio(queuePart, track):0.00}, outline/card {Ratio(outline, card):0.00}");
-        Check("a meter's queue share and other apps' share differ in lightness (at least 1.5:1)", Ratio(queuePart, otherPart) >= 1.5);
-        Check("other apps' share and the free part differ in lightness (at least 1.5:1)", Ratio(otherPart, track) >= 1.5);
-        Check("the queue's share and the free part differ in lightness (at least 3:1)", Ratio(queuePart, track) >= 3);
-        Check("the bar's outline shows its extent against the card (at least 3:1)", Ratio(outline, card) >= 3);
+        foreach (var (backdrop, under) in new[] { ("page", page), ("page and layer", Resolve((SolidColorBrush)Ui.Resources["LayerFillColorDefaultBrush"], 1, page)) })
+        {
+            var card = Resolve((SolidColorBrush)Ui.Resources["CardBackgroundFillColorDefaultBrush"], 1, under);
+            var track = Resolve(parts.Track.Background, parts.Track.Opacity, card);
+            var outline = Resolve(parts.Track.BorderBrush, parts.Track.Opacity, card);
+            var (queuePart, otherPart) = (Resolve(parts.Queue.Background, parts.Queue.Opacity, track), Resolve(parts.Other.Background, parts.Other.Opacity, track));
+            var (markFill, markEdge) = (Resolve(parts.Mark.Fill, 1, track), Resolve(parts.Mark.Stroke, 1, track));
+            var beneath = markAt < shares.Queue ? queuePart : markAt < shares.Queue + shares.Other ? otherPart : track;
+            seen["meter contrast over " + backdrop] = FormattableString.Invariant($"queue/other {Ratio(queuePart, otherPart):0.00} (not required), other/free {Ratio(otherPart, track):0.00}, queue/free {Ratio(queuePart, track):0.00}, outline/card {Ratio(outline, card):0.00}, mark/beneath {Ratio(markFill, beneath):0.00} with edge {Ratio(markEdge, beneath):0.00}, mark/card {Ratio(markFill, card):0.00} with edge {Ratio(markEdge, card):0.00}; accents {string.Join(", ", fixedAccents.Select(accent => Ratio(accent, track).ToString("0.00", CultureInfo.InvariantCulture)))}");
+            Check($"other apps' share shows against the free part, at least 3:1 (over the {backdrop})", Ratio(otherPart, track) >= 3);
+            Check($"the queue's share shows against the free part, at least 3:1 (over the {backdrop})", Ratio(queuePart, track) >= 3);
+            Check($"every fixed accent shows against the free part, at least 3:1 (over the {backdrop})", fixedAccents.All(accent => Ratio(accent, track) >= 3));
+            Check($"the bar's outline shows its extent against the card, at least 3:1 (over the {backdrop})", Ratio(outline, card) >= 3);
+            Check($"the headroom mark shows against the part it sits on, by its fill or its edge, at least 3:1 (over the {backdrop})", Math.Max(Ratio(markFill, beneath), Ratio(markEdge, beneath)) >= 3);
+            Check($"the headroom mark shows against the card where it stands out of the bar, at least 3:1 (over the {backdrop})", Math.Max(Ratio(markFill, card), Ratio(markEdge, card)) >= 3);
+        }
+        Check("the queue's share and other apps' share are separated by a gap, not by color alone", parts.Queue.Visibility == Visibility.Visible && parts.Other.Margin.Left >= CapacityMeterView.Gap);
+        // A contrast theme is the platform's to switch on, which the launch check cannot; its mapping is owned here and has to exist (a test holds it to the system colors' contrast).
+        var contrastKeys = new[] { "AqMeterQueueBrush", "AqMeterOtherBrush", "AqMeterTrackBrush", "AqMeterOutlineBrush", "AqMeterMarkBrush", "AqMeterMarkOutlineBrush" };
+        Check("the meter has its own contrast-theme colors", contrastKeys.All(key => HasHighContrast(Application.Current.Resources, key)));
 
-        // The keyboard: Tab from Refresh reaches the notice's link, each suggestion and the advice's link, in the page's order.
+        // The keyboard: Tab from Refresh.
         _ = refresh.Focus(FocusState.Keyboard);
         var order = new List<string> { Describe(FocusManager.GetFocusedElement(XamlRoot)) };
         // The overloads without options need a CoreWindow, which WinUI desktop has none of: the search is scoped to this window's content.
@@ -496,16 +517,9 @@ internal sealed class SystemPage : UserControl
             order.Add(Describe(next));
         }
         seen["tab order"] = string.Join(" > ", order);
-        var link = order.IndexOf("link " + SystemWords.OverHeadroomLink);
-        var advicePosition = order.IndexOf("link " + SystemWords.AdviceLink);
-        // Selectable text is the only text a keyboard can reach, and the only such text on the page is a suggestion.
-        var suggestions = order.Select((entry, i) => (entry, i)).Where(t => t.entry.StartsWith("text ", StringComparison.Ordinal)).Select(t => t.i).ToList();
-        Check("Tab starts on Refresh", order[0] == "button Refresh");
-        Check("Tab reaches the notice's link after Refresh", link == 1);
-        seen["suggestions reached"] = suggestions.Count.ToString(CultureInfo.InvariantCulture);
-        Check("the keyboard reaches a suggestion", suggestions.Count > 0);
-        Check("every suggestion the keyboard reaches is between the notice and the advice", suggestions.All(i => i > link && i < advicePosition));
-        Check("Tab reaches the advice's link last", advicePosition > link && advicePosition == order.Count - 1);
+        // The exact order, nothing more: a suggestion is selectable text, which WinUI does not make a tab stop (the Mac's is selectable the same way, by
+        // pointer); it is reached by pointer and by a screen reader through its list item.
+        Check("Tab walks Refresh, the notice's link and the advice's link, in that order and no further", order.SequenceEqual(new[] { "button Refresh", "link " + SystemWords.OverHeadroomLink, "link " + SystemWords.AdviceLink }));
 
         // The advice is read when the page opens and on Refresh, and the poll does not read it.
         var before = fixture.AdviceReads;
@@ -557,6 +571,10 @@ internal sealed class SystemPage : UserControl
         brush is SolidColorBrush solid
             ? new Rgba(solid.Color.R, solid.Color.G, solid.Color.B, solid.Color.A / 255.0 * solid.Opacity * opacity).Over(under)
             : throw new InvalidOperationException($"A meter part is painted with {brush?.GetType().Name ?? "nothing"}, which the contrast proof cannot resolve.");
+
+    private static bool HasHighContrast(ResourceDictionary dictionary, string key) =>
+        (dictionary.ThemeDictionaries.TryGetValue("HighContrast", out var contrast) && contrast is ResourceDictionary theme && theme.ContainsKey(key))
+        || dictionary.MergedDictionaries.Any(merged => HasHighContrast(merged, key));
 
     private bool IsInside(DependencyObject element)
     {

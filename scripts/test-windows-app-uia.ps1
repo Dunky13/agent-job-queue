@@ -39,7 +39,22 @@ if ($Meters) {
       readOnly = $range.Current.IsReadOnly
     }
   }
-  ConvertTo-Json -Depth 6 -Compress -InputObject ([pscustomobject]@{ meters = @($bars); lists = @($lists) })
+  # What each list item holds in the control view (the view a screen reader walks): its children's names and types.
+  $control = [System.Windows.Automation.Automation]::ControlViewCondition
+  $withChildren = foreach ($list in @($lists)) {
+    [pscustomobject]@{
+      name  = $list.name
+      items = @(foreach ($item in @($list.items)) {
+        $element = Find-All 'Descendants' $window ([System.Windows.Automation.ControlType]::ListItem) | Where-Object { $_.Current.Name -eq $item.name } | Select-Object -First 1
+        $kids = if ($element) { @($element.FindAll('Descendants', $control)) } else { @() }
+        [pscustomobject]@{
+          name = $item.name; type = $item.type; position = $item.position; size = $item.size
+          children = @(foreach ($kid in $kids) { [pscustomobject]@{ name = $kid.Current.Name; type = $kid.Current.ControlType.ProgrammaticName } })
+        }
+      })
+    }
+  }
+  ConvertTo-Json -Depth 8 -Compress -InputObject ([pscustomobject]@{ meters = @($bars); lists = @($withChildren) })
   exit 0
 }
 ConvertTo-Json -Depth 5 -Compress -InputObject @($lists)

@@ -367,11 +367,16 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
     if ($Prove -eq 'system') {
       $proof = $result.systemProof
       Assert-That ($null -ne $proof) 'the System page proof did not run.'
-      $checks = @($proof.Checks.PSObject.Properties)
-      # A proof that stopped keeps what had passed before it, so the first failing run shows how far the page got.
-      if ($proof.Error) { throw "${Name}: the System page proof stopped after $($checks.Count) checks: $($proof.Error)`n$(@($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)" }
+      # A proof that stopped keeps what had passed before it, so the first failing run shows how far the page got. Under strict mode a member
+      # that is not there throws, so the error is read first and the checks only when they exist.
+      $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+      if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+        $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+        $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+        throw "${Name}: the System page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+      }
       # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-      Assert-That ($checks.Count -ge 45) "the System page proof ran $($checks.Count) checks, expected at least 45."
+      Assert-That ($checks.Count -ge 50) "the System page proof ran $($checks.Count) checks, expected at least 50."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the System page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.system | ConvertTo-Json -Compress)" }
       Assert-That ([bool]$result.systemListening) 'the System page is not listening to the monitor.'
@@ -390,6 +395,13 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       $items = @($hogList[0].items)
       Assert-That ($items.Count -eq 4) "the hog list has $($items.Count) items, expected 4."
       Assert-That ($items[0].name -eq 'Containers and VMs, Containers, 4 GiB · 1.3 CPU cores · 1 process') "the first hog is named '$($items[0].name)'."
+      # Read once: in the control view a hog with a suggestion has that one text and nothing else (the name, chip and numbers are in its name), and a hog without has none.
+      $suggested = @('Stop idle containers (docker ps, then docker stop) or shut down unused VMs. Docker''s memory limit is in Docker Desktop > Settings > Resources > Memory.', 'Close unused tabs or windows.', $null, $null)
+      for ($i = 0; $i -lt 4; $i++) {
+        $texts = @($items[$i].children | Where-Object { $_ })
+        $expected = @($suggested[$i] | Where-Object { $_ })
+        Assert-That ($texts.Count -eq $expected.Count -and ($expected.Count -eq 0 -or $texts[0].name -eq $expected[0])) "hog $($i + 1) has these children in the control view: $($texts | ConvertTo-Json -Compress), expected $($expected | ConvertTo-Json -Compress)."
+      }
       for ($i = 0; $i -lt 4; $i++) { Assert-That ($items[$i].type -eq 'ControlType.ListItem' -and $items[$i].position -eq $i + 1 -and $items[$i].size -eq 4) "hog $($i + 1) reports $($items[$i].type), position $($items[$i].position) of $($items[$i].size)." }
     }
     if ($Prove -eq 'meters') {

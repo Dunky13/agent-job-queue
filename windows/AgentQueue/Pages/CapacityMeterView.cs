@@ -16,11 +16,14 @@ namespace AgentQueue.Pages;
 /// </summary>
 internal sealed class CapacityMeterView : Grid
 {
+    /// <summary>The gap between the queue's share and other apps' share, in pixels.</summary>
+    public const double Gap = 2;
+
     private readonly double thickness;
     private readonly Border track, queue = new(), other = new();
     private readonly Grid segments = new();
     private readonly Grid markLayer = new();
-    private readonly Rectangle mark = new() { Width = 2, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -1, 0) };
+    private readonly Rectangle mark = new() { Width = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -2, 0) };
     private Tone? fill;
     private bool fillShown;
 
@@ -57,8 +60,8 @@ internal sealed class CapacityMeterView : Grid
     public (double Queue, double Other, double Free) Shares => (segments.ColumnDefinitions[0].Width.Value, segments.ColumnDefinitions[1].Width.Value, segments.ColumnDefinitions[2].Width.Value);
 
 #if TEST_HOOKS
-    /// <summary>The track and the two shares, for the launch check's contrast proof.</summary>
-    public (Border Track, Border Queue, Border Other) Parts => (track, queue, other);
+    /// <summary>The track, the two shares and the mark, for the launch check's contrast proof.</summary>
+    public (Border Track, Border Queue, Border Other, Rectangle Mark) Parts => (track, queue, other, mark);
 #endif
 
     /// <summary>Whether the headroom mark is drawn.</summary>
@@ -81,6 +84,9 @@ internal sealed class CapacityMeterView : Grid
         var otherLeft = first > 0 ? 0 : round;
         var otherRight = full ? round : 0;
         other.CornerRadius = new CornerRadius(otherLeft, otherRight, otherRight, otherLeft);
+        // Where the queue's share meets other apps' share there is a gap: the two can be the same lightness (a user's accent, a theme), so the
+        // boundary is not left to color.
+        other.Margin = new Thickness(first > 0 ? Gap : 0, 0, 0, 0);
         queue.Visibility = first > 0 ? Visibility.Visible : Visibility.Collapsed;
         other.Visibility = second > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!fillShown || fill != tone)
