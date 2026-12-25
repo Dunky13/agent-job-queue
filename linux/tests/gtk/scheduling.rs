@@ -259,6 +259,17 @@ pub fn scheduling_page(app: &adw::Application) {
     // A value typed outside the range, or that is no number, never leaves the page: Go's own sentence says why.
     let sent = shell.headroom_sent().len();
     for typed in ["99", "4%", "abc", ""] {
+        // Opening the page again clears the last refusal, so each text is refused on its own.
+        shell.show(Page::Scheduling);
+        settle(&shell);
+        assert!(
+            !shell
+                .scheduling_page()
+                .shown_text()
+                .iter()
+                .any(|t| t.contains("whole percent")),
+            "{typed:?}"
+        );
         memory.set_text(typed);
         memory.update();
         pump();
@@ -269,6 +280,8 @@ pub fn scheduling_page(app: &adw::Application) {
         );
         assert_eq!(memory.text().as_str(), "10%", "{typed:?}");
     }
+    shell.show(Page::Scheduling);
+    settle(&shell);
     cpu.set_text("1000");
     cpu.update();
     pump();

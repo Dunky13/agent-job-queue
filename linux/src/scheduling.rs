@@ -348,21 +348,27 @@ fn headroom_row(title: &str, hooks: &Hooks, key: crate::client::Headroom) -> adw
         glib::Propagation::Stop.into()
     });
     let rejected = hooks.rejected.clone();
+    // The text is read here, with its unit, and the value is set here too: whether a handler's own answer is taken as the
+    // parse is not the same on every libadwaita (1.5 falls back to GTK's parser, which refuses "30%"). Every answer says "not
+    // parsed", so GTK only shows the value again, with its unit.
     row.connect_input(move |row| {
-        let text = row.text();
-        match text.trim().trim_end_matches('%').trim().parse::<i64>() {
+        match row
+            .text()
+            .trim()
+            .trim_end_matches('%')
+            .trim()
+            .parse::<i64>()
+        {
             Ok(value)
                 if (row.adjustment().lower()..=row.adjustment().upper())
                     .contains(&(value as f64)) =>
             {
-                Some(Ok(value as f64))
+                row.set_value(value as f64);
             }
             // A value Go does not accept, or no number at all, is told in Go's sentence, never clamped to one it does.
-            _ => {
-                rejected(key);
-                Some(Err(()))
-            }
+            _ => rejected(key),
         }
+        Some(Err(()))
     });
     row
 }
