@@ -135,6 +135,7 @@
     "resume": ["Resume", "Resuming…", "Resume queue", "Resume automatic starts for waiting jobs."],
     "undrain": ["Stop draining", "Remove drain", "Remove drain file", "Accept new jobs again now. A paused queue stays paused."],
     "drainBanner": ["Draining until {}. {}", "an unknown time", "tomorrow {}"],
+    "notes": ["{} Opens System.", "Opens System"],
     "legacy": "The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.",
     "drain": ["Drain", "Close intake for", "Restart the drain for", "Drain queue", "Hold new jobs back for a while, for example before an update or a restart. Queued and running jobs continue, and intake reopens on its own when the time is up."],
     "error": ["Queue unavailable", "Connection interrupted", "Showing the last received queue. Actions are disabled."],

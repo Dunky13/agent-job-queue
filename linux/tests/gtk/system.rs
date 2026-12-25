@@ -296,6 +296,33 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
             "CPU. Queue jobs 1.5 CPU cores · other apps 1 CPU core · 8 cores. Headroom 10%"
         ]
     );
+    assert_eq!(
+        system.meter_value_texts(),
+        [
+            "Queue jobs 1 GiB · other apps 13.8 GiB · 1.2 GiB free of 16 GiB",
+            "Queue jobs 1.5 CPU cores · other apps 1 CPU core · 8 cores"
+        ]
+    );
+    // What was set is on the widgets: each meter is a progress bar with a name and a value text.
+    let (bars, hidden) = system.meter_accessibles();
+    assert_eq!(bars.len(), 2);
+    for bar in &bars {
+        assert!(gtk::test_accessible_has_role(
+            bar,
+            gtk::AccessibleRole::ProgressBar
+        ));
+        assert!(gtk::test_accessible_has_property(
+            bar,
+            gtk::AccessibleProperty::Label
+        ));
+        assert!(gtk::test_accessible_has_property(
+            bar,
+            gtk::AccessibleProperty::ValueText
+        ));
+    }
+    // A meter owns six widgets that `Meter::new` marks hidden. GTK's test API only says whether a state was set, and a visible
+    // widget has its hidden state set (to false) by default, so it cannot tell the two apart: only the count is checked.
+    assert_eq!(hidden.len(), 12);
     let suggestion = fresh()["scheduler"]["hogs"][0]["suggestion"]
         .as_str()
         .unwrap()
@@ -705,6 +732,34 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
         "and after one that worked"
     );
     before.window.destroy();
+
+    // The page for a queue that cannot be read: connecting while the first read runs, "Cannot load the queue" once it failed,
+    // in the Mac's words; a read that worked takes it away.
+    let unreadable = &controls["unreadable"];
+    let cold = Shell::new(app, Source::Fixture(fixture(), None));
+    cold.window.present();
+    cold.refresh();
+    assert!(cold.controls().unreadable.is_visible());
+    assert_eq!(cold.controls().unreadable.title(), text_of(&unreadable[0]));
+    settle_reads(&cold);
+    assert!(
+        !cold.controls().unreadable.is_visible(),
+        "a read that worked takes the page away"
+    );
+    cold.window.destroy();
+    let failed = Shell::new(app, Source::Fixture(fixture(), None));
+    failed.window.present();
+    failed.render_error("The queue did not respond within 8 seconds.");
+    assert!(failed.controls().unreadable.is_visible());
+    assert_eq!(
+        failed.controls().unreadable.title(),
+        text_of(&unreadable[1])
+    );
+    assert_eq!(
+        failed.controls().unreadable.description().as_deref(),
+        Some(text_of(&unreadable[2]).as_str())
+    );
+    failed.window.destroy();
 
     // Paused: the banner says why in Go's words and offers Resume, which asks for it.
     let variants: Value = serde_json::from_slice(&read("status-variants.json")).unwrap();

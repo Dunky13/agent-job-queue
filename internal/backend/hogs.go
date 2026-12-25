@@ -53,34 +53,62 @@ type hogProgram struct {
 	patterns []string
 }
 
+// linuxInstallRoots are where an application is installed on Linux: the distribution's directories, snap, Flatpak and the
+// user's own. A pattern anchored at one of them does not match a source checkout or a folder that shares a program's name.
+var linuxInstallRoots = []string{"/opt/", "/usr/share/", "/usr/lib/", "/usr/lib64/", "/usr/local/", "/snap/", "/app/", "*/.local/share/", "*/.local/opt/"}
+
+// installs are the patterns for programs installed under linuxInstallRoots by these directory names, with a version suffix
+// allowed in /opt (idea-IC-241.1 style).
+func installs(names ...string) []string {
+	var patterns []string
+	for _, name := range names {
+		for _, root := range linuxInstallRoots {
+			patterns = append(patterns, root+name+"/*")
+		}
+		patterns = append(patterns, "/opt/"+name+"-*/*")
+	}
+	return patterns
+}
+
+// toolbox are the JetBrains Toolbox's directories for one product: its apps folder, by the product's name in either case.
+func toolbox(names ...string) []string {
+	var patterns []string
+	for _, name := range names {
+		patterns = append(patterns, "*/JetBrains/Toolbox/apps/"+name+"*/*")
+	}
+	return patterns
+}
+
+func join(lists ...[]string) []string { return slices.Concat(lists...) }
+
 var linuxBrowsers = []hogProgram{
-	{"Firefox", []string{"*/firefox/*", "/snap/firefox/*"}},
-	{"LibreWolf", []string{"*/librewolf/*"}},
-	{"Chromium", []string{"*/chromium*/*", "/snap/chromium/*"}},
-	{"Google Chrome", []string{"*/google/chrome*/*", "*/google-chrome*/*", "/app/extra/chrome*"}},
-	{"Brave", []string{"*/brave*/*"}},
-	{"Microsoft Edge", []string{"*/microsoft/msedge*/*", "/app/extra/msedge*"}},
-	{"Vivaldi", []string{"*/vivaldi*/*"}},
-	{"Epiphany", []string{"*/epiphany"}},
+	{"Firefox", join(installs("firefox"), []string{"/usr/lib/firefox*/*", "/usr/lib64/firefox*/*", "/opt/firefox*/*"})},
+	{"LibreWolf", installs("librewolf")},
+	{"Chromium", join(installs("chromium", "chromium-browser"), []string{"/usr/lib/chromium*/*", "/usr/lib64/chromium*/*"})},
+	{"Google Chrome", []string{"/opt/google/chrome*/*", "/usr/lib/google-chrome*/*", "/app/extra/chrome*"}},
+	{"Brave", join(installs("brave", "brave-browser", "brave-bin"), []string{"/opt/brave.com/*"})},
+	{"Microsoft Edge", []string{"/opt/microsoft/msedge*/*", "/app/extra/msedge*"}},
+	{"Vivaldi", join(installs("vivaldi"), []string{"/app/extra/vivaldi/*"})},
+	{"Epiphany", []string{"/usr/bin/epiphany", "/app/bin/epiphany"}},
 }
 
 var linuxEditors = []hogProgram{
-	{"Visual Studio Code", []string{"*/share/code/*", "*/visual-studio-code/*", "*/VSCode-linux-*/*", "/app/extra/vscode/*"}},
-	{"Cursor", []string{"*/cursor/*", "*/Cursor/*"}},
-	{"IntelliJ IDEA", []string{"*/idea-IC-*/*", "*/idea-IU-*/*", "*/ideaIC-*/*", "*/ideaIU-*/*", "*/intellij-idea-*/*"}},
-	{"PyCharm", []string{"*/pycharm*/*"}},
-	{"WebStorm", []string{"*/webstorm*/*"}},
-	{"GoLand", []string{"*/goland*/*"}},
-	{"CLion", []string{"*/clion*/*"}},
-	{"Rider", []string{"*/rider*/*"}},
-	{"RubyMine", []string{"*/rubymine*/*"}},
-	{"PhpStorm", []string{"*/phpstorm*/*"}},
-	{"DataGrip", []string{"*/datagrip*/*"}},
-	{"RustRover", []string{"*/rustrover*/*"}},
-	{"Android Studio", []string{"*/android-studio/*"}},
-	// A JetBrains IDE the toolbox installed under a name the lines above do not know.
-	{"JetBrains IDE", []string{"*/JetBrains/*", "*/jetbrains*/*"}},
-	{"GNOME Builder", []string{"*/gnome-builder"}},
+	{"Visual Studio Code", join(installs("code", "visual-studio-code"), []string{"*/VSCode-linux-*/*", "/app/extra/vscode/*"})},
+	{"Cursor", installs("cursor", "Cursor")},
+	{"IntelliJ IDEA", join([]string{"/opt/idea-IC-*/*", "/opt/idea-IU-*/*", "/opt/ideaIC-*/*", "/opt/ideaIU-*/*"}, installs("intellij-idea-ultimate", "intellij-idea-community", "intellij-idea-ce", "intellij-idea-ue"), toolbox("intellij-idea", "IDEA"))},
+	{"PyCharm", join(installs("pycharm", "pycharm-community", "pycharm-professional"), toolbox("pycharm", "PyCharm"))},
+	{"WebStorm", join(installs("webstorm"), toolbox("webstorm", "WebStorm"))},
+	{"GoLand", join(installs("goland"), toolbox("goland", "GoLand"))},
+	{"CLion", join(installs("clion"), toolbox("clion", "CLion"))},
+	{"Rider", join(installs("rider", "JetBrains Rider"), toolbox("rider", "Rider"))},
+	{"RubyMine", join(installs("rubymine"), toolbox("rubymine", "RubyMine"))},
+	{"PhpStorm", join(installs("phpstorm"), toolbox("phpstorm", "PhpStorm"))},
+	{"DataGrip", join(installs("datagrip"), toolbox("datagrip", "DataGrip"))},
+	{"RustRover", join(installs("rustrover"), toolbox("rustrover", "RustRover"))},
+	{"Android Studio", installs("android-studio")},
+	// A JetBrains IDE the lines above do not know.
+	{"JetBrains IDE", []string{"*/JetBrains/Toolbox/apps/*", "/opt/JetBrains/*", "/opt/jetbrains/*"}},
+	{"GNOME Builder", []string{"/usr/bin/gnome-builder", "/app/bin/gnome-builder"}},
 }
 
 // programPatterns is every pattern of a list of programs.

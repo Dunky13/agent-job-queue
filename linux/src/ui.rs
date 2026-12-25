@@ -91,6 +91,7 @@ pub struct Controls<'a> {
     pub footer: &'a gtk::Label,
     pub footer_dot: &'a gtk::Box,
     pub error: &'a adw::Banner,
+    pub unreadable: &'a adw::StatusPage,
 }
 
 /// What an empty list says: a symbol, what is missing and how it fills (the Mac's `EmptyState`).
@@ -319,8 +320,8 @@ impl Shell {
         let meters = HostMeters::new();
         let error_page = adw::StatusPage::builder()
             .icon_name("network-offline-symbolic")
-            .title("Cannot load the queue")
-            .description("Use Refresh to reconnect to agent-heavy.")
+            .title(controls_copy::UNREADABLE[1])
+            .description(controls_copy::UNREADABLE[2])
             .visible(false)
             .build();
         let error_banner = adw::Banner::new("");
@@ -995,6 +996,12 @@ impl Shell {
             return;
         }
         self.reads.set(self.reads.get() + 1);
+        // With nothing received yet the page says it is connecting, as the Mac's does while it reads.
+        if self.last.borrow().is_none() {
+            self.error_page.set_icon_name(Some("view-refresh-symbolic"));
+            self.error_page.set_title(controls_copy::UNREADABLE[0]);
+            self.error_page.set_visible(true);
+        }
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || source.read()).await;
@@ -1666,6 +1673,9 @@ impl Shell {
         }
         // With nothing received yet the read still failed: the footer's dot says so, as on the Mac (`store.error != nil`).
         self.offline.set(true);
+        self.error_page
+            .set_icon_name(Some("network-offline-symbolic"));
+        self.error_page.set_title(controls_copy::UNREADABLE[1]);
         self.error_page.set_visible(true);
         self.error_banner
             .set_title(&format!("{}. {message}", controls_copy::ERROR[0]));
@@ -1701,10 +1711,10 @@ impl Shell {
             .join(" ");
         self.notes_text.set_label(&text);
         self.notes
-            .set_tooltip_text(Some(&format!("{detail} Opens System.")));
+            .set_tooltip_text(Some(&words::fill(controls_copy::NOTES[0], &[detail])));
         self.notes.update_property(&[
             gtk::accessible::Property::Label(&text),
-            gtk::accessible::Property::Description("Opens System"),
+            gtk::accessible::Property::Description(controls_copy::NOTES[1]),
         ]);
         match queue
             .actions
@@ -1967,6 +1977,7 @@ impl Shell {
             footer: &self.footer_text,
             footer_dot: &self.footer_dot,
             error: &self.error_banner,
+            unreadable: &self.error_page,
         }
     }
 

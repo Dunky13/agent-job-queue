@@ -84,6 +84,14 @@ pub mod copy {
             "Connection interrupted",
             "Showing the last received queue. Actions are disabled.",
         ];
+        /// The notes button's help ("{detail} Opens System.") and its accessibility hint.
+        pub const NOTES: [&str; 2] = ["{} Opens System.", "Opens System"];
+        /// The page shown while the queue is read (the first) or cannot be (the second), and what to do about it.
+        pub const UNREADABLE: [&str; 3] = [
+            "Connecting to queue",
+            "Cannot load the queue",
+            "Use Refresh to reconnect to agent-heavy.",
+        ];
         pub const FOOTER: [&str; 3] = ["Updating queue…", "Last change {}", "Connecting…"];
     }
 
@@ -190,6 +198,9 @@ struct Meter {
     mark: gtk::ProgressBar,
     /// The three bars stacked, for the tests that look at what is drawn.
     overlay: gtk::Overlay,
+    title: gtk::Label,
+    /// The name and the value text last set on the progress bar (GTK has no getter for them), for the tests.
+    spoken: RefCell<(String, String)>,
     name: &'static str,
 }
 
@@ -263,6 +274,8 @@ impl Meter {
             queue,
             mark,
             overlay,
+            title,
+            spoken: RefCell::default(),
             name,
         }
     }
@@ -302,11 +315,13 @@ impl Meter {
         .flatten()
         .collect::<Vec<_>>()
         .join(". ");
-        // The bar already reports its own fraction as its value; the words add the name and what the value means.
+        // The bar already reports its own fraction as its value; the words add the name and what the value means. After
+        // `set_fraction` above: gtkprogressbar.c resets the value text whenever the fraction changes.
         self.all.update_property(&[
             gtk::accessible::Property::Label(&name),
             gtk::accessible::Property::ValueText(legend),
         ]);
+        *self.spoken.borrow_mut() = (name, legend.to_string());
     }
 }
 
@@ -877,24 +892,45 @@ impl System {
         [&self.memory, &self.cpu].map(|meter| meter.overlay.clone().upcast())
     }
 
-    /// The accessible names of the page's meters.
+    /// The accessible names set on the page's meters (the memory's, then the CPU's), as the code set them.
     #[doc(hidden)]
     pub fn meter_names(&self) -> Vec<String> {
         [&self.memory, &self.cpu]
             .iter()
-            .map(|meter| {
-                [
-                    meter.name.to_string(),
-                    meter.state.label().to_string(),
-                    meter.legend.label().to_string(),
-                    meter.headroom.label().to_string(),
-                ]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(". ")
-            })
+            .map(|meter| meter.spoken.borrow().0.clone())
             .collect()
+    }
+
+    /// The value text set on each meter's progress bar.
+    #[doc(hidden)]
+    pub fn meter_value_texts(&self) -> Vec<String> {
+        [&self.memory, &self.cpu]
+            .iter()
+            .map(|meter| meter.spoken.borrow().1.clone())
+            .collect()
+    }
+
+    /// The progress bars a screen reader finds as the meters, and the widgets hidden from it because the bar's name and value say
+    /// what they say.
+    #[doc(hidden)]
+    pub fn meter_accessibles(&self) -> (Vec<gtk::ProgressBar>, Vec<gtk::Widget>) {
+        let bars = [&self.memory, &self.cpu]
+            .map(|meter| meter.all.clone())
+            .to_vec();
+        let hidden = [&self.memory, &self.cpu]
+            .iter()
+            .flat_map(|meter| {
+                [
+                    meter.title.clone().upcast::<gtk::Widget>(),
+                    meter.state.clone().upcast(),
+                    meter.headroom.clone().upcast(),
+                    meter.legend.clone().upcast(),
+                    meter.queue.clone().upcast(),
+                    meter.mark.clone().upcast(),
+                ]
+            })
+            .collect();
+        (bars, hidden)
     }
 
     /// What the meters draw: (queue, queue and other apps, the headroom mark) fractions of each.

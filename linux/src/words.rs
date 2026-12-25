@@ -309,6 +309,7 @@ pub fn drain_banner(
         } else if same_day(&end, &today.add_days(1).ok()?) {
             fill(DRAIN_BANNER[2], &[time])
         } else {
+            // The Mac has the system format a date with a time; its "at" is not a literal of the Mac's source, so it is not shared copy.
             format!("{} at {time}", style.date(&end))
         })
     });

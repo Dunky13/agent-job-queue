@@ -62,6 +62,9 @@ fn rgb(rgba: &gtk::gdk::RGBA) -> String {
 fn main() {
     // Set before GTK starts any thread; libadwaita 1.6 and later read it, 1.5 ignores it.
     unsafe { std::env::set_var("ADW_DEBUG_ACCENT_COLOR", "pink") };
+    // GTK's test accessibility backend keeps what is set on each accessible, which `gtk::test_accessible_has_*` reads: with the
+    // "none" backend the CI script sets for the other binaries nothing is kept, and with the real one it needs a bus.
+    unsafe { std::env::set_var("GTK_A11Y", "test") };
     // The dates in the shared copy are pinned to en-US and UTC.
     unsafe {
         std::env::set_var("AGENT_QUEUE_LOCALE", "en-US");

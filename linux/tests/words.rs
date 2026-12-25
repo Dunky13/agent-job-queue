@@ -338,6 +338,14 @@ fn the_system_copy_is_the_shared_copy() {
         list(&controls["footer"])
     );
     assert_eq!(c::LEGACY, controls["legacy"].as_str().unwrap());
+    assert_eq!(
+        c::NOTES.map(String::from).to_vec(),
+        list(&controls["notes"])
+    );
+    assert_eq!(
+        c::UNREADABLE.map(String::from).to_vec(),
+        list(&controls["unreadable"])
+    );
     let meters = &controls["meters"];
     assert_eq!(shown::HOST_FREE, meters["free"].as_str().unwrap());
     assert_eq!(shown::HOST_PRESSURE, meters["pressure"].as_str().unwrap());

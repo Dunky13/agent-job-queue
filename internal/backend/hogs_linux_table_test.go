@@ -53,6 +53,22 @@ func TestLinuxHogCategoriesMatchWholePaths(t *testing.T) {
 		"/opt/user/notdockerd":                             {"other", "kernel-name"},
 		"/Applications/Firefox.app/Contents/MacOS/firefox": {"other", "Firefox"},
 		"/opt/user/projects/firefox-notes/serve":           {"other", "kernel-name"},
+		// A program's install directory counts, and its basename or a folder that shares its name does not.
+		"/usr/bin/epiphany":         {"browsers", "Epiphany"},
+		"/home/u/bin/epiphany":      {"other", "kernel-name"},
+		"/usr/bin/gnome-builder":    {"ides", "GNOME Builder"},
+		"/home/u/bin/gnome-builder": {"other", "kernel-name"},
+		"/opt/Cursor/cursor":        {"ides", "Cursor"},
+		"/opt/vivaldi/vivaldi-bin":  {"browsers", "Vivaldi"},
+		"/opt/rider/bin/rider":      {"ides", "Rider"},
+		"/home/u/.local/share/JetBrains/Toolbox/apps/Rider/ch-0/241.1/bin/rider": {"ides", "Rider"},
+		"/home/u/code/cursor/serve":      {"other", "kernel-name"},
+		"/home/u/code/rider-notes/serve": {"other", "kernel-name"},
+		"/home/u/src/brave/tool":         {"other", "kernel-name"},
+		"/home/u/proj/clion/bin/tool":    {"other", "kernel-name"},
+		"/home/u/dev/vivaldi/run":        {"other", "kernel-name"},
+		"/home/u/src/chromium/out/tool":  {"other", "kernel-name"},
+		"/home/u/src/firefox/mach":       {"other", "kernel-name"},
 		// Only a JetBrains IDEA install is IntelliJ IDEA.
 		"/opt/user/idea-notes/serve": {"other", "kernel-name"},
 	} {
