@@ -69,12 +69,21 @@ func (c *queueClient) stillRunning(t *testing.T) {
 
 func fixtureUntil(t *testing.T, timeout time.Duration, predicate func() bool) {
 	t.Helper()
+	fixtureUntilExplained(t, timeout, predicate, nil)
+}
+
+// fixtureUntilExplained is fixtureUntil that logs explain's report, if any, before it fails.
+func fixtureUntilExplained(t *testing.T, timeout time.Duration, predicate func() bool, explain func() string) {
+	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if predicate() {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if explain != nil {
+		t.Log(explain())
 	}
 	t.Fatal("isolated queue condition did not become true before deadline")
 }

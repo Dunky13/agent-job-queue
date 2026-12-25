@@ -1,9 +1,13 @@
 package backend
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,6 +213,157 @@ func acceptanceWaitStartedCount(t *testing.T, prefix string, want int) {
 	fixtureUntil(t, 60*time.Second, func() bool { return acceptanceStarted(prefix) >= want })
 }
 
+// acceptanceWaitStartedExplained is acceptanceWaitStartedCount that says why when the starts do not arrive. The 60 second
+// bound is unchanged and still a bound to fail by, not a measurement; what changes is that the failure names the admission
+// state it ended in, so a job that stays unadmitted is told apart from a worker that never reached its command. Callers log
+// acceptanceStalledState once after a successful wait, so a mistake in it shows on an ordinary run and not only on a failure.
+func acceptanceWaitStartedExplained(t *testing.T, f *daemonFixture, prefix string, want int) {
+	t.Helper()
+	fixtureUntilExplained(t, 60*time.Second, func() bool { return acceptanceStarted(prefix) >= want },
+		func() string { return acceptanceStalledState(f, prefix, want, true) })
+}
+
+// acceptanceProbe runs a process probe with the repo's usual bound.
+func acceptanceProbe(name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// acceptanceStalledState reports the controller's resource status and, for every queued job, its task state, its
+// scheduling grant, its worker (found by id and token, so no other process matches) and what that worker has started. A
+// worker alive with no command child is waiting before its command: the report shows the lease slot, the lease capacity
+// and the job's grant, which is what the lease loop (execution.go) retries on every 500 ms. When quit is set, a worker
+// with no command child is sent SIGQUIT after the state is captured, and its goroutine dump is read from its job log.
+func acceptanceStalledState(f *daemonFixture, prefix string, want int, quit bool) string {
+	var report strings.Builder
+	fmt.Fprintf(&report, "start markers: %d of %d\n", acceptanceStarted(prefix), want)
+	view, e := SchedulingView(f.gate)
+	if e != nil {
+		fmt.Fprintf(&report, "scheduling view: %v\n", e)
+		view = Object{}
+	}
+	host := obj(view["host"])
+	fmt.Fprintf(&report, "controller: available=%v admissionReady=%v reason=%q updatedAt=%v host.complete=%v memoryPressure=%v now=%s\n",
+		view["available"], view["admissionReady"], text(view["reason"]), view["updatedAt"], host["complete"], host["memoryPressure"], time.Now().UTC().Format(time.RFC3339Nano))
+	if status, e := ReadPrivate(filepath.Join(f.gate.State, "resource-status.json")); e == nil {
+		fmt.Fprintf(&report, "resource status: sampledAt age=%.2fs updatedAt=%v admissionReady=%v\n", resourceNow()-metric(status["sampledAt"]), status["updatedAt"], status["admissionReady"])
+	}
+	snapshot, e := f.gate.ActiveSnapshot()
+	if e != nil {
+		fmt.Fprintf(&report, "active snapshot: %v\n", e)
+		return report.String()
+	}
+	limit, _ := integer(defaultGroup(snapshot)["parallel_tasks"])
+	capacity, capacityErr := LeaseCapacity(f.gate)
+	members, _ := os.ReadDir(filepath.Join(f.gate.Slot, "agent-heavy-jobs"))
+	names := []string{}
+	for _, member := range members {
+		names = append(names, member.Name())
+	}
+	fmt.Fprintf(&report, "lease slot: parallel_tasks=%d leaseCapacity=%d (err=%v) members=%d %v\n", limit, capacity, capacityErr, len(names), names)
+	grants := Object{}
+	if configuration, e := SchedulingSettings(f.gate); e == nil {
+		if admissions, e := SchedulingLedger(f.gate, configuration); e == nil {
+			grants = obj(admissions["grants"])
+		}
+	}
+	ids := []int{}
+	for key := range obj(snapshot["tasks"]) {
+		if id, e := strconv.Atoi(key); e == nil {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	type stuckWorker struct {
+		id  int
+		pid string
+	}
+	stuck := []stuckWorker{}
+	for _, id := range ids {
+		task := obj(obj(snapshot["tasks"])[strconv.Itoa(id)])
+		state, _, _ := TaskStatus(task)
+		token := CommandToken(task)
+		decision := obj(obj(obj(view["jobs"])[token])["decision"])
+		grantText := "none"
+		if grant := obj(grants[token]); grant != nil {
+			grantID, _ := integer(grant["task_id"])
+			grantText = fmt.Sprintf("task_id=%d expiresIn=%.1fs manual=%v", grantID, metric(grant["expires"])-resourceNow(), boolean(grant["manual"]))
+		}
+		worker, children := acceptanceWorker(id, token)
+		fmt.Fprintf(&report, "job %d: state=%s decision=%q grant={%s} worker=%s children=%s\n", id, state, text(decision["reason"]), grantText, worker, children)
+		if _, number := strconv.Atoi(worker); number == nil && children == "[]" {
+			stuck = append(stuck, stuckWorker{id, worker})
+		}
+	}
+	if quit && len(stuck) > 0 {
+		for _, worker := range stuck {
+			_, _ = acceptanceProbe("kill", "-QUIT", worker.pid)
+		}
+		fmt.Fprintf(&report, "workers without a command child sent SIGQUIT: %v\n", stuck)
+		for _, worker := range stuck {
+			// The runtime writes its dump to the worker's stderr, its job log, and then exits: read the log whole after it has.
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := acceptanceProbe("kill", "-0", worker.pid); err != nil {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			body, err := os.ReadFile(filepath.Join(f.gate.State, "logs", strconv.Itoa(worker.id)+".log"))
+			if err != nil {
+				fmt.Fprintf(&report, "job %d log: %v\n", worker.id, err)
+				continue
+			}
+			dump := string(body[:min(len(body), 256*1024)])
+			// The lease loop is on the main goroutine; show it before the rest.
+			if at := strings.Index(dump, "\ngoroutine 1 "); at >= 0 {
+				end := strings.Index(dump[at+1:], "\n\n")
+				if end < 0 {
+					end = len(dump) - at - 1
+				}
+				fmt.Fprintf(&report, "job %d main goroutine:\n%s\n", worker.id, dump[at+1:at+1+end])
+			}
+			fmt.Fprintf(&report, "job %d log (%d bytes):\n%s\n", worker.id, len(body), dump)
+		}
+	}
+	return report.String()
+}
+
+// acceptanceWorker names the execute-attempt worker of a job, found by its id and token, and its children by name. A probe
+// that fails is reported as an error, never as no worker.
+func acceptanceWorker(id int, token string) (worker, children string) {
+	if runtime.GOOS == "windows" {
+		return "not inspected on this OS", "-"
+	}
+	out, err := acceptanceProbe("pgrep", "-f", fmt.Sprintf("execute-attempt %d %s ", id, token))
+	pids := strings.Fields(out)
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return "none", "-"
+	case err != nil:
+		return "error: " + err.Error(), "-"
+	case len(pids) == 0:
+		return "none", "-"
+	}
+	kids, err := acceptanceProbe("pgrep", "-l", "-P", pids[0])
+	var exitKids *exec.ExitError
+	if err != nil && !(errors.As(err, &exitKids) && exitKids.ExitCode() == 1) {
+		return pids[0], "error: " + err.Error()
+	}
+	names := []string{}
+	for _, line := range strings.Split(kids, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			names = append(names, line)
+		}
+	}
+	return pids[0], fmt.Sprintf("%v", names)
+}
+
 // acceptanceReason is the controller's latest admission reason for a job.
 func acceptanceReason(f *daemonFixture, id int) string {
 	task, e := f.gate.Task(id)
@@ -340,8 +495,9 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	acceptanceWaitStartedCount(t, prefix, 2)
 	resumed := len(controller.runningHistory())
 	controller.backend.setAvailable(12 * GiB)
-	acceptanceWaitStartedCount(t, prefix, jobs)
+	acceptanceWaitStartedExplained(t, f, prefix, jobs)
 	elapsed := time.Since(began)
+	t.Log(acceptanceStalledState(f, prefix, jobs, false))
 	// A tick records its count after its own writes, so the twelfth start can precede the tick that shows it.
 	fixtureUntil(t, 60*time.Second, func() bool { return slices.Max(controller.runningHistory()) >= jobs })
 	history := controller.runningHistory()
