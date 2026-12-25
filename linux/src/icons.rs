@@ -12,9 +12,10 @@ use gtk::gio;
 use gtk::glib;
 
 /// Every themed icon name the app puts on screen (the tray's own mark icons are written by `tray`).
-pub const USED: [&str; 22] = [
+pub const USED: [&str; 23] = [
     "computer-symbolic",
     "dialog-error-symbolic",
+    "dialog-warning-symbolic",
     "document-open-symbolic",
     "document-properties-symbolic",
     "edit-copy-symbolic",
@@ -71,7 +72,7 @@ mod tests {
     #[test]
     fn used_lists_every_icon_name_in_the_sources() {
         let mut written = std::collections::BTreeSet::new();
-        for file in ["detail", "pages", "rows", "ui"] {
+        for file in ["detail", "pages", "rows", "system", "ui"] {
             let source = std::fs::read_to_string(format!("src/{file}.rs")).expect("source");
             for part in source.split('"').skip(1).step_by(2) {
                 if part.ends_with("-symbolic") && !part.contains(' ') {

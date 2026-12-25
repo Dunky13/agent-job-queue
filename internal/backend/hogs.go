@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ type hogCategory struct {
 	patterns              []string
 }
 
-// hogCategories is the built-in table. The agents row's patterns come from the
+// hogCategories is the macOS table. The agents row's patterns come from the
 // runner registry, and its suggestion is worded with the session count.
 var hogCategories = []hogCategory{
 	{"containers", "Containers and VMs", "Stop idle containers (docker ps, then docker stop) or shut down unused VMs. Docker's memory limit is in Docker Desktop > Settings > Resources > Memory.",
@@ -43,6 +44,32 @@ var hogCategories = []hogCategory{
 		[]string{"*/Safari.app/*", "*/Google Chrome*.app/*", "*/Firefox.app/*", "*/Arc.app/*", "*/Microsoft Edge.app/*"}},
 	{"ides", "IDEs", "Pause indexing or close unused projects.",
 		[]string{"*/Xcode.app/*", "*/Visual Studio Code.app/*", "*/Cursor.app/*", "*/Android Studio*.app/*", "*/IntelliJ IDEA*.app/*", "*/PyCharm*.app/*", "*/WebStorm*.app/*", "*/GoLand*.app/*", "*/CLion*.app/*", "*/Rider*.app/*", "*/RubyMine*.app/*", "*/PhpStorm*.app/*", "*/DataGrip*.app/*", "*/RustRover*.app/*"}},
+}
+
+// linuxHogCategories is the Linux table. A Linux process has the kernel's executable path, which carries no app bundle, and
+// a root service such as dockerd shows only argv[0], so a daemon is listed bare as well as by path. The categories are the
+// macOS ones; an app a table does not know is still listed, under its systemd app unit's name.
+var linuxHogCategories = []hogCategory{
+	{"simulators", "Simulators and emulators", "Shut down unused emulators (adb emu kill).",
+		[]string{"*/Android/Sdk/emulator/*", "*/Android/sdk/emulator/*", "*/emulator/qemu/*"}},
+	{"containers", "Containers and VMs", "Stop idle containers (docker ps, then docker stop; podman ps, then podman stop) or shut down unused VMs.",
+		[]string{"dockerd", "*/dockerd", "containerd", "*/containerd", "*/containerd-shim*", "*/podman", "*/conmon", "*/crun", "*/runc", "*/rootlesskit",
+			"*/qemu-system-*", "libvirtd", "*/libvirtd", "virtqemud", "*/virtqemud", "*/VBoxHeadless", "*/VirtualBoxVM", "*/vmware-vmx",
+			"*/incusd", "*/lxd", "*/limactl", "*/colima", "*/docker-desktop/*", "*com.docker.*"}},
+	{"agents", "Agent sessions", "", nil},
+	{"browsers", "Browsers", "Close unused tabs or windows.",
+		[]string{"*/firefox/*", "*/chromium*/*", "*/google/chrome*/*", "*/google-chrome*/*", "*/brave*/*", "*/microsoft/msedge*/*", "*/vivaldi*/*", "*/epiphany", "*/librewolf/*", "/snap/firefox/*", "/snap/chromium/*"}},
+	{"ides", "IDEs", "Pause indexing or close unused projects.",
+		[]string{"*/share/code/*", "*/visual-studio-code/*", "*/VSCode-linux-*/*", "*/cursor/*", "*/Cursor/*", "*/JetBrains/*", "*/jetbrains*/*", "*/idea-*/*", "*/pycharm*/*", "*/webstorm*/*",
+			"*/goland*/*", "*/clion*/*", "*/rider*/*", "*/rubymine*/*", "*/phpstorm*/*", "*/datagrip*/*", "*/rustrover*/*", "*/android-studio/*", "*/gnome-builder"}},
+}
+
+// hogCategoriesFor is the category table of a platform: the Mac's everywhere but Linux.
+func hogCategoriesFor(goos string) []hogCategory {
+	if goos == "linux" {
+		return linuxHogCategories
+	}
+	return hogCategories
 }
 
 // xcodeToolchain holds git, clang, ld and the rest, which are not Xcode the app.
@@ -57,9 +84,11 @@ type processProbe struct {
 	responsible func(pid int) int
 	// app is the desktop app a Linux process runs under, from its systemd unit.
 	app func(pid int) string
+	// categories is the platform's category table; nil means the macOS one.
+	categories []hogCategory
 }
 
-var systemProbe = processProbe{processFootprint, processPath, responsiblePID, processApp}
+var systemProbe = processProbe{processFootprint, processPath, responsiblePID, processApp, hogCategoriesFor(runtime.GOOS)}
 
 // listApps runs both listings at once, so a tick waits for one ps timeout, not two.
 func listApps(ps func(arguments ...string) (string, error)) ([]census.AppProcess, error) {
@@ -195,8 +224,12 @@ func appBundle(path string) string {
 // What an agent session started counts toward it, unless it is a queue job or
 // matches a category of its own. A web view counts toward the app that opened it.
 func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroups map[int]bool, totalMemory float64, uid int, probe processProbe) []wire.Hog {
-	compiled := make([][]*regexp.Regexp, len(hogCategories))
-	for i, category := range hogCategories {
+	categories := probe.categories
+	if categories == nil {
+		categories = hogCategories
+	}
+	compiled := make([][]*regexp.Regexp, len(categories))
+	for i, category := range categories {
 		if category.id == "agents" {
 			compiled[i] = pathPatterns(agentPatterns)
 			continue
@@ -227,12 +260,17 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 			matched[process.PID] = key{"queue", "Queue jobs"}
 			continue
 		}
-		for i, category := range hogCategories {
+		for i, category := range categories {
 			if category.id == "ides" && strings.Contains(process.Command, xcodeToolchain) {
 				continue
 			}
 			if slices.ContainsFunc(compiled[i], func(pattern *regexp.Regexp) bool { return pattern.MatchString(process.Command) }) {
-				matched[process.PID] = key{category.id, cmp.Or(appBundle(probe.path(process.PID)), category.label)}
+				// An agent session is one group whatever terminal started it.
+				app := ""
+				if category.id != "agents" {
+					app = probe.app(process.PID)
+				}
+				matched[process.PID] = key{category.id, cmp.Or(appBundle(probe.path(process.PID)), app, category.label)}
 				if category.id == "agents" {
 					agents[process.PID] = matched[process.PID]
 				}
@@ -287,7 +325,7 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 			continue
 		}
 		group.CPUCores = math.Round(group.CPUCores*100) / 100
-		for _, category := range hogCategories {
+		for _, category := range categories {
 			if category.id == id.category {
 				group.Suggestion = category.suggestion
 			}

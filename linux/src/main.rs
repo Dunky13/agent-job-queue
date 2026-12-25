@@ -69,6 +69,7 @@ fn main() -> ExitCode {
     // They exist for the screenshots and the tests; everything else is a normal launch.
     let mut args = std::env::args().skip(1);
     let (mut fixture, mut page, mut appearance) = (None, None, None);
+    let mut advice = None;
     let (mut screenshot, mut select, mut size) = (None, None, None);
     let mut icon_theme = None;
     let mut hide_page = false;
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
         let value = args.next();
         match (arg.as_str(), value) {
             ("--fixture", Some(value)) => fixture = Some(value),
+            ("--advice", Some(value)) => advice = Some(value),
             ("--page", Some(value)) => page = Some(value),
             ("--appearance", Some(value)) => appearance = Some(value),
             ("--screenshot", Some(value)) => screenshot = Some(value),
@@ -91,20 +93,27 @@ fn main() -> ExitCode {
             }
             _ => {
                 eprintln!(
-                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)"
+                    "agent-queue: unknown or incomplete option {arg}. Options: --fixture FILE, --advice FILE (the advice that goes with the fixture), --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)"
                 );
                 return ExitCode::from(2);
             }
         }
     }
     let source = match fixture {
-        Some(path) => match std::fs::read(&path) {
-            Ok(bytes) => Source::Fixture(bytes),
-            Err(error) => {
-                eprintln!("agent-queue: cannot read {path}: {error}");
+        Some(path) => {
+            let read = |path: &str| {
+                std::fs::read(path)
+                    .map_err(|error| eprintln!("agent-queue: cannot read {path}: {error}"))
+            };
+            let Ok(bytes) = read(&path) else {
                 return ExitCode::FAILURE;
-            }
-        },
+            };
+            let advice = match advice.as_deref().map(read).transpose() {
+                Ok(advice) => advice,
+                Err(()) => return ExitCode::FAILURE,
+            };
+            Source::Fixture(bytes, advice)
+        }
         None => match Client::locate() {
             Ok(client) => Source::Live(client),
             Err(error) => {
@@ -220,7 +229,7 @@ fn main() -> ExitCode {
             if probe {
                 window.probe_inspector();
             }
-            if let (Some(path), Source::Fixture(_)) = (screenshot.clone(), &source) {
+            if let (Some(path), Source::Fixture(..)) = (screenshot.clone(), &source) {
                 let quit_app = app.clone();
                 agent_queue::capture::when_ready(
                     window.clone(),

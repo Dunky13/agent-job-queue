@@ -4,7 +4,10 @@
 //! `tests/words.rs` reads, as the Windows `Words` do. Numbers use a plain decimal point: the Mac formats with the
 //! user's locale, which GTK's `printf` does not follow, so a locale with a decimal comma is a known difference.
 
-use crate::model::{Confidence, Job, List, Observation, Prediction, PredictionSource, Tone};
+use crate::model::{
+    Confidence, Hog, Host, Job, List, Observation, OverHeadroomValues, Prediction,
+    PredictionSource, Tone,
+};
 
 /// "4m 35s": the largest unit and the one after it, at most two, the smaller rounded to nearest.
 pub fn duration(seconds: f64) -> String {
@@ -279,6 +282,42 @@ pub fn finished_text_at(seconds: f64, now: f64, style: Style) -> String {
     )
 }
 
+/// The drain banner: Go's problem with the drain file, or "Draining until <end>. <effect>", the end as a time today, "tomorrow
+/// <time>", or the date and time, as the Mac's `drainBanner`.
+pub fn drain_banner(
+    until: Option<&str>,
+    problem: Option<&str>,
+    effect: &str,
+    now: f64,
+    style: Style,
+) -> String {
+    use gtk::glib::DateTime;
+    if let Some(problem) = problem {
+        return problem.to_string();
+    }
+    let same_day =
+        |a: &DateTime, b: &DateTime| a.year() == b.year() && a.day_of_year() == b.day_of_year();
+    let end = until.and_then(parse_time).and_then(|seconds| {
+        let (end, today) = (
+            DateTime::from_unix_local(seconds as i64).ok()?,
+            DateTime::from_unix_local(now as i64).ok()?,
+        );
+        let time = style.short_time(&end);
+        Some(if same_day(&end, &today) {
+            time
+        } else if same_day(&end, &today.add_days(1).ok()?) {
+            format!("tomorrow {time}")
+        } else {
+            format!("{} at {time}", style.date(&end))
+        })
+    });
+    format!(
+        "Draining until {}. {effect}",
+        end.as_deref()
+            .unwrap_or_else(|| until.unwrap_or("an unknown time"))
+    )
+}
+
 /// A piece of a job row's detail line. `tone` colors it; `None` is the line's own secondary color.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
@@ -393,6 +432,81 @@ pub fn detail_line(job: &Job, clock: &Clock) -> Vec<Segment> {
         }
     }
     out
+}
+
+/// "9%": a share from 0 to 1 in whole percents, halves away from zero, as the Mac's `percent`.
+pub fn percent(share: f64) -> String {
+    format!("{}%", (share * 100.0).round())
+}
+
+/// "1 kill", "3 kills": the Mac's `learningPlural`; `plural` is the word for more than one.
+pub fn plural(count: i64, word: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { word } else { plural })
+}
+
+/// Fills a shared-copy template: each `{}` in turn takes the next argument, as the Mac's `\(...)` interpolations do.
+pub fn fill(template: &str, arguments: &[String]) -> String {
+    let mut parts = template.split("{}");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for (part, argument) in parts.zip(arguments) {
+        out.push_str(argument);
+        out.push_str(part);
+    }
+    out
+}
+
+/// The Mac's words for the machine and what every other platform says (`platformWords` in the shared copy; Go words its own
+/// sentences the same way).
+pub const PLATFORM_WORDS: [(&str, &str); 4] = [
+    ("This Mac", "This computer"),
+    ("this Mac", "this computer"),
+    ("The Mac", "The computer"),
+    ("the Mac", "the computer"),
+];
+
+/// The Mac's static copy in this platform's words.
+pub fn platform(text: &str) -> String {
+    PLATFORM_WORDS
+        .iter()
+        .fold(text.to_string(), |text, (mac, other)| {
+            text.replace(mac, other)
+        })
+}
+
+/// The over-headroom notice with its numbers spelled as the job rows spell theirs. A template without its numbers is shown as
+/// it is.
+pub fn over_headroom_notice(template: &str, values: Option<&OverHeadroomValues>) -> String {
+    let Some(values) = values else {
+        return template.to_string();
+    };
+    template
+        .replace("{memoryFree}", &gibibytes(values.memory_free_bytes))
+        .replace("{memoryFreeShare}", &percent(values.memory_free_share))
+        .replace("{cpuIdleShare}", &percent(values.cpu_idle_share))
+}
+
+/// The app using the most, as the meters' caption names it.
+pub fn top_app(hog: &Hog) -> String {
+    format!(
+        "Using the most: {} {}",
+        hog.name,
+        gibibytes(hog.memory_bytes)
+    )
+}
+
+/// The meters in words for a screen reader; `pressure` is Go's memory pressure word.
+pub fn host_summary(host: &Host, pressure: Option<&str>) -> String {
+    format!(
+        "{} · {} available · CPU {}{}",
+        pressure.unwrap_or("Pressure unknown"),
+        gibibytes(host.available_memory_bytes),
+        cpu_load(host.cpu_busy_cores, host.cpu_cores as i64),
+        if host.complete == Some(false) {
+            " · Collecting rates"
+        } else {
+            ""
+        }
+    )
 }
 
 /// A job's name: its title, or the executable when it has none.

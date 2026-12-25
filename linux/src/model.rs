@@ -496,6 +496,42 @@ pub struct Plugin {
     pub warning: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdviceAction {
+    Keep,
+    Raise,
+    Lower,
+}
+
+/// What `agent-heavy advice --json` prints: whether the parallel limit should change, over the last 7 days at the current
+/// limit. Go words it (`word`, `tone`, `reason`, `hint`); nothing applies it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Advice {
+    pub action: AdviceAction,
+    pub hint: String,
+    pub limit: Option<i64>,
+    pub other_apps_pressure: bool,
+    pub reason: String,
+    pub signals: AdviceSignals,
+    pub tone: Tone,
+    pub word: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AdviceSignals {
+    pub finished_jobs: i64,
+    pub full_share: f64,
+    pub kills: i64,
+    pub minutes_at_limit: i64,
+    pub other_pressure_share: f64,
+    pub queue_kills: i64,
+    pub queue_pressure_share: f64,
+    pub wait_seconds: f64,
+}
+
 /// What an action command prints with `--json`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

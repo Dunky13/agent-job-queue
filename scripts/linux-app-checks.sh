@@ -59,7 +59,7 @@ cd "$root/internal/backend"
 xvfb dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
 
-# Parity evidence (WP10): the Queue page and a job's detail, light and dark, from the Mac's capture fixture shifted to
+# Parity evidence (WP10): the Queue page and a job's detail, and the System page, light and dark, from the Mac's capture fixture shifted to
 # now. The wide size (the inspector beside the page) is the layout the Mac shows; the narrow one is the Linux overlay.
 # Only when a destination is named; CI uploads the PNGs.
 if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
@@ -77,6 +77,16 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture queue-narrow 500x700 "$appearance"
     capture job-detail-wide 1400x800 "$appearance" --select 101
     capture job-detail-narrow 700x500 "$appearance" --select 101
+  done
+  # The System row group (WP10): the System page, and the Queue page with its controls and the host meters, from Go's status of a
+  # Linux host, light and dark, wide and narrow. The advice is the Mac's own recorded reading.
+  linux_status=$AGENT_QUEUE_TEST_BIN/fixture-linux.json
+  advice=$root/native/tests/fixtures/learning-advice.json
+  for appearance in light dark; do
+    capture system-wide 1400x800 "$appearance" --fixture "$linux_status" --advice "$advice" --page System
+    capture system-narrow 500x700 "$appearance" --fixture "$linux_status" --advice "$advice" --page System
+    capture queue-controls-wide 1400x800 "$appearance" --fixture "$linux_status"
+    capture queue-controls-narrow 500x700 "$appearance" --fixture "$linux_status"
   done
   # The bundled icons drawn by themselves: a theme that has none of the names leaves only the app's own (the other icons show
   # as missing here, which is the point of the capture).

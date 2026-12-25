@@ -91,7 +91,7 @@ func (s *ProfileStore) Advice(totalMemory int64, now float64) (wire.Advice, erro
 func (s *ProfileStore) measureAdvice(totalMemory int64, now float64) (wire.Advice, error) {
 	signals, limit := wire.AdviceSignals{}, 0
 	if totalMemory <= 0 {
-		return wire.Advice{Action: "keep", Reason: "This Mac's memory size is not known yet. Advice starts once Agent Queue has sampled it."}, nil
+		return wire.Advice{Action: "keep", Reason: hostWords("This Mac's memory size is not known yet. Advice starts once Agent Queue has sampled it.")}, nil
 	}
 	if s.empty {
 		return adviseQueue(limit, signals), nil

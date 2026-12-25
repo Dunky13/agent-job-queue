@@ -16,7 +16,37 @@ const CHROME: &str = "
 .aq-tag { padding: 1px 7px; border-radius: 999px; background-color: alpha(currentColor, 0.1); }
 .aq-tag-accent { background-color: alpha(@accent_bg_color, 0.3); color: @window_fg_color; }
 .aq-job-row.aq-selected { background-color: alpha(@accent_bg_color, 0.15); }
+.aq-meter progressbar > trough, .aq-bar progressbar > trough { min-height: 10px; min-width: 40px; }
+.aq-meter progressbar > trough > progress, .aq-bar progressbar > trough > progress { min-height: 10px; background-image: none; }
+.aq-meter progressbar.aq-meter-all > trough { background-color: alpha(currentColor, 0.12); }
+.aq-meter progressbar.aq-meter-all > trough > progress { background-color: alpha(currentColor, 0.55); }
+.aq-meter progressbar.aq-meter-queue > trough, .aq-meter progressbar.aq-meter-mark > trough { background: none; box-shadow: none; }
+.aq-meter progressbar.aq-meter-queue > trough > progress { background-color: @accent_bg_color; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.aq-meter progressbar.aq-meter-mark > trough > progress { background-color: transparent; border-radius: 0; border-right: 2px solid @window_fg_color; }
+.aq-bar progressbar > trough > progress { background-color: currentColor; }
+.aq-bar-accent progressbar > trough > progress { background-color: @accent_bg_color; }
+.aq-dot { min-width: 7px; min-height: 7px; border-radius: 999px; background-color: currentColor; }
 ";
+
+/// The chrome rules, and the bars' tone fills: a progress node sets its own text color, so the tone cannot come by inheritance and
+/// is spelled with the token colors by name.
+fn chrome_css() -> String {
+    let mut css = CHROME.to_string();
+    for (appearance, suffix) in [("light", "light"), ("dark", "dark")] {
+        for (tone, token) in [
+            (Tone::Neutral, "secondary_text"),
+            (Tone::Positive, "positive"),
+            (Tone::Caution, "caution"),
+            (Tone::Critical, "critical"),
+        ] {
+            css.push_str(&format!(
+                ".aq-{appearance} .aq-bar progressbar.{} > trough > progress {{ background-color: @aq_{token}_{suffix}; }}\n",
+                tone_class(tone)
+            ));
+        }
+    }
+    css
+}
 
 /// Loads the token CSS for the display. Call once, after GTK is initialized.
 pub fn install() {
@@ -32,7 +62,7 @@ pub fn install() {
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
     let chrome = gtk::CssProvider::new();
-    chrome.load_from_string(CHROME);
+    chrome.load_from_string(&chrome_css());
     gtk::style_context_add_provider_for_display(
         &display,
         &chrome,
@@ -61,6 +91,14 @@ pub fn follow_appearance(window: &impl IsA<gtk::Widget>) {
     manager.connect_high_contrast_notify(apply);
 }
 
+/// Gives a widget the class of one Go tone and none of the others.
+pub fn set_tone(widget: &impl IsA<gtk::Widget>, tone: Tone) {
+    for other in [Tone::Neutral, Tone::Positive, Tone::Caution, Tone::Critical] {
+        widget.remove_css_class(&tone_class(other));
+    }
+    widget.add_css_class(&tone_class(tone));
+}
+
 /// The CSS class for a Go tone ("neutral", "positive", "caution", "critical").
 pub fn tone_class(tone: Tone) -> String {
     format!("aq-tone-{}", tone.name())
@@ -74,6 +112,10 @@ mod tests {
     fn tokens_define_no_accent_and_no_hex_in_rules() {
         assert!(!TOKENS.contains("accent_"), "the app never sets an accent");
         assert!(!CHROME.contains('#'), "the chrome rules name no hex value");
+        assert!(
+            !chrome_css().contains('#'),
+            "nor do the generated bar rules"
+        );
         for rule in TOKENS.lines().filter(|line| line.starts_with('.')) {
             assert!(
                 !rule.contains('#'),

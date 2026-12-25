@@ -202,3 +202,176 @@ fn dates_follow_the_shared_cases() {
         );
     }
 }
+
+/// The System page's words in the Rust source are the shared copy's, so a change to the Mac's words reaches the Linux page
+/// through one file; the Mac's own words are checked against its Swift source by Go's `TestQueueCopyIsTheMacsWords`.
+#[test]
+fn the_system_copy_is_the_shared_copy() {
+    use agent_queue::system::copy as shown;
+    let copy = copy();
+    let page = &copy["systemPage"];
+    let text = |value: &Value| value.as_str().unwrap().to_string();
+    let pair = |value: &Value| [text(&value[0]), text(&value[1])];
+    assert_eq!(
+        shown::UNAVAILABLE.map(String::from),
+        [
+            text(&page["unavailable"][0]),
+            text(&page["unavailable"][1]),
+            text(&page["unavailable"][2])
+        ]
+    );
+    for (have, want) in [
+        (shown::RESOURCES, "resources"),
+        (shown::MEMORY, "memory"),
+        (shown::CPU, "cpu"),
+        (shown::MEMORY_LEGEND, "memoryLegend"),
+        (shown::CPU_LEGEND, "cpuLegend"),
+        (shown::SWAP_LINE, "swapLine"),
+        (shown::COLLECTING, "collecting"),
+        (shown::HOST_UNAVAILABLE, "hostUnavailable"),
+        (shown::SCHEDULER_NOW, "schedulerNow"),
+        (shown::SWAP_BRAKE, "swapBrake"),
+        (shown::OVER_HEADROOM_LINK, "overHeadroomLink"),
+    ] {
+        assert_eq!(have, page[want].as_str().unwrap(), "{want}");
+    }
+    let hogs = &page["hogs"];
+    assert_eq!(shown::HOGS_TITLE, hogs["title"].as_str().unwrap());
+    assert_eq!(shown::HOGS_SUBTITLE, hogs["subtitle"].as_str().unwrap());
+    assert_eq!(shown::HOGS_NONE.map(String::from), pair(&hogs["none"]));
+    assert_eq!(
+        shown::HOGS_UNNAMED.map(String::from),
+        pair(&hogs["unnamed"])
+    );
+    assert_eq!(shown::HOG_DETAIL, hogs["detail"].as_str().unwrap());
+    assert_eq!(shown::PROCESS.map(String::from), pair(&hogs["process"]));
+    // Every category Go publishes has its chip, the Mac's.
+    use agent_queue::model::HogCategory::*;
+    for (category, id) in [
+        (Containers, "containers"),
+        (Simulators, "simulators"),
+        (Agents, "agents"),
+        (Browsers, "browsers"),
+        (Ides, "ides"),
+        (Queue, "queue"),
+        (Other, "other"),
+    ] {
+        assert_eq!(
+            shown::category(category),
+            hogs["categories"][id].as_str().unwrap(),
+            "{id}"
+        );
+    }
+    let advice = &page["advice"];
+    for (have, want) in [
+        (shown::ADVICE_TITLE, "title"),
+        (shown::ADVICE_SUBTITLE, "subtitle"),
+        (shown::ADVICE_SIGNALS, "signals"),
+        (shown::KILL, "kill"),
+        (shown::ADVICE_OTHER_APPS, "otherApps"),
+        (shown::ADVICE_ONLY, "only"),
+        (shown::ADVICE_LINK, "link"),
+        (shown::ADVICE_READING, "reading"),
+        (shown::ADVICE_NONE, "none"),
+    ] {
+        assert_eq!(have, advice[want].as_str().unwrap(), "advice {want}");
+    }
+    let controls = &copy["queueControls"];
+    use shown::controls as c;
+    let list =
+        |value: &Value| -> Vec<String> { value.as_array().unwrap().iter().map(text).collect() };
+    assert_eq!(
+        c::RESUME.map(String::from).to_vec(),
+        list(&controls["resume"])
+    );
+    assert_eq!(
+        c::UNDRAIN.map(String::from).to_vec(),
+        list(&controls["undrain"])
+    );
+    assert_eq!(
+        c::DRAIN.map(String::from).to_vec(),
+        list(&controls["drain"])
+    );
+    assert_eq!(
+        c::DRAIN_BANNER.map(String::from).to_vec(),
+        list(&controls["drainBanner"])
+    );
+    assert_eq!(
+        c::ERROR.map(String::from).to_vec(),
+        list(&controls["error"])
+    );
+    assert_eq!(
+        c::FOOTER.map(String::from).to_vec(),
+        list(&controls["footer"])
+    );
+    assert_eq!(c::LEGACY, controls["legacy"].as_str().unwrap());
+    let meters = &controls["meters"];
+    assert_eq!(shown::HOST_FREE, meters["free"].as_str().unwrap());
+    assert_eq!(shown::HOST_PRESSURE, meters["pressure"].as_str().unwrap());
+    assert_eq!(
+        shown::METERS_UNAVAILABLE,
+        meters["unavailable"].as_str().unwrap()
+    );
+}
+
+/// The platform rule is the shared copy's pairs, in order, and Go's words say the same for the same sentence.
+#[test]
+fn platform_words_are_the_shared_pairs() {
+    let pairs: Vec<(String, String)> = copy()["platformWords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p[0].as_str().unwrap().to_string(),
+                p[1].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let have: Vec<(String, String)> = words::PLATFORM_WORDS
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    assert_eq!(have, pairs);
+    assert_eq!(
+        words::platform("The Mac is short, but this Mac and the Mac's apps."),
+        "The computer is short, but this computer and the computer's apps."
+    );
+    for text in [
+        "Listed while the Mac is short of memory or CPU",
+        "The Mac has room, so no app is named.",
+        "The Mac is short, but no one app is large enough to name.",
+        "The pressure came from other apps, not the queue. The apps using the most are below while the Mac is short.",
+    ] {
+        assert!(!words::platform(text).contains("Mac"), "{text}");
+    }
+}
+
+#[test]
+fn the_numbers_of_the_system_page_are_spelled_as_the_macs() {
+    use agent_queue::model::OverHeadroomValues;
+    assert_eq!(words::percent(0.0), "0%");
+    assert_eq!(words::percent(0.075), "8%");
+    assert_eq!(words::percent(0.09375), "9%");
+    assert_eq!(words::percent(1.0), "100%");
+    assert_eq!(words::plural(1, "kill", "kills"), "1 kill");
+    assert_eq!(words::plural(0, "kill", "kills"), "0 kills");
+    assert_eq!(words::plural(5, "process", "processes"), "5 processes");
+    assert_eq!(
+        words::fill("{} and {}.", &["a".into(), "b".into()]),
+        "a and b."
+    );
+    assert_eq!(words::fill("none", &[]), "none");
+    // The notice the shared Swift test fills, with the same numbers.
+    let template = "Over headroom: 2 queue jobs are running and {memoryFree} of memory is free ({memoryFreeShare}), and {cpuIdleShare} of the CPU is idle.";
+    let values = OverHeadroomValues {
+        cpu_idle_share: 0.25,
+        memory_free_bytes: 1_610_612_736.0,
+        memory_free_share: 0.09375,
+    };
+    assert_eq!(
+        words::over_headroom_notice(template, Some(&values)),
+        "Over headroom: 2 queue jobs are running and 1.5 GiB of memory is free (9%), and 25% of the CPU is idle."
+    );
+    assert_eq!(words::over_headroom_notice(template, None), template);
+}

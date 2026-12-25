@@ -3,7 +3,7 @@
 //! Standard output and standard error are read apart here, so a warning on standard error can never
 //! corrupt the JSON a read parses; a failure shows both.
 
-use crate::model::{ActionResult, Failure, Snapshot};
+use crate::model::{ActionResult, Advice, Failure, Snapshot};
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -76,6 +76,23 @@ impl Command {
         Self::new(&["status", "--json"], 8)
     }
 
+    /// The queue-length advice, a read like the status: 8 seconds.
+    pub fn advice() -> Self {
+        Self::new(&["advice", "--json"], 8)
+    }
+
+    /// The queue's own changes: `resume`, `undrain --keep-paused` (Stop draining leaves a pause alone) and
+    /// `drain --for Nm`, each answering with the sentence to show.
+    pub fn queue_action(action: QueueAction) -> Self {
+        match action {
+            QueueAction::Resume => Self::new(&["resume", "--json"], 25),
+            QueueAction::Undrain => Self::new(&["undrain", "--keep-paused", "--json"], 25),
+            QueueAction::Drain(minutes) => {
+                Self::new(&["drain", "--for", &format!("{minutes}m"), "--json"], 25)
+            }
+        }
+    }
+
     /// `agent-heavy version --build`, the number the update check compares.
     pub fn build() -> Self {
         Self::new(&["version", "--build"], 8)
@@ -85,6 +102,14 @@ impl Command {
     pub fn job_action(action: &str, id: i64) -> Self {
         Self::new(&[action, &id.to_string(), "--json"], 25)
     }
+}
+
+/// A change to the queue itself, not to one job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueAction {
+    Resume,
+    Undrain,
+    Drain(i64),
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +236,19 @@ impl Client {
             .map_err(|e| ClientError::Contract(e.to_string()))
     }
 
+    /// The queue-length advice.
+    pub fn advice(&self) -> Result<Advice, ClientError> {
+        parse_advice(&self.run(&Command::advice())?)
+    }
+
+    /// The sentence to show after an accepted change to the queue itself.
+    pub fn queue_action(&self, action: QueueAction) -> Result<String, ClientError> {
+        let out = self.run(&Command::queue_action(action))?;
+        serde_json::from_slice::<ActionResult>(&out)
+            .map(|result| result.message)
+            .map_err(|e| ClientError::Contract(e.to_string()))
+    }
+
     /// The build of the `agent-heavy` on disk; 0 is an untracked build.
     pub fn build_on_disk(&self) -> Result<u32, ClientError> {
         let out = self.run(&Command::build())?;
@@ -226,6 +264,11 @@ impl Client {
             ))
         }
     }
+}
+
+/// Parses the advice strictly, like the status.
+pub fn parse_advice(bytes: &[u8]) -> Result<Advice, ClientError> {
+    serde_json::from_slice(bytes).map_err(|e| ClientError::Contract(e.to_string()))
 }
 
 /// Parses one status reading strictly: an unknown or missing field is an error, not a guess.

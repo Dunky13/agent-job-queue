@@ -19,9 +19,11 @@ const (
 
 const (
 	brakeReasonObserving = "Observing swap activity before running jobs above the limit"
-	brakeReasonSwapping  = "Paused extra jobs: the Mac is swapping"
 	brakeReasonCalm      = "Swap is calm"
 )
+
+// brakeReasonSwapping names the machine the way the platform does.
+var brakeReasonSwapping = hostWords("Paused extra jobs: the Mac is swapping")
 
 type swapSample struct {
 	at, swapIn, swapOut, used float64

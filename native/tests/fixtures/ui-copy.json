@@ -92,5 +92,52 @@
     "Mode", "Whether extra jobs may start", "Scheduling",
     "Fixed runs the limit. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically.",
     "Headroom", "Kept free when Adaptive adds jobs", "Memory", "CPU"
-  ]
+  ],
+  "platformWords": [["This Mac", "This computer"], ["this Mac", "this computer"], ["The Mac", "The computer"], ["the Mac", "the computer"]],
+  "systemPage": {
+    "unavailable": ["Resource monitoring unavailable", "The queue cannot be read right now.", "Update the queue controller to enable resource monitoring."],
+    "resources": "Resources",
+    "memory": "Memory",
+    "cpu": "CPU",
+    "memoryLegend": "Queue jobs {} · other apps {} · {} free of {}",
+    "cpuLegend": "Queue jobs {} · other apps {} · {} cores",
+    "swapLine": "Swap {} used · disk {} free{}",
+    "collecting": " · collecting rates",
+    "hostUnavailable": "Host measurements unavailable.",
+    "schedulerNow": "Scheduler now",
+    "swapBrake": "Swap brake",
+    "overHeadroomLink": "Lower the limit or the headroom in Scheduling",
+    "hogs": {
+      "title": "Using the most",
+      "subtitle": "Listed while the Mac is short of memory or CPU",
+      "none": ["Nothing to point at", "The Mac has room, so no app is named."],
+      "unnamed": ["No single app stands out", "The Mac is short, but no one app is large enough to name."],
+      "detail": "{} · {} · {}",
+      "process": ["process", "processes"],
+      "categories": {"containers": "Containers", "simulators": "Simulators", "agents": "Agents", "browsers": "Browsers", "ides": "Editors", "queue": "Queue jobs", "other": "App"}
+    },
+    "advice": {
+      "title": "Queue advice",
+      "subtitle": "From the last 7 days at the current limit",
+      "signals": "{} finished jobs · at the limit {} of the time · {} waiting · {}",
+      "kill": "kill",
+      "otherApps": "The pressure came from other apps, not the queue. The apps using the most are below while the Mac is short.",
+      "only": "Advice only; nothing changes by itself.",
+      "link": "Change the limit in Scheduling",
+      "reading": "Reading the advice…",
+      "none": "No advice yet. Use Refresh to read it."
+    }
+  },
+  "queueControls": {
+    "meters": {"memory": "Memory", "cpu": "CPU", "free": "{} free", "pressure": " · {}", "unavailable": "Resource monitoring unavailable. Update the queue controller to enable scheduling controls.", "unknown": "Pressure unknown", "summary": "{} · {} available · CPU {}{}", "collecting": " · Collecting rates"},
+    "topApp": "Using the most: {} {}",
+    "resume": ["Resume", "Resuming…", "Resume queue", "Resume automatic starts for waiting jobs."],
+    "undrain": ["Stop draining", "Remove drain", "Remove drain file", "Accept new jobs again now. A paused queue stays paused."],
+    "drainBanner": ["Draining until {}. {}", "an unknown time", "tomorrow {}"],
+    "legacy": "The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.",
+    "drain": ["Drain", "Close intake for", "Restart the drain for", "Drain queue", "Hold new jobs back for a while, for example before an update or a restart. Queued and running jobs continue, and intake reopens on its own when the time is up."],
+    "error": ["Queue unavailable", "Connection interrupted", "Showing the last received queue. Actions are disabled."],
+    "footer": ["Updating queue…", "Last change {}", "Connecting…"],
+    "unreadable": ["Connecting to queue", "Cannot load the queue", "Use Refresh to reconnect to agent-heavy."]
+  }
 }

@@ -123,3 +123,32 @@ fn two_jobs_with_one_id_are_a_contract_error() {
     value["jobs"].as_array_mut().unwrap().push(first);
     assert!(parse(&value).unwrap_err().contains("appears twice"));
 }
+
+/// Go's status for a Linux host (`status-linux.json`, pinned by `TestStatusContractGolden`): it parses like every other, its
+/// words are the platform's, and its hogs come from the Linux table.
+#[test]
+fn the_linux_status_parses_and_names_no_mac() {
+    let value = fixture("status-linux.json");
+    let snapshot = parse(&value).expect("status-linux.json");
+    let scheduler = snapshot.scheduler.as_ref().expect("a scheduler");
+    let text = value["scheduler"].to_string();
+    for word in ["Mac", "macOS", "Docker Desktop", "xcrun", ".app"] {
+        assert!(
+            !text.contains(word),
+            "the Linux scheduler says {word}: {text}"
+        );
+    }
+    assert_eq!(
+        scheduler.brake_state.as_ref().map(|s| s.detail.as_str()),
+        Some("Paused extra jobs: the computer is swapping")
+    );
+    let hogs = scheduler.hogs.as_ref().expect("hogs");
+    assert_eq!(
+        hogs.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+        ["Containers and VMs", "firefox", "rhythmbox"]
+    );
+    assert_eq!(
+        scheduler.pressure.as_ref().map(|p| p.word.as_str()),
+        Some("Pressure high")
+    );
+}
