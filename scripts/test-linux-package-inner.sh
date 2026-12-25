@@ -139,7 +139,7 @@ as_user agent-heavy setup >/dev/null || fail 'setup refused the running app'"'"'
 
 step "Upgrade to build $next while the app runs"
 package "$next"
-app_running && [[ $(pgrep -u "$user" -x agent-queue | head -n 1) == "$app" ]] || fail 'the upgrade ended the running app'
+if ! app_running || [[ $(pgrep -u "$user" -x agent-queue | head -n 1) != "$app" ]]; then fail 'the upgrade ended the running app'; fi
 kill -0 "$supervise" || fail 'the upgrade ended supervise'
 # The package manager replaced the files under the old processes, so their executable links read " (deleted)".
 # The same supervise keeps running its old image (ADR 0016); it is not restarted by the package manager.
