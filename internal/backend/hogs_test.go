@@ -477,7 +477,16 @@ func TestHogTriggersFollowTheFloorAndTheBrake(t *testing.T) {
 	}
 }
 
+// macHogTable makes the controller's own listing match the macOS categories, whatever platform the test runs on.
+func macHogTable(t *testing.T) {
+	t.Helper()
+	was := systemProbe.categories
+	systemProbe.categories = nil
+	t.Cleanup(func() { systemProbe.categories = was })
+}
+
 func TestControllerPublishesHogsInStatusWhenMemoryIsLow(t *testing.T) {
+	macHogTable(t)
 	g, snapshot, controller := laneControllerFixture(t, Object{}, false)
 	// The hogs are named when the floor runs over the headroom, so one job runs.
 	writeSchedulerSnapshot(t, g, snapshot)
