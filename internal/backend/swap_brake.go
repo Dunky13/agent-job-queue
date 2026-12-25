@@ -29,6 +29,9 @@ type swapSample struct {
 	at, swapIn, swapOut, used float64
 	// complete is false for the first sample after a restart, which has no rates.
 	complete bool
+	// skipped says the wall clock ran ahead of the steady one since the previous
+	// sample, as it does across a sleep: the host was not observed meanwhile.
+	skipped bool
 }
 
 // swapBrake is the brake's state machine. It starts engaged and has no clock of
@@ -57,7 +60,7 @@ func (b *swapBrake) restart(at float64) {
 
 // observe takes the next host sample and updates the brake.
 func (b *swapBrake) observe(s swapSample) {
-	if !b.seen || s.at < b.last || s.at-b.last > brakeMaxSampleGap {
+	if !b.seen || s.skipped || s.at < b.last || s.at-b.last > brakeMaxSampleGap {
 		// Missing history never reads as calm.
 		b.restart(s.at)
 	}

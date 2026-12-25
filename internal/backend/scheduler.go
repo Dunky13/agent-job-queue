@@ -321,10 +321,16 @@ func (h hostHeadroom) cpuFits(cpuCores float64) bool {
 // candidate and the active jobs.
 type admissionContext struct {
 	settings ResourceSettings
-	// brake is the swap brake. headConfident says the first waiting job that
-	// shares the limit is confident; an unfamiliar head blocks extras behind it.
-	brake, headConfident bool
+	// brake is the swap brake, and brakeObserving says it has only restarted and
+	// is still watching, not that the Mac is swapping. headConfident says the
+	// first waiting job that shares the limit is confident; an unfamiliar head
+	// blocks extras behind it.
+	brake, brakeObserving, headConfident bool
 }
+
+// decisionBrakeObserving is the refusal while the swap brake watches after a
+// restart: no swapping has been seen, so it must not say there is any.
+const decisionBrakeObserving = "Waiting for the swap brake to finish observing"
 
 // resourceShortages are the refusals that mean the Mac, rather than the queue's
 // own rules, is holding work back.
@@ -334,6 +340,7 @@ var resourceShortages = map[string]bool{
 	"Waiting for a stable recovery interval":               true,
 	"Waiting for predicted peak memory headroom":           true,
 	"Waiting for swapping to settle":                       true,
+	decisionBrakeObserving:                                 true,
 	"Waiting for predicted CPU headroom":                   true,
 	"Waiting for memory headroom for the lane reservation": true,
 	"Waiting for CPU headroom for the lane reservation":    true,
@@ -367,6 +374,9 @@ func resourceDecision(host, prediction Object, active []Object, occupied, limit 
 		return false, reason
 	}
 	if ctx.brake {
+		if ctx.brakeObserving {
+			return false, decisionBrakeObserving
+		}
 		return false, "Waiting for swapping to settle"
 	}
 	for _, job := range active {
@@ -610,7 +620,7 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 		return false, e
 	}
 	// The controller already ranked this job at the head of the queue.
-	allowed, _ := resourceDecision(obj(state["host"]), obj(grant["prediction"]), active, sharingMembers(queue)+heldSharing, limit, held, admissionContext{settings: settings, brake: brakeEngaged(state), headConfident: true})
+	allowed, _ := resourceDecision(obj(state["host"]), obj(grant["prediction"]), active, sharingMembers(queue)+heldSharing, limit, held, admissionContext{settings: settings, brake: brakeEngaged(state), brakeObserving: brakeObserving(state), headConfident: true})
 	now := resourceNow()
 	return allowed && now <= metric(grant["expires"]) && now-metric(state["sampledAt"]) >= 0 && now-metric(state["sampledAt"]) <= resourceFreshSeconds && now-metric(obj(state["host"])["sampledAt"]) >= 0 && now-metric(obj(state["host"])["sampledAt"]) <= resourceFreshSeconds, nil
 }
@@ -621,6 +631,9 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 func brakeEngaged(state Object) bool {
 	brake := obj(state["brake"])
 	return brake == nil || boolean(brake["engaged"])
+}
+func brakeObserving(state Object) bool {
+	return obj(state["brake"])["reason"] == brakeReasonObserving
 }
 func retainActiveGrants(g *Gate, admissions Object) error {
 	grants := obj(admissions["grants"])

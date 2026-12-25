@@ -21,6 +21,13 @@ type ResourceBackend interface {
 	Members(int) ([]Object, error)
 	Process(int, int) (Object, error)
 }
+
+// ProcessLister is implemented by a backend whose Members reads one table of
+// every process. A pass (BeginPass) takes that table once for all its groups,
+// so the cost of a tick does not grow with the number of running jobs.
+type ProcessLister interface {
+	Listing() (func(pgid int) []Object, error)
+}
 type clockPair [2]float64
 type resourceGroup struct {
 	previous         *clockPair
@@ -35,6 +42,48 @@ type ResourceSampler struct {
 	hostPrevious     Object
 	hostTime         *clockPair
 	groups           map[int]*resourceGroup
+	pass             *resourcePass
+	hostAt           clockPair
+}
+
+// resourcePass is one process table (or its failure) shared by every Group call
+// between BeginPass and EndPass.
+type resourcePass struct {
+	taken   bool
+	members func(pgid int) []Object
+	err     error
+}
+
+// BeginPass makes Group read one process table for all groups until EndPass.
+// Within a pass the table also serves as the read after sampling: each process
+// is still checked against its group when its counters are read.
+func (s *ResourceSampler) BeginPass() { s.pass = &resourcePass{} }
+func (s *ResourceSampler) EndPass()   { s.pass = nil }
+
+// HostClock is the steady and wall time of the last successful Host sample.
+func (s *ResourceSampler) HostClock() clockPair { return s.hostAt }
+
+// clocksSkipped says the wall clock advanced more than the steady one between
+// two samples, as it does across a sleep or a forward step of the clock. The
+// steady clock stops while the machine sleeps, so a sleep is told from a stalled
+// controller (steady time passes) only by this; a step backwards is not skipped.
+func clocksSkipped(previous, current clockPair) bool {
+	return (current[1]-previous[1])-(current[0]-previous[0]) > maxClockDrift
+}
+
+func (s *ResourceSampler) members(reader ResourceBackend, pgid int) ([]Object, error) {
+	lister, ok := reader.(ProcessLister)
+	if !ok || s.pass == nil {
+		return reader.Members(pgid)
+	}
+	if !s.pass.taken {
+		s.pass.members, s.pass.err = lister.Listing()
+		s.pass.taken = true
+	}
+	if s.pass.err != nil {
+		return nil, s.pass.err
+	}
+	return s.pass.members(pgid), nil
 }
 
 var monitorEpoch = time.Now()
@@ -110,6 +159,7 @@ func (s *ResourceSampler) Host() (Object, error) {
 		return nil, e
 	}
 	current := clockPair{s.clock(), s.wallClock()}
+	s.hostAt = current
 	_, valid := sampleInterval(started, current, true)
 	previous, oldTime := s.hostPrevious, s.hostTime
 	s.hostPrevious = nil
@@ -219,7 +269,7 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 		return nil, e
 	}
 	started := clockPair{s.clock(), s.wallClock()}
-	members, e := reader.Members(pgid)
+	members, e := s.members(reader, pgid)
 	if e != nil {
 		return nil, e
 	}
@@ -259,7 +309,7 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 		}
 		sampled = append(sampled, reading{member, usage})
 	}
-	membersAfter, e := reader.Members(pgid)
+	membersAfter, e := s.members(reader, pgid)
 	if e != nil {
 		return nil, e
 	}
@@ -352,10 +402,17 @@ var resourceCensusWording = census.Wording{
 	Unreadable: "Process resource identities are unavailable",
 }
 
-func parseResourceProcessListing(output string, pgid int, observer census.Observer) ([]Object, error) {
+func parseResourceProcessTable(output string, observer census.Observer) (census.Table, error) {
 	table, err := census.Parse(output, observer)
 	if err != nil {
 		return nil, resourceCensusWording.Of(err)
+	}
+	return table, nil
+}
+func parseResourceProcessListing(output string, pgid int, observer census.Observer) ([]Object, error) {
+	table, err := parseResourceProcessTable(output, observer)
+	if err != nil {
+		return nil, err
 	}
 	return groupMemberObjects(table, pgid), nil
 }

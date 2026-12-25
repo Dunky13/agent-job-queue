@@ -369,3 +369,66 @@ func TestResourceCensusRejectsTruncationDuplicatesAndMalformedRows(t *testing.T)
 		t.Fatalf("Valid census rejected: %v %v", members, e)
 	}
 }
+
+// listingBackend is a fake backend that, like the real macOS and Linux ones,
+// reads one process table: Members is a listing filtered to a group.
+type listingBackend struct {
+	*fakeResourceBackend
+	listings int
+}
+
+func (b *listingBackend) Listing() (func(pgid int) []Object, error) {
+	b.listings++
+	return func(int) []Object { return b.members }, nil
+}
+
+// A tick's sampling cost must not grow with the number of running jobs: inside
+// a pass every group is answered from one process table, outside a pass each
+// group reads its own.
+func TestGroupSamplingReadsOneProcessTablePerPass(t *testing.T) {
+	for _, jobs := range []int{1, 12} {
+		backend := &listingBackend{fakeResourceBackend: newFakeResourceBackend()}
+		s := NewResourceSampler(".", backend)
+		s.BeginPass()
+		for pgid := 400; pgid < 400+jobs; pgid++ {
+			if _, e := s.Group(pgid, nil); e != nil {
+				t.Fatal(e)
+			}
+		}
+		s.EndPass()
+		if backend.listings != 1 || backend.calls != 0 {
+			t.Fatalf("%d groups read %d tables and made %d per-group reads in one pass", jobs, backend.listings, backend.calls)
+		}
+	}
+	backend := &listingBackend{fakeResourceBackend: newFakeResourceBackend()}
+	s := NewResourceSampler(".", backend)
+	if _, e := s.Group(400, nil); e != nil || backend.listings != 0 || backend.calls != 2 {
+		t.Fatalf("outside a pass a group reads before and after: %v %d %d", e, backend.listings, backend.calls)
+	}
+}
+
+// One failed listing is the answer for the whole pass, not a retry per job.
+func TestGroupSamplingSharesAFailedProcessTable(t *testing.T) {
+	failing := &failingListingBackend{fakeResourceBackend: newFakeResourceBackend()}
+	s := NewResourceSampler(".", failing)
+	s.BeginPass()
+	for pgid := 400; pgid < 412; pgid++ {
+		if _, e := s.Group(pgid, nil); e == nil {
+			t.Fatal("a group was sampled without a process table")
+		}
+	}
+	s.EndPass()
+	if failing.listings != 1 {
+		t.Fatalf("a failed listing was tried %d times in one pass", failing.listings)
+	}
+}
+
+type failingListingBackend struct {
+	*fakeResourceBackend
+	listings int
+}
+
+func (b *failingListingBackend) Listing() (func(pgid int) []Object, error) {
+	b.listings++
+	return nil, fmt.Errorf("Process resource identities are unavailable")
+}

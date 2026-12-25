@@ -19,11 +19,13 @@ import (
 )
 
 type Controller struct {
-	gate           *Gate
-	sampler        *ResourceSampler
-	store          *ProfileStore
-	boot           string
-	brake          *swapBrake
+	gate    *Gate
+	sampler *ResourceSampler
+	store   *ProfileStore
+	boot    string
+	brake   *swapBrake
+	// brakeClock is the steady and wall time of the last sample the brake saw.
+	brakeClock     *clockPair
 	recoveryUntil  time.Time
 	runs           map[string]Object
 	finalized      map[string]bool
@@ -70,6 +72,55 @@ func (c *Controller) scopes() map[string]profileIdentity {
 		c.learningScopes, c.scopesChecked = map[string]profileIdentity{}, time.Now()
 	}
 	return c.learningScopes
+}
+
+// markerCheck is one job's ownership marker, or why it could not be validated.
+type markerCheck struct {
+	marker Object
+	err    error
+}
+
+// validateMarkers validates the marker of every running job that will be sampled
+// under one acquisition of the global lock. The workers poll that lock for their
+// leases, so taking it once per job made a tick wait on it once per job. The
+// lock is released before any sampling starts.
+func (c *Controller) validateMarkers(tasks Object, terminalTokens map[string]bool) (map[int]markerCheck, error) {
+	g := c.gate
+	checks := map[int]markerCheck{}
+	var unlock func()
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	for key, raw := range tasks {
+		task := obj(raw)
+		value := CommandToken(task)
+		state, _, e := taskState(task)
+		if e != nil {
+			return nil, e
+		}
+		if taskIsLease(task) || value == "" || state == "Done" && !terminalTokens[value] && c.runs[value] == nil {
+			continue
+		}
+		id, e := schedulerTaskID(key)
+		if e != nil {
+			return nil, e
+		}
+		// A receipt that cannot be read is reported by the caller, in task order.
+		if receipt, e := g.Receipt(id); e != nil || receipt == nil || receipt["pgid"] == nil {
+			continue
+		}
+		if unlock == nil {
+			var e error
+			if unlock, e = LockPrivate(g, ""); e != nil {
+				return nil, e
+			}
+		}
+		marker, e := ValidateMarker(g, id)
+		checks[id] = markerCheck{marker, e}
+	}
+	return checks, nil
 }
 
 func NewController(g *Gate, sampler *ResourceSampler, store *ProfileStore) (*Controller, error) {
@@ -253,7 +304,16 @@ func (c *Controller) Tick() (Object, error) {
 	if host["memoryPressure"] != "normal" {
 		c.recoveryUntil = time.Now().Add(time.Duration(resourceRecoverySeconds * float64(time.Second)))
 	}
-	c.brake.observe(swapSample{at: metric(host["sampledAt"]), swapIn: metric(host["swapInBytesPerSecond"]), swapOut: metric(host["swapOutBytesPerSecond"]), used: metric(host["swapUsedBytes"]), complete: boolean(host["complete"])})
+	// The brake measures time on the steady clock, so a wall clock step cannot
+	// restart it. A wall clock that moved ahead of the steady one (the machine
+	// slept, or the clock was stepped forward) is missing history.
+	clock := c.sampler.HostClock()
+	skipped := c.brakeClock != nil && clocksSkipped(*c.brakeClock, clock)
+	c.brakeClock = &clock
+	c.brake.observe(swapSample{at: clock[0], skipped: skipped, swapIn: metric(host["swapInBytesPerSecond"]), swapOut: metric(host["swapOutBytesPerSecond"]), used: metric(host["swapUsedBytes"]), complete: boolean(host["complete"])})
+	// One process table serves every group sampled in this tick.
+	c.sampler.BeginPass()
+	defer c.sampler.EndPass()
 	jobs := Object{}
 	active := []Object{}
 	// activeLanes parallels active so the limit counts only lanes sharing it.
@@ -306,6 +366,10 @@ func (c *Controller) Tick() (Object, error) {
 	for _, entry := range terminal {
 		terminalTokens[entry.token] = true
 	}
+	markers, e := c.validateMarkers(tasks, terminalTokens)
+	if e != nil {
+		return nil, e
+	}
 	for key, raw := range tasks {
 		task := obj(raw)
 		value := CommandToken(task)
@@ -356,16 +420,11 @@ func (c *Controller) Tick() (Object, error) {
 			return nil, e
 		}
 		if receipt != nil && receipt["pgid"] != nil {
-			unlock, e := LockPrivate(g, "")
-			if e != nil {
-				return nil, e
+			check := markers[id]
+			if check.err != nil {
+				return nil, check.err
 			}
-			marker, e := ValidateMarker(g, id)
-			unlock()
-			if e != nil {
-				return nil, e
-			}
-			if marker != nil {
+			if marker := check.marker; marker != nil {
 				resources, e = c.SampleRun(id, value, marker, host, prediction, state == "Done")
 				if e != nil {
 					return nil, e
@@ -531,7 +590,7 @@ func (c *Controller) Tick() (Object, error) {
 	hostAge := resourceNow() - metric(host["sampledAt"])
 	hostFresh := hostAge >= 0 && hostAge <= resourceFreshSeconds
 	admissionReady := hostFresh && boolean(host["complete"]) && host["memoryPressure"] == "normal" && !time.Now().Before(c.recoveryUntil)
-	pass := &admissionPass{current: current, tasks: tasks, host: host, hostFresh: hostFresh, admissionReady: admissionReady, settings: settings, brake: c.brake.engaged, active: active, activeLanes: activeLanes, measured: sampledActive, candidates: candidates, grants: obj(admissions["grants"])}
+	pass := &admissionPass{current: current, tasks: tasks, host: host, hostFresh: hostFresh, admissionReady: admissionReady, settings: settings, brake: c.brake.engaged, brakeObserving: c.brake.reason == brakeReasonObserving, active: active, activeLanes: activeLanes, measured: sampledActive, candidates: candidates, grants: obj(admissions["grants"])}
 	if e = c.admit(pass); e != nil {
 		return nil, e
 	}
@@ -720,7 +779,7 @@ type admissionPass struct {
 	current, tasks, host      Object
 	hostFresh, admissionReady bool
 	settings                  ResourceSettings
-	brake                     bool
+	brake, brakeObserving     bool
 	active                    []Object
 	activeLanes               []string
 	measured                  map[string]bool
@@ -944,7 +1003,7 @@ func (c *Controller) admit(pass *admissionPass) error {
 		} else {
 			first := head(index)
 			headConfident := first == index && boolean(obj(entry.resources["prediction"])["confident"]) || first != index && !candidates[first].lease && boolean(obj(candidates[first].resources["prediction"])["confident"])
-			allowed, why = resourceDecision(host, obj(entry.resources["prediction"]), active, laneOccupied, limit, held, admissionContext{settings: pass.settings, brake: pass.brake, headConfident: headConfident})
+			allowed, why = resourceDecision(host, obj(entry.resources["prediction"]), active, laneOccupied, limit, held, admissionContext{settings: pass.settings, brake: pass.brake, brakeObserving: pass.brakeObserving, headConfident: headConfident})
 			floor = !shares || slot
 			if shares && !slot && floorUsed > 0 {
 				allowed, why, floor = false, "Waiting for the parallel job limit", false
@@ -1058,7 +1117,7 @@ func (c *Controller) admitLeasesWithoutHost() (Object, error) {
 	if e != nil {
 		return nil, e
 	}
-	pass := &admissionPass{current: current, tasks: obj(current["tasks"]), settings: settings, brake: c.brake.engaged, measured: map[string]bool{}, grants: obj(admissions["grants"])}
+	pass := &admissionPass{current: current, tasks: obj(current["tasks"]), settings: settings, brake: c.brake.engaged, brakeObserving: c.brake.reason == brakeReasonObserving, measured: map[string]bool{}, grants: obj(admissions["grants"])}
 	for key, raw := range pass.tasks {
 		task := obj(raw)
 		state, _, e := taskState(task)

@@ -185,3 +185,42 @@ func TestSwapBrakeReleasesAfterThirtyCalmSecondsStartingAtTimeZero(t *testing.T)
 		t.Fatal("a calm run that began at time zero was not counted")
 	}
 }
+
+// The brake's time is the steady clock. Wall time only tells a sleep or a
+// forward step (the wall clock ran ahead of the steady one) from a stalled
+// controller; a step of the wall clock backwards observed the host throughout.
+func TestClocksSkippedOnlyWhenTheWallClockRunsAheadOfTheSteadyOne(t *testing.T) {
+	for name, entry := range map[string]struct {
+		steady, wall float64
+		want         bool
+	}{
+		"ordinary tick":            {2, 2.0004, false},
+		"stalled controller":       {30, 30, false},
+		"sleep":                    {2, 600, true},
+		"forward step of 5 s":      {2, 7, true},
+		"backward step":            {2, -3600, false},
+		"drift inside the allowed": {10, 10.9, false},
+	} {
+		if got := clocksSkipped(clockPair{100, 5000}, clockPair{100 + entry.steady, 5000 + entry.wall}); got != entry.want {
+			t.Errorf("%s: skipped=%v", name, got)
+		}
+	}
+}
+
+func TestSwapBrakeRestartsOnASkippedSampleAndKeepsOrderOnTheSteadyClock(t *testing.T) {
+	r := newBrakeRun(t)
+	r.calm(brakeWindowSeconds+brakeCalmSeconds, 0)
+	if r.brake.engaged {
+		t.Fatal("the brake did not release")
+	}
+	// Steady time moves on as ever: a wall clock step cannot reorder samples.
+	r.calm(20, 0)
+	if r.brake.engaged {
+		t.Fatal("calm samples re-engaged a released brake")
+	}
+	r.at += 2
+	r.brake.observe(swapSample{at: r.at, complete: true, skipped: true})
+	if !r.brake.engaged || r.brake.reason != brakeReasonObserving {
+		t.Fatalf("a sleep must read as missing history: engaged=%v %q", r.brake.engaged, r.brake.reason)
+	}
+}

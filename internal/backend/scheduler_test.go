@@ -344,41 +344,15 @@ func TestLearningLegacyAdaptiveCorrectionRejectedAndPrivateInputValidated(t *tes
 }
 
 // releaseBrake gives a controller the calm minute a restart otherwise waits for,
-// ending at the given time, so tests do not wait one.
-func releaseBrake(t *testing.T, c *Controller, end float64) {
+// ending now on the sampler's steady clock, so tests do not wait one.
+func releaseBrake(t *testing.T, c *Controller) {
 	t.Helper()
+	end := c.sampler.clock()
 	for at := end - 70; at <= end; at += 2 {
 		c.brake.observe(swapSample{at: at, used: float64(GiB), complete: at > end-70})
 	}
 	if c.brake.engaged {
 		t.Fatal("the brake did not release after a calm minute")
-	}
-}
-
-// calmThrough feeds a brake the calm samples a calm fixture host would have
-// reported while its controller was stalled up to now. A stall longer than
-// brakeMaxSampleGap is missing history, which restarts a real brake for a full
-// window; on a loaded CI runner that is the runner, not the fixture host.
-func calmThrough(b *swapBrake, now float64) {
-	for at := b.last + brakeMaxSampleGap/2; at < now; at += brakeMaxSampleGap / 2 {
-		b.observe(swapSample{at: at, complete: true})
-	}
-}
-
-// A released brake whose controller stalls for longer than a sample may be
-// apart engages again, and calmThrough is what keeps a calm fixture host calm.
-func TestCalmThroughKeepsAReleasedBrakeReleasedAcrossAControllerStall(t *testing.T) {
-	for _, bridged := range []bool{false, true} {
-		c := &Controller{brake: newSwapBrake()}
-		releaseBrake(t, c, 1000)
-		const stall = 3 * brakeMaxSampleGap
-		if bridged {
-			calmThrough(c.brake, 1000+stall)
-		}
-		c.brake.observe(swapSample{at: 1000 + stall, complete: true})
-		if c.brake.engaged == bridged {
-			t.Fatalf("bridged=%v: brake engaged=%v after a %.0fs stall", bridged, c.brake.engaged, stall)
-		}
 	}
 }
 
@@ -419,7 +393,7 @@ func TestControllerPublishesGrantAndReservesPendingStart(t *testing.T) {
 	}
 	defer controller.Close()
 	seedConfidentJob(t, controller, identity, "opaque-capacity")
-	releaseBrake(t, controller, resourceNow())
+	releaseBrake(t, controller)
 	state, e := controller.Tick()
 	if e != nil {
 		t.Fatal(e)

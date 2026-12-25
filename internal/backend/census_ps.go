@@ -19,18 +19,28 @@ func platformCensus(observer census.Observer) (census.Table, error) {
 	return census.Parse(output, observer)
 }
 
-// resourceProcessListing deliberately reads no arguments, environment or paths.
+// resourceProcessTable deliberately reads no arguments, environment or paths.
 // The observer and duplicate checks reject a truncated or inconsistent census.
-func resourceProcessListing(pgid int) ([]Object, error) {
+// The table answers for any number of groups from one ps run.
+func resourceProcessTable() (func(pgid int) []Object, error) {
 	output, e := psOutput("-axo", census.Columns)
 	if e != nil {
 		return nil, fmt.Errorf("Process resource identities are unavailable")
 	}
-	members, err := parseResourceProcessListing(output, pgid, census.Self())
+	table, err := parseResourceProcessTable(output, census.Self())
 	if err != nil {
 		reportRejectedListing(err)
+		return nil, err
 	}
-	return members, err
+	return func(pgid int) []Object { return groupMemberObjects(table, pgid) }, nil
+}
+
+func resourceProcessListing(pgid int) ([]Object, error) {
+	members, err := resourceProcessTable()
+	if err != nil {
+		return nil, err
+	}
+	return members(pgid), nil
 }
 
 func readApps() ([]census.AppProcess, error) { return listApps(psOutput) }

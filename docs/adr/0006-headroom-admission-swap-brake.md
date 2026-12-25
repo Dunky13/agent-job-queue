@@ -32,6 +32,7 @@ The thresholds and pseudocode are in the [spec](../specs/learning-adaptive-redes
 - R5 (keep the headroom free at all times) and R11 (run at least the limit) conflict when the floor's jobs alone breach the headroom. The floor wins and behaves as fixed mode, and the app shows when the floor is running over headroom. The floor also runs under critical memory pressure. The app shows the brake and pressure state, and queue advice recommends a lower limit when queue jobs cause it. Queue advice only suggests; it never changes the limit itself.
 - New settings live in `state/resource-settings.json`. `scheduling.json` keeps its two keys so an older worker can still read it.
 - A `scheduling.json` written as `shadow` reads as `fixed`.
+- Amendment (fan-out flake): the brake measures time on the sampler's steady clock, with the wall clock only deciding whether history is missing. "Missing history" is a sample more than 10 s after the previous one on the steady clock, or a wall clock that ran ahead of the steady one by more than a second (the steady clock stops while the Mac sleeps, so this is what makes a sleep restart the brake, and a forward clock step reads the same). A wall clock step backwards observed the host throughout and no longer restarts it. While the brake only watches after a restart, jobs are told so ("Waiting for the swap brake to finish observing") and not that the Mac is swapping.
 
 ## Considered options
 
