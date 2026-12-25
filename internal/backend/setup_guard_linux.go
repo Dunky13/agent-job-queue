@@ -3,14 +3,17 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
 )
@@ -38,22 +41,26 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 		return nil, err
 	}
 	var holders []int
+	budget := unreadableAttempts
 	for _, process := range processes {
 		pid, err := strconv.Atoi(process.Name())
 		if err != nil || pid <= 1 {
 			continue
 		}
-		descriptors, err := os.ReadDir("/proc/" + process.Name() + "/fd")
+		descriptors, err := readProcDir("/proc/" + process.Name() + "/fd")
 		if errors.Is(err, os.ErrNotExist) {
 			continue // exited meanwhile
 		}
 		if err != nil {
-			comm, _ := os.ReadFile("/proc/" + process.Name() + "/comm")
-			status, _ := os.ReadFile("/proc/" + process.Name() + "/status")
-			if unreadableHolderMatters(strings.TrimSpace(string(comm)), procUIDs(string(status)), uint32(os.Getuid())) {
+			var settled bool
+			descriptors, settled, err = settleUnreadable(process.Name(), err, &budget)
+			if err != nil {
+				comm, _ := readProcFile("/proc/" + process.Name() + "/comm")
 				return nil, fmt.Errorf("process %d (%s) cannot be inspected: %w", pid, strings.TrimSpace(string(comm)), err)
 			}
-			continue
+			if settled {
+				continue // not a holder, or no process any more
+			}
 		}
 		for _, descriptor := range descriptors {
 			held, err := os.Stat("/proc/" + process.Name() + "/fd/" + descriptor.Name())
@@ -67,6 +74,84 @@ func (installLinuxHost) LockHolders(ctx context.Context, path string) ([]int, er
 		}
 	}
 	return holders, nil
+}
+
+// procRead are the reads of /proc a test can replace to show a process in the middle of exiting or executing.
+var (
+	readProcDir  = os.ReadDir
+	readProcFile = os.ReadFile
+	pauseForProc = time.Sleep
+)
+
+// unreadableAttempts and unreadablePause bound how long processes that /proc will not show are given to settle: one
+// budget for the whole scan of a lock, so a scan that settles late costs about a second and a refusal no more.
+const (
+	unreadableAttempts = 100
+	unreadablePause    = 10 * time.Millisecond
+)
+
+// settleUnreadable decides what a refused read of /proc/PID/fd means. The kernel also refuses it to the owner for a
+// moment while a process execs or exits: a short-lived helper (a zombie not yet reaped, a child between fork and exec)
+// answers "permission denied" and is gone or readable a moment later. So a permission refusal is asked again, out of the
+// scan's shared budget, until the entry shows its descriptors (returned), no longer exists, is a program that could never
+// hold the lock, or is proven to hold none: a zombie that is its own whole thread group has closed every descriptor. A
+// process that is still there and still unreadable when the budget is used up stays refused: its error is returned.
+// Any other error, or a program that could never hold the lock (only an agent-* program of this user or root could), is
+// decided at once without waiting.
+func settleUnreadable(name string, first error, budget *int) (descriptors []os.DirEntry, settled bool, err error) {
+	err = first
+	for {
+		// Asked again each time: by now the process may have exec'd, or the pid may be another program, either of which
+		// can be one that could never hold the lock. The rule is the one that applied before, a prefix of the command name.
+		if !holderMatters(name) {
+			return nil, true, nil
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			return nil, false, err
+		}
+		// Before the budget: a zombie that one read clears is not refused because other processes used the budget up.
+		if soleZombie(name) {
+			return nil, true, nil
+		}
+		if *budget <= 0 {
+			return nil, false, err
+		}
+		*budget--
+		pauseForProc(unreadablePause)
+		entries, readErr := readProcDir("/proc/" + name + "/fd")
+		if readErr == nil {
+			return entries, false, nil
+		}
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil, true, nil
+		}
+		err = readErr
+	}
+}
+
+// holderMatters says whether the process now at this pid could hold our lock if /proc will not show its descriptors.
+func holderMatters(name string) bool {
+	comm, _ := readProcFile("/proc/" + name + "/comm")
+	status, _ := readProcFile("/proc/" + name + "/status")
+	return unreadableHolderMatters(strings.TrimSpace(string(comm)), procUIDs(string(status)), uint32(os.Getuid()))
+}
+
+// soleZombie reports a process that has exited, is not yet reaped and has no other thread: it has closed every
+// descriptor, so it holds no lock. One read of its stat record says so: state Z and a thread count of 1 (field 20). A
+// zombie whose group still has threads shows more, and a record the kernel never filled in shows 0 (see
+// census.releasedTask), so neither passes.
+func soleZombie(name string) bool {
+	data, err := readProcFile("/proc/" + name + "/stat")
+	if err != nil {
+		return false
+	}
+	end := bytes.LastIndexByte(data, ')')
+	if end < 0 {
+		return false
+	}
+	fields := strings.Fields(string(data[end+1:]))
+	const threads = 17 // num_threads is field 20; the state is field 3, index 0
+	return len(fields) > threads && fields[0] == "Z" && fields[threads] == "1"
 }
 
 // procUIDs reads the real, effective, saved and file-system user IDs from the text of /proc/PID/status, which any
