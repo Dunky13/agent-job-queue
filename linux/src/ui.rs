@@ -309,24 +309,11 @@ impl Shell {
             .build();
         summary.append(&word);
         summary.append(&counts);
-        // The notes sit beside the status where they fit and under it where they do not (the Mac's `ViewThatFits`).
-        let status_flow = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .min_children_per_line(1)
-            .max_children_per_line(2)
-            .column_spacing(12)
-            .row_spacing(4)
-            .homogeneous(false)
-            .halign(gtk::Align::Start)
-            .build();
-        status_flow.append(&summary);
-        status_flow.append(&notes);
-        // The wrappers a flow box makes are no tab stops, and the notes' wrapper goes with them.
-        for at in 0..2 {
-            if let Some(child) = status_flow.child_at_index(at) {
-                child.set_focusable(false);
-            }
-        }
+        // What can be done sits on a row of its own under the status, with the notes that open System: a wrapping flow box
+        // here mis-measured its height on GTK 4.14 and drew the notes over Drain.
+        let actions_row = gtk::Box::builder().spacing(12).build();
+        actions_row.append(&drain_button);
+        actions_row.append(&notes);
         let meters = HostMeters::new();
         let error_page = adw::StatusPage::builder()
             .icon_name("network-offline-symbolic")
@@ -432,8 +419,8 @@ impl Shell {
             .margin_end(12)
             .build();
         // Stacked as on the Mac, so the controls fit beside an open inspector: the status, then what can be done, then the meters.
-        controls.append(&status_flow);
-        controls.append(&drain_button);
+        controls.append(&summary);
+        controls.append(&actions_row);
         controls.append(&meters.root);
         let footer_dot = gtk::Box::builder()
             .css_classes(["aq-dot"])
@@ -1778,12 +1765,9 @@ impl Shell {
         self.footer_text.set_label(&text);
     }
 
-    /// The notes button and the flow box wrapper that holds it show and hide together.
+    /// The notes button shows only while the scheduler has notes.
     fn show_notes(&self, on: bool) {
         self.notes.set_visible(on);
-        if let Some(wrapper) = self.notes.parent() {
-            wrapper.set_visible(on);
-        }
     }
 
     fn set_busy(&self, busy: bool) {
