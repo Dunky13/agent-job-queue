@@ -32,7 +32,7 @@ type hogCategory struct {
 	patterns              []string
 }
 
-// hogCategories is the built-in table. The agents row's patterns come from the
+// hogCategories is the macOS table. The agents row's patterns come from the
 // runner registry, and its suggestion is worded with the session count.
 var hogCategories = []hogCategory{
 	{"containers", "Containers and VMs", "Stop idle containers (docker ps, then docker stop) or shut down unused VMs. Docker's memory limit is in Docker Desktop > Settings > Resources > Memory.",
@@ -44,6 +44,117 @@ var hogCategories = []hogCategory{
 		[]string{"*/Safari.app/*", "*/Google Chrome*.app/*", "*/Firefox.app/*", "*/Arc.app/*", "*/Microsoft Edge.app/*"}},
 	{"ides", "IDEs", "Pause indexing or close unused projects.",
 		[]string{"*/Xcode.app/*", "*/Visual Studio Code.app/*", "*/Cursor.app/*", "*/Android Studio*.app/*", "*/IntelliJ IDEA*.app/*", "*/PyCharm*.app/*", "*/WebStorm*.app/*", "*/GoLand*.app/*", "*/CLion*.app/*", "*/Rider*.app/*", "*/RubyMine*.app/*", "*/PhpStorm*.app/*", "*/DataGrip*.app/*", "*/RustRover*.app/*"}},
+}
+
+// hogProgram names one program of a category, by the whole-path patterns that match it, so a hog is named by what it is and
+// not by the terminal or launcher that happened to start it (the Mac names by the app's own bundle).
+type hogProgram struct {
+	name     string
+	patterns []string
+}
+
+// linuxInstallRoots are where an application is installed on Linux: the distribution's directories, snap, Flatpak and the
+// user's own. A pattern anchored at one of them does not match a source checkout or a folder that shares a program's name.
+var linuxInstallRoots = []string{"/opt/", "/usr/share/", "/usr/lib/", "/usr/lib64/", "/usr/local/", "/snap/", "/app/", "*/.local/share/", "*/.local/opt/"}
+
+// installs are the patterns for programs installed under linuxInstallRoots by these directory names, with a version suffix
+// allowed in /opt (idea-IC-241.1 style).
+func installs(names ...string) []string {
+	var patterns []string
+	for _, name := range names {
+		for _, root := range linuxInstallRoots {
+			patterns = append(patterns, root+name+"/*")
+		}
+		patterns = append(patterns, "/opt/"+name+"-*/*")
+	}
+	return patterns
+}
+
+// toolbox are the JetBrains Toolbox's directories for one product: its apps folder, by the product's name in either case.
+func toolbox(names ...string) []string {
+	var patterns []string
+	for _, name := range names {
+		patterns = append(patterns, "*/JetBrains/Toolbox/apps/"+name+"*/*")
+	}
+	return patterns
+}
+
+func join(lists ...[]string) []string { return slices.Concat(lists...) }
+
+var linuxBrowsers = []hogProgram{
+	{"Firefox", join(installs("firefox"), []string{"/usr/lib/firefox*/*", "/usr/lib64/firefox*/*", "/opt/firefox*/*"})},
+	{"LibreWolf", installs("librewolf")},
+	{"Chromium", join(installs("chromium", "chromium-browser"), []string{"/usr/lib/chromium*/*", "/usr/lib64/chromium*/*"})},
+	{"Google Chrome", []string{"/opt/google/chrome*/*", "/usr/lib/google-chrome*/*", "/app/extra/chrome*"}},
+	{"Brave", join(installs("brave", "brave-browser", "brave-bin"), []string{"/opt/brave.com/*"})},
+	{"Microsoft Edge", []string{"/opt/microsoft/msedge*/*", "/app/extra/msedge*"}},
+	{"Vivaldi", join(installs("vivaldi"), []string{"/app/extra/vivaldi/*"})},
+	{"Epiphany", []string{"/usr/bin/epiphany", "/app/bin/epiphany"}},
+}
+
+var linuxEditors = []hogProgram{
+	{"Visual Studio Code", join(installs("code", "visual-studio-code"), []string{"*/VSCode-linux-*/*", "/app/extra/vscode/*"})},
+	{"Cursor", installs("cursor", "Cursor")},
+	{"IntelliJ IDEA", join([]string{"/opt/idea-IC-*/*", "/opt/idea-IU-*/*", "/opt/ideaIC-*/*", "/opt/ideaIU-*/*"}, installs("intellij-idea-ultimate", "intellij-idea-community", "intellij-idea-ce", "intellij-idea-ue"), toolbox("intellij-idea", "IDEA"))},
+	{"PyCharm", join(installs("pycharm", "pycharm-community", "pycharm-professional"), toolbox("pycharm", "PyCharm"))},
+	{"WebStorm", join(installs("webstorm"), toolbox("webstorm", "WebStorm"))},
+	{"GoLand", join(installs("goland"), toolbox("goland", "GoLand"))},
+	{"CLion", join(installs("clion"), toolbox("clion", "CLion"))},
+	{"Rider", join(installs("rider", "JetBrains Rider"), toolbox("rider", "Rider"))},
+	{"RubyMine", join(installs("rubymine"), toolbox("rubymine", "RubyMine"))},
+	{"PhpStorm", join(installs("phpstorm"), toolbox("phpstorm", "PhpStorm"))},
+	{"DataGrip", join(installs("datagrip"), toolbox("datagrip", "DataGrip"))},
+	{"RustRover", join(installs("rustrover"), toolbox("rustrover", "RustRover"))},
+	{"Android Studio", installs("android-studio")},
+	// A JetBrains IDE the lines above do not know.
+	{"JetBrains IDE", []string{"*/JetBrains/Toolbox/apps/*", "/opt/JetBrains/*", "/opt/jetbrains/*"}},
+	{"GNOME Builder", []string{"/usr/bin/gnome-builder", "/app/bin/gnome-builder"}},
+}
+
+// programPatterns is every pattern of a list of programs.
+func programPatterns(programs []hogProgram) []string {
+	var patterns []string
+	for _, program := range programs {
+		patterns = append(patterns, program.patterns...)
+	}
+	return patterns
+}
+
+// linuxHogCategories is the Linux table. A Linux process has the kernel's executable path, which carries no app bundle, and
+// a root service such as dockerd shows only argv[0], so a daemon is listed bare as well as by path. The categories are the
+// macOS ones; an app a table does not know is still listed, under its systemd app unit's name.
+var linuxHogCategories = []hogCategory{
+	{"simulators", "Simulators and emulators", "Shut down unused emulators (adb emu kill).",
+		[]string{"*/Android/Sdk/emulator/*", "*/Android/sdk/emulator/*", "*/emulator/qemu/*"}},
+	{"containers", "Containers and VMs", "Stop idle containers (docker ps, then docker stop; podman ps, then podman stop) or shut down unused VMs.",
+		[]string{"dockerd", "*/dockerd", "containerd", "*/containerd", "*/containerd-shim*", "*/podman", "*/conmon", "*/crun", "*/runc", "*/rootlesskit",
+			"*/qemu-system-*", "libvirtd", "*/libvirtd", "virtqemud", "*/virtqemud", "*/VBoxHeadless", "*/VirtualBoxVM", "*/vmware-vmx",
+			"*/incusd", "*/lxd", "*/limactl", "*/colima", "*/docker-desktop/*", "*com.docker.*"}},
+	{"agents", "Agent sessions", "", nil},
+	{"browsers", "Browsers", "Close unused tabs or windows.", programPatterns(linuxBrowsers)},
+	{"ides", "IDEs", "Pause indexing or close unused projects.", programPatterns(linuxEditors)},
+}
+
+// hogPlatform is what one platform adds to the matching: its category table (nil is the macOS one), the programs that name
+// a category's hogs, extra patterns per category, and whether paths compare without regard to case. The probe carries it, so
+// a test can ask for any platform's matching on any machine.
+type hogPlatform struct {
+	categories []hogCategory
+	programs   map[string][]hogProgram
+	extra      map[string][]string
+	foldCase   bool
+}
+
+// hogPlatformFor is the matching of a platform: Linux has its own table, Windows the Mac's table with its image paths added
+// (and case folded), and everything else the Mac's.
+func hogPlatformFor(goos string) hogPlatform {
+	switch goos {
+	case "linux":
+		return hogPlatform{categories: linuxHogCategories, programs: map[string][]hogProgram{"browsers": linuxBrowsers, "ides": linuxEditors}}
+	case "windows":
+		return hogPlatform{extra: windowsHogPatterns, foldCase: true}
+	}
+	return hogPlatform{}
 }
 
 // windowsHogPatterns add to the categories' patterns on Windows, where readApps gives Command as the image path with
@@ -68,9 +179,11 @@ type processProbe struct {
 	responsible func(pid int) int
 	// app is the desktop app a Linux process runs under, from its systemd unit.
 	app func(pid int) string
+	// platform is how this platform matches categories; the zero value is the macOS one.
+	platform hogPlatform
 }
 
-var systemProbe = processProbe{processFootprint, processPath, responsiblePID, processApp}
+var systemProbe = processProbe{processFootprint, processPath, responsiblePID, processApp, hogPlatformFor(runtime.GOOS)}
 
 // listApps runs both listings at once, so a tick waits for one ps timeout, not two.
 func listApps(ps func(arguments ...string) (string, error)) ([]census.AppProcess, error) {
@@ -185,11 +298,11 @@ func queueProcessGroups(g *Gate) (map[int]bool, error) {
 	return groups, nil
 }
 
-func pathPatterns(patterns []string) []*regexp.Regexp {
+func pathPatterns(patterns []string, foldCase bool) []*regexp.Regexp {
 	compiled := make([]*regexp.Regexp, len(patterns))
 	// Windows paths are case-insensitive.
 	flags := ""
-	if runtime.GOOS == "windows" {
+	if foldCase {
 		flags = "(?i)"
 	}
 	for i, pattern := range patterns {
@@ -212,15 +325,24 @@ func appBundle(path string) string {
 // What an agent session started counts toward it, unless it is a queue job or
 // matches a category of its own. A web view counts toward the app that opened it.
 func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroups map[int]bool, totalMemory float64, uid int, probe processProbe) []wire.Hog {
-	compiled := make([][]*regexp.Regexp, len(hogCategories))
-	for i, category := range hogCategories {
+	categories, fold := probe.platform.categories, probe.platform.foldCase
+	if categories == nil {
+		categories = hogCategories
+	}
+	type named struct {
+		name     string
+		patterns []*regexp.Regexp
+	}
+	compiled := make([][]*regexp.Regexp, len(categories))
+	programs := make([][]named, len(categories))
+	for i, category := range categories {
 		if category.id == "agents" {
-			compiled[i] = pathPatterns(agentPatterns)
+			compiled[i] = pathPatterns(agentPatterns, fold)
 			continue
 		}
-		compiled[i] = pathPatterns(category.patterns)
-		if runtime.GOOS == "windows" {
-			compiled[i] = append(compiled[i], pathPatterns(windowsHogPatterns[category.id])...)
+		compiled[i] = append(pathPatterns(category.patterns, fold), pathPatterns(probe.platform.extra[category.id], fold)...)
+		for _, program := range probe.platform.programs[category.id] {
+			programs[i] = append(programs[i], named{program.name, pathPatterns(program.patterns, fold)})
 		}
 	}
 	// The largest same-user processes get their physical footprint.
@@ -247,12 +369,21 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 			matched[process.PID] = key{"queue", "Queue jobs"}
 			continue
 		}
-		for i, category := range hogCategories {
+		for i, category := range categories {
 			if category.id == "ides" && strings.Contains(process.Command, xcodeToolchain) {
 				continue
 			}
 			if slices.ContainsFunc(compiled[i], func(pattern *regexp.Regexp) bool { return pattern.MatchString(process.Command) }) {
-				matched[process.PID] = key{category.id, cmp.Or(appBundle(probe.path(process.PID)), category.label)}
+				// A hog is named by the program that matched, as the Mac names an app by its bundle, never by the terminal or
+				// launcher whose systemd unit the process inherited.
+				program := ""
+				for _, candidate := range programs[i] {
+					if slices.ContainsFunc(candidate.patterns, func(pattern *regexp.Regexp) bool { return pattern.MatchString(process.Command) }) {
+						program = candidate.name
+						break
+					}
+				}
+				matched[process.PID] = key{category.id, cmp.Or(appBundle(probe.path(process.PID)), program, category.label)}
 				if category.id == "agents" {
 					agents[process.PID] = matched[process.PID]
 				}
@@ -307,7 +438,7 @@ func groupHogs(processes []census.AppProcess, agentPatterns []string, queueGroup
 			continue
 		}
 		group.CPUCores = math.Round(group.CPUCores*100) / 100
-		for _, category := range hogCategories {
+		for _, category := range categories {
 			if category.id == id.category {
 				group.Suggestion = category.suggestion
 			}

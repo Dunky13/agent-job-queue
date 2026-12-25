@@ -1,0 +1,651 @@
+{
+  "jobs": [
+    {
+      "actions": {
+        "cancel": {
+          "confirm": {
+            "action": "Cancel job",
+            "body": "This stops the running command and its managed child processes. Work already written to disk remains.",
+            "decline": "Keep job",
+            "title": "Cancel this job?"
+          },
+          "enabled": true,
+          "visible": true
+        },
+        "last": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "next": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
+        "pause": {
+          "enabled": true,
+          "visible": true
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "Only a paused job can be resumed.",
+          "visible": false
+        },
+        "start": {
+          "confirm": {
+            "action": "Start now",
+            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+            "decline": "Keep waiting",
+            "title": "Start this job now?"
+          },
+          "enabled": false,
+          "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+          "visible": false
+        }
+      },
+      "branch": "main",
+      "canCancel": true,
+      "canReorder": false,
+      "canStart": false,
+      "directory": "/example/project",
+      "elapsedTone": "caution",
+      "executable": "python3",
+      "exitCode": null,
+      "finishedAt": null,
+      "icon": "running",
+      "id": 1,
+      "kind": "command",
+      "lane": "default",
+      "list": "running",
+      "logPath": "/example/state/logs/1.log",
+      "phase": "Running",
+      "phaseText": "",
+      "priority": 0,
+      "project": "Example",
+      "queuePosition": null,
+      "resources": {
+        "decision": null,
+        "learning": {
+          "features": [
+            "flag:--headed",
+            "scope:subset"
+          ],
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "label": "Browser tests",
+          "operation": "browser-tests",
+          "reason": "Operator shared these job families"
+        },
+        "observed": {
+          "complete": false,
+          "cpuCores": 1.5,
+          "cpuSeconds": 20,
+          "durationSeconds": 15,
+          "memoryBytes": 1073741824,
+          "peakMemoryBytes": 1610612736,
+          "samples": 5
+        },
+        "prediction": {
+          "confidence": "low",
+          "cpuCores": 2,
+          "durationSeconds": 60,
+          "familySamples": 3,
+          "memoryBytes": 2147483648,
+          "samples": 3,
+          "source": "family"
+        }
+      },
+      "startedAt": "2026-10-18T21:07:00.000001+02:00",
+      "state": "running",
+      "statusInLine": false,
+      "statusWord": "Running",
+      "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+      "tags": [
+        {
+          "accent": true,
+          "text": "Browser tests"
+        },
+        {
+          "accent": false,
+          "text": "flag:--headed"
+        },
+        {
+          "accent": false,
+          "text": "scope:subset"
+        },
+        {
+          "accent": false,
+          "text": "Example"
+        },
+        {
+          "accent": false,
+          "text": "main"
+        }
+      ],
+      "title": "Fixture validation",
+      "tone": "positive",
+      "waitDetail": "",
+      "waitInline": false
+    },
+    {
+      "actions": {
+        "cancel": {
+          "confirm": {
+            "action": "Cancel job",
+            "body": "This ends the lease or its request. No process is stopped.",
+            "decline": "Keep job",
+            "title": "Cancel this job?"
+          },
+          "enabled": true,
+          "visible": true
+        },
+        "last": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "next": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
+        "pause": {
+          "enabled": false,
+          "reason": "Only a running command can be paused.",
+          "visible": false
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "Only a paused job can be resumed.",
+          "visible": false
+        },
+        "start": {
+          "confirm": {
+            "action": "Start now",
+            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+            "decline": "Keep waiting",
+            "title": "Start this job now?"
+          },
+          "enabled": false,
+          "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+          "visible": false
+        }
+      },
+      "branch": "",
+      "canCancel": true,
+      "canReorder": false,
+      "canStart": false,
+      "directory": "",
+      "elapsedTone": "neutral",
+      "executable": "",
+      "exitCode": null,
+      "expiresAt": null,
+      "finishedAt": null,
+      "grantedAt": "2026-10-29T09:59:01Z",
+      "icon": "running",
+      "id": 4,
+      "kind": "lease",
+      "label": "QA session",
+      "lane": "qa",
+      "list": "running",
+      "logPath": "",
+      "meta": {
+        "ticket": "WM-123"
+      },
+      "ownerAlive": true,
+      "ownerPid": 4242,
+      "phase": "Held",
+      "phaseText": "",
+      "position": null,
+      "priority": 0,
+      "project": "",
+      "queuePosition": null,
+      "queuedAt": "2026-10-29T09:59:00Z",
+      "reason": null,
+      "renewedAt": null,
+      "startedAt": "2026-10-29T09:59:01Z",
+      "state": "held",
+      "statusInLine": true,
+      "statusWord": "Leased",
+      "submittedAt": "2026-10-29T09:59:00Z",
+      "tags": [
+        {
+          "accent": false,
+          "text": "qa"
+        },
+        {
+          "accent": false,
+          "text": "Lease"
+        }
+      ],
+      "title": "QA session",
+      "tone": "positive",
+      "waitDetail": "",
+      "waitInline": false
+    },
+    {
+      "actions": {
+        "cancel": {
+          "confirm": {
+            "action": "Cancel job",
+            "body": "This removes the waiting command before it starts.",
+            "decline": "Keep job",
+            "title": "Cancel this job?"
+          },
+          "enabled": true,
+          "visible": true
+        },
+        "last": {
+          "enabled": true,
+          "visible": false
+        },
+        "next": {
+          "enabled": true,
+          "visible": false
+        },
+        "openLog": {
+          "enabled": false,
+          "reason": "Only a finished job that kept a log can open it.",
+          "visible": false
+        },
+        "pause": {
+          "enabled": false,
+          "reason": "Only a running command can be paused.",
+          "visible": false
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "Only a paused job can be resumed.",
+          "visible": false
+        },
+        "start": {
+          "confirm": {
+            "action": "Start now",
+            "body": "This bypasses the parallel limit and adaptive resource checks and may increase CPU and memory pressure. Other queued jobs keep their order.",
+            "decline": "Keep waiting",
+            "title": "Start this job now?"
+          },
+          "enabled": true,
+          "visible": true
+        }
+      },
+      "branch": "main",
+      "canCancel": true,
+      "canReorder": true,
+      "canStart": true,
+      "directory": "/example/project",
+      "elapsedTone": "neutral",
+      "executable": "python3",
+      "exitCode": null,
+      "finishedAt": null,
+      "icon": "waiting",
+      "id": 2,
+      "kind": "command",
+      "lane": "default",
+      "list": "waiting",
+      "logPath": "/example/state/logs/2.log",
+      "phase": "Waiting for memory headroom",
+      "phaseText": "Waiting for memory headroom",
+      "priority": 0,
+      "project": "Example",
+      "queuePosition": 1,
+      "resources": {
+        "decision": {
+          "allowed": false,
+          "reason": "Waiting for memory headroom"
+        },
+        "observed": null,
+        "prediction": {
+          "confidence": "low",
+          "cpuCores": 2,
+          "durationSeconds": 60,
+          "familySamples": 3,
+          "memoryBytes": 2147483648,
+          "samples": 3,
+          "source": "family"
+        }
+      },
+      "startedAt": null,
+      "state": "queued",
+      "statusInLine": true,
+      "statusWord": "Waiting",
+      "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "Example"
+        },
+        {
+          "accent": false,
+          "text": "main"
+        }
+      ],
+      "title": "Fixture validation",
+      "tone": "caution",
+      "waitDetail": "for memory headroom",
+      "waitInline": true
+    },
+    {
+      "actions": {
+        "cancel": {
+          "enabled": false,
+          "reason": "This job is no longer available to cancel.",
+          "visible": false
+        },
+        "last": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "next": {
+          "enabled": false,
+          "reason": "This job cannot be moved from its current state.",
+          "visible": false
+        },
+        "openLog": {
+          "enabled": true,
+          "visible": true
+        },
+        "pause": {
+          "enabled": false,
+          "reason": "Only a running command can be paused.",
+          "visible": false
+        },
+        "resume": {
+          "enabled": false,
+          "reason": "Only a paused job can be resumed.",
+          "visible": false
+        },
+        "start": {
+          "enabled": false,
+          "reason": "This job cannot be started from its current state. Return to the queue to see its latest status.",
+          "visible": false
+        }
+      },
+      "branch": "",
+      "canCancel": false,
+      "canReorder": false,
+      "canStart": false,
+      "directory": "/example/project",
+      "elapsedTone": "neutral",
+      "executable": "",
+      "exitCode": 7,
+      "finishedAt": "2026-10-18T21:09:00Z",
+      "icon": "failed",
+      "id": 3,
+      "kind": "command",
+      "lane": "default",
+      "list": "finished",
+      "logPath": "/example/state/logs/3.log",
+      "phase": "Done",
+      "phaseText": "",
+      "priority": 0,
+      "project": "project",
+      "queuePosition": null,
+      "startedAt": "2026-10-18T21:08:00Z",
+      "state": "done",
+      "statusInLine": true,
+      "statusWord": "Failed (exit 7)",
+      "submittedAt": "2026-10-18T21:06:21.570177+02:00",
+      "tags": [
+        {
+          "accent": false,
+          "text": "project"
+        }
+      ],
+      "title": "Validation batch",
+      "tone": "critical",
+      "waitDetail": "",
+      "waitInline": false
+    }
+  ],
+  "lanes": [
+    {
+      "concurrency": 1,
+      "held": 1,
+      "label": "QA",
+      "name": "qa",
+      "plugin": "qa-plugin",
+      "priority": 50,
+      "running": 0,
+      "sharesLimit": false,
+      "waiting": 0
+    },
+    {
+      "concurrency": 1,
+      "held": 0,
+      "label": "Default",
+      "name": "default",
+      "plugin": null,
+      "priority": 0,
+      "running": 1,
+      "sharesLimit": true,
+      "waiting": 1
+    }
+  ],
+  "plugins": [
+    {
+      "error": null,
+      "lanes": [
+        "qa"
+      ],
+      "loaded": true,
+      "name": "qa-plugin",
+      "warning": null
+    },
+    {
+      "error": "Invalid plugin.json: unknown field \"concurency\"",
+      "lanes": [],
+      "loaded": false,
+      "name": "broken",
+      "warning": null
+    }
+  ],
+  "queue": {
+    "actions": {
+      "drain": {
+        "choices": [
+          {
+            "enabled": true,
+            "label": "30 minutes",
+            "value": 30
+          },
+          {
+            "enabled": true,
+            "label": "1 hour",
+            "value": 60
+          },
+          {
+            "enabled": true,
+            "label": "2 hours",
+            "value": 120
+          },
+          {
+            "enabled": true,
+            "label": "4 hours",
+            "value": 240
+          }
+        ],
+        "effect": "New jobs are not accepted; queued and running jobs are unaffected.",
+        "enabled": true,
+        "visible": true
+      },
+      "limit": {
+        "choices": [
+          {
+            "enabled": false,
+            "label": "1",
+            "value": 1
+          },
+          {
+            "enabled": true,
+            "label": "2",
+            "value": 2
+          },
+          {
+            "enabled": true,
+            "label": "3",
+            "value": 3
+          },
+          {
+            "enabled": true,
+            "label": "4",
+            "value": 4
+          },
+          {
+            "enabled": true,
+            "label": "5",
+            "value": 5
+          },
+          {
+            "enabled": true,
+            "label": "6",
+            "value": 6
+          },
+          {
+            "enabled": true,
+            "label": "7",
+            "value": 7
+          },
+          {
+            "enabled": true,
+            "label": "8",
+            "value": 8
+          }
+        ],
+        "enabled": true,
+        "visible": true
+      },
+      "resume": {
+        "enabled": false,
+        "reason": "The queue is not paused.",
+        "visible": false
+      },
+      "scheduling": {
+        "choices": [
+          {
+            "enabled": true,
+            "label": "Fixed",
+            "value": "fixed"
+          },
+          {
+            "enabled": false,
+            "label": "Adaptive",
+            "value": "adaptive"
+          }
+        ],
+        "enabled": true,
+        "visible": true
+      },
+      "undrain": {
+        "enabled": false,
+        "reason": "The queue is not draining.",
+        "visible": false
+      }
+    },
+    "activeText": "1 running · 1 lease · 1 waiting",
+    "legacyOccupied": false,
+    "limit": 1,
+    "mark": "running",
+    "pausedByRestart": false,
+    "recentFailures": 0,
+    "running": 2,
+    "status": "running",
+    "statusWord": "Running",
+    "tone": "positive",
+    "waiting": 1
+  },
+  "scheduler": {
+    "available": true,
+    "brake": {
+      "engaged": true,
+      "reason": "Paused extra jobs: the computer is swapping"
+    },
+    "brakeState": {
+      "detail": "Paused extra jobs: the computer is swapping",
+      "tone": "caution",
+      "word": "Holding extra jobs"
+    },
+    "floorOverHeadroom": true,
+    "headroom": {
+      "cpuLabel": "Headroom 10%",
+      "cpuShare": 0.1,
+      "memoryLabel": "Headroom 10%",
+      "memoryShare": 0.1
+    },
+    "hogs": [
+      {
+        "category": "containers",
+        "cpuCores": 1.25,
+        "memoryBytes": 4294967296,
+        "name": "Containers and VMs",
+        "processes": 5,
+        "suggestion": "Stop idle containers (docker ps, then docker stop; podman ps, then podman stop) or shut down unused VMs."
+      },
+      {
+        "category": "browsers",
+        "cpuCores": 0.4,
+        "memoryBytes": 2684354560,
+        "name": "Firefox",
+        "processes": 12,
+        "suggestion": "Close unused tabs or windows."
+      },
+      {
+        "category": "other",
+        "cpuCores": 0,
+        "memoryBytes": 2147483648,
+        "name": "rhythmbox",
+        "processes": 1
+      }
+    ],
+    "host": {
+      "availableMemoryBytes": 1288490188,
+      "complete": false,
+      "cpuBusyCores": 2.5,
+      "cpuCores": 8,
+      "diskFreeBytes": 21474836480,
+      "machine": "x86_64",
+      "memoryPressure": "warning",
+      "sampledAt": 1792404000,
+      "swapInBytesPerSecond": 0,
+      "swapOutBytesPerSecond": 0,
+      "swapUsedBytes": 1073741824,
+      "totalMemoryBytes": 17179869184
+    },
+    "mode": "adaptive",
+    "notes": [
+      {
+        "detail": "The jobs your parallel limit guarantees leave less than your headroom free. They keep running.",
+        "text": "Over headroom"
+      },
+      {
+        "detail": "Paused extra jobs: the computer is swapping",
+        "text": "Swap brake"
+      }
+    ],
+    "overHeadroom": "memory",
+    "overHeadroomText": "Over headroom: 2 queue jobs are running and {memoryFree} of memory is free ({memoryFreeShare}), less than your 10% headroom. The jobs your limit guarantees keep running; no extra job starts until it clears.",
+    "overHeadroomValues": {
+      "cpuIdleShare": 0.6875,
+      "memoryFreeBytes": 1288490188,
+      "memoryFreeShare": 0.07499999995343387
+    },
+    "pressure": {
+      "tone": "caution",
+      "word": "Pressure high"
+    },
+    "reason": "Fixture resource controller",
+    "summary": "Adaptive · Resource monitoring active",
+    "updatedAt": "2026-10-19T10:00:00Z"
+  },
+  "updatedAt": "2026-10-18T19:44:39.127731+00:00"
+}

@@ -6,13 +6,15 @@
 //! Refreshing is single-flight and updates rows in place by job id, so a read that lands while a
 //! row has focus never replaces the row, and a screen reader keeps its place.
 
-use crate::client::{Client, ClientError, parse_status};
+use crate::client::{Client, ClientError, QueueAction, parse_advice, parse_status};
 use crate::desktop::{self, Request};
 use crate::detail::{Detail, Hooks};
-use crate::model::{Job, List, Snapshot, Tone};
+use crate::model::{Advice, Job, List, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
 use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::style;
+use crate::system::copy::controls as controls_copy;
+use crate::system::{AdviceView, HostMeters, System};
 use crate::words::{self, Clock};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -24,14 +26,23 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub enum Source {
     Live(Client),
-    Fixture(Vec<u8>),
+    /// A recorded status, and optionally the recorded advice that goes with it.
+    Fixture(Vec<u8>, Option<Vec<u8>>),
 }
 
 impl Source {
     pub fn read(&self) -> Result<Snapshot, ClientError> {
         match self {
             Source::Live(client) => client.status(),
-            Source::Fixture(bytes) => parse_status(bytes),
+            Source::Fixture(bytes, _) => parse_status(bytes),
+        }
+    }
+
+    /// The queue-length advice: Go's, or the recorded one; a recording without advice has none yet.
+    pub fn read_advice(&self) -> Result<Option<Advice>, ClientError> {
+        match self {
+            Source::Live(client) => client.advice().map(Some),
+            Source::Fixture(_, advice) => advice.as_deref().map(parse_advice).transpose(),
         }
     }
 }
@@ -66,6 +77,23 @@ pub struct RowReport {
     pub shown: bool,
 }
 
+/// The Queue page's notices and controls, as widgets, for the tests.
+#[doc(hidden)]
+pub struct Controls<'a> {
+    pub paused: &'a adw::Banner,
+    pub drain: &'a adw::Banner,
+    pub legacy: &'a gtk::Label,
+    pub drain_button: &'a gtk::MenuButton,
+    pub notes: &'a gtk::Button,
+    pub notes_text: &'a gtk::Label,
+    pub resume_name: String,
+    pub drain_name: String,
+    pub footer: &'a gtk::Label,
+    pub footer_dot: &'a gtk::Box,
+    pub error: &'a adw::Banner,
+    pub unreadable: &'a adw::StatusPage,
+}
+
 /// What an empty list says: a symbol, what is missing and how it fills (the Mac's `EmptyState`).
 struct Empty {
     widget: gtk::Box,
@@ -91,6 +119,32 @@ pub struct Shell {
     summary: gtk::Box,
     word: gtk::Label,
     counts: gtk::Label,
+    /// The scheduler's notes beside the counts: they open System, where they are explained.
+    notes: gtk::Button,
+    notes_text: gtk::Label,
+    drain_button: gtk::MenuButton,
+    drain_menu: gio::Menu,
+    /// The choices the Drain menu was built from, and the window actions made for them.
+    drain_key: RefCell<String>,
+    drain_names: RefCell<Vec<String>>,
+    drain_banner: adw::Banner,
+    /// What a screen reader says for the banners' buttons, which libadwaita gives no accessible name of their own.
+    resume_name: RefCell<String>,
+    drain_name: RefCell<String>,
+    legacy: gtk::Label,
+    meters: HostMeters,
+    footer_dot: gtk::Box,
+    footer_text: gtk::Label,
+    system: Rc<System>,
+    advice: RefCell<Option<Advice>>,
+    advice_error: RefCell<Option<String>>,
+    advice_reading: Cell<bool>,
+    advice_reads: Cell<u32>,
+    resuming: Cell<bool>,
+    /// When the last read arrived: the footer's "Last change".
+    last_change: Cell<Option<f64>>,
+    /// The changes to the queue itself that were sent, for the tests.
+    queue_sent: RefCell<Vec<QueueAction>>,
     groups: Vec<adw::PreferencesGroup>,
     group_counts: Vec<gtk::Label>,
     empties: Vec<Empty>,
@@ -205,10 +259,52 @@ impl Shell {
             .margin_end(12)
             .build();
         let banner = adw::Banner::new("");
+        banner.set_button_label(Some(controls_copy::RESUME[0]));
+        let drain_banner = adw::Banner::new("");
+        let legacy = gtk::Label::builder()
+            .label(controls_copy::LEGACY)
+            .css_classes(["callout", style::tone_class(Tone::Neutral).as_str()])
+            .xalign(0.0)
+            .wrap(true)
+            .visible(false)
+            .build();
         let word = gtk::Label::builder().css_classes(["title-3"]).build();
         let counts = gtk::Label::builder()
             .css_classes([style::tone_class(Tone::Neutral)])
+            .xalign(0.0)
             .build();
+        // The notes the scheduler adds (the floor over the headroom, the swap brake): one button that opens System.
+        let notes_text = gtk::Label::builder()
+            .css_classes(["caption-heading"])
+            .wrap(true)
+            .xalign(0.0)
+            .build();
+        style::set_tone(&notes_text, Tone::Caution);
+        let notes_row = gtk::Box::builder().spacing(4).build();
+        notes_row.append(&notes_text);
+        notes_row.append(
+            &gtk::Image::builder()
+                .icon_name("go-next-symbolic")
+                .pixel_size(12)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .build(),
+        );
+        let notes = gtk::Button::builder()
+            .css_classes(["flat"])
+            .child(&notes_row)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let drain_menu = gio::Menu::new();
+        let drain_button = gtk::MenuButton::builder()
+            .label(controls_copy::DRAIN[0])
+            .menu_model(&drain_menu)
+            .always_show_arrow(true)
+            .tooltip_text(controls_copy::DRAIN[4])
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
+        drain_button.update_property(&[gtk::accessible::Property::Label(controls_copy::DRAIN[3])]);
         let summary = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(12)
@@ -216,16 +312,24 @@ impl Shell {
             .build();
         summary.append(&word);
         summary.append(&counts);
+        // What can be done sits on a row of its own under the status, with the notes that open System: a wrapping flow box
+        // here mis-measured its height on GTK 4.14 and drew the notes over Drain.
+        let actions_row = gtk::Box::builder().spacing(12).build();
+        actions_row.append(&drain_button);
+        actions_row.append(&notes);
+        let meters = HostMeters::new();
         let error_page = adw::StatusPage::builder()
             .icon_name("network-offline-symbolic")
-            .title("Cannot load the queue")
-            .description("Use Refresh to reconnect to agent-heavy.")
+            .title(controls_copy::UNREADABLE[1])
+            .description(controls_copy::UNREADABLE[2])
             .visible(false)
             .build();
         let error_banner = adw::Banner::new("");
-        queue_box.append(&banner);
+        // The Mac's order: what failed to load, then the paused, drain and legacy notices.
         queue_box.append(&error_banner);
-        queue_box.append(&summary);
+        queue_box.append(&banner);
+        queue_box.append(&drain_banner);
+        queue_box.append(&legacy);
         queue_box.append(&error_page);
         let me: Rc<RefCell<std::rc::Weak<Shell>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
         let fold = gtk::Button::builder()
@@ -289,6 +393,7 @@ impl Shell {
             ranks.push(rank);
         }
         let queue_scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(
                 &adw::Clamp::builder()
@@ -306,8 +411,52 @@ impl Shell {
         // the rows' buttons show icons. A breakpoint acts only when the width crosses it, where a tick callback would
         // keep the frame clock running for the app's whole life. The bin's least size is the request, 360 px wide as
         // libadwaita recommends, because a breakpoint bin does not take its child's.
+        // The controls above the lists (the status, the notes, Drain and the host meters) and the footer line below them stay
+        // in place while the lists scroll, as on the Mac; each is as wide as the lists.
+        let controls = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        // Stacked as on the Mac, so the controls fit beside an open inspector: the status, then what can be done, then the meters.
+        controls.append(&summary);
+        controls.append(&actions_row);
+        controls.append(&meters.root);
+        let footer_dot = gtk::Box::builder()
+            .css_classes(["aq-dot"])
+            .valign(gtk::Align::Center)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        let footer_text = gtk::Label::builder()
+            .css_classes(["caption", style::tone_class(Tone::Neutral).as_str()])
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .build();
+        let footer = gtk::Box::builder()
+            .spacing(8)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        footer.append(&footer_dot);
+        footer.append(&footer_text);
+        let clamped =
+            |child: &gtk::Box| adw::Clamp::builder().maximum_size(960).child(child).build();
+        let queue_page = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        queue_page.append(&clamped(&controls));
+        queue_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        queue_page.append(&queue_scroll);
+        queue_page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        queue_page.append(&clamped(&footer));
         let queue_bin = adw::BreakpointBin::builder()
-            .child(&queue_scroll)
+            .child(&queue_page)
             .width_request(MINIMUM_WIDTH)
             .height_request(MINIMUM_HEIGHT)
             .build();
@@ -318,7 +467,19 @@ impl Shell {
         ));
         queue_bin.add_breakpoint(compact.clone());
         stack.add_named(&queue_bin, Some(Page::Queue.title()));
-        for page in Page::all().filter(|page| *page != Page::Queue) {
+        // A mention of the Scheduling page opens it, as on the Mac.
+        let open_scheduling: Rc<dyn Fn()> = Rc::new({
+            let me = me.clone();
+            move || {
+                if let Some(shell) = me.borrow().upgrade() {
+                    shell.show(Page::Scheduling);
+                    shell.split.set_show_content(true);
+                }
+            }
+        });
+        let system = System::new(open_scheduling);
+        stack.add_named(&system.page, Some(Page::System.title()));
+        for page in Page::all().filter(|page| !matches!(page, Page::Queue | Page::System)) {
             stack.add_named(&placeholder(page), Some(page.title()));
         }
         let toasts = adw::ToastOverlay::new();
@@ -448,6 +609,27 @@ impl Shell {
             summary,
             word,
             counts,
+            notes,
+            notes_text,
+            drain_button,
+            drain_menu,
+            drain_key: RefCell::default(),
+            drain_names: RefCell::default(),
+            drain_banner,
+            resume_name: RefCell::default(),
+            drain_name: RefCell::default(),
+            legacy,
+            meters,
+            footer_dot,
+            footer_text,
+            system,
+            advice: RefCell::default(),
+            advice_error: RefCell::default(),
+            advice_reading: Cell::new(false),
+            advice_reads: Cell::new(0),
+            resuming: Cell::new(false),
+            last_change: Cell::new(None),
+            queue_sent: RefCell::default(),
             groups,
             group_counts,
             empties,
@@ -561,6 +743,25 @@ impl Shell {
             });
         }
         let weak = Rc::downgrade(&shell);
+        shell.banner.connect_button_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.queue_action(QueueAction::Resume);
+            }
+        });
+        let weak = Rc::downgrade(&shell);
+        shell.drain_banner.connect_button_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.queue_action(QueueAction::Undrain);
+            }
+        });
+        let weak = Rc::downgrade(&shell);
+        shell.notes.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.show(Page::System);
+                shell.split.set_show_content(true);
+            }
+        });
+        let weak = Rc::downgrade(&shell);
         shell.fold.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.show_all_waiting.set(!shell.show_all_waiting.get());
@@ -618,15 +819,63 @@ impl Shell {
         action.connect_activate(move |_, _| {
             if let Some(shell) = weak.upgrade() {
                 shell.refresh();
+                // The advice is read on request, not with every poll: Refresh is the request.
+                shell.read_advice();
             }
         });
         shell.window.add_action(&action);
         app.set_accels_for_action("win.refresh", &["<Control>r"]);
+        // The Mac's accessibility labels and help for the banner buttons.
+        shell.name_banner_button(
+            &shell.banner,
+            &shell.resume_name,
+            controls_copy::RESUME[2],
+            controls_copy::RESUME[3],
+        );
+        shell.name_banner_button(
+            &shell.drain_banner,
+            &shell.drain_name,
+            controls_copy::UNDRAIN[0],
+            controls_copy::UNDRAIN[3],
+        );
+        shell.update_footer();
+        shell.update_system(None);
         shell
     }
 
-    pub fn show(&self, page: Page) {
+    /// Gives the button inside an `AdwBanner` (which has no API for it) an accessible name and a tooltip, and remembers the name.
+    fn name_banner_button(
+        &self,
+        banner: &adw::Banner,
+        spoken: &RefCell<String>,
+        name: &str,
+        help: &str,
+    ) {
+        fn find(widget: &gtk::Widget) -> Option<gtk::Button> {
+            if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+                return Some(button.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(found) = find(&c) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        if let Some(button) = find(banner.upcast_ref()) {
+            button.update_property(&[gtk::accessible::Property::Label(name)]);
+            button.set_tooltip_text(Some(help));
+        }
+        *spoken.borrow_mut() = name.to_string();
+    }
+
+    pub fn show(self: &Rc<Self>, page: Page) {
         self.stack.set_visible_child_name(page.title());
+        if page == Page::System {
+            self.read_advice();
+        }
         self.content.set_title(page.title());
         if let Some(row) = self.sidebar.row_at_index(index_of(page)) {
             self.sidebar.select_row(Some(&row));
@@ -747,6 +996,12 @@ impl Shell {
             return;
         }
         self.reads.set(self.reads.get() + 1);
+        // With nothing received yet the page says it is connecting, as the Mac's does while it reads.
+        if self.last.borrow().is_none() {
+            self.error_page.set_icon_name(Some("view-refresh-symbolic"));
+            self.error_page.set_title(controls_copy::UNREADABLE[0]);
+            self.error_page.set_visible(true);
+        }
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || source.read()).await;
@@ -820,6 +1075,8 @@ impl Shell {
         set_tone(&self.word, None, queue.tone);
         self.word.set_label(&queue.status_word);
         self.counts.set_label(&queue.active_text);
+        self.last_change.set(Some(now));
+        self.render_controls(&snapshot, now);
         // A row that holds focus and is detached would have GTK move focus after the next frame, from wherever
         // its parent is then, over any grab made earlier. So the window focus is cleared before the detach
         // and given back after the rows are placed: to the same widget if its row moved to another list, to
@@ -1397,20 +1654,361 @@ impl Shell {
         });
     }
 
-    fn render_error(&self, message: &str) {
+    #[doc(hidden)]
+    pub fn render_error(&self, message: &str) {
         if self.last.borrow().is_some() {
             // The rows stay as last received, with their actions off, as on the Mac.
             self.offline.set(true);
             self.error_banner.set_title(&format!(
-                "{message} Showing the last received queue. Actions are disabled."
+                "{}. {message} {}",
+                controls_copy::ERROR[1],
+                controls_copy::ERROR[2]
             ));
             self.error_banner.set_revealed(true);
+            // The notes are the controller's word on a reading that could not be refreshed.
+            self.show_notes(false);
             self.apply_sensitivity();
+            self.update_footer();
             return;
         }
+        // With nothing received yet the read still failed: the footer's dot says so, as on the Mac (`store.error != nil`).
+        self.offline.set(true);
+        self.error_page
+            .set_icon_name(Some("network-offline-symbolic"));
+        self.error_page.set_title(controls_copy::UNREADABLE[1]);
         self.error_page.set_visible(true);
-        self.error_banner.set_title(message);
+        self.error_banner
+            .set_title(&format!("{}. {message}", controls_copy::ERROR[0]));
         self.error_banner.set_revealed(true);
+        self.apply_sensitivity();
+        self.update_footer();
+    }
+
+    /// The controls above the lists and the System page, from one reading: the notes that open System, the drain notices
+    /// and menu, the legacy notice, the host meters, the footer line and the System page itself.
+    fn render_controls(self: &Rc<Self>, snapshot: &Snapshot, now: f64) {
+        let queue = &snapshot.queue;
+        self.banner.set_button_label(Some(if self.resuming.get() {
+            controls_copy::RESUME[1]
+        } else {
+            controls_copy::RESUME[0]
+        }));
+        let notes: Vec<_> = snapshot
+            .scheduler
+            .iter()
+            .flat_map(|scheduler| scheduler.notes.iter())
+            .collect();
+        self.show_notes(!notes.is_empty());
+        let text = notes
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let detail = notes
+            .iter()
+            .map(|note| note.detail.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.notes_text.set_label(&text);
+        self.notes
+            .set_tooltip_text(Some(&words::fill(controls_copy::NOTES[0], &[detail])));
+        self.notes.update_property(&[
+            gtk::accessible::Property::Label(&text),
+            gtk::accessible::Property::Description(controls_copy::NOTES[1]),
+        ]);
+        match queue
+            .actions
+            .as_ref()
+            .filter(|actions| actions.undrain.visible)
+        {
+            Some(actions) => {
+                self.drain_banner.set_title(&words::drain_banner(
+                    queue.drain_until.as_deref(),
+                    queue.drain_error.as_deref(),
+                    &actions.drain.effect,
+                    now,
+                    words::Style::platform(),
+                ));
+                let problem = usize::from(queue.drain_error.is_some());
+                self.drain_banner
+                    .set_button_label(Some(controls_copy::UNDRAIN[problem]));
+                // Stop draining, or Remove drain file: the Mac's accessibility label for each.
+                self.name_banner_button(
+                    &self.drain_banner,
+                    &self.drain_name,
+                    [controls_copy::UNDRAIN[0], controls_copy::UNDRAIN[2]][problem],
+                    controls_copy::UNDRAIN[3],
+                );
+                self.drain_banner.set_revealed(true);
+            }
+            None => self.drain_banner.set_revealed(false),
+        }
+        self.legacy.set_visible(queue.legacy_occupied);
+        self.sync_drain(queue);
+        self.meters.update(Some(snapshot));
+        self.update_footer();
+        self.update_system(Some(snapshot));
+    }
+
+    /// The Drain menu holds Go's choices, each its own window action so that one Go refuses is off; it is rebuilt only when
+    /// they change.
+    fn sync_drain(self: &Rc<Self>, queue: &crate::model::Queue) {
+        let Some(actions) = queue
+            .actions
+            .as_ref()
+            .filter(|actions| actions.drain.visible)
+        else {
+            self.drain_button.set_visible(false);
+            return;
+        };
+        let key = format!(
+            "{}|{}",
+            queue.drain_until.is_some(),
+            actions
+                .drain
+                .choices
+                .iter()
+                .map(|choice| format!("{}:{}:{}", choice.value, choice.label, choice.enabled))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if *self.drain_key.borrow() != key {
+            for name in self.drain_names.borrow().iter() {
+                self.window.remove_action(name);
+            }
+            self.drain_menu.remove_all();
+            let section = gio::Menu::new();
+            let mut names = Vec::new();
+            for choice in &actions.drain.choices {
+                let name = format!("drain-{}", choice.value);
+                let action = gio::SimpleAction::new(&name, None);
+                action.set_enabled(choice.enabled);
+                let (weak, minutes) = (Rc::downgrade(self), choice.value);
+                action.connect_activate(move |_, _| {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.queue_action(QueueAction::Drain(minutes));
+                    }
+                });
+                self.window.add_action(&action);
+                section.append(Some(&choice.label), Some(&format!("win.{name}")));
+                names.push(name);
+            }
+            // Durations count from now, so a new choice replaces the current end time.
+            let heading = if queue.drain_until.is_none() {
+                controls_copy::DRAIN[1]
+            } else {
+                controls_copy::DRAIN[2]
+            };
+            self.drain_menu.append_section(Some(heading), &section);
+            *self.drain_names.borrow_mut() = names;
+            *self.drain_key.borrow_mut() = key;
+        }
+        self.drain_button.set_visible(true);
+        self.drain_button
+            .set_sensitive(!self.offline.get() && actions.drain.enabled);
+    }
+
+    /// The footer line: what the queue is doing about a change, when it last changed, or that it is still connecting; its dot
+    /// is green while reads succeed and orange once one fails.
+    fn update_footer(&self) {
+        style::set_tone(
+            &self.footer_dot,
+            if self.offline.get() {
+                Tone::Caution
+            } else {
+                Tone::Positive
+            },
+        );
+        let text = if self.busy.get() {
+            controls_copy::FOOTER[0].to_string()
+        } else if let Some(at) = self.last_change.get() {
+            let time = gtk::glib::DateTime::from_unix_local(at as i64)
+                .map(|time| words::Style::platform().short_time(&time))
+                .unwrap_or_default();
+            words::fill(controls_copy::FOOTER[1], &[time])
+        } else {
+            controls_copy::FOOTER[2].to_string()
+        };
+        self.footer_text.set_label(&text);
+    }
+
+    /// The notes button shows only while the scheduler has notes.
+    fn show_notes(&self, on: bool) {
+        self.notes.set_visible(on);
+    }
+
+    fn set_busy(&self, busy: bool) {
+        self.busy.set(busy);
+        self.update_footer();
+    }
+
+    /// Shows the System page from a reading (the last one when none is given) and the advice read so far.
+    fn update_system(&self, snapshot: Option<&Snapshot>) {
+        let advice = self.advice.borrow();
+        let error = self.advice_error.borrow();
+        let view = AdviceView {
+            advice: advice.as_ref(),
+            reading: self.advice_reading.get(),
+            error: error.as_deref(),
+        };
+        match snapshot {
+            Some(snapshot) => self.system.update(Some(snapshot), &view),
+            None => self.system.update(self.last.borrow().as_ref(), &view),
+        }
+    }
+
+    /// Reads the queue-length advice off the main thread, one read at a time. The System page shows it; it asks for it when it
+    /// opens and when Refresh is pressed, where the Mac's settings store does.
+    pub fn read_advice(self: &Rc<Self>) {
+        if self.advice_reading.replace(true) {
+            return;
+        }
+        self.advice_reads.set(self.advice_reads.get() + 1);
+        self.update_system(None);
+        let (shell, source) = (Rc::clone(self), self.source.clone());
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(move || source.read_advice()).await;
+            match result {
+                Ok(Ok(advice)) => {
+                    if advice.is_some() {
+                        *shell.advice.borrow_mut() = advice;
+                    }
+                    *shell.advice_error.borrow_mut() = None;
+                }
+                Ok(Err(error)) => *shell.advice_error.borrow_mut() = Some(error.to_string()),
+                Err(_) => {
+                    *shell.advice_error.borrow_mut() =
+                        Some("The advice reader stopped unexpectedly.".into());
+                }
+            }
+            shell.advice_reading.set(false);
+            shell.update_system(None);
+        });
+    }
+
+    /// Resume, Stop draining or a drain for a while: Go's `enabled` is the permission, as for a job's actions.
+    pub fn queue_action(self: &Rc<Self>, action: QueueAction) {
+        let allowed = self
+            .last
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.queue.actions.as_ref())
+            .is_some_and(|actions| match action {
+                QueueAction::Resume => actions.resume.enabled,
+                QueueAction::Undrain => actions.undrain.enabled,
+                QueueAction::Drain(minutes) => {
+                    actions.drain.enabled
+                        && actions
+                            .drain
+                            .choices
+                            .iter()
+                            .any(|choice| choice.value == minutes && choice.enabled)
+                }
+            });
+        if !allowed {
+            return;
+        }
+        if self.busy.get() {
+            self.toast("The queue is still applying the last change.");
+            return;
+        }
+        if self.offline.get() {
+            return;
+        }
+        self.queue_sent.borrow_mut().push(action);
+        if action == QueueAction::Resume {
+            self.resuming.set(true);
+            self.banner.set_button_label(Some(controls_copy::RESUME[1]));
+        }
+        self.set_busy(true);
+        self.sent.set(self.sent.get() + 1);
+        let (shell, source) = (Rc::clone(self), self.source.clone());
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(move || match source {
+                Source::Live(client) => client.queue_action(action),
+                Source::Fixture(..) => Err(ClientError::Unavailable(
+                    "A recorded status cannot change the queue.".into(),
+                )),
+            })
+            .await;
+            match result {
+                Ok(Ok(message)) => shell.toast(&message),
+                Ok(Err(error)) => shell.toast(&error.to_string()),
+                Err(_) => shell.toast("The action stopped unexpectedly."),
+            }
+            shell.resuming.set(false);
+            shell
+                .banner
+                .set_button_label(Some(controls_copy::RESUME[0]));
+            shell.set_busy(false);
+            shell.refresh();
+        });
+    }
+
+    /// The changes to the queue itself that were asked for and sent, for the tests.
+    #[doc(hidden)]
+    pub fn queue_actions_sent(&self) -> Vec<QueueAction> {
+        self.queue_sent.borrow().clone()
+    }
+
+    #[doc(hidden)]
+    pub fn advice_reads(&self) -> u32 {
+        self.advice_reads.get()
+    }
+
+    #[doc(hidden)]
+    pub fn advice_in_flight(&self) -> bool {
+        self.advice_reading.get()
+    }
+
+    /// The Queue page's notices and controls, for the tests: the paused and drain banners, the legacy notice, the Drain
+    /// button, the notes button and the footer's words.
+    #[doc(hidden)]
+    pub fn controls(&self) -> Controls<'_> {
+        Controls {
+            paused: &self.banner,
+            drain: &self.drain_banner,
+            legacy: &self.legacy,
+            drain_button: &self.drain_button,
+            notes: &self.notes,
+            notes_text: &self.notes_text,
+            resume_name: self.resume_name.borrow().clone(),
+            drain_name: self.drain_name.borrow().clone(),
+            footer: &self.footer_text,
+            footer_dot: &self.footer_dot,
+            error: &self.error_banner,
+            unreadable: &self.error_page,
+        }
+    }
+
+    /// The Drain menu as the person sees it: its heading, then its choices.
+    #[doc(hidden)]
+    pub fn drain_menu_words(&self) -> (Option<String>, Vec<String>) {
+        let heading = self
+            .drain_menu
+            .item_attribute_value(0, "label", None)
+            .and_then(|value| value.str().map(str::to_string));
+        let items = self
+            .drain_menu
+            .item_link(0, "section")
+            .map(|section| {
+                (0..section.n_items())
+                    .filter_map(|at| section.item_attribute_value(at, "label", None))
+                    .filter_map(|value| value.str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (heading, items)
+    }
+
+    #[doc(hidden)]
+    pub fn system_page(&self) -> &Rc<System> {
+        &self.system
+    }
+
+    #[doc(hidden)]
+    pub fn host_meters(&self) -> &HostMeters {
+        &self.meters
     }
 
     fn new_row(self: &Rc<Self>, job: &Job, group: usize) -> JobRow {
@@ -1680,6 +2278,13 @@ impl Shell {
 
     fn apply_sensitivity(&self) {
         let allowed = !self.offline.get();
+        // The queue's own controls follow the row buttons: off while the last read failed.
+        self.banner.set_sensitive(allowed);
+        self.drain_banner.set_sensitive(allowed);
+        // Go's own refusal of Drain is applied with each reading (`sync_drain`); only a failed read turns it off here.
+        if !allowed {
+            self.drain_button.set_sensitive(false);
+        }
         for row in self.rows.borrow().values() {
             for entry in &row.actions {
                 entry.button.set_sensitive(allowed && entry.enabled.get());
@@ -1736,13 +2341,13 @@ impl Shell {
     }
 
     fn send(self: &Rc<Self>, command: &'static str, id: i64) {
-        self.busy.set(true);
+        self.set_busy(true);
         self.sent.set(self.sent.get() + 1);
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || match source {
                 Source::Live(client) => client.job_action(command, id),
-                Source::Fixture(_) => Err(ClientError::Unavailable(
+                Source::Fixture(..) => Err(ClientError::Unavailable(
                     "A recorded status cannot change the queue.".into(),
                 )),
             })
@@ -1752,7 +2357,7 @@ impl Shell {
                 Ok(Err(error)) => shell.toast(&error.to_string()),
                 Err(_) => shell.toast("The action stopped unexpectedly."),
             }
-            shell.busy.set(false);
+            shell.set_busy(false);
             shell.refresh();
         });
     }

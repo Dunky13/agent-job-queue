@@ -15,6 +15,9 @@ use serde_json::Value;
 use std::path::Path;
 use std::rc::Rc;
 
+#[path = "gtk/system.rs"]
+mod system;
+
 fn fixture() -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json"))
         .expect("fixture")
@@ -59,6 +62,9 @@ fn rgb(rgba: &gtk::gdk::RGBA) -> String {
 fn main() {
     // Set before GTK starts any thread; libadwaita 1.6 and later read it, 1.5 ignores it.
     unsafe { std::env::set_var("ADW_DEBUG_ACCENT_COLOR", "pink") };
+    // GTK's test accessibility backend keeps what is set on each accessible, which `gtk::test_accessible_has_*` reads: with the
+    // "none" backend the CI script sets for the other binaries nothing is kept, and with the real one it needs a bus.
+    unsafe { std::env::set_var("GTK_A11Y", "test") };
     // The dates in the shared copy are pinned to en-US and UTC.
     unsafe {
         std::env::set_var("AGENT_QUEUE_LOCALE", "en-US");
@@ -135,7 +141,7 @@ fn main() {
         .build();
     app.register(None::<&gtk::gio::Cancellable>)
         .expect("register");
-    let shell = Shell::new(&app, Source::Fixture(fixture()));
+    let shell = Shell::new(&app, Source::Fixture(fixture(), None));
     shell.window.present();
     // The buttons' words or icons follow the window's width; these checks are about the words, so they are fixed.
     shell.pin_compact(Some(false));
@@ -342,7 +348,12 @@ fn main() {
     // 12. The desktop routes the Queue page uses: the clipboard, and opening or showing a file.
     desktop_routes(&shell);
 
-    println!("ok: 12 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    // 13. The System row group: the System page with Go's words, and the Queue page's controls above the lists, its
+    // notices and its footer line.
+    system::system_page(&shell, &app);
+    system::queue_controls(&shell, &app);
+
+    println!("ok: 14 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
@@ -1140,6 +1151,7 @@ fn watch_allocation_warnings() {
         |_, _, message| {
             if message.contains("size_allocate") {
                 WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                WARNED.lock().unwrap().push(message.to_string());
             }
         },
     );
@@ -1149,8 +1161,9 @@ fn watch_allocation_warnings() {
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
         false,
         false,
-        |_, _, _| {
+        |_, _, message| {
             WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            WARNED.lock().unwrap().push(message.to_string());
         },
     );
 }
@@ -1461,7 +1474,8 @@ fn queue_review(shell: &Rc<Shell>) {
     assert_eq!(
         gtk_warning_count(),
         before,
-        "no widget is allocated at a negative width"
+        "no widget is allocated at a negative width: {:?}",
+        WARNED.lock().unwrap()
     );
     // While the overlay is shown, the page behind it takes no focus, with every libadwaita (1.5 and 1.6 do not make it so
     // themselves): not by a grab, and not by Tab. The state is set up here and checked first: the Queue page, job `first`'s
@@ -1830,6 +1844,9 @@ fn queue_review(shell: &Rc<Shell>) {
 }
 
 static WARNINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What GTK and libadwaita said, so a failing count shows the words.
+static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn gtk_warning_count() -> usize {
     WARNINGS.load(std::sync::atomic::Ordering::SeqCst)

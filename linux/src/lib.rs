@@ -15,6 +15,7 @@ pub mod rows;
 pub mod setup;
 pub mod style;
 pub mod supervisor;
+pub mod system;
 pub mod tray;
 pub mod ui;
 pub mod words;

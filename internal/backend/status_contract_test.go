@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Dunky13/agent-job-queue/internal/census"
 	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
@@ -19,6 +20,7 @@ var updateStatusContract = flag.Bool("update", false, "rewrite the contract gold
 const (
 	statusGoldenPath   = "../../native/tests/fixtures/queue.json"
 	statusVariantsPath = "../../native/tests/fixtures/status-variants.json"
+	statusLinuxPath    = "../../native/tests/fixtures/status-linux.json"
 	statusRunningToken = "11111111111111111111111111111111"
 	statusQueuedToken  = "22222222222222222222222222222222"
 	statusSubmittedAt  = "2026-10-18T21:06:21.570177+02:00"
@@ -32,8 +34,10 @@ var (
 // statusScenario is one private daemon state. Consumer scenarios are valid for
 // every consumer and are checked in; the others are Go-only edge states.
 type statusScenario struct {
-	name      string
-	consumer  bool
+	name     string
+	consumer bool
+	// golden is a file of its own, for a state only one consumer reads.
+	golden    string
 	snapshot  Object
 	mode      string
 	resources Object
@@ -73,6 +77,39 @@ func statusResources(mode string, jobs, leases Object) Object {
 	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "overHeadroom": "memory", "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 1288490188, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
 }
 
+// linuxHogsFixture is what the controller publishes on a Linux host short of memory: a process table run through the Linux
+// table, so the golden proves the names, categories and suggestions the table gives.
+func linuxHogsFixture() []any {
+	var processes []census.AppProcess
+	apps := map[int]string{}
+	pid := 100
+	// spread adds count processes of one program that together use rss bytes and cpu percent.
+	spread := func(command, unit string, count int, rss int64, cpu float64) {
+		for i := 0; i < count; i++ {
+			share := rss / int64(count)
+			if i == count-1 {
+				share = rss - share*int64(count-1)
+			}
+			processes = append(processes, census.AppProcess{PID: pid, PPID: 1, UID: 501, RSSBytes: share, CPUPercent: cpu / float64(count), Command: command, Name: command[strings.LastIndexByte(command, '/')+1:]})
+			apps[pid] = unit
+			pid++
+		}
+	}
+	spread("/usr/bin/dockerd", "", 5, 4*GiB, 125)
+	spread("/usr/lib/firefox/firefox", "firefox", 12, 5*GiB/2, 40)
+	spread("/usr/bin/rhythmbox", "rhythmbox", 1, 2*GiB, 0)
+	hogs := groupHogs(processes, builtinAgentPatterns(), nil, float64(16*GiB), 501, linuxProbe(processes, apps))
+	encoded, err := json.Marshal(hogs)
+	if err != nil {
+		panic(err)
+	}
+	var out []any
+	if err := json.Unmarshal(encoded, &out); err != nil {
+		panic(err)
+	}
+	return out
+}
+
 func statusScenarios() []statusScenario {
 	running := Object{"Running": Object{"start": "2026-10-18T21:07:00.000001+02:00"}}
 	queued := Object{"Queued": Object{}}
@@ -90,7 +127,19 @@ func statusScenarios() []statusScenario {
 		Object{"category": "containers", "cpuCores": 1.25, "memoryBytes": 4294967296, "name": "Docker", "processes": 5, "suggestion": hogCategories[0].suggestion},
 		Object{"category": "other", "cpuCores": 0, "memoryBytes": 2147483648, "name": "Music", "processes": 1},
 	}
+	// The same machine as a Linux host sees it: the platform's words, its hog table and a kernel's name for the machine.
+	linux := statusResources("adaptive", current["jobs"].(Object), Object{})
+	linux["brake"] = Object{"engaged": true, "reason": platformWords("linux", "Paused extra jobs: the Mac is swapping")}
+	obj(linux["host"])["availableMemoryBytes"] = 1288490188
+	obj(linux["host"])["machine"] = "x86_64"
+	linux["hogs"] = linuxHogsFixture()
 	return []statusScenario{
+		{name: "linux", golden: statusLinuxPath, mode: "adaptive", resources: linux, snapshot: Object{"groups": statusGroup("Running"), "lanes": lanes, "plugins": plugins, "tasks": Object{
+			"1": statusCommand(statusRunningToken, running, 0),
+			"2": statusCommand(statusQueuedToken, queued, 0),
+			"3": statusCommand("", failed, 0),
+			"4": held,
+		}}},
 		{name: "current", consumer: true, mode: "adaptive", resources: current, snapshot: Object{"groups": statusGroup("Running"), "lanes": lanes, "plugins": plugins, "tasks": Object{
 			"1": statusCommand(statusRunningToken, running, 0),
 			"2": statusCommand(statusQueuedToken, queued, 0),
@@ -282,6 +331,8 @@ func TestStatusContractGolden(t *testing.T) {
 	for _, scenario := range statusScenarios() {
 		body := renderStatusScenario(t, scenario)
 		switch {
+		case scenario.golden != "":
+			files[scenario.golden] = statusGoldenBytes(t, body)
 		case scenario.name == "current":
 			files[statusGoldenPath] = statusGoldenBytes(t, body)
 		case scenario.consumer:
