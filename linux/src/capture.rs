@@ -27,8 +27,13 @@ pub fn when_ready(
     let attempts = Cell::new(0_u32);
     let window = shell.window.clone();
     window.add_tick_callback(move |window, _| {
-        // The System page reads the advice too: a capture of it waits for the reading.
-        if shell.snapshot_ref().is_none() || shell.advice_in_flight() {
+        // The System, Scheduling and General pages read the advice, the headroom and the login item too: a capture of them waits
+        // for the readings.
+        if shell.snapshot_ref().is_none()
+            || shell.advice_in_flight()
+            || shell.settings_in_flight()
+            || shell.login_in_flight()
+        {
             return glib::ControlFlow::Continue;
         }
         if let Some((width, _)) = size {

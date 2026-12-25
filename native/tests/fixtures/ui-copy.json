@@ -141,5 +141,29 @@
     "error": ["Queue unavailable", "Connection interrupted", "Showing the last received queue. Actions are disabled."],
     "footer": ["Updating queue…", "Last change {}", "Connecting…"],
     "unreadable": ["Connecting to queue", "Cannot load the queue", "Use Refresh to reconnect to agent-heavy."]
+  },
+  "schedulingPage": {
+    "parallel": ["Parallel jobs", "Always allowed to run", "Limit", "That many jobs may always run, whatever the Mac has free. Lowering it lets active jobs finish."],
+    "mode": ["Mode", "Whether extra jobs may start", "Scheduling", "Fixed runs the limit. Adaptive also starts extra jobs it expects to fit in the spare memory and CPU. Running jobs are never stopped automatically."],
+    "headroom": ["Headroom", "Kept free when Adaptive adds jobs", "Memory", "CPU"],
+    "headroomCaption": "Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. {}",
+    "reading": "Reading the headroom…",
+    "unreadable": "The headroom could not be read. Use Refresh to try again.",
+    "headroomName": "{} headroom",
+    "headroomValue": "{} percent",
+    "readFailed": ["Could not read the headroom. {}", "Could not read the queue advice. {}"],
+    "saveFailed": "Could not save the headroom. {}",
+    "pickers": ["Parallel", "Scheduling", "Parallel job limit", "How many jobs run at a time{}. Lowering the limit lets active jobs finish.", "Fixed runs your parallel limit. Adaptive also starts jobs it knows will fit the spare memory and CPU. Running jobs are never stopped automatically.", "{}. {}"],
+    "limitRange": ", {} to {}"
+  },
+  "loginPage": {
+    "title": "Login",
+    "switch": "Open Agent Queue at login",
+    "enabled": "Agent Queue opens when you log in.",
+    "notRegistered": "Agent Queue does not open at login. Setup and updates leave it off.",
+    "notFound": "This copy of Agent Queue cannot be a login item. Open the installed app to change it.",
+    "reading": "Reading the login item…",
+    "caption": "Agent Queue starts its queue, resource scheduler and phone access while it runs, so jobs wait until it opens.",
+    "changeFailed": "Could not change the login item. {}"
   }
 }

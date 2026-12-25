@@ -79,6 +79,16 @@ pub enum SchedulingMode {
     Fixed,
 }
 
+impl SchedulingMode {
+    /// The value Go's scheduling choices and `agent-heavy scheduling` carry.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Adaptive => "adaptive",
+            Self::Fixed => "fixed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
@@ -532,6 +542,29 @@ pub struct AdviceSignals {
     pub queue_kills: i64,
     pub queue_pressure_share: f64,
     pub wait_seconds: f64,
+}
+
+/// What `agent-heavy settings get` prints: the headroom kept free when Adaptive adds jobs, and the whole percents Go accepts for
+/// it with the sentences that name and refuse them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    #[serde(rename = "headroom.cpu")]
+    pub headroom_cpu: i64,
+    #[serde(rename = "headroom.memory")]
+    pub headroom_memory: i64,
+    #[serde(rename = "headroomRange")]
+    pub range: HeadroomRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HeadroomRange {
+    pub cpu_error: String,
+    pub max: i64,
+    pub memory_error: String,
+    pub min: i64,
+    pub text: String,
 }
 
 /// What an action command prints with `--json`.

@@ -22,3 +22,11 @@ pub fn notice(previous: Option<&Snapshot>, next: &Snapshot) -> Option<Notice> {
         body: format!("{} · {}", next.queue.status_word, next.queue.active_text),
     })
 }
+
+/// The one notification a login launch with no tray host sends: nothing else shows that the app runs (ADR 0016).
+pub fn background_started() -> Notice {
+    Notice {
+        title: "Agent Queue".into(),
+        body: "Agent Queue is running in the background. Open it from your apps to see the queue or quit.".into(),
+    }
+}

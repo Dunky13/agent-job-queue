@@ -69,6 +69,7 @@ fn window_with(app: &adw::Application, status: &Value, advice: Option<&Value>) -
         Source::Fixture(
             status.to_string().into_bytes(),
             advice.map(|a| a.to_string().into_bytes()),
+            None,
         ),
     );
     shell.window.present();
@@ -161,7 +162,7 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
     settle_reads(shell);
 
     // Before any reading the page says the queue cannot be read, as the Mac does without a snapshot.
-    let early = Shell::new(app, Source::Fixture(fixture(), None));
+    let early = Shell::new(app, Source::Fixture(fixture(), None, None));
     // A widget in a window that was never presented is not visible, whatever its own flag says.
     early.window.present();
     early.show(Page::System);
@@ -547,8 +548,9 @@ pub fn system_page(shell: &Rc<Shell>, app: &adw::Application) {
     assert!(
         texts
             .iter()
-            .any(|t| t
-                .starts_with("The queue answered with a response this app does not understand")),
+            .any(|t| t.starts_with(
+                "Could not read the queue advice. The queue answered with a response this app does not understand"
+            )),
         "{texts:?}"
     );
     assert_shows(&texts, &[&text_of(&advice["none"])], "a failed advice read");
@@ -693,7 +695,7 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
     );
     settle_reads(shell);
     assert!(shell.controls().footer.label().starts_with("Last change "));
-    let before = Shell::new(app, Source::Fixture(fixture(), None));
+    let before = Shell::new(app, Source::Fixture(fixture(), None, None));
     before.window.present();
     assert_eq!(
         before.controls().footer.label(),
@@ -736,7 +738,7 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
     // The page for a queue that cannot be read: connecting while the first read runs, "Cannot load the queue" once it failed,
     // in the Mac's words; a read that worked takes it away.
     let unreadable = &controls["unreadable"];
-    let cold = Shell::new(app, Source::Fixture(fixture(), None));
+    let cold = Shell::new(app, Source::Fixture(fixture(), None, None));
     cold.window.present();
     cold.refresh();
     assert!(cold.controls().unreadable.is_visible());
@@ -747,7 +749,7 @@ pub fn queue_controls(shell: &Rc<Shell>, app: &adw::Application) {
         "a read that worked takes the page away"
     );
     cold.window.destroy();
-    let failed = Shell::new(app, Source::Fixture(fixture(), None));
+    let failed = Shell::new(app, Source::Fixture(fixture(), None, None));
     failed.window.present();
     failed.render_error("The queue did not respond within 8 seconds.");
     assert!(failed.controls().unreadable.is_visible());

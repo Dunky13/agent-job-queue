@@ -59,7 +59,7 @@ cd "$root/internal/backend"
 xvfb dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
 
-# Parity evidence (WP10): the Queue page and a job's detail, and the System page, light and dark, from the Mac's capture fixture shifted to
+# Parity evidence (WP10): the Queue page and a job's detail, the System, Scheduling and General pages, light and dark, from the Mac's capture fixture shifted to
 # now. The wide size (the inspector beside the page) is the layout the Mac shows; the narrow one is the Linux overlay.
 # Only when a destination is named; CI uploads the PNGs.
 if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
@@ -87,6 +87,15 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture system-narrow 500x700 "$appearance" --fixture "$linux_status" --advice "$advice" --page System
     capture queue-controls-wide 1400x800 "$appearance" --fixture "$linux_status"
     capture queue-controls-narrow 500x700 "$appearance" --fixture "$linux_status"
+  done
+  # The Scheduling row group (WP10): Settings > Scheduling with Go's headroom and range, and Settings > General with the login
+  # item on (a recorded one: the capture never touches the real autostart file), light and dark, wide and narrow.
+  settings=$root/native/tests/fixtures/learning-settings.json
+  for appearance in light dark; do
+    capture scheduling-wide 1400x800 "$appearance" --fixture "$linux_status" --settings "$settings" --page Scheduling
+    capture scheduling-narrow 500x700 "$appearance" --fixture "$linux_status" --settings "$settings" --page Scheduling
+    capture general-wide 1400x800 "$appearance" --fixture "$linux_status" --login on --page General
+    capture general-narrow 500x700 "$appearance" --fixture "$linux_status" --login on --page General
   done
   # The bundled icons drawn by themselves: a theme that has none of the names leaves only the app's own (the other icons show
   # as missing here, which is the point of the capture).

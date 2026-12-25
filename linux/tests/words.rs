@@ -416,3 +416,95 @@ fn the_numbers_of_the_system_page_are_spelled_as_the_macs() {
     );
     assert_eq!(words::over_headroom_notice(template, None), template);
 }
+
+/// The Scheduling page's and the Queue pickers' words are the shared copy's, and the Mac's own sentences are in this
+/// platform's words (the file's `schedulingPage`; `TestQueueCopyIsTheMacsWords` checks each against the Mac's source).
+#[test]
+fn the_scheduling_copy_is_the_shared_copy() {
+    use agent_queue::scheduling::copy as shown;
+    let page = &copy()["schedulingPage"];
+    let string = |value: &Value| value.as_str().unwrap().to_string();
+    let list =
+        |key: &str| -> Vec<String> { page[key].as_array().unwrap().iter().map(string).collect() };
+    for (have, key) in [
+        (shown::PARALLEL.to_vec(), "parallel"),
+        (shown::MODE.to_vec(), "mode"),
+        (shown::HEADROOM.to_vec(), "headroom"),
+        (shown::READ_FAILED.to_vec(), "readFailed"),
+        (shown::PICKERS.to_vec(), "pickers"),
+    ] {
+        assert_eq!(
+            have.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            list(key),
+            "{key}"
+        );
+    }
+    for (have, key) in [
+        (shown::HEADROOM_CAPTION, "headroomCaption"),
+        (shown::READING, "reading"),
+        (shown::UNREADABLE, "unreadable"),
+        (shown::HEADROOM_NAME, "headroomName"),
+        (shown::HEADROOM_VALUE, "headroomValue"),
+        (shown::SAVE_FAILED, "saveFailed"),
+        (shown::LIMIT_RANGE, "limitRange"),
+    ] {
+        assert_eq!(have, page[key].as_str().unwrap(), "{key}");
+    }
+    // The Mac's sentence about the machine says "the computer" here, and no Mac word is left anywhere on the page.
+    assert_eq!(
+        words::platform(shown::PARALLEL[3]),
+        "That many jobs may always run, whatever the computer has free. Lowering it lets active jobs finish."
+    );
+    for text in shown::PARALLEL
+        .iter()
+        .chain(&shown::MODE)
+        .chain(&shown::PICKERS)
+    {
+        assert!(!words::platform(text).contains("Mac"), "{text}");
+    }
+    // The old flat list the Windows tests read says the same words.
+    let system: Vec<String> = copy()["system"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(string)
+        .collect();
+    for text in shown::PARALLEL
+        .iter()
+        .chain(&shown::MODE)
+        .chain(&shown::HEADROOM)
+    {
+        assert!(system.iter().any(|s| s == text), "{text}");
+    }
+}
+
+/// The Login group's words are the shared copy's, and the Linux-only sentences about an entry another tool changed say no
+/// word the Mac's source has.
+#[test]
+fn the_login_copy_is_the_shared_copy() {
+    use agent_queue::general::copy as shown;
+    let page = &copy()["loginPage"];
+    for (have, key) in [
+        (shown::TITLE, "title"),
+        (shown::SWITCH, "switch"),
+        (shown::ENABLED, "enabled"),
+        (shown::NOT_REGISTERED, "notRegistered"),
+        (shown::NOT_FOUND, "notFound"),
+        (shown::READING, "reading"),
+        (shown::CAPTION, "caption"),
+        (shown::CHANGE_FAILED, "changeFailed"),
+    ] {
+        assert_eq!(have, page[key].as_str().unwrap(), "{key}");
+    }
+    for text in [
+        shown::TURNED_OFF,
+        shown::BROKEN,
+        shown::NO_PROGRAM,
+        shown::UNREADABLE,
+    ] {
+        assert!(
+            !text.contains("Mac") && !text.contains('\u{2014}'),
+            "{text}"
+        );
+    }
+}

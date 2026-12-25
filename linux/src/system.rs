@@ -117,7 +117,7 @@ pub struct AdviceView<'a> {
     pub error: Option<&'a str>,
 }
 
-fn label(classes: &[&str]) -> gtk::Label {
+pub(crate) fn label(classes: &[&str]) -> gtk::Label {
     gtk::Label::builder()
         .css_classes(classes.to_vec())
         .xalign(0.0)
@@ -126,7 +126,7 @@ fn label(classes: &[&str]) -> gtk::Label {
 }
 
 /// A small secondary line (the Mac's caption in its secondary color).
-fn caption() -> gtk::Label {
+pub(crate) fn caption() -> gtk::Label {
     label(&["caption", "numeric", &style::tone_class(Tone::Neutral)])
 }
 
@@ -145,16 +145,20 @@ fn link(text: &str) -> gtk::Button {
 }
 
 /// A sentence in a tone with its icon and, optionally, a link under it that leads to where it can be acted on.
-struct Notice {
-    root: gtk::Box,
-    text: gtk::Label,
+pub(crate) struct Notice {
+    pub(crate) root: gtk::Box,
+    pub(crate) text: gtk::Label,
     link: Option<gtk::Button>,
 }
 
 impl Notice {
-    fn new(tone: Tone, link_text: Option<&str>) -> Self {
+    pub(crate) fn new(tone: Tone, link_text: Option<&str>) -> Self {
+        Self::with_icon("dialog-warning-symbolic", tone, link_text)
+    }
+
+    pub(crate) fn with_icon(icon_name: &str, tone: Tone, link_text: Option<&str>) -> Self {
         let icon = gtk::Image::builder()
-            .icon_name("dialog-warning-symbolic")
+            .icon_name(icon_name)
             .valign(gtk::Align::Start)
             .css_classes([style::tone_class(tone).as_str()])
             .accessible_role(gtk::AccessibleRole::Presentation)
@@ -178,7 +182,7 @@ impl Notice {
         Self { root, text, link }
     }
 
-    fn show(&self, text: Option<&str>) {
+    pub(crate) fn show(&self, text: Option<&str>) {
         self.root.set_visible(text.is_some());
         if let Some(text) = text {
             self.text.set_label(text);

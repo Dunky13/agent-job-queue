@@ -15,6 +15,8 @@ use serde_json::Value;
 use std::path::Path;
 use std::rc::Rc;
 
+#[path = "gtk/scheduling.rs"]
+mod scheduling;
 #[path = "gtk/system.rs"]
 mod system;
 
@@ -141,7 +143,7 @@ fn main() {
         .build();
     app.register(None::<&gtk::gio::Cancellable>)
         .expect("register");
-    let shell = Shell::new(&app, Source::Fixture(fixture(), None));
+    let shell = Shell::new(&app, Source::Fixture(fixture(), None, None));
     shell.window.present();
     // The buttons' words or icons follow the window's width; these checks are about the words, so they are fixed.
     shell.pin_compact(Some(false));
@@ -353,7 +355,12 @@ fn main() {
     system::system_page(&shell, &app);
     system::queue_controls(&shell, &app);
 
-    println!("ok: 14 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    // 15. The Scheduling row group: Settings > Scheduling and the Queue page's pickers with the advice hint; 16. Settings >
+    // General, the login item.
+    scheduling::scheduling_page(&app);
+    scheduling::general_page(&app);
+
+    println!("ok: 16 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,

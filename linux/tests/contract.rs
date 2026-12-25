@@ -2,7 +2,7 @@
 //! test with (`native/tests/fixtures`, which Go's `TestStatusContractGolden` pins to the real
 //! output). A field Go adds or drops must break this test, not render half a queue.
 
-use agent_queue::client::parse_status;
+use agent_queue::client::{parse_settings, parse_status};
 use agent_queue::model::{List, Tone};
 use serde_json::Value;
 use std::path::Path;
@@ -151,4 +151,45 @@ fn the_linux_status_parses_and_names_no_mac() {
         scheduler.pressure.as_ref().map(|p| p.word.as_str()),
         Some("Pressure high")
     );
+}
+
+/// The headroom Go prints (`learning-settings.json`, written by Go's `TestLearningContractGolden`): the values, the range and
+/// the sentences that name and refuse it come from Go, and a field Go adds, drops or turns around is an error.
+#[test]
+fn the_settings_fixture_parses_with_gos_range_and_sentences() {
+    let value = fixture("learning-settings.json");
+    let settings = parse_settings(value.to_string().as_bytes()).expect("learning-settings.json");
+    assert_eq!((settings.headroom_memory, settings.headroom_cpu), (10, 10));
+    assert_eq!(
+        (
+            settings.range.min,
+            settings.range.max,
+            settings.range.text.as_str()
+        ),
+        (5, 50, "From 5 to 50 percent.")
+    );
+    assert_eq!(
+        settings.range.memory_error,
+        "Memory headroom is a whole percent from 5 to 50."
+    );
+    assert_eq!(
+        settings.range.cpu_error,
+        "CPU headroom is a whole percent from 5 to 50."
+    );
+    let broken = |edit: &dyn Fn(&mut Value)| {
+        let mut value = value.clone();
+        edit(&mut value);
+        parse_settings(value.to_string().as_bytes())
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(broken(&|v| v["extra"] = Value::Null).contains("extra"));
+    assert!(
+        broken(&|v| {
+            v.as_object_mut().unwrap().remove("headroom.cpu");
+        })
+        .contains("headroom.cpu")
+    );
+    assert!(broken(&|v| v["headroomRange"]["min"] = Value::from(60)).contains("backwards"));
+    assert!(broken(&|v| v["headroom.memory"] = Value::from("ten")).contains("invalid type"));
 }
