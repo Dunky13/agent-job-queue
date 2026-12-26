@@ -1,11 +1,16 @@
 //! The StatusNotifierItem tray through ksni (ADR 0013, D2). The icon is the mark in the state Go
 //! reports (`queue.mark`), and the menu carries the panel's summary: counts, the top jobs,
 //! **Open window**, Settings…, the quit explanation and **Quit**. With no tray host, which is stock
-//! GNOME, `spawn` fails and the app runs in background mode with notifications instead.
+//! GNOME, the app runs in background mode with notifications instead. The host is followed, not asked once
+//! (ADR 0016): a login launch can start before the desktop's watcher is on the bus, so the tray is built to
+//! wait for it (`spawn`), and each change of the host is told on `host` (`true` when one is there).
 
 use crate::model::{List, Mark, Snapshot};
+use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
-use ksni::{Category, Status, Tray};
+use ksni::{Category, OfflineReason, Status, Tray};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What the tray asks of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,13 +58,40 @@ impl Summary {
 }
 
 pub struct AgentTray {
-    pub events: async_channel::Sender<Event>,
+    events: async_channel::Sender<Event>,
     pub summary: Summary,
     /// Where the symbolic mark icons are, for a desktop that has no installed copy.
-    pub icon_dir: String,
+    icon_dir: String,
+    /// Told each time the desktop's StatusNotifierWatcher appears (`true`) or goes away (`false`).
+    host: async_channel::Sender<bool>,
+    /// The watcher is away right now (it was not there at the start, or it left).
+    down: Arc<AtomicBool>,
+}
+
+/// Starts the tray service and says whether the host was there at the start. The watcher missing then is not a failure: at
+/// login the app can come up before the desktop does, so the service waits for the watcher and tells `host` when it arrives,
+/// as it does when it leaves.
+pub fn spawn(tray: AgentTray) -> Result<(ksni::blocking::Handle<AgentTray>, bool), ksni::Error> {
+    let down = tray.down.clone();
+    let handle = tray.assume_sni_available(true).spawn()?;
+    Ok((handle, !down.load(Ordering::Acquire)))
 }
 
 impl AgentTray {
+    pub fn new(
+        events: async_channel::Sender<Event>,
+        icon_dir: String,
+        host: async_channel::Sender<bool>,
+    ) -> Self {
+        Self {
+            events,
+            summary: Summary::default(),
+            icon_dir,
+            host,
+            down: Arc::default(),
+        }
+    }
+
     fn send(&self, event: Event) {
         // The window loop ends only with the app, so a closed channel has nothing left to tell.
         let _ = self.events.send_blocking(event);
@@ -98,6 +130,18 @@ impl Tray for AgentTray {
 
     fn icon_theme_path(&self) -> String {
         self.icon_dir.clone()
+    }
+
+    fn watcher_online(&self) {
+        self.down.store(false, Ordering::Release);
+        let _ = self.host.send_blocking(true);
+    }
+
+    fn watcher_offline(&self, _reason: OfflineReason) -> bool {
+        self.down.store(true, Ordering::Release);
+        let _ = self.host.send_blocking(false);
+        // Keep the service: the watcher may come back (a restarted shell, a late login).
+        true
     }
 
     /// Primary click opens the window.

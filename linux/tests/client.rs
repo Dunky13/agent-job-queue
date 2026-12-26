@@ -1,6 +1,6 @@
 //! The CLI client against a stand-in `agent-heavy`: argv, deadlines, bounds and failures.
 
-use agent_queue::client::{Client, ClientError, Command};
+use agent_queue::client::{Client, ClientError, Command, Headroom, QueueAction};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -22,6 +22,30 @@ const SCRIPTS: &[(&str, &str)] = &[
     (
         "action",
         "[ \"$*\" = \"cancel 7 --json\" ] || exit 9\necho '{\"message\":\"Job #7 cancelled.\"}'",
+    ),
+    (
+        "limit",
+        "[ \"$*\" = \"limit 3 --json\" ] || exit 9\necho '{\"message\":\"Parallel job limit changed to 3.\"}'",
+    ),
+    (
+        "scheduling",
+        "[ \"$*\" = \"scheduling adaptive --json\" ] || exit 9\necho '{\"message\":\"Scheduling changed to Adaptive.\"}'",
+    ),
+    (
+        "settings",
+        concat!(
+            "[ \"$*\" = \"settings get\" ] || exit 9\ncat '",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../native/tests/fixtures/learning-settings.json'"
+        ),
+    ),
+    (
+        "headroom",
+        "[ \"$*\" = \"settings set headroom.cpu 25 --json\" ] || exit 9\necho '{\"message\":\"CPU headroom saved. The next admission decision uses it.\"}'",
+    ),
+    (
+        "refused",
+        "echo 'cpu must be a whole percent from 5 to 50' >&2\nexit 1",
     ),
     ("fail", "echo 'queue is closed' >&2\nexit 3"),
     (
@@ -140,6 +164,42 @@ fn the_build_on_disk_is_a_positive_number() {
 fn a_missing_controller_says_so() {
     match client("/nonexistent/agent-heavy").status() {
         Err(ClientError::Unavailable(_)) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_limit_and_the_mode_are_the_macs_commands() {
+    assert_eq!(
+        controller("limit")
+            .queue_action(&QueueAction::Limit(3))
+            .unwrap(),
+        "Parallel job limit changed to 3."
+    );
+    assert_eq!(
+        controller("scheduling")
+            .queue_action(&QueueAction::Scheduling("adaptive".into()))
+            .unwrap(),
+        "Scheduling changed to Adaptive."
+    );
+}
+
+#[test]
+fn the_headroom_is_read_and_saved_through_settings() {
+    let settings = controller("settings").settings().unwrap();
+    assert_eq!((settings.headroom_memory, settings.headroom_cpu), (10, 10));
+    assert_eq!((settings.range.min, settings.range.max), (5, 50));
+    assert_eq!(
+        controller("headroom")
+            .set_headroom(Headroom::Cpu, 25)
+            .unwrap(),
+        "CPU headroom saved. The next admission decision uses it."
+    );
+    // What Go refuses is shown in Go's words, not a guess.
+    match controller("refused").set_headroom(Headroom::Cpu, 99) {
+        Err(ClientError::Failed(text)) => {
+            assert_eq!(text, "cpu must be a whole percent from 5 to 50")
+        }
         other => panic!("{other:?}"),
     }
 }

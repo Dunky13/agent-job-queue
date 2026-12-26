@@ -2,16 +2,19 @@
 //! Shells render and Go decides (ADR 0014): every word, tone, mark and action state comes from
 //! `agent-heavy status --json`.
 
+pub mod autostart;
 pub mod buildinfo;
 pub mod capture;
 pub mod client;
 pub mod desktop;
 pub mod detail;
+pub mod general;
 pub mod icons;
 pub mod model;
 pub mod notify;
 pub mod pages;
 pub mod rows;
+pub mod scheduling;
 pub mod setup;
 pub mod style;
 pub mod supervisor;
