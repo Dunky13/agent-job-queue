@@ -162,7 +162,7 @@ pub fn install(
     let shortcuts = gio::SimpleAction::new("shortcuts", None);
     shortcuts.connect_activate(move |_, _| {
         // One window: asking again raises it.
-        if let Some(window) = open.borrow().upgrade() {
+        if let Some(window) = open.borrow().upgrade().filter(|w| w.is_visible()) {
             window.present();
             return;
         }
