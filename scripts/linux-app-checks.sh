@@ -109,6 +109,10 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
       capture "general-$login-wide" 1400x800 "$appearance" --fixture "$linux_status" --login "$login" --page General
     done
   done
+  # The keyboard shortcuts window (WP10): the commands with their keys, light and dark. It is the window itself, not the main one.
+  for appearance in light dark; do
+    capture shortcuts 1400x800 "$appearance" --fixture "$linux_status" --debug-shortcuts
+  done
   # The bundled icons drawn by themselves: a theme that has none of the names leaves only the app's own (the other icons show
   # as missing here, which is the point of the capture).
   capture bundled-icons 1400x800 light --icon-theme agent-queue-without-icons

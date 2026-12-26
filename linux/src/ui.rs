@@ -304,9 +304,7 @@ impl Shell {
         }
         let sidebar_bar = adw::HeaderBar::new();
         // The only visible Quit in background mode, where there is no tray.
-        let menu = gtk::gio::Menu::new();
-        menu.append(Some("Settings…"), Some("app.settings"));
-        menu.append(Some("Quit"), Some("app.quit"));
+        let menu = crate::commands::primary_menu();
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -1001,7 +999,6 @@ impl Shell {
                 }
             }
         });
-        app.set_accels_for_action("win.refresh", &["<Control>r"]);
         // The Mac's accessibility labels and help for the banner buttons.
         shell.name_banner_button(
             &shell.banner,

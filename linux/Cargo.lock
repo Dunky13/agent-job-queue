@@ -9,6 +9,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "futures-lite",
+ "gio",
  "gtk4",
  "ksni",
  "libadwaita",
