@@ -699,11 +699,12 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "agents-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents
   Invoke-Case "agents-registry-error-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agentsError) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agentsError
   Invoke-Case "agents-narrow-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents, '--window-width', '700') $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents
+  # (Start-Process joins its arguments with spaces, so a sentence is passed in quotes.)
   # The first read fails with Go's sentence, as it does on every Windows machine until Go's Windows agents command exists (the sentence is the stub's, as it prints it).
-  Invoke-Case "agents-unavailable-$theme" @('--theme', $theme, '--page', 'agents', '--agents-unavailable', $goStub) $false $false '' $false $false 'agents-unavailable' $windowsShifted $windowsNow 4 0 @{} $goStub
+  Invoke-Case "agents-unavailable-$theme" @('--theme', $theme, '--page', 'agents', '--agents-unavailable', "`"$goStub`"") $false $false '' $false $false 'agents-unavailable' $windowsShifted $windowsNow 4 0 @{} $goStub
   Invoke-Case "agents-refused-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents, '--prove-agents') $false $false '' $false $false 'agents' $windowsShifted $windowsNow 4 0
   Invoke-Case "agents-input-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents, '--agents-journal', '--agents-hold') $false $false '' $false $false 'agents-input' $windowsShifted $windowsNow 4 0 @{} $agents
-  Invoke-Case "agents-input-refused-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents, '--agents-journal', '--agents-refuse', 'The controller refused the change.') $false $false '' $false $false 'agents-input-refused' $windowsShifted $windowsNow 4 0 @{} $agents
+  Invoke-Case "agents-input-refused-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents, '--agents-journal', '--agents-refuse', '"The controller refused the change."') $false $false '' $false $false 'agents-input-refused' $windowsShifted $windowsNow 4 0 @{} $agents
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
