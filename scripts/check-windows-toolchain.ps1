@@ -14,7 +14,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $expectedInno = '6.7.1'
-$expectedWinget = '1.11.'
+# winget is not in the image readme and is not fixed by the image: windows-2025-vs2026 20261213.340.1 has been seen with v1.11.510
+# (30 runs) and v1.30.320 (1 run), so both stay accepted until the fleet settles (docs/handoffs/ci-winget-pin-1.30.md).
+# Adding a version is a reviewed change, as the .DESCRIPTION says.
+$expectedWinget = @('1.11.', '1.30.')
 
 if (-not $SkipInno) {
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
@@ -37,7 +40,7 @@ if (-not $SkipWinget) {
   $winget = (Get-Command winget -ErrorAction SilentlyContinue)
   if (-not $winget) { throw 'winget is missing from the runner image.' }
   $version = (& $winget.Source --version).Trim()
-  if (-not $version.StartsWith("v$expectedWinget")) { throw "Expected winget v$expectedWinget*, found $version." }
+  if (-not ($expectedWinget | Where-Object { $version.StartsWith("v$_") })) { throw "Expected winget v$($expectedWinget -join '* or v')*, found $version." }
   Write-Host "winget $version"
 }
 
