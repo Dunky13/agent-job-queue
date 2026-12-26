@@ -37,17 +37,17 @@ public sealed class AgentsTests : IDisposable
     public void TheAgentsCopyIsTheSharedCopy()
     {
         var page = Page();
-        Assert.Equal(page.GetProperty("title").GetString(), AgentsWords.Title);
-        Assert.Equal(page.GetProperty("account").GetString(), AgentsWords.MacAccount);
-        Assert.Equal(page.GetProperty("checking").GetString(), AgentsWords.Checking);
-        Assert.Equal(page.GetProperty("updating").GetString(), AgentsWords.Updating);
+        Assert.Equal(AgentsWords.Title, page.GetProperty("title").GetString());
+        Assert.Equal(AgentsWords.MacAccount, page.GetProperty("account").GetString());
+        Assert.Equal(AgentsWords.Checking, page.GetProperty("checking").GetString());
+        Assert.Equal(AgentsWords.Updating, page.GetProperty("updating").GetString());
         Assert.Equal(page.GetProperty("state").EnumerateArray().Select(s => s.GetString()), [AgentsWords.Installed, AgentsWords.NotInstalled]);
-        Assert.Equal(page.GetProperty("pathUnavailable").GetString(), AgentsWords.PathUnavailable);
-        Assert.Equal(page.GetProperty("caption").GetString(), AgentsWords.Caption);
-        Assert.Equal(page.GetProperty("saved").GetString(), AgentsWords.Saved);
-        Assert.Equal(page.GetProperty("retry").GetString(), AgentsWords.Retry);
+        Assert.Equal(AgentsWords.PathUnavailable, page.GetProperty("pathUnavailable").GetString());
+        Assert.Equal(AgentsWords.Caption, page.GetProperty("caption").GetString());
+        Assert.Equal(AgentsWords.Saved, page.GetProperty("saved").GetString());
+        Assert.Equal(AgentsWords.Retry, page.GetProperty("retry").GetString());
         Assert.Equal(page.GetProperty("other").EnumerateArray().Select(s => s.GetString()), [AgentsWords.OtherTitle, AgentsWords.MacOther, AgentsWords.Disclosure]);
-        Assert.Equal(page.GetProperty("unexpected").GetString(), AgentIntegration.Unexpected);
+        Assert.Equal(AgentIntegration.Unexpected, page.GetProperty("unexpected").GetString());
         // The Mac's sentence names the registry file the shell replaces; it must still be in the sentence.
         Assert.Contains(AgentsWords.MacRegistry, AgentsWords.MacOther, StringComparison.Ordinal);
     }
@@ -183,6 +183,8 @@ public sealed class AgentsTests : IDisposable
         await Assert.ThrowsAsync<ContractException>(() => client.AgentsAsync(QueueCommand.AgentsStatus));
     }
 
+    private static readonly string[] Ids = ["codex", "claude", "gemini"];
+
     private static AgentsSession Opened()
     {
         var session = new AgentsSession();
@@ -195,7 +197,7 @@ public sealed class AgentsTests : IDisposable
     public void ASwitchShowsWhatIsInstalledAndTheRequestWhileGoWorks()
     {
         var session = Opened();
-        Assert.Equal([true, false, false], new[] { "codex", "claude", "gemini" }.Select(session.Shown));
+        Assert.Equal([true, false, false], Ids.Select(session.Shown));
         Assert.Equal(AgentsAsk.Send, session.Ask("gemini", true));
         Assert.Equal(AgentsBusy.Changing, session.Busy);
         Assert.True(session.Shown("gemini"));
