@@ -193,36 +193,52 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
     let mut shown: Vec<gtk::ShortcutsShortcut> = Vec::new();
     find(window.upcast_ref(), &mut shown);
     let listed: Vec<_> = COMMANDS.iter().filter(|c| !c.accels.is_empty()).collect();
-    assert_eq!(
-        shown.len(),
-        listed.len(),
-        "every command with keys, and no other"
-    );
+    // GTK keeps a second copy of each row for the window's search, so a title can be found twice: every title found is a
+    // command with keys, and every command with keys is found.
+    let mut titles: Vec<String> = shown
+        .iter()
+        .filter_map(|row| row.title().map(|t| t.to_string()))
+        .collect();
+    titles.sort();
+    titles.dedup();
+    let mut wanted: Vec<String> = listed.iter().map(|c| c.title.to_string()).collect();
+    wanted.sort();
+    assert_eq!(titles, wanted, "every command with keys, and no other");
     for command in listed {
-        let row = shown
+        let rows: Vec<_> = shown
             .iter()
-            .find(|row| row.title().as_deref() == Some(command.title))
-            .unwrap_or_else(|| panic!("the window lacks {}", command.title));
-        assert_eq!(
-            row.accelerator().as_deref(),
-            Some(command.accels.join(" ").as_str())
-        );
+            .filter(|row| row.title().as_deref() == Some(command.title))
+            .collect();
+        for row in &rows {
+            assert_eq!(
+                row.accelerator().as_deref(),
+                Some(command.accels.join(" ").as_str())
+            );
+        }
         assert!(
-            gtk::test_accessible_has_property(
+            rows.iter().any(|row| gtk::test_accessible_has_property(
                 row.upcast_ref::<gtk::Accessible>(),
                 gtk::AccessibleProperty::Label
-            ),
+            )),
             "{} has no accessible name",
             command.title
         );
     }
     let mut groups: Vec<gtk::ShortcutsGroup> = Vec::new();
     find(window.upcast_ref(), &mut groups);
+    let mut group_titles: Vec<String> = groups
+        .iter()
+        .map(|g| g.title().map(|t| t.to_string()).unwrap_or_default())
+        .collect();
+    let mut first_seen: Vec<String> = Vec::new();
+    for title in group_titles {
+        if !first_seen.contains(&title) {
+            first_seen.push(title);
+        }
+    }
+    let group_titles = first_seen;
     assert_eq!(
-        groups
-            .iter()
-            .map(|g| g.title().map(|t| t.to_string()).unwrap_or_default())
-            .collect::<Vec<_>>(),
+        group_titles,
         [
             commands::window_copy::GENERAL,
             commands::window_copy::JOB_DETAIL
