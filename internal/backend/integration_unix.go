@@ -220,7 +220,13 @@ func IntegrationSnapshot() Object {
 		registryPath, _ := integrationRegistryPath()
 		rows = append(rows, Object{"id": integrationRegistryErrorID, "name": "Runner registry", "path": registryPath, "configured": false, "error": registryErr.Error()})
 	}
-	return Object{"runners": rows, "instruction": IntegrationInstruction()}
+	// registry is where the user lists another harness, as Go resolves it (the XDG configuration directory on Linux), so a
+	// shell words "list it in ..." with the file this build reads, not a path it guessed.
+	var registry any
+	if path, err := integrationRegistryPath(); err == nil {
+		registry = path
+	}
+	return Object{"runners": rows, "instruction": IntegrationInstruction(), "registry": registry}
 }
 
 func integrationSameFile(parent *os.File, path string, data []byte, before *integrationIdentity) error {
