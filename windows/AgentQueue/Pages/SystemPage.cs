@@ -69,7 +69,7 @@ internal sealed class SystemPage : UserControl
     {
         this.monitor = monitor;
         this.openScheduling = openScheduling;
-        refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh");
+        refresh = Ui.Refresh("Refresh");
         refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
 
         var empty = Ui.Row(Ui.Space(3));
