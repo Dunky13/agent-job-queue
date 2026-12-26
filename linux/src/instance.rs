@@ -10,6 +10,7 @@ use crate::autostart::BACKGROUND;
 use crate::pages::Page;
 use crate::ui::{Shell, Source};
 use adw::prelude::*;
+use gtk::glib;
 use std::rc::Rc;
 
 /// The Mac's `--setup`: show the setup window.
@@ -56,9 +57,6 @@ pub struct Options {
     pub open_window: bool,
     /// Prints one line to standard output for each request the running app serves, so a test sees what reached it.
     pub log_requests: bool,
-    /// The launcher's startup id (`XDG_ACTIVATION_TOKEN` or `DESKTOP_STARTUP_ID`), which a launch adds to its own arguments: GTK
-    /// removes both from the environment once it starts, so the environment cannot carry it to the running app.
-    pub activation: Option<String>,
     /// Opens the keyboard shortcuts window (for its capture).
     pub shortcuts: bool,
 }
@@ -102,7 +100,6 @@ impl Options {
                 ("--settings", Some(value)) => options.settings = Some(value),
                 ("--login", Some(value)) => options.login = Some(value),
                 ("--typed-headroom", Some(value)) => options.typed = Some(value),
-                ("--activation", Some(value)) => options.activation = Some(value),
                 ("--page", Some(value)) => {
                     options.page = Some(Page::all().find(|page| page.title() == value).ok_or_else(
                         || {
@@ -185,13 +182,17 @@ impl Options {
     }
 }
 
-/// The launcher's startup id: an activation token (Wayland) or a startup-notification id (X11). A second launch's own GTK
-/// forwards it in the platform data only from GTK 4.18, and removes both variables from the environment when it starts, so
-/// the launch reads them first and adds the id to its own arguments (`Options::activation`).
-pub fn activation_of(getenv: impl Fn(&str) -> Option<String>) -> Option<String> {
-    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+/// The launcher's startup id from a forwarded launch's platform data: the activation token (Wayland) or the startup-notification
+/// id (X11), under the keys `GtkApplication` writes (`add_platform_data`, gtk/gtkapplication.c in 4.14 and later). A library
+/// constructor in GDK reads `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID` and unsets both before `main` runs, so the
+/// environment holds neither; GTK 4.18 and later write the id from that copy, and 4.14 and 4.16 only from an open display
+/// (`main.rs` opens one in a launch that finds the app running).
+pub fn activation_of(platform_data: Option<&glib::Variant>) -> Option<String> {
+    let data = glib::VariantDict::new(platform_data);
+    ["activation-token", "desktop-startup-id"]
         .into_iter()
-        .find_map(|name| getenv(name).filter(|value| !value.is_empty()))
+        .find_map(|key| data.lookup::<String>(key).ok().flatten())
+        .filter(|id| !id.is_empty())
 }
 
 /// What a request did, in the words the request log prints. `activation` is the launcher's startup id: the window takes it
@@ -282,7 +283,6 @@ mod tests {
             &["--setup"],
             &["--open-window"],
             &["--page", "System"],
-            &["--activation", "token"],
         ] {
             assert!(!parse(args).unwrap().has_test_options(), "{args:?}");
         }
@@ -308,28 +308,31 @@ mod tests {
 
     #[test]
     fn the_launchers_startup_id_is_the_token_first() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.to_string())
+        let data = |pairs: &[(&str, &str)]| {
+            let dict = glib::VariantDict::new(None);
+            for (key, value) in pairs {
+                dict.insert(*key, *value);
             }
+            dict.end()
         };
-        assert_eq!(activation_of(env(&[])), None);
+        assert_eq!(activation_of(None), None);
+        assert_eq!(activation_of(Some(&data(&[]))), None);
         assert_eq!(
-            activation_of(env(&[("DESKTOP_STARTUP_ID", "x11-id")])).as_deref(),
+            activation_of(Some(&data(&[("desktop-startup-id", "x11-id")]))).as_deref(),
             Some("x11-id")
         );
         assert_eq!(
-            activation_of(env(&[
-                ("DESKTOP_STARTUP_ID", "x11-id"),
-                ("XDG_ACTIVATION_TOKEN", "token")
-            ]))
+            activation_of(Some(&data(&[
+                ("desktop-startup-id", "x11-id"),
+                ("activation-token", "token")
+            ])))
             .as_deref(),
             Some("token")
         );
-        assert_eq!(activation_of(env(&[("XDG_ACTIVATION_TOKEN", "")])), None);
+        assert_eq!(
+            activation_of(Some(&data(&[("activation-token", "")]))),
+            None
+        );
     }
 
     #[test]

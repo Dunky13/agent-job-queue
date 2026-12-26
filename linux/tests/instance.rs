@@ -305,7 +305,7 @@ fn the_launchers_startup_id_and_the_macs_open_window_reach_the_running_app() {
     assert_eq!(app.next("its own login launch"), "request: background");
 
     // The id a launcher hands a second launch (an activation token on Wayland, a startup-notification id on X11) reaches the
-    // running app with the launch's arguments, whatever GTK version forwards the platform data.
+    // running app in the platform data GTK forwards (GTK 4.14 and 4.16 only with a display open in the launch).
     let (status, errors) = launch_with(&bus, &[], &[("XDG_ACTIVATION_TOKEN", "test-token")]);
     assert!(status.success(), "{status:?}: {errors}");
     assert_eq!(

@@ -81,11 +81,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // The launcher's startup id goes with the arguments (see `Options::activation`); it is read before GTK starts and removes it.
-    let mut launch_arguments: Vec<String> = std::env::args().collect();
-    if let Some(id) = instance::activation_of(|name| std::env::var(name).ok()) {
-        launch_arguments.extend(["--activation".to_string(), id]);
-    }
     // The app runs once per user, and that is the session bus's doing: without a bus a second app would start a second set of
     // helpers, so it does not start at all.
     if let Err(error) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
@@ -404,7 +399,7 @@ fn main() -> ExitCode {
                     &shell,
                     launch.request(),
                     launch.shows_window(),
-                    launch.activation.as_deref(),
+                    instance::activation_of(command_line.platform_data().as_ref()).as_deref(),
                 ),
             );
             glib::ExitCode::SUCCESS
@@ -425,12 +420,12 @@ fn main() -> ExitCode {
         if !options.shows_window() {
             return ExitCode::SUCCESS;
         }
-        // GTK before 4.18 puts the launcher's startup id into the forwarded platform data only through a display (the running
-        // app also reads it from the environment this line carries). With no display there is nothing to open.
+        // GTK 4.14 and 4.16 put the launcher's startup id into the forwarded platform data only through an open display (4.18
+        // and later write it without one; `instance::activation_of`). With no display there is nothing to open.
         let _ = gtk::init();
     }
-    let arguments = &launch_arguments;
-    let status = app.run_with_args(arguments);
+    let arguments: Vec<String> = std::env::args().collect();
+    let status = app.run_with_args(&arguments);
     if let Some(tray) = ctx.tray.borrow().as_ref() {
         let _ = tray.send(TrayCommand::Shutdown);
     }
