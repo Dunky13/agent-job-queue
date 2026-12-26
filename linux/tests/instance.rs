@@ -131,17 +131,87 @@ impl Drop for Running {
     }
 }
 
-/// A later launch: runs to its end and returns its status and what it printed on standard error.
-fn launch(bus: &Bus, args: &[&str]) -> (std::process::ExitStatus, String) {
-    let output = command(&bus.address, &bus.dir, args)
+/// Runs a launch to its end and returns its status and what it printed on standard error. A launch that never ends (a
+/// regression that leaves the app running, or a forward nobody answers) is killed and fails saying what was awaited: the wait
+/// is on the process's own end, with the watchdog only for the failing case.
+fn finish(mut command: Command, awaiting: &str) -> (std::process::ExitStatus, String) {
+    let child = command
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .expect("the launch runs");
-    (
-        output.status,
-        String::from_utf8_lossy(&output.stderr).into_owned(),
+    let pid = child.id();
+    let (send, ended) = channel();
+    std::thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    match ended.recv_timeout(WATCHDOG) {
+        Ok(output) => {
+            let output = output.expect("the launch can be waited for");
+            (
+                output.status,
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        }
+        Err(_) => {
+            // SAFETY: the process was started above and its wait is still pending, so the pid is still its own.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            panic!("the launch never ended: {awaiting}")
+        }
+    }
+}
+
+fn launch(bus: &Bus, args: &[&str]) -> (std::process::ExitStatus, String) {
+    launch_with(bus, args, &[])
+}
+
+fn launch_with(
+    bus: &Bus,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (std::process::ExitStatus, String) {
+    let mut launch = command(&bus.address, &bus.dir, args);
+    launch.envs(env.iter().copied());
+    finish(launch, &format!("agent-queue {}", args.join(" ")))
+}
+
+/// What the running app answers to a command line sent straight to it over D-Bus, as a launch that skipped its own checks
+/// would: `org.gtk.Application.CommandLine` with these arguments (the first is the program's name). Returns the exit status.
+fn forward(bus: &Bus, args: &[&str]) -> i32 {
+    use gtk::gio;
+    use gtk::glib;
+    let connection = gio::DBusConnection::for_address_sync(
+        &bus.address,
+        gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+            | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+        None,
+        gio::Cancellable::NONE,
     )
+    .expect("the test joins the private bus");
+    let arguments: Vec<Vec<u8>> = args
+        .iter()
+        .map(|a| a.bytes().chain(Some(0)).collect())
+        .collect();
+    let reply = connection
+        .call_sync(
+            Some("io.went.AgentQueue"),
+            "/io/went/AgentQueue",
+            "org.gtk.Application",
+            "CommandLine",
+            Some(&glib::Variant::tuple_from_iter([
+                glib::variant::ObjectPath::try_from("/io/went/AgentQueue/CommandLine/1")
+                    .unwrap()
+                    .to_variant(),
+                arguments.to_variant(),
+                glib::VariantDict::new(None).end(),
+            ])),
+            None,
+            gio::DBusCallFlags::NONE,
+            WATCHDOG.as_millis() as i32,
+            gio::Cancellable::NONE,
+        )
+        .expect("the running app answers a command line");
+    reply.child_value(0).get::<i32>().expect("an exit status")
 }
 
 #[test]
@@ -218,13 +288,81 @@ fn without_a_session_bus_the_app_says_so_and_does_not_start() {
     std::fs::create_dir_all(&dir).unwrap();
     let missing = format!("unix:path={}", dir.join("no-bus").display());
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json");
-    let output = command(&missing, &dir, &["--fixture", fixture.to_str().unwrap()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("the app runs");
-    let errors = String::from_utf8_lossy(&output.stderr);
+    let (status, errors) = finish(
+        command(&missing, &dir, &["--fixture", fixture.to_str().unwrap()]),
+        "the app started without a session bus",
+    );
     std::fs::remove_dir_all(&dir).ok();
-    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert_eq!(status.code(), Some(1), "{errors}");
     assert!(errors.contains("no session bus"), "{errors}");
+}
+
+#[test]
+fn the_launchers_startup_id_and_the_macs_open_window_reach_the_running_app() {
+    let _one = serial();
+    let bus = Bus::start("startup-id");
+    let mut app = Running::start(&bus, &["--background"]);
+    assert_eq!(app.next("its own login launch"), "request: background");
+
+    // The id a launcher hands a second launch (an activation token on Wayland, a startup-notification id on X11) is read by the
+    // running app from the launch's environment, whatever GTK version forwards the platform data.
+    let (status, errors) = launch_with(&bus, &[], &[("XDG_ACTIVATION_TOKEN", "test-token")]);
+    assert!(status.success(), "{status:?}: {errors}");
+    assert_eq!(
+        app.next("a launch with a token"),
+        "request: present (activation test-token)"
+    );
+    let (status, errors) = launch_with(&bus, &[], &[("DESKTOP_STARTUP_ID", "test-x11-id")]);
+    assert!(status.success(), "{status:?}: {errors}");
+    assert_eq!(
+        app.next("a launch with a startup id"),
+        "request: present (activation test-x11-id)"
+    );
+    // The Mac's `--open-window` shows the window even from a login launch.
+    let (status, errors) = launch(&bus, &["--background", "--open-window"]);
+    assert!(status.success(), "{status:?}: {errors}");
+    assert_eq!(app.next("--open-window"), "request: present");
+}
+
+#[test]
+fn a_running_app_is_never_configured_by_a_launch() {
+    let _one = serial();
+    let bus = Bus::start("test-options");
+    let mut app = Running::start(&bus, &[]);
+    assert_eq!(app.next("its own launch"), "request: present");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../native/tests/fixtures/queue.json");
+    let picture = bus.dir.join("never-written.png");
+
+    // The launching side refuses first, in words, and nothing is forwarded.
+    let (status, errors) = launch(
+        &bus,
+        &[
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--screenshot",
+            picture.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(status.code(), Some(2), "{errors}");
+    assert!(errors.contains("already running"), "{errors}");
+    assert!(!picture.exists());
+
+    // And the running app refuses the same line when it is sent to it directly, whoever sent it.
+    let status = forward(
+        &bus,
+        &[
+            "agent-queue",
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--screenshot",
+            picture.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(status, 2);
+    assert!(!picture.exists(), "a forwarded line writes no file");
+    assert_eq!(forward(&bus, &["agent-queue", "--page", "Nowhere"]), 2);
+
+    // Neither reached the window: the next request is the next thing the app serves.
+    assert_eq!(forward(&bus, &["agent-queue", "--page", "System"]), 0);
+    assert_eq!(app.next("a forwarded page"), "request: page System");
 }

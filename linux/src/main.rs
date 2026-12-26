@@ -3,7 +3,6 @@ use agent_queue::buildinfo;
 use agent_queue::commands;
 use agent_queue::instance::{self, Options, Request};
 use agent_queue::notify;
-use agent_queue::pages::Page;
 use agent_queue::supervisor::{self, Handle as Supervisor, Settings, Update};
 use agent_queue::tray::{self, AgentTray, Event, Summary};
 use agent_queue::ui::{Shell, Source};
@@ -35,6 +34,14 @@ struct App {
 }
 
 impl App {
+    /// The window, unless the app is quitting: a request that arrives while the helpers stop must not show it again.
+    fn shell(&self) -> Option<Rc<Shell>> {
+        if self.quitting.get() {
+            return None;
+        }
+        self.shell.borrow().clone()
+    }
+
     /// Pushes the current summary to the tray, which renders it as its menu.
     fn publish(&self) {
         if let Some(tray) = self.tray.borrow().as_ref() {
@@ -131,7 +138,7 @@ fn main() -> ExitCode {
             let (shell_ctx, quit_ctx, quit_app) = (ctx.clone(), ctx.clone(), app.clone());
             commands::install(
                 app,
-                move || shell_ctx.shell.borrow().clone(),
+                move || shell_ctx.shell(),
                 move || quit_ctx.quit(&quit_app),
             );
 
@@ -259,7 +266,7 @@ fn main() -> ExitCode {
         // with notifications.
         let (ctx, app_handle, options) = (ctx.clone(), app.clone(), options.clone());
         glib::spawn_future_local(async move {
-            let mut notice = notify::BackgroundNotice::new(options.background);
+            let mut notice = notify::BackgroundNotice::new(!options.shows_window());
             while let Ok(up) = tray_ready_inbox.recv().await {
                 ctx.tray_state
                     .set(if up { TrayState::Up } else { TrayState::Absent });
@@ -323,13 +330,12 @@ fn main() -> ExitCode {
             while let Ok(event) = inbox.recv().await {
                 match event {
                     Event::OpenWindow | Event::Settings => {
-                        let shell = ctx.shell.borrow().clone();
-                        if let Some(shell) = shell {
+                        if let Some(shell) = ctx.shell() {
                             let request = match event {
-                                Event::Settings => Request::Page(Page::General),
+                                Event::Settings => Request::Settings,
                                 _ => Request::Present,
                             };
-                            instance::serve(&shell, request, true);
+                            instance::serve(&shell, request, true, None);
                         }
                     }
                     Event::Retry => {
@@ -351,9 +357,8 @@ fn main() -> ExitCode {
         // The launcher, a notification or the desktop reaching the running app with no command line: show the window.
         let (ctx, log) = (ctx.clone(), options.log_requests);
         app.connect_activate(move |_| {
-            let shell = ctx.shell.borrow().clone();
-            if let Some(shell) = shell {
-                told(log, &instance::serve(&shell, Request::Present, true));
+            if let Some(shell) = ctx.shell() {
+                told(log, &instance::serve(&shell, Request::Present, true, None));
             }
         });
     }
@@ -367,29 +372,60 @@ fn main() -> ExitCode {
                 .into_iter()
                 .skip(1)
                 .map(|argument| argument.to_string_lossy().into_owned());
+            // What this app refuses is told to the launch that asked (its terminal), not to this app's own stderr.
+            let refuse = |status: u8, text: &str| {
+                command_line.printerr_literal(&format!("agent-queue: {text}\n"));
+                glib::ExitCode::from(status)
+            };
             let launch = match Options::parse(arguments) {
                 Ok(launch) => launch,
-                Err(error) => {
-                    // A launch is checked where it is made, so this is a different version of the app talking to this one.
-                    eprintln!("agent-queue: refused a launch: {error}");
-                    return glib::ExitCode::from(2);
-                }
+                // A launch is checked where it is made, so this is a different version of the app talking to this one.
+                Err(error) => return refuse(2, &format!("refused a launch: {error}")),
             };
-            let shell = ctx.shell.borrow().clone();
-            if let Some(shell) = shell {
-                told(
-                    log,
-                    &instance::serve(&shell, launch.request(), launch.shows_window()),
-                );
+            // A forwarded line never configures this running app: a fixture, a capture or a test hook belongs to a process
+            // of its own.
+            if command_line.is_remote() && launch.has_test_options() {
+                return refuse(2, REMOTE_TEST_OPTIONS);
             }
+            let Some(shell) = ctx.shell() else {
+                return refuse(
+                    1,
+                    "Agent Queue is quitting. Start it again once it has stopped.",
+                );
+            };
+            let activation = instance::activation_of(|name| {
+                command_line.getenv(name).map(|value| value.to_string())
+            });
+            told(
+                log,
+                &instance::serve(
+                    &shell,
+                    launch.request(),
+                    launch.shows_window(),
+                    activation.as_deref(),
+                ),
+            );
             glib::ExitCode::SUCCESS
         });
     }
-    // A login launch while the app already runs has nothing to show: it ends without waking the window. (Any other launch
-    // reaches the running app, which serves its request.) Registered here, after the handlers above are connected:
-    // registering is what starts the primary instance and emits its `startup`.
-    if !options.shows_window() && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
-        return ExitCode::SUCCESS;
+    // Registered here, after the handlers above are connected: registering is what starts the primary instance and emits its
+    // `startup`. A launch that finds the app already running (a remote) is checked before anything is forwarded.
+    if let Err(error) = app.register(gio::Cancellable::NONE) {
+        eprintln!("agent-queue: {error}");
+        return ExitCode::FAILURE;
+    }
+    if app.is_remote() {
+        if options.has_test_options() {
+            eprintln!("agent-queue: {REMOTE_TEST_OPTIONS}");
+            return ExitCode::from(2);
+        }
+        // A login launch while the app already runs has nothing to show: it ends without waking the window.
+        if !options.shows_window() {
+            return ExitCode::SUCCESS;
+        }
+        // GTK before 4.18 puts the launcher's startup id into the forwarded platform data only through a display (the running
+        // app also reads it from the environment this line carries). With no display there is nothing to open.
+        let _ = gtk::init();
     }
     let arguments: Vec<String> = std::env::args().collect();
     let status = app.run_with_args(&arguments);
@@ -398,6 +434,8 @@ fn main() -> ExitCode {
     }
     status.into()
 }
+
+const REMOTE_TEST_OPTIONS: &str = "Agent Queue is already running in this session, so this launch cannot carry --fixture, --screenshot or the other test options. Run them under their own session bus (dbus-run-session).";
 
 /// The request log (`--debug-requests`): what the running app did, one line each, for a test to read.
 fn told(log: bool, what: &str) {

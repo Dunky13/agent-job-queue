@@ -29,9 +29,12 @@ pub mod copy {
     pub const DONE: &str = "Done";
 }
 
-/// The shortcuts window's own words: the Mac has no such window, so these are GNOME's.
+/// The shortcuts window's own words: the Mac has no such window, so these are GNOME's. The menu item is "Keyboard Shortcuts"
+/// (the HIG's name); `GtkShortcutsWindow` draws its own header, "Shortcuts", whatever its title property says, so the window's
+/// title is that word and the test reads what the header shows.
 pub mod window_copy {
     pub const TITLE: &str = "Keyboard Shortcuts";
+    pub const WINDOW_TITLE: &str = "Shortcuts";
     pub const GENERAL: &str = "General";
     pub const JOB_DETAIL: &str = "Job detail";
 }
@@ -148,13 +151,13 @@ pub fn install(
         let shell = shell.clone();
         action.connect_activate(move |_, _| {
             if let Some(shell) = shell() {
-                serve(&shell, request, true);
+                serve(&shell, request, true, None);
             }
         });
         app.add_action(&action);
     };
     request("open-window", Request::Present);
-    request("settings", Request::Page(Page::General));
+    request("settings", Request::Settings);
     request("about", Request::Page(Page::Updates));
 
     let open: RefCell<glib::WeakRef<gtk::ShortcutsWindow>> = RefCell::new(glib::WeakRef::new());
@@ -205,12 +208,12 @@ pub fn spoken(accels: &[&str]) -> String {
 pub fn shortcuts_window(app: &adw::Application) -> gtk::ShortcutsWindow {
     let window = gtk::ShortcutsWindow::builder()
         .application(app)
-        .title(window_copy::TITLE)
+        .title(window_copy::WINDOW_TITLE)
         .modal(true)
         .build();
     let section = gtk::ShortcutsSection::builder()
         .section_name("shortcuts")
-        .title(window_copy::TITLE)
+        .title(window_copy::WINDOW_TITLE)
         .build();
     for group in [Group::General, Group::JobDetail] {
         let shown = gtk::ShortcutsGroup::builder().title(group.title()).build();

@@ -25,10 +25,15 @@ pub enum Request {
     /// `--setup`: show the setup window. The setup window is its own parity row; until it lands the request shows the main
     /// window, where the startup failure and its Retry already are.
     Setup,
+    /// Settings… (Ctrl+Comma, the tray): the Settings page the window is on, else General, as the Mac's `show(.settings)` does.
+    Settings,
 }
 
-/// A launch's options. `--fixture`, `--screenshot` and the options after them are for the captures and the tests; a normal
-/// launch has `--background`, `--setup` or `--page` and nothing else.
+/// A launch's options. A normal launch has `--background`, `--setup`, `--open-window` or `--page`, and those are the only ones a
+/// second launch may forward. The rest are hidden options for the captures and the tests (they are not in `USAGE`): they
+/// configure the process that starts the app, so a launch that reaches an app already running is refused when it carries any
+/// (`has_test_options`), and a forwarded line that carries one is refused by the running app. A forwarded command line can
+/// therefore never make the running app read a fixture or write a file.
 #[derive(Debug, Default)]
 pub struct Options {
     pub fixture: Option<String>,
@@ -47,13 +52,15 @@ pub struct Options {
     /// A login launch (the autostart entry, `autostart.rs`) starts with no window: the tray, or a notification, says it runs.
     pub background: bool,
     pub setup: bool,
+    /// The Mac's `--open-window`: always show the window, even for a login launch.
+    pub open_window: bool,
     /// Prints one line to standard output for each request the running app serves, so a test sees what reached it.
     pub log_requests: bool,
     /// Opens the keyboard shortcuts window (for its capture).
     pub shortcuts: bool,
 }
 
-pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+pub const USAGE: &str = "Options: --background (no window at start), --setup (asks for the setup window; until it exists, the main window), --open-window (show the window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
 
 impl Options {
     /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
@@ -69,6 +76,10 @@ impl Options {
                 }
                 SETUP => {
                     options.setup = true;
+                    continue;
+                }
+                "--open-window" => {
+                    options.open_window = true;
                     continue;
                 }
                 "--debug-requests" => {
@@ -130,7 +141,25 @@ impl Options {
     /// Whether the launch wants anything shown. A login launch (`--background`) that asks for nothing else does not: it starts
     /// the app with no window, and a login launch while the app already runs has nothing to add (so it is not even forwarded).
     pub fn shows_window(&self) -> bool {
-        !(self.background && self.request() == Request::Present)
+        self.open_window || !(self.background && self.request() == Request::Present)
+    }
+
+    /// Whether the launch carries an option that only configures a new process (a fixture, a capture, a test hook).
+    pub fn has_test_options(&self) -> bool {
+        self.fixture.is_some()
+            || self.advice.is_some()
+            || self.settings.is_some()
+            || self.login.is_some()
+            || self.typed.is_some()
+            || self.appearance.is_some()
+            || self.screenshot.is_some()
+            || self.select.is_some()
+            || self.size.is_some()
+            || self.icon_theme.is_some()
+            || self.hide_page
+            || self.probe
+            || self.log_requests
+            || self.shortcuts
     }
 
     /// The status to read: a recording with `--fixture`, else the `agent-heavy` beside the app. Only the running app needs it,
@@ -152,19 +181,49 @@ impl Options {
     }
 }
 
-/// What a request did, in the words the request log prints.
-pub fn serve(shell: &Rc<Shell>, request: Request, shows_window: bool) -> String {
+/// The launcher's startup id: an activation token (Wayland) or a startup-notification id (X11). A second launch's own GTK
+/// forwards it in the platform data only from GTK 4.18, so the running app also reads it from the launch's environment, which
+/// `GApplication` forwards with the command line.
+pub fn activation_of(getenv: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        .into_iter()
+        .find_map(|name| getenv(name).filter(|value| !value.is_empty()))
+}
+
+/// What a request did, in the words the request log prints. `activation` is the launcher's startup id: the window takes it
+/// before it is presented, so the desktop lets it come forward and ends the launch's busy cursor.
+pub fn serve(
+    shell: &Rc<Shell>,
+    request: Request,
+    shows_window: bool,
+    activation: Option<&str>,
+) -> String {
     if !shows_window {
         return "background".into();
     }
-    let said = match request {
+    let mut said = match request {
         Request::Present => "present".to_string(),
         Request::Page(page) => {
             shell.show(page);
             format!("page {}", page.title())
         }
         Request::Setup => "setup".to_string(),
+        Request::Settings => {
+            let current = shell.current_page();
+            let page = Page::SETTINGS
+                .into_iter()
+                .find(|page| page.title() == current)
+                .unwrap_or(Page::General);
+            if page.title() != current {
+                shell.show(page);
+            }
+            format!("settings {}", page.title())
+        }
     };
+    if let Some(id) = activation {
+        shell.window.set_startup_id(id);
+        said = format!("{said} (activation {id})");
+    }
     shell.window.present();
     said
 }
@@ -195,6 +254,77 @@ mod tests {
                 .unwrap()
                 .shows_window()
         );
+    }
+
+    #[test]
+    fn the_macs_open_window_always_shows_the_window() {
+        assert!(parse(&["--open-window"]).unwrap().shows_window());
+        assert!(
+            parse(&["--background", "--open-window"])
+                .unwrap()
+                .shows_window()
+        );
+        assert_eq!(
+            parse(&["--open-window"]).unwrap().request(),
+            Request::Present
+        );
+    }
+
+    #[test]
+    fn only_a_normal_launch_may_be_forwarded() {
+        for args in [
+            &[][..],
+            &["--background"],
+            &["--setup"],
+            &["--open-window"],
+            &["--page", "System"],
+        ] {
+            assert!(!parse(args).unwrap().has_test_options(), "{args:?}");
+        }
+        for args in [
+            &["--fixture", "f.json"][..],
+            &["--screenshot", "p.png"],
+            &["--advice", "a.json"],
+            &["--settings", "s.json"],
+            &["--login", "on"],
+            &["--typed-headroom", "memory=5"],
+            &["--appearance", "dark"],
+            &["--select", "1"],
+            &["--size", "1x1"],
+            &["--icon-theme", "x"],
+            &["--debug-hide-page", "y"],
+            &["--debug-probe", "y"],
+            &["--debug-requests"],
+            &["--debug-shortcuts"],
+        ] {
+            assert!(parse(args).unwrap().has_test_options(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_launchers_startup_id_is_the_token_first() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            }
+        };
+        assert_eq!(activation_of(env(&[])), None);
+        assert_eq!(
+            activation_of(env(&[("DESKTOP_STARTUP_ID", "x11-id")])).as_deref(),
+            Some("x11-id")
+        );
+        assert_eq!(
+            activation_of(env(&[
+                ("DESKTOP_STARTUP_ID", "x11-id"),
+                ("XDG_ACTIVATION_TOKEN", "token")
+            ]))
+            .as_deref(),
+            Some("token")
+        );
+        assert_eq!(activation_of(env(&[("XDG_ACTIVATION_TOKEN", "")])), None);
     }
 
     #[test]

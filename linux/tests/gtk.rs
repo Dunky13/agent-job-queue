@@ -1156,7 +1156,7 @@ fn desktop_routes(shell: &Rc<Shell>) {
 
 // ---- The review round: layout, enabled actions, names, focus and reloads ----
 
-/// Counts GTK's allocation warnings from now on (see `gtk_warning_count`).
+/// Counts every GTK, libadwaita and GLib-GObject warning and critical from now on (see `gtk_warning_count`).
 fn watch_allocation_warnings() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(install_warning_watchers);
@@ -1180,10 +1180,8 @@ fn install_warning_watchers() {
         false,
         false,
         |_, _, message| {
-            if message.contains("size_allocate") {
-                WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                WARNED.lock().unwrap().push(message.to_string());
-            }
+            WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            WARNED.lock().unwrap().push(message.to_string());
         },
     );
     // Every libadwaita warning counts too: a window with no stated least size logs one on each size change.

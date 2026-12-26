@@ -34,11 +34,10 @@ pub const QUIT_EXPLANATION: &str =
 
 #[cfg(test)]
 mod tests {
-    /// The desktop file GNOME needs for notifications names this app: its file name is the application id
-    /// and its `Exec` is the binary the crate builds (the packages install it in /usr/bin, ADR 0016).
-    /// The desktop file is not D-Bus activatable, on purpose (spec section 4.1): a launch carries arguments (`--setup`,
-    /// `--page`, `--background`) that a D-Bus activation cannot, a second launch already reaches the running app through
-    /// `GApplication`'s own uniqueness, and a service file would be a third thing for each package to install.
+    /// The desktop file is not D-Bus activatable, on purpose (spec section 4.1). A D-Bus activation could carry this app's
+    /// launch options only through a parallel mapping (desktop-file `Actions=`, one per option) and a service file that each
+    /// package would have to install; `--background` must not activate anything at all; a second launch already reaches the
+    /// running app through `GApplication`'s uniqueness; and the app is running whenever it sends a notification.
     #[test]
     fn the_desktop_file_is_not_dbus_activatable() {
         let desktop = include_str!("../data/io.went.AgentQueue.desktop");
@@ -49,6 +48,8 @@ mod tests {
         );
     }
 
+    /// The desktop file GNOME needs for notifications names this app: its file name is the application id
+    /// and its `Exec` is the binary the crate builds (the packages install it in /usr/bin, ADR 0016).
     #[test]
     fn the_desktop_file_names_this_app() {
         let desktop = include_str!("../data/io.went.AgentQueue.desktop");

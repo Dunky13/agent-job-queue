@@ -7,6 +7,7 @@
 use super::pump;
 use adw::prelude::*;
 use agent_queue::commands::{self, COMMANDS, SHORTCUTS_ACTION};
+use agent_queue::instance::{Request, serve};
 use agent_queue::pages::Page;
 use agent_queue::ui::Shell;
 use gtk::glib;
@@ -63,6 +64,8 @@ fn parsed(accel: &str) -> (gtk::gdk::Key, gtk::gdk::ModifierType) {
 }
 
 pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
+    // Nothing GTK, libadwaita or GLib objects to in this step (every one is counted by the harness).
+    let warnings_before = super::gtk_warning_count();
     let quits = Rc::new(Cell::new(0));
     let (for_shell, for_quit) = (shell.clone(), quits.clone());
     commands::install(
@@ -149,11 +152,35 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
         );
     }
 
-    // Settings and About show the page the Mac shows (Settings opens General, About opens About and updates).
+    // Settings… keeps the Settings page the window is on and otherwise opens General, as the Mac's `show(.settings)` does; the
+    // tray's Settings is the same request. About opens About and updates.
     shell.window.present();
+    shell.show(Page::Queue);
     app.activate_action("settings", None);
     pump();
     assert_eq!(shell.current_page(), Page::General.title());
+    for page in Page::SETTINGS {
+        shell.show(page);
+        app.activate_action("settings", None);
+        pump();
+        assert_eq!(
+            shell.current_page(),
+            page.title(),
+            "Settings stays on {page:?}"
+        );
+    }
+    shell.show(Page::Learning);
+    assert_eq!(
+        serve(shell, Request::Settings, true, None),
+        "settings General"
+    );
+    shell.show(Page::Scheduling);
+    assert_eq!(
+        serve(shell, Request::Settings, true, None),
+        "settings Scheduling",
+        "the tray's Settings stays on the page too"
+    );
+    assert_eq!(shell.current_page(), Page::Scheduling.title());
     app.activate_action("about", None);
     pump();
     assert_eq!(shell.current_page(), Page::Updates.title());
@@ -186,9 +213,20 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
         1,
         "asking again raises the same window"
     );
+    // The header `GtkShortcutsWindow` draws says "Shortcuts" whatever the title property is: the property agrees with it, and the
+    // test reads the header, not only the property.
     assert_eq!(
         window.title().as_deref(),
-        Some(commands::window_copy::TITLE)
+        Some(commands::window_copy::WINDOW_TITLE)
+    );
+    let mut words = Vec::new();
+    super::labels(window.upcast_ref(), &mut words);
+    assert!(
+        words
+            .iter()
+            .any(|w| w == commands::window_copy::WINDOW_TITLE),
+        "the window's header reads {:?}",
+        words
     );
     let mut shown: Vec<gtk::ShortcutsShortcut> = Vec::new();
     find(window.upcast_ref(), &mut shown);
@@ -271,4 +309,11 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
     // Quit goes through the app's own Quit (the helpers stop first), once.
     app.activate_action("quit", None);
     assert_eq!(quits.get(), 1);
+
+    assert_eq!(
+        super::gtk_warning_count(),
+        warnings_before,
+        "GTK, libadwaita or GLib warned during step 17: {:?}",
+        super::WARNED.lock().unwrap()
+    );
 }
