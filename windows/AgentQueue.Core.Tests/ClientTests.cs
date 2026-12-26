@@ -48,6 +48,21 @@ public sealed class ClientTests : IDisposable
     }
 
     [Fact]
+    public async Task TheHeadroomIsReadWithinTheStatusDeadlineAndParsedStrictly()
+    {
+        var client = Client(new ProcessResult(0, Repository.Fixture("learning-settings.json")), out var runner);
+        var settings = await client.SettingsAsync();
+        Assert.Equal(10, settings.HeadroomMemory);
+        Assert.Equal(["settings", "get"], runner.Arguments);
+        Assert.Equal(TimeSpan.FromSeconds(8), runner.Timeout);
+        client = Client(new ProcessResult(0, "{\"headroom.cpu\": 10}"), out _);
+        await Assert.ThrowsAsync<ContractException>(() => client.SettingsAsync());
+        client = Client(new ProcessResult(1, "the settings file is not private"), out _);
+        var failure = await Assert.ThrowsAsync<ClientException>(() => client.SettingsAsync());
+        Assert.Equal("the settings file is not private", failure.Message);
+    }
+
+    [Fact]
     public async Task StatusRunsTheInstalledControllerWithTheSwiftArguments()
     {
         var client = Client(new ProcessResult(0, Repository.Fixture("queue.json")), out var runner);

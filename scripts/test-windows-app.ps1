@@ -46,6 +46,11 @@ $windowsRecorded = Get-Content -Raw $windowsShifted | ConvertFrom-Json
 $windowsStarted = [datetimeoffset]::Parse(($windowsRecorded.jobs | Where-Object { $_.list -eq 'running' } | Select-Object -First 1).startedAt, [System.Globalization.CultureInfo]::InvariantCulture)
 $windowsNow = $windowsStarted.AddSeconds(95).ToString('o')
 $advice = Join-Path $root 'native/tests/fixtures/learning-advice.json'
+# The Scheduling page reads the headroom Go writes (learning-settings.json), and the Queue page's advice hint shows while the advice is about the
+# limit the queue has: Go's advice is about a limit of 2, so that capture reads the same recorded status with its limit at 2.
+$settings = Join-Path $root 'native/tests/fixtures/learning-settings.json'
+$windowsLimit2 = Join-Path ([System.IO.Path]::GetTempPath()) "status-windows-limit2-$PID.json"
+[System.IO.File]::WriteAllText($windowsLimit2, [regex]::Replace($windowsText, '(?m)^(\s*"limit":\s*)1,', '${1}2,'))
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $Output = Resolve-Path $Output
 
@@ -213,9 +218,9 @@ try {
   Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
 } finally { $probe.Dispose() }
 
-# $Prove is the page proof the case asserts: 'system' (the System page's) or 'meters' (the Queue page's meters and notes). $FixturePath and $Now
+# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling' and 'general' (theirs, with a UI Automation read of the controls), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3) {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}) {
   $report = Join-Path $Output "$Name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
   # (PowerShell names are case-insensitive: this list must not be called $arguments beside the parameter $Arguments.)
@@ -404,7 +409,72 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       }
       for ($i = 0; $i -lt 4; $i++) { Assert-That ($items[$i].type -eq 'ControlType.ListItem' -and $items[$i].position -eq $i + 1 -and $items[$i].size -eq 4) "hog $($i + 1) reports $($items[$i].type), position $($items[$i].position) of $($items[$i].size)." }
     }
+    if ($Prove -in 'scheduling', 'general') {
+      $label = if ($Prove -eq 'scheduling') { 'Scheduling' } else { 'General' }
+      $proof = if ($Prove -eq 'scheduling') { $result.schedulingProof } else { $result.generalProof }
+      Assert-That ($null -ne $proof) "the $label page proof did not run."
+      # A proof that stopped keeps what had passed before it, so the first failing run shows how far the page got.
+      $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
+      if ($proof.PSObject.Properties['Error'] -and $proof.Error) {
+        $passed = @($checks | Where-Object { [bool]$_.Value } | ForEach-Object { $_.Name }) -join '; '
+        $seenText = if ($proof.PSObject.Properties['Seen']) { $proof.Seen | ConvertTo-Json -Compress } else { '' }
+        throw "${Name}: the $label page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
+      }
+      # A proof that quietly checks nothing proves nothing: the page has this many named checks.
+      $least = if ($Prove -eq 'scheduling') { 60 } else { 25 }
+      Assert-That ($checks.Count -ge $least) "the $label page proof ran $($checks.Count) checks, expected at least $least."
+      $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
+      if ($failed.Count -gt 0) { throw "${Name}: the $label page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.($Prove) | ConvertTo-Json -Compress)" }
+      # What a screen reader sees from outside the process: each control with its name, its type and its value or toggle state.
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the $label page failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      if ($Prove -eq 'scheduling') {
+        Assert-That ([bool]$result.schedulingListening) 'the Scheduling page is not listening to the monitor.'
+        foreach ($expected in 'Parallel job limit', 'Scheduling') {
+          Assert-That ($byName.ContainsKey($expected) -and $byName[$expected].type -eq 'ControlType.ComboBox') "UI Automation has no ComboBox named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+        }
+        # A ComboBox exposes no value pattern to this client (the selected item is read in-process by the proof), so its name and type are what is asserted from outside.
+        foreach ($expected in 'Memory headroom', 'CPU headroom') {
+          Assert-That ($byName.ContainsKey($expected)) "UI Automation has no control named '$expected': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+          Assert-That ($byName[$expected].minimum -eq 5 -and $byName[$expected].maximum -eq 50) "'$expected' reads the range $($byName[$expected].minimum) to $($byName[$expected].maximum), not Go's 5 to 50."
+        }
+        Assert-That ($byName['CPU headroom'].value -eq 10) "'CPU headroom' reads $($byName['CPU headroom'].value) to UI Automation, not Go's 10."
+        # The proof leaves a refused memory value on the page, with Go's sentence as its status to UI Automation (its IsDataValidForForm is read in-process by the proof).
+        Assert-That ($byName['Memory headroom'].status -eq 'Memory headroom is a whole percent from 5 to 50.') "'Memory headroom' has the status '$($byName['Memory headroom'].status)'."
+        Assert-That ($byName['CPU headroom'].status -eq '') "'CPU headroom' carries the status '$($byName['CPU headroom'].status)'."
+      } else {
+        $switch = 'Open Agent Queue at sign-in'
+        Assert-That ($byName.ContainsKey($switch)) "UI Automation has no control named '$switch': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+        Assert-That ($byName[$switch].toggle -eq 'Off' -and [bool]$byName[$switch].enabled) "the switch reads toggle '$($byName[$switch].toggle)', enabled '$($byName[$switch].enabled)' to UI Automation."
+        Assert-That ($byName[$switch].status -eq '') "the switch carries the status '$($byName[$switch].status)'."
+        Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
+      }
+    }
+    if ($Prove -eq 'login') {
+      # A recorded registry state, read from outside the process: the switch with its toggle state and whether it can be used, and Startup apps.
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the General page failed." }
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      $switch = 'Open Agent Queue at sign-in'
+      Assert-That ($byName.ContainsKey($switch)) "UI Automation has no control named '$switch': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+      $general = $result.general
+      Assert-That ($general.toggle -eq $Login.toggle -and $general.enabled -eq $Login.enabled -and $general.startupApps -eq $Login.button) "the General page shows $($general | ConvertTo-Json -Compress), expected switch $($Login.toggle), enabled $($Login.enabled), Startup apps $($Login.button)."
+      Assert-That ($byName[$switch].toggle -eq $(if ($Login.toggle -eq 'on') { 'On' } else { 'Off' }) -and [bool]$byName[$switch].enabled -eq ($Login.enabled -eq 'yes')) "the switch reads toggle '$($byName[$switch].toggle)', enabled '$($byName[$switch].enabled)' to UI Automation."
+      Assert-That ($byName.ContainsKey('Open Startup apps') -eq ($Login.button -eq 'shown')) "UI Automation's Open Startup apps button is $($byName.ContainsKey('Open Startup apps')), expected $($Login.button)."
+      Assert-That ($general.state -eq $Login.state) "the General page says '$($general.state)'."
+    }
+    if ($Prove -eq 'hint') {
+      $hint = $result.queueHint
+      Assert-That ($null -ne $hint -and [bool]$hint.Shown -and $hint.Text -eq 'Advice: lower to 1') "the Queue page's advice hint says $($hint | ConvertTo-Json -Compress)."
+      Assert-That ($hint.Name -eq 'Advice: lower to 1. Lower the limit to 1: queue jobs put memory under pressure for 20% of the time at the limit.') "the hint is named '$($hint.Name)'."
+      # The reason is also the limit menu's tooltip (shown on keyboard focus) and help text, so it is reached without hovering the hint.
+      $reason = 'Lower the limit to 1: queue jobs put memory under pressure for 20% of the time at the limit.'
+      Assert-That ($hint.Help.EndsWith($reason) -and $hint.Tip -eq $hint.Help) "the limit menu's help is '$($hint.Help)' and its tooltip '$($hint.Tip)', expected them to end with the advice's reason."
+    }
     if ($Prove -eq 'meters') {
+      Assert-That ($null -ne $result.queueHint -and -not [bool]$result.queueHint.Shown -and -not $result.queueHint.Help.Contains('Lower the limit to 1')) 'the advice hint or its reason shows although no advice is about the limit.'
       $notes = $result.queueNotes
       Assert-That ($null -ne $notes -and [bool]$notes.Shown -and $notes.Text -eq 'Over headroom · Swap brake' -and $notes.Name -eq 'Over headroom · Swap brake') "the Queue page's notes button says '$($notes.Text)'."
       $meters = $result.queueMeters
@@ -431,6 +501,61 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
   }
 }
 
+# A sign-in launch (the argument the Run entry carries): no window, only the notification-area icon; a second sign-in launch wakes nothing; a plain
+# second launch asks the running app for its window, as always.
+function Invoke-BackgroundCase {
+  $name = 'background-launch'
+  $report = Join-Path $Output "$name.json"
+  Remove-Item -ErrorAction SilentlyContinue $report
+  # The file a second launch writes to ask the running app for its window is held open, unshared, from before the app starts. A launch that tries to
+  # write it cannot: the app tells the person so in a message box and waits, so it does not end, and the case fails when the wait runs out. (Without this
+  # the request would be consumed by the running app before anything could look.) A sign-in launch must not try.
+  $held = $null
+  $stateDirectory = Join-Path $env:LOCALAPPDATA 'AgentQueue\app'
+  New-Item -ItemType Directory -Force -Path $stateDirectory | Out-Null
+  $requestPath = Join-Path $stateDirectory 'show-request'
+  Remove-Item -ErrorAction SilentlyContinue $requestPath
+  $process = $null
+  try {
+    $held = [System.IO.File]::Open($requestPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US') -PassThru
+    $deadline = (Get-Date).AddSeconds(90)
+    while (-not (Test-Path $report)) {
+      if ($process.HasExited) { throw "${name}: the app exited with code $($process.ExitCode) before its report." }
+      if ((Get-Date) -gt $deadline) { throw "${name}: no report within 90 seconds." }
+      Start-Sleep -Milliseconds 500
+    }
+    $result = Get-Content -Raw $report | ConvertFrom-Json
+    Write-Host "$name report: $(Get-Content -Raw $report)"
+    if (-not [bool]$result.trayIconAdded) { throw "${name}: the notification-area icon is not there." }
+    if ([bool]$result.windowShown) { throw "${name}: a sign-in launch showed the window." }
+    if ([bool]$result.overflowHintShown) { throw "${name}: a sign-in launch showed the first-run hint." }
+    $process.Refresh()
+    if ($process.MainWindowHandle -ne 0) { throw "${name}: the app has a visible window after a sign-in launch." }
+    $second = Start-Process -FilePath $exe -ArgumentList @('--background') -PassThru
+    if (-not $second.WaitForExit(30000)) { Stop-Process -Id $second.Id -Force; throw "${name}: a second sign-in launch did not end: it tried to ask the running app for its window and could not write the request." }
+    # The only way a second launch wakes the running app is the request file, which is held: a launch that tried to write it would still be in its message box.
+    if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode); it must not ask the running app for its window." }
+    $process.Refresh()
+    if ($process.MainWindowHandle -ne 0) { throw "${name}: a second sign-in launch woke the window." }
+    $held.Dispose()
+    $held = $null
+    Remove-Item $requestPath
+    $third = Start-Process -FilePath $exe -PassThru
+    if (-not $third.WaitForExit(30000)) { Stop-Process -Id $third.Id -Force; throw "${name}: a plain second launch did not end." }
+    Wait-Until { $process.Refresh(); $process.MainWindowHandle -ne 0 } 30 "${name}: a plain second launch did not open the window."
+    Write-Host 'A sign-in launch showed no window; a second sign-in launch left it alone; a plain launch opened it.'
+  } catch {
+    Save-Screen $name
+    throw
+  } finally {
+    if ($null -ne $held) { $held.Dispose() }
+    Remove-Item -ErrorAction SilentlyContinue $requestPath
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+  }
+}
+Invoke-BackgroundCase
+
 foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true
   Invoke-Case "start-now-$theme" @('--theme', $theme, '--confirm', 'start') $true
@@ -443,6 +568,17 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "system-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--prove-system') $false $false '' $false $false 'system' $windowsShifted $windowsNow 4 0
   Invoke-Case "system-narrow-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
   Invoke-Case "queue-meters-$theme" @('--theme', $theme) $false $false '' $false $false 'meters' $windowsShifted $windowsNow 4 4
+  # Settings > Scheduling over the status Go writes for a Windows host and the headroom Go writes: as it opens, with its proof (which leaves a refused value on
+  # the page), and narrow. Settings > General in each state the registry can be in (the notice and the switch differ in each).
+  Invoke-Case "scheduling-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings) $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "scheduling-refused-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings, '--prove-scheduling') $false $false '' $false $false 'scheduling' $windowsShifted $windowsNow 4 0
+  Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "general-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notRegistered', '--prove-general') $false $false '' $false $false 'general' $windowsShifted $windowsNow 4 0
+  Invoke-Case "general-on-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'enabled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'on'; enabled = 'yes'; button = 'hidden'; state = 'Agent Queue opens when you sign in.' }
+  Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.' }
+  Invoke-Case "general-not-installed-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notInstalled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'hidden'; state = 'This copy of Agent Queue cannot be a sign-in item. Open the installed app to change it.' }
+  # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
+  Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
   # No recorded queue behind them: the page says "Connecting to queue", which is what is on screen while the helpers start.
   Invoke-Case "startup-starting-$theme" @('--theme', $theme, '--startup-fixture', 'starting') $false $false 'Starting…' $true

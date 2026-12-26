@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Dunky13/agent-job-queue/internal/policy"
+	"github.com/Dunky13/agent-job-queue/internal/wire"
 )
 
 // learningScenario builds one private store with two real projects, a folded
@@ -325,6 +328,14 @@ func TestLearningContractGolden(t *testing.T) {
 		t.Fatal(e)
 	}
 	outputs["settings"] = settings
+	// What `settings set ... --json` answers with, for the apps' recorded runs: Go's own sentence, not a copy of it.
+	for name, key := range map[string]string{"settings-saved-memory": headroomMemoryKey, "settings-saved-cpu": headroomCPUKey} {
+		saved, e := json.Marshal(wire.Result{Message: policy.HeadroomSaved(key)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		outputs[name] = saved
+	}
 	for name, output := range outputs {
 		var indented bytes.Buffer
 		if e := json.Indent(&indented, bytes.TrimSpace(output), "", "  "); e != nil {
