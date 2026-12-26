@@ -150,6 +150,8 @@ public partial class App : Application, IDisposable
         {
             try
             {
+                // Checked here, on the thread that shows the window: a request dispatched just before Quit must not bring it back.
+                if (Volatile.Read(ref quitting) == 1) { done.SetResult(LaunchReply.Quitting); return; }
                 if (request.Page is { } page) window!.ShowPage(page);
                 else window!.Reveal();
                 done.SetResult(LaunchReply.Served);

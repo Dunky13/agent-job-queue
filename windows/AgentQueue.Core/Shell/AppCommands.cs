@@ -35,6 +35,9 @@ public sealed record AppCommand(string Id, string Title, IReadOnlyList<Shortcut>
     /// <summary>The first key, the one a tooltip names.</summary>
     public string? Hint => Shortcuts.Count > 0 ? Shortcuts[0].Text : null;
 
+    /// <summary>"Settings…\tCtrl+,": a Win32 menu item right-aligns what follows the tab, as a menu bar shows a key.</summary>
+    public string Label => Hint is { } hint ? $"{Title}\t{hint}" : Title;
+
     /// <summary>"Refresh (Ctrl+R)": the Mac's tooltip form (<c>.help("Refresh (Command-R)")</c>).</summary>
     public string Tip => Hint is { } hint ? $"{Title} ({hint})" : Title;
 }

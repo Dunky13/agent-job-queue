@@ -31,7 +31,7 @@ internal static class SingleInstance
     private const int SharingViolation = 0x20; // the low word of the HRESULT for ERROR_SHARING_VIOLATION
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10), ReplyTimeout = TimeSpan.FromSeconds(30), ReadTimeout = TimeSpan.FromSeconds(5);
     private static FileStream? held;
-    private static NamedPipeServerStream? listening; // the instance that waits for the next launch
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<NamedPipeServerStream, byte> Live = new(); // every instance made and not yet closed: waiting, or being served
     private static readonly CancellationTokenSource Stop = new();
     private static readonly TaskCompletionSource<Func<LaunchRequest, Task<LaunchReply>>> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static volatile bool quitting;
@@ -67,13 +67,13 @@ internal static class SingleInstance
         NamedPipeServerStream first;
         try
         {
-            first = NewInstance(first: true);
+            first = Track(NewInstance(first: true));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             held.Dispose();
             held = null;
-            throw new IOException("another program already made the pipe a second launch would use (" + error.Message + "). Agent Queue does not start without it, because a second launch could not reach this one. Close that program, or sign out and in again, and start Agent Queue again.", error);
+            throw new IOException("the pipe a second launch would use is already taken, by another program or by an Agent Queue that is still closing (" + error.Message + "). Agent Queue does not start without it, because a second launch could not reach this one. Wait a moment, or close that program, or sign out and in again, and start Agent Queue again.", error);
         }
         _ = Task.Run(() => AcceptAsync(first, Stop.Token));
         return true;
@@ -85,6 +85,19 @@ internal static class SingleInstance
         PipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None), PipeBufferBytes, PipeBufferBytes);
 
+    // An instance that is made after the app began to stop is closed at once, so none outlives the lock (Release closes the rest).
+    private static NamedPipeServerStream Track(NamedPipeServerStream pipe)
+    {
+        Live[pipe] = 0;
+        if (Stop.IsCancellationRequested)
+        {
+            Live.TryRemove(pipe, out _);
+            pipe.Dispose();
+            throw new OperationCanceledException();
+        }
+        return pipe;
+    }
+
     /// <summary>The app is up: requests that came in while it started are served now, by <paramref name="serve"/> (on the thread it chooses).</summary>
     public static void AcceptRequests(Func<LaunchRequest, Task<LaunchReply>> serve) => Ready.TrySetResult(serve);
 
@@ -94,7 +107,9 @@ internal static class SingleInstance
     public static void Release()
     {
         Stop.Cancel();
-        listening?.Dispose(); // before the lock, so a launch that finds no lock never finds this pipe
+        // Every instance, waiting or being served, is closed before the lock is let go: a launch that takes the lock then finds the name free, and
+        // one that comes between sees the lock held. (A launch in the last instant before the process ends can still meet a name that is closing.)
+        foreach (var pipe in Live.Keys) pipe.Dispose();
         held?.Dispose();
     }
 
@@ -105,43 +120,48 @@ internal static class SingleInstance
         catch (Exception error) { Fault.Report(error); } // nothing here may end the listening unseen
     }
 
-    // One instance always waits. When a launch connects, the next instance is made before the connected one is served, so there is no moment
-    // without one for a launch to find missing, and a slow request never holds the others back.
+    // An instance waits at all times except the instant between a launch connecting and the next instance being made, in which a launch finds the
+    // pipe busy and .NET's client waits for it. The next instance is made before the connected one is served, so a slow request holds no one back.
     private static async Task ListenAsync(NamedPipeServerStream current, CancellationToken token)
     {
         while (true)
         {
-            listening = current;
             var connected = true;
             try { await current.WaitForConnectionAsync(token); }
             catch (IOException) { connected = false; } // a launch that went away as it came
-            token.ThrowIfCancellationRequested(); // the app is stopping: no new instance
+            token.ThrowIfCancellationRequested(); // the app is stopping: no new instance (Release has closed this one)
             NamedPipeServerStream next;
             try
             {
-                next = NewInstance(first: false);
+                next = Track(NewInstance(first: false));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 // Stopping the app for this would end the queue's window and helpers over a pipe: the app keeps running, says so, and a restart restores it.
-                if (connected) _ = ServeAsync(current, token); else await current.DisposeAsync();
+                if (connected) _ = ServeAsync(current, token); else await Discard(current);
                 _ = NativeMessage.Show("Agent Queue", "Agent Queue can no longer be reached by a second launch (" + error.Message + "). It keeps running. Quit it from the notification area and start it again to restore that.", NativeMessage.Warning);
                 return;
             }
-            if (connected) _ = ServeAsync(current, token); else await current.DisposeAsync();
+            if (connected) _ = ServeAsync(current, token); else await Discard(current);
             current = next;
         }
+    }
+
+    private static async Task Discard(NamedPipeServerStream pipe)
+    {
+        Live.TryRemove(pipe, out _);
+        await pipe.DisposeAsync();
     }
 
     private static async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken token)
     {
         try { await ReplyAsync(pipe, token); }
-        catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException or TimeoutException)
+        catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
         {
-            // A launch that went away, one that never finished its request or never read its answer, or the app stopping.
+            // A launch that went away, or one that never finished its request, or the app stopping.
         }
         catch (Exception error) { Fault.Report(error); }
-        finally { await pipe.DisposeAsync(); }
+        finally { await Discard(pipe); }
     }
 
     private static async Task ReplyAsync(NamedPipeServerStream pipe, CancellationToken token)
@@ -164,10 +184,8 @@ internal static class SingleInstance
         else if (!LaunchRequest.TryFromWire(Encoding.UTF8.GetString(buffer, 0, end), out var request, out var refusal)) reply = LaunchReply.Refused(LaunchReply.RefusedBy + refusal);
         else reply = await (await Ready.Task.WaitAsync(token))(request);
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(reply.ToWire()), token);
-        await pipe.FlushAsync(token);
-        // The client reads the answer to its end, and the end is this pipe closing, so the answer is waited for to the last byte first: bounded, because
-        // a client that never reads would hold this thread (and so its handle) for as long as it lives.
-        await Task.Run(pipe.WaitForPipeDrain, CancellationToken.None).WaitAsync(ReadTimeout, token);
+        // No wait for the client to read: closing this end leaves what was written readable (only DisconnectNamedPipe would drop it), and the client ends
+        // its read at the close. Waiting would hold a thread and the handle for a client that never reads.
     }
 
     /// <summary>
@@ -198,8 +216,9 @@ internal static class SingleInstance
         }
         catch (UnauthorizedAccessException)
         {
-            // CurrentUserOnly admits the token's owner, which is the Administrators group for an elevated app: the two launches are not the same user to it.
-            outcome = (1, "Agent Queue is already running, but with different rights from this launch (one of them was started as administrator). Start both the same way, or quit the other first.", NativeMessage.Error);
+            // CurrentUserOnly admits the token's owner, which is the Administrators group for an elevated app, so an elevated and a normal launch are not the same
+            // user to it; a pipe that belongs to another program is refused the same way. Which one it is cannot be told from here.
+            outcome = (1, "Agent Queue is already running, but this launch is not allowed to reach it. Either one of them was started as administrator and the other was not (start both the same way, or quit the other first), or the pipe belongs to another program.", NativeMessage.Error);
         }
         catch (IOException error)
         {

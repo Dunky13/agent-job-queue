@@ -46,6 +46,8 @@ public class AppCommandsTests
     {
         Assert.Equal("Refresh (Ctrl+R)", AppCommands.Refresh.Tip);
         Assert.Equal("Quit Agent Queue", AppCommands.Quit.Tip);
+        Assert.Equal("Settings…\tCtrl+,", AppCommands.Settings.Label);
+        Assert.Equal("Quit Agent Queue", AppCommands.Quit.Label);
     }
 
     [Fact]
