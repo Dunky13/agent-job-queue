@@ -46,10 +46,34 @@ internal sealed class RecordedLoginRegistry : ILoginRegistry
     /// <summary>Whether the next write fails, as a registry that refuses it does.</summary>
     public bool FailNextWrite { get; set; }
 
-    public string? ReadRun(string name) => Unreadable ? throw new LoginItemException("Access to the registry key is denied.") : run;
+    /// <summary>A read that has the answer from when it started but does not return it yet (one read), and a write that waits to be released: the launch check holds them to prove what the page does meanwhile. They block the thread the page runs them on, never the page.</summary>
+    public TaskCompletionSource? HoldRead { get; set; }
+
+    public TaskCompletionSource? HoldWrite { get; set; }
+
+    /// <summary>How many times the Run value was read.</summary>
+    public int Reads { get; private set; }
+
+    public string? ReadRun(string name)
+    {
+        Reads++;
+        if (Unreadable) throw new LoginItemException("Access to the registry key is denied.");
+        var answer = run;
+        if (HoldRead is { } held)
+        {
+            HoldRead = null;
+            held.Task.Wait();
+        }
+        return answer;
+    }
 
     public void WriteRun(string name, string command)
     {
+        if (HoldWrite is { } held)
+        {
+            HoldWrite = null;
+            held.Task.Wait();
+        }
         if (FailNextWrite)
         {
             FailNextWrite = false;

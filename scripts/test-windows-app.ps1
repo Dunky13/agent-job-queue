@@ -469,9 +469,12 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       $hint = $result.queueHint
       Assert-That ($null -ne $hint -and [bool]$hint.Shown -and $hint.Text -eq 'Advice: lower to 1') "the Queue page's advice hint says $($hint | ConvertTo-Json -Compress)."
       Assert-That ($hint.Name -eq 'Advice: lower to 1. Lower the limit to 1: queue jobs put memory under pressure for 20% of the time at the limit.') "the hint is named '$($hint.Name)'."
+      # The reason is also the limit menu's tooltip (shown on keyboard focus) and help text, so it is reached without hovering the hint.
+      $reason = 'Lower the limit to 1: queue jobs put memory under pressure for 20% of the time at the limit.'
+      Assert-That ($hint.Help.EndsWith($reason) -and $hint.Tip -eq $hint.Help) "the limit menu's help is '$($hint.Help)' and its tooltip '$($hint.Tip)', expected them to end with the advice's reason."
     }
     if ($Prove -eq 'meters') {
-      Assert-That ($null -ne $result.queueHint -and -not [bool]$result.queueHint.Shown) 'the advice hint shows although no advice is about the limit.'
+      Assert-That ($null -ne $result.queueHint -and -not [bool]$result.queueHint.Shown -and -not $result.queueHint.Help.Contains('Lower the limit to 1')) 'the advice hint or its reason shows although no advice is about the limit.'
       $notes = $result.queueNotes
       Assert-That ($null -ne $notes -and [bool]$notes.Shown -and $notes.Text -eq 'Over headroom · Swap brake' -and $notes.Name -eq 'Over headroom · Swap brake') "the Queue page's notes button says '$($notes.Text)'."
       $meters = $result.queueMeters
@@ -504,15 +507,18 @@ function Invoke-BackgroundCase {
   $name = 'background-launch'
   $report = Join-Path $Output "$name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
-  # The file a second launch writes to ask the running app for its window is held open, unshared, from before the app starts: a launch that tries to write it
-  # fails (and ends with an error) instead of leaving a request the running app consumes before anything can look. A sign-in launch must not try.
+  # The file a second launch writes to ask the running app for its window is held open, unshared, from before the app starts. A launch that tries to
+  # write it cannot: the app tells the person so in a message box and waits, so it does not end, and the case fails when the wait runs out. (Without this
+  # the request would be consumed by the running app before anything could look.) A sign-in launch must not try.
+  $held = $null
   $stateDirectory = Join-Path $env:LOCALAPPDATA 'AgentQueue\app'
   New-Item -ItemType Directory -Force -Path $stateDirectory | Out-Null
   $requestPath = Join-Path $stateDirectory 'show-request'
   Remove-Item -ErrorAction SilentlyContinue $requestPath
-  $held = [System.IO.File]::Open($requestPath, 'OpenOrCreate', 'ReadWrite', 'None')
-  $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US') -PassThru
+  $process = $null
   try {
+    $held = [System.IO.File]::Open($requestPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US') -PassThru
     $deadline = (Get-Date).AddSeconds(90)
     while (-not (Test-Path $report)) {
       if ($process.HasExited) { throw "${name}: the app exited with code $($process.ExitCode) before its report." }
@@ -527,9 +533,9 @@ function Invoke-BackgroundCase {
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: the app has a visible window after a sign-in launch." }
     $second = Start-Process -FilePath $exe -ArgumentList @('--background') -PassThru
-    if (-not $second.WaitForExit(30000)) { Stop-Process -Id $second.Id -Force; throw "${name}: a second sign-in launch did not end." }
+    if (-not $second.WaitForExit(30000)) { Stop-Process -Id $second.Id -Force; throw "${name}: a second sign-in launch did not end: it tried to ask the running app for its window and could not write the request." }
     # The only way a second launch wakes the running app is the request file, which is held: a launch that tried to write it ended with an error.
-    if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode); it must not try to ask the running app for its window." }
+    if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode); it must not ask the running app for its window." }
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: a second sign-in launch woke the window." }
     $held.Dispose()
@@ -545,7 +551,7 @@ function Invoke-BackgroundCase {
   } finally {
     if ($null -ne $held) { $held.Dispose() }
     Remove-Item -ErrorAction SilentlyContinue $requestPath
-    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
   }
 }
 Invoke-BackgroundCase

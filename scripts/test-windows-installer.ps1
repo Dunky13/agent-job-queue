@@ -193,20 +193,21 @@ try {
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # A fresh runner profile has no Run key until something writes one; the app creates it with its first value.
 if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+# Each saved with its kind and unexpanded, so a REG_EXPAND_SZ value comes back as one.
 $savedRun = @{}
 foreach ($valueName in 'AgentQueue', 'aq-test-neighbour') {
-  $existing = (Get-ItemProperty -Path $runKey).PSObject.Properties[$valueName]
-  if ($null -ne $existing) { $savedRun[$valueName] = $existing.Value }
+  $key = Get-Item -Path $runKey
+  if ($key.GetValueNames() -contains $valueName) { $savedRun[$valueName] = @{ Value = $key.GetValue($valueName, $null, 'DoNotExpandEnvironmentNames'); Kind = $key.GetValueKind($valueName).ToString() } }
 }
 function Restore-RunValues {
   foreach ($valueName in 'AgentQueue', 'aq-test-neighbour') {
     Remove-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue
-    if ($savedRun.ContainsKey($valueName)) { Set-ItemProperty -Path $runKey -Name $valueName -Value $savedRun[$valueName] }
+    if ($savedRun.ContainsKey($valueName)) { New-ItemProperty -Path $runKey -Name $valueName -Value $savedRun[$valueName].Value -PropertyType $savedRun[$valueName].Kind -Force | Out-Null }
   }
 }
+try {
 Set-ItemProperty -Path $runKey -Name 'AgentQueue' -Value ('"' + (Join-Path $installDir 'AgentQueue.exe') + '" --background')
 Set-ItemProperty -Path $runKey -Name 'aq-test-neighbour' -Value 'C:\aq-neighbour.exe'
-try {
 Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
 Assert-That ($null -eq (Get-ItemProperty -Path $runKey).PSObject.Properties['AgentQueue']) 'Uninstall left the sign-in entry in the Run key.'
 Assert-That ((Get-ItemProperty -Path $runKey).'aq-test-neighbour' -eq 'C:\aq-neighbour.exe') 'Uninstall changed a Run value that is not its own.'
@@ -237,8 +238,8 @@ Assert-That ((Invoke-Setup $installers[2] @() (Join-Path $logs 'scan-3.log')) -e
 Assert-That ((Build-Of $installDir) -eq '2') 'The retried install did not update.'
 # A value of our name that starts something outside this installation is somebody else's: uninstall leaves it alone.
 $elsewhere = '"C:\aq-elsewhere\AgentQueue.exe" --background'
-Set-ItemProperty -Path $runKey -Name 'AgentQueue' -Value $elsewhere
 try {
+  Set-ItemProperty -Path $runKey -Name 'AgentQueue' -Value $elsewhere
   Uninstall $installDir (Join-Path $logs 'scan-uninstall.log')
   Assert-That ((Get-ItemProperty -Path $runKey).AgentQueue -eq $elsewhere) 'Uninstall removed or changed an AgentQueue Run value that starts something outside the installation.'
 } finally {

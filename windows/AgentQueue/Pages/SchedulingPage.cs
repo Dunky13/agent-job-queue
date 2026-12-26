@@ -46,6 +46,8 @@ internal sealed partial class SchedulingPage : UserControl
     private bool reading, changing, saving, listening, updating;
     // Counts the starts and ends of headroom writes: a read that began before a write ended may carry the value from before it, and is dropped.
     private int writes;
+    // The headroom being sent: its box keeps the person's value until the save settles, whoever redraws the page meanwhile (Refresh, a poll).
+    private HeadroomKey? sending;
 
     public SchedulingPage(QueueMonitor monitor)
     {
@@ -271,7 +273,7 @@ internal sealed partial class SchedulingPage : UserControl
                 box.Minimum = settings.Range.Min;
                 box.Maximum = settings.Range.Max;
                 AutomationProperties.SetHelpText(box, settings.Range.Text);
-                if (!invalid.ContainsKey(box) && !unsent.ContainsKey(key) && (double.IsNaN(box.Value) || (int)box.Value != value)) box.Value = value;
+                if (!invalid.ContainsKey(box) && !unsent.ContainsKey(key) && sending != key && (double.IsNaN(box.Value) || (int)box.Value != value)) box.Value = value;
             }
         }
         finally
@@ -324,6 +326,7 @@ internal sealed partial class SchedulingPage : UserControl
     {
         var box = key == HeadroomKey.Memory ? memoryBox : cpuBox;
         writes++;
+        sending = key;
         try
         {
             string sentence;
@@ -355,13 +358,15 @@ internal sealed partial class SchedulingPage : UserControl
             }
             catch (Exception failure) when (failure is ClientException or ContractException or IOException or UnauthorizedAccessException)
             {
-                Fail(Words.Fill(SchedulingWords.ReadFailed, failure.Message), invalidate: null);
+                // The save stands and its sentence stays beside this one.
+                Fail(Words.Fill(SchedulingWords.ReadFailed, failure.Message), invalidate: null, keepNotice: true);
             }
             ShowHeadroom();
         }
         finally
         {
             writes++;
+            sending = null;
         }
     }
 
@@ -401,9 +406,9 @@ internal sealed partial class SchedulingPage : UserControl
     }
 
     // What went wrong, in one line, and said to a screen reader as the outcome of what was just done; the control it is about is marked invalid.
-    private void Fail(string sentence, FrameworkElement? invalidate)
+    private void Fail(string sentence, FrameworkElement? invalidate, bool keepNotice = false)
     {
-        notice.Hide();
+        if (!keepNotice) notice.Hide();
         error.Show(sentence);
         error.Say(refusal: true);
         // The window can be short: a refusal below the fold is brought into view.

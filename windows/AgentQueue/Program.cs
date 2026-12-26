@@ -61,7 +61,15 @@ internal static class SingleInstance
             }
             _ = NativeMethods.AllowSetForegroundWindow(pid); // only the running app, not every process
         }
-        File.WriteAllText(Path.Combine(StateDirectory, ShowRequestName), "");
+        try
+        {
+            File.WriteAllText(Path.Combine(StateDirectory, ShowRequestName), "");
+        }
+        catch (IOException error)
+        {
+            // The running app is there; it is only this request that could not be left for it, which is not a lock problem.
+            _ = NativeMessage.Show("Agent Queue", "Agent Queue is already running, but this launch could not ask it to show its window: " + error.Message);
+        }
     }
 
     /// <summary>Calls <paramref name="show"/> whenever a later launch asks for the window.</summary>

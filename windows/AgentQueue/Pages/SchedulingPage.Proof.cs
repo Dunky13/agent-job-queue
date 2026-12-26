@@ -210,18 +210,29 @@ internal sealed partial class SchedulingPage
         fixture.FailNextSettings = true;
         await DoneAfterAsync(() => memoryBox.Value = 29, "a save whose read-back fails");
         Check("a save Go accepted is not told as failed when only its read-back failed", error.Text == "Could not read the headroom. The recorded queue did not answer the headroom." && !error.Text.StartsWith("Could not save", StringComparison.Ordinal));
+        Check("and the saved sentence stays beside the read failure", notice.Visibility == Visibility.Visible && notice.Text == "Memory headroom saved. The next admission decision uses it.");
         Check("and the box keeps the value that was sent, valid, and the page knows it", memoryBox.Value == 29 && settings!.HeadroomMemory == 29 && AutomationProperties.GetIsDataValidForForm(memoryBox));
 
-        // A Refresh while a save is on its way must not put the older value back.
+        // A read that started before a save and answers after it carries the value from before: it is dropped, not shown.
+        fixture.HoldSettings = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = fixture.HoldSettings;
+        var late = ReadSettingsAsync();
+        await DoneAfterAsync(() => memoryBox.Value = 31, "a save while an older read is held");
+        held.TrySetResult();
+        await Bounded(late, "the held read to answer");
+        Check("a read that began before a save and answered after it does not replace what the save wrote", settings!.HeadroomMemory == 31 && memoryBox.Value == 31);
+
+        // A Refresh or a poll while a save is on its way must not put the older value back in the box being saved.
         fixture.HoldChange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        memoryBox.Value = 31;
+        memoryBox.Value = 33;
         await RefreshNowAsync();
-        Check("a Refresh during a save leaves the value being saved in the box", memoryBox.Value == 31 && settings!.HeadroomMemory == 29);
+        await monitor.RefreshAsync();
+        Check("a Refresh and a poll during a save leave the value being saved in the box", memoryBox.Value == 33 && settings!.HeadroomMemory == 31);
         fixture.HoldChange.TrySetResult();
         await Bounded(done.Task, "the held save to finish");
         fixture.HoldChange = null;
-        Check("and the save lands", settings!.HeadroomMemory == 31 && memoryBox.Value == 31);
+        Check("and the save lands", settings!.HeadroomMemory == 33 && memoryBox.Value == 33);
 
         // A failed save is told in the Mac's words and Go's value shows again.
         fixture.RefuseNextChange = "The controller said no.";
@@ -230,7 +241,7 @@ internal sealed partial class SchedulingPage
         Check("and the box goes back to Go's value and is marked invalid", cpuBox.Value == recorded.HeadroomCpu && !AutomationProperties.GetIsDataValidForForm(cpuBox) && Announce.Log[^1] == error.Text);
         memoryBox.Value = 99;
         await RefreshNowAsync();
-        Check("Refresh takes back a refused value and clears the failure", memoryBox.Value == 31 && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetIsDataValidForForm(cpuBox));
+        Check("Refresh takes back a refused value and clears the failure", memoryBox.Value == 33 && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetIsDataValidForForm(cpuBox));
 
         // The limit and the mode: the Mac's commands, Go's refusals told as Go says them.
         before = fixture.Changes.Count;

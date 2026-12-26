@@ -135,13 +135,47 @@ internal sealed partial class GeneralPage
         await ChangedAsync(() => toggle.IsOn = true, "the outcome of asking while Startup apps keeps it off");
         Check("the keyboard was on the switch, and moves to Startup apps when the switch turns itself off", focusedBefore && !toggle.IsEnabled && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), startupApps));
         Check("turning it on while Startup apps keeps it off is told, and the switch stays off", !toggle.IsOn && error.Text == LoginWords.TurnedOff && Announce.Log.Count == said + 1 && state?.Kind == LoginKind.TurnedOffInStartupApps);
-        registry.ChangedElsewhere(null, null);
 
+        // The person turns the entry on in Startup apps and comes back to the window: the page shows what the registry says now, the outcome that no
+        // longer holds goes, and the keyboard, which was on Startup apps, goes back to the switch.
+        registry.ChangedElsewhere(login.Command, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        await ReadAsync(explicitRead: false);
+        UpdateLayout();
+        Check("coming back after turning the entry on in Startup apps shows it on, with no stale failure", toggle.IsOn && toggle.IsEnabled && startupApps.Visibility == Visibility.Collapsed && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(toggle));
+        Check("and the keyboard goes from the vanished Startup apps button to the switch", ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), toggle));
+
+        // A read that began before a change and answers after it is dropped; a read asked for while a change is written does not read at all.
+        registry.ChangedElsewhere(null, null);
+        await ReadAsync();
+        registry.HoldRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRead = registry.HoldRead;
+        var stale = ReadAsync(explicitRead: false);
+        await ChangedAsync(() => toggle.IsOn = true, "the entry to be written while an older read is held");
+        releaseRead.TrySetResult();
+        await Bounded(stale, "the held read to answer");
+        Check("a read that began before a change and answered after it does not undo what the change showed", toggle.IsOn && state?.Kind == LoginKind.Enabled && stateText.Text == "Agent Queue opens when you sign in.");
+        await ChangedAsync(() => toggle.IsOn = false, "the entry to be removed again");
+        registry.HoldWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWrite = registry.HoldWrite;
+        changeDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        toggle.IsOn = true;
+        var readsBefore = registry.Reads;
+        await ReadAsync();
+        Check("a read asked for while a change is being written reads nothing: the change reads for itself", registry.Reads == readsBefore && changing);
+        releaseWrite.TrySetResult();
+        await Bounded(changeDone.Task, "the held write to finish");
+        Check("and the change's own read-back is what is shown", toggle.IsOn && state?.Kind == LoginKind.Enabled);
+        registry.ChangedElsewhere(null, null);
+        await ReadAsync();
+
+        // The keyboard on the switch, and the registry cannot be read: the switch turns itself off, and the keyboard goes to Refresh (Startup apps is not there).
+        _ = toggle.Focus(FocusState.Keyboard);
         registry.Unreadable = true;
         said = Announce.Log.Count;
         await ReadAsync();
         UpdateLayout();
         Check("a registry that cannot be read says so once, in the state line, and the switch cannot be used", !toggle.IsEnabled && stateText.Text == "Could not read the sign-in item. Access to the registry key is denied." && error.Visibility == Visibility.Collapsed);
+        Check("and the keyboard goes from the switch to Refresh", ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), refresh));
         Check("and says it to a screen reader", Announce.Log.Count == said + 1 && Announce.Log[^1] == stateText.Text && AutomationProperties.GetItemStatus(toggle) == stateText.Text);
         await ReadAsync(explicitRead: false);
         Check("the window coming back does not say it again", Announce.Log.Count == said + 1);

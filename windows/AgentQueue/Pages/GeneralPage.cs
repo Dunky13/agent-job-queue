@@ -31,6 +31,8 @@ internal sealed partial class GeneralPage : UserControl
     private string? unreadable;
     private bool reading, changing, updating;
     private string? shownFailure;
+    // The state a change reported as its outcome ("turned off in Startup apps"); the sentence goes when a read finds the state is no longer that.
+    private LoginKind? failureAbout;
     // Counts the starts and ends of changes: a read that began before a change ended may carry the registry from before it, and is dropped.
     private int generation;
 
@@ -113,7 +115,7 @@ internal sealed partial class GeneralPage : UserControl
             var sentence = problem is null ? null : LoginWords.UnreadableBecause(problem);
             var changed = sentence != unreadable;
             unreadable = sentence;
-            if (explicitRead) ClearError();
+            if (explicitRead || (failureAbout is { } about && read?.Kind != about)) ClearError();
             ApplyMark();
             Show();
             if (sentence is not null && (explicitRead || changed)) Announce.Say(stateText, sentence, refusal: true);
@@ -164,10 +166,11 @@ internal sealed partial class GeneralPage : UserControl
             generation++;
         }
         // Asked on, and the entry reads back as not on: Startup apps (or another tool) is keeping it off, and that is said as the outcome.
-        if (failure is null && unreadable is null && wanted && state?.Kind != LoginKind.Enabled) failure = LoginWords.For(state);
+        var outcome = failure is null && unreadable is null && wanted && state?.Kind != LoginKind.Enabled;
+        if (outcome) failure = LoginWords.For(state);
         ApplyMark();
         Show();
-        if (failure is not null) Fail(failure);
+        if (failure is not null) Fail(failure, outcome ? state?.Kind : null);
         else if (unreadable is not null) Announce.Say(stateText, unreadable, refusal: true);
 #if TEST_HOOKS
         changeDone?.TrySetResult();
@@ -188,7 +191,7 @@ internal sealed partial class GeneralPage : UserControl
 
     private void Show()
     {
-        var hadKeyboard = XamlRoot is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), toggle);
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
         startupApps.Visibility = state?.Kind == LoginKind.TurnedOffInStartupApps ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
         try
@@ -202,20 +205,25 @@ internal sealed partial class GeneralPage : UserControl
             updating = false;
         }
         stateText.Text = unreadable ?? LoginWords.For(state);
-        // A control that turns itself off drops the keyboard to WinUI's choice: hand it to what the person can use next, Startup apps or else Refresh.
-        if (hadKeyboard && !toggle.IsEnabled)
+        // A control that turns itself off or away drops the keyboard to WinUI's choice: hand it to what the person can use next. The switch hands it to
+        // Startup apps, or else Refresh; Startup apps, once the entry is on again, hands it back to the switch.
+        Control? next = null;
+        if (ReferenceEquals(focused, toggle) && !toggle.IsEnabled) next = startupApps.Visibility == Visibility.Visible ? startupApps : refresh;
+        else if (ReferenceEquals(focused, startupApps) && startupApps.Visibility != Visibility.Visible) next = toggle.IsEnabled ? toggle : refresh;
+        if (next is not null)
         {
             UpdateLayout();
-            _ = (startupApps.Visibility == Visibility.Visible ? (Control)startupApps : refresh).Focus(FocusState.Keyboard);
+            _ = next.Focus(FocusState.Keyboard);
         }
     }
 
     // What a change failed with, in one line, said to a screen reader as the outcome of what was just done. It stays until the person acts again (a change or Refresh).
-    private void Fail(string sentence)
+    private void Fail(string sentence, LoginKind? about = null)
     {
         error.Show(sentence);
         error.Say(refusal: true);
         shownFailure = sentence;
+        failureAbout = about;
         ApplyMark();
     }
 
@@ -223,6 +231,7 @@ internal sealed partial class GeneralPage : UserControl
     {
         error.Hide();
         shownFailure = null;
+        failureAbout = null;
         ApplyMark();
     }
 

@@ -560,7 +560,8 @@ internal sealed class QueuePage : UserControl
 
     internal HostMetersView HostMeters => hostMeters;
 
-    internal (bool Shown, string Text, string Name) AdviceHintShown => (adviceHint.Visibility == Visibility.Visible, adviceHint.Text, AutomationProperties.GetName(adviceHint));
+    internal (bool Shown, string Text, string Name, string Help, string Tip) AdviceHintShown =>
+        (adviceHint.Visibility == Visibility.Visible, adviceHint.Text, AutomationProperties.GetName(adviceHint), AutomationProperties.GetHelpText(limitBox), ToolTipService.GetToolTip(limitBox) as string ?? "");
 
     // The advice about the limit, read when the page opens and on Refresh. It is a hint: a read that fails leaves the one before, and the System page tells the failure.
     private async Task ReadAdviceAsync()
@@ -592,7 +593,6 @@ internal sealed class QueuePage : UserControl
 
     private void ApplyControls(Snapshot snapshot, bool enabled)
     {
-        ShowAdviceHint(snapshot.Queue.Limit);
         var actions = snapshot.Queue.Actions;
         controls.Visibility = actions is null ? Visibility.Collapsed : Visibility.Visible;
         // The Mac says so when the controller reports no scheduler, instead of leaving the mode menu out without a word.

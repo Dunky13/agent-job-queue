@@ -56,7 +56,10 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
     public List<string[]> Changes { get; } = [];
 
     // Go's own headroom file (learning-settings.json, written by TestLearningContractGolden); without one the recorded queue has none to give.
-    public Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation)
+    /// <summary>A headroom read that has the answer from when it started but does not return it yet (one read; the launch check releases it after a save), to prove a late answer is dropped.</summary>
+    public TaskCompletionSource? HoldSettings { get; set; }
+
+    public async Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation)
     {
         SettingsReads++;
         if (FailNextSettings)
@@ -66,7 +69,13 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
         }
         if (settingsPath is null) throw new ClientException("The recorded queue has no headroom settings.");
         settings ??= System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(settingsPath))!.AsObject();
-        return Task.FromResult(ResourceSettings.Parse(settings.ToJsonString()));
+        var answer = settings.ToJsonString();
+        if (HoldSettings is { } held)
+        {
+            HoldSettings = null;
+            await held.Task.ConfigureAwait(false);
+        }
+        return ResourceSettings.Parse(answer);
     }
 
     /// <summary>How many times the advice was read, which the launch check uses to prove when the System page reads it.</summary>

@@ -174,7 +174,7 @@ public sealed partial class MainWindow : Window
     // Anonymous objects, not tuples: the report serializes members by name, and a tuple's names exist only at compile time (it would be written as {}).
     internal object? QueueNotes() => queuePage?.NotesButton is { } notes ? new { notes.Shown, notes.Text, notes.Name } : null;
 
-    internal object? QueueHint() => queuePage?.AdviceHintShown is { } hint ? new { hint.Shown, hint.Text, hint.Name } : null;
+    internal object? QueueHint() => queuePage?.AdviceHintShown is { } hint ? new { hint.Shown, hint.Text, hint.Name, hint.Help, hint.Tip } : null;
 
     internal object? QueueMeters() => queuePage?.HostMeters is { Visibility: Visibility.Visible } meters ? new { meters.Shown.Memory, meters.Shown.Pressure, meters.Shown.Cpu, meters.Shown.TopApp, meters.Shown.Name } : null;
 
