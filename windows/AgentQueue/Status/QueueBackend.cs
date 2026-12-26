@@ -127,11 +127,12 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
             RefuseNextChange = null;
             throw new ClientException(refusal);
         }
-        // A headroom the page saves is kept, and the sentence is the one Go answers with (policy.HeadroomSaved).
-        if (command.Arguments is ["settings", "set", var key, var percent, "--json"] && settings is not null && int.TryParse(percent, out var value))
+        // A headroom the page saves is kept, and the answer is the one Go writes (learning-settings-saved-*.json, beside the headroom fixture).
+        if (command.Arguments is ["settings", "set", var key, var percent, "--json"] && settings is not null && settingsPath is not null && int.TryParse(percent, out var value))
         {
             settings[key] = value;
-            return (key == "headroom.memory" ? "Memory" : "CPU") + " headroom saved. The next admission decision uses it.";
+            var answer = Path.Combine(Path.GetDirectoryName(settingsPath)!, key == "headroom.memory" ? "learning-settings-saved-memory.json" : "learning-settings-saved-cpu.json");
+            return StrictJson.Parse<ActionResult>(File.ReadAllText(answer), "headroom answer").Message;
         }
         if (command.Arguments is ["next", var id, "--json"] && int.TryParse(id, out var jobId)) return MoveToFront(jobId);
         return "Showing a recorded queue. Nothing was changed.";

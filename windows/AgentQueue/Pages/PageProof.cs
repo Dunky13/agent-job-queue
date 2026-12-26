@@ -89,6 +89,17 @@ internal static class ProofKit
         return found;
     }
 
+    /// <summary>The brush a theme dictionary ("Light", "Dark") defines under a key, searched through the merged dictionaries: what the page would draw in that theme.</summary>
+    public static SolidColorBrush? ThemeBrush(ResourceDictionary dictionary, string theme, string key)
+    {
+        if (dictionary.ThemeDictionaries.TryGetValue(theme, out var found) && found is ResourceDictionary themed && themed.TryGetValue(key, out var brush) && brush is SolidColorBrush solid) return solid;
+        foreach (var merged in dictionary.MergedDictionaries)
+        {
+            if (ThemeBrush(merged, theme, key) is { } inner) return inner;
+        }
+        return null;
+    }
+
     /// <summary>A brush as the theme gives it, laid over what is under it, for the contrast checks.</summary>
     public static Rgba Resolve(Brush? brush, Rgba under) =>
         brush is SolidColorBrush solid

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using static AgentQueue.Pages.ProofKit;
 
 namespace AgentQueue.Pages;
@@ -120,24 +121,35 @@ internal sealed partial class GeneralPage
         await ChangedAsync(() => toggle.IsOn = true, "a failed write to be told");
         Check("a write that fails is told in the Mac's words", error.Text == "Could not change the sign-in item. Access to the registry key is denied.");
         Check("and announced, and the switch shows what the registry says and is marked invalid", Announce.Log.Count == said + 1 && Announce.Log[^1] == error.Text && !toggle.IsOn && !AutomationProperties.GetIsDataValidForForm(toggle) && AutomationProperties.GetItemStatus(toggle) == error.Text);
+        await ReadAsync(explicitRead: false);
+        Check("the window coming back keeps a failure the person may not have read", error.Visibility == Visibility.Visible && !AutomationProperties.GetIsDataValidForForm(toggle));
         await ReadAsync();
-        Check("the next read mends it", error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(toggle));
+        Check("the person's own next read (Refresh) mends it", error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(toggle));
 
         // Startup apps keeps the entry off even though the switch was turned on: that is the outcome, and it is said.
         registry.ChangedElsewhere(null, [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
         await ReadAsync();
         said = Announce.Log.Count;
+        _ = toggle.Focus(FocusState.Keyboard);
+        var focusedBefore = ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), toggle);
         await ChangedAsync(() => toggle.IsOn = true, "the outcome of asking while Startup apps keeps it off");
+        Check("the keyboard was on the switch, and moves to Startup apps when the switch turns itself off", focusedBefore && !toggle.IsEnabled && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), startupApps));
         Check("turning it on while Startup apps keeps it off is told, and the switch stays off", !toggle.IsOn && error.Text == LoginWords.TurnedOff && Announce.Log.Count == said + 1 && state?.Kind == LoginKind.TurnedOffInStartupApps);
         registry.ChangedElsewhere(null, null);
 
         registry.Unreadable = true;
+        said = Announce.Log.Count;
         await ReadAsync();
         UpdateLayout();
-        Check("a registry that cannot be read says so and the switch cannot be used", !toggle.IsEnabled && stateText.Text == "Could not read the sign-in item. Access to the registry key is denied." && error.Text == stateText.Text);
+        Check("a registry that cannot be read says so once, in the state line, and the switch cannot be used", !toggle.IsEnabled && stateText.Text == "Could not read the sign-in item. Access to the registry key is denied." && error.Visibility == Visibility.Collapsed);
+        Check("and says it to a screen reader", Announce.Log.Count == said + 1 && Announce.Log[^1] == stateText.Text && AutomationProperties.GetItemStatus(toggle) == stateText.Text);
+        await ReadAsync(explicitRead: false);
+        Check("the window coming back does not say it again", Announce.Log.Count == said + 1);
+        await ReadAsync();
+        Check("Refresh does", Announce.Log.Count == said + 2);
         registry.Unreadable = false;
         await ReadAsync();
-        Check("and it recovers when it can", toggle.IsEnabled && error.Visibility == Visibility.Collapsed);
+        Check("and it recovers when it can", toggle.IsEnabled && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(toggle));
 
         // The sentences are readable in this theme: 4.5:1 against the card (WCAG 1.4.3).
         var under = Resolve((Microsoft.UI.Xaml.Media.SolidColorBrush)Ui.Resources["SolidBackgroundFillColorBaseBrush"], new Rgba(0, 0, 0));

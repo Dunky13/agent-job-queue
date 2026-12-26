@@ -175,7 +175,7 @@ internal sealed class SystemPage : UserControl
         catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
         {
             // The advice read before stays on screen; the failure is told at the foot of the page.
-            adviceProblem = error.Message;
+            adviceProblem = Words.Fill(SchedulingWords.AdviceReadFailed, error.Message); // the Mac's words for it (schedulingPage.readFailed)
         }
         finally
         {
@@ -531,7 +531,7 @@ internal sealed class SystemPage : UserControl
         Check("Refresh reads the advice again", fixture.AdviceReads == before + 1);
         fixture.FailNextAdvice = true;
         await RefreshNowAsync();
-        Check("a failed advice read is told at the foot of the page", adviceError.IsOpen && adviceError.Message == "The recorded queue did not answer the advice.");
+        Check("a failed advice read is told at the foot of the page", adviceError.IsOpen && adviceError.Message == "Could not read the queue advice. The recorded queue did not answer the advice.");
         Check("the advice read before stays on screen", adviceWord.Text == advice!.Word && adviceHeadline.Visibility == Visibility.Visible);
         await RefreshNowAsync();
         Check("the next successful read clears the failure", !adviceError.IsOpen);

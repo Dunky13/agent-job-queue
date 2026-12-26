@@ -38,10 +38,10 @@ internal sealed partial class SchedulingPage
         await Task.Yield();
     }
 
-    // The frame is the caution color while the control is refused; otherwise it draws nothing.
-    private static bool HasCautionBorder(FrameworkElement control) =>
+    // The frame is the caution color of the theme the page is in while the control is refused; otherwise it draws nothing.
+    private bool HasCautionBorder(FrameworkElement control) =>
         control.Parent is Border { BorderBrush: Microsoft.UI.Xaml.Media.SolidColorBrush found }
-        && Ui.Resources["AqCautionBrush"] is Microsoft.UI.Xaml.Media.SolidColorBrush caution && found.Color.Equals(caution.Color);
+        && ThemeBrush(Ui.Resources, ActualTheme == ElementTheme.Dark ? "Dark" : "Light", "AqCautionBrush") is { } caution && found.Color.Equals(caution.Color);
 
     private static JsonObject Edit(string raw, Action<JsonObject> edit)
     {
@@ -105,11 +105,11 @@ internal sealed partial class SchedulingPage
         // Go's choices and the queue's own value.
         var limits = limitBox.Items.OfType<ComboBoxItem>().ToList();
         var modes = modeBox.Items.OfType<ComboBoxItem>().ToList();
-        seen["limit"] = string.Join(",", limits.Select(i => $"{i.Content}{(i.IsEnabled ? "" : " (not offered)")}")) + $" selected {(limitBox.SelectedItem as ComboBoxItem)?.Content}";
-        seen["mode"] = string.Join(",", modes.Select(i => $"{i.Content}{(i.IsEnabled ? "" : " (not offered)")}")) + $" selected {(modeBox.SelectedItem as ComboBoxItem)?.Content}";
+        seen["limit"] = string.Join(",", limits.Select(i => $"{i.Content}{(i.IsEnabled ? "" : " (not selectable)")}")) + $" selected {(limitBox.SelectedItem as ComboBoxItem)?.Content}";
+        seen["mode"] = string.Join(",", modes.Select(i => $"{i.Content}{(i.IsEnabled ? "" : " (not selectable)")}")) + $" selected {(modeBox.SelectedItem as ComboBoxItem)?.Content}";
         Check("the limit offers Go's choices, 1 to 8", string.Join(",", limits.Select(i => i.Content)) == "1,2,3,4,5,6,7,8");
         Check("the limit shows the queue's own limit", (limitBox.SelectedItem as ComboBoxItem)?.Tag is 1);
-        Check("a choice Go does not offer is not offered", !limits[0].IsEnabled && limits.Skip(1).All(i => i.IsEnabled));
+        Check("a choice Go does not offer is shown but cannot be chosen", !limits[0].IsEnabled && limits.Skip(1).All(i => i.IsEnabled));
         Check("the modes are Go's, Fixed and Adaptive", string.Join(",", modes.Select(i => i.Content)) == "Fixed,Adaptive");
         Check("the mode shows the scheduler's own mode", (modeBox.SelectedItem as ComboBoxItem)?.Tag is "adaptive");
         Check("both menus are usable while the queue answers", limitBox.IsEnabled && modeBox.IsEnabled);
@@ -165,6 +165,16 @@ internal sealed partial class SchedulingPage
         Check("and is announced", Announce.Log.Count == said + 1 && Announce.Log[^1] == recorded.Range.MemoryError);
         memoryBox.Value = 98;
         Check("the same refusal again is announced again", Announce.Log.Count == said + 2 && Announce.Log[^1] == recorded.Range.MemoryError);
+        // A refused control's frame follows a change of theme while the refusal is on screen: the page is put in the other theme and the frame is read there.
+        var wasDark = ActualTheme == ElementTheme.Dark;
+        RequestedTheme = wasDark ? ElementTheme.Light : ElementTheme.Dark;
+        UpdateLayout();
+        await Task.Yield();
+        Check("the frame of a refused control takes the other theme's caution color when the theme changes", (ActualTheme == ElementTheme.Dark) != wasDark && HasCautionBorder(memoryBox));
+        RequestedTheme = ElementTheme.Default;
+        UpdateLayout();
+        await Task.Yield();
+        Check("and the first theme's when it changes back", (ActualTheme == ElementTheme.Dark) == wasDark && HasCautionBorder(memoryBox));
         cpuBox.Value = 4;
         Check("a CPU headroom below the range gets the CPU sentence", error.Text == recorded.Range.CpuError && !AutomationProperties.GetIsDataValidForForm(cpuBox));
         memoryBox.Value = 12.5;
@@ -196,6 +206,23 @@ internal sealed partial class SchedulingPage
         seen["steps"] = string.Join(",", steps);
         Check("a newer value replaces one that was not sent yet", steps.SequenceEqual(["26", "28"]));
 
+        // Go accepted a change and only the read-back failed: that is a failed read, not a failed save, and the box keeps what was sent.
+        fixture.FailNextSettings = true;
+        await DoneAfterAsync(() => memoryBox.Value = 29, "a save whose read-back fails");
+        Check("a save Go accepted is not told as failed when only its read-back failed", error.Text == "Could not read the headroom. The recorded queue did not answer the headroom." && !error.Text.StartsWith("Could not save", StringComparison.Ordinal));
+        Check("and the box keeps the value that was sent, valid, and the page knows it", memoryBox.Value == 29 && settings!.HeadroomMemory == 29 && AutomationProperties.GetIsDataValidForForm(memoryBox));
+
+        // A Refresh while a save is on its way must not put the older value back.
+        fixture.HoldChange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        memoryBox.Value = 31;
+        await RefreshNowAsync();
+        Check("a Refresh during a save leaves the value being saved in the box", memoryBox.Value == 31 && settings!.HeadroomMemory == 29);
+        fixture.HoldChange.TrySetResult();
+        await Bounded(done.Task, "the held save to finish");
+        fixture.HoldChange = null;
+        Check("and the save lands", settings!.HeadroomMemory == 31 && memoryBox.Value == 31);
+
         // A failed save is told in the Mac's words and Go's value shows again.
         fixture.RefuseNextChange = "The controller said no.";
         await DoneAfterAsync(() => cpuBox.Value = 30, "a refused save to be told");
@@ -203,7 +230,7 @@ internal sealed partial class SchedulingPage
         Check("and the box goes back to Go's value and is marked invalid", cpuBox.Value == recorded.HeadroomCpu && !AutomationProperties.GetIsDataValidForForm(cpuBox) && Announce.Log[^1] == error.Text);
         memoryBox.Value = 99;
         await RefreshNowAsync();
-        Check("Refresh takes back a refused value and clears the failure", memoryBox.Value == 28 && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetIsDataValidForForm(cpuBox));
+        Check("Refresh takes back a refused value and clears the failure", memoryBox.Value == 31 && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetIsDataValidForForm(cpuBox));
 
         // The limit and the mode: the Mac's commands, Go's refusals told as Go says them.
         before = fixture.Changes.Count;

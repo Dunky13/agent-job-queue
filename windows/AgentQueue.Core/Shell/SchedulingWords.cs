@@ -21,7 +21,8 @@ public static class SchedulingWords
     public const string HeadroomCaption = "Extra jobs start only while this much stays free. It never holds back the jobs the limit allows. {}";
     public const string Reading = "Reading the headroom…";
     public const string Unreadable = "The headroom could not be read. Use Refresh to try again.";
-    public const string HeadroomName = "{} headroom", HeadroomValue = "{} percent";
+    public const string HeadroomName = "{} headroom";
+    // The advice read failure is the System page's; the headroom read failure is this page's.
     public const string ReadFailed = "Could not read the headroom. {}", AdviceReadFailed = "Could not read the queue advice. {}";
     public const string SaveFailed = "Could not save the headroom. {}";
 
@@ -46,10 +47,9 @@ public static class SchedulingWords
     public static string LimitHelp(IReadOnlyList<Choice<int>> choices) =>
         Words.Fill(PickerLimitHelp, choices.Count == 0 ? "" : Words.Fill(LimitRange, choices[0].Value.ToString(System.Globalization.CultureInfo.InvariantCulture), choices[^1].Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
-    /// <summary>A headroom's accessible name ("Memory headroom") and spoken value ("10 percent").</summary>
+    /// <summary>A headroom's accessible name ("Memory headroom"); its value is the box's own number, see the handoff.</summary>
     public static string NameOf(string title) => Words.Fill(HeadroomName, title);
 
-    public static string ValueOf(int percent) => Words.Fill(HeadroomValue, percent.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     /// <summary>Go's sentence that refuses a value outside the range for this setting.</summary>
     public static string Refusal(HeadroomRange range, HeadroomKey key) => key == HeadroomKey.Memory ? range.MemoryError : range.CpuError;

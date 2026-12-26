@@ -188,10 +188,22 @@ try {
   Write-Host "still running: $((Installed-Processes | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }) -join '; ')"
   throw
 }
-# The sign-in entry the app writes (ADR 0015) goes with the uninstall, and another program's entry does not.
+# The sign-in entry the app writes (ADR 0015) goes with the uninstall, and another program's entry does not. Whatever the person already had in the two
+# values this test uses is saved first and put back after, so the test does no harm on a machine that is not a runner.
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # A fresh runner profile has no Run key until something writes one; the app creates it with its first value.
 if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+$savedRun = @{}
+foreach ($valueName in 'AgentQueue', 'aq-test-neighbour') {
+  $existing = (Get-ItemProperty -Path $runKey).PSObject.Properties[$valueName]
+  if ($null -ne $existing) { $savedRun[$valueName] = $existing.Value }
+}
+function Restore-RunValues {
+  foreach ($valueName in 'AgentQueue', 'aq-test-neighbour') {
+    Remove-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue
+    if ($savedRun.ContainsKey($valueName)) { Set-ItemProperty -Path $runKey -Name $valueName -Value $savedRun[$valueName] }
+  }
+}
 Set-ItemProperty -Path $runKey -Name 'AgentQueue' -Value ('"' + (Join-Path $installDir 'AgentQueue.exe') + '" --background')
 Set-ItemProperty -Path $runKey -Name 'aq-test-neighbour' -Value 'C:\aq-neighbour.exe'
 try {
@@ -199,8 +211,7 @@ Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
 Assert-That ($null -eq (Get-ItemProperty -Path $runKey).PSObject.Properties['AgentQueue']) 'Uninstall left the sign-in entry in the Run key.'
 Assert-That ((Get-ItemProperty -Path $runKey).'aq-test-neighbour' -eq 'C:\aq-neighbour.exe') 'Uninstall changed a Run value that is not its own.'
 } finally {
-  Remove-ItemProperty -Path $runKey -Name 'aq-test-neighbour' -ErrorAction SilentlyContinue
-  Remove-ItemProperty -Path $runKey -Name 'AgentQueue' -ErrorAction SilentlyContinue
+  Restore-RunValues
 }
 Assert-That (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $installDir) 'Uninstall left the install directory on PATH.'
 Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $neighbours) 'Uninstall changed the PATH entries that were not its own.'
@@ -224,7 +235,15 @@ try {
 }
 Assert-That ((Invoke-Setup $installers[2] @() (Join-Path $logs 'scan-3.log')) -eq 0) 'The install after the scanner let go failed.'
 Assert-That ((Build-Of $installDir) -eq '2') 'The retried install did not update.'
-Uninstall $installDir (Join-Path $logs 'scan-uninstall.log')
+# A value of our name that starts something outside this installation is somebody else's: uninstall leaves it alone.
+$elsewhere = '"C:\aq-elsewhere\AgentQueue.exe" --background'
+Set-ItemProperty -Path $runKey -Name 'AgentQueue' -Value $elsewhere
+try {
+  Uninstall $installDir (Join-Path $logs 'scan-uninstall.log')
+  Assert-That ((Get-ItemProperty -Path $runKey).AgentQueue -eq $elsewhere) 'Uninstall removed or changed an AgentQueue Run value that starts something outside the installation.'
+} finally {
+  Restore-RunValues
+}
 Write-Host 'A scanner aborted the install and every original name was restored.'
 
 # --- 4. An update that fails after the renames leaves a working agent-heavy.exe. ----------------------------------------

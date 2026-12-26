@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace AgentQueue.Pages;
 
@@ -29,13 +30,16 @@ internal sealed partial class GeneralPage : UserControl
     private LoginState? state;
     private string? unreadable;
     private bool reading, changing, updating;
+    private string? shownFailure;
+    // Counts the starts and ends of changes: a read that began before a change ended may carry the registry from before it, and is dropped.
+    private int generation;
 
     public GeneralPage(LoginItem login, IDesktop desktop)
     {
         this.login = login;
         this.desktop = desktop;
         refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh");
-        refresh.Click += (_, _) => Fault.Run(ReadAsync);
+        refresh.Click += (_, _) => Fault.Run(() => ReadAsync());
 
         var row = new Grid { ColumnSpacing = Ui.Space(3) };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -71,20 +75,23 @@ internal sealed partial class GeneralPage : UserControl
         Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
         Show();
-        Loaded += (_, _) => Fault.Run(ReadAsync);
+        Loaded += (_, _) => Fault.Run(() => ReadAsync());
     }
 
-    /// <summary>The window came back to the front: another tool may have changed the entry meanwhile.</summary>
+    /// <summary>The window came back to the front: another tool may have changed the entry meanwhile. Nothing the person did, so nothing is announced again.</summary>
     internal void Reactivated()
     {
-        if (IsLoaded) Fault.Run(ReadAsync);
+        if (IsLoaded) Fault.Run(() => ReadAsync(explicitRead: false));
     }
 
-    // Reads the registry off the UI thread; a read that cannot be made says why, and the switch cannot be used.
-    internal async Task ReadAsync()
+    // Reads the registry off the UI thread; a read that cannot be made says why, and the switch cannot be used. The person's own read (opening the
+    // page, Refresh) clears a change failure and announces what it finds; one the window's coming back made keeps a failure the person may not have
+    // read yet and says nothing it has said already.
+    internal async Task ReadAsync(bool explicitRead = true)
     {
-        if (reading) return;
+        if (reading || changing) return;
         reading = true;
+        var began = generation;
         LoginState? read = null;
         string? problem = null;
         try
@@ -99,11 +106,18 @@ internal sealed partial class GeneralPage : UserControl
         {
             reading = false;
         }
-        state = read;
-        unreadable = problem is null ? null : LoginWords.UnreadableBecause(problem);
-        if (problem is null) ClearError();
-        else Fail(unreadable!);
-        Show();
+        // A change that ran meanwhile read the registry itself, after its write; this older answer must not replace it.
+        if (began == generation)
+        {
+            state = read;
+            var sentence = problem is null ? null : LoginWords.UnreadableBecause(problem);
+            var changed = sentence != unreadable;
+            unreadable = sentence;
+            if (explicitRead) ClearError();
+            ApplyMark();
+            Show();
+            if (sentence is not null && (explicitRead || changed)) Announce.Say(stateText, sentence, refusal: true);
+        }
 #if TEST_HOOKS
         firstRead.TrySetResult();
 #endif
@@ -118,6 +132,7 @@ internal sealed partial class GeneralPage : UserControl
             return;
         }
         changing = true;
+        generation++;
         ClearError();
         string? failure = null;
         try
@@ -142,16 +157,18 @@ internal sealed partial class GeneralPage : UserControl
         {
             state = null;
             unreadable = LoginWords.UnreadableBecause(problem.Message);
-            failure ??= unreadable;
         }
         finally
         {
             changing = false;
+            generation++;
         }
-        // Asked on, and the entry reads back as not on: Windows (or another tool) is keeping it off, and that is said as the outcome.
-        if (failure is null && wanted && state?.Kind != LoginKind.Enabled) failure = LoginWords.For(state);
+        // Asked on, and the entry reads back as not on: Startup apps (or another tool) is keeping it off, and that is said as the outcome.
+        if (failure is null && unreadable is null && wanted && state?.Kind != LoginKind.Enabled) failure = LoginWords.For(state);
+        ApplyMark();
         Show();
         if (failure is not null) Fail(failure);
+        else if (unreadable is not null) Announce.Say(stateText, unreadable, refusal: true);
 #if TEST_HOOKS
         changeDone?.TrySetResult();
 #endif
@@ -171,6 +188,8 @@ internal sealed partial class GeneralPage : UserControl
 
     private void Show()
     {
+        var hadKeyboard = XamlRoot is not null && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), toggle);
+        startupApps.Visibility = state?.Kind == LoginKind.TurnedOffInStartupApps ? Visibility.Visible : Visibility.Collapsed;
         updating = true;
         try
         {
@@ -183,22 +202,35 @@ internal sealed partial class GeneralPage : UserControl
             updating = false;
         }
         stateText.Text = unreadable ?? LoginWords.For(state);
-        startupApps.Visibility = state?.Kind == LoginKind.TurnedOffInStartupApps ? Visibility.Visible : Visibility.Collapsed;
+        // A control that turns itself off drops the keyboard to WinUI's choice: hand it to what the person can use next, Startup apps or else Refresh.
+        if (hadKeyboard && !toggle.IsEnabled)
+        {
+            UpdateLayout();
+            _ = (startupApps.Visibility == Visibility.Visible ? (Control)startupApps : refresh).Focus(FocusState.Keyboard);
+        }
     }
 
-    // What failed, in one line, said to a screen reader as the outcome of what was just done; the switch is marked invalid until the next change or read.
+    // What a change failed with, in one line, said to a screen reader as the outcome of what was just done. It stays until the person acts again (a change or Refresh).
     private void Fail(string sentence)
     {
         error.Show(sentence);
         error.Say(refusal: true);
-        AutomationProperties.SetIsDataValidForForm(toggle, false);
-        AutomationProperties.SetItemStatus(toggle, sentence);
+        shownFailure = sentence;
+        ApplyMark();
     }
 
     private void ClearError()
     {
         error.Hide();
-        AutomationProperties.SetIsDataValidForForm(toggle, true);
-        AutomationProperties.SetItemStatus(toggle, "");
+        shownFailure = null;
+        ApplyMark();
+    }
+
+    // UI Automation's own words: the switch's data is not valid while a change failed or the registry cannot be read, and its status says why.
+    private void ApplyMark()
+    {
+        var why = shownFailure ?? unreadable;
+        AutomationProperties.SetIsDataValidForForm(toggle, why is null);
+        AutomationProperties.SetItemStatus(toggle, why ?? "");
     }
 }

@@ -34,7 +34,7 @@ public class SchedulingWordsTests
         foreach (var (have, key) in new[]
         {
             (SchedulingWords.HeadroomCaption, "headroomCaption"), (SchedulingWords.Reading, "reading"), (SchedulingWords.Unreadable, "unreadable"),
-            (SchedulingWords.HeadroomName, "headroomName"), (SchedulingWords.HeadroomValue, "headroomValue"), (SchedulingWords.SaveFailed, "saveFailed"),
+            (SchedulingWords.HeadroomName, "headroomName"), (SchedulingWords.SaveFailed, "saveFailed"),
             (SchedulingWords.LimitRange, "limitRange"),
         })
             Assert.Equal(have, page.GetProperty(key).GetString());
@@ -57,7 +57,6 @@ public class SchedulingWordsTests
         Assert.Equal("How many jobs run at a time, 1 to 8. Lowering the limit lets active jobs finish.", SchedulingWords.LimitHelp(choices));
         Assert.Equal("How many jobs run at a time. Lowering the limit lets active jobs finish.", SchedulingWords.LimitHelp([]));
         Assert.Equal("Memory headroom", SchedulingWords.NameOf("Memory"));
-        Assert.Equal("10 percent", SchedulingWords.ValueOf(10));
     }
 
     private static Advice Recorded() => StrictJson.Parse<Advice>(Repository.Fixture("learning-advice.json"), "advice");
@@ -94,6 +93,21 @@ public class SchedulingWordsTests
         // A range that runs backwards is not understood, as on the Mac.
         Assert.Throws<ContractException>(() => ResourceSettings.Parse(raw.Replace("\"max\": 50", "\"max\": 4", StringComparison.Ordinal)));
         Assert.Throws<ContractException>(() => ResourceSettings.Parse("{}"));
+    }
+
+    // What the recorded runs answer a saved headroom with is Go's own sentence (written by TestLearningContractGolden from policy.HeadroomSaved), not a copy.
+    [Fact]
+    public void TheRecordedSavedAnswersAreGosOwnSentences()
+    {
+        Assert.Equal("Memory headroom saved. The next admission decision uses it.", StrictJson.Parse<ActionResult>(Repository.Fixture("learning-settings-saved-memory.json"), "answer").Message);
+        Assert.Equal("CPU headroom saved. The next admission decision uses it.", StrictJson.Parse<ActionResult>(Repository.Fixture("learning-settings-saved-cpu.json"), "answer").Message);
+    }
+
+    [Fact]
+    public void AModeIsMatchedByItsWireValue()
+    {
+        Assert.Equal("fixed", SchedulingMode.Fixed.Wire());
+        Assert.Equal("adaptive", SchedulingMode.Adaptive.Wire());
     }
 
     [Fact]

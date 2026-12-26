@@ -17,9 +17,9 @@ public static class LoginWords
     public const string ChangeFailed = "Could not change the login item. {}";
 
     // Windows only. Startup apps is the page in Settings (Apps > Startup) and the tab in Task Manager where the user turns an entry off.
-    public const string TurnedOff = "Windows turned off Agent Queue in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo your choice.";
+    public const string TurnedOff = "Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.";
     public const string OpenStartupApps = "Open Startup apps";
-    public const string Different = "The sign-in entry for Agent Queue starts something else than this copy without a window. Turning the switch on writes it again.";
+    public const string Different = "The sign-in entry for Agent Queue starts another program or another copy, not this one in the background. Turning the switch on writes it again.";
     public const string Unreadable = "Could not read the sign-in item. {}";
 
     /// <summary>The settings page the Startup apps button opens.</summary>

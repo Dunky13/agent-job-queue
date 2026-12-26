@@ -285,7 +285,8 @@ public class LoginItemTests
         }
         finally
         {
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\AgentQueueTests", throwOnMissingSubKey: false);
+            // Only this test's own subkey: another run or test under Software\AgentQueueTests is none of its business.
+            Registry.CurrentUser.DeleteSubKeyTree(root, throwOnMissingSubKey: false);
         }
     }
 

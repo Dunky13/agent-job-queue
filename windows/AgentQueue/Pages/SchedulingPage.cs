@@ -44,6 +44,8 @@ internal sealed partial class SchedulingPage : UserControl
     private readonly Dictionary<HeadroomKey, int> unsent = [];
     private readonly Dictionary<FrameworkElement, string> invalid = [];
     private bool reading, changing, saving, listening, updating;
+    // Counts the starts and ends of headroom writes: a read that began before a write ended may carry the value from before it, and is dropped.
+    private int writes;
 
     public SchedulingPage(QueueMonitor monitor)
     {
@@ -174,9 +176,12 @@ internal sealed partial class SchedulingPage : UserControl
         reading = true;
         ShowHeadroom();
         string? problem = null;
+        var began = writes;
         try
         {
-            settings = await monitor.Backend.ReadSettingsAsync(CancellationToken.None);
+            var read = await monitor.Backend.ReadSettingsAsync(CancellationToken.None);
+            // A save that began or ended meanwhile reads the headroom itself; this older answer must not overwrite it.
+            if (began == writes && !saving) settings = read;
         }
         catch (Exception failure) when (failure is ClientException or ContractException or IOException or UnauthorizedAccessException)
         {
@@ -232,7 +237,7 @@ internal sealed partial class SchedulingPage : UserControl
                 foreach (var choice in modes) modeBox.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Value, IsEnabled = choice.Enabled });
                 modeKey = modeChoices;
             }
-            var reported = snapshot?.Scheduler?.Mode.ToString().ToLowerInvariant();
+            var reported = snapshot?.Scheduler?.Mode.Wire();
             var shownMode = pendingMode ?? reported;
             modeBox.SelectedItem = modeBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string v && v == shownMode);
             modeBox.IsEnabled = online && actions?.Scheduling.Enabled == true;
@@ -318,23 +323,46 @@ internal sealed partial class SchedulingPage : UserControl
     private async Task SaveOneAsync(HeadroomKey key, int percent)
     {
         var box = key == HeadroomKey.Memory ? memoryBox : cpuBox;
+        writes++;
         try
         {
-            var sentence = await monitor.Backend.ChangeAsync(QueueCommand.Headroom(key, percent), CancellationToken.None);
-            settings = await monitor.Backend.ReadSettingsAsync(CancellationToken.None);
+            string sentence;
+            try
+            {
+                sentence = await monitor.Backend.ChangeAsync(QueueCommand.Headroom(key, percent), CancellationToken.None);
+            }
+            catch (Exception failure) when (failure is ClientException or ContractException or IOException or UnauthorizedAccessException)
+            {
+                // Go refused it: Go's value shows again, with the failure in the Mac's words.
+                unsent.Remove(key);
+                updating = true;
+                box.Value = key == HeadroomKey.Memory ? settings!.HeadroomMemory : settings!.HeadroomCpu;
+                updating = false;
+                Fail(Words.Fill(SchedulingWords.SaveFailed, failure.Message), invalidate: box);
+                return;
+            }
+            // Go accepted it. Reading it back is a separate step: its failure is a failed read, not a failed save, and the box keeps the value that was sent.
             Saved(sentence);
+            settings = new ResourceSettings
+            {
+                HeadroomMemory = key == HeadroomKey.Memory ? percent : settings!.HeadroomMemory,
+                HeadroomCpu = key == HeadroomKey.Cpu ? percent : settings!.HeadroomCpu,
+                Range = settings!.Range,
+            };
+            try
+            {
+                settings = await monitor.Backend.ReadSettingsAsync(CancellationToken.None);
+            }
+            catch (Exception failure) when (failure is ClientException or ContractException or IOException or UnauthorizedAccessException)
+            {
+                Fail(Words.Fill(SchedulingWords.ReadFailed, failure.Message), invalidate: null);
+            }
+            ShowHeadroom();
         }
-        catch (Exception failure) when (failure is ClientException or ContractException or IOException or UnauthorizedAccessException)
+        finally
         {
-            // Go's value shows again, with the failure in the Mac's words.
-            unsent.Remove(key);
-            updating = true;
-            box.Value = key == HeadroomKey.Memory ? settings!.HeadroomMemory : settings!.HeadroomCpu;
-            updating = false;
-            Fail(Words.Fill(SchedulingWords.SaveFailed, failure.Message), invalidate: box);
-            return;
+            writes++;
         }
-        ShowHeadroom();
     }
 
     private async Task ChangeAsync(QueueCommand command, FrameworkElement control, int? limit, string? modeValue)
@@ -407,6 +435,7 @@ internal sealed partial class SchedulingPage : UserControl
     {
         AutomationProperties.SetIsDataValidForForm(control, sentence is null);
         AutomationProperties.SetItemStatus(control, sentence ?? "");
-        if (control.Parent is Border frame) frame.BorderBrush = sentence is null ? null : Ui.Resources["AqCautionBrush"] as Microsoft.UI.Xaml.Media.Brush;
+        // The frame's brush comes from a style whose setter is a theme resource, so it follows the theme the window is in, not the one it started in.
+        if (control.Parent is Border frame) frame.Style = sentence is null ? null : Ui.Style("AqInvalidFrameStyle");
     }
 }

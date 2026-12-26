@@ -62,6 +62,7 @@ internal sealed class QueuePage : UserControl
     // Go's advice about the limit, in the caution tone with its reason as help, while it is about the limit the queue has now (the Mac's hint beside the picker).
     private readonly TextBlock adviceHint = Ui.Text("", tone: Ui.ToneCaptionStyle(Tone.Caution));
     private Advice? advice;
+    private string limitHelpText = "";
     private readonly DropDownButton drainButton = new() { Content = "Drain" };
     private readonly StackPanel drainPanel = Ui.Column(Ui.Space(1));
     private readonly StackPanel controls = Ui.Row(Ui.Space(3));
@@ -579,6 +580,10 @@ internal sealed class QueuePage : UserControl
     {
         var shown = SchedulingWords.HintFor(advice, limit);
         adviceHint.Visibility = shown is null ? Visibility.Collapsed : Visibility.Visible;
+        // The reason is also the limit menu's own help while the hint shows, so a keyboard (its tooltip shows on focus) and a screen reader reach it from the menu.
+        var help = shown is null ? limitHelpText : limitHelpText + " " + shown.Reason;
+        ToolTipService.SetToolTip(limitBox, help);
+        AutomationProperties.SetHelpText(limitBox, help);
         if (shown is null) return;
         adviceHint.Text = shown.Hint;
         ToolTipService.SetToolTip(adviceHint, shown.Reason);
@@ -611,9 +616,8 @@ internal sealed class QueuePage : UserControl
             var shownLimit = pendingLimit ?? snapshot.Queue.Limit ?? 1;
             limitBox.SelectedItem = limitBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is int v && v == shownLimit);
             limitBox.IsEnabled = enabled && actions.Limit.Enabled;
-            var limitHelp = SchedulingWords.LimitHelp(limit);
-            ToolTipService.SetToolTip(limitBox, limitHelp);
-            AutomationProperties.SetHelpText(limitBox, limitHelp);
+            limitHelpText = SchedulingWords.LimitHelp(limit);
+            ShowAdviceHint(snapshot.Queue.Limit);
 
             var showMode = snapshot.Scheduler is not null;
             modeLabel.Visibility = modeBox.Visibility = showMode ? Visibility.Visible : Visibility.Collapsed;
@@ -628,7 +632,7 @@ internal sealed class QueuePage : UserControl
                     foreach (var choice in modes) modeBox.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Value, IsEnabled = choice.Enabled });
                     modeKey = modeChoices;
                 }
-                var reported = snapshot.Scheduler!.Mode.ToString().ToLowerInvariant();
+                var reported = snapshot.Scheduler!.Mode.Wire();
                 if (pendingMode == reported || monitor.Error is not null) pendingMode = null;
                 var shownMode = pendingMode ?? reported;
                 modeBox.SelectedItem = modeBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string v && v == shownMode);

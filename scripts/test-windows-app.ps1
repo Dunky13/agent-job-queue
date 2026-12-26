@@ -504,6 +504,13 @@ function Invoke-BackgroundCase {
   $name = 'background-launch'
   $report = Join-Path $Output "$name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
+  # The file a second launch writes to ask the running app for its window is held open, unshared, from before the app starts: a launch that tries to write it
+  # fails (and ends with an error) instead of leaving a request the running app consumes before anything can look. A sign-in launch must not try.
+  $stateDirectory = Join-Path $env:LOCALAPPDATA 'AgentQueue\app'
+  New-Item -ItemType Directory -Force -Path $stateDirectory | Out-Null
+  $requestPath = Join-Path $stateDirectory 'show-request'
+  Remove-Item -ErrorAction SilentlyContinue $requestPath
+  $held = [System.IO.File]::Open($requestPath, 'OpenOrCreate', 'ReadWrite', 'None')
   $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US') -PassThru
   try {
     $deadline = (Get-Date).AddSeconds(90)
@@ -521,11 +528,13 @@ function Invoke-BackgroundCase {
     if ($process.MainWindowHandle -ne 0) { throw "${name}: the app has a visible window after a sign-in launch." }
     $second = Start-Process -FilePath $exe -ArgumentList @('--background') -PassThru
     if (-not $second.WaitForExit(30000)) { Stop-Process -Id $second.Id -Force; throw "${name}: a second sign-in launch did not end." }
-    if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode)." }
-    # The only way a second launch wakes the running app is the request file it writes; a sign-in launch writes none, and the window stays away.
-    if (Test-Path (Join-Path $env:LOCALAPPDATA 'AgentQueue\app\show-request')) { throw "${name}: a second sign-in launch asked the running app for its window." }
+    # The only way a second launch wakes the running app is the request file, which is held: a launch that tried to write it ended with an error.
+    if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode); it must not try to ask the running app for its window." }
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: a second sign-in launch woke the window." }
+    $held.Dispose()
+    $held = $null
+    Remove-Item $requestPath
     $third = Start-Process -FilePath $exe -PassThru
     if (-not $third.WaitForExit(30000)) { Stop-Process -Id $third.Id -Force; throw "${name}: a plain second launch did not end." }
     Wait-Until { $process.Refresh(); $process.MainWindowHandle -ne 0 } 30 "${name}: a plain second launch did not open the window."
@@ -534,6 +543,8 @@ function Invoke-BackgroundCase {
     Save-Screen $name
     throw
   } finally {
+    if ($null -ne $held) { $held.Dispose() }
+    Remove-Item -ErrorAction SilentlyContinue $requestPath
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
   }
 }
@@ -558,7 +569,7 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
   Invoke-Case "general-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notRegistered', '--prove-general') $false $false '' $false $false 'general' $windowsShifted $windowsNow 4 0
   Invoke-Case "general-on-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'enabled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'on'; enabled = 'yes'; button = 'hidden'; state = 'Agent Queue opens when you sign in.' }
-  Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Windows turned off Agent Queue in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo your choice.' }
+  Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.' }
   Invoke-Case "general-not-installed-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notInstalled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'hidden'; state = 'This copy of Agent Queue cannot be a sign-in item. Open the installed app to change it.' }
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
