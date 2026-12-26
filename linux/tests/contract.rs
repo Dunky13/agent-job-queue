@@ -193,3 +193,74 @@ fn the_settings_fixture_parses_with_gos_range_and_sentences() {
     assert!(broken(&|v| v["headroomRange"]["min"] = Value::from(60)).contains("backwards"));
     assert!(broken(&|v| v["headroom.memory"] = Value::from("ten")).contains("invalid type"));
 }
+
+/// What `agent-heavy agents status --json` prints on Linux (`agents-status-linux.json`, written by Go's
+/// `TestIntegrationContractGolden`): Go's agents, their files, the reason one cannot be changed and the registry file. A field
+/// Go adds or drops is an error, and so is a list the Mac refuses.
+#[test]
+fn the_agents_fixtures_parse_with_gos_paths_and_reasons() {
+    use agent_queue::agents::parse;
+    let value = fixture("agents-status-linux.json");
+    let status = parse(value.to_string().as_bytes()).expect("agents-status-linux.json");
+    let ids: Vec<_> = status.runners.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["codex", "claude", "gemini"]);
+    // Linux's own words: the packaged command, the account's files, the registry in the XDG configuration directory.
+    assert!(
+        status
+            .instruction
+            .contains("/usr/bin/agent-heavy run --label")
+    );
+    assert_eq!(
+        status.registry.as_deref(),
+        Some("/srv/queue-account/.config/agent-heavy/runners.json")
+    );
+    let [codex, claude, gemini] = &status.runners[..] else {
+        panic!("three agents")
+    };
+    assert!(codex.configured && codex.error.is_none());
+    assert_eq!(
+        codex.path.as_deref(),
+        Some("/srv/queue-account/.codex/AGENTS.md")
+    );
+    assert!(!claude.configured);
+    assert_eq!(
+        claude.error.as_deref(),
+        Some("Instructions must not be group/world-writable")
+    );
+    assert_eq!(
+        gemini.path.as_deref(),
+        Some("/srv/queue-account/.gemini/GEMINI.md")
+    );
+    let broken = |edit: &dyn Fn(&mut Value)| {
+        let mut value = value.clone();
+        edit(&mut value);
+        parse(value.to_string().as_bytes()).unwrap_err().to_string()
+    };
+    assert!(broken(&|v| v["extra"] = Value::Null).contains("extra"));
+    assert!(
+        broken(&|v| v["runners"][0]["configured"] = Value::from("yes")).contains("invalid type")
+    );
+    assert!(broken(&|v| v["runners"] = Value::Array(vec![])).contains("unexpected runner list"));
+    assert!(
+        broken(&|v| v["runners"][1]["id"] = Value::from("codex"))
+            .contains("unexpected runner list")
+    );
+
+    // A registry Go cannot load keeps the built-in rows and adds its own row with the reserved id.
+    let status = parse(
+        fixture("agents-status-registry-error-linux.json")
+            .to_string()
+            .as_bytes(),
+    )
+    .expect("agents-status-registry-error-linux.json");
+    let last = status.runners.last().unwrap();
+    assert_eq!(
+        (last.id.as_str(), last.name.as_str()),
+        ("runners.json", "Runner registry")
+    );
+    assert!(
+        last.error
+            .as_deref()
+            .is_some_and(|e| e.contains("runners.json"))
+    );
+}

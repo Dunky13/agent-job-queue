@@ -15,6 +15,8 @@ use serde_json::Value;
 use std::path::Path;
 use std::rc::Rc;
 
+#[path = "gtk/agents.rs"]
+mod agents;
 #[path = "gtk/commands.rs"]
 mod commands;
 #[path = "gtk/scheduling.rs"]
@@ -353,6 +355,9 @@ fn main() {
     // 17. The keyboard shortcuts and app commands row: the accelerators, the commands, the primary menu and the shortcuts window.
     commands::commands_and_shortcuts(&shell, &app);
 
+    // 18. The Agents row group: Settings > Agents, Go's agents and their instruction files.
+    agents::agents_page(&app);
+
     // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
     // count (or between steps) fails too.
     assert_eq!(
@@ -362,7 +367,7 @@ fn main() {
         WARNED.lock().unwrap()
     );
 
-    println!("ok: 17 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    println!("ok: 18 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
@@ -910,6 +915,11 @@ fn queue_rows(shell: &Rc<Shell>) {
     assert_eq!(
         desktop.borrow().last(),
         Some(&Request::Copy(text_of(&shared["queueRows"]["snippet"])))
+    );
+    // And says it did, with the toast that GNOME's HIG asks for after a copy that shows nothing (Linux-only words).
+    assert_eq!(
+        shell.toasts_shown().last().map(String::as_str),
+        Some(agent_queue::ui::COMMAND_COPIED)
     );
     // A paused queue says so instead.
     let mut paused = empty.clone();

@@ -549,6 +549,50 @@ fn the_login_words_follow_the_state() {
     }
 }
 
+/// The Agents page's words are the shared copy's, the platform's subtitle is the Mac's with Linux in it, and the words only
+/// this platform has (the Copy button) say nothing of the Mac and use no em dash.
+#[test]
+fn the_agents_copy_is_the_shared_copy() {
+    use agent_queue::agents::{self, copy as shown};
+    let page = &copy()["agentsPage"];
+    let text = |value: &Value| value.as_str().unwrap().to_string();
+    for (have, key) in [
+        (shown::TITLE, "title"),
+        (shown::ACCOUNT, "account"),
+        (shown::CHECKING, "checking"),
+        (shown::UPDATING, "updating"),
+        (shown::PATH_UNAVAILABLE, "pathUnavailable"),
+        (shown::CAPTION, "caption"),
+        (shown::SAVED, "saved"),
+        (shown::RETRY, "retry"),
+        (shown::UNEXPECTED, "unexpected"),
+    ] {
+        assert_eq!(have, page[key].as_str().unwrap(), "{key}");
+    }
+    assert_eq!(
+        [shown::INSTALLED, shown::NOT_INSTALLED].map(String::from),
+        [text(&page["state"][0]), text(&page["state"][1])]
+    );
+    assert_eq!(
+        [shown::OTHER_TITLE, shown::OTHER_TEXT, shown::DISCLOSURE].map(String::from),
+        [
+            text(&page["other"][0]),
+            text(&page["other"][1]),
+            text(&page["other"][2])
+        ]
+    );
+    // The registry file the Mac's text names is the one the shell replaces with Go's.
+    assert!(shown::OTHER_TEXT.contains(shown::REGISTRY));
+    assert_eq!(agents::account(), "For this Linux account");
+    assert!(!agents::account().contains("macOS"));
+    for text in [shown::COPY, shown::COPIED, agent_queue::ui::COMMAND_COPIED] {
+        assert!(
+            !text.contains("Mac") && !text.contains('\u{2014}'),
+            "{text}"
+        );
+    }
+}
+
 /// The commands keep the names the Mac's main menu gives them (`QueueAppAction`, `makeMainMenu`), and the keys are Ctrl for
 /// Command.
 #[test]
