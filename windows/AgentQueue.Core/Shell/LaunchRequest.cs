@@ -1,0 +1,96 @@
+namespace AgentQueue.Core.Shell;
+
+/// <summary>
+/// What a launch asks of the app, as the Mac's <c>--open-window</c> and <c>--setup</c> do and the Linux port's
+/// <c>Request</c>: nothing (<c>--background</c>, the sign-in entry), the window, one page, or the setup window. It is the only thing a
+/// second launch sends to the running app. Every other option of the command line (fixtures, captures, proofs) configures the process
+/// that starts the app, so <see cref="TryParse"/> has no case for them and refuses them: the running app parses what it is sent with
+/// this same method, which is why a forwarded request can never make it read a fixture or write a file.
+/// </summary>
+public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bool Background)
+{
+    public const string BackgroundFlag = LoginItem.Background, PageFlag = "--page", SetupFlag = "--setup", OpenWindowFlag = "--open-window";
+
+    /// <summary>The most a request takes on the wire; a longer one is not a request.</summary>
+    public const int MaxWireBytes = 512;
+
+    /// <summary>
+    /// Whether a window is asked for. A sign-in launch (<c>--background</c> alone) asks for none, and a launch that names a page, the setup
+    /// window or <c>--open-window</c> does, with or without <c>--background</c>.
+    /// </summary>
+    public bool WantsWindow => !Background || OpenWindow || Setup || Page is not null;
+
+    /// <summary>Reads the request in a command line; <paramref name="refusal"/> says why it is not one, in a sentence for the person who typed it.</summary>
+    public static bool TryParse(IReadOnlyList<string> args, out LaunchRequest request, out string refusal)
+    {
+        string? page = null;
+        bool setup = false, open = false, background = false;
+        request = new LaunchRequest(null, false, false, false);
+        refusal = "";
+        for (var i = 0; i < args.Count; i++)
+        {
+            switch (args[i])
+            {
+                case BackgroundFlag: background = true; break;
+                case OpenWindowFlag: open = true; break;
+                case SetupFlag: setup = true; break;
+                case PageFlag:
+                    if (page is not null) { refusal = "--page is given twice."; return false; }
+                    if (++i >= args.Count) { refusal = "--page needs a value."; return false; }
+                    page = args[i];
+                    break;
+                default:
+                    refusal = $"{args[i]} is not an option Agent Queue takes here ({PageFlag}, {SetupFlag}, {OpenWindowFlag} and {BackgroundFlag}).";
+                    return false;
+            }
+        }
+        if (page is not null && !AppDestination.All.Any(d => d.Id == page))
+        {
+            refusal = $"{PageFlag} {page} is not a page: {string.Join(", ", AppDestination.All.Select(d => d.Id))}.";
+            return false;
+        }
+        if (setup && page is not null)
+        {
+            refusal = $"{SetupFlag} and {PageFlag} ask for different windows.";
+            return false;
+        }
+        request = new LaunchRequest(page, setup, open, background);
+        return true;
+    }
+
+    /// <summary>The request as the arguments it came from, one per line, which <see cref="TryParse"/> reads back.</summary>
+    public string ToWire()
+    {
+        var args = new List<string>();
+        if (Background) args.Add(BackgroundFlag);
+        if (OpenWindow) args.Add(OpenWindowFlag);
+        if (Setup) args.Add(SetupFlag);
+        if (Page is not null) args.AddRange([PageFlag, Page]);
+        return string.Join('\n', args);
+    }
+
+    public static bool TryFromWire(string wire, out LaunchRequest request, out string refusal) =>
+        TryParse(wire.Length == 0 ? Array.Empty<string>() : wire.Split('\n'), out request, out refusal);
+}
+
+/// <summary>What the running app answers a forwarded request, so the second launch can say it in words and end with the right status.</summary>
+public sealed record LaunchReply(LaunchReply.Kind Outcome, string Text)
+{
+    public enum Kind { Served, Refused, Quitting }
+
+    public static LaunchReply Served { get; } = new(Kind.Served, "");
+
+    /// <summary>The app is stopping its helpers: it cannot show a window again, and a launch now would start a second app beside it.</summary>
+    public static LaunchReply Quitting { get; } = new(Kind.Quitting, "Agent Queue is quitting. Start it again once it has stopped.");
+
+    public static LaunchReply Refused(string why) => new(Kind.Refused, why);
+
+    public string ToWire() => $"{Outcome}\n{Text}";
+
+    public static LaunchReply? FromWire(string wire)
+    {
+        var split = wire.IndexOf('\n');
+        if (split < 0 || !Enum.TryParse<Kind>(wire[..split], out var outcome) || !Enum.IsDefined(outcome)) return null;
+        return new LaunchReply(outcome, wire[(split + 1)..]);
+    }
+}

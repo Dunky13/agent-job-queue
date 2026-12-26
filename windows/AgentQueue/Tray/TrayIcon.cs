@@ -181,11 +181,11 @@ internal sealed class TrayIcon : IDisposable
                 if (canRetry) _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Retry, "Retry");
                 _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
             }
-            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, "Open Agent Queue");
-            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, "Settings…");
+            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.OpenWindow, AgentQueue.Core.Shell.CommandWords.OpenWindow);
+            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Settings, AgentQueue.Core.Shell.CommandWords.Settings);
             _ = AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
             _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, QuitExplanation);
-            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, "Quit Agent Queue");
+            _ = AppendMenuW(menu, MF_STRING, (UIntPtr)(uint)TrayCommand.Quit, AgentQueue.Core.Shell.CommandWords.Quit);
             // Without the foreground window the menu would not close when the user clicks elsewhere.
             _ = SetForegroundWindow(hwnd);
             var command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_NONOTIFY | TPM_RETURNCMD, x, y, 0, hwnd, IntPtr.Zero);

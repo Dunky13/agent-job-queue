@@ -501,60 +501,307 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
   }
 }
 
-# A sign-in launch (the argument the Run entry carries): no window, only the notification-area icon; a second sign-in launch wakes nothing; a plain
-# second launch asks the running app for its window, as always.
-function Invoke-BackgroundCase {
-  $name = 'background-launch'
-  $report = Join-Path $Output "$name.json"
-  Remove-Item -ErrorAction SilentlyContinue $report
-  # The file a second launch writes to ask the running app for its window is held open, unshared, from before the app starts. A launch that tries to
-  # write it cannot: the app tells the person so in a message box and waits, so it does not end, and the case fails when the wait runs out. (Without this
-  # the request would be consumed by the running app before anything could look.) A sign-in launch must not try.
-  $held = $null
-  $stateDirectory = Join-Path $env:LOCALAPPDATA 'AgentQueue\app'
-  New-Item -ItemType Directory -Force -Path $stateDirectory | Out-Null
-  $requestPath = Join-Path $stateDirectory 'show-request'
-  Remove-Item -ErrorAction SilentlyContinue $requestPath
-  $process = $null
-  try {
-    $held = [System.IO.File]::Open($requestPath, 'OpenOrCreate', 'ReadWrite', 'None')
-    $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US') -PassThru
-    $deadline = (Get-Date).AddSeconds(90)
-    while (-not (Test-Path $report)) {
-      if ($process.HasExited) { throw "${name}: the app exited with code $($process.ExitCode) before its report." }
-      if ((Get-Date) -gt $deadline) { throw "${name}: no report within 90 seconds." }
-      Start-Sleep -Milliseconds 500
+# ---- Single instance and reopen, keyboard shortcuts and app commands (WP10) --------------------------------------------------------------------
+# The waits below are on events: a file's change (the report, the command log), a process's exit (a second launch ends once the running app has
+# answered, which is after it showed the window) and UI Automation's window-opened event (the launcher's message box). None is a sleep or a
+# poll on a clock; the timeouts only bound how long a failure takes to be reported.
+Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class FileWaiter : IDisposable {
+  private readonly FileSystemWatcher watcher;
+  private readonly AutoResetEvent changed = new AutoResetEvent(false);
+  private readonly string path;
+  private ManualResetEvent exited;
+  private Process process;
+
+  public FileWaiter(string path) {
+    this.path = path;
+    watcher = new FileSystemWatcher(Path.GetDirectoryName(path), Path.GetFileName(path));
+    watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime;
+    FileSystemEventHandler signal = delegate(object sender, FileSystemEventArgs args) { changed.Set(); };
+    watcher.Created += signal;
+    watcher.Changed += signal;
+    watcher.EnableRaisingEvents = true;
+  }
+
+  // Ends the wait early, with an error, if this process exits first.
+  public void Watch(Process watched) {
+    process = watched;
+    exited = new ManualResetEvent(false);
+    exited.SafeWaitHandle = new SafeWaitHandle(watched.Handle, false);
+  }
+
+  public string[] Lines() {
+    try {
+      using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+      using (var reader = new StreamReader(stream)) {
+        return reader.ReadToEnd().Split(new char[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+      }
+    } catch (IOException) { return new string[0]; }
+  }
+
+  // Waits until the file has this many lines (the report: one or more), and returns them.
+  public string[] WaitForLines(int count, int seconds, string what) {
+    DateTime deadline = DateTime.UtcNow.AddSeconds(seconds);
+    while (true) {
+      string[] lines = Lines();
+      if (lines.Length >= count) return lines;
+      double left = (deadline - DateTime.UtcNow).TotalMilliseconds;
+      if (left <= 0) throw new TimeoutException(what + ": " + count + " line(s) never came within " + seconds + " seconds; there are " + lines.Length + ".");
+      WaitHandle[] handles = exited == null ? new WaitHandle[] { changed } : new WaitHandle[] { changed, exited };
+      int which = WaitHandle.WaitAny(handles, (int)Math.Min(left, int.MaxValue));
+      if (which == 1) {
+        // The change that was in flight when the process ended still counts.
+        lines = Lines();
+        if (lines.Length >= count) return lines;
+        throw new InvalidOperationException(what + ": the app exited with code " + process.ExitCode + " before " + count + " line(s) came.");
+      }
     }
-    $result = Get-Content -Raw $report | ConvertFrom-Json
+  }
+
+  public bool Exists { get { return File.Exists(path); } }
+
+  public void Dispose() { watcher.Dispose(); changed.Dispose(); if (exited != null) exited.Dispose(); }
+}
+
+public static class Chords {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+  // Real key input to whichever window is in the foreground: the keys go down in order and come up in reverse, as a person's chord does.
+  public static void Chord(params byte[] keys) {
+    for (int i = 0; i < keys.Length; i++) keybd_event(keys[i], 0, 0, UIntPtr.Zero);
+    for (int i = keys.Length - 1; i >= 0; i--) keybd_event(keys[i], 0, 2, UIntPtr.Zero);
+  }
+}
+'@
+$VK = @{ Ctrl = 0x11; Alt = 0x12; W = 0x57; R = 0x52; F4 = 0x73; F5 = 0x74; Comma = 0xBC; Escape = 0x1B }
+$uiaScript = Join-Path $PSScriptRoot 'test-windows-app-uia.ps1'
+
+function Read-Uia([int]$ProcessId, [string]$Mode) {
+  $json = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uiaScript -ProcessId $ProcessId "-$Mode"
+  if ($LASTEXITCODE -ne 0) { throw "the UI Automation read ($Mode) of process $ProcessId failed." }
+  return ($json | ConvertFrom-Json)
+}
+
+# A second launch: it ends once the running app has answered (served the request, or refused it), which is after the window was shown.
+function Start-Launch([string[]]$Arguments) {
+  # Start-Process refuses an empty argument list.
+  if ($Arguments.Count -eq 0) { return Start-Process -FilePath $exe -PassThru }
+  return Start-Process -FilePath $exe -ArgumentList $Arguments -PassThru
+}
+
+function Wait-Exit($Launch, [string]$What) {
+  if (-not $Launch.WaitForExit(60000)) { Stop-Process -Id $Launch.Id -Force; throw "$What did not end within 60 seconds." }
+  return $Launch.ExitCode
+}
+
+# A refused launch says why in a message box and ends once it is closed: read it as the person sees it.
+function Invoke-RefusedLaunch([string[]]$Arguments, [string]$Expect, [int]$Status = 2) {
+  $launch = Start-Launch $Arguments
+  $box = Read-Uia $launch.Id 'Dialog'
+  Write-Host "refused launch ($($Arguments -join ' ')): $($box | ConvertTo-Json -Compress)"
+  if ($box.text -notlike "*$Expect*") { throw "the launcher's message box says '$($box.text)', expected it to contain '$Expect'." }
+  $code = Wait-Exit $launch "the refused launch ($($Arguments -join ' '))"
+  if ($code -ne $Status) { throw "the refused launch ($($Arguments -join ' ')) ended with $code, expected $Status." }
+}
+
+# The request the launcher sends, sent by hand over the user's own pipe: what a hostile or mistaken client could send the running app.
+function Send-Request([string]$Wire) {
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', "AgentQueue.Launch.$sid", [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::CurrentUserOnly)
+  try {
+    $pipe.Connect(10000)
+    $pipe.ReadMode = [System.IO.Pipes.PipeTransmissionMode]::Message
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Wire)
+    $pipe.Write($bytes, 0, $bytes.Length)
+    $buffer = New-Object byte[] 2048
+    $count = $pipe.Read($buffer, 0, $buffer.Length)
+    return [System.Text.Encoding]::UTF8.GetString($buffer, 0, $count)
+  } finally { $pipe.Dispose() }
+}
+
+# A launch that sees a running app sends its request and the app shows the window in front. Each state the window can be in is tried: not shown yet
+# (the app started with --background), hidden in the notification area by Ctrl+W and by Alt+F4, minimized, and open on another page. The keys are real
+# key input into the foreground window; every command the app runs is written to --command-log, and the wait is on that file.
+function Invoke-InstanceCase {
+  $name = 'single-instance'
+  $report = Join-Path $Output "$name.json"
+  $log = Join-Path $Output "$name-commands.log"
+  $probe = Join-Path $Output "$name-probe.txt"
+  Remove-Item -ErrorAction SilentlyContinue $report, $log, $probe
+  $process = $null
+  $reports = New-Object FileWaiter $report
+  $commands = New-Object FileWaiter $log
+  $state = @{ Logged = 0 }
+  # Waits for the next command the app records and checks that it is this one.
+  function Wait-Command([string]$Id) {
+    $state.Logged++
+    $lines = $commands.WaitForLines($state.Logged, 30, "${name}: the command '$Id'")
+    if ($lines[$state.Logged - 1].Trim() -ne $Id) { throw "${name}: the app ran '$($lines[$state.Logged - 1].Trim())', expected '$Id' (log: $($lines -join ', '))." }
+  }
+  function Assert-InFront([string]$Step) {
+    $process.Refresh()
+    $window = $process.MainWindowHandle
+    if ($window -eq 0 -or -not [Chords]::IsWindowVisible($window)) { throw "${name}: $Step - the window is not on screen." }
+    if ([Chords]::IsIconic($window)) { throw "${name}: $Step - the window is minimized." }
+    if ([Chords]::GetForegroundWindow() -ne $window) { throw "${name}: $Step - the window is on screen but not in the foreground." }
+  }
+  function Assert-Page([string]$Page, [string]$Step) {
+    $selected = @(Read-Uia $process.Id 'Selected')
+    if ($selected -notcontains $Page) { throw "${name}: $Step - the window is on '$($selected -join ', ')', expected '$Page'." }
+  }
+  try {
+    # The app starts as a sign-in launch does: no window, only the notification-area icon.
+    $process = Start-Process -FilePath $exe -ArgumentList @('--background', '--status-fixture', $windowsShifted, '--smoke-report', $report, '--fixed-now', $windowsNow, '--culture', 'en-US', '--command-log', $log) -PassThru
+    $reports.Watch($process)
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    $result = (Get-Content -Raw $report) | ConvertFrom-Json
     Write-Host "$name report: $(Get-Content -Raw $report)"
     if (-not [bool]$result.trayIconAdded) { throw "${name}: the notification-area icon is not there." }
     if ([bool]$result.windowShown) { throw "${name}: a sign-in launch showed the window." }
     if ([bool]$result.overflowHintShown) { throw "${name}: a sign-in launch showed the first-run hint." }
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: the app has a visible window after a sign-in launch." }
-    $second = Start-Process -FilePath $exe -ArgumentList @('--background') -PassThru
-    if (-not $second.WaitForExit(30000)) { Stop-Process -Id $second.Id -Force; throw "${name}: a second sign-in launch did not end: it tried to ask the running app for its window and could not write the request." }
-    # The only way a second launch wakes the running app is the request file, which is held: a launch that tried to write it would still be in its message box.
-    if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode); it must not ask the running app for its window." }
+
+    # A second sign-in launch asks for nothing: it ends at once and wakes nothing.
+    $second = Start-Launch @('--background')
+    $code = Wait-Exit $second 'a second sign-in launch'
+    if ($code -ne 0) { throw "${name}: a second sign-in launch ended with $code; it must ask for nothing." }
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: a second sign-in launch woke the window." }
-    $held.Dispose()
-    $held = $null
-    Remove-Item $requestPath
-    $third = Start-Process -FilePath $exe -PassThru
-    if (-not $third.WaitForExit(30000)) { Stop-Process -Id $third.Id -Force; throw "${name}: a plain second launch did not end." }
-    Wait-Until { $process.Refresh(); $process.MainWindowHandle -ne 0 } 30 "${name}: a plain second launch did not open the window."
-    Write-Host 'A sign-in launch showed no window; a second sign-in launch left it alone; a plain launch opened it.'
+
+    # A plain second launch shows the window, in front, with no window open yet.
+    $code = Wait-Exit (Start-Launch @()) 'a plain second launch'
+    if ($code -ne 0) { throw "${name}: a plain second launch ended with $code." }
+    Assert-InFront 'after a plain second launch (nothing shown yet)'
+    $window = $process.MainWindowHandle
+    Assert-Page 'Queue' 'after a plain second launch'
+
+    # A page asked for by a launch, with the window open: the window goes to it and stays in front.
+    $code = Wait-Exit (Start-Launch @('--page', 'scheduling')) 'a launch for the Scheduling page'
+    if ($code -ne 0) { throw "${name}: a launch for a page ended with $code." }
+    Assert-InFront 'after --page scheduling'
+    Assert-Page 'Scheduling' 'after --page scheduling'
+
+    # Settings (Ctrl+,) keeps the Settings page the window is on; from any other page it opens General.
+    [Chords]::Chord($VK.Ctrl, $VK.Comma); Wait-Command 'settings'
+    Assert-Page 'Scheduling' 'after Ctrl+, on a Settings page'
+    $code = Wait-Exit (Start-Launch @('--page', 'queue')) 'a launch for the Queue page'
+    Assert-InFront 'after --page queue'
+    Assert-Page 'Queue' 'after --page queue'
+    # Refresh: Ctrl+R and F5, and what a screen reader is told about its key.
+    [Chords]::Chord($VK.Ctrl, $VK.R); Wait-Command 'refresh'
+    [Chords]::Chord($VK.F5); Wait-Command 'refresh'
+    $buttons = @(Read-Uia $process.Id 'Accelerators')
+    $refresh = @($buttons | Where-Object { $_.name -eq 'Refresh the queue' })
+    if ($refresh.Count -ne 1 -or $refresh[0].acceleratorKey -ne 'Control+R') { throw "${name}: the Queue page's Refresh button reports accelerator key '$(@($refresh | ForEach-Object { $_.acceleratorKey }) -join ', ')', expected Control+R. Buttons: $($buttons | ConvertTo-Json -Compress)" }
+    [Chords]::Chord($VK.Ctrl, $VK.Comma); Wait-Command 'settings'
+    Assert-Page 'General' 'after Ctrl+, on the Queue page'
+
+    # Ctrl+W hides the window and stops nothing; a launch shows it again, in front.
+    [Chords]::Chord($VK.Ctrl, $VK.W); Wait-Command 'close'
+    $process.Refresh()
+    if ($process.HasExited) { throw "${name}: Ctrl+W stopped the app." }
+    if ([Chords]::IsWindowVisible($window)) { throw "${name}: Ctrl+W left the window on screen." }
+    $code = Wait-Exit (Start-Launch @()) 'a launch while the window is hidden'
+    if ($code -ne 0) { throw "${name}: a launch while the window is hidden ended with $code." }
+    Assert-InFront 'after a launch while the window was hidden by Ctrl+W'
+    Assert-Page 'General' 'after the window came back'
+
+    # Alt+F4 is the same: the window goes to the notification area, and --open-window brings it back.
+    [Chords]::Chord($VK.Alt, $VK.F4); Wait-Command 'close'
+    $process.Refresh()
+    if ($process.HasExited) { throw "${name}: Alt+F4 stopped the app." }
+    if ([Chords]::IsWindowVisible($window)) { throw "${name}: Alt+F4 left the window on screen." }
+    $code = Wait-Exit (Start-Launch @('--open-window')) 'a launch with --open-window while the window is hidden'
+    if ($code -ne 0) { throw "${name}: --open-window ended with $code." }
+    Assert-InFront 'after --open-window while the window was hidden by Alt+F4'
+
+    # A minimized window comes back restored and in front.
+    [void][Chords]::ShowWindow($window, 6)
+    if (-not [Chords]::IsIconic($window)) { throw "${name}: the window did not minimize." }
+    $code = Wait-Exit (Start-Launch @()) 'a launch while the window is minimized'
+    if ($code -ne 0) { throw "${name}: a launch while the window is minimized ended with $code." }
+    Assert-InFront 'after a launch while the window was minimized'
+
+    # A sign-in launch that names a page is served, with the window hidden or not.
+    [Chords]::Chord($VK.Ctrl, $VK.W); Wait-Command 'close'
+    $code = Wait-Exit (Start-Launch @('--background', '--page', 'system')) 'a sign-in launch that names a page'
+    if ($code -ne 0) { throw "${name}: a sign-in launch that names a page ended with $code." }
+    Assert-InFront 'after --background --page system'
+    Assert-Page 'System' 'after --background --page system'
+
+    # What a launch cannot ask for: a fixture, a capture, a proof or an unknown page is refused with a message the launcher shows, and the running
+    # app reads and writes nothing for it.
+    Invoke-RefusedLaunch @('--status-fixture', $windowsShifted, '--smoke-report', $probe) '--status-fixture is not an option'
+    Invoke-RefusedLaunch @('--page', 'queue', '--smoke-report', $probe) '--smoke-report is not an option'
+    Invoke-RefusedLaunch @('--page', 'nowhere') 'is not a page'
+    Invoke-RefusedLaunch @('--setup', '--page', 'queue') 'different windows'
+    if (Test-Path $probe) { throw "${name}: a refused launch made the running app write $probe." }
+    # And what the launcher would have stopped, sent straight to the app: it refuses it in its own words and does nothing.
+    foreach ($hostile in @("--smoke-report`n$probe", "--status-fixture`n$windowsShifted", "--page`nqueue`n--smoke-report`n$probe", "--command-log`n$probe", ('--page' + "`n" + ('x' * 600)))) {
+      $reply = Send-Request $hostile
+      Write-Host "forwarded '$($hostile -replace "`n", ' ')': $reply"
+      if ($reply -notlike 'Refused*') { throw "${name}: the running app answered '$reply' to a forwarded '$($hostile.Substring(0, [Math]::Min(40, $hostile.Length)))', expected a refusal." }
+    }
+    if (Test-Path $probe) { throw "${name}: a forwarded request made the running app write $probe." }
+    if ((Send-Request "--page`nlearning") -notlike 'Served*') { throw "${name}: a forwarded --page learning was not served." }
+    Assert-InFront 'after a forwarded --page learning'
+    Assert-Page 'Learning' 'after a forwarded --page learning'
+    if ($process.HasExited) { throw "${name}: the app ended during the launches." }
+    Write-Host 'Single instance: every state forwards its request and shows the window in front; Ctrl+W, Alt+F4, Ctrl+, Ctrl+R and F5 each did what they name; refused launches and forwarded options did nothing.'
   } catch {
     Save-Screen $name
     throw
   } finally {
-    if ($null -ne $held) { $held.Dispose() }
-    Remove-Item -ErrorAction SilentlyContinue $requestPath
+    $reports.Dispose()
+    $commands.Dispose()
     if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
   }
 }
-Invoke-BackgroundCase
+Invoke-InstanceCase
+
+# Escape closes a job's detail, as Done does: the key is real input into the window.
+function Invoke-DoneKeyCase {
+  $name = 'detail-escape'
+  $report = Join-Path $Output "$name.json"
+  $log = Join-Path $Output "$name-commands.log"
+  Remove-Item -ErrorAction SilentlyContinue $report, $log
+  $reports = New-Object FileWaiter $report
+  $commands = New-Object FileWaiter $log
+  $process = $null
+  try {
+    $process = Start-Process -FilePath $exe -ArgumentList @('--status-fixture', $fixture, '--smoke-report', $report, '--fixed-now', $fixedNow, '--culture', 'en-US', '--command-log', $log, '--open-job', '101') -PassThru
+    $reports.Watch($process)
+    [void]$reports.WaitForLines(1, 90, "${name}: the app's report")
+    $process.Refresh()
+    if ($process.MainWindowHandle -eq 0) { throw "${name}: the app has no main window." }
+    [void][Native]::SetForegroundWindow($process.MainWindowHandle)
+    if ([Chords]::GetForegroundWindow() -ne $process.MainWindowHandle) { throw "${name}: the window is not in the foreground, so a key would not reach it." }
+    [Chords]::Chord($VK.Escape)
+    $lines = $commands.WaitForLines(1, 30, "${name}: Done")
+    if ($lines[0].Trim() -ne 'done') { throw "${name}: Escape ran '$($lines[0].Trim())', expected 'done'." }
+    Write-Host 'Escape closed the open detail.'
+  } catch {
+    Save-Screen $name
+    throw
+  } finally {
+    $reports.Dispose()
+    $commands.Dispose()
+    if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+  }
+}
+Invoke-DoneKeyCase
 
 foreach ($theme in 'light', 'dark') {
   Invoke-Case "queue-$theme" @('--theme', $theme, '--revisit') $false $true

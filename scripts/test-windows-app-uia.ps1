@@ -1,11 +1,60 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls, [switch]$Dialog, [switch]$Selected, [switch]$Accelerators)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
+if ($Dialog) {
+  # A message box of that process (a launch that was refused says why in one): waits for it to open, on UI Automation's window-opened event,
+  # prints its title and text, and presses OK, which ends the launch.
+  Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Windows.Automation;
+public static class DialogWaiter {
+  public static AutomationElement Wait(int processId, int seconds) {
+    Condition condition = new AndCondition(
+      new PropertyCondition(AutomationElement.ProcessIdProperty, processId),
+      new PropertyCondition(AutomationElement.ClassNameProperty, "#32770"));
+    ManualResetEvent opened = new ManualResetEvent(false);
+    AutomationEventHandler handler = delegate(object sender, AutomationEventArgs args) { opened.Set(); };
+    Automation.AddAutomationEventHandler(WindowPattern.WindowOpenedEvent, AutomationElement.RootElement, TreeScope.Children, handler);
+    try {
+      DateTime deadline = DateTime.UtcNow.AddSeconds(seconds);
+      while (true) {
+        AutomationElement found = AutomationElement.RootElement.FindFirst(TreeScope.Children, condition);
+        if (found != null) return found;
+        double left = (deadline - DateTime.UtcNow).TotalMilliseconds;
+        if (left <= 0) throw new TimeoutException("no message box opened within " + seconds + " seconds");
+        opened.WaitOne((int)Math.Min(left, 1000));
+        opened.Reset();
+      }
+    } finally { Automation.RemoveAutomationEventHandler(WindowPattern.WindowOpenedEvent, AutomationElement.RootElement, handler); }
+  }
+}
+'@
+  $box = [DialogWaiter]::Wait($ProcessId, 30)
+  $text = foreach ($label in $box.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)))) { $label.Current.Name }
+  $caption = $box.Current.Name
+  $ok = $box.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))
+  $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ title = $caption; text = (@($text) -join "`n") })
+  exit 0
+}
 $window = $automation::FromHandle((Get-Process -Id $ProcessId).MainWindowHandle)
+if ($Selected) {
+  # The sidebar's selected page and whatever else is selected, by name: the page a request or a command put the window on.
+  $chosen = $window.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty, $true)))
+  ConvertTo-Json -Compress -InputObject @(foreach ($element in $chosen) { $element.Current.Name })
+  exit 0
+}
+if ($Accelerators) {
+  # What a screen reader is told about the keys of each button: its name and its accelerator key.
+  $button = New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  ConvertTo-Json -Compress -InputObject @(foreach ($element in $window.FindAll('Descendants', $button)) { [pscustomobject]@{ name = $element.Current.Name; acceleratorKey = $element.Current.AcceleratorKey } })
+  exit 0
+}
 function Find-All($scope, $element, $type) {
   $element.FindAll($scope, (New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, $type)))
 }
