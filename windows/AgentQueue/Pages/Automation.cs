@@ -62,3 +62,49 @@ internal sealed class JobRowPeer(JobRowView owner) : FrameworkElementAutomationP
 
     protected override int GetSizeOfSetCore() => AutomationProperties.GetSizeOfSet(Owner);
 }
+
+// The System page's sections and rows (a hog's name, chip and numbers are one row to a screen reader, as the Mac combines them),
+// and the Queue page's meters as one named group, so the bars and words inside are not read twice.
+
+/// <summary>A stack of rows that UI Automation sees as a List with the name it was given.</summary>
+internal sealed class AccessibleList : StackPanel
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new AccessibleListPeer(this);
+}
+
+internal sealed class AccessibleListPeer(AccessibleList owner) : FrameworkElementAutomationPeer(owner)
+{
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.List;
+
+    protected override string GetClassNameCore() => nameof(AccessibleList);
+}
+
+/// <summary>A row that UI Automation sees as a ListItem, named for everything it shows, with its place in the set.</summary>
+internal sealed class AccessibleItem : Grid
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new AccessibleItemPeer(this);
+}
+
+internal sealed class AccessibleItemPeer(AccessibleItem owner) : FrameworkElementAutomationPeer(owner)
+{
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.ListItem;
+
+    protected override string GetClassNameCore() => nameof(AccessibleItem);
+
+    protected override int GetPositionInSetCore() => AutomationProperties.GetPositionInSet(Owner);
+
+    protected override int GetSizeOfSetCore() => AutomationProperties.GetSizeOfSet(Owner);
+}
+
+/// <summary>A panel that UI Automation sees as one Group with the name it was given; what it holds is hidden from the control view.</summary>
+internal class AccessibleGroup : StackPanel
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new AccessibleGroupPeer(this);
+}
+
+internal sealed class AccessibleGroupPeer(AccessibleGroup owner) : FrameworkElementAutomationPeer(owner)
+{
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+
+    protected override string GetClassNameCore() => nameof(AccessibleGroup);
+}

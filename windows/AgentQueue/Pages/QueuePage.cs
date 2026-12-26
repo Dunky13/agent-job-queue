@@ -47,6 +47,10 @@ internal sealed class QueuePage : UserControl
     private readonly InfoBar drainBar = new() { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false, Visibility = Visibility.Collapsed };
     private readonly Button stopDraining;
     private readonly Action<string> openLearning;
+    private readonly Action openSystem;
+    private readonly HostMetersView hostMeters = new();
+    private readonly HyperlinkButton notes = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(Ui.Space(1), 0, Ui.Space(1), 0), MinHeight = 0 };
+    private readonly TextBlock notesText = new() { TextWrapping = TextWrapping.NoWrap, Style = Ui.ToneStyle(Tone.Caution, strong: true) };
     private readonly int? jobToShow;
     private bool jobShown;
     private readonly JobDetailView inspector;
@@ -59,8 +63,7 @@ internal sealed class QueuePage : UserControl
     private readonly StackPanel drainPanel = Ui.Column(Ui.Space(1));
     private readonly StackPanel controls = Ui.Row(Ui.Space(3));
     private readonly TextBlock legacyNote = Ui.Secondary("The shared job slot has no valid owner record, so jobs cannot start. Inspect it before clearing anything.", caption: false);
-    private readonly TextBlock footerText = Ui.Secondary("Connecting…");
-    private readonly Microsoft.UI.Xaml.Shapes.Ellipse footerDot = new() { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
+    private readonly StatusFooter footer = new();
     private string limitKey = "", modeKey = "", drainKey = "";
     private int? pendingLimit;
     private string? pendingMode;
@@ -74,12 +77,13 @@ internal sealed class QueuePage : UserControl
     private readonly DispatcherTimer elapsed = new() { Interval = TimeSpan.FromSeconds(1) };
     private bool confirmationShown, changing, showsAllWaiting, listening, toneShown;
 
-    public QueuePage(QueueMonitor monitor, string? confirmationToShow, int? jobToShow, Action<string> openLearning)
+    public QueuePage(QueueMonitor monitor, string? confirmationToShow, int? jobToShow, Action<string> openLearning, Action openSystem)
     {
         this.jobToShow = jobToShow;
         this.monitor = monitor;
         this.confirmationToShow = confirmationToShow;
         this.openLearning = openLearning;
+        this.openSystem = openSystem;
         inspector = new JobDetailView(monitor.Backend, openLearning, CloseDetails, RequestDesktop);
         running = new SectionView(RowWords.Running.Title, RowWords.Running.Subtitle, RowWords.Idle.Title, "", snippet: RowWords.Snippet);
         waiting = new SectionView(RowWords.Waiting.Title, RowWords.Waiting.Subtitle, RowWords.NoWaiting.Title, RowWords.NoWaiting.Body);
@@ -99,22 +103,25 @@ internal sealed class QueuePage : UserControl
         connecting.Children.Add(Ui.Secondary("Use Refresh to reconnect to agent-heavy.", caption: false));
         summary.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         summary.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var line = Ui.Row(Ui.Space(2));
+        var line = new FlowPanel { Spacing = Ui.Space(2) };
         line.Children.Add(statusWord);
         line.Children.Add(activeText);
+        // The scheduler's notes beside the status: one button that opens System, where they are explained (the Mac's status pill).
+        var notesContent = Ui.Row(Ui.Space(1));
+        notesContent.Children.Add(notesText);
+        notesContent.Children.Add(new TextBlock { Text = "\uE76C", FontFamily = new FontFamily("Segoe Fluent Icons"), FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Style = Ui.ToneStyle(Tone.Caution, strong: true) });
+        notes.Content = notesContent;
+        notes.Click += (_, _) => this.openSystem();
+        line.Children.Add(notes);
         summary.Children.Add(line);
         Grid.SetColumn(resume, 1);
         summary.Children.Add(resume);
 
         body.Padding = new Thickness(Ui.Space(5));
-        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), notice, errorBar, connecting, summary, controls, controlsNote, resumeReason, pausedBar, drainBar, legacyNote, running.Root, waiting.Root, finished.Root })
+        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), notice, errorBar, connecting, summary, controls, controlsNote, hostMeters, resumeReason, pausedBar, drainBar, legacyNote, running.Root, waiting.Root, finished.Root })
             body.Children.Add(item);
 
         // The page, its footer and the inspector: the job's detail sits in a column beside the whole page, as on the Mac.
-        var footer = Ui.Row(Ui.Space(2));
-        footer.Padding = new Thickness(Ui.Space(5), Ui.Space(2), Ui.Space(5), Ui.Space(2));
-        footer.Children.Add(footerDot);
-        footer.Children.Add(footerText);
         pane = new Grid();
         pane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -331,6 +338,8 @@ internal sealed class QueuePage : UserControl
         }
         legacyNote.Visibility = queue.LegacyOccupied ? Visibility.Visible : Visibility.Collapsed;
         ApplyControls(snapshot, enabled);
+        ApplyNotes(snapshot.Scheduler, enabled);
+        hostMeters.Show(snapshot.Scheduler, CultureInfo.CurrentCulture);
 
         shown = snapshot;
         currentIds = [.. snapshot.Jobs.Select(j => j.Id)];
@@ -520,12 +529,30 @@ internal sealed class QueuePage : UserControl
         legacyNote.Visibility = Visibility.Collapsed;
     }
 
+    // The scheduler's notes (the floor over the headroom, the swap brake) as one button that opens System, where they are explained. A read
+    // that failed has no controller to say them.
+    private void ApplyNotes(Scheduler? scheduler, bool readable)
+    {
+        var list = readable && scheduler is not null ? scheduler.Notes : [];
+        notes.Visibility = list.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (list.Count == 0) return;
+        var text = string.Join(" · ", list.Select(n => n.Text));
+        notesText.Text = text;
+        AutomationProperties.SetName(notes, text);
+        AutomationProperties.SetHelpText(notes, SystemWords.NotesHint);
+        ToolTipService.SetToolTip(notes, Words.Fill(SystemWords.NotesHelp, string.Join(" ", list.Select(n => n.Detail))));
+    }
+
+    internal (bool Shown, string Text, string Name) NotesButton => (notes.Visibility == Visibility.Visible, notesText.Text, AutomationProperties.GetName(notes));
+
+    internal HostMetersView HostMeters => hostMeters;
+
     private void ApplyControls(Snapshot snapshot, bool enabled)
     {
         var actions = snapshot.Queue.Actions;
         controls.Visibility = actions is null ? Visibility.Collapsed : Visibility.Visible;
         // The Mac says so when the controller reports no scheduler, instead of leaving the mode menu out without a word.
-        controlsNote.Text = snapshot.Scheduler is null ? "Resource monitoring unavailable. Update the queue controller to enable scheduling controls." : "";
+        controlsNote.Text = snapshot.Scheduler is null ? SystemWords.MetersUnavailable : "";
         controlsNote.Visibility = controlsNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (actions is null) return;
         updatingControls = true;
@@ -603,13 +630,7 @@ internal sealed class QueuePage : UserControl
     }
 
     // The last change, or what is happening now, with a dot in the Mac's two colors: normal and a connection problem.
-    private void ShowFooter()
-    {
-        footerDot.Style = Ui.Style(monitor.Error is null ? "AqFooterDotStyle" : "AqFooterDotProblemStyle");
-        footerText.Text = changing ? "Updating queue…"
-            : monitor.LastRefreshed is { } at ? $"Last change {at.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)}"
-            : "Connecting…";
-    }
+    private void ShowFooter() => footer.Show(monitor, changing);
 
     // Shows a job's detail beside the page, and remembers the row that opened it so Done returns the keyboard there.
     private void ShowDetails(Job job, bool moveFocus)

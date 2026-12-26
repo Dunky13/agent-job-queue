@@ -9,6 +9,9 @@ internal interface IQueueBackend
     Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation);
     Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation);
 
+    /// <summary>The queue-length advice, which the System page reads when it opens and on Refresh (not with every poll).</summary>
+    Task<Advice> ReadAdviceAsync(CancellationToken cancellation);
+
     /// <summary>The latest 64 KB of a job's output, for the inspector.</summary>
     Task<string> ReadLogAsync(string path, CancellationToken cancellation);
 
@@ -20,6 +23,7 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
 {
     public Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation) => client.StatusAsync(cancellation);
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => client.ChangeAsync(command, cancellation);
+    public Task<Advice> ReadAdviceAsync(CancellationToken cancellation) => client.AdviceAsync(cancellation);
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => LogTail.ReadAsync(path, cancellation);
     public IDesktop Desktop { get; } = new ShellDesktop();
 }
@@ -28,9 +32,28 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
 /// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
 /// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
 /// </summary>
-internal sealed class FixtureBackend(string path) : IQueueBackend
+internal sealed class FixtureBackend(string path, string? advicePath = null) : IQueueBackend
 {
     private System.Text.Json.Nodes.JsonObject? state;
+
+    /// <summary>How many times the advice was read, which the launch check uses to prove when the System page reads it.</summary>
+    public int AdviceReads { get; private set; }
+
+    /// <summary>Whether the next advice read fails, which the launch check uses to prove the page says so.</summary>
+    public bool FailNextAdvice { get; set; }
+
+    // The recorded advice is Go's own (learning-advice.json); without one the recorded queue has none to give, and says so.
+    public Task<Advice> ReadAdviceAsync(CancellationToken cancellation)
+    {
+        AdviceReads++;
+        if (FailNextAdvice)
+        {
+            FailNextAdvice = false;
+            throw new ClientException("The recorded queue did not answer the advice.");
+        }
+        if (advicePath is null) throw new ClientException("The recorded queue has no advice.");
+        return Task.FromResult(StrictJson.Parse<Advice>(File.ReadAllText(advicePath), "advice fixture"));
+    }
 
     public IDesktop Desktop { get; } = new RecordingDesktop();
 
@@ -98,6 +121,8 @@ internal sealed class PendingBackend : IQueueBackend
     }
 
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => Task.FromResult("");
+
+    public Task<Advice> ReadAdviceAsync(CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
 
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => Task.FromResult("");
 
