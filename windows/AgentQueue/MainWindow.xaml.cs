@@ -15,11 +15,15 @@ public sealed partial class MainWindow : Window
     private readonly StartupOptions options;
     private QueuePage? queuePage;
     private SystemPage? systemPage;
+    private SchedulingPage? schedulingPage;
+    private GeneralPage? generalPage;
+    private readonly LoginItem login;
 
-    internal MainWindow(QueueMonitor monitor, StartupOptions options)
+    internal MainWindow(QueueMonitor monitor, StartupOptions options, LoginItem login)
     {
         this.monitor = monitor;
         this.options = options;
+        this.login = login;
         InitializeComponent();
 #if TEST_HOOKS
         // The launch check captures the window: it appears without the show animation (the normal build keeps it).
@@ -49,6 +53,11 @@ public sealed partial class MainWindow : Window
         var initial = options.Page ?? "queue";
         Navigation.SelectedItem = Navigation.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => (string)i.Tag == initial)
             ?? throw new InvalidOperationException($"{initial} is not a page.");
+        // The sign-in entry may have been changed by another tool while the window was behind others: General reads it again on coming back.
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated) generalPage?.Reactivated();
+        };
         // Closing the window never stops the queue or the app; Quit in the notification-area menu does.
         AppWindow.Closing += (_, closing) =>
         {
@@ -142,15 +151,30 @@ public sealed partial class MainWindow : Window
 
     internal bool QueueListening => queuePage?.IsListening ?? false;
 
+    /// <summary>Whether the window is on screen; a sign-in launch has none until something asks for one.</summary>
+    internal bool IsShown => AppWindow.IsVisible;
+
     internal bool SystemListening => systemPage?.IsListening ?? false;
+
+    internal bool SchedulingListening => schedulingPage?.IsListening ?? false;
 
 #if TEST_HOOKS
     internal Task<SystemPage.SystemProof>? ProveSystemAsync() => systemPage?.ProveAsync();
 
     internal Dictionary<string, string>? SystemShown() => systemPage?.Shown();
 
+    internal Task<PageProof>? ProveSchedulingAsync() => schedulingPage?.ProveAsync();
+
+    internal Dictionary<string, string>? SchedulingShown() => schedulingPage?.Shown();
+
+    internal Task<PageProof>? ProveGeneralAsync() => generalPage?.ProveAsync();
+
+    internal Dictionary<string, string>? GeneralShown() => generalPage?.Shown();
+
     // Anonymous objects, not tuples: the report serializes members by name, and a tuple's names exist only at compile time (it would be written as {}).
     internal object? QueueNotes() => queuePage?.NotesButton is { } notes ? new { notes.Shown, notes.Text, notes.Name } : null;
+
+    internal object? QueueHint() => queuePage?.AdviceHintShown is { } hint ? new { hint.Shown, hint.Text, hint.Name } : null;
 
     internal object? QueueMeters() => queuePage?.HostMeters is { Visibility: Visibility.Visible } meters ? new { meters.Shown.Memory, meters.Shown.Pressure, meters.Shown.Cpu, meters.Shown.TopApp, meters.Shown.Name } : null;
 
@@ -271,6 +295,8 @@ public sealed partial class MainWindow : Window
         {
             "queue" => queuePage ??= NewQueuePage(),
             "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling")),
+            "scheduling" => schedulingPage ??= new SchedulingPage(monitor),
+            "general" => generalPage ??= new GeneralPage(login, monitor.Backend.Desktop),
             _ => PageScaffold.Placeholder(page),
         };
         sender.Content = view;

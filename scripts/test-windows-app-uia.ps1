@@ -1,7 +1,7 @@
 # Reads the running app's Queue page the way a screen reader does, through UI Automation, and prints what it
 # finds as JSON: each List with its name and the ListItems inside it, with their names and their place in the set.
 # Run with Windows PowerShell (powershell.exe), whose .NET Framework ships the UI Automation client.
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Meters, [switch]$Controls)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
@@ -12,6 +12,28 @@ function Find-All($scope, $element, $type) {
 # PositionInSet and SizeOfSet have no managed constants; these are UIA_PositionInSetPropertyId and UIA_SizeOfSetPropertyId.
 $position = [System.Windows.Automation.AutomationProperty]::LookupById(30152)
 $size = [System.Windows.Automation.AutomationProperty]::LookupById(30153)
+if ($Controls) {
+  # The settings pages' controls as a screen reader meets them in the control view: menus, number boxes, the switch and buttons, each with its name, its
+  # state and (where it has one) its toggle state, range or value, and whether UI Automation holds its data valid, with the status that says why not.
+  $control = [System.Windows.Automation.Automation]::ControlViewCondition
+  $valid = [System.Windows.Automation.AutomationProperty]::LookupById(30103) # UIA_IsDataValidForFormPropertyId
+  $found = foreach ($element in $window.FindAll('Descendants', $control)) {
+    $type = $element.Current.ControlType.ProgrammaticName
+    if ($type -notin 'ControlType.ComboBox', 'ControlType.Spinner', 'ControlType.Button', 'ControlType.Edit') { continue }
+    $patterns = @($element.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName })
+    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; valid = $element.GetCurrentPropertyValue($valid); toggle = $null; minimum = $null; maximum = $null; value = $null }
+    if ($patterns -contains 'TogglePatternIdentifiers.Pattern') { $info.toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState.ToString() }
+    if ($patterns -contains 'RangeValuePatternIdentifiers.Pattern') {
+      $range = $element.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current
+      $info.minimum = $range.Minimum; $info.maximum = $range.Maximum; $info.value = $range.Value
+    } elseif ($patterns -contains 'ValuePatternIdentifiers.Pattern') {
+      $info.value = $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+    }
+    [pscustomobject]$info
+  }
+  ConvertTo-Json -Depth 4 -Compress -InputObject @($found)
+  exit 0
+}
 $lists = foreach ($list in (Find-All 'Descendants' $window ([System.Windows.Automation.ControlType]::List))) {
   [pscustomobject]@{
     name  = $list.Current.Name

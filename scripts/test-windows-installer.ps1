@@ -146,6 +146,10 @@ try {
 Assert-That ((Invoke-Setup $installers[1] @() (Join-Path $logs 'job-1.log')) -eq 0) 'The first install failed.'
 Assert-That ((Build-Of $installDir) -eq '1') 'The installed build is not 1.'
 Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq "$neighbours;$installDir") 'The install did not append its directory to the user PATH and nothing else.'
+# The app finds the installed copy by what Inno Setup records: InstallLocation under the uninstall key named for the script's AppId (the app's
+# LoginItem.InstallerAppId, which a test holds equal to the script's). Start at sign-in is written only by the copy that is there.
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F055AFBC-531D-4541-9AB7-5F2808CFAD59}_is1'
+Assert-That ((Get-ItemProperty -Path $uninstallKey).InstallLocation -eq "$installDir\") "The installer recorded InstallLocation '$((Get-ItemProperty -Path $uninstallKey).InstallLocation)', not '$installDir\'."
 $daemon = Start-Process -FilePath $heavy -ArgumentList 'daemon' -PassThru -WindowStyle Hidden
 Wait-Until { & $heavy status --json 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 60 'the daemon to answer'
 $client = Start-Process -FilePath $heavy -ArgumentList @('run', '--', 'ping', '-n', '600', '127.0.0.1') -PassThru -WindowStyle Hidden
@@ -184,7 +188,18 @@ try {
   Write-Host "still running: $((Installed-Processes | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }) -join '; ')"
   throw
 }
+# The sign-in entry the app writes (ADR 0015) goes with the uninstall, and another program's entry does not.
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Set-ItemProperty -Path $runKey -Name 'AgentQueue' -Value ('"' + (Join-Path $installDir 'AgentQueue.exe') + '" --background')
+Set-ItemProperty -Path $runKey -Name 'aq-test-neighbour' -Value 'C:\aq-neighbour.exe'
+try {
 Uninstall $installDir (Join-Path $logs 'job-uninstall.log')
+Assert-That ($null -eq (Get-ItemProperty -Path $runKey).PSObject.Properties['AgentQueue']) 'Uninstall left the sign-in entry in the Run key.'
+Assert-That ((Get-ItemProperty -Path $runKey).'aq-test-neighbour' -eq 'C:\aq-neighbour.exe') 'Uninstall changed a Run value that is not its own.'
+} finally {
+  Remove-ItemProperty -Path $runKey -Name 'aq-test-neighbour' -ErrorAction SilentlyContinue
+  Remove-ItemProperty -Path $runKey -Name 'AgentQueue' -ErrorAction SilentlyContinue
+}
 Assert-That (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $installDir) 'Uninstall left the install directory on PATH.'
 Assert-That ([Environment]::GetEnvironmentVariable('Path', 'User') -eq $neighbours) 'Uninstall changed the PATH entries that were not its own.'
 } finally {

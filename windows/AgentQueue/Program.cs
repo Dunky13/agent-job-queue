@@ -98,7 +98,8 @@ public static class Program
         {
             if (!SingleInstance.TryClaim())
             {
-                SingleInstance.AskFirstToShow();
+                // A sign-in launch finding the app running has nothing to show or to wake: the person did not ask for the window.
+                if (!Environment.GetCommandLineArgs().Skip(1).Contains(StartupOptions.BackgroundFlag)) SingleInstance.AskFirstToShow();
                 return;
             }
         }
