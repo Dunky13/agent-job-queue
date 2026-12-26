@@ -155,14 +155,23 @@ pub fn keeps_error_message() -> bool {
     gtk::minor_version() >= 16
 }
 
-/// Whether GTK's fallback accessible context (`GtkTestATContext`) stands behind this widget. GTK uses it whenever no
+/// Whether there is no real accessible context behind this widget: none at all, or GTK's fallback (`GtkTestATContext`). GTK uses the fallback whenever no
 /// accessibility backend made a context, for example when there is no accessibility bus, and in the test harness. On every
 /// GTK release this app supports (4.14 to 4.22) that context has no `announce` function, so `gtk_accessible_announce` on a
 /// widget whose context is realized (a focused one) calls a null pointer and ends the app. Upstream gave `GtkATContext` a
 /// default only on main: GTK commit 209d46ff, "a11y: Give GtkATContext a default announce" (merge request !10839).
 /// shortcut: detects the fallback by its type name, drop it when the oldest GTK the packages allow has that default.
 pub fn announce_is_skipped(on: &impl IsA<gtk::Widget>) -> bool {
-    on.as_ref().at_context().type_().name() == "GtkTestATContext"
+    use gtk::glib::translate::{ToGlibPtr, from_glib_full};
+    let accessible = on.as_ref().upcast_ref::<gtk::Accessible>();
+    // SAFETY: `gtk_accessible_get_at_context` returns a new reference to the context, or NULL when GTK makes none (`GTK_A11Y=none`),
+    // which `Option` takes; the wrapper `at_context()` would panic on NULL.
+    let context: Option<gtk::ATContext> = unsafe {
+        from_glib_full(gtk::ffi::gtk_accessible_get_at_context(
+            accessible.to_glib_none().0,
+        ))
+    };
+    context.is_none_or(|context| context.type_().name() == "GtkTestATContext")
 }
 
 /// The one way this app asks a screen reader to say something. Where GTK has no accessibility backend there is no screen

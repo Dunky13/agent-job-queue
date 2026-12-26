@@ -1835,13 +1835,15 @@ impl Shell {
         self.stack.set_visible(false);
     }
 
-    /// For the "before" capture of a page this window now builds: the placeholder the scaffold showed in its place, from the
-    /// same builder, so the PR that replaces the placeholder can show both from one run.
+    /// For the "before" capture of a page this window now builds: the page is swapped for the placeholder the scaffold showed in
+    /// its place, from the same builder, so the PR that replaces the placeholder can show both from one run.
     #[doc(hidden)]
     pub fn show_placeholder_for_debug(&self, page: Page) {
-        let name = format!("{} (placeholder)", page.title());
-        self.stack.add_named(&placeholder(page), Some(&name));
-        self.stack.set_visible_child_name(&name);
+        if let Some(built) = self.stack.child_by_name(page.title()) {
+            self.stack.remove(&built);
+        }
+        self.stack.add_named(&placeholder(page), Some(page.title()));
+        self.stack.set_visible_child_name(page.title());
     }
 
     /// Whether the page behind the inspector can take focus now: false only while the inspector overlays it.
@@ -2468,11 +2470,24 @@ impl Shell {
     /// at a time, and Go's answer replaces what the page shows; a failure is told in Go's words and the files are read again,
     /// because the change may have been made in part.
     pub fn change_agent(self: &Rc<Self>, runner: &str, enable: bool) {
+        let shown = {
+            let state = self.agents_state.borrow();
+            let status = state.status.as_ref();
+            match &state.pending {
+                Some((id, on)) if id == runner => Some(*on),
+                _ => status
+                    .and_then(|s| s.runners.iter().find(|r| r.id == runner))
+                    .map(|r| r.configured),
+            }
+        };
         if self.agents_state.borrow().busy != agents::Busy::No {
-            // Go is working on one: the switches are off, so this is a programmatic or assistive-technology activation, and it
-            // is told, not dropped. The switch goes back to what the page shows.
-            self.agents.refuse_while_busy();
-            self.update_agents();
+            // Go is working on one: the switches are off, so a different position arriving now is a programmatic or
+            // assistive-technology activation. It is told, not dropped, and the switch goes back to what the page shows. The
+            // position the page already shows is GTK repeating the notification of the change that started the work.
+            if shown != Some(enable) {
+                self.agents.refuse_while_busy();
+                self.update_agents();
+            }
             return;
         }
         let allowed = {
