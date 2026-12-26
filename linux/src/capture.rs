@@ -73,6 +73,38 @@ pub fn when_ready(
         }
         // The window's paintable has nothing to draw until a frame at this size has been painted: wait for it, within a bound,
         // and when it never comes say what state the window was in.
+        let Some(node) = node_of(window.upcast_ref()) else {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() < PAINT_ATTEMPTS {
+                return glib::ControlFlow::Continue;
+            }
+            done(Err(format!(
+                "the window drew nothing in {PAINT_ATTEMPTS} frames: {}",
+                state_of(window.upcast_ref())
+            )));
+            return glib::ControlFlow::Break;
+        };
+        done(write(window.upcast_ref(), &node, &path));
+        glib::ControlFlow::Break
+    });
+}
+
+/// Saves a window of its own (the keyboard shortcuts window) as `path` once it is on screen and has been painted, then calls
+/// `done` with the outcome.
+pub fn window_when_ready(
+    window: gtk::Window,
+    path: String,
+    done: impl Fn(Result<(), String>) + 'static,
+) {
+    let (frames, attempts) = (Cell::new(0_u32), Cell::new(0_u32));
+    window.add_tick_callback(move |window, _| {
+        if !window.is_mapped() {
+            return glib::ControlFlow::Continue;
+        }
+        frames.set(frames.get() + 1);
+        if frames.get() < SETTLE {
+            return glib::ControlFlow::Continue;
+        }
         let Some(node) = node_of(window) else {
             attempts.set(attempts.get() + 1);
             if attempts.get() < PAINT_ATTEMPTS {
@@ -107,7 +139,7 @@ fn done_is_shown(shell: &Shell, window: &adw::ApplicationWindow) -> bool {
 const PAINT_ATTEMPTS: u32 = 120;
 
 /// What the window has drawn, if anything.
-fn node_of(window: &adw::ApplicationWindow) -> Option<gtk::gsk::RenderNode> {
+fn node_of(window: &gtk::Window) -> Option<gtk::gsk::RenderNode> {
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let snapshot = gtk::Snapshot::new();
     paintable.snapshot(
@@ -119,7 +151,7 @@ fn node_of(window: &adw::ApplicationWindow) -> Option<gtk::gsk::RenderNode> {
 }
 
 /// The window's state, for the error when it draws nothing.
-fn state_of(window: &adw::ApplicationWindow) -> String {
+fn state_of(window: &gtk::Window) -> String {
     let paintable = gtk::WidgetPaintable::new(Some(window));
     format!(
         "{}x{}, mapped {}, visible {}, paintable {}x{}, frame {:?}",
@@ -133,11 +165,7 @@ fn state_of(window: &adw::ApplicationWindow) -> String {
     )
 }
 
-fn write(
-    window: &adw::ApplicationWindow,
-    node: &gtk::gsk::RenderNode,
-    path: &str,
-) -> Result<(), String> {
+fn write(window: &gtk::Window, node: &gtk::gsk::RenderNode, path: &str) -> Result<(), String> {
     let renderer = window
         .native()
         .and_then(|native| native.renderer())

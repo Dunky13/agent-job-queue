@@ -7,10 +7,12 @@ pub mod autostart;
 pub mod buildinfo;
 pub mod capture;
 pub mod client;
+pub mod commands;
 pub mod desktop;
 pub mod detail;
 pub mod general;
 pub mod icons;
+pub mod instance;
 pub mod model;
 pub mod notify;
 pub mod pages;
@@ -33,6 +35,20 @@ pub const QUIT_EXPLANATION: &str =
 
 #[cfg(test)]
 mod tests {
+    /// The desktop file is not D-Bus activatable, on purpose (spec section 4.1). A D-Bus activation could carry this app's
+    /// launch options only through a parallel mapping (desktop-file `Actions=`, one per option) and a service file that each
+    /// package would have to install; `--background` must not activate anything at all; a second launch already reaches the
+    /// running app through `GApplication`'s uniqueness; and the app is running whenever it sends a notification.
+    #[test]
+    fn the_desktop_file_is_not_dbus_activatable() {
+        let desktop = include_str!("../data/io.went.AgentQueue.desktop");
+        assert!(
+            !desktop
+                .lines()
+                .any(|line| line.starts_with("DBusActivatable"))
+        );
+    }
+
     /// The desktop file GNOME needs for notifications names this app: its file name is the application id
     /// and its `Exec` is the binary the crate builds (the packages install it in /usr/bin, ADR 0016).
     #[test]

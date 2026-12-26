@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 #[path = "gtk/agents.rs"]
 mod agents;
+#[path = "gtk/commands.rs"]
+mod commands;
 #[path = "gtk/scheduling.rs"]
 mod scheduling;
 #[path = "gtk/system.rs"]
@@ -350,10 +352,22 @@ fn main() {
     scheduling::scheduling_page(&app);
     scheduling::general_page(&app);
 
-    // 17. The Agents row group: Settings > Agents, Go's agents and their instruction files.
+    // 17. The keyboard shortcuts and app commands row: the accelerators, the commands, the primary menu and the shortcuts window.
+    commands::commands_and_shortcuts(&shell, &app);
+
+    // 18. The Agents row group: Settings > Agents, Go's agents and their instruction files.
     agents::agents_page(&app);
 
-    println!("ok: 17 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    // Steps that count before and after assert their own span; this one is the whole run, so a warning in a step that does not
+    // count (or between steps) fails too.
+    assert_eq!(
+        gtk_warning_count(),
+        0,
+        "GTK, libadwaita or GLib warned during the run: {:?}",
+        WARNED.lock().unwrap()
+    );
+
+    println!("ok: 18 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,
@@ -1161,7 +1175,7 @@ fn desktop_routes(shell: &Rc<Shell>) {
 
 // ---- The review round: layout, enabled actions, names, focus and reloads ----
 
-/// Counts GTK's allocation warnings from now on (see `gtk_warning_count`).
+/// Counts every GTK, libadwaita and GLib-GObject warning and critical from now on (see `gtk_warning_count`).
 fn watch_allocation_warnings() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(install_warning_watchers);
@@ -1174,8 +1188,10 @@ fn install_warning_watchers() {
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
         false,
         false,
-        |_, _, message| {
+        |domain, _, message| {
             WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A counted warning is shown too, so a log reader sees it; the end of the run fails on any.
+            eprintln!("warning counted ({}): {message}", domain.unwrap_or("?"));
             WARNED.lock().unwrap().push(message.to_string());
         },
     );
@@ -1184,11 +1200,11 @@ fn install_warning_watchers() {
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
         false,
         false,
-        |_, _, message| {
-            if message.contains("size_allocate") {
-                WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                WARNED.lock().unwrap().push(message.to_string());
-            }
+        |domain, _, message| {
+            WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A counted warning is shown too, so a log reader sees it; the end of the run fails on any.
+            eprintln!("warning counted ({}): {message}", domain.unwrap_or("?"));
+            WARNED.lock().unwrap().push(message.to_string());
         },
     );
     // Every libadwaita warning counts too: a window with no stated least size logs one on each size change.
@@ -1197,8 +1213,10 @@ fn install_warning_watchers() {
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
         false,
         false,
-        |_, _, message| {
+        |domain, _, message| {
             WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A counted warning is shown too, so a log reader sees it; the end of the run fails on any.
+            eprintln!("warning counted ({}): {message}", domain.unwrap_or("?"));
             WARNED.lock().unwrap().push(message.to_string());
         },
     );

@@ -191,7 +191,7 @@ esac
     agent_queue::client::Client::new(path)
 }
 
-/// Step 17: Settings > Agents.
+/// Step 18: Settings > Agents.
 pub fn agents_page(app: &adw::Application) {
     let shared = copy();
     let page = &shared["agentsPage"];

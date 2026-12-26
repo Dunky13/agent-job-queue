@@ -178,5 +178,14 @@
     "retry": "{} Refresh status before retrying; some changes may have been saved.",
     "other": ["Other harness", "Copy the queue instructions into the harness's shared instructions, or list it in ~/.config/agent-heavy/runners.json to manage it here.", "Queue instructions"],
     "unexpected": "Agent integration returned an unexpected runner list."
+  },
+  "commands": {
+    "openWindow": "Open Agent Queue",
+    "settings": "Settings…",
+    "about": "About Agent Queue",
+    "quit": "Quit Agent Queue",
+    "close": "Close Window",
+    "refresh": "Refresh",
+    "done": "Done"
   }
 }

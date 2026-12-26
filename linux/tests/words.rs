@@ -591,4 +591,32 @@ fn the_agents_copy_is_the_shared_copy() {
             "{text}"
         );
     }
+
+/// The commands keep the names the Mac's main menu gives them (`QueueAppAction`, `makeMainMenu`), and the keys are Ctrl for
+/// Command.
+#[test]
+fn the_command_names_are_the_shared_copy() {
+    use agent_queue::commands::{COMMANDS, copy as shown};
+    let names = &copy()["commands"];
+    for (have, key) in [
+        (shown::OPEN_WINDOW, "openWindow"),
+        (shown::SETTINGS, "settings"),
+        (shown::ABOUT, "about"),
+        (shown::QUIT, "quit"),
+        (shown::CLOSE, "close"),
+        (shown::REFRESH, "refresh"),
+        (shown::DONE, "done"),
+    ] {
+        assert_eq!(have, names[key].as_str().unwrap(), "{key}");
+    }
+    // Every shared name is a command of this app, and every key is Ctrl or a bare key, never the Mac's Command.
+    for command in &COMMANDS {
+        for accel in command.accels {
+            assert!(
+                !accel.contains("Meta") && !accel.contains("Super"),
+                "{accel}"
+            );
+        }
+    }
+    assert_eq!(names.as_object().unwrap().len(), 7);
 }

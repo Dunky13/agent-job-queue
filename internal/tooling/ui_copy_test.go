@@ -44,7 +44,7 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 	if err := json.Unmarshal(raw, &copy); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "agentsPage"} {
+	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "commands", "agentsPage"} {
 		if len(copy[key]) == 0 {
 			t.Fatalf("ui-copy.json has no %s", key)
 		}
@@ -80,7 +80,7 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 		}
 	}
 	counts := map[string]int{}
-	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "agentsPage"} {
+	for _, key := range []string{"queueRows", "systemPage", "queueControls", "schedulingPage", "loginPage", "commands", "agentsPage"} {
 		before := len(strs)
 		var tree any
 		if err := json.Unmarshal(copy[key], &tree); err != nil {
@@ -101,7 +101,7 @@ func TestQueueCopyIsTheMacsWords(t *testing.T) {
 			t.Errorf("%q is in ui-copy.json but not as a literal in the Mac's source", text)
 		}
 	}
-	if counts["queueRows"] < 40 || counts["systemPage"] < 30 || counts["queueControls"] < 30 || counts["schedulingPage"] < 25 || counts["loginPage"] < 8 || counts["agentsPage"] < 14 {
+	if counts["queueRows"] < 40 || counts["systemPage"] < 30 || counts["queueControls"] < 30 || counts["schedulingPage"] < 25 || counts["loginPage"] < 8 || counts["commands"] < 7 || counts["agentsPage"] < 14 {
 		t.Errorf("too few strings checked: %v", counts)
 	}
 }
