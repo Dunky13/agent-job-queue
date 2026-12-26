@@ -156,6 +156,7 @@ internal sealed partial class SchedulingPage
         Check("and is not sent", fixture.Changes.Count == sent);
         Check("and the box is marked invalid, with the sentence as its status", !AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetItemStatus(memoryBox) == recorded.Range.MemoryError);
         Check("and the person's own value stays in the box", memoryBox.Value == 99);
+        Check("and its border takes the sentence's color, until it is mended", memoryBox.Resources.ContainsKey("TextControlBorderBrush") && !cpuBox.Resources.ContainsKey("TextControlBorderBrush"));
         Check("and is announced", Announce.Log.Count == said + 1 && Announce.Log[^1] == recorded.Range.MemoryError);
         memoryBox.Value = 98;
         Check("the same refusal again is announced again", Announce.Log.Count == said + 2 && Announce.Log[^1] == recorded.Range.MemoryError);
@@ -171,6 +172,7 @@ internal sealed partial class SchedulingPage
         seen["saved"] = notice.Text;
         Check("a headroom inside the range is sent as `settings set headroom.memory 25 --json`", fixture.Changes.Count == sent + 1 && fixture.Changes[^1].SequenceEqual(["settings", "set", "headroom.memory", "25", "--json"]));
         Check("and Go's sentence is shown, and said", notice.Text == "Memory headroom saved. The next admission decision uses it." && Announce.Log[^1] == notice.Text && error.Visibility == Visibility.Collapsed);
+        Check("and the border is the control's own again", !memoryBox.Resources.ContainsKey("TextControlBorderBrush"));
         Check("and the box is valid again and shows Go's reading", AutomationProperties.GetIsDataValidForForm(memoryBox) && memoryBox.Value == 25 && settings!.HeadroomMemory == 25);
         Check("the other box's earlier refusal is mended too", AutomationProperties.GetIsDataValidForForm(cpuBox));
 
@@ -270,7 +272,9 @@ internal sealed partial class SchedulingPage
         Check("the recorded headroom is back", settings!.HeadroomMemory == recorded.HeadroomMemory && memoryBox.Value == recorded.HeadroomMemory);
         memoryBox.Value = 99;
         _ = refresh.Focus(FocusState.Programmatic);
-        _ = scroller.ChangeView(0, 0, null, disableAnimation: true);
+        // The runner's window is short: the capture shows the foot of the page, where the refusal is.
+        UpdateLayout();
+        _ = scroller.ChangeView(0, scroller.ScrollableHeight, null, disableAnimation: true);
         UpdateLayout();
     }
 

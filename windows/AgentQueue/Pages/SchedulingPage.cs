@@ -390,10 +390,22 @@ internal sealed partial class SchedulingPage : UserControl
         invalid.Clear();
     }
 
-    // UI Automation's own words for it: the control's data is not valid, and its status says why.
+    // UI Automation's own words for it: the control's data is not valid, and its status says why. The border takes the caution color, the one the
+    // sentence is in, through the control's own resources (the template's text box and menu look their border brushes up from the control).
     private static void Mark(FrameworkElement control, string? sentence)
     {
         AutomationProperties.SetIsDataValidForForm(control, sentence is null);
         AutomationProperties.SetItemStatus(control, sentence ?? "");
+        string[] borders = control switch
+        {
+            NumberBox => ["TextControlBorderBrush", "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused"],
+            ComboBox => ["ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver", "ComboBoxBorderBrushPressed"],
+            _ => [],
+        };
+        foreach (var key in borders)
+        {
+            if (sentence is null) control.Resources.Remove(key);
+            else control.Resources[key] = Ui.Resources["AqCautionBrush"];
+        }
     }
 }

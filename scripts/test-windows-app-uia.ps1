@@ -14,14 +14,14 @@ $position = [System.Windows.Automation.AutomationProperty]::LookupById(30152)
 $size = [System.Windows.Automation.AutomationProperty]::LookupById(30153)
 if ($Controls) {
   # The settings pages' controls as a screen reader meets them in the control view: menus, number boxes, the switch and buttons, each with its name, its
-  # state and (where it has one) its toggle state, range or value, and whether UI Automation holds its data valid, with the status that says why not.
+  # state and (where it has one) its toggle state, range or value, and its status, which says why its data is not valid. (The managed client has no
+  # IsDataValidForForm property to read; the page's own proof reads that one in-process.)
   $control = [System.Windows.Automation.Automation]::ControlViewCondition
-  $valid = [System.Windows.Automation.AutomationProperty]::LookupById(30103) # UIA_IsDataValidForFormPropertyId
   $found = foreach ($element in $window.FindAll('Descendants', $control)) {
     $type = $element.Current.ControlType.ProgrammaticName
     if ($type -notin 'ControlType.ComboBox', 'ControlType.Spinner', 'ControlType.Button', 'ControlType.Edit') { continue }
     $patterns = @($element.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName })
-    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; valid = $element.GetCurrentPropertyValue($valid); toggle = $null; minimum = $null; maximum = $null; value = $null }
+    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; toggle = $null; minimum = $null; maximum = $null; value = $null }
     if ($patterns -contains 'TogglePatternIdentifiers.Pattern') { $info.toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState.ToString() }
     if ($patterns -contains 'RangeValuePatternIdentifiers.Pattern') {
       $range = $element.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current

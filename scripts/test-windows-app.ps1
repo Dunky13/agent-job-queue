@@ -441,8 +441,8 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
           Assert-That ($byName[$expected].minimum -eq 5 -and $byName[$expected].maximum -eq 50) "'$expected' reads the range $($byName[$expected].minimum) to $($byName[$expected].maximum), not Go's 5 to 50."
         }
         Assert-That ($byName['CPU headroom'].value -eq 10) "'CPU headroom' reads $($byName['CPU headroom'].value) to UI Automation, not Go's 10."
-        # The proof leaves a refused memory value on the page: invalid to UI Automation, with Go's sentence as its status.
-        Assert-That ($byName['Memory headroom'].valid -eq $false -and $byName['Memory headroom'].status -eq 'Memory headroom is a whole percent from 5 to 50.') "'Memory headroom' is valid=$($byName['Memory headroom'].valid), status '$($byName['Memory headroom'].status)'."
+        # The proof leaves a refused memory value on the page, with Go's sentence as its status to UI Automation (its IsDataValidForForm is read in-process by the proof).
+        Assert-That ($byName['Memory headroom'].status -eq 'Memory headroom is a whole percent from 5 to 50.') "'Memory headroom' has the status '$($byName['Memory headroom'].status)'."
         Assert-That ($byName['CPU headroom'].status -eq '') "'CPU headroom' carries the status '$($byName['CPU headroom'].status)'."
       } else {
         $switch = 'Open Agent Queue at sign-in'

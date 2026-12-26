@@ -190,6 +190,8 @@ try {
 }
 # The sign-in entry the app writes (ADR 0015) goes with the uninstall, and another program's entry does not.
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# A fresh runner profile has no Run key until something writes one; the app creates it with its first value.
+if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
 Set-ItemProperty -Path $runKey -Name 'AgentQueue' -Value ('"' + (Join-Path $installDir 'AgentQueue.exe') + '" --background')
 Set-ItemProperty -Path $runKey -Name 'aq-test-neighbour' -Value 'C:\aq-neighbour.exe'
 try {
