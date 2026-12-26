@@ -6,17 +6,19 @@ namespace AgentQueue.Core.Tests;
 /// <summary>The commands' names are the Mac's, shared with the other ports; their keys are Windows' and none is bound twice.</summary>
 public class AppCommandsTests
 {
+    private static string Keys(AppCommand command) => string.Join(' ', command.Shortcuts.Select(s => s.Text));
+
     [Fact]
     public void TheNamesAreTheSharedRecordsWords()
     {
         using var copy = JsonDocument.Parse(Repository.Fixture("ui-copy.json"));
         var shared = copy.RootElement.GetProperty("commands");
-        Assert.Equal(shared.GetProperty("openWindow").GetString(), CommandWords.OpenWindow);
-        Assert.Equal(shared.GetProperty("settings").GetString(), CommandWords.Settings);
-        Assert.Equal(shared.GetProperty("quit").GetString(), CommandWords.Quit);
-        Assert.Equal(shared.GetProperty("close").GetString(), CommandWords.Close);
-        Assert.Equal(shared.GetProperty("refresh").GetString(), CommandWords.Refresh);
-        Assert.Equal(shared.GetProperty("done").GetString(), CommandWords.Done);
+        Assert.Equal(CommandWords.OpenWindow, shared.GetProperty("openWindow").GetString());
+        Assert.Equal(CommandWords.Settings, shared.GetProperty("settings").GetString());
+        Assert.Equal(CommandWords.Quit, shared.GetProperty("quit").GetString());
+        Assert.Equal(CommandWords.Close, shared.GetProperty("close").GetString());
+        Assert.Equal(CommandWords.Refresh, shared.GetProperty("refresh").GetString());
+        Assert.Equal(CommandWords.Done, shared.GetProperty("done").GetString());
     }
 
     [Fact]
@@ -30,10 +32,10 @@ public class AppCommandsTests
     [Fact]
     public void TheMacsKeysMapToWindowsOnes()
     {
-        Assert.Equal(new[] { "Ctrl+," }, AppCommands.Settings.Shortcuts.Select(s => s.Text));
-        Assert.Equal(new[] { "Ctrl+W" }, AppCommands.Close.Shortcuts.Select(s => s.Text));
-        Assert.Equal(new[] { "Ctrl+R", "F5" }, AppCommands.Refresh.Shortcuts.Select(s => s.Text));
-        Assert.Equal(new[] { "Esc" }, AppCommands.Done.Shortcuts.Select(s => s.Text));
+        Assert.Equal("Ctrl+,", Keys(AppCommands.Settings));
+        Assert.Equal("Ctrl+W", Keys(AppCommands.Close));
+        Assert.Equal("Ctrl+R F5", Keys(AppCommands.Refresh));
+        Assert.Equal("Esc", Keys(AppCommands.Done));
         // Quit is the notification-area menu's item (Ctrl+Q is not a Windows convention), and opening the window is the icon, the menu and a launch.
         Assert.Empty(AppCommands.Quit.Shortcuts);
         Assert.Empty(AppCommands.OpenWindow.Shortcuts);
