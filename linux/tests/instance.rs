@@ -179,7 +179,7 @@ fn launch_with(
 /// would: `org.gtk.Application.CommandLine` with these arguments (the first is the program's name). Returns the exit status.
 fn forward(bus: &Bus, args: &[&str]) -> i32 {
     use gtk::gio;
-    use gtk::glib;
+    use gtk::glib::{self, prelude::ToVariant};
     let connection = gio::DBusConnection::for_address_sync(
         &bus.address,
         gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
