@@ -25,6 +25,8 @@ namespace AgentQueue;
 internal static class SingleInstance
 {
     private static ReadOnlySpan<byte> Terminator => "\n\n"u8;
+    // With no buffer a write waits for a reader: a request longer than the server reads, and the refusal it is owed, would then wait for each other.
+    private const int PipeBufferBytes = 4096;
     private const int SharingViolation = 0x20; // the low word of the HRESULT for ERROR_SHARING_VIOLATION
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10), ReplyTimeout = TimeSpan.FromSeconds(30), ReadTimeout = TimeSpan.FromSeconds(5);
     private static FileStream? held;
@@ -86,7 +88,7 @@ internal static class SingleInstance
         {
             NamedPipeServerStream pipe;
             // A pipe this user cannot create ends the app visibly: without it a second launch could not reach it, and would wait for nothing.
-            pipe = listening = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            pipe = listening = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, PipeBufferBytes, PipeBufferBytes);
             try
             {
                 await pipe.WaitForConnectionAsync(token);

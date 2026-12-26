@@ -630,9 +630,10 @@ function Send-Request([string]$Wire) {
     $pipe.Connect(10000)
     # A request ends at a blank line; the app ends its answer by closing the pipe.
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Wire + "`n`n")
-    $pipe.Write($bytes, 0, $bytes.Length)
+    # Bounded: a request the app does not take or answer fails here instead of holding the job (the app closes the pipe itself after 5 seconds).
+    if (-not $pipe.WriteAsync($bytes, 0, $bytes.Length).Wait(20000)) { throw 'the running app did not take the request within 20 seconds.' }
     $answer = New-Object System.IO.MemoryStream
-    $pipe.CopyTo($answer)
+    if (-not $pipe.CopyToAsync($answer).Wait(20000)) { throw 'the running app did not answer the request within 20 seconds.' }
     return [System.Text.Encoding]::UTF8.GetString($answer.ToArray())
   } finally { $pipe.Dispose() }
 }
