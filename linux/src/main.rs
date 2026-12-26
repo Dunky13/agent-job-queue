@@ -92,7 +92,10 @@ fn main() -> ExitCode {
     // A second launch's arguments are forwarded to the running app (`HANDLES_COMMAND_LINE`), which serves them as it does its own.
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        // SEND_ENVIRONMENT: the launcher's startup id travels in the launch's environment.
+        .flags(
+            gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::SEND_ENVIRONMENT,
+        )
         .build();
     let ctx = Rc::new(App::default());
     let (events, inbox) = async_channel::unbounded::<Event>();
