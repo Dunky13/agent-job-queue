@@ -27,8 +27,8 @@ internal sealed partial class SchedulingPage : UserControl
     private readonly StatusFooter footer = new();
 
     private readonly Card parallel = new(SchedulingWords.Parallel.Title), mode = new(SchedulingWords.Mode.Title), headroom = new(SchedulingWords.Headroom.Title);
-    private readonly ComboBox limitBox = Ui.Named(new ComboBox { MinWidth = 160, HorizontalAlignment = HorizontalAlignment.Right }, SchedulingWords.PickerLimitName);
-    private readonly ComboBox modeBox = Ui.Named(new ComboBox { MinWidth = 160, HorizontalAlignment = HorizontalAlignment.Right }, SchedulingWords.PickerMode);
+    private readonly ComboBox limitBox = Ui.Named(new ComboBox { MinWidth = 160 }, SchedulingWords.PickerLimitName);
+    private readonly ComboBox modeBox = Ui.Named(new ComboBox { MinWidth = 160 }, SchedulingWords.PickerMode);
     private readonly NumberBox memoryBox = HeadroomBox(SchedulingWords.Headroom.Memory), cpuBox = HeadroomBox(SchedulingWords.Headroom.Cpu);
     private readonly StackPanel headroomRows = Ui.Column(Ui.Space(3));
     private readonly TextBlock headroomState = Ui.Secondary("", caption: false), headroomCaption = Ui.Secondary("");
@@ -52,14 +52,14 @@ internal sealed partial class SchedulingPage : UserControl
         refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
 
         parallel.Subtitle.Text = SchedulingWords.Parallel.Subtitle;
-        parallel.Body.Children.Add(Row(SchedulingWords.Parallel.Row, limitBox));
+        parallel.Body.Children.Add(Row(SchedulingWords.Parallel.Row, Framed(limitBox)));
         parallel.Body.Children.Add(Ui.Secondary(Words.Platform(SchedulingWords.Parallel.Caption)));
         mode.Subtitle.Text = SchedulingWords.Mode.Subtitle;
-        mode.Body.Children.Add(Row(SchedulingWords.Mode.Row, modeBox));
+        mode.Body.Children.Add(Row(SchedulingWords.Mode.Row, Framed(modeBox)));
         mode.Body.Children.Add(Ui.Secondary(Words.Platform(SchedulingWords.Mode.Caption)));
         headroom.Subtitle.Text = SchedulingWords.Headroom.Subtitle;
-        headroomRows.Children.Add(Row(SchedulingWords.Headroom.Memory, Percent(memoryBox)));
-        headroomRows.Children.Add(Row(SchedulingWords.Headroom.Cpu, Percent(cpuBox)));
+        headroomRows.Children.Add(Row(SchedulingWords.Headroom.Memory, Percent(Framed(memoryBox))));
+        headroomRows.Children.Add(Row(SchedulingWords.Headroom.Cpu, Percent(Framed(cpuBox))));
         headroom.Body.Children.Add(headroomState);
         headroom.Body.Children.Add(headroomRows);
         headroom.Body.Children.Add(headroomCaption);
@@ -120,7 +120,7 @@ internal sealed partial class SchedulingPage : UserControl
     }, SchedulingWords.NameOf(title));
 
     // A headroom is a whole percent, so the unit follows the box; the box's own name and value carry the meaning, and the sign is hidden from the control view.
-    private static StackPanel Percent(NumberBox box)
+    private static StackPanel Percent(Border box)
     {
         var unit = Ui.Secondary("%", caption: false);
         unit.VerticalAlignment = VerticalAlignment.Center;
@@ -131,6 +131,16 @@ internal sealed partial class SchedulingPage : UserControl
         row.Children.Add(unit);
         return row;
     }
+
+    // A frame that is drawn only while its control is refused: the platform's controls have no invalid look of their own, and a resource set on them
+    // after their template loaded is not looked up again. The frame is always as thick, so marking it moves nothing.
+    private static Border Framed(FrameworkElement control) => new()
+    {
+        Child = control,
+        BorderThickness = new Thickness(2),
+        CornerRadius = Ui.Radius("S"),
+        HorizontalAlignment = HorizontalAlignment.Right,
+    };
 
     // One control row, the Windows settings way: the label at the start and its control at the end.
     private static Grid Row(string label, UIElement control)
@@ -368,6 +378,8 @@ internal sealed partial class SchedulingPage : UserControl
         notice.Hide();
         error.Show(sentence);
         error.Say(refusal: true);
+        // The window can be short: a refusal below the fold is brought into view.
+        error.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         if (invalidate is not null)
         {
             invalid[invalidate] = sentence;
@@ -390,22 +402,11 @@ internal sealed partial class SchedulingPage : UserControl
         invalid.Clear();
     }
 
-    // UI Automation's own words for it: the control's data is not valid, and its status says why. The border takes the caution color, the one the
-    // sentence is in, through the control's own resources (the template's text box and menu look their border brushes up from the control).
+    // UI Automation's own words for it: the control's data is not valid, and its status says why. Its frame takes the caution color, the one the sentence is in.
     private static void Mark(FrameworkElement control, string? sentence)
     {
         AutomationProperties.SetIsDataValidForForm(control, sentence is null);
         AutomationProperties.SetItemStatus(control, sentence ?? "");
-        string[] borders = control switch
-        {
-            NumberBox => ["TextControlBorderBrush", "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused"],
-            ComboBox => ["ComboBoxBorderBrush", "ComboBoxBorderBrushPointerOver", "ComboBoxBorderBrushPressed"],
-            _ => [],
-        };
-        foreach (var key in borders)
-        {
-            if (sentence is null) control.Resources.Remove(key);
-            else control.Resources[key] = Ui.Resources["AqCautionBrush"];
-        }
+        if (control.Parent is Border frame) frame.BorderBrush = sentence is null ? null : Ui.Resources["AqCautionBrush"] as Microsoft.UI.Xaml.Media.Brush;
     }
 }

@@ -55,6 +55,9 @@ internal sealed partial class GeneralPage : UserControl
             var wanted = toggle.IsOn;
             Fault.Run(() => ChangeAsync(wanted));
         };
+        // The Mac's card has no line under its title; the card is as wide as the Scheduling cards, so the switch sits at the same edge.
+        card.Subtitle.Visibility = Visibility.Collapsed;
+        card.Root.MinWidth = 480;
         card.Body.Children.Add(row);
         card.Body.Children.Add(stateText);
         card.Body.Children.Add(startupApps);
