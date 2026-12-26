@@ -63,12 +63,16 @@ public partial class App : Application, IDisposable
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
-            ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture)
+            ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture, options.AgentsFixture)
 #if TEST_HOOKS
             : options.StartupFixture is not null ? new PendingBackend()
 #endif
             : new CliBackend(new QueueClient(AppContext.BaseDirectory));
         monitor = new QueueMonitor(backend);
+#if TEST_HOOKS
+        // The launch check waits on the file the Agents page writes beside the report when it has finished a change.
+        Pages.AgentsPage.ReportPath = options.SmokeReport;
+#endif
         // The machine's own Run key, or in a test-hook build a recorded registry for the captures: a fixture run never reads or writes the real one.
 #if TEST_HOOKS
         ILoginRegistry registry = options.LoginFixture is { } recordedState ? new RecordedLoginRegistry(recordedState, Environment.ProcessPath!) : new WindowsLoginRegistry();

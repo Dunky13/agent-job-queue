@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     private SystemPage? systemPage;
     private SchedulingPage? schedulingPage;
     private GeneralPage? generalPage;
+    private AgentsPage? agentsPage;
     private readonly LoginItem login;
 
     internal MainWindow(QueueMonitor monitor, StartupOptions options, LoginItem login)
@@ -158,6 +159,9 @@ public sealed partial class MainWindow : Window
 
     internal bool SchedulingListening => schedulingPage?.IsListening ?? false;
 
+    /// <summary>Whether the Agents page, if it is the open one, has an outcome for its first read.</summary>
+    internal bool AgentsRead => agentsPage?.HasRead ?? true;
+
 #if TEST_HOOKS
     internal Task<SystemPage.SystemProof>? ProveSystemAsync() => systemPage?.ProveAsync();
 
@@ -166,6 +170,10 @@ public sealed partial class MainWindow : Window
     internal Task<PageProof>? ProveSchedulingAsync() => schedulingPage?.ProveAsync();
 
     internal Dictionary<string, string>? SchedulingShown() => schedulingPage?.Shown();
+
+    internal Task<PageProof>? ProveAgentsAsync() => agentsPage?.ProveAsync();
+
+    internal Dictionary<string, string>? AgentsShown() => agentsPage?.Shown();
 
     internal Task<PageProof>? ProveGeneralAsync() => generalPage?.ProveAsync();
 
@@ -297,6 +305,7 @@ public sealed partial class MainWindow : Window
             "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling")),
             "scheduling" => schedulingPage ??= new SchedulingPage(monitor),
             "general" => generalPage ??= new GeneralPage(login, monitor.Backend.Desktop),
+            "agents" => agentsPage ??= new AgentsPage(monitor.Backend),
             _ => PageScaffold.Placeholder(page),
         };
         sender.Content = view;

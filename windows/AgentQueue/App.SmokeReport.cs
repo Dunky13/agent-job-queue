@@ -13,8 +13,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof, agentsProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted, agentsStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -77,6 +77,8 @@ public partial class App
             if (options.ProveSystem && !RunSystemProof()) return;
             if (options.ProveScheduling && !RunPageProof(window.ProveSchedulingAsync, ref schedulingStarted, schedulingProof, proof => schedulingProof = proof)) return;
             if (options.ProveGeneral && !RunPageProof(window.ProveGeneralAsync, ref generalStarted, generalProof, proof => generalProof = proof)) return;
+            if (options.AgentsFixture is not null && !window.AgentsRead) return;
+            if (options.ProveAgents && !RunPageProof(window.ProveAgentsAsync, ref agentsStarted, agentsProof, proof => agentsProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
@@ -116,6 +118,8 @@ public partial class App
                 ["schedulingListening"] = window.SchedulingListening,
                 ["general"] = window.GeneralShown(),
                 ["generalProof"] = generalProof,
+                ["agents"] = window.AgentsShown(),
+                ["agentsProof"] = agentsProof,
                 ["queueNotes"] = window.QueueNotes(),
                 ["queueMeters"] = window.QueueMeters(),
                 ["queueHint"] = window.QueueHint(),

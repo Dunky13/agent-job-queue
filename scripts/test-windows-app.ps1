@@ -49,6 +49,11 @@ $advice = Join-Path $root 'native/tests/fixtures/learning-advice.json'
 # The Scheduling page reads the headroom Go writes (learning-settings.json), and the Queue page's advice hint shows while the advice is about the
 # limit the queue has: Go's advice is about a limit of 2, so that capture reads the same recorded status with its limit at 2.
 $settings = Join-Path $root 'native/tests/fixtures/learning-settings.json'
+# The Agents page reads the agents Go writes (agents-status-linux.json, and agents-status-registry-error-linux.json with a runner registry that Go cannot
+# load), pinned by TestIntegrationContractGolden. Go's own Windows integration is a fail-closed stub, so these are the answers of a platform that has one:
+# the shape is the same, and the files in them are that platform's.
+$agents = Join-Path $root 'native/tests/fixtures/agents-status-linux.json'
+$agentsError = Join-Path $root 'native/tests/fixtures/agents-status-registry-error-linux.json'
 $windowsLimit2 = Join-Path ([System.IO.Path]::GetTempPath()) "status-windows-limit2-$PID.json"
 [System.IO.File]::WriteAllText($windowsLimit2, [regex]::Replace($windowsText, '(?m)^(\s*"limit":\s*)1,', '${1}2,'))
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
@@ -218,9 +223,9 @@ try {
   Write-Host 'frame check self-test: blank, still-changing and duplicate frames do not settle, a drawn unchanged one does.'
 } finally { $probe.Dispose() }
 
-# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling' and 'general' (theirs, with a UI Automation read of the controls), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
+# $Prove is the page proof the case asserts: 'system' (the System page's), 'scheduling', 'general' and 'agents' (theirs, with a UI Automation read of the controls), 'agent-rows' (the Agents page over the answer in $AgentsFile: its rows and switches read in the process and from outside it), 'agents-input' (the same page driven by real key presses), 'meters' (the Queue page's meters and notes), 'hint' (its advice hint) or 'login' (a recorded sign-in state, which $Login describes: the switch, whether it can be used, whether Startup apps is offered and the sentence). $FixturePath and $Now
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
-function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}) {
+function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
   $report = Join-Path $Output "$Name.json"
   Remove-Item -ErrorAction SilentlyContinue $report
   # (PowerShell names are case-insensitive: this list must not be called $arguments beside the parameter $Arguments.)
@@ -409,9 +414,9 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
       }
       for ($i = 0; $i -lt 4; $i++) { Assert-That ($items[$i].type -eq 'ControlType.ListItem' -and $items[$i].position -eq $i + 1 -and $items[$i].size -eq 4) "hog $($i + 1) reports $($items[$i].type), position $($items[$i].position) of $($items[$i].size)." }
     }
-    if ($Prove -in 'scheduling', 'general') {
-      $label = if ($Prove -eq 'scheduling') { 'Scheduling' } else { 'General' }
-      $proof = if ($Prove -eq 'scheduling') { $result.schedulingProof } else { $result.generalProof }
+    if ($Prove -in 'scheduling', 'general', 'agents') {
+      $label = @{ scheduling = 'Scheduling'; general = 'General'; agents = 'Agents' }[$Prove]
+      $proof = switch ($Prove) { 'scheduling' { $result.schedulingProof } 'general' { $result.generalProof } 'agents' { $result.agentsProof } }
       Assert-That ($null -ne $proof) "the $label page proof did not run."
       # A proof that stopped keeps what had passed before it, so the first failing run shows how far the page got.
       $checks = if ($proof.PSObject.Properties['Checks']) { @($proof.Checks.PSObject.Properties) } else { @() }
@@ -421,7 +426,7 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         throw "${Name}: the $label page proof stopped after $($checks.Count) checks: $($proof.Error)`n$passed`n$seenText"
       }
       # A proof that quietly checks nothing proves nothing: the page has this many named checks.
-      $least = if ($Prove -eq 'scheduling') { 60 } else { 25 }
+      $least = switch ($Prove) { 'scheduling' { 60 } 'general' { 25 } 'agents' { 40 } }
       Assert-That ($checks.Count -ge $least) "the $label page proof ran $($checks.Count) checks, expected at least $least."
       $failed = @($checks | Where-Object { -not [bool]$_.Value } | ForEach-Object { $_.Name })
       if ($failed.Count -gt 0) { throw "${Name}: the $label page failed these checks: $($failed -join '; ')`n$($proof.Seen | ConvertTo-Json -Compress)`n$($result.($Prove) | ConvertTo-Json -Compress)" }
@@ -444,12 +449,66 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$
         # The proof leaves a refused memory value on the page, with Go's sentence as its status to UI Automation (its IsDataValidForForm is read in-process by the proof).
         Assert-That ($byName['Memory headroom'].status -eq 'Memory headroom is a whole percent from 5 to 50.') "'Memory headroom' has the status '$($byName['Memory headroom'].status)'."
         Assert-That ($byName['CPU headroom'].status -eq '') "'CPU headroom' carries the status '$($byName['CPU headroom'].status)'."
+      } elseif ($Prove -eq 'agents') {
+        # The proof leaves a refused removal of Codex on the page: its switch is on (the files were read again), and its status is the sentence.
+        $sentence = 'The controller said no. Refresh status before retrying; some changes may have been saved.'
+        foreach ($expected in @(@('Codex', 'On', $true, $sentence), @('Claude Code', 'Off', $false, 'Instructions must not be group/world-writable'), @('Gemini CLI', 'Off', $true, ''))) {
+          $switch = $byName[$expected[0]]
+          Assert-That ($null -ne $switch) "UI Automation has no switch named '$($expected[0])': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+          Assert-That ($switch.toggle -eq $expected[1] -and [bool]$switch.enabled -eq $expected[2]) "the '$($expected[0])' switch reads toggle '$($switch.toggle)', enabled '$($switch.enabled)' to UI Automation."
+          Assert-That ($switch.status -eq $expected[3]) "the '$($expected[0])' switch has the status '$($switch.status)'."
+        }
+        Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
       } else {
         $switch = 'Open Agent Queue at sign-in'
         Assert-That ($byName.ContainsKey($switch)) "UI Automation has no control named '$switch': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
         Assert-That ($byName[$switch].toggle -eq 'Off' -and [bool]$byName[$switch].enabled) "the switch reads toggle '$($byName[$switch].toggle)', enabled '$($byName[$switch].enabled)' to UI Automation."
         Assert-That ($byName[$switch].status -eq '') "the switch carries the status '$($byName[$switch].status)'."
         Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
+      }
+    }
+    if ($Prove -in 'agent-rows', 'agents-input') {
+      # The Agents page over the answer Go wrote: every agent it returned is a row (in the process), and a switch to a screen reader (from outside it), with
+      # Go's reason as the status of an agent it refuses. What each should read is computed from the answer itself, so the two cannot drift.
+      $answer = Get-Content -Raw $AgentsFile | ConvertFrom-Json
+      $expectedRows = @($answer.runners | ForEach-Object {
+          '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.name, $(if ($_.configured) { 'Installed' } else { 'Not installed' }), $(if ($_.configured) { 'on' } else { 'off' }), $(if ($null -eq $_.error) { 'enabled' } else { 'disabled' }), $_.path, $(if ($null -eq $_.error) { '' } else { $_.error })
+        }) -join ';'
+      Assert-That ($result.agents.rows -eq $expectedRows) "the Agents page shows '$($result.agents.rows)', expected '$expectedRows'."
+      Assert-That ($result.agents.other -eq "Copy the queue instructions into the harness's shared instructions, or list it in $($answer.registry) to manage it here.") "the Other harness sentence is '$($result.agents.other)'."
+      Assert-That ($result.agents.instruction -eq $answer.instruction) 'the page does not show the instructions Go wrote.'
+      $uia = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read of the Agents page failed." }
+      Write-Host "$Name UIA: $($uia | ConvertTo-Json -Depth 5 -Compress)"
+      $byName = @{}; foreach ($control in @($uia)) { if (-not $byName.ContainsKey($control.name)) { $byName[$control.name] = $control } }
+      Assert-That ($byName.ContainsKey('Refresh')) 'UI Automation has no Refresh button.'
+      foreach ($runner in @($answer.runners)) {
+        $switch = $byName[$runner.name]
+        Assert-That ($null -ne $switch) "UI Automation has no switch named '$($runner.name)': $(@($uia | ForEach-Object { $_.name }) -join ', ')."
+        Assert-That ($switch.toggle -eq $(if ($runner.configured) { 'On' } else { 'Off' }) -and [bool]$switch.enabled -eq ($null -eq $runner.error)) "the '$($runner.name)' switch reads toggle '$($switch.toggle)', enabled '$($switch.enabled)' to UI Automation."
+        Assert-That ($switch.status -eq $(if ($null -eq $runner.error) { '' } else { $runner.error })) "the '$($runner.name)' switch has the status '$($switch.status)'."
+      }
+    }
+    if ($Prove -eq 'agents-input') {
+      # Real key presses, as a person at the keyboard makes them: the switch is given the keyboard through UI Automation, Space is sent to the foreground window,
+      # and the script waits for the file the page writes when it has finished the change (never a fixed time). Gemini CLI is installed, then removed again.
+      $changes = "$report.agents"
+      [void][Native]::SetForegroundWindow($process.MainWindowHandle)
+      $focus = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Focus 'Gemini CLI') | ConvertFrom-Json
+      if ($LASTEXITCODE -ne 0) { throw "${Name}: the keyboard could not be put on the Gemini CLI switch." }
+      Assert-That ([bool]$focus.focused) 'the Gemini CLI switch did not take the keyboard.'
+      foreach ($step in @(@('install', 'On'), @('remove', 'Off'))) {
+        $before = if (Test-Path $changes) { @(Get-Content $changes).Count } else { 0 }
+        [System.Windows.Forms.SendKeys]::SendWait(' ')
+        Wait-Until { (Test-Path $changes) -and @(Get-Content $changes).Count -gt $before } 20 "${Name}: Space on the Gemini CLI switch did not finish an agents $($step[0]) within 20 seconds."
+        $sent = @(Get-Content $changes)[-1]
+        Assert-That ($sent -eq "agents $($step[0]) --runner gemini") "Space on the switch sent '$sent', expected 'agents $($step[0]) --runner gemini'."
+        $after = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-windows-app-uia.ps1') -ProcessId $process.Id -Controls) | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "${Name}: the UI Automation read after the key press failed." }
+        $switch = @($after | Where-Object { $_.name -eq 'Gemini CLI' })[0]
+        Assert-That ($switch.toggle -eq $step[1]) "after the $($step[0]) the Gemini CLI switch reads '$($switch.toggle)', expected '$($step[1])'."
+        # The keyboard stays where the person had it: the page does not redraw its way out from under them.
+        Assert-That ([bool]$switch.focused) "after the $($step[0]) the keyboard left the Gemini CLI switch."
       }
     }
     if ($Prove -eq 'login') {
@@ -577,6 +636,13 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "general-on-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'enabled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'on'; enabled = 'yes'; button = 'hidden'; state = 'Agent Queue opens when you sign in.' }
   Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.' }
   Invoke-Case "general-not-installed-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notInstalled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'hidden'; state = 'This copy of Agent Queue cannot be a sign-in item. Open the installed app to change it.' }
+  # Settings > Agents over the answers Go writes: as it opens (every agent, its state word, its file and Go's reason), with a runner registry Go cannot load, narrow,
+  # with the page's proof (which leaves a refused change on the page), and driven by real key presses.
+  Invoke-Case "agents-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents
+  Invoke-Case "agents-registry-error-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agentsError) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agentsError
+  Invoke-Case "agents-narrow-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "agents-refused-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents, '--prove-agents') $false $false '' $false $false 'agents' $windowsShifted $windowsNow 4 0
+  Invoke-Case "agents-input-$theme" @('--theme', $theme, '--page', 'agents', '--agents-fixture', $agents) $false $false '' $false $false 'agents-input' $windowsShifted $windowsNow 4 0 @{} $agents
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.
