@@ -21,6 +21,7 @@ const (
 	statusGoldenPath   = "../../native/tests/fixtures/queue.json"
 	statusVariantsPath = "../../native/tests/fixtures/status-variants.json"
 	statusLinuxPath    = "../../native/tests/fixtures/status-linux.json"
+	statusWindowsPath  = "../../native/tests/fixtures/status-windows.json"
 	statusRunningToken = "11111111111111111111111111111111"
 	statusQueuedToken  = "22222222222222222222222222222222"
 	statusSubmittedAt  = "2026-10-18T21:06:21.570177+02:00"
@@ -77,28 +78,31 @@ func statusResources(mode string, jobs, leases Object) Object {
 	return Object{"mode": mode, "available": true, "admissionReady": true, "learningRevision": 0, "brake": Object{"engaged": true, "reason": "Paused extra jobs: the Mac is swapping"}, "floorOverHeadroom": true, "overHeadroom": "memory", "reason": "Fixture resource controller", "updatedAt": "2026-10-19T10:00:00Z", "host": Object{"totalMemoryBytes": 17179869184, "availableMemoryBytes": 1288490188, "cpuCores": 8, "cpuBusyCores": 2.5, "memoryPressure": "warning", "swapUsedBytes": 1073741824, "swapInBytesPerSecond": 0, "swapOutBytesPerSecond": 0, "diskFreeBytes": 21474836480, "machine": "arm64", "complete": false}, "jobs": jobs, "leases": leases}
 }
 
-// linuxHogsFixture is what the controller publishes on a Linux host short of memory: a process table run through the Linux
-// table, so the golden proves the names, categories and suggestions the table gives.
-func linuxHogsFixture() []any {
+// hogsFixture is what the controller publishes on a host short of memory: a process table run through that platform's table, so
+// the golden proves the names, categories and suggestions the table gives. spread adds count processes of one program that
+// together use rss bytes and cpu percent; a queue job's processes are in the group the controller tags.
+func hogsFixture(probeFor func([]census.AppProcess, map[int]string) processProbe, build func(spread func(command, unit string, count int, rss int64, cpu float64, group int))) []any {
 	var processes []census.AppProcess
 	apps := map[int]string{}
 	pid := 100
-	// spread adds count processes of one program that together use rss bytes and cpu percent.
-	spread := func(command, unit string, count int, rss int64, cpu float64) {
+	build(func(command, unit string, count int, rss int64, cpu float64, group int) {
 		for i := 0; i < count; i++ {
 			share := rss / int64(count)
 			if i == count-1 {
 				share = rss - share*int64(count-1)
 			}
-			processes = append(processes, census.AppProcess{PID: pid, PPID: 1, UID: 501, RSSBytes: share, CPUPercent: cpu / float64(count), Command: command, Name: command[strings.LastIndexByte(command, '/')+1:]})
+			processes = append(processes, census.AppProcess{PID: pid, PPID: 1, PGID: group, UID: 501, RSSBytes: share, CPUPercent: cpu / float64(count), Command: command, Name: command[strings.LastIndexByte(command, '/')+1:]})
 			apps[pid] = unit
 			pid++
 		}
+	})
+	queueGroups := map[int]bool{}
+	for _, process := range processes {
+		if process.PGID != 0 {
+			queueGroups[process.PGID] = true
+		}
 	}
-	spread("/usr/bin/dockerd", "", 5, 4*GiB, 125)
-	spread("/usr/lib/firefox/firefox", "firefox", 12, 5*GiB/2, 40)
-	spread("/usr/bin/rhythmbox", "rhythmbox", 1, 2*GiB, 0)
-	hogs := groupHogs(processes, builtinAgentPatterns(), nil, float64(16*GiB), 501, linuxProbe(processes, apps))
+	hogs := groupHogs(processes, builtinAgentPatterns(), queueGroups, float64(16*GiB), 501, probeFor(processes, apps))
 	encoded, err := json.Marshal(hogs)
 	if err != nil {
 		panic(err)
@@ -108,6 +112,30 @@ func linuxHogsFixture() []any {
 		panic(err)
 	}
 	return out
+}
+
+func linuxHogsFixture() []any {
+	return hogsFixture(linuxProbe, func(spread func(string, string, int, int64, float64, int)) {
+		spread("/usr/bin/dockerd", "", 5, 4*GiB, 125, 0)
+		spread("/usr/lib/firefox/firefox", "firefox", 12, 5*GiB/2, 40, 0)
+		spread("/usr/bin/rhythmbox", "rhythmbox", 1, 2*GiB, 0, 0)
+	})
+}
+
+// windowsHogsFixture is the same through the Windows table: image paths with forward slashes and no ".exe", the way readApps
+// reports them, a WSL virtual machine named by its bare process name, and a queue job counted as Queue jobs.
+func windowsHogsFixture() []any {
+	windows := func(processes []census.AppProcess, _ map[int]string) processProbe {
+		probe := fakeProbe(processes, nil)
+		probe.platform = hogPlatformFor("windows")
+		return probe
+	}
+	return hogsFixture(windows, func(spread func(string, string, int, int64, float64, int)) {
+		spread("vmmem", "", 1, 4*GiB, 125, 0)
+		spread("C:/Program Files/Google/Chrome/Application/chrome", "", 12, 5*GiB/2, 40, 0)
+		spread("C:/Program Files/Spotify/Spotify", "", 3, 3*GiB/2, 0, 0)
+		spread("C:/Program Files/Agent Queue/build-tool", "", 2, 1*GiB, 100, 4242)
+	})
 }
 
 func statusScenarios() []statusScenario {
@@ -133,7 +161,19 @@ func statusScenarios() []statusScenario {
 	obj(linux["host"])["availableMemoryBytes"] = 1288490188
 	obj(linux["host"])["machine"] = "x86_64"
 	linux["hogs"] = linuxHogsFixture()
+	// And as a Windows host sees it: the platform's words, its hog table and the machine's hashed name.
+	windows := statusResources("adaptive", current["jobs"].(Object), Object{})
+	windows["brake"] = Object{"engaged": true, "reason": platformWords("windows", "Paused extra jobs: the Mac is swapping")}
+	obj(windows["host"])["availableMemoryBytes"] = 1288490188
+	obj(windows["host"])["machine"] = "5f1c2a9b7d3e4a60b8c1d2e3"
+	windows["hogs"] = windowsHogsFixture()
 	return []statusScenario{
+		{name: "windows", golden: statusWindowsPath, mode: "adaptive", resources: windows, snapshot: Object{"groups": statusGroup("Running"), "lanes": lanes, "plugins": plugins, "tasks": Object{
+			"1": statusCommand(statusRunningToken, running, 0),
+			"2": statusCommand(statusQueuedToken, queued, 0),
+			"3": statusCommand("", failed, 0),
+			"4": held,
+		}}},
 		{name: "linux", golden: statusLinuxPath, mode: "adaptive", resources: linux, snapshot: Object{"groups": statusGroup("Running"), "lanes": lanes, "plugins": plugins, "tasks": Object{
 			"1": statusCommand(statusRunningToken, running, 0),
 			"2": statusCommand(statusQueuedToken, queued, 0),

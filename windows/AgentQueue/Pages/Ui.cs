@@ -50,6 +50,22 @@ internal static class Ui
         return Named(new Button { Content = content }, label);
     }
 
+    /// <summary>A small rounded label, in the accent fill when asked; one line that shortens at its end when its row is narrower.</summary>
+    public static Border Chip(string text, bool accent = false)
+    {
+        var label = Text(text, accent ? "AqChipAccentText" : "AqChipText");
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.MaxLines = 1;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        return new Border
+        {
+            Child = label,
+            Padding = new Thickness(Space(2), Space(1) / 2, Space(2), Space(1) / 2),
+            CornerRadius = Radius("S"),
+            Style = Style(accent ? "AqChipAccentStyle" : "AqChipStyle"),
+        };
+    }
+
     public static StackPanel Column(double spacing) => new() { Orientation = Orientation.Vertical, Spacing = spacing };
 
     public static StackPanel Row(double spacing) => new() { Orientation = Orientation.Horizontal, Spacing = spacing };

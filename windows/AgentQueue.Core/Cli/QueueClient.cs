@@ -32,6 +32,10 @@ public sealed class QueueClient(string installDirectory, IProcessRunner? runner 
         return (SnapshotParser.Parse(raw, "queue status"), raw);
     }
 
+    /// <summary>The queue-length advice: what Go says about the parallel limit, over the last 7 days.</summary>
+    public async Task<Advice> AdviceAsync(CancellationToken cancellation = default) =>
+        StrictJson.Parse<Advice>(await RunAsync(QueueCommand.Advice, cancellation).ConfigureAwait(false), "queue advice");
+
     /// <summary>Runs an accepted change and returns the sentence Go wrote for it.</summary>
     public async Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation = default) =>
         StrictJson.Parse<ActionResult>(await RunAsync(command, cancellation).ConfigureAwait(false), "queue answer").Message;

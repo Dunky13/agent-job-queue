@@ -455,21 +455,8 @@ internal sealed class JobRowView : UserControl
         _ => throw new ContractException($"The queue sent the icon {icon}, which the page cannot draw."),
     };
 
-    private static Border Chip(Tag tag)
-    {
-        // One line that shortens at its end when the row is narrower than the chip (the Mac's chip shortens in the middle).
-        var label = Ui.Text(tag.Text, tag.Accent ? "AqChipAccentText" : "AqChipText");
-        label.TextWrapping = TextWrapping.NoWrap;
-        label.MaxLines = 1;
-        label.TextTrimming = TextTrimming.CharacterEllipsis;
-        return new Border
-        {
-            Child = label,
-            Padding = new Thickness(Ui.Space(2), Ui.Space(1) / 2, Ui.Space(2), Ui.Space(1) / 2),
-            CornerRadius = Ui.Radius("S"),
-            Style = Ui.Style(tag.Accent ? "AqChipAccentStyle" : "AqChipStyle"),
-        };
-    }
+    // One line that shortens at its end when the row is narrower than the chip (the Mac's chip shortens in the middle).
+    private static Border Chip(Tag tag) => Ui.Chip(tag.Text, tag.Accent);
 
     // The elapsed time is not part of the key: it changes every second and is updated in place by Tick.
     private static string DetailKey(Job job) => string.Join("\u001f", DetailParts(job).Select(p => (p.Elapsed ? "elapsed" : p.Text) + "|" + p.Tone));
