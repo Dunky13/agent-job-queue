@@ -58,19 +58,31 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
         return true;
     }
 
-    /// <summary>The request as the arguments it came from, one per line, which <see cref="TryParse"/> reads back.</summary>
+    /// <summary>The first line of a request on the wire. A plain launch has no arguments, and a pipe cannot carry an empty message.</summary>
+    public const string WireVersion = "v1";
+
+    /// <summary>The request as the arguments it came from, one per line after the version, which <see cref="TryFromWire"/> reads back.</summary>
     public string ToWire()
     {
-        var args = new List<string>();
-        if (Background) args.Add(BackgroundFlag);
-        if (OpenWindow) args.Add(OpenWindowFlag);
-        if (Setup) args.Add(SetupFlag);
-        if (Page is not null) args.AddRange([PageFlag, Page]);
-        return string.Join('\n', args);
+        var lines = new List<string> { WireVersion };
+        if (Background) lines.Add(BackgroundFlag);
+        if (OpenWindow) lines.Add(OpenWindowFlag);
+        if (Setup) lines.Add(SetupFlag);
+        if (Page is not null) lines.AddRange([PageFlag, Page]);
+        return string.Join('\n', lines);
     }
 
-    public static bool TryFromWire(string wire, out LaunchRequest request, out string refusal) =>
-        TryParse(wire.Length == 0 ? Array.Empty<string>() : wire.Split('\n'), out request, out refusal);
+    public static bool TryFromWire(string wire, out LaunchRequest request, out string refusal)
+    {
+        var lines = wire.Split('\n');
+        if (lines[0] != WireVersion)
+        {
+            request = new LaunchRequest(null, false, false, false);
+            refusal = "this is not a request an Agent Queue sends.";
+            return false;
+        }
+        return TryParse(lines[1..], out request, out refusal);
+    }
 }
 
 /// <summary>What the running app answers a forwarded request, so the second launch can say it in words and end with the right status.</summary>

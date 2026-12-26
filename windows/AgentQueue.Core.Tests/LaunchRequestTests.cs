@@ -64,8 +64,12 @@ public class LaunchRequestTests
     {
         Assert.Contains(option, Refusal(option, "x"));
         Assert.Contains(option, Refusal("--page", "queue", option, "x"));
-        Assert.False(LaunchRequest.TryFromWire(option + "\nx", out _, out _));
+        Assert.False(LaunchRequest.TryFromWire("v1\n" + option + "\nx", out _, out var onTheWire));
+        Assert.Contains(option, onTheWire);
     }
+
+    [Fact]
+    public void ARequestIsNeverEmptyOnTheWire() => Assert.Equal("v1", Parse().ToWire());
 
     [Fact]
     public void ARequestSurvivesTheWire()
@@ -80,9 +84,12 @@ public class LaunchRequestTests
     [Fact]
     public void AForwardedLineIsParsedLikeACommandLine()
     {
-        Assert.False(LaunchRequest.TryFromWire("--status-fixture\nC:\\x.json", out _, out _));
-        Assert.False(LaunchRequest.TryFromWire("--page\nqueue\n--smoke-report\nC:\\x.json", out _, out _));
-        Assert.False(LaunchRequest.TryFromWire("--page queue", out _, out _)); // one argument, not two
+        Assert.False(LaunchRequest.TryFromWire("v1\n--status-fixture\nC:\\x.json", out _, out _));
+        Assert.False(LaunchRequest.TryFromWire("v1\n--page\nqueue\n--smoke-report\nC:\\x.json", out _, out _));
+        Assert.False(LaunchRequest.TryFromWire("v1\n--page queue", out _, out _)); // one argument, not two
+        // Without the version it is not a request at all, whatever follows.
+        Assert.False(LaunchRequest.TryFromWire("--page\nqueue", out _, out _));
+        Assert.False(LaunchRequest.TryFromWire("", out _, out _));
     }
 
     [Fact]

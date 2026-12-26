@@ -756,13 +756,13 @@ function Invoke-InstanceCase {
     Invoke-RefusedLaunch @('--setup', '--page', 'queue') 'different windows'
     if (Test-Path $probe) { throw "${name}: a refused launch made the running app write $probe." }
     # And what the launcher would have stopped, sent straight to the app: it refuses it in its own words and does nothing.
-    foreach ($hostile in @("--smoke-report`n$probe", "--status-fixture`n$windowsShifted", "--page`nqueue`n--smoke-report`n$probe", "--command-log`n$probe", ('--page' + "`n" + ('x' * 600)))) {
+    foreach ($hostile in @("--smoke-report`n$probe", "v1`n--smoke-report`n$probe", "v1`n--status-fixture`n$windowsShifted", "v1`n--page`nqueue`n--smoke-report`n$probe", "v1`n--command-log`n$probe", ('v1' + "`n--page`n" + ('x' * 600)))) {
       $reply = Send-Request $hostile
       Write-Host "forwarded '$($hostile -replace "`n", ' ')': $reply"
       if ($reply -notlike 'Refused*') { throw "${name}: the running app answered '$reply' to a forwarded '$($hostile.Substring(0, [Math]::Min(40, $hostile.Length)))', expected a refusal." }
     }
     if (Test-Path $probe) { throw "${name}: a forwarded request made the running app write $probe." }
-    if ((Send-Request "--page`nlearning") -notlike 'Served*') { throw "${name}: a forwarded --page learning was not served." }
+    if ((Send-Request "v1`n--page`nlearning") -notlike 'Served*') { throw "${name}: a forwarded --page learning was not served." }
     Assert-InFront 'after a forwarded --page learning'
     Assert-Page 'Learning' 'after a forwarded --page learning'
     if ($process.HasExited) { throw "${name}: the app ended during the launches." }
