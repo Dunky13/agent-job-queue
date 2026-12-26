@@ -31,17 +31,21 @@ type Controller struct {
 	// tickDeadline is when this tick stops starting jobs.
 	tickDeadline time.Time
 	// segments is how long this tick spent in each wait that can be long.
-	segments map[string]time.Duration
+	segments         map[string]time.Duration
+	tickTotal        time.Duration
+	generationBumped bool
 
 	// The host is sampled, and the swap brake fed, by sampleHost. In a running
 	// controller that is its own goroutine (RunHostSampler), so nothing a tick waits
 	// for (locks, daemon requests, the history database) can leave a gap between the
 	// brake's samples; a tick reads the latest sample. Without that goroutine (once
 	// mode, tests) a tick takes its own sample.
-	// hostMu guards brake, brakeClock, recoveryUntil, sampling and latest.
+	// hostMu guards brake, brakeClock, recoveryUntil, sampling and the latest sample.
 	hostMu        sync.Mutex
 	sampling      bool
 	latest        hostSample
+	latestAt      float64 // the steady clock when latest was taken
+	hasSample     bool
 	brakeClock    *clockPair // the steady and wall time of the last sample the brake saw
 	recoveryUntil time.Time
 	onHostSample  func()
@@ -97,8 +101,9 @@ func (c *Controller) scopes() map[string]profileIdentity {
 }
 
 // controllerTickBudget is how long a tick keeps starting jobs. Past it the
-// remaining extras wait for the next tick: their grants expire (fail closed).
-const controllerTickBudget = 5 * time.Second
+// remaining extras and leases above the limit wait for the next tick: their
+// grants expire (fail closed). Tests shorten it.
+var controllerTickBudget = 5 * time.Second
 
 // hostSample is the latest sample of the host, or why there is none.
 type hostSample struct {
@@ -112,10 +117,22 @@ type brakeState struct {
 	reason  string
 }
 
-// sampleHost takes one host sample and shows it to the swap brake.
-func (c *Controller) sampleHost() {
+// hostMinAge is how young the latest host sample may be for another to be skipped.
+// The sampler goroutine and each tick both ask for a sample, so admission decides
+// by a host no older than this, and two samples reach the brake at least this far
+// apart, which keeps the rates over an interval meaningful. Tests shorten it.
+var hostMinAge = 500 * time.Millisecond
+
+// sampleHost takes one host sample and shows it to the swap brake, unless one
+// younger than minAge is on record.
+func (c *Controller) sampleHost(minAge time.Duration) {
 	c.hostMu.Lock()
+	if minAge > 0 && c.hasSample && c.sampler.clock()-c.latestAt < minAge.Seconds() {
+		c.hostMu.Unlock()
+		return
+	}
 	host, e := c.sampler.Host()
+	c.latestAt, c.hasSample = c.sampler.clock(), true
 	if e == nil && !validHost(host) {
 		e = fmt.Errorf("Invalid host resource observations")
 	}
@@ -139,15 +156,18 @@ func (c *Controller) sampleHost() {
 	}
 }
 
-// latestHost is the host sample a tick decides by: the sampling goroutine's
-// latest, or a sample taken now when there is none (once mode, before the first).
+// latestHost is the host sample a tick decides by: one taken now, unless the
+// sampling goroutine took one less than hostMinAge ago.
 func (c *Controller) latestHost() (Object, error) {
 	c.hostMu.Lock()
-	need := !c.sampling || c.latest.host == nil && c.latest.err == nil
-	c.hostMu.Unlock()
-	if need {
-		c.sampleHost()
+	minAge := time.Duration(0)
+	if c.sampling {
+		minAge = hostMinAge
 	}
+	c.hostMu.Unlock()
+	done := c.timed("host sample")
+	c.sampleHost(minAge)
+	done()
 	c.hostMu.Lock()
 	defer c.hostMu.Unlock()
 	return c.latest.host, c.latest.err
@@ -179,7 +199,7 @@ func (c *Controller) RunHostSampler(ctx context.Context, interval time.Duration)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		c.sampleHost()
+		c.sampleHost(hostMinAge)
 		select {
 		case <-ctx.Done():
 			return
@@ -202,6 +222,15 @@ func (c *Controller) TickSegments() string {
 		names = append(names, name)
 	}
 	sort.Slice(names, func(i, j int) bool { return c.segments[names[i]] > c.segments[names[j]] })
+	known := time.Duration(0)
+	for _, took := range c.segments {
+		known += took
+	}
+	if rest := c.tickTotal - known; rest > 0 {
+		c.segments["other"] = rest
+		names = append(names, "other")
+		sort.Slice(names, func(i, j int) bool { return c.segments[names[i]] > c.segments[names[j]] })
+	}
 	parts := []string{}
 	for _, name := range names {
 		parts = append(parts, fmt.Sprintf("%s %s", name, c.segments[name].Round(time.Millisecond)))
@@ -487,6 +516,8 @@ func (c *Controller) Tick() (Object, error) {
 	started := time.Now()
 	c.tickDeadline = started.Add(controllerTickBudget)
 	c.segments = map[string]time.Duration{}
+	c.generationBumped = false
+	defer func() { c.tickTotal = time.Since(started) }()
 	host, e := c.latestHost()
 	c.tickBrake = c.brakeSnapshot()
 	if e != nil {
@@ -618,7 +649,9 @@ func (c *Controller) Tick() (Object, error) {
 				return nil, check.err
 			}
 			if marker := check.marker; marker != nil {
+				done := c.timed("sample runs")
 				resources, e = c.SampleRun(id, value, marker, host, prediction, state == "Done")
+				done()
 				if e != nil {
 					return nil, e
 				}
@@ -815,7 +848,9 @@ func (c *Controller) Tick() (Object, error) {
 	}
 	// Serialize snapshot validation with the durable grant write. This read lock
 	// is released before queue RPC so a slow daemon cannot block history writers.
+	done = c.timed("profile validation")
 	valid, releaseProfiles, e := collection.Validate()
+	done()
 	if e != nil {
 		return nil, e
 	}
@@ -840,6 +875,7 @@ func (c *Controller) Tick() (Object, error) {
 	}
 	value := c.status(configuration, host, jobs, learningRevision, available, admissionReady, overHeadroom(host, len(active) > 0, settings), reason)
 	value["leases"] = leaseDecisions
+	done = c.timed("status and grant writes")
 	if e = WritePrivate(filepath.Join(g.State, "resource-status.json"), value); e != nil {
 		return nil, e
 	}
@@ -851,6 +887,7 @@ func (c *Controller) Tick() (Object, error) {
 	if e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), admissions); e != nil {
 		return nil, e
 	}
+	done()
 	releaseProfiles()
 	if configuration["mode"] == "adaptive" {
 		// Only extras and leases are started here; the daemon dispatches the floor.
@@ -1397,14 +1434,22 @@ func (c *Controller) startAdmitted(id int, recheck bool) (stop bool, err error) 
 		c.logEvery("deadline", fmt.Sprintf("Scheduler tick passed its %s budget; the jobs still to start wait for the next tick", controllerTickBudget))
 		return true, nil
 	}
+	// A worker that read the queue before this must read it again (see
+	// AcquireLease). It cannot retake the lease lock until this tick lets go of
+	// it, so one bump before the first start covers all of them; if it cannot be
+	// made nothing starts.
+	if !c.generationBumped {
+		done := c.timed("lease generation")
+		bumpError := bumpLeaseGeneration(c.gate)
+		done()
+		if bumpError != nil {
+			return false, bumpError
+		}
+		c.generationBumped = true
+	}
 	done := c.timed("start requests")
 	_, err = c.gate.QueueControl("start", Object{"id": id, "recheck": recheck})
 	done()
-	// The request may have committed whatever its answer: a worker that read the
-	// queue before this must read it again (see AcquireLease).
-	if bumpError := bumpLeaseGeneration(c.gate); bumpError != nil {
-		return false, bumpError
-	}
 	if err != nil && !errors.Is(err, errQueueLaneFull) && !errors.Is(err, errQueueNoHeadroom) {
 		return false, err
 	}
@@ -1510,6 +1555,9 @@ func serveScheduler(g *Gate, sampler *ResourceSampler, once bool) error {
 		started := time.Now()
 		state, tickError := controller.Tick()
 		e = tickError
+		if took := time.Since(started); took > controllerInterval {
+			controller.logEvery("slow tick", fmt.Sprintf("Scheduler tick took %s, longer than its %s interval: %s", took.Round(time.Millisecond), controllerInterval, controller.TickSegments()))
+		}
 		if e == nil && state["skipped"] != nil && once {
 			return fmt.Errorf("Scheduler tick skipped: %v stayed busy; nothing was admitted", state["skipped"])
 		}

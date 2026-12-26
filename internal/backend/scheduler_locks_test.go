@@ -197,10 +197,18 @@ func TestHostSamplesKeepFeedingTheBrakeWhileATickIsStalledOnTheDaemon(t *testing
 	sampled := make(chan struct{})
 	go func() { defer close(sampled); f.controller.RunHostSampler(ctx, time.Millisecond) }()
 	defer func() { stop(); <-sampled }()
-	<-samples
+	select {
+	case <-samples:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the host sampler never took a sample")
+	}
 	ticked := make(chan error, 1)
 	go func() { _, e := f.controller.Tick(); ticked <- e }()
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the tick never asked the daemon for the queue")
+	}
 	// The tick is inside the daemon request. The brake's last sample moves on by
 	// more than the gap that restarts it, one sample at a time.
 	last := func() float64 {
@@ -309,7 +317,7 @@ func TestAcquireLeaseGivesUpAfterABoundedNumberOfReads(t *testing.T) {
 		return inner(operation, payload)
 	}
 	marker := Object{"token": strings.Repeat("1", 32), "task_id": 1, "boot_uuid": "fixture-boot"}
-	if acquired, e := AcquireLease(g, marker, 4); e != nil || acquired || reads != acquireLeaseAttempts {
+	if acquired, e := AcquireLease(g, marker, 4); e != nil || acquired || reads != acquireLeaseAttempts-1 {
 		t.Fatalf("acquired=%v err=%v after %d reads", acquired, e, reads)
 	}
 }
@@ -328,5 +336,109 @@ func TestSchedulerOnceFailsWhenTheTickIsSkipped(t *testing.T) {
 	s, _, _, _ := resourceFixture()
 	if e := serveScheduler(g, s, true); e == nil || !strings.Contains(e.Error(), "skipped") {
 		t.Fatalf("a skipped --once tick ended with %v", e)
+	}
+}
+
+// Admission decides by a host no older than a change it should see. The sampler
+// goroutine took its sample before the host lost its memory; the tick must not
+// decide by that one. (With the default bound a sample younger than hostMinAge is
+// reused, which keeps the brake's samples that far apart.)
+func TestTickTakesItsOwnHostSampleWhenTheLatestIsOlderThanTheBound(t *testing.T) {
+	shortened := hostMinAge
+	t.Cleanup(func() { hostMinAge = shortened })
+	f := newHeadroomFixture(t)
+	f.job(t, true)
+	backend := f.controller.sampler.backend.(*fakeResourceBackend)
+	n := 0
+	backend.onHost = func() { n++; backend.raw["cpuTicks"] = []any{110 + 10*n, 100, 290 + 90*n, 100} }
+	releaseBrake(t, f.controller)
+	samples := make(chan struct{}, 8)
+	f.controller.onHostSample = func() { samples <- struct{}{} }
+	hostMinAge = time.Nanosecond
+	ctx, stop := context.WithCancel(context.Background())
+	sampled := make(chan struct{})
+	// One sample at the start, the next an hour away: the sampler is idle after it.
+	go func() { defer close(sampled); f.controller.RunHostSampler(ctx, time.Hour) }()
+	defer func() { stop(); <-sampled }()
+	select {
+	case <-samples:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the host sampler never took a sample")
+	}
+	// The host loses its memory after that sample.
+	backend.raw["availableMemoryBytes"] = int64(GiB)
+	if _, e := f.controller.Tick(); e != nil {
+		t.Fatal(e)
+	}
+	if got := f.starts(t); len(got) != 0 {
+		t.Fatalf("a job was admitted on a host sample older than the memory it lost: %v", got)
+	}
+	// A sample younger than the bound is the one the tick decides by.
+	hostMinAge = time.Hour
+	taken := n
+	if _, e := f.controller.Tick(); e != nil {
+		t.Fatal(e)
+	}
+	if n != taken {
+		t.Fatalf("a tick took %d more host samples with one younger than the bound on record", n-taken)
+	}
+}
+
+// A tick that has run past its budget starts nothing more; the next one within
+// its budget does.
+func TestTickStartsNothingPastItsBudget(t *testing.T) {
+	shortened := controllerTickBudget
+	t.Cleanup(func() { controllerTickBudget = shortened })
+	f := newHeadroomFixture(t)
+	f.job(t, true)
+	releaseBrake(t, f.controller)
+	controllerTickBudget = -time.Second
+	f.tick(t)
+	if got := f.starts(t); len(got) != 0 {
+		t.Fatalf("a tick past its budget started %v", got)
+	}
+	controllerTickBudget = shortened
+	expireGrants(t, f.g)
+	f.tick(t)
+	if got := f.starts(t); len(got) != 1 {
+		t.Fatalf("the next tick did not start the job: %v", got)
+	}
+}
+
+// One bump of the lease generation covers every start of a tick, and a tick
+// that cannot make it starts nothing.
+func TestTickBumpsTheLeaseGenerationOnceBeforeItsFirstStart(t *testing.T) {
+	f := newHeadroomFixture(t)
+	for i := 0; i < 3; i++ {
+		f.job(t, true)
+	}
+	releaseBrake(t, f.controller)
+	if e := os.WriteFile(leaseGenerationPath(f.g), []byte("{"), 0o600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.controller.Tick(); e == nil {
+		t.Fatal("a tick that could not read the lease generation went on")
+	}
+	if got := f.starts(t); len(got) != 0 {
+		t.Fatalf("a job started without the lease generation bumped: %v", got)
+	}
+	if e := os.Remove(leaseGenerationPath(f.g)); e != nil {
+		t.Fatal(e)
+	}
+	expireGrants(t, f.g)
+	f.tick(t)
+	if got := f.starts(t); len(got) != 3 {
+		t.Fatalf("started %v", got)
+	}
+	if n, e := leaseGeneration(f.g); e != nil || n != 1 {
+		t.Fatalf("three starts bumped the generation to %d (%v)", n, e)
+	}
+}
+
+// expireGrants is what ten seconds do to the grants of jobs that were never started.
+func expireGrants(t *testing.T, g *Gate) {
+	t.Helper()
+	if e := os.Remove(filepath.Join(g.State, "resource-admissions.json")); e != nil && !os.IsNotExist(e) {
+		t.Fatal(e)
 	}
 }

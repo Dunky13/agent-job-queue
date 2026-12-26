@@ -108,14 +108,19 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 		releaseBrake(t, controller)
 	}
 	run := &acceptanceController{backend: backend, controller: controller, stop: make(chan struct{}), done: make(chan struct{})}
+	// A tick decides by a host sampled a moment ago at most, so a change the test
+	// makes to the host is seen by the next job it queues, without waiting for a sample.
+	shortened := hostMinAge
+	hostMinAge = time.Millisecond
+	t.Cleanup(func() { hostMinAge = shortened })
 	// The host is sampled on its own schedule, as the running controller does.
 	samplerContext, stopSampler := context.WithCancel(context.Background())
 	sampled := make(chan struct{})
 	go func() { defer close(sampled); controller.RunHostSampler(samplerContext, interval) }()
-	brakeEngaged := func() (bool, string) {
+	brakeEngaged := func() (bool, string, float64) {
 		controller.hostMu.Lock()
 		defer controller.hostMu.Unlock()
-		return controller.brake.engaged, controller.brake.reason
+		return controller.brake.engaged, controller.brake.reason, controller.brake.last
 	}
 	go func() {
 		defer close(run.done)
@@ -126,7 +131,7 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 			case <-run.stop:
 				return
 			case <-ticker.C:
-				engagedBefore, _ := brakeEngaged()
+				engagedBefore, _, lastBefore := brakeEngaged()
 				released, began := !engagedBefore, time.Now()
 				_, e := controller.Tick()
 				took := time.Since(began)
@@ -151,8 +156,8 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 				if took > interval {
 					run.slow = append(run.slow, fmt.Sprintf("tick %d began %s took %s, %d running: %s", len(run.running), began.UTC().Format("15:04:05.000"), took.Round(time.Millisecond), count, controller.TickSegments()))
 				}
-				if engagedNow, reason := brakeEngaged(); released && engagedNow {
-					run.reengaged = append(run.reengaged, fmt.Sprintf("tick at %s took %s after a %s gap since the previous tick began: brake reason %q", began.UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(run.lastTick).Round(time.Millisecond), reason))
+				if engagedNow, reason, last := brakeEngaged(); released && engagedNow {
+					run.reengaged = append(run.reengaged, fmt.Sprintf("tick at %s took %s, %s after the previous tick began; the brake's last sample moved %.1f s during it: brake reason %q", began.UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(run.lastTick).Round(time.Millisecond), last-lastBefore, reason))
 				}
 				run.lastTick = began
 				run.mu.Unlock()

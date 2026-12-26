@@ -351,8 +351,8 @@ const acquireLeaseAttempts = 3
 // no start was made in between and the snapshot includes every one before. The
 // snapshot is otherwise as old as a daemon round trip, like the rest of the
 // daemon's state (the limit, pauses, submissions) always was, for these do not
-// take the lock. After acquireLeaseAttempts reads a worker is not admitted this
-// time and asks again.
+// take the lock. When the queue has changed under every one of the
+// acquireLeaseAttempts passes a worker is not admitted this time and asks again.
 func AcquireLease(g *Gate, marker Object, capacity int) (bool, error) {
 	var queue Object
 	generation := -1
@@ -362,6 +362,9 @@ func AcquireLease(g *Gate, marker Object, capacity int) (bool, error) {
 			return acquired, err
 		}
 		generation = seen
+		if attempt == acquireLeaseAttempts-1 {
+			break
+		}
 		if queue, err = g.ActiveSnapshot(); err != nil {
 			return false, err
 		}
