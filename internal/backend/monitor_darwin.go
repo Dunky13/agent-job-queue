@@ -168,6 +168,10 @@ func (b *darwinResourceBackend) HostCounters() (Object, error) {
 func (b *darwinResourceBackend) Members(pgid int) ([]Object, error) {
 	return resourceProcessListing(pgid)
 }
+
+func (b *darwinResourceBackend) Listing() (func(pgid int) []Object, error) {
+	return resourceProcessTable()
+}
 func (b *darwinResourceBackend) Process(pid, pgid int) (Object, error) {
 	group, e := syscall.Getpgid(pid)
 	if errors.Is(e, syscall.ESRCH) {

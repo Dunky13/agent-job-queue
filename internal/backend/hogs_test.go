@@ -429,17 +429,18 @@ func TestShortageClockRunsOnlyWhileAdaptiveWorkIsHeld(t *testing.T) {
 func TestResourceShortagesAreRealRefusals(t *testing.T) {
 	given := map[string]bool{"Waiting for a stable recovery interval": true} // set by the controller
 	settings := defaultResourceSettings()
-	decide := func(brake bool, change func(host, prediction Object)) {
+	decide := func(brake, observing bool, change func(host, prediction Object)) {
 		host, prediction := fixtureResourceHost(), fixturePrediction()
 		change(host, prediction)
-		_, reason := resourceDecision(host, prediction, nil, 8, 8, leaseReservations{}, admissionContext{settings: settings, brake: brake, headConfident: true})
+		_, reason := resourceDecision(host, prediction, nil, 8, 8, leaseReservations{}, admissionContext{settings: settings, brake: brake, brakeObserving: observing, headConfident: true})
 		given[reason] = true
 	}
-	decide(false, func(host, _ Object) { host["memoryPressure"] = "warning" })
-	decide(true, func(Object, Object) {})
-	decide(false, func(host, p Object) { host["availableMemoryBytes"] = 3 * GiB; p["memoryBytes"] = 2 * GiB })
-	decide(false, func(host, _ Object) { host["cpuBusyCores"] = 7.0 })
-	decide(false, func(host, p Object) { host["cpuBusyCores"] = 4.0; p["cpuCores"] = 4.0 })
+	decide(false, false, func(host, _ Object) { host["memoryPressure"] = "warning" })
+	decide(true, false, func(Object, Object) {})
+	decide(true, true, func(Object, Object) {})
+	decide(false, false, func(host, p Object) { host["availableMemoryBytes"] = 3 * GiB; p["memoryBytes"] = 2 * GiB })
+	decide(false, false, func(host, _ Object) { host["cpuBusyCores"] = 7.0 })
+	decide(false, false, func(host, p Object) { host["cpuBusyCores"] = 4.0; p["cpuCores"] = 4.0 })
 	for _, lease := range []struct {
 		available int
 		busy      float64
@@ -476,11 +477,13 @@ func TestHogTriggersFollowTheFloorAndTheBrake(t *testing.T) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
-	c := &Controller{}
-	braked := []schedulerCandidate{{resources: Object{"decision": Object{"allowed": false, "reason": "Waiting for swapping to settle"}}}}
-	c.noteShortage(true, braked, nil, now)
-	if !shortOfResources(fixtureResourceHost(), settings, false, c.blockedSince, now.Add(hogBlockedAfter)) {
-		t.Fatal("jobs held by the swap brake never triggered sampling")
+	for _, reason := range []string{"Waiting for swapping to settle", decisionBrakeObserving} {
+		c := &Controller{}
+		braked := []schedulerCandidate{{resources: Object{"decision": Object{"allowed": false, "reason": reason}}}}
+		c.noteShortage(true, braked, nil, now)
+		if !shortOfResources(fixtureResourceHost(), settings, false, c.blockedSince, now.Add(hogBlockedAfter)) {
+			t.Fatalf("jobs held by the swap brake (%q) never triggered sampling", reason)
+		}
 	}
 }
 

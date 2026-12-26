@@ -470,6 +470,20 @@ var errQueueLockTimeout = errors.New("Queue coordination lock did not become ava
 var queueLockWait = 10 * time.Second
 
 func LockPrivate(g *Gate, name string) (func(), error) {
+	return lockPrivateWithin(g, name, queueLockWait)
+}
+
+// lockPollMax caps the wait between attempts to take a held lock. The first
+// attempts follow each other within a millisecond, so a lock that is held for
+// moments is not waited for in 50 ms steps.
+const lockPollMax = 20 * time.Millisecond
+
+func lockPollStep(attempt int) time.Duration {
+	return min(time.Millisecond<<min(attempt, 5), lockPollMax)
+}
+
+// lockPrivateWithin is LockPrivate that gives up with errQueueLockTimeout after wait.
+func lockPrivateWithin(g *Gate, name string, wait time.Duration) (func(), error) {
 	ctx := g.operationContext()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -494,10 +508,10 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 		file.Close()
 		return nil, errors.New("Unsafe queue coordination lock")
 	}
-	deadline := time.Now().Add(queueLockWait)
+	deadline := time.Now().Add(wait)
 	var unlock func()
 	var busy bool
-	for {
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			file.Close()
 			return nil, err
@@ -518,7 +532,7 @@ func LockPrivate(g *Gate, name string) (func(), error) {
 		case <-ctx.Done():
 			file.Close()
 			return nil, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(lockPollStep(attempt)):
 		}
 	}
 	return func() { unlock(); _ = file.Close() }, nil
