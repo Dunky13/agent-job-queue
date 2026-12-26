@@ -38,6 +38,11 @@ internal sealed partial class SchedulingPage
         await Task.Yield();
     }
 
+    // The border is the caution color when the control's own resources say so; a control's own border is whatever the platform draws.
+    private static bool HasCautionBorder(NumberBox box) =>
+        box.Resources.TryGetValue("TextControlBorderBrush", out var brush) && brush is Microsoft.UI.Xaml.Media.SolidColorBrush found
+        && Ui.Resources["AqCautionBrush"] is Microsoft.UI.Xaml.Media.SolidColorBrush caution && found.Color.Equals(caution.Color);
+
     private static JsonObject Edit(string raw, Action<JsonObject> edit)
     {
         var root = JsonNode.Parse(raw)!.AsObject();
@@ -156,7 +161,7 @@ internal sealed partial class SchedulingPage
         Check("and is not sent", fixture.Changes.Count == sent);
         Check("and the box is marked invalid, with the sentence as its status", !AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetItemStatus(memoryBox) == recorded.Range.MemoryError);
         Check("and the person's own value stays in the box", memoryBox.Value == 99);
-        Check("and its border takes the sentence's color, until it is mended", memoryBox.Resources.ContainsKey("TextControlBorderBrush") && !cpuBox.Resources.ContainsKey("TextControlBorderBrush"));
+        Check("and its border takes the sentence's color, until it is mended", HasCautionBorder(memoryBox) && !HasCautionBorder(cpuBox));
         Check("and is announced", Announce.Log.Count == said + 1 && Announce.Log[^1] == recorded.Range.MemoryError);
         memoryBox.Value = 98;
         Check("the same refusal again is announced again", Announce.Log.Count == said + 2 && Announce.Log[^1] == recorded.Range.MemoryError);
@@ -172,7 +177,7 @@ internal sealed partial class SchedulingPage
         seen["saved"] = notice.Text;
         Check("a headroom inside the range is sent as `settings set headroom.memory 25 --json`", fixture.Changes.Count == sent + 1 && fixture.Changes[^1].SequenceEqual(["settings", "set", "headroom.memory", "25", "--json"]));
         Check("and Go's sentence is shown, and said", notice.Text == "Memory headroom saved. The next admission decision uses it." && Announce.Log[^1] == notice.Text && error.Visibility == Visibility.Collapsed);
-        Check("and the border is the control's own again", !memoryBox.Resources.ContainsKey("TextControlBorderBrush"));
+        Check("and the border is the control's own again", !HasCautionBorder(memoryBox));
         Check("and the box is valid again and shows Go's reading", AutomationProperties.GetIsDataValidForForm(memoryBox) && memoryBox.Value == 25 && settings!.HeadroomMemory == 25);
         Check("the other box's earlier refusal is mended too", AutomationProperties.GetIsDataValidForForm(cpuBox));
 
