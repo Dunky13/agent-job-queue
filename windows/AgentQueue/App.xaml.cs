@@ -75,10 +75,10 @@ public partial class App : Application, IDisposable
             // A frame cannot settle around a spinner that turns, so a run that is captured draws it still.
             Pages.AgentsPage.StillSpinner = true;
             if (options.AgentsJournal) TestJournal.Open(smoke + ".journal");
-            if (backend is FixtureBackend recorded)
+            if (backend is FixtureBackend recordedQueue)
             {
-                recorded.RefuseNextChange = options.AgentsRefuse;
-                if (options.AgentsHold) HoldAgentChangesUntilReleased(recorded, smoke + ".release");
+                recordedQueue.RefuseNextChange = options.AgentsRefuse;
+                if (options.AgentsHold) HoldAgentChangesUntilReleased(recordedQueue, smoke + ".release");
             }
         }
 #endif
