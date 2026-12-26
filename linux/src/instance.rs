@@ -56,6 +56,9 @@ pub struct Options {
     pub open_window: bool,
     /// Prints one line to standard output for each request the running app serves, so a test sees what reached it.
     pub log_requests: bool,
+    /// The launcher's startup id (`XDG_ACTIVATION_TOKEN` or `DESKTOP_STARTUP_ID`), which a launch adds to its own arguments: GTK
+    /// removes both from the environment once it starts, so the environment cannot carry it to the running app.
+    pub activation: Option<String>,
     /// Opens the keyboard shortcuts window (for its capture).
     pub shortcuts: bool,
 }
@@ -99,6 +102,7 @@ impl Options {
                 ("--settings", Some(value)) => options.settings = Some(value),
                 ("--login", Some(value)) => options.login = Some(value),
                 ("--typed-headroom", Some(value)) => options.typed = Some(value),
+                ("--activation", Some(value)) => options.activation = Some(value),
                 ("--page", Some(value)) => {
                     options.page = Some(Page::all().find(|page| page.title() == value).ok_or_else(
                         || {
@@ -182,8 +186,8 @@ impl Options {
 }
 
 /// The launcher's startup id: an activation token (Wayland) or a startup-notification id (X11). A second launch's own GTK
-/// forwards it in the platform data only from GTK 4.18, so the running app also reads it from the launch's environment, which
-/// `GApplication` forwards with the command line.
+/// forwards it in the platform data only from GTK 4.18, and removes both variables from the environment when it starts, so
+/// the launch reads them first and adds the id to its own arguments (`Options::activation`).
 pub fn activation_of(getenv: impl Fn(&str) -> Option<String>) -> Option<String> {
     ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
         .into_iter()
@@ -278,6 +282,7 @@ mod tests {
             &["--setup"],
             &["--open-window"],
             &["--page", "System"],
+            &["--activation", "token"],
         ] {
             assert!(!parse(args).unwrap().has_test_options(), "{args:?}");
         }

@@ -81,6 +81,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The launcher's startup id goes with the arguments (see `Options::activation`); it is read before GTK starts and removes it.
+    let mut launch_arguments: Vec<String> = std::env::args().collect();
+    if let Some(id) = instance::activation_of(|name| std::env::var(name).ok()) {
+        launch_arguments.extend(["--activation".to_string(), id]);
+    }
     // The app runs once per user, and that is the session bus's doing: without a bus a second app would start a second set of
     // helpers, so it does not start at all.
     if let Err(error) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
@@ -92,10 +97,7 @@ fn main() -> ExitCode {
     // A second launch's arguments are forwarded to the running app (`HANDLES_COMMAND_LINE`), which serves them as it does its own.
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        // SEND_ENVIRONMENT: the launcher's startup id travels in the launch's environment.
-        .flags(
-            gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::SEND_ENVIRONMENT,
-        )
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
     let ctx = Rc::new(App::default());
     let (events, inbox) = async_channel::unbounded::<Event>();
@@ -396,16 +398,13 @@ fn main() -> ExitCode {
                     "Agent Queue is quitting. Start it again once it has stopped.",
                 );
             };
-            let activation = instance::activation_of(|name| {
-                command_line.getenv(name).map(|value| value.to_string())
-            });
             told(
                 log,
                 &instance::serve(
                     &shell,
                     launch.request(),
                     launch.shows_window(),
-                    activation.as_deref(),
+                    launch.activation.as_deref(),
                 ),
             );
             glib::ExitCode::SUCCESS
@@ -430,8 +429,8 @@ fn main() -> ExitCode {
         // app also reads it from the environment this line carries). With no display there is nothing to open.
         let _ = gtk::init();
     }
-    let arguments: Vec<String> = std::env::args().collect();
-    let status = app.run_with_args(&arguments);
+    let arguments = &launch_arguments;
+    let status = app.run_with_args(arguments);
     if let Some(tray) = ctx.tray.borrow().as_ref() {
         let _ = tray.send(TrayCommand::Shutdown);
     }
