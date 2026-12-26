@@ -13,8 +13,8 @@ public partial class App
 {
     private DispatcherQueueTimer? smokeTimer;
     private bool reported, revisited, elapsedStarted;
-    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof;
-    private bool changeStarted, detailStarted, paneStarted, systemStarted;
+    private object? inPlace, reorder, elapsedTick, change, hiddenTimer, detail, pane, systemProof, schedulingProof, generalProof;
+    private bool changeStarted, detailStarted, paneStarted, systemStarted, schedulingStarted, generalStarted;
 
     private void ShowRecordedStartup(string state)
     {
@@ -75,6 +75,8 @@ public partial class App
             if (options.Revisit && (window.QueueLoads < 2 || !window.QueueListening)) return;
             if (options.Revisit && !RunProofs()) return;
             if (options.ProveSystem && !RunSystemProof()) return;
+            if (options.ProveScheduling && !RunPageProof(window.ProveSchedulingAsync, ref schedulingStarted, schedulingProof, proof => schedulingProof = proof)) return;
+            if (options.ProveGeneral && !RunPageProof(window.ProveGeneralAsync, ref generalStarted, generalProof, proof => generalProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();
             var popups = window.OpenPopups();
@@ -108,8 +110,15 @@ public partial class App
                 ["system"] = window.SystemShown(),
                 ["systemProof"] = systemProof,
                 ["systemListening"] = window.SystemListening,
+                ["windowShown"] = window.IsShown,
+                ["scheduling"] = window.SchedulingShown(),
+                ["schedulingProof"] = schedulingProof,
+                ["schedulingListening"] = window.SchedulingListening,
+                ["general"] = window.GeneralShown(),
+                ["generalProof"] = generalProof,
                 ["queueNotes"] = window.QueueNotes(),
                 ["queueMeters"] = window.QueueMeters(),
+                ["queueHint"] = window.QueueHint(),
                 ["startup"] = supervisor?.Startup.ToString(),
                 ["startupMessage"] = supervisor?.Message,
                 ["startupDiagnostic"] = supervisor?.Diagnostic,
@@ -152,6 +161,30 @@ public partial class App
                 {
                     // A proof that cannot finish says where, in the report, instead of ending the app before it writes one.
                     systemProof = new { Error = error.ToString() };
+                }
+            });
+        }
+        return false;
+    }
+
+    // A page's proof, asynchronous like the System page's: it starts once the page is on screen, runs once and is waited for. A proof that cannot
+    // finish says where, in the report, instead of ending the app before it writes one.
+    private static bool RunPageProof(Func<Task<Pages.PageProof>?> start, ref bool started, object? result, Action<object> finished)
+    {
+        if (result is not null) return true;
+        if (!started && start() is { } proving)
+        {
+            started = true;
+            Fault.Run(async () =>
+            {
+                try
+                {
+                    var proof = await proving;
+                    finished(new { proof.Checks, proof.Seen, proof.Error });
+                }
+                catch (Exception error)
+                {
+                    finished(new { Error = error.ToString() });
                 }
             });
         }

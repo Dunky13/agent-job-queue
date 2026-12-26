@@ -63,22 +63,30 @@ public partial class App : Application, IDisposable
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
-            ? new FixtureBackend(fixture, options.AdviceFixture)
+            ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture)
 #if TEST_HOOKS
             : options.StartupFixture is not null ? new PendingBackend()
 #endif
             : new CliBackend(new QueueClient(AppContext.BaseDirectory));
         monitor = new QueueMonitor(backend);
-        window = new MainWindow(monitor, options);
+        // The machine's own Run key, or in a test-hook build a recorded registry for the captures: a fixture run never reads or writes the real one.
+#if TEST_HOOKS
+        ILoginRegistry registry = options.LoginFixture is { } recordedState ? new RecordedLoginRegistry(recordedState, Environment.ProcessPath!) : new WindowsLoginRegistry();
+#else
+        var registry = new WindowsLoginRegistry();
+#endif
+        var login = new LoginItem(registry, Environment.ProcessPath ?? throw new InvalidOperationException("Windows did not say where this app runs from."));
+        window = new MainWindow(monitor, options, login);
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         var queue = DispatcherQueue.GetForCurrentThread();
         SingleInstance.Watch(() => queue.TryEnqueue(() => window.Reveal()));
 
         monitor.Changed += OnQueueChanged;
-        window.Reveal();
+        // A sign-in launch is tray-only (the spec's Start at login row): no window until the icon, a second launch or Settings asks for one.
+        if (!options.Background) window.Reveal();
         if (options.StatusFixture is null && options.StartupFixture is null)
         {
-            window.ShowOverflowHintOnce();
+            if (!options.Background) window.ShowOverflowHintOnce();
             // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
             supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: images.Prepare);
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);

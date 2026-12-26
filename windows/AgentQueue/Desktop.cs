@@ -12,6 +12,9 @@ internal interface IDesktop
 {
     void Open(string path);
     void Copy(string text);
+
+    /// <summary>Opens Settings > Apps > Startup, where the user turns an app's sign-in entry on and off. The one address the app opens, so nothing from the queue picks it.</summary>
+    void OpenStartupApps();
 }
 
 internal sealed class ShellDesktop : IDesktop
@@ -23,6 +26,11 @@ internal sealed class ShellDesktop : IDesktop
         if (!string.Equals(Path.GetExtension(path), ".log", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"{Path.GetFileName(path)} is not a log file.");
         if (!File.Exists(path)) throw new FileNotFoundException($"{path} is not there.", path);
         using var _ = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
+    public void OpenStartupApps()
+    {
+        using var _ = Process.Start(new ProcessStartInfo(AgentQueue.Core.Shell.LoginWords.StartupAppsUri) { UseShellExecute = true });
     }
 
     public void Copy(string text)
@@ -45,6 +53,8 @@ internal sealed class RecordingDesktop : IDesktop
     public void Open(string path) => Record("open", path);
 
     public void Copy(string text) => Record("copy", text);
+
+    public void OpenStartupApps() => Record("startup-apps", AgentQueue.Core.Shell.LoginWords.StartupAppsUri);
 
     /// <summary>Completes once this many requests have been recorded, so a check waits for the request and does not time it.</summary>
     public Task WhenAsync(int count)

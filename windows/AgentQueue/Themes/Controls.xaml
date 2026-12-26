@@ -38,6 +38,10 @@
     <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
     <Setter Property="BorderThickness" Value="1" />
   </Style>
+  <!-- The frame around a settings control while its value is refused: drawn in the caution color of the theme the window is in. -->
+  <Style x:Key="AqInvalidFrameStyle" TargetType="Border">
+    <Setter Property="BorderBrush" Value="{ThemeResource AqCautionBrush}" />
+  </Style>
   <Style x:Key="AqRowCardSelectedStyle" TargetType="Border" BasedOn="{StaticResource AqRowCardStyle}">
     <Setter Property="BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}" />
   </Style>

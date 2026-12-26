@@ -22,7 +22,6 @@ namespace AgentQueue.Pages;
 internal sealed class SystemPage : UserControl
 {
     private static readonly AppDestination Destination = AppDestination.All.First(d => d.Id == "system");
-    private static readonly AutomationHeadingLevel Level2 = AutomationHeadingLevel.Level2;
 
     private readonly QueueMonitor monitor;
     private readonly Action openScheduling;
@@ -176,7 +175,7 @@ internal sealed class SystemPage : UserControl
         catch (Exception error) when (error is ClientException or ContractException or IOException or UnauthorizedAccessException)
         {
             // The advice read before stays on screen; the failure is told at the foot of the page.
-            adviceProblem = error.Message;
+            adviceProblem = Words.Fill(SchedulingWords.AdviceReadFailed, error.Message); // the Mac's words for it (schedulingPage.readFailed)
         }
         finally
         {
@@ -532,7 +531,7 @@ internal sealed class SystemPage : UserControl
         Check("Refresh reads the advice again", fixture.AdviceReads == before + 1);
         fixture.FailNextAdvice = true;
         await RefreshNowAsync();
-        Check("a failed advice read is told at the foot of the page", adviceError.IsOpen && adviceError.Message == "The recorded queue did not answer the advice.");
+        Check("a failed advice read is told at the foot of the page", adviceError.IsOpen && adviceError.Message == "Could not read the queue advice. The recorded queue did not answer the advice.");
         Check("the advice read before stays on screen", adviceWord.Text == advice!.Word && adviceHeadline.Visibility == Visibility.Visible);
         await RefreshNowAsync();
         Check("the next successful read clears the failure", !adviceError.IsOpen);
@@ -609,28 +608,6 @@ internal sealed class SystemPage : UserControl
         var flow = new FlowPanel { Spacing = Ui.Space(2) };
         foreach (var part in parts) flow.Children.Add(part);
         return flow;
-    }
-
-    /// <summary>A card: a title with the line under it, then its content, on the surface Windows 11 gives a group of settings.</summary>
-    private sealed class Card
-    {
-        public Card(string title)
-        {
-            var heading = Ui.Text(title, "BodyStrongTextBlockStyle");
-            AutomationProperties.SetHeadingLevel(heading, Level2);
-            Subtitle = Ui.Secondary("");
-            var header = Ui.Column(0);
-            header.Children.Add(heading);
-            header.Children.Add(Subtitle);
-            var column = Ui.Column(Ui.Space(3));
-            column.Children.Add(header);
-            column.Children.Add(Body);
-            Root = new Border { Child = column, Padding = new Thickness(Ui.Space(4)), CornerRadius = Ui.Radius("M"), Style = Ui.Style("AqRowCardStyle") };
-        }
-
-        public Border Root { get; }
-        public StackPanel Body { get; } = Ui.Column(Ui.Space(3));
-        public TextBlock Subtitle { get; }
     }
 
     /// <summary>One resource: its name, Go's word for it, the headroom label, the bar and the legend under it.</summary>

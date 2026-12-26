@@ -12,6 +12,9 @@ internal interface IQueueBackend
     /// <summary>The queue-length advice, which the System page reads when it opens and on Refresh (not with every poll).</summary>
     Task<Advice> ReadAdviceAsync(CancellationToken cancellation);
 
+    /// <summary>The headroom and the range Go accepts, which the Scheduling page reads when it opens and on Refresh (not with every poll).</summary>
+    Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation);
+
     /// <summary>The latest 64 KB of a job's output, for the inspector.</summary>
     Task<string> ReadLogAsync(string path, CancellationToken cancellation);
 
@@ -24,6 +27,7 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
     public Task<(Snapshot Snapshot, string Raw)> ReadStatusAsync(CancellationToken cancellation) => client.StatusAsync(cancellation);
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => client.ChangeAsync(command, cancellation);
     public Task<Advice> ReadAdviceAsync(CancellationToken cancellation) => client.AdviceAsync(cancellation);
+    public Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation) => client.SettingsAsync(cancellation);
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => LogTail.ReadAsync(path, cancellation);
     public IDesktop Desktop { get; } = new ShellDesktop();
 }
@@ -32,9 +36,47 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
 /// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
 /// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
 /// </summary>
-internal sealed class FixtureBackend(string path, string? advicePath = null) : IQueueBackend
+internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null) : IQueueBackend
 {
-    private System.Text.Json.Nodes.JsonObject? state;
+    private System.Text.Json.Nodes.JsonObject? state, settings;
+
+    /// <summary>How many times the headroom was read, which the launch check uses to prove when the Scheduling page reads it.</summary>
+    public int SettingsReads { get; private set; }
+
+    /// <summary>Whether the next headroom read fails, which the launch check uses to prove the page says so.</summary>
+    public bool FailNextSettings { get; set; }
+
+    /// <summary>A sentence the next accepted change is refused with, as Go refuses one; the launch check proves the page tells it.</summary>
+    public string? RefuseNextChange { get; set; }
+
+    /// <summary>A change that has not answered yet, which the launch check holds open to prove what the page does meanwhile.</summary>
+    public TaskCompletionSource? HoldChange { get; set; }
+
+    /// <summary>The changes the page sent, as the controller would have received them.</summary>
+    public List<string[]> Changes { get; } = [];
+
+    // Go's own headroom file (learning-settings.json, written by TestLearningContractGolden); without one the recorded queue has none to give.
+    /// <summary>A headroom read that has the answer from when it started but does not return it yet (one read; the launch check releases it after a save), to prove a late answer is dropped.</summary>
+    public TaskCompletionSource? HoldSettings { get; set; }
+
+    public async Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation)
+    {
+        SettingsReads++;
+        if (FailNextSettings)
+        {
+            FailNextSettings = false;
+            throw new ClientException("The recorded queue did not answer the headroom.");
+        }
+        if (settingsPath is null) throw new ClientException("The recorded queue has no headroom settings.");
+        settings ??= System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(settingsPath))!.AsObject();
+        var answer = settings.ToJsonString();
+        if (HoldSettings is { } held)
+        {
+            HoldSettings = null;
+            await held.Task.ConfigureAwait(false);
+        }
+        return ResourceSettings.Parse(answer);
+    }
 
     /// <summary>How many times the advice was read, which the launch check uses to prove when the System page reads it.</summary>
     public int AdviceReads { get; private set; }
@@ -87,6 +129,20 @@ internal sealed class FixtureBackend(string path, string? advicePath = null) : I
     public async Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation)
     {
         await ReadStatusAsync(cancellation).ConfigureAwait(false);
+        Changes.Add([.. command.Arguments]);
+        if (HoldChange is { } held) await held.Task.ConfigureAwait(false);
+        if (RefuseNextChange is { } refusal)
+        {
+            RefuseNextChange = null;
+            throw new ClientException(refusal);
+        }
+        // A headroom the page saves is kept, and the answer is the one Go writes (learning-settings-saved-*.json, beside the headroom fixture).
+        if (command.Arguments is ["settings", "set", var key, var percent, "--json"] && settings is not null && settingsPath is not null && int.TryParse(percent, out var value))
+        {
+            settings[key] = value;
+            var answer = Path.Combine(Path.GetDirectoryName(settingsPath)!, key == "headroom.memory" ? "learning-settings-saved-memory.json" : "learning-settings-saved-cpu.json");
+            return StrictJson.Parse<ActionResult>(File.ReadAllText(answer), "headroom answer").Message;
+        }
         if (command.Arguments is ["next", var id, "--json"] && int.TryParse(id, out var jobId)) return MoveToFront(jobId);
         return "Showing a recorded queue. Nothing was changed.";
     }
@@ -123,6 +179,8 @@ internal sealed class PendingBackend : IQueueBackend
     public Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation) => Task.FromResult("");
 
     public Task<Advice> ReadAdviceAsync(CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
+
+    public Task<ResourceSettings> ReadSettingsAsync(CancellationToken cancellation) => throw new ClientException("The queue has not answered yet.");
 
     public Task<string> ReadLogAsync(string path, CancellationToken cancellation) => Task.FromResult("");
 

@@ -36,6 +36,10 @@ public sealed class QueueClient(string installDirectory, IProcessRunner? runner 
     public async Task<Advice> AdviceAsync(CancellationToken cancellation = default) =>
         StrictJson.Parse<Advice>(await RunAsync(QueueCommand.Advice, cancellation).ConfigureAwait(false), "queue advice");
 
+    /// <summary>The headroom settings and the range Go accepts, which the Scheduling page reads when it opens and on Refresh.</summary>
+    public async Task<ResourceSettings> SettingsAsync(CancellationToken cancellation = default) =>
+        ResourceSettings.Parse(await RunAsync(QueueCommand.SettingsGet, cancellation).ConfigureAwait(false));
+
     /// <summary>Runs an accepted change and returns the sentence Go wrote for it.</summary>
     public async Task<string> ChangeAsync(QueueCommand command, CancellationToken cancellation = default) =>
         StrictJson.Parse<ActionResult>(await RunAsync(command, cancellation).ConfigureAwait(false), "queue answer").Message;
