@@ -9,6 +9,7 @@
 use crate::autostart::BACKGROUND;
 use crate::pages::Page;
 use crate::ui::{Shell, Source};
+use adw::prelude::*;
 use std::rc::Rc;
 
 /// The Mac's `--setup`: show the setup window.
