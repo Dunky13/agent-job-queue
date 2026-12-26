@@ -509,7 +509,10 @@ func schedulingGroup(snapshot Object) (Object, int, error) {
 //
 // In adaptive mode a worker passes by the fixed rule, fewer sharing members than
 // the limit, or by an unexpired automatic grant whose extra-job rule still holds.
-func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (bool, error) {
+//
+// queue is the queue snapshot. A permit that needs it and gets nil reports
+// errPermitNeedsSnapshot, so a caller that holds a lock reads it elsewhere.
+func schedulingPermit(g *Gate, marker Object, queue Object, sharingMembers func(Object) int) (bool, error) {
 	configuration, e := SchedulingSettings(g)
 	if e != nil {
 		return false, e
@@ -528,9 +531,8 @@ func schedulingPermit(g *Gate, marker Object, sharingMembers func(Object) int) (
 	if granted && boolean(grant["manual"]) {
 		return true, nil
 	}
-	queue, e := g.ActiveSnapshot()
-	if e != nil {
-		return false, e
+	if queue == nil {
+		return false, errPermitNeedsSnapshot
 	}
 	group, limit, e := schedulingGroup(queue)
 	if e != nil {

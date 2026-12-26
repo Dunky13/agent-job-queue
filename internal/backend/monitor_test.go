@@ -382,44 +382,84 @@ func (b *listingBackend) Listing() (func(pgid int) []Object, error) {
 	return func(int) []Object { return b.members }, nil
 }
 
-// A tick's sampling cost must not grow with the number of running jobs: inside
-// a pass every group is answered from one process table, outside a pass each
-// group reads its own.
-func TestGroupSamplingReadsOneProcessTablePerPass(t *testing.T) {
+// A tick's sampling cost must not grow with the number of running jobs: Groups
+// reads the process table once before and once after all its groups, where each
+// group alone reads its members before and after.
+func TestGroupsReadTheProcessTableTwiceForAnyNumberOfGroups(t *testing.T) {
 	for _, jobs := range []int{1, 12} {
 		backend := &listingBackend{fakeResourceBackend: newFakeResourceBackend()}
 		s := NewResourceSampler(".", backend)
-		s.BeginPass()
+		requests := []groupRequest{}
 		for pgid := 400; pgid < 400+jobs; pgid++ {
-			if _, e := s.Group(pgid, nil); e != nil {
-				t.Fatal(e)
+			requests = append(requests, groupRequest{pgid, nil})
+		}
+		for i, result := range s.Groups(requests) {
+			if result.err != nil {
+				t.Fatalf("group %d: %v", i, result.err)
 			}
 		}
-		s.EndPass()
-		if backend.listings != 1 || backend.calls != 0 {
-			t.Fatalf("%d groups read %d tables and made %d per-group reads in one pass", jobs, backend.listings, backend.calls)
+		if backend.listings != 2 || backend.calls != 0 {
+			t.Fatalf("%d groups read %d tables and made %d per-group reads", jobs, backend.listings, backend.calls)
 		}
 	}
 	backend := &listingBackend{fakeResourceBackend: newFakeResourceBackend()}
 	s := NewResourceSampler(".", backend)
-	if _, e := s.Group(400, nil); e != nil || backend.listings != 0 || backend.calls != 2 {
-		t.Fatalf("outside a pass a group reads before and after: %v %d %d", e, backend.listings, backend.calls)
+	if len(s.Groups(nil)) != 0 || backend.listings != 0 {
+		t.Fatal("no groups still read the process table")
+	}
+	// A backend without a table is asked for each group before and after its read.
+	plain := newFakeResourceBackend()
+	for _, result := range NewResourceSampler(".", plain).Groups([]groupRequest{{400, nil}, {401, nil}}) {
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+	}
+	if plain.calls != 4 {
+		t.Fatalf("a backend without a table made %d member reads for 2 groups", plain.calls)
 	}
 }
 
-// One failed listing is the answer for the whole pass, not a retry per job.
-func TestGroupSamplingSharesAFailedProcessTable(t *testing.T) {
+// The read after sampling checks every group against a table taken after the
+// last group was read: a group whose leader was replaced while the others were
+// being read is refused, which a table shared with the read before could not.
+func TestGroupsCheckOwnershipAgainstATableTakenAfterTheReads(t *testing.T) {
+	backend := &changingListingBackend{listingBackend: &listingBackend{fakeResourceBackend: newFakeResourceBackend()}}
+	s := NewResourceSampler(".", backend)
+	owner := []Object{{"pid": 101, "birth": "stable birth"}}
+	results := s.Groups([]groupRequest{{400, owner}})
+	if results[0].err == nil || !strings.Contains(results[0].err.Error(), "changed during sampling") {
+		t.Fatalf("a replaced group leader was accepted: %v", results[0].err)
+	}
+}
+
+// changingListingBackend answers the second table with another process in the group.
+type changingListingBackend struct {
+	*listingBackend
+}
+
+func (b *changingListingBackend) Listing() (func(pgid int) []Object, error) {
+	b.listings++
+	if b.listings == 1 {
+		return func(int) []Object { return b.members }, nil
+	}
+	return func(int) []Object { return []Object{{"pid": 101, "birth": "reused pid"}} }, nil
+}
+
+// One failed listing is the answer for every group, not a retry per job.
+func TestGroupsShareAFailedProcessTable(t *testing.T) {
 	failing := &failingListingBackend{fakeResourceBackend: newFakeResourceBackend()}
 	s := NewResourceSampler(".", failing)
-	s.BeginPass()
+	requests := []groupRequest{}
 	for pgid := 400; pgid < 412; pgid++ {
-		if _, e := s.Group(pgid, nil); e == nil {
-			t.Fatal("a group was sampled without a process table")
+		requests = append(requests, groupRequest{pgid, nil})
+	}
+	for i, result := range s.Groups(requests) {
+		if result.err == nil {
+			t.Fatalf("group %d was sampled without a process table", i)
 		}
 	}
-	s.EndPass()
 	if failing.listings != 1 {
-		t.Fatalf("a failed listing was tried %d times in one pass", failing.listings)
+		t.Fatalf("a failed listing was tried %d times", failing.listings)
 	}
 }
 

@@ -25,7 +25,9 @@ type Controller struct {
 	boot    string
 	brake   *swapBrake
 	// brakeClock is the steady and wall time of the last sample the brake saw.
-	brakeClock     *clockPair
+	brakeClock *clockPair
+	// groupSamples are this tick's samples of the running jobs' groups.
+	groupSamples   map[int]groupResult
 	recoveryUntil  time.Time
 	runs           map[string]Object
 	finalized      map[string]bool
@@ -74,6 +76,65 @@ func (c *Controller) scopes() map[string]profileIdentity {
 	return c.learningScopes
 }
 
+// controllerLockWait bounds each wait of a tick for a coordination lock. The
+// brake takes its host sample at the start of a tick, so how long a tick lasts is
+// how far apart its samples are, and 10 s apart (brakeMaxSampleGap) restarts the
+// brake for a minute. Three waits of at most this long keep a tick well below
+// that. Tests shorten it.
+var controllerLockWait = time.Second
+
+// skipAdmission ends a tick whose lock another process held for the whole
+// bound. The host was sampled and the brake has seen the sample; nothing is
+// granted or started, which fails closed, and the grants already published keep
+// their own expiry. The next tick starts on schedule.
+func (c *Controller) skipAdmission(lock string) (Object, error) {
+	fmt.Fprintf(os.Stderr, "Scheduler tick skipped: %s stayed busy for %s; nothing was admitted this tick\n", lock, controllerLockWait)
+	return Object{"skipped": lock}, nil
+}
+
+// markerGroup is the process group a job's marker names and the identities that
+// must be found in it.
+func markerGroup(marker Object) (int, []Object, error) {
+	pgid, ok := integer(marker["pgid"])
+	if !ok {
+		return 0, nil, fmt.Errorf("Invalid resource process group")
+	}
+	members := []Object{}
+	for _, raw := range list(marker["members"]) {
+		member := obj(raw)
+		if member == nil {
+			return 0, nil, fmt.Errorf("Invalid resource ownership identity")
+		}
+		members = append(members, member)
+	}
+	return pgid, members, nil
+}
+
+// sampleGroups reads every running job's process group together, so that the
+// process listings cost the same whether one job runs or twelve. A marker that
+// does not describe a group is left for SampleRun to report.
+func (c *Controller) sampleGroups(markers map[int]markerCheck) {
+	c.groupSamples = map[int]groupResult{}
+	requests := []groupRequest{}
+	for _, check := range markers {
+		if pgid, members, e := markerGroup(check.marker); check.marker != nil && e == nil {
+			requests = append(requests, groupRequest{pgid, members})
+		}
+	}
+	for i, result := range c.sampler.Groups(requests) {
+		c.groupSamples[requests[i].pgid] = result
+	}
+}
+
+// measuredGroup is the group's sample from this tick's sampleGroups, or a sample taken now.
+func (c *Controller) measuredGroup(pgid int, members []Object) (Object, error) {
+	if result, ok := c.groupSamples[pgid]; ok {
+		delete(c.groupSamples, pgid)
+		return result.value, result.err
+	}
+	return c.sampler.Group(pgid, members)
+}
+
 // markerCheck is one job's ownership marker, or why it could not be validated.
 type markerCheck struct {
 	marker Object
@@ -113,7 +174,7 @@ func (c *Controller) validateMarkers(tasks Object, terminalTokens map[string]boo
 		}
 		if unlock == nil {
 			var e error
-			if unlock, e = LockPrivate(g, ""); e != nil {
+			if unlock, e = lockPrivateWithin(g, "", controllerLockWait); e != nil {
 				return nil, e
 			}
 		}
@@ -167,17 +228,9 @@ func (c *Controller) SampleRun(id int, value string, marker, host, prediction Ob
 	if finished {
 		run = maps.Clone(run)
 	}
-	pgid, ok := integer(marker["pgid"])
-	if !ok {
-		return nil, fmt.Errorf("Invalid resource process group")
-	}
-	members := []Object{}
-	for _, raw := range list(marker["members"]) {
-		member := obj(raw)
-		if member == nil {
-			return nil, fmt.Errorf("Invalid resource ownership identity")
-		}
-		members = append(members, member)
+	pgid, members, e := markerGroup(marker)
+	if e != nil {
+		return nil, e
 	}
 	// The last sample of a job races the job's own exit, so a failed sample only
 	// proves an observation gap once the job is seen again. A missed interval
@@ -185,7 +238,7 @@ func (c *Controller) SampleRun(id int, value string, marker, host, prediction Ob
 	if boolean(run["sampleFailed"]) {
 		run["complete"] = false
 	}
-	measured, e := c.sampler.Group(pgid, members)
+	measured, e := c.measuredGroup(pgid, members)
 	if e != nil {
 		run["sampleFailed"] = true
 		run["latestComplete"] = false
@@ -311,9 +364,6 @@ func (c *Controller) Tick() (Object, error) {
 	skipped := c.brakeClock != nil && clocksSkipped(*c.brakeClock, clock)
 	c.brakeClock = &clock
 	c.brake.observe(swapSample{at: clock[0], skipped: skipped, swapIn: metric(host["swapInBytesPerSecond"]), swapOut: metric(host["swapOutBytesPerSecond"]), used: metric(host["swapUsedBytes"]), complete: boolean(host["complete"])})
-	// One process table serves every group sampled in this tick.
-	c.sampler.BeginPass()
-	defer c.sampler.EndPass()
 	jobs := Object{}
 	active := []Object{}
 	// activeLanes parallels active so the limit counts only lanes sharing it.
@@ -367,9 +417,13 @@ func (c *Controller) Tick() (Object, error) {
 		terminalTokens[entry.token] = true
 	}
 	markers, e := c.validateMarkers(tasks, terminalTokens)
+	if errors.Is(e, errQueueLockTimeout) {
+		return c.skipAdmission("lease.lock")
+	}
 	if e != nil {
 		return nil, e
 	}
+	c.sampleGroups(markers)
 	for key, raw := range tasks {
 		task := obj(raw)
 		value := CommandToken(task)
@@ -542,7 +596,10 @@ func (c *Controller) Tick() (Object, error) {
 	if configuration["mode"] == "fixed" {
 		reason = "Runs up to the parallel limit and learns from every job"
 	}
-	unlockScheduling, e := LockPrivate(g, "scheduling.lock")
+	unlockScheduling, e := lockPrivateWithin(g, "scheduling.lock", controllerLockWait)
+	if errors.Is(e, errQueueLockTimeout) {
+		return c.skipAdmission("scheduling.lock")
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -552,7 +609,10 @@ func (c *Controller) Tick() (Object, error) {
 			unlockScheduling()
 		}
 	}()
-	unlockLease, e := LockPrivate(g, "")
+	unlockLease, e := lockPrivateWithin(g, "", controllerLockWait)
+	if errors.Is(e, errQueueLockTimeout) {
+		return c.skipAdmission("lease.lock")
+	}
 	if e != nil {
 		return nil, e
 	}

@@ -14,8 +14,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/Dunky13/agent-job-queue/internal/census"
 )
 
 // The queue, helper, lease and libproc identity census remain real. Only demand
@@ -26,8 +24,8 @@ type admissionFixtureBackend struct {
 	available    uint64
 	hostCount    uint64
 	processCount map[int]uint64
-	// listings counts the process tables read: a tick takes one, however many jobs run.
-	// members counts per-group reads, which a pass must make unnecessary.
+	// listings counts the process tables read: a tick takes two, however many jobs run.
+	// members counts per-group reads, which sampling the groups together makes unnecessary.
 	listings, members int
 }
 
@@ -45,17 +43,6 @@ func (b *admissionFixtureBackend) Members(pgid int) ([]Object, error) {
 	return resourceProcessListing(pgid)
 }
 
-// Listing is the real process table of the platform, counted.
-func (b *admissionFixtureBackend) Listing() (func(pgid int) []Object, error) {
-	b.mu.Lock()
-	b.listings++
-	b.mu.Unlock()
-	table, err := platformCensus(census.Self())
-	if err != nil {
-		return nil, err
-	}
-	return func(pgid int) []Object { return groupMemberObjects(table, pgid) }, nil
-}
 func (b *admissionFixtureBackend) readCounts() (listings, members int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -135,7 +122,7 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 				took := time.Since(began)
 				if e != nil {
 					run.mu.Lock()
-					run.failure = e
+					run.failure = fmt.Errorf("%w (after a tick of %s, longest before %s)", e, took.Round(time.Millisecond), run.longest.Round(time.Millisecond))
 					run.mu.Unlock()
 					_ = controller.CensorRuns()
 					return
@@ -568,9 +555,10 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	for _, client := range clients {
 		client.wait(t, 0)
 	}
-	// Sampling twelve running jobs costs one process table per tick, not two per job.
+	// Sampling twelve running jobs costs two process tables per tick, not two per job.
 	listings, perGroup := controller.backend.readCounts()
-	if ticks := len(controller.runningHistory()); perGroup != 0 || listings > ticks+1 {
+	ticks := len(controller.runningHistory())
+	if fixtureListsProcesses && (perGroup != 0 || listings > 2*(ticks+1)) {
 		t.Fatalf("%d process tables and %d per-group reads over %d ticks with up to %d jobs running", listings, perGroup, ticks, jobs)
 	}
 	peak, intervals := fanOut(history, resumed)

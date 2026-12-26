@@ -302,7 +302,32 @@ func LeaseCapacity(g *Gate) (int, error) {
 	}
 	return max(limit, admitted), nil
 }
+
+// errPermitNeedsSnapshot says the scheduling permit has to read the queue from
+// the daemon, which is not done while holding the lease lock.
+var errPermitNeedsSnapshot = errors.New("The scheduling permit needs the queue snapshot")
+
+// AcquireLease takes a slot member. Every worker waiting for a slot calls it
+// twice a second, and the controller needs the same lock to sample and admit, so
+// the lock is never held across a daemon request: when the permit needs the
+// queue, the lock is released, the snapshot read, and the whole check run again
+// under the lock. The slot members are only ever changed under that lock, so the
+// count of them the permit uses is exact; the snapshot is as old as a daemon
+// round trip, as the daemon's own state always is by the time it is read.
 func AcquireLease(g *Gate, marker Object, capacity int) (bool, error) {
+	var queue Object
+	for {
+		acquired, err := acquireLease(g, marker, capacity, queue)
+		if !errors.Is(err, errPermitNeedsSnapshot) {
+			return acquired, err
+		}
+		if queue, err = g.ActiveSnapshot(); err != nil {
+			return false, err
+		}
+	}
+}
+
+func acquireLease(g *Gate, marker Object, capacity int, queue Object) (bool, error) {
 	unlock, err := LockPrivate(g, "")
 	if err != nil {
 		return false, err
@@ -334,7 +359,7 @@ func AcquireLease(g *Gate, marker Object, capacity int) (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	permitted, err := schedulingPermit(g, marker, func(snapshot Object) int {
+	permitted, err := schedulingPermit(g, marker, queue, func(snapshot Object) int {
 		sharing := 0
 		for _, id := range members {
 			if snapshotSharesLimit(snapshot, taskLane(snapshotTaskByID(snapshot, id))) {
