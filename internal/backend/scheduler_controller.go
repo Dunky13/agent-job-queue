@@ -173,6 +173,9 @@ func (c *Controller) latestHost() (Object, error) {
 	}
 	host := maps.Clone(c.latest.host)
 	host["availableMemoryBytes"], host["memoryPressure"] = available, pressure
+	if !validHost(host) {
+		return nil, fmt.Errorf("Invalid host resource observations")
+	}
 	return host, nil
 }
 
@@ -194,6 +197,27 @@ func (c *Controller) recoveryDeadline() time.Time {
 	return c.recoveryUntil
 }
 
+// StartHostSampler takes the first host sample, then samples every interval in
+// a goroutine until the returned function is called, which waits for it to end.
+// The first sample is taken here, before any tick, so that in a running
+// controller nothing but the sampler ever feeds the brake.
+func (c *Controller) StartHostSampler(ctx context.Context, interval time.Duration) (stop func()) {
+	c.sampleHost()
+	c.hostMu.Lock()
+	c.sampling = true
+	c.hostMu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		c.RunHostSampler(ctx, interval)
+	}()
+	return func() {
+		cancel()
+		<-finished
+	}
+}
+
 // RunHostSampler samples the host every interval until ctx ends.
 func (c *Controller) RunHostSampler(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
@@ -201,18 +225,23 @@ func (c *Controller) RunHostSampler(ctx context.Context, interval time.Duration)
 	c.runHostSampler(ctx, ticker.C)
 }
 
-// runHostSampler takes a sample at the start and after every beat.
+// runHostSampler marks the controller as sampled by this goroutine, takes a
+// sample unless there is one already, and takes another after every beat.
 func (c *Controller) runHostSampler(ctx context.Context, beats <-chan time.Time) {
 	c.hostMu.Lock()
 	c.sampling = true
+	first := !c.hasSample
 	c.hostMu.Unlock()
-	for {
+	if first {
 		c.sampleHost()
+	}
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-beats:
 		}
+		c.sampleHost()
 	}
 }
 
@@ -526,7 +555,9 @@ func (c *Controller) Tick() (Object, error) {
 	c.segments = map[string]time.Duration{}
 	c.generationBumped = false
 	defer func() { c.tickTotal = time.Since(started) }()
+	done := c.timed("host sample")
 	host, e := c.latestHost()
+	done()
 	c.tickBrake = c.brakeSnapshot()
 	if e != nil {
 		// A zero-reservation lease never waits for resource samples.
@@ -552,7 +583,7 @@ func (c *Controller) Tick() (Object, error) {
 		token     string
 		resources Object
 	}{}
-	done := c.timed("queue view")
+	done = c.timed("queue view")
 	snapshot, e := c.queueView()
 	done()
 	if e != nil {
@@ -1547,16 +1578,7 @@ func serveScheduler(g *Gate, sampler *ResourceSampler, once bool) error {
 	defer controller.Close()
 	if !once {
 		// The brake's samples follow the clock, whatever a tick waits for.
-		samplerContext, stopSampler := context.WithCancel(ctx)
-		sampled := make(chan struct{})
-		go func() {
-			defer close(sampled)
-			controller.RunHostSampler(samplerContext, controllerInterval)
-		}()
-		defer func() {
-			stopSampler()
-			<-sampled
-		}()
+		defer controller.StartHostSampler(ctx, controllerInterval)()
 	}
 	backfilled := false
 	for {

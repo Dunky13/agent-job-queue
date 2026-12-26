@@ -109,9 +109,7 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 	}
 	run := &acceptanceController{backend: backend, controller: controller, stop: make(chan struct{}), done: make(chan struct{})}
 	// The host is sampled on its own schedule, as the running controller does.
-	samplerContext, stopSampler := context.WithCancel(context.Background())
-	sampled := make(chan struct{})
-	go func() { defer close(sampled); controller.RunHostSampler(samplerContext, interval) }()
+	stopSampler := controller.StartHostSampler(context.Background(), interval)
 	brakeEngaged := func() (bool, string, float64) {
 		controller.hostMu.Lock()
 		defer controller.hostMu.Unlock()
@@ -162,7 +160,6 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 	t.Cleanup(func() {
 		run.close()
 		stopSampler()
-		<-sampled
 		run.mu.Lock()
 		defer run.mu.Unlock()
 		for i, why := range run.slow {

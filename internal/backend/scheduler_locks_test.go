@@ -195,10 +195,7 @@ func TestHostSamplesKeepFeedingTheBrakeWhileATickIsStalledOnTheDaemon(t *testing
 		default:
 		}
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	sampled := make(chan struct{})
-	go func() { defer close(sampled); f.controller.RunHostSampler(ctx, time.Millisecond) }()
-	defer func() { stop(); <-sampled }()
+	defer f.controller.StartHostSampler(context.Background(), time.Millisecond)()
 	select {
 	case <-samples:
 	case <-time.After(30 * time.Second):
@@ -406,34 +403,83 @@ func (d *drivenSampler) beat(t *testing.T, seconds float64) {
 	d.wait(t)
 }
 
-// Admission sees a memory change made after the sampler's last sample, without
-// waiting for another: the tick reads the memory itself.
-func TestAdmissionSeesMemoryChangedAfterTheLastHostSample(t *testing.T) {
+// afterTwoSamples is a controller whose sampler has taken the two samples that
+// make an interval complete, and is quiet from here on, with a known job waiting.
+func afterTwoSamples(t *testing.T) (*headroomFixture, *fakeResourceBackend) {
+	t.Helper()
 	f := newHeadroomFixture(t)
 	f.job(t, true)
 	backend := f.controller.sampler.backend.(*fakeResourceBackend)
 	n := 0
 	backend.onHost = func() { n++; backend.raw["cpuTicks"] = []any{110 + 10*n, 100, 290 + 90*n, 100} }
 	d := startDrivenSampler(t, f.controller, true)
-	d.beat(t, 0.01) // the second sample, so the interval is complete
-	// The host loses its memory after the last sample, and the sampler stays quiet.
+	d.beat(t, 0.01)
 	backend.onHost = nil
-	backend.raw["availableMemoryBytes"] = int64(GiB)
+	return f, backend
+}
+
+// Admission sees what the host lost after the sampler's last sample, without
+// waiting for another: the tick reads the memory and the pressure itself. The
+// control case, with nothing changed, admits the job, so the refusals are for
+// what changed and not for an incomplete interval.
+func TestAdmissionSeesMemoryAndPressureChangedAfterTheLastHostSample(t *testing.T) {
+	var reason string
+	started := func(f *headroomFixture) int {
+		t.Helper()
+		state, e := f.controller.Tick()
+		if e != nil {
+			t.Fatal(e)
+		}
+		reason = text(decisionOf(state, f.tokens[0])["reason"])
+		return len(f.starts(t))
+	}
+	t.Run("nothing changed", func(t *testing.T) {
+		f, _ := afterTwoSamples(t)
+		if got := started(f); got != 1 {
+			t.Fatalf("the job was not admitted on a calm host: %d", got)
+		}
+	})
+	t.Run("memory lost", func(t *testing.T) {
+		f, backend := afterTwoSamples(t)
+		backend.raw["availableMemoryBytes"] = int64(GiB)
+		if got := started(f); got != 0 {
+			t.Fatalf("a job was admitted on the memory the host had before the last sample: %d", got)
+		}
+	})
+	t.Run("pressure rose", func(t *testing.T) {
+		f, backend := afterTwoSamples(t)
+		backend.raw["memoryPressure"] = "warning"
+		if got := started(f); got != 0 || reason != "Waiting for memory pressure to recover" {
+			t.Fatalf("a job was admitted under a pressure that rose after the last sample (%d), or refused for %q", got, reason)
+		}
+	})
+	t.Run("pressure rose and fell", func(t *testing.T) {
+		f, backend := afterTwoSamples(t)
+		backend.raw["memoryPressure"] = "warning"
+		if got := started(f); got != 0 {
+			t.Fatalf("a job was admitted under warning pressure: %d", got)
+		}
+		backend.raw["memoryPressure"] = "normal"
+		expireGrants(t, f.g)
+		if got := started(f); got != 0 || !strings.Contains(reason, "recovery") {
+			t.Fatalf("a job was admitted inside the recovery interval after a pressure the sampler never saw (%d), or refused for %q", got, reason)
+		}
+	})
+}
+
+// A running controller takes its first sample before its first tick, so the
+// tick takes none and the brake sees the sampler's samples only.
+func TestFirstTickAfterTheSamplerStartsFeedsNoBrakeSample(t *testing.T) {
+	f := newHeadroomFixture(t)
+	defer f.controller.StartHostSampler(context.Background(), time.Hour)()
 	if _, e := f.controller.Tick(); e != nil {
 		t.Fatal(e)
 	}
-	if got := f.starts(t); len(got) != 0 {
-		t.Fatalf("a job was admitted on the memory the host had before the last sample: %v", got)
-	}
-	// With the memory back, the same sampler sample admits it: the first
-	// decision was refused for the memory, not for an incomplete host.
-	backend.raw["availableMemoryBytes"] = int64(12 * GiB)
-	expireGrants(t, f.g)
-	if _, e := f.controller.Tick(); e != nil {
-		t.Fatal(e)
-	}
-	if got := f.starts(t); len(got) != 1 {
-		t.Fatalf("the job was not admitted with the memory back: %v", got)
+	f.controller.hostMu.Lock()
+	n := len(f.controller.brake.history)
+	f.controller.hostMu.Unlock()
+	if n != 1 {
+		t.Fatalf("the brake saw %d samples at startup, want the sampler's one", n)
 	}
 }
 

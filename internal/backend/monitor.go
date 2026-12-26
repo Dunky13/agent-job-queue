@@ -47,10 +47,11 @@ type ResourceSampler struct {
 	mu               sync.Mutex // guards the lazily made backend
 }
 
-// Memory reads the host's available memory and pressure now. It does not touch
-// what Host keeps between samples (the rate baseline), so it can be read between
-// them. A backend reads these with the rest of its counters, which are a few
-// system calls (no process listing).
+// Memory reads the host's available memory and pressure now, as the backend
+// reports them (the caller validates). It does not touch what Host keeps between
+// samples (the rate baseline), so it can be read between them. A backend reads
+// these with the rest of its counters, which are a few system calls (no process
+// listing).
 func (s *ResourceSampler) Memory() (available any, pressure string, err error) {
 	reader, e := s.reader()
 	if e != nil {
@@ -60,11 +61,7 @@ func (s *ResourceSampler) Memory() (available any, pressure string, err error) {
 	if e != nil {
 		return nil, "", e
 	}
-	pressure, _ = raw["memoryPressure"].(string)
-	if _, ok := metricUint(raw["availableMemoryBytes"]); !ok || pressure == "" {
-		return nil, "", fmt.Errorf("Host memory counters are invalid")
-	}
-	return raw["availableMemoryBytes"], pressure, nil
+	return raw["availableMemoryBytes"], text(raw["memoryPressure"]), nil
 }
 
 // HostClock is the steady and wall time of the last successful Host sample.
