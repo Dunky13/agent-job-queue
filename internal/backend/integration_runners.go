@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 // integrationRunner is one agent harness whose instruction file this app can manage.
@@ -91,13 +89,18 @@ func validProcessPatterns(p []string) error {
 var integrationRunnerID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // integrationRegistryPath is runners.json in the configuration directory, which
-// on Linux comes from the paths record; without a record it is an error.
+// on Linux comes from the paths record (without a record it is an error) and on
+// Windows is under the local application data folder.
 func integrationRegistryPath() (string, error) {
-	location, err := paths.Load()
+	home, err := homeDirectory()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(location.Config, "runners.json"), nil
+	directory, err := defaultConfigDirectory(home)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(directory, "runners.json"), nil
 }
 
 // integrationRegistryErrorID labels the registry error row. The runner id pattern cannot match it.
@@ -126,6 +129,8 @@ func integrationRegistryEntries(builtins []integrationRunner) ([]integrationRunn
 	if data == nil {
 		return nil, nil
 	}
+	// Windows editors and PowerShell save UTF-8 with a byte order mark, which JSON does not allow.
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var entries []integrationRunner
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -200,6 +205,8 @@ func integrationRegistryReadError(err error) error {
 		"Instructions must not be group/world-writable":                                 "runners.json must not be group/world-writable (try chmod 600)",
 		"Instructions exceed the 1 MiB safety limit":                                    "runners.json exceeds the 1 MiB limit",
 		"Instructions changed during inspection; retry after the other editor finishes": "runners.json changed during inspection; retry after the other editor finishes",
+		integrationReparseMessage:                                                       "runners.json cannot be read: it, or a directory on the path to it, is a symbolic link, junction or other reparse point; the registry must live in real directories",
+		integrationNotTextMessage:                                                       "runners.json must be UTF-8 text, not UTF-16 or binary; save it as UTF-8 and try again",
 		"Instructions have a non-owned or non-directory parent":                         "the runners.json directory path has a non-owned or non-directory parent",
 		"Instructions have a group/world-writable parent":                               "the runners.json directory path has a group/world-writable parent",
 		"Instructions directory must be owned by you and not group/world-writable":      "the runners.json directory must be owned by you and not group/world-writable",
