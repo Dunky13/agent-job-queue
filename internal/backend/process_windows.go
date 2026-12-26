@@ -5,6 +5,7 @@ package backend
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -110,6 +111,9 @@ type workerGroup struct {
 	// suspension is the threads this daemon paused, held so a resume starts exactly those. A restarted daemon has none and
 	// resumes by bringing every suspend count in the Job Object to zero.
 	suspension *winproc.Suspension
+	// resumed is the threads an earlier, failed resume already took the pause's count from, so the retry does not take a
+	// second count from them.
+	resumed map[uint32]bool
 }
 
 var heldGroups = struct {
@@ -542,20 +546,34 @@ func pauseGroup(group *workerGroup) error {
 	return nil
 }
 
-// resumeGroup starts what pauseGroup stopped: exactly the threads it suspended while this daemon holds them, else every
-// suspended thread of the Job Object (after a daemon restart). A failure leaves the rest suspended and the row Paused,
-// so the operator can resume again, and that resume finds nothing held and finishes the job.
+// resumeGroup starts what pauseGroup stopped: exactly the threads it suspended while this daemon holds them, else (after a
+// daemon restart) one ResumeThread for each thread of the Job Object, which takes back the pause's own count and leaves any
+// other suspension (a runtime's, a debugger's) where it is. A failure leaves the rest suspended and the row Paused, so the
+// operator can resume again; the retry skips the threads this one already took the pause's count from, so it never takes a
+// second count from them.
 func resumeGroup(group *workerGroup) error {
 	heldGroups.Lock()
 	held := group.suspension
 	group.suspension = nil
+	done := maps.Clone(group.resumed)
 	heldGroups.Unlock()
 	var err error
 	if held != nil {
-		err = held.Resume()
+		if err = held.Resume(); err != nil {
+			done = held.Resumed()
+		}
 	} else {
-		_, err = group.job.ResumeAll()
+		if done == nil {
+			done = map[uint32]bool{}
+		}
+		_, err = group.job.ResumeAll(done)
 	}
+	heldGroups.Lock()
+	group.resumed = nil
+	if err != nil {
+		group.resumed = done
+	}
+	heldGroups.Unlock()
 	if err != nil {
 		return fmt.Errorf("The job was not fully resumed: %v; resume it again to start the rest", err)
 	}

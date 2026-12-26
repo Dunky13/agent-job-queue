@@ -758,12 +758,18 @@ func startFixtureWorker(t *testing.T) (pid int, stop func()) {
 // line, and returns the PID, the rest of the line's fields and a way to end it by closing its stdin.
 func startFixtureProcess(t *testing.T, args ...string) (pid int, rest []string, stop func()) {
 	t.Helper()
+	return startFixtureProcessIn(t, nil, args...)
+}
+
+// startFixtureProcessIn is startFixtureProcess with the environment the fixture runs in; nil is this process's own.
+func startFixtureProcessIn(t *testing.T, environment []string, args ...string) (pid int, rest []string, stop func()) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	child := exec.Command(exe, args...)
-	child.Env = ownThreadsOnlyEnvironment()
+	child.Env = environment
 	stdin, err := child.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

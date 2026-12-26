@@ -179,12 +179,14 @@ func fixtureWorker() int {
 	return 0
 }
 
-// ownThreadsOnlyEnvironment is the environment the fixtures run in whose suspend counts a test reads. The Go runtime suspends its own
+// withoutAsyncPreemption is the environment for the fixtures whose suspend counts a test reads (the ticker, which passes it on to
+// its counter), and only those. The Go runtime suspends its own
 // threads (SuspendThread, then ResumeThread) to preempt a goroutine that has run too long, and a goroutine that was running
 // when a pause stopped it looks, once resumed, as if it had run for the whole pause: the runtime preempts it at once, so a
 // count read right after a resume can hold the runtime's own suspension. asyncpreemptoff makes the runtime preempt only
-// cooperatively, so the counts are the daemon's alone.
-func ownThreadsOnlyEnvironment() []string {
+// cooperatively, so the counts are the daemon's alone. Production does not set it: the runtime's suspension is real there, and
+// ResumeAll leaves it alone.
+func withoutAsyncPreemption() []string {
 	godebug := "asyncpreemptoff=1"
 	if existing := os.Getenv("GODEBUG"); existing != "" {
 		godebug = existing + "," + godebug

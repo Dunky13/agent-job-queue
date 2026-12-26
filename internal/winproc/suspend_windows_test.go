@@ -86,11 +86,24 @@ func jobOf(t *testing.T, mode, file string) *Job {
 	return job
 }
 
+// withoutAsyncPreemption is the environment for the processes whose suspend counts a test reads, and only those: they pass it
+// on to the counters they start. The Go runtime suspends its own threads to preempt a goroutine that has run too long, and a
+// goroutine that was running when a pause stopped it looks, once resumed, as if it had run for the whole pause, so a count
+// read right after a resume can hold the runtime's suspension. asyncpreemptoff leaves the counts the test's own. Production
+// does not set it: the runtime's suspension is real there, and ResumeAll leaves it alone.
+func withoutAsyncPreemption(environment []string) []string {
+	godebug := "asyncpreemptoff=1"
+	if existing := os.Getenv("GODEBUG"); existing != "" {
+		godebug = existing + "," + godebug
+	}
+	return append(environment, "GODEBUG="+godebug)
+}
+
 // addTo starts the mode as a process of the job.
 func addTo(t *testing.T, job *Job, mode, file string) {
 	t.Helper()
 	cmd := exec.Command(selfExe(t))
-	cmd.Env = environment(mode, counterEnv+"="+file)
+	cmd.Env = withoutAsyncPreemption(environment(mode, counterEnv+"="+file))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +121,9 @@ func addTo(t *testing.T, job *Job, mode, file string) {
 	}
 }
 
-// suspendCounts reports each thread of the processes by the suspend count it had: it suspends the thread once more to read
-// the count, then resumes it, so the thread ends as it began.
-func suspendCounts(t *testing.T, pids []int) []uint32 {
+// threadCounts reports each thread of the processes by the suspend count it had, which it does by suspending the thread once
+// more and resuming it, so the thread ends as it began. The key is the thread's id.
+func threadCounts(t *testing.T, pids []int) map[uint32]uint32 {
 	t.Helper()
 	wanted := map[uint32]bool{}
 	for _, pid := range pids {
@@ -121,7 +134,7 @@ func suspendCounts(t *testing.T, pids []int) []uint32 {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(snapshot)
-	counts := []uint32{}
+	counts := map[uint32]uint32{}
 	entry := windows.ThreadEntry32{Size: uint32(unsafe.Sizeof(windows.ThreadEntry32{}))}
 	for err = windows.Thread32First(snapshot, &entry); err == nil; err = windows.Thread32Next(snapshot, &entry) {
 		if !wanted[entry.OwnerProcessID] {
@@ -134,11 +147,42 @@ func suspendCounts(t *testing.T, pids []int) []uint32 {
 		previous, suspendErr := suspendThread(handle)
 		if suspendErr == nil {
 			_, _ = windows.ResumeThread(handle)
-			counts = append(counts, previous)
+			counts[entry.ThreadID] = previous
 		}
 		_ = windows.CloseHandle(handle)
 	}
 	return counts
+}
+
+func suspendCounts(t *testing.T, pids []int) []uint32 {
+	t.Helper()
+	counts := []uint32{}
+	for _, count := range threadCounts(t, pids) {
+		counts = append(counts, count)
+	}
+	return counts
+}
+
+// holdOutside suspends one thread of the process as something other than the pause would (a runtime preempting it, a
+// debugger), and resumes it when the test ends. It returns the thread's id.
+func holdOutside(t *testing.T, pid int) uint32 {
+	t.Helper()
+	var tid uint32
+	for id := range threadCounts(t, []int{pid}) {
+		tid = max(tid, id)
+	}
+	handle, err := windows.OpenThread(threadAccess, false, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = suspendThread(handle); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = windows.ResumeThread(handle)
+		_ = windows.CloseHandle(handle)
+	})
+	return tid
 }
 
 func requireAll(t *testing.T, counts []uint32, suspended bool, when string) {
@@ -177,7 +221,7 @@ func TestWindowsSuspendStopsEveryProcessOfTheJobAndResumeRestartsThem(t *testing
 	stopped := counted(t, file)
 	requireAll(t, suspendCounts(t, pids), true, "after Suspend")
 
-	resumed, err := job.ResumeAll()
+	resumed, err := job.ResumeAll(nil)
 	if err != nil || resumed == 0 {
 		t.Fatalf("resume: %d %v", resumed, err)
 	}
@@ -185,33 +229,44 @@ func TestWindowsSuspendStopsEveryProcessOfTheJobAndResumeRestartsThem(t *testing
 	until(t, "the counters to count again", func() bool { return counted(t, file) > stopped })
 
 	// Resuming again changes nothing, and neither error nor effect.
-	if again, err := job.ResumeAll(); err != nil || again != 0 {
+	if again, err := job.ResumeAll(nil); err != nil || again != 0 {
 		t.Fatalf("a second resume: %d %v", again, err)
 	}
 	requireAll(t, suspendCounts(t, pids), false, "after a second ResumeAll")
 }
 
-// A pause that is asked for twice still resumes with one resume: the counts go to zero, not to one.
-func TestWindowsResumeAllEndsEverySuspendCount(t *testing.T) {
+// ResumeAll takes back the pause's own count and no more: a thread that something else also holds suspended (a runtime in the
+// middle of preempting it, a debugger) stays suspended, and every other thread runs. Clearing the other holder's count too
+// would run a thread whose context that holder is about to rewrite.
+func TestWindowsResumeAllTakesBackOnlyThePausesCount(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "count")
 	job := jobOf(t, "counter", file)
 	until(t, "the counter to count", func() bool { return counted(t, file) > 0 })
-	for range 2 {
-		suspension, err := job.Suspend()
-		if err != nil {
-			t.Fatal(err)
-		}
-		suspension.Release()
-	}
 	pids, err := job.PIDs()
+	if err != nil || len(pids) != 1 {
+		t.Fatalf("the job's processes: %v %v", pids, err)
+	}
+	outside := holdOutside(t, pids[0])
+	suspension, err := job.Suspend()
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireAll(t, suspendCounts(t, pids), true, "after two Suspends")
-	if _, err = job.ResumeAll(); err != nil {
+	suspension.Release()
+	if got := threadCounts(t, pids)[outside]; got != 2 {
+		t.Fatalf("the thread has suspend count %d after the pause, want 2", got)
+	}
+	if _, err = job.ResumeAll(nil); err != nil {
 		t.Fatal(err)
 	}
-	requireAll(t, suspendCounts(t, pids), false, "after one ResumeAll")
+	for tid, count := range threadCounts(t, pids) {
+		want := uint32(0)
+		if tid == outside {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("thread %d has suspend count %d after ResumeAll, want %d (the outside suspension is thread %d)", tid, count, want, outside)
+		}
+	}
 }
 
 // A thread that refuses to suspend leaves nothing suspended: the threads already stopped are resumed, and the error says which.
@@ -258,9 +313,13 @@ func TestWindowsSuspendNeverSuspendsAThreadTwice(t *testing.T) {
 			started = true
 			addTo(t, job, "counter", file)
 		}
-		tid, _, _ := threadID.Call(uintptr(handle))
-		calls[tid]++
-		return real(handle)
+		previous, err := real(handle)
+		if err == nil {
+			// Only a suspension that took: a thread that refused is not held and may be tried again.
+			tid, _, _ := threadID.Call(uintptr(handle))
+			calls[tid]++
+		}
+		return previous, err
 	}
 	t.Cleanup(func() { suspendThread = real })
 	suspension, err := job.Suspend()
@@ -292,14 +351,11 @@ func TestWindowsSuspendNeverSuspendsAThreadTwice(t *testing.T) {
 func TestWindowsCountersDoNotSuspendTheirOwnThreads(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "count")
 	jobOf(t, "counter", file)
-	var said []byte
-	until(t, "the counter to say what it runs with", func() bool {
-		var err error
-		said, err = os.ReadFile(file + ".godebug")
-		return err == nil && len(said) > 0
-	})
-	if !strings.Contains(string(said), "asyncpreemptoff=1") {
-		t.Fatalf("the counter runs with GODEBUG=%q, so the Go runtime may suspend its threads and a count read after a resume can hold its suspension", said)
+	// The counter says what it runs with before it opens the count file, so once it has counted the answer is there.
+	until(t, "the counter to count", func() bool { return counted(t, file) > 0 })
+	said, err := os.ReadFile(file + ".godebug")
+	if err != nil || !strings.Contains(string(said), "asyncpreemptoff=1") {
+		t.Fatalf("the counter runs with GODEBUG=%q (%v), so the Go runtime may suspend its threads and a count read after a resume can hold its suspension", said, err)
 	}
 }
 
@@ -423,17 +479,24 @@ func TestWindowsResumeAllResumesWhatItCanReachAndNamesTheRest(t *testing.T) {
 		return real(pid)
 	}
 	t.Cleanup(func() { openMember = real })
-	resumed, err := job.ResumeAll()
+	done := map[uint32]bool{}
+	resumed, err := job.ResumeAll(done)
 	openMember = real
-	if err == nil || !strings.Contains(err.Error(), "process "+strconv.Itoa(unreadable)) || resumed == 0 {
-		t.Fatalf("resumed %d with %v", resumed, err)
+	if err == nil || !strings.Contains(err.Error(), "process "+strconv.Itoa(unreadable)) || resumed == 0 || len(done) == 0 {
+		t.Fatalf("resumed %d (%d threads noted) with %v", resumed, len(done), err)
 	}
 	requireAll(t, suspendCounts(t, []int{pids[1]}), false, "the reachable process")
 	requireAll(t, suspendCounts(t, []int{unreadable}), true, "the unreachable process")
-	if _, err = job.ResumeAll(); err != nil {
+	// Someone else now holds a thread of the process that is already resumed. The repeat, given what the first call did,
+	// takes nothing more from it: a second count would be the other holder's.
+	outside := holdOutside(t, pids[1])
+	if _, err = job.ResumeAll(done); err != nil {
 		t.Fatal(err)
 	}
-	requireAll(t, suspendCounts(t, pids), false, "after a resume that reaches both")
+	requireAll(t, suspendCounts(t, []int{unreadable}), false, "the process the repeat reached")
+	if got := threadCounts(t, []int{pids[1]})[outside]; got != 1 {
+		t.Fatalf("the repeat took a count from a thread it had already resumed: its count is %d, want 1", got)
+	}
 }
 
 // A thread that answers access denied while it is still ending is waited for, not failed. The test states what an ending

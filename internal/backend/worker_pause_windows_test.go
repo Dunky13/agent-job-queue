@@ -50,7 +50,7 @@ func startTicker(t *testing.T, escape bool) tickerJob {
 		args = append(args, "escape")
 	}
 	var rest []string
-	job.pid, rest, _ = startFixtureProcess(t, args...)
+	job.pid, rest, _ = startFixtureProcessIn(t, withoutAsyncPreemption(), args...)
 	if len(rest) == 0 {
 		t.Fatalf("the ticker reported no counter")
 	}
@@ -133,23 +133,13 @@ func requireThreads(t *testing.T, suspended bool, when string, pids ...int) {
 }
 
 // The fixtures whose suspend counts the tests read run with the runtime's own thread suspension off, in the worker and in the
-// counter it started: see ownThreadsOnlyEnvironment.
+// counter it started: see withoutAsyncPreemption.
 func TestWindowsFixturesDoNotSuspendTheirOwnThreads(t *testing.T) {
+	// startTicker returns once the counter has counted, and the counter says what it runs with before it opens the count file.
 	job := startTicker(t, false)
-	var said []byte
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var err error
-		if said, err = os.ReadFile(job.file + ".godebug"); err == nil && len(said) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the counter did not say what it runs with: %v", err)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if !strings.Contains(string(said), "asyncpreemptoff=1") {
-		t.Fatalf("the counter runs with GODEBUG=%q, so the Go runtime may suspend its threads and a suspend count read after a resume can hold its suspension", said)
+	said, err := os.ReadFile(job.file + ".godebug")
+	if err != nil || !strings.Contains(string(said), "asyncpreemptoff=1") {
+		t.Fatalf("the counter runs with GODEBUG=%q (%v), so the Go runtime may suspend its threads and a suspend count read after a resume can hold its suspension", said, err)
 	}
 }
 
@@ -411,6 +401,50 @@ func TestWindowsResumeIsUndoneWhenTheRowCannotBeWritten(t *testing.T) {
 	}
 	if got := threadCounts(t, job.counter)[other]; got != 1 {
 		t.Fatalf("the resume after the undone one started a thread it had not stopped: suspend count %d, want 1", got)
+	}
+}
+
+// After a daemon restart the resume takes back the pause's own count and no more: a thread that something else holds
+// suspended (a runtime in the middle of preempting it, a debugger) stays suspended, and every other thread runs.
+func TestWindowsResumeAfterADaemonRestartLeavesAnOutsideSuspension(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	var outside uint32
+	for tid := range threadCounts(t, job.counter) {
+		outside = max(outside, tid)
+	}
+	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previous, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread").Call(uintptr(handle)); uint32(previous) == ^uint32(0) {
+		t.Fatal("cannot suspend the thread the test holds")
+	}
+	t.Cleanup(func() {
+		_, _ = windows.ResumeThread(handle)
+		_ = windows.CloseHandle(handle)
+	})
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	heldGroups.Lock()
+	group := heldGroups.byPID[job.pid]
+	group.suspension.Release() // what a restart loses: the handles, not the paused threads
+	group.suspension = nil
+	heldGroups.Unlock()
+
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	for tid, count := range threadCounts(t, job.pid, job.counter) {
+		want := uint32(0)
+		if tid == outside {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("thread %d has suspend count %d after the resume, want %d (the outside suspension is thread %d)", tid, count, want, outside)
+		}
 	}
 }
 

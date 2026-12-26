@@ -86,7 +86,12 @@ type Suspension struct {
 	seen     map[uint32]bool
 	patience *patience
 	deadline time.Time
+	resumed  map[uint32]bool
 }
+
+// Resumed is the ids of the threads Resume took the pause's count from, for a caller that has to finish the job with
+// Job.ResumeAll after a Resume that failed part way.
+func (s *Suspension) Resumed() map[uint32]bool { return s.resumed }
 
 // Threads is how many threads the suspension holds.
 func (s *Suspension) Threads() int { return len(s.threads) }
@@ -105,9 +110,12 @@ func (s *Suspension) Resume() error {
 	var failed []string
 	// Its own wait, so a pause resumed much later is not short of the time its Suspend used.
 	wait := newPatience()
+	s.resumed = map[uint32]bool{}
 	for _, thread := range s.threads {
 		if _, err := windows.ResumeThread(thread.handle); err != nil && !wait.threadGone(thread.handle, err) {
 			failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", thread.tid, thread.pid, err))
+		} else {
+			s.resumed[thread.tid] = true
 		}
 		_ = windows.CloseHandle(thread.handle)
 	}
@@ -281,37 +289,38 @@ func (j *Job) Suspend() (*Suspension, error) {
 	return s, nil
 }
 
-// ResumeAll starts every suspended thread of every process in the job and returns how many it started. It brings each
-// suspend count to zero, so it is safe to repeat; it is for a pause whose Suspension was lost (the daemon restarted),
-// because it also starts a thread that something else suspended. It resumes everything it can reach and names what it
-// could not: a process or thread it cannot open, or one that refuses.
-func (j *Job) ResumeAll() (int, error) {
+// ResumeAll undoes a pause whose Suspension was lost (the daemon restarted): one ResumeThread per thread of every process in
+// the job, which takes back the pause's own count and no more, so a suspension that someone else holds on a thread stays
+// (a runtime between its SuspendThread and its ResumeThread, a debugger, a process its parent created suspended). It relies
+// on the pause having suspended each thread once and on a second pause being refused. It returns how many threads it
+// started, and resumes everything it can reach and names what it could not: a process or thread it cannot open, or one
+// that refuses. done holds the ids of threads an earlier call already took the pause's count from and is added to: pass the
+// same map when repeating after a failure, so a thread that is already resumed is not resumed again and does not lose a
+// suspension someone else holds. The ids are the caller's to keep for as long as the pause is being undone.
+func (j *Job) ResumeAll(done map[uint32]bool) (int, error) {
 	pinned, unreadable, err := j.members()
 	if err != nil {
 		return 0, err
 	}
 	defer closeAll(pinned)
+	if done == nil {
+		done = map[uint32]bool{}
+	}
 	resumed := 0
 	failed := unreadable
 	wait := newPatience()
-	failures, err := eachThread(pinned, nil, func(handle windows.Handle, pid, tid uint32) error {
+	failures, err := eachThread(pinned, done, func(handle windows.Handle, pid, tid uint32) error {
 		defer windows.CloseHandle(handle)
-		started := false
-		// A count above one needs more than one call; the cap is MAXIMUM_SUSPEND_COUNT.
-		for range 128 {
-			previous, err := windows.ResumeThread(handle)
-			if err != nil {
-				if !wait.threadGone(handle, err) {
-					failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", tid, pid, err))
-				}
-				break
+		previous, err := windows.ResumeThread(handle)
+		if err != nil {
+			if !wait.threadGone(handle, err) {
+				failed = append(failed, fmt.Sprintf("thread %d of process %d (%v)", tid, pid, err))
 			}
-			started = started || previous > 0
-			if previous <= 1 {
-				break
-			}
+			return nil
 		}
-		if started {
+		done[tid] = true
+		// A count of 1 was the pause's alone; more means someone else holds the thread too, and it is still suspended.
+		if previous == 1 {
 			resumed++
 		}
 		return nil

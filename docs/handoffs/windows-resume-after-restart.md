@@ -25,28 +25,30 @@ This is an inference from the failure and the runtime source. It was not reprodu
 ### Candidates ruled out in the code
 
 - **The pause suspends a thread more than once.** A pass skips the threads the `Suspension` already holds, by thread id (`s.seen`), and the thread handle it holds keeps the id from being reused. A thread that refused or had ended is never recorded, so it is never counted twice. `TestWindowsSuspendNeverSuspendsAThreadTwice` now counts `SuspendThread` calls per thread over a pause that runs several passes (a process joins during the first) and requires one call per thread; it also requires one `Resume` to leave no count.
-- **`ResumeAll` leaves a count of 1 behind.** It calls `ResumeThread` until the previous count is 1 or less, up to 128 times, which brings any count to zero. `TestWindowsResumeAllEndsEverySuspendCount` already pauses twice and needs one `ResumeAll`; `TestWindowsResumeAllResumesWhatItCanReachAndNamesTheRest` covers a resume that cannot reach a process.
+- **`ResumeAll` leaves a count of 1 behind.** It is one `ResumeThread` per thread (below), so it leaves the pause's count at 0 for a thread the pause suspended once, which `TestWindowsSuspendNeverSuspendsAThreadTwice` shows it does. `TestWindowsResumeAllResumesWhatItCanReachAndNamesTheRest` covers a resume that cannot reach a process.
 - **A thread created between the snapshot and the resume.** The job is fully suspended when `ResumeAll` takes its snapshot, so nothing is being created; and a thread the pause missed would read 0, not 1.
-- **The return value of `ResumeThread` is not looped on.** It is (`previous > 1` continues).
+- **The return value of `ResumeThread` is not looped on.** It was, before the follow-up below; it no longer is, on purpose.
 
 ## The fix
 
-The fixtures that tests read suspend counts of now run with `GODEBUG=asyncpreemptoff=1` (`ownThreadsOnlyEnvironment` in the backend tests, `environment` in the `winproc` tests). The runtime then preempts cooperatively only, never with `SuspendThread`, so every count a test reads is the daemon's or the test's own. The setting reaches the counter grandchild through the worker's environment.
+The fixtures that tests read suspend counts of now run with `GODEBUG=asyncpreemptoff=1` (`withoutAsyncPreemption`, in the backend and the `winproc` tests). The runtime then preempts cooperatively only, never with `SuspendThread`, so every count a test reads is the daemon's or the test's own. The setting reaches the counter grandchild through the worker's environment.
 
 Two tests guard it, so it cannot be dropped quietly: `TestWindowsFixturesDoNotSuspendTheirOwnThreads` (backend) and `TestWindowsCountersDoNotSuspendTheirOwnThreads` (`winproc`) have the counter write the `GODEBUG` it runs with and require `asyncpreemptoff=1`. They fail without the environment setting.
 
-No sleeps, retries or timeouts were added or lengthened.
+No sleeps, retries or timeouts were added or lengthened. The guard tests do not poll: the counter says what it runs with before it opens its count file, and each test reads the answer once after the counter has counted (the wait the other tests already make).
 
-## The semantics, as decided
+The setting is scoped to the fixtures whose counts are read: the ticker and its counter in the backend tests (`startFixtureProcessIn`, used by `startTicker`), and the counter processes in the `winproc` tests (`addTo`, whose spawner passes it to its counters). The other fixtures (ctrl-break delivery, supervision, the daemon) run with the production runtime. Production never sets it.
 
-- After a daemon restart the daemon owns every suspension in the Job Object it verified, so `ResumeAll` drives each thread to zero (a loop on the previous count, bounded at 128). Unchanged.
-- The pause never suspends a thread twice (tracked by thread id across rescans). Unchanged, now tested.
-- The exact resume, with the held `Suspension`, has no double count: one `ResumeThread` per `SuspendThread` it made, in `Suspension.Resume`. It is covered by the new `Resume` check above and by `TestWindowsResumeStartsOnlyWhatThePauseStopped`.
-- Fail-closed Job Object verification and pinned process handles are untouched.
+## The semantics, as decided in review
 
-## Known limit this exposed
+The first version of this change accepted that `ResumeAll` (the resume after a daemon restart) drives every thread's count to zero. The review found that this is a product risk, not a test detail, so it is changed here.
 
-A real worker is a Go process too (`agent-heavy execute-attempt`), and the same preemption can be in flight when a pause freezes it: its thread is between `SuspendThread` and `ResumeThread` with a count of 1, and the pause makes it 2. An exact resume is right (it takes the pause's one, and the runtime's own `ResumeThread` takes the other). A `ResumeAll` after a daemon restart takes both, so the runtime then calls `SetThreadContext` on a thread that is running again. The window is the time between two calls in the runtime, the pause has to land in it, and only the restart path is affected, so it is left as it is; it is why the exact path is preferred and why `ResumeAll` is described as the fallback.
+- **`ResumeAll` calls `ResumeThread` once per thread**, which takes back the pause's own count and no more; a thread that someone else also holds suspended stays suspended. It counts a thread as started when the previous count was 1.
+- **Why.** The Go runtime preempts a thread with `SuspendThread`, `GetThreadContext`, `SetThreadContext`, `ResumeThread`, and the .NET runtime stops threads for a collection the same way. A pause can freeze that sequence midway, which leaves the target at count 2 (the pause's and the runtime's). Clearing it to 0 can run the target before the runtime's own thread continues, and that thread then writes a stale instruction and stack pointer into a thread that is running: a crash or silent corruption in `agent-heavy execute-attempt` or in any Go or .NET program in the job. This also removes the earlier accepted limit that a resume "starts a thread something else suspended", a process its parent created suspended included.
+- **What it relies on, both tested:** the pause suspends each thread once (`TestWindowsSuspendNeverSuspendsAThreadTwice`), and a second pause is refused (`TestWindowsPauseAndResumeAreRefusedOutOfOrder`). The job is fully suspended when `ResumeAll` takes its snapshot, so no thread is created after it.
+- **Tests:** `TestWindowsResumeAllTakesBackOnlyThePausesCount` (a thread held by someone else survives it at count 1, every other thread reads 0; it replaces the test that paused twice and needed one resume, which encoded the old behaviour) and, through the daemon, `TestWindowsResumeAfterADaemonRestartLeavesAnOutsideSuspension`.
+- **The tradeoff that remains, and how it is bounded.** Repeating `ResumeAll` after a partial failure would take a second count from a thread the first call already resumed, which loses an outside suspension if one is held on it by then. The daemon prevents that: it keeps the ids of the threads a resume has already taken the pause's count from (`group.resumed`, from `ResumeAll`'s `done` map or from the failed exact resume's `Suspension.Resumed`) and a retry skips them (`TestWindowsResumeAllResumesWhatItCanReachAndNamesTheRest`). The ids are kept in the daemon's memory, so a daemon that restarts between a failed resume and its retry loses them; that is the edge left, and persisting the ids in the row's held state would close it, at the cost of more code than a double restart in the middle of a failed resume justifies. A thread id that was reused by a new thread is skipped on the retry, which is harmless: that thread has no pause count to take. A thread that someone else suspends after the pause and before the resume is indistinguishable from the pause's count and loses one.
+- The pause never suspends a thread twice (tracked by thread id across rescans), fail-closed Job Object verification and the pinned handles are unchanged, and the exact resume with the held `Suspension` is one `ResumeThread` per `SuspendThread`.
 
 ## Not verified
 
