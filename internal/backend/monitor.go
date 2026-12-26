@@ -8,6 +8,7 @@ import (
 	"math"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
@@ -43,6 +44,7 @@ type ResourceSampler struct {
 	hostTime         *clockPair
 	groups           map[int]*resourceGroup
 	hostAt           clockPair
+	mu               sync.Mutex // guards the lazily made backend
 }
 
 // HostClock is the steady and wall time of the last successful Host sample.
@@ -67,6 +69,9 @@ func NewResourceSampler(path string, backend ResourceBackend) *ResourceSampler {
 }
 func resourceNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 func (s *ResourceSampler) reader() (ResourceBackend, error) {
+	// Host and Group run on different goroutines when the controller samples the host on its own schedule.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.backend == nil {
 		b, e := newPlatformResourceBackend(s.diskPath)
 		if e != nil {

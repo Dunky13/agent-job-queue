@@ -307,32 +307,93 @@ func LeaseCapacity(g *Gate) (int, error) {
 // the daemon, which is not done while holding the lease lock.
 var errPermitNeedsSnapshot = errors.New("The scheduling permit needs the queue snapshot")
 
+// leaseGenerationPath is a counter the controller bumps, with the lease lock
+// held, each time it asks the daemon to start work. It lets a worker that read
+// the queue outside the lock know that the queue may have changed since.
+func leaseGenerationPath(g *Gate) string { return filepath.Join(g.State, "lease-generation.json") }
+
+func leaseGeneration(g *Gate) (int, error) {
+	value, e := ReadPrivate(leaseGenerationPath(g))
+	if os.IsNotExist(e) {
+		return 0, nil
+	}
+	if e != nil {
+		return 0, e
+	}
+	n, ok := integer(value["generation"])
+	if !ok || n < 0 {
+		return 0, errors.New("Invalid lease generation")
+	}
+	return n, nil
+}
+
+// bumpLeaseGeneration is called with the lease lock held.
+func bumpLeaseGeneration(g *Gate) error {
+	n, e := leaseGeneration(g)
+	if e != nil {
+		return e
+	}
+	return WritePrivate(leaseGenerationPath(g), Object{"generation": n + 1})
+}
+
+// acquireLeaseAttempts bounds the reads of the queue one call may make.
+const acquireLeaseAttempts = 3
+
 // AcquireLease takes a slot member. Every worker waiting for a slot calls it
 // twice a second, and the controller needs the same lock to sample and admit, so
 // the lock is never held across a daemon request: when the permit needs the
 // queue, the lock is released, the snapshot read, and the whole check run again
-// under the lock. The slot members are only ever changed under that lock, so the
-// count of them the permit uses is exact; the snapshot is as old as a daemon
-// round trip, as the daemon's own state always is by the time it is read.
+// under the lock. The slot members change only under that lock, so the count the
+// permit uses is exact. What the controller starts while it holds the lock
+// (held leases count against the limit from the snapshot) is covered by the
+// lease generation: the snapshot is only used when the generation, read under
+// the lock before the read and again under it after, is the same, which means
+// no start was made in between and the snapshot includes every one before. The
+// snapshot is otherwise as old as a daemon round trip, like the rest of the
+// daemon's state (the limit, pauses, submissions) always was, for these do not
+// take the lock. After acquireLeaseAttempts reads a worker is not admitted this
+// time and asks again.
 func AcquireLease(g *Gate, marker Object, capacity int) (bool, error) {
 	var queue Object
-	for {
-		acquired, err := acquireLease(g, marker, capacity, queue)
+	generation := -1
+	for attempt := 0; attempt < acquireLeaseAttempts; attempt++ {
+		acquired, seen, err := acquireLease(g, marker, capacity, queue, generation)
 		if !errors.Is(err, errPermitNeedsSnapshot) {
 			return acquired, err
 		}
+		generation = seen
 		if queue, err = g.ActiveSnapshot(); err != nil {
 			return false, err
 		}
 	}
+	return false, nil
 }
 
-func acquireLease(g *Gate, marker Object, capacity int, queue Object) (bool, error) {
+// acquireLease is one pass under the lease lock. queue was read when the lease
+// generation was generation (-1: not read); a pass that finds another generation
+// asks for a new read and reports the generation it saw.
+func acquireLease(g *Gate, marker Object, capacity int, queue Object, generation int) (bool, int, error) {
 	unlock, err := LockPrivate(g, "")
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer unlock()
+	seen, err := leaseGeneration(g)
+	if err != nil {
+		return false, 0, err
+	}
+	if queue != nil && seen != generation {
+		return false, seen, errPermitNeedsSnapshot
+	}
+	acquired, err := acquireLeaseLocked(g, marker, capacity, queue)
+	if errors.Is(err, errPermitNeedsSnapshot) {
+		return false, seen, err
+	}
+	return acquired, seen, err
+}
+
+func acquireLeaseLocked(g *Gate, marker Object, capacity int, queue Object) (bool, error) {
+	var err error
 	var manifest Object
 	members := []int{}
 	if _, err = os.Lstat(g.Slot); err == nil {

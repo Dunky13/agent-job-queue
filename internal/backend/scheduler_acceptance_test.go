@@ -108,6 +108,15 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 		releaseBrake(t, controller)
 	}
 	run := &acceptanceController{backend: backend, controller: controller, stop: make(chan struct{}), done: make(chan struct{})}
+	// The host is sampled on its own schedule, as the running controller does.
+	samplerContext, stopSampler := context.WithCancel(context.Background())
+	sampled := make(chan struct{})
+	go func() { defer close(sampled); controller.RunHostSampler(samplerContext, interval) }()
+	brakeEngaged := func() (bool, string) {
+		controller.hostMu.Lock()
+		defer controller.hostMu.Unlock()
+		return controller.brake.engaged, controller.brake.reason
+	}
 	go func() {
 		defer close(run.done)
 		ticker := time.NewTicker(interval)
@@ -117,12 +126,13 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 			case <-run.stop:
 				return
 			case <-ticker.C:
-				released, began := !controller.brake.engaged, time.Now()
+				engagedBefore, _ := brakeEngaged()
+				released, began := !engagedBefore, time.Now()
 				_, e := controller.Tick()
 				took := time.Since(began)
 				if e != nil {
 					run.mu.Lock()
-					run.failure = fmt.Errorf("%w (after a tick of %s, longest before %s)", e, took.Round(time.Millisecond), run.longest.Round(time.Millisecond))
+					run.failure = fmt.Errorf("%w (after a tick of %s, longest before %s; where it went: %s)", e, took.Round(time.Millisecond), run.longest.Round(time.Millisecond), controller.TickSegments())
 					run.mu.Unlock()
 					_ = controller.CensorRuns()
 					return
@@ -139,10 +149,10 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 				run.running = append(run.running, count)
 				run.longest = max(run.longest, took)
 				if took > interval {
-					run.slow = append(run.slow, fmt.Sprintf("tick %d began %s took %s, %d running", len(run.running), began.UTC().Format("15:04:05.000"), took.Round(time.Millisecond), count))
+					run.slow = append(run.slow, fmt.Sprintf("tick %d began %s took %s, %d running: %s", len(run.running), began.UTC().Format("15:04:05.000"), took.Round(time.Millisecond), count, controller.TickSegments()))
 				}
-				if released && controller.brake.engaged {
-					run.reengaged = append(run.reengaged, fmt.Sprintf("tick at %s took %s after a %s gap since the previous tick began: brake reason %q", began.UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(run.lastTick).Round(time.Millisecond), controller.brake.reason))
+				if engagedNow, reason := brakeEngaged(); released && engagedNow {
+					run.reengaged = append(run.reengaged, fmt.Sprintf("tick at %s took %s after a %s gap since the previous tick began: brake reason %q", began.UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(run.lastTick).Round(time.Millisecond), reason))
 				}
 				run.lastTick = began
 				run.mu.Unlock()
@@ -151,6 +161,8 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 	}()
 	t.Cleanup(func() {
 		run.close()
+		stopSampler()
+		<-sampled
 		run.mu.Lock()
 		defer run.mu.Unlock()
 		for i, why := range run.slow {
