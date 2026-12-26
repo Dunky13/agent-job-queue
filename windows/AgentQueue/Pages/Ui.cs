@@ -76,6 +76,7 @@ internal static class Ui
         var button = Named(new Button { Content = AgentQueue.Core.Shell.CommandWords.Refresh }, name);
         Commands.Bind(button, AgentQueue.Core.Shell.AppCommands.Refresh);
         ToolTipService.SetToolTip(button, AgentQueue.Core.Shell.AppCommands.Refresh.Tip);
+        AutomationProperties.SetAcceleratorKey(button, AgentQueue.Core.Shell.AppCommands.Refresh.Shortcuts[0].AcceleratorKey);
         button.Click += (_, _) => Commands.Record(AgentQueue.Core.Shell.AppCommands.Refresh);
         return button;
     }

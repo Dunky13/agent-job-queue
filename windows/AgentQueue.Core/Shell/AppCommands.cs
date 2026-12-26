@@ -19,6 +19,12 @@ public sealed record Shortcut(ShortcutKey Key, bool Control)
         _ => Key.ToString(),
     };
 
+    /// <summary>The key as UI Automation's AcceleratorKey property says it ("Control+R"): WinUI does not fill that property from the accelerator, so a button that has one says it.</summary>
+    public string AcceleratorKey => (Control ? "Control+" : "") + Key switch
+    {
+        ShortcutKey.Comma => ",",
+        _ => Key.ToString(),
+    };
 }
 
 public enum ShortcutKey { Comma, W, R, F5, Escape }
