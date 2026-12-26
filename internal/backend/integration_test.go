@@ -4,15 +4,19 @@ package backend
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 type integrationFixture struct{ home, codex, claude string }
@@ -671,5 +675,95 @@ func TestIntegrationRegistryCaseFoldedCollisionsAndMessages(t *testing.T) {
 	message, _ := rows[len(rows)-1]["error"].(string)
 	if !strings.Contains(message, "runners.json directory path has a group/world-writable parent") || strings.Contains(message, "Instructions") {
 		t.Fatalf("directory message: %q", message)
+	}
+}
+
+func TestIntegrationSnapshotNamesTheRegistry(t *testing.T) {
+	f := integrationTestFixture(t)
+	want := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	if got := IntegrationSnapshot()["registry"]; got != want {
+		t.Fatalf("registry = %v, want %s", got, want)
+	}
+	// The path is named whether or not the file exists, and a bad file does not hide it.
+	integrationTestWrite(t, want, []byte("{"))
+	if got := IntegrationSnapshot()["registry"]; got != want {
+		t.Fatalf("registry with a bad file = %v, want %s", got, want)
+	}
+}
+
+// integrationGolden writes or checks one status the Linux shell reads strictly. The paths in it are those of a fixed
+// account, never the machine's: the temporary home the scenario used is replaced before the comparison.
+func integrationGolden(t *testing.T, name, home string) {
+	t.Helper()
+	body, err := json.Marshal(IntegrationSnapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = bytes.ReplaceAll(body, []byte(home), []byte("/srv/queue-account"))
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, body, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	indented.WriteByte('\n')
+	path := filepath.Join("../../native/tests/fixtures", name)
+	if *updateStatusContract {
+		if err := os.WriteFile(path, indented.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, indented.Bytes()) {
+		t.Errorf("%s is stale (%v). Regenerate it on Linux with: go test -p 2 ./internal/backend -run '^TestIntegrationContractGolden$' -update", path, err)
+	}
+}
+
+// The instruction names the packaged command, which differs on macOS, so the golden is Linux's.
+func TestIntegrationContractGolden(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the Linux shell's contract: the instruction text names the packaged command")
+	}
+	f := integrationTestFixture(t)
+	t.Setenv("EXAMPLE_HARNESS_HOME", "")
+	os.Unsetenv("EXAMPLE_HARNESS_HOME")
+	registry := filepath.Join(f.home, ".config/agent-heavy/runners.json")
+	integrationTestWrite(t, registry, []byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME"}]`))
+	if err := IntegrationChange("codex", "install"); err != nil {
+		t.Fatal(err)
+	}
+	// An instruction file others can write is refused, in Go's words, on its row.
+	integrationTestWrite(t, f.claude, []byte("# mine\n"))
+	if err := os.Chmod(f.claude, 0666); err != nil {
+		t.Fatal(err)
+	}
+	integrationGolden(t, "agents-status-linux.json", f.home)
+
+	// A registry Go cannot load keeps the built-in rows and adds its error row.
+	integrationTestWrite(t, registry, []byte(`[{"id":"Bad Id","name":"Bad","instructionFile":"a.md"}]`))
+	integrationGolden(t, "agents-status-registry-error-linux.json", f.home)
+}
+
+// On Linux the registry lives in the configuration directory the paths record holds, which XDG_CONFIG_HOME sets when setup
+// writes it: Go names that file, and reads the harnesses listed in it, wherever it is.
+func TestIntegrationRegistryFollowsTheConfigurationDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("macOS has no paths record: its configuration directory is fixed")
+	}
+	f := integrationTestFixture(t)
+	config := filepath.Join(f.home, "elsewhere with 'quote")
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(f.home, ".local/state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(f.home, ".local/share"))
+	t.Setenv("EXAMPLE_HARNESS_HOME", "")
+	os.Unsetenv("EXAMPLE_HARNESS_HOME")
+	if _, err := paths.EnsureRecord(); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(config, "agent-heavy", "runners.json")
+	if got := IntegrationSnapshot()["registry"]; got != want || got == filepath.Join(f.home, ".config/agent-heavy/runners.json") {
+		t.Fatalf("registry = %v, want %s", got, want)
+	}
+	integrationTestWrite(t, want, []byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME"}]`))
+	if row := integrationTestRow(t, "gemini"); row["path"] != filepath.Join(f.home, ".gemini/GEMINI.md") || row["error"] != nil {
+		t.Fatalf("a harness listed in the moved registry: %v", row)
 	}
 }

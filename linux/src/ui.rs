@@ -6,6 +6,7 @@
 //! Refreshing is single-flight and updates rows in place by job id, so a read that lands while a
 //! row has focus never replaces the row, and a screen reader keeps its place.
 
+use crate::agents::{self, Agents};
 use crate::autostart::{self, LoginItem};
 use crate::client::{
     Client, ClientError, Headroom, QueueAction, parse_advice, parse_settings, parse_status,
@@ -19,7 +20,7 @@ use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::scheduling::{self, Pickers, Scheduling};
 use crate::style;
 use crate::system::copy::controls as controls_copy;
-use crate::system::{AdviceView, HostMeters, System};
+use crate::system::{AdviceView, HostMeters, System, announce};
 use crate::words::{self, Clock};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -56,6 +57,18 @@ impl Source {
         match self {
             Source::Live(client) => client.settings().map(Some),
             Source::Fixture(_, _, settings) => settings.as_deref().map(parse_settings).transpose(),
+        }
+    }
+
+    /// What Go says of each agent's instruction file: Go's, or the recording a capture was given.
+    pub fn read_agents(
+        &self,
+        recorded: Option<&[u8]>,
+    ) -> Result<Option<agents::Status>, ClientError> {
+        match (self, recorded) {
+            (_, Some(bytes)) => agents::parse(bytes).map(Some),
+            (Source::Live(client), None) => client.agents_status().map(Some),
+            (Source::Fixture(..), None) => Ok(None),
         }
     }
 
@@ -149,6 +162,9 @@ struct Empty {
 /// The command a new person runs through the queue, which the Running list offers to copy.
 const SNIPPET: &str = "agent-heavy run -- <command>";
 
+/// What the Copy button next to it says it did (Linux-only words: the Mac's component copies without a word).
+pub const COMMAND_COPIED: &str = "Command copied";
+
 pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
@@ -209,6 +225,15 @@ pub struct Shell {
     /// The value each headroom (memory, CPU) was last asked for and has not been sent yet.
     wanted: [Cell<Option<i64>>; 2],
     headroom_sent: RefCell<Vec<(Headroom, i64)>>,
+    /// Settings > Agents: what Go said of each agent's instruction file, and the change that is on its way.
+    agents: Rc<Agents>,
+    agents_state: RefCell<agents::State>,
+    /// A recorded answer a capture shows instead of asking Go.
+    agents_recording: RefCell<Option<Vec<u8>>>,
+    agents_reads: Cell<u32>,
+    toasts_shown: RefCell<Vec<String>>,
+    copy_announced: RefCell<Vec<String>>,
+    agents_sent: RefCell<Vec<(String, String)>>,
     /// Settings > General: the login item as the autostart entry says it is now.
     general: Rc<General>,
     login: RefCell<LoginItem>,
@@ -453,6 +478,24 @@ impl Shell {
                 }
             }
         }));
+        let agents = Agents::new(
+            Rc::new({
+                let me = me.clone();
+                move |runner: &str, enabled: bool| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.change_agent(runner, enabled);
+                    }
+                }
+            }),
+            Rc::new({
+                let me = me.clone();
+                move |text: String| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.copy(text, agents::copy::COPIED);
+                    }
+                }
+            }),
+        );
         actions_row.insert_child_after(&pickers.hint, Some(&drain_button));
         let fold = gtk::Button::builder()
             .css_classes(["link", "aq-link", "caption"])
@@ -604,10 +647,11 @@ impl Shell {
         stack.add_named(&system.page, Some(Page::System.title()));
         stack.add_named(&general.page, Some(Page::General.title()));
         stack.add_named(&scheduling.page, Some(Page::Scheduling.title()));
+        stack.add_named(&agents.page, Some(Page::Agents.title()));
         for page in Page::all().filter(|page| {
             !matches!(
                 page,
-                Page::Queue | Page::System | Page::General | Page::Scheduling
+                Page::Queue | Page::System | Page::General | Page::Scheduling | Page::Agents
             )
         }) {
             stack.add_named(&placeholder(page), Some(page.title()));
@@ -775,6 +819,13 @@ impl Shell {
             holding: Cell::new(false),
             wanted: [Cell::new(None), Cell::new(None)],
             headroom_sent: RefCell::default(),
+            agents,
+            agents_state: RefCell::default(),
+            agents_recording: RefCell::default(),
+            agents_reads: Cell::new(0),
+            toasts_shown: RefCell::default(),
+            copy_announced: RefCell::default(),
+            agents_sent: RefCell::default(),
             general,
             login: RefCell::new(source.login_item()),
             login_state: RefCell::default(),
@@ -980,6 +1031,7 @@ impl Shell {
                 let page = Page::all().find(|page| page.title() == shell.current_page());
                 match page {
                     Some(Page::General) => shell.read_login(),
+                    Some(Page::Agents) => shell.read_agents(),
                     Some(Page::Queue | Page::System | Page::Scheduling) => {
                         *shell.save_error.borrow_mut() = None;
                         shell.read_advice();
@@ -1061,6 +1113,7 @@ impl Shell {
                 self.read_settings();
             }
             Page::General => self.read_login(),
+            Page::Agents => self.read_agents(),
             _ => {}
         }
         self.content.set_title(page.title());
@@ -1077,6 +1130,7 @@ impl Shell {
     }
 
     pub fn toast(&self, text: &str) {
+        self.toasts_shown.borrow_mut().push(text.to_string());
         self.toasts.add_toast(adw::Toast::new(text));
     }
 
@@ -1778,6 +1832,17 @@ impl Shell {
         self.stack.set_visible(false);
     }
 
+    /// For the "before" capture of a page this window now builds: the page is swapped for the placeholder the scaffold showed in
+    /// its place, from the same builder, so the PR that replaces the placeholder can show both from one run.
+    #[doc(hidden)]
+    pub fn show_placeholder_for_debug(&self, page: Page) {
+        if let Some(built) = self.stack.child_by_name(page.title()) {
+            self.stack.remove(&built);
+        }
+        self.stack.add_named(&placeholder(page), Some(page.title()));
+        self.stack.set_visible_child_name(page.title());
+    }
+
     /// Whether the page behind the inspector can take focus now: false only while the inspector overlays it.
     #[doc(hidden)]
     pub fn page_can_focus(&self) -> bool {
@@ -2354,6 +2419,208 @@ impl Shell {
             error: error.as_deref(),
             error_event: self.login_events.get(),
         });
+    }
+
+    /// Reads what Go says of each agent's instruction file off the main thread, as the Mac's `refresh()` does: one operation at
+    /// a time, so a read that comes while a change is on its way is dropped (the change's own answer is the newer reading).
+    pub fn read_agents(self: &Rc<Self>) {
+        if self.agents_state.borrow().busy != agents::Busy::No {
+            return;
+        }
+        self.agents_state.borrow_mut().busy = agents::Busy::Reading;
+        self.agents_reads.set(self.agents_reads.get() + 1);
+        self.update_agents();
+        let (shell, source, recorded) = (
+            Rc::clone(self),
+            self.source.clone(),
+            self.agents_recording.borrow().clone(),
+        );
+        glib::spawn_future_local(async move {
+            let result =
+                gtk::gio::spawn_blocking(move || source.read_agents(recorded.as_deref())).await;
+            {
+                let mut state = shell.agents_state.borrow_mut();
+                match result {
+                    Ok(Ok(status)) => {
+                        if status.is_some() {
+                            state.status = status;
+                        }
+                        state.error = None;
+                        state.error_about = None;
+                    }
+                    failure => {
+                        state.error = Some(match failure {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => "The agent reader stopped unexpectedly.".into(),
+                        });
+                        state.error_about = None;
+                        state.error_event += 1;
+                    }
+                }
+                state.busy = agents::Busy::No;
+            }
+            shell.update_agents();
+        });
+    }
+
+    /// Installs or removes the queue's instructions for one agent, as the Mac's switch does when it is turned. A change is one
+    /// at a time, and Go's answer replaces what the page shows; a failure is told in Go's words and the files are read again,
+    /// because the change may have been made in part.
+    pub fn change_agent(self: &Rc<Self>, runner: &str, enable: bool) {
+        let shown = {
+            let state = self.agents_state.borrow();
+            let status = state.status.as_ref();
+            match &state.pending {
+                Some((id, on)) if id == runner => Some(*on),
+                _ => status
+                    .and_then(|s| s.runners.iter().find(|r| r.id == runner))
+                    .map(|r| r.configured),
+            }
+        };
+        if self.agents_state.borrow().busy != agents::Busy::No {
+            // Go is working on one: the switches are off, so a different position arriving now is a programmatic or
+            // assistive-technology activation. It is told, not dropped, and the switch goes back to what the page shows. A
+            // notification that carries the position the page already shows is not a new change: without ignoring it the page
+            // told "Updating…" twice for one refusal on libadwaita 1.5 and 1.7, in local runs (the source of the second notification is not
+            // pinned down; `live_changes` asserts the sentence is told exactly once).
+            if shown != Some(enable) {
+                self.agents.refuse_while_busy();
+                self.update_agents();
+            }
+            return;
+        }
+        let allowed = {
+            let state = self.agents_state.borrow();
+            state.status.as_ref().is_some_and(|s| {
+                s.runners
+                    .iter()
+                    .any(|r| r.id == runner && r.error.is_none())
+            })
+        };
+        if !allowed {
+            // The switch goes back to what is installed.
+            self.update_agents();
+            return;
+        }
+        let action = if enable { "install" } else { "remove" };
+        {
+            let mut state = self.agents_state.borrow_mut();
+            state.busy = agents::Busy::Changing;
+            state.pending = Some((runner.to_string(), enable));
+            state.notice = None;
+            state.error = None;
+            state.error_about = None;
+        }
+        self.agents_sent
+            .borrow_mut()
+            .push((action.to_string(), runner.to_string()));
+        self.update_agents();
+        let (shell, source, recorded, id) = (
+            Rc::clone(self),
+            self.source.clone(),
+            self.agents_recording.borrow().clone(),
+            runner.to_string(),
+        );
+        glib::spawn_future_local(async move {
+            let asked = id.clone();
+            let result = gtk::gio::spawn_blocking(move || match &source {
+                Source::Live(client) => client.agents_change(action, &asked),
+                Source::Fixture(..) => Err(ClientError::Unavailable(
+                    "A recorded status cannot change the queue.".into(),
+                )),
+            })
+            .await;
+            match result {
+                Ok(Ok(status)) => {
+                    let mut state = shell.agents_state.borrow_mut();
+                    state.status = Some(status);
+                    state.notice = Some(agents::copy::SAVED.to_string());
+                    state.notice_event += 1;
+                }
+                failure => {
+                    let why = match failure {
+                        Ok(Err(error)) => error.to_string(),
+                        _ => "The change stopped unexpectedly.".into(),
+                    };
+                    // A change before it may have been made: read the files again before offering a retry. The switches show
+                    // what is installed, not what failed to save.
+                    let source = shell.source.clone();
+                    let latest =
+                        gtk::gio::spawn_blocking(move || source.read_agents(recorded.as_deref()))
+                            .await;
+                    let mut state = shell.agents_state.borrow_mut();
+                    if let Ok(Ok(Some(latest))) = latest {
+                        state.status = Some(latest);
+                    }
+                    state.error = Some(words::fill(agents::copy::RETRY, &[why]));
+                    state.error_about = Some(id);
+                    state.error_event += 1;
+                }
+            }
+            {
+                let mut state = shell.agents_state.borrow_mut();
+                state.busy = agents::Busy::No;
+                state.pending = None;
+            }
+            shell.update_agents();
+        });
+    }
+
+    fn update_agents(&self) {
+        self.agents.update(&self.agents_state.borrow().view());
+    }
+
+    /// Puts text on the clipboard and says so with `done`, as the GNOME HIG asks for a copy that shows nothing itself: a toast,
+    /// and for a screen reader the sentence, unless libadwaita 1.6 or later, whose toast overlay announces each toast itself.
+    pub fn copy(self: &Rc<Self>, text: String, done: &str) {
+        self.desktop(Request::Copy(text));
+        self.toast(done);
+        if adw::minor_version() < 6 && self.window.is_mapped() {
+            announce(
+                &self.window,
+                done,
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
+            self.copy_announced.borrow_mut().push(done.to_string());
+        }
+    }
+
+    /// The sentences the toasts showed, for the tests.
+    #[doc(hidden)]
+    pub fn toasts_shown(&self) -> Vec<String> {
+        self.toasts_shown.borrow().clone()
+    }
+
+    /// What a copy announced itself (none where libadwaita's toast overlay does), for the tests.
+    #[doc(hidden)]
+    pub fn copy_announced(&self) -> Vec<String> {
+        self.copy_announced.borrow().clone()
+    }
+
+    /// Shows a recorded answer instead of asking Go (a capture, a test).
+    pub fn set_agents_recording(&self, bytes: Vec<u8>) {
+        *self.agents_recording.borrow_mut() = Some(bytes);
+    }
+
+    #[doc(hidden)]
+    pub fn agents_page(&self) -> &Rc<Agents> {
+        &self.agents
+    }
+
+    /// The changes asked for and sent, as (action, runner), for the tests.
+    #[doc(hidden)]
+    pub fn agents_sent(&self) -> Vec<(String, String)> {
+        self.agents_sent.borrow().clone()
+    }
+
+    #[doc(hidden)]
+    pub fn agents_reads(&self) -> u32 {
+        self.agents_reads.get()
+    }
+
+    #[doc(hidden)]
+    pub fn agents_in_flight(&self) -> bool {
+        self.agents_state.borrow().busy != agents::Busy::No
     }
 
     /// Another login item, for the tests: the file system a test made, or a recorded one.
@@ -3014,7 +3281,7 @@ fn build_empty(me: &Rc<RefCell<std::rc::Weak<Shell>>>) -> Empty {
     let me = me.clone();
     copy.connect_clicked(move |_| {
         if let Some(shell) = me.borrow().upgrade() {
-            shell.desktop(Request::Copy(SNIPPET.to_string()));
+            shell.copy(SNIPPET.to_string(), COMMAND_COPIED);
         }
     });
     let snippet = gtk::Box::builder()

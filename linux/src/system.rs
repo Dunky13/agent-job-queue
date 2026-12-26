@@ -155,6 +155,38 @@ pub fn keeps_error_message() -> bool {
     gtk::minor_version() >= 16
 }
 
+/// Whether there is no real accessible context behind this widget: none at all, or GTK's fallback (`GtkTestATContext`). GTK uses the fallback whenever no
+/// accessibility backend made a context, for example when there is no accessibility bus, and in the test harness. On every
+/// GTK release from 4.14 up to at least 4.24.2 that context has no `announce` function, so `gtk_accessible_announce` on a
+/// widget whose context is realized (a focused one) calls a null pointer and ends the app. Upstream gave `GtkATContext` a
+/// default on main only (no gtk-4-* branch has it, 4.24.2 included): GTK commit 209d46ff, "a11y: Give GtkATContext a default announce"
+/// (merge request !10839), verified on gitlab.gnome.org by the independent review.
+/// shortcut: detects the fallback by its type name, drop it when the oldest GTK the packages allow has that default.
+pub fn announce_is_skipped(on: &impl IsA<gtk::Widget>) -> bool {
+    use gtk::glib::translate::{ToGlibPtr, from_glib_full};
+    let accessible = on.as_ref().upcast_ref::<gtk::Accessible>();
+    // SAFETY: `gtk_accessible_get_at_context` returns a new reference to the context, or NULL when GTK makes none (`GTK_A11Y=none`),
+    // which `Option` takes; the wrapper `at_context()` would panic on NULL.
+    let context: Option<gtk::ATContext> = unsafe {
+        from_glib_full(gtk::ffi::gtk_accessible_get_at_context(
+            accessible.to_glib_none().0,
+        ))
+    };
+    context.is_none_or(|context| context.type_().name() == "GtkTestATContext")
+}
+
+/// The one way this app asks a screen reader to say something. Where GTK has no accessibility backend there is no screen
+/// reader to tell, so the call is left out (see `announce_is_skipped`); the visible text is shown either way.
+pub(crate) fn announce(
+    on: &impl IsA<gtk::Widget>,
+    text: &str,
+    priority: gtk::AccessibleAnnouncementPriority,
+) {
+    if !announce_is_skipped(on) {
+        on.as_ref().announce(text, priority);
+    }
+}
+
 /// A sentence in a tone with its icon and, optionally, a link under it that leads to where it can be acted on.
 pub(crate) struct Notice {
     pub(crate) root: gtk::Box,
@@ -164,9 +196,13 @@ pub(crate) struct Notice {
     /// offers no getter).
     about: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     announced: RefCell<Vec<String>>,
+    /// The priority of the last announcement, for the tests.
+    announced_priority: Cell<Option<gtk::AccessibleAnnouncementPriority>>,
     /// The event (a refusal, a failed read) last announced: a sentence is announced once per event, so two refusals in a row
     /// that read the same are both heard.
     announced_event: Cell<Option<u64>>,
+    /// How urgently a screen reader says it: a failure at once, good news when it is free.
+    priority: gtk::AccessibleAnnouncementPriority,
 }
 
 impl Notice {
@@ -203,8 +239,16 @@ impl Notice {
             link,
             about: RefCell::default(),
             announced: RefCell::default(),
+            announced_priority: Cell::new(None),
             announced_event: Cell::new(None),
+            priority: gtk::AccessibleAnnouncementPriority::High,
         }
+    }
+
+    /// Announces at this priority instead of the failure's.
+    pub(crate) fn announcing(mut self, priority: gtk::AccessibleAnnouncementPriority) -> Self {
+        self.priority = priority;
+        self
     }
 
     pub(crate) fn show(&self, text: Option<&str>) {
@@ -252,8 +296,9 @@ impl Notice {
     /// page that is not shown waits: the event stays unannounced, and the next update of the page, once it is shown, says it.
     fn announce(&self, on: &gtk::Widget, event: u64, text: &str) {
         if on.is_mapped() && self.announced_event.replace(Some(event)) != Some(event) {
-            on.announce(text, gtk::AccessibleAnnouncementPriority::High);
+            announce(on, text, self.priority);
             self.announced.borrow_mut().push(text.to_string());
+            self.announced_priority.set(Some(self.priority));
         }
     }
 
@@ -261,6 +306,12 @@ impl Notice {
     #[doc(hidden)]
     pub(crate) fn announced(&self) -> Vec<String> {
         self.announced.borrow().clone()
+    }
+
+    /// How urgently the last sentence was announced, for the tests.
+    #[doc(hidden)]
+    pub(crate) fn announced_priority(&self) -> Option<gtk::AccessibleAnnouncementPriority> {
+        self.announced_priority.get()
     }
 }
 

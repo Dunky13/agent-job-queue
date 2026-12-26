@@ -166,6 +166,19 @@
     "caption": "Agent Queue starts its queue, resource scheduler and phone access while it runs, so jobs wait until it opens.",
     "changeFailed": "Could not change the login item. {}"
   },
+  "agentsPage": {
+    "title": "Queue instructions",
+    "account": "For this macOS account",
+    "checking": "Checking instruction files…",
+    "updating": "Updating…",
+    "state": ["Installed", "Not installed"],
+    "pathUnavailable": "Instruction path unavailable",
+    "caption": "Turning an agent on adds a marked queue section to its instructions and backs up the file; existing instructions stay in place. Turning it off removes only that section. These are instructions, not enforcement: agents can still run commands directly. Start new sessions afterwards.",
+    "saved": "Instructions saved. Start a new agent session to load them.",
+    "retry": "{} Refresh status before retrying; some changes may have been saved.",
+    "other": ["Other harness", "Copy the queue instructions into the harness's shared instructions, or list it in ~/.config/agent-heavy/runners.json to manage it here.", "Queue instructions"],
+    "unexpected": "Agent integration returned an unexpected runner list."
+  },
   "commands": {
     "openWindow": "Open Agent Queue",
     "settings": "Settings…",
