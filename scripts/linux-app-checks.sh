@@ -59,7 +59,7 @@ cd "$root/internal/backend"
 xvfb dbus-run-session -- "$AGENT_QUEUE_TEST_BIN/backend.test" -test.v -test.timeout 5m \
   -test.run '^(TestLinuxAppExecutableIsTheCrateName|TestLinuxAppOwnsHolderRefusesAProcessOutsideThePackagedChain|TestLinuxAppOwnsHolderAcceptsTheRealChain|TestLinuxChainAcceptsTheRealApp|TestLinuxChainSurvivesAnUpgradeThatReplacedTheApp|TestKillingTheRealAppEndsEveryHelperWhileJobsKeepRunning)$'
 
-# Parity evidence (WP10): the Queue page and a job's detail, the System, Scheduling and General pages, light and dark, from the Mac's capture fixture shifted to
+# Parity evidence (WP10): the Queue page and a job's detail, the System, Scheduling, General and Agents pages, light and dark, from the Mac's capture fixture shifted to
 # now. The wide size (the inspector beside the page) is the layout the Mac shows; the narrow one is the Linux overlay.
 # Only when a destination is named; CI uploads the PNGs.
 if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
@@ -96,6 +96,16 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture scheduling-narrow 500x700 "$appearance" --fixture "$linux_status" --settings "$settings" --page Scheduling
     capture general-wide 1400x800 "$appearance" --fixture "$linux_status" --login on --page General
     capture general-narrow 500x700 "$appearance" --fixture "$linux_status" --login on --page General
+  done
+  # The Agents row group (WP10): Settings > Agents from Go's own answer for an account where Codex is installed, Claude Code's file
+  # is refused (others can write it) and a harness is listed in the registry; and the same page when the registry cannot be
+  # loaded (Go's error row). Both are recorded answers (`--agents`): the capture never touches the machine's instruction files.
+  agents=$root/native/tests/fixtures/agents-status-linux.json
+  agents_error=$root/native/tests/fixtures/agents-status-registry-error-linux.json
+  for appearance in light dark; do
+    capture agents-wide 1400x800 "$appearance" --fixture "$linux_status" --agents "$agents" --page Agents
+    capture agents-narrow 500x700 "$appearance" --fixture "$linux_status" --agents "$agents" --page Agents
+    capture agents-registry-error-wide 1400x800 "$appearance" --fixture "$linux_status" --agents "$agents_error" --page Agents
   done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,

@@ -6,6 +6,7 @@
 //! Refreshing is single-flight and updates rows in place by job id, so a read that lands while a
 //! row has focus never replaces the row, and a screen reader keeps its place.
 
+use crate::agents::{self, Agents};
 use crate::autostart::{self, LoginItem};
 use crate::client::{
     Client, ClientError, Headroom, QueueAction, parse_advice, parse_settings, parse_status,
@@ -56,6 +57,18 @@ impl Source {
         match self {
             Source::Live(client) => client.settings().map(Some),
             Source::Fixture(_, _, settings) => settings.as_deref().map(parse_settings).transpose(),
+        }
+    }
+
+    /// What Go says of each agent's instruction file: Go's, or the recording a capture was given.
+    pub fn read_agents(
+        &self,
+        recorded: Option<&[u8]>,
+    ) -> Result<Option<agents::Status>, ClientError> {
+        match (self, recorded) {
+            (_, Some(bytes)) => agents::parse(bytes).map(Some),
+            (Source::Live(client), None) => client.agents_status().map(Some),
+            (Source::Fixture(..), None) => Ok(None),
         }
     }
 
@@ -209,6 +222,13 @@ pub struct Shell {
     /// The value each headroom (memory, CPU) was last asked for and has not been sent yet.
     wanted: [Cell<Option<i64>>; 2],
     headroom_sent: RefCell<Vec<(Headroom, i64)>>,
+    /// Settings > Agents: what Go said of each agent's instruction file, and the change that is on its way.
+    agents: Rc<Agents>,
+    agents_state: RefCell<agents::State>,
+    /// A recorded answer a capture shows instead of asking Go.
+    agents_recording: RefCell<Option<Vec<u8>>>,
+    agents_reads: Cell<u32>,
+    agents_sent: RefCell<Vec<(String, String)>>,
     /// Settings > General: the login item as the autostart entry says it is now.
     general: Rc<General>,
     login: RefCell<LoginItem>,
@@ -455,6 +475,24 @@ impl Shell {
                 }
             }
         }));
+        let agents = Agents::new(
+            Rc::new({
+                let me = me.clone();
+                move |runner: &str, enabled: bool| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.change_agent(runner, enabled);
+                    }
+                }
+            }),
+            Rc::new({
+                let me = me.clone();
+                move |text: String| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.copy_instructions(text);
+                    }
+                }
+            }),
+        );
         actions_row.insert_child_after(&pickers.hint, Some(&drain_button));
         let fold = gtk::Button::builder()
             .css_classes(["link", "aq-link", "caption"])
@@ -606,10 +644,11 @@ impl Shell {
         stack.add_named(&system.page, Some(Page::System.title()));
         stack.add_named(&general.page, Some(Page::General.title()));
         stack.add_named(&scheduling.page, Some(Page::Scheduling.title()));
+        stack.add_named(&agents.page, Some(Page::Agents.title()));
         for page in Page::all().filter(|page| {
             !matches!(
                 page,
-                Page::Queue | Page::System | Page::General | Page::Scheduling
+                Page::Queue | Page::System | Page::General | Page::Scheduling | Page::Agents
             )
         }) {
             stack.add_named(&placeholder(page), Some(page.title()));
@@ -777,6 +816,11 @@ impl Shell {
             holding: Cell::new(false),
             wanted: [Cell::new(None), Cell::new(None)],
             headroom_sent: RefCell::default(),
+            agents,
+            agents_state: RefCell::default(),
+            agents_recording: RefCell::default(),
+            agents_reads: Cell::new(0),
+            agents_sent: RefCell::default(),
             general,
             login: RefCell::new(source.login_item()),
             login_state: RefCell::default(),
@@ -982,6 +1026,7 @@ impl Shell {
                 let page = Page::all().find(|page| page.title() == shell.current_page());
                 match page {
                     Some(Page::General) => shell.read_login(),
+                    Some(Page::Agents) => shell.read_agents(),
                     Some(Page::Queue | Page::System | Page::Scheduling) => {
                         *shell.save_error.borrow_mut() = None;
                         shell.read_advice();
@@ -1064,6 +1109,7 @@ impl Shell {
                 self.read_settings();
             }
             Page::General => self.read_login(),
+            Page::Agents => self.read_agents(),
             _ => {}
         }
         self.content.set_title(page.title());
@@ -2357,6 +2403,167 @@ impl Shell {
             error: error.as_deref(),
             error_event: self.login_events.get(),
         });
+    }
+
+    /// Reads what Go says of each agent's instruction file off the main thread, as the Mac's `refresh()` does: one operation at
+    /// a time, so a read that comes while a change is on its way is dropped (the change's own answer is the newer reading).
+    pub fn read_agents(self: &Rc<Self>) {
+        if self.agents_state.borrow().busy != agents::Busy::No {
+            return;
+        }
+        self.agents_state.borrow_mut().busy = agents::Busy::Reading;
+        self.agents_reads.set(self.agents_reads.get() + 1);
+        self.update_agents();
+        let (shell, source, recorded) = (
+            Rc::clone(self),
+            self.source.clone(),
+            self.agents_recording.borrow().clone(),
+        );
+        glib::spawn_future_local(async move {
+            let result =
+                gtk::gio::spawn_blocking(move || source.read_agents(recorded.as_deref())).await;
+            {
+                let mut state = shell.agents_state.borrow_mut();
+                match result {
+                    Ok(Ok(status)) => {
+                        if status.is_some() {
+                            state.status = status;
+                        }
+                        state.error = None;
+                        state.error_about = None;
+                    }
+                    failure => {
+                        state.error = Some(match failure {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => "The agent reader stopped unexpectedly.".into(),
+                        });
+                        state.error_about = None;
+                        state.error_event += 1;
+                    }
+                }
+                state.busy = agents::Busy::No;
+            }
+            shell.update_agents();
+        });
+    }
+
+    /// Installs or removes the queue's instructions for one agent, as the Mac's switch does when it is turned. A change is one
+    /// at a time, and Go's answer replaces what the page shows; a failure is told in Go's words and the files are read again,
+    /// because the change may have been made in part.
+    pub fn change_agent(self: &Rc<Self>, runner: &str, enable: bool) {
+        let allowed = {
+            let state = self.agents_state.borrow();
+            state.busy == agents::Busy::No
+                && state.status.as_ref().is_some_and(|s| {
+                    s.runners
+                        .iter()
+                        .any(|r| r.id == runner && r.error.is_none())
+                })
+        };
+        if !allowed {
+            // The switch goes back to what is installed.
+            self.update_agents();
+            return;
+        }
+        let action = if enable { "install" } else { "remove" };
+        {
+            let mut state = self.agents_state.borrow_mut();
+            state.busy = agents::Busy::Changing;
+            state.notice = None;
+            state.error = None;
+            state.error_about = None;
+        }
+        self.agents_sent
+            .borrow_mut()
+            .push((action.to_string(), runner.to_string()));
+        self.update_agents();
+        let (shell, source, recorded, id) = (
+            Rc::clone(self),
+            self.source.clone(),
+            self.agents_recording.borrow().clone(),
+            runner.to_string(),
+        );
+        glib::spawn_future_local(async move {
+            let asked = id.clone();
+            let result = gtk::gio::spawn_blocking(move || match &source {
+                Source::Live(client) => client.agents_change(action, &asked),
+                Source::Fixture(..) => Err(ClientError::Unavailable(
+                    "A recorded status cannot change the queue.".into(),
+                )),
+            })
+            .await;
+            match result {
+                Ok(Ok(status)) => {
+                    let mut state = shell.agents_state.borrow_mut();
+                    state.status = Some(status);
+                    state.notice = Some(agents::copy::SAVED.to_string());
+                    state.notice_event += 1;
+                }
+                failure => {
+                    let why = match failure {
+                        Ok(Err(error)) => error.to_string(),
+                        _ => "The change stopped unexpectedly.".into(),
+                    };
+                    // A change before it may have been made: read the files again before offering a retry. The switches show
+                    // what is installed, not what failed to save.
+                    let source = shell.source.clone();
+                    let latest =
+                        gtk::gio::spawn_blocking(move || source.read_agents(recorded.as_deref()))
+                            .await;
+                    let mut state = shell.agents_state.borrow_mut();
+                    if let Ok(Ok(Some(latest))) = latest {
+                        state.status = Some(latest);
+                    }
+                    state.error = Some(words::fill(agents::copy::RETRY, &[why]));
+                    state.error_about = Some(id);
+                    state.error_event += 1;
+                }
+            }
+            shell.agents_state.borrow_mut().busy = agents::Busy::No;
+            shell.update_agents();
+        });
+    }
+
+    fn update_agents(&self) {
+        self.agents.update(&self.agents_state.borrow().view());
+    }
+
+    /// Puts the instructions on the clipboard and says so: nothing else on the page shows that it happened.
+    fn copy_instructions(self: &Rc<Self>, text: String) {
+        self.desktop(Request::Copy(text));
+        self.toast(agents::copy::COPIED);
+        if self.agents.copy_button().is_mapped() {
+            self.agents.copy_button().announce(
+                agents::copy::COPIED,
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
+        }
+    }
+
+    /// Shows a recorded answer instead of asking Go (a capture, a test).
+    pub fn set_agents_recording(&self, bytes: Vec<u8>) {
+        *self.agents_recording.borrow_mut() = Some(bytes);
+    }
+
+    #[doc(hidden)]
+    pub fn agents_page(&self) -> &Rc<Agents> {
+        &self.agents
+    }
+
+    /// The changes asked for and sent, as (action, runner), for the tests.
+    #[doc(hidden)]
+    pub fn agents_sent(&self) -> Vec<(String, String)> {
+        self.agents_sent.borrow().clone()
+    }
+
+    #[doc(hidden)]
+    pub fn agents_reads(&self) -> u32 {
+        self.agents_reads.get()
+    }
+
+    #[doc(hidden)]
+    pub fn agents_in_flight(&self) -> bool {
+        self.agents_state.borrow().busy != agents::Busy::No
     }
 
     /// Another login item, for the tests: the file system a test made, or a recorded one.

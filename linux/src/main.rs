@@ -69,6 +69,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let (mut fixture, mut page, mut appearance) = (None, None, None);
     let (mut advice, mut settings, mut login, mut typed) = (None, None, None, None);
+    let mut agents = None;
     // A login launch (the autostart entry, `autostart.rs`) starts with no window: the tray, or a notification, says it runs.
     let mut background = false;
     let (mut screenshot, mut select, mut size) = (None, None, None);
@@ -86,6 +87,7 @@ fn main() -> ExitCode {
             ("--advice", Some(value)) => advice = Some(value),
             ("--settings", Some(value)) => settings = Some(value),
             ("--login", Some(value)) => login = Some(value),
+            ("--agents", Some(value)) => agents = Some(value),
             ("--typed-headroom", Some(value)) => typed = Some(value),
             ("--page", Some(value)) => page = Some(value),
             ("--appearance", Some(value)) => appearance = Some(value),
@@ -101,12 +103,19 @@ fn main() -> ExitCode {
             }
             _ => {
                 eprintln!(
-                    "agent-queue: unknown or incomplete option {arg}. Options: --background (no window at start), --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)"
+                    "agent-queue: unknown or incomplete option {arg}. Options: --background (no window at start), --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --agents FILE (the recorded answer of `agents status` the Agents page shows), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)"
                 );
                 return ExitCode::from(2);
             }
         }
     }
+    let agents = match agents.as_deref().map(std::fs::read).transpose() {
+        Ok(agents) => agents,
+        Err(error) => {
+            eprintln!("agent-queue: cannot read the agents file: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let source = match fixture {
         Some(path) => {
             let read = |path: &str| {
@@ -188,6 +197,9 @@ fn main() -> ExitCode {
             let window = Shell::new(app, source.clone());
             if let Some((width, height)) = size {
                 window.window.set_default_size(width, height);
+            }
+            if let (Some(bytes), Source::Fixture(..)) = (agents.clone(), &source) {
+                window.set_agents_recording(bytes);
             }
             if let (Some(mode), Source::Fixture(..)) = (&login, &source) {
                 window.set_login_item(agent_queue::autostart::LoginItem::recorded(

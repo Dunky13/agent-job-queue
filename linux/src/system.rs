@@ -167,6 +167,8 @@ pub(crate) struct Notice {
     /// The event (a refusal, a failed read) last announced: a sentence is announced once per event, so two refusals in a row
     /// that read the same are both heard.
     announced_event: Cell<Option<u64>>,
+    /// How urgently a screen reader says it: a failure at once, good news when it is free.
+    priority: gtk::AccessibleAnnouncementPriority,
 }
 
 impl Notice {
@@ -204,7 +206,14 @@ impl Notice {
             about: RefCell::default(),
             announced: RefCell::default(),
             announced_event: Cell::new(None),
+            priority: gtk::AccessibleAnnouncementPriority::High,
         }
+    }
+
+    /// Announces at this priority instead of the failure's.
+    pub(crate) fn announcing(mut self, priority: gtk::AccessibleAnnouncementPriority) -> Self {
+        self.priority = priority;
+        self
     }
 
     pub(crate) fn show(&self, text: Option<&str>) {
@@ -252,7 +261,7 @@ impl Notice {
     /// page that is not shown waits: the event stays unannounced, and the next update of the page, once it is shown, says it.
     fn announce(&self, on: &gtk::Widget, event: u64, text: &str) {
         if on.is_mapped() && self.announced_event.replace(Some(event)) != Some(event) {
-            on.announce(text, gtk::AccessibleAnnouncementPriority::High);
+            on.announce(text, self.priority);
             self.announced.borrow_mut().push(text.to_string());
         }
     }
