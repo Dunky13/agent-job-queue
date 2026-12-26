@@ -205,9 +205,15 @@ func eachThread(pinned map[uint32]*Process, skip map[uint32]bool, visit func(han
 			failures = append(failures, fmt.Sprintf("thread %d of process %d (%v)", tid, pid, err))
 			continue
 		}
-		// The process handle held above keeps pid from naming another process; the thread id could have been reused.
-		owner, _, _ := procGetProcessIDOfThread.Call(uintptr(handle))
-		if uint32(owner) != pid {
+		// The process handle held above keeps pid from naming another process; the thread id could have been reused. A thread
+		// whose owner cannot be read is not skipped as if it belonged to another process: the caller is told.
+		owner, ownerErr := threadOwner(handle)
+		if ownerErr != nil {
+			_ = windows.CloseHandle(handle)
+			failures = append(failures, fmt.Sprintf("thread %d of process %d (cannot tell which process it belongs to: %v)", tid, pid, ownerErr))
+			continue
+		}
+		if owner != pid {
 			_ = windows.CloseHandle(handle)
 			continue
 		}
@@ -219,6 +225,16 @@ func eachThread(pinned map[uint32]*Process, skip map[uint32]bool, visit func(han
 		return failures, fmt.Errorf("cannot list threads: %w", err)
 	}
 	return failures, nil
+}
+
+// threadOwner is the id of the process the thread belongs to. GetProcessIdOfThread answers 0 when it fails, as when the
+// handle lacks THREAD_QUERY_LIMITED_INFORMATION, so a 0 is an error and not a process.
+func threadOwner(handle windows.Handle) (uint32, error) {
+	owner, _, err := procGetProcessIDOfThread.Call(uintptr(handle))
+	if owner == 0 {
+		return 0, err
+	}
+	return uint32(owner), nil
 }
 
 // suspendPass suspends every thread of the job's processes that the suspension does not hold yet and returns how many.

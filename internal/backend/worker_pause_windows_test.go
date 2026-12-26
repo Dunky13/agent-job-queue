@@ -148,12 +148,15 @@ func holdOutside(t *testing.T, pid int, among map[uint32]bool) uint32 {
 	if tid == 0 {
 		t.Fatalf("process %d has no thread to hold", pid)
 	}
-	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, tid)
+	// Suspending needs THREAD_SUSPEND_RESUME and asking which process owns the thread needs THREAD_QUERY_LIMITED_INFORMATION.
+	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME|windows.THREAD_QUERY_LIMITED_INFORMATION, false, tid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessIdOfThread").Call(uintptr(handle)); int(owner) != pid {
-		t.Fatalf("thread %d belongs to process %d, not %d", tid, owner, pid)
+	// GetProcessIdOfThread answers 0 when it fails, so a 0 is its error and not a process.
+	owner, _, ownerErr := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessIdOfThread").Call(uintptr(handle))
+	if owner == 0 || int(owner) != pid {
+		t.Fatalf("thread %d belongs to process %d (%v), not %d", tid, owner, ownerErr, pid)
 	}
 	if previous, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread").Call(uintptr(handle)); uint32(previous) == ^uint32(0) {
 		t.Fatal("cannot suspend the thread the test holds")

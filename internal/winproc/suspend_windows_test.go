@@ -181,8 +181,8 @@ func holdOutside(t *testing.T, pid int, among map[uint32]bool) uint32 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner, _, _ := procGetProcessIDOfThread.Call(uintptr(handle)); int(owner) != pid {
-		t.Fatalf("thread %d belongs to process %d, not %d", tid, owner, pid)
+	if owner, err := threadOwner(handle); err != nil || int(owner) != pid {
+		t.Fatalf("thread %d belongs to process %d (%v), not %d", tid, owner, err, pid)
 	}
 	if _, err = suspendThread(handle); err != nil {
 		t.Fatal(err)
@@ -467,7 +467,11 @@ func TestWindowsSuspendPassesOverAProcessThatEndsMeanwhile(t *testing.T) {
 	real, ended := suspendThread, 0
 	suspendThread = func(handle windows.Handle) (uint32, error) {
 		if ended == 0 {
-			owner, _, _ := procGetProcessIDOfThread.Call(uintptr(handle))
+			owner, err := threadOwner(handle)
+			if err != nil {
+				t.Error(err)
+				return real(handle)
+			}
 			ended = int(owner)
 			process, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(owner))
 			if err != nil {
@@ -637,5 +641,28 @@ func TestWindowsWaitForEndingThreadsIsSharedByTheOperation(t *testing.T) {
 	signalled := &patience{left: allowance}
 	if !signalled.threadGone(handle, windows.ERROR_ACCESS_DENIED) || asked != uint32(allowance.Milliseconds()) || signalled.left > allowance {
 		t.Fatalf("a signalled thread: asked %d ms, %v left", asked, signalled.left)
+	}
+}
+
+// A thread handle that cannot be asked which process owns it is an error, not a thread of process 0: GetProcessIdOfThread
+// needs THREAD_QUERY_LIMITED_INFORMATION and answers 0 without it. eachThread reports such a thread instead of skipping it
+// as if it belonged to another process, which would leave it running through a pause.
+func TestWindowsThreadOwnerIsAnErrorWhenTheHandleCannotBeAsked(t *testing.T) {
+	tid := windows.GetCurrentThreadId()
+	blind, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(blind)
+	if owner, err := threadOwner(blind); err == nil {
+		t.Fatalf("a handle without query access said its thread belongs to process %d", owner)
+	}
+	asking, err := windows.OpenThread(windows.THREAD_QUERY_LIMITED_INFORMATION, false, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(asking)
+	if owner, err := threadOwner(asking); err != nil || int(owner) != os.Getpid() {
+		t.Fatalf("the owner is %d (%v), want %d", owner, err, os.Getpid())
 	}
 }
