@@ -96,11 +96,13 @@ for file in /usr/bin/agent-queue /usr/bin/agent-heavy /usr/bin/agent-remote \
   [[ -e $file ]] || fail "$file is missing after the install"
 done
 case $kind in
-  deb) grep -q 'libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)' < <(dpkg-deb -f "$(only /dist/packages/*.deb)" Depends) || fail 'the deb lost its GTK 4.14 and libadwaita 1.5 floors' ;;
+  deb) grep -q 'libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)' < <(dpkg-deb -f "$(only /dist/packages/*.deb)" Depends) || fail 'the deb lost its GTK 4.14 and libadwaita 1.5 floors'
+    grep -q 'libglib2.0-0t64 (>= 2.80)' < <(dpkg-deb -f "$(only /dist/packages/*.deb)" Depends) || fail 'the deb lost its GLib 2.80 floor' ;;
   rpm)
     requires=$(rpm -qp --requires "$(only /dist/packages/*.rpm)")
     grep -q 'gtk4 >= 4.14' <<<"$requires" || fail 'the rpm lost its GTK 4.14 floor'
     grep -q 'libadwaita >= 1.5' <<<"$requires" || fail 'the rpm lost its libadwaita 1.5 floor'
+    grep -q 'glib2 >= 2.80' <<<"$requires" || fail 'the rpm lost its GLib 2.80 floor'
     # The license is marked as one, not just placed.
     grep -q "$licenses/LICENSE" < <(rpm -qL agent-queue) || fail 'the rpm does not mark LICENSE as a license file' ;;
 esac
