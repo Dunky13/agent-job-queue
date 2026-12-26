@@ -534,7 +534,7 @@ function Invoke-BackgroundCase {
     if ($process.MainWindowHandle -ne 0) { throw "${name}: the app has a visible window after a sign-in launch." }
     $second = Start-Process -FilePath $exe -ArgumentList @('--background') -PassThru
     if (-not $second.WaitForExit(30000)) { Stop-Process -Id $second.Id -Force; throw "${name}: a second sign-in launch did not end: it tried to ask the running app for its window and could not write the request." }
-    # The only way a second launch wakes the running app is the request file, which is held: a launch that tried to write it ended with an error.
+    # The only way a second launch wakes the running app is the request file, which is held: a launch that tried to write it would still be in its message box.
     if ($second.ExitCode -ne 0) { throw "${name}: a second sign-in launch ended with $($second.ExitCode); it must not ask the running app for its window." }
     $process.Refresh()
     if ($process.MainWindowHandle -ne 0) { throw "${name}: a second sign-in launch woke the window." }

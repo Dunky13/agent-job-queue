@@ -16,6 +16,12 @@ internal sealed partial class GeneralPage
     private readonly TaskCompletionSource firstRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? changeDone;
 
+    // Waits until no read or change is running and none is remembered: yielding to the dispatcher, not sleeping.
+    private async Task QuietAsync()
+    {
+        while (reading || changing || readAgain) await Task.Yield();
+    }
+
     // Runs what the person does and waits for the page to finish what it started.
     private async Task ChangedAsync(Action act, string step)
     {
@@ -147,9 +153,12 @@ internal sealed partial class GeneralPage
         // A read that began before a change and answers after it is dropped; a read asked for while a change is written does not read at all.
         registry.ChangedElsewhere(null, null);
         await ReadAsync();
+        registry.ReadHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         registry.HoldRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRead = registry.HoldRead;
         var stale = ReadAsync(explicitRead: false);
+        // The held read is the one that started first: nothing else happens until the registry has it.
+        await Bounded(registry.ReadHeld.Task, "the registry to hold the older read");
         await ChangedAsync(() => toggle.IsOn = true, "the entry to be written while an older read is held");
         releaseRead.TrySetResult();
         await Bounded(stale, "the held read to answer");
@@ -164,7 +173,24 @@ internal sealed partial class GeneralPage
         Check("a read asked for while a change is being written reads nothing: the change reads for itself", registry.Reads == readsBefore && changing);
         releaseWrite.TrySetResult();
         await Bounded(changeDone.Task, "the held write to finish");
+        await Bounded(QuietAsync(), "the remembered read to run");
         Check("and the change's own read-back is what is shown", toggle.IsOn && state?.Kind == LoginKind.Enabled);
+
+        // A read asked for while an older read is in flight, which is then dropped, is not lost with it: another tool changed the entry after the change read it back.
+        registry.ChangedElsewhere(null, null);
+        await ReadAsync();
+        registry.ReadHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registry.HoldRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSecond = registry.HoldRead;
+        var staleSecond = ReadAsync(explicitRead: false);
+        await Bounded(registry.ReadHeld.Task, "the registry to hold the older read");
+        await ChangedAsync(() => toggle.IsOn = true, "the entry to be written while an older read is held, again");
+        registry.ChangedElsewhere(login.Command, [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        await ReadAsync();
+        releaseSecond.TrySetResult();
+        await Bounded(staleSecond, "the held read to answer");
+        await Bounded(QuietAsync(), "the remembered read to run");
+        Check("a read asked for while an older read was in flight still runs when that one is dropped", state?.Kind == LoginKind.TurnedOffInStartupApps && !toggle.IsEnabled);
         registry.ChangedElsewhere(null, null);
         await ReadAsync();
 

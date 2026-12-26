@@ -49,6 +49,9 @@ internal sealed class RecordedLoginRegistry : ILoginRegistry
     /// <summary>A read that has the answer from when it started but does not return it yet (one read), and a write that waits to be released: the launch check holds them to prove what the page does meanwhile. They block the thread the page runs them on, never the page.</summary>
     public TaskCompletionSource? HoldRead { get; set; }
 
+    /// <summary>Completed when a read is held: the proof waits for it before it does anything else, so the read it meant to hold is the one that is.</summary>
+    public TaskCompletionSource? ReadHeld { get; set; }
+
     public TaskCompletionSource? HoldWrite { get; set; }
 
     /// <summary>How many times the Run value was read.</summary>
@@ -62,6 +65,7 @@ internal sealed class RecordedLoginRegistry : ILoginRegistry
         if (HoldRead is { } held)
         {
             HoldRead = null;
+            ReadHeld?.TrySetResult();
             held.Task.Wait();
         }
         return answer;

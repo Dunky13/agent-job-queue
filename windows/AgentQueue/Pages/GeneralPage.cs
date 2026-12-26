@@ -30,6 +30,8 @@ internal sealed partial class GeneralPage : UserControl
     private LoginState? state;
     private string? unreadable;
     private bool reading, changing, updating;
+    // A read asked for while another read or a change was in flight is remembered and run when that is over, so it is never lost with a read that is dropped.
+    private bool readAgain, readAgainExplicit;
     private string? shownFailure;
     // The state a change reported as its outcome ("turned off in Startup apps"); the sentence goes when a read finds the state is no longer that.
     private LoginKind? failureAbout;
@@ -91,7 +93,12 @@ internal sealed partial class GeneralPage : UserControl
     // read yet and says nothing it has said already.
     internal async Task ReadAsync(bool explicitRead = true)
     {
-        if (reading || changing) return;
+        if (reading || changing)
+        {
+            readAgain = true;
+            readAgainExplicit |= explicitRead;
+            return;
+        }
         reading = true;
         var began = generation;
         LoginState? read = null;
@@ -120,9 +127,18 @@ internal sealed partial class GeneralPage : UserControl
             Show();
             if (sentence is not null && (explicitRead || changed)) Announce.Say(stateText, sentence, refusal: true);
         }
+        RunPendingRead();
 #if TEST_HOOKS
         firstRead.TrySetResult();
 #endif
+    }
+
+    private void RunPendingRead()
+    {
+        if (!readAgain || reading || changing) return;
+        var explicitRead = readAgainExplicit;
+        readAgain = readAgainExplicit = false;
+        Fault.Run(() => ReadAsync(explicitRead));
     }
 
     private async Task ChangeAsync(bool wanted)
@@ -172,6 +188,7 @@ internal sealed partial class GeneralPage : UserControl
         Show();
         if (failure is not null) Fail(failure, outcome ? state?.Kind : null);
         else if (unreadable is not null) Announce.Say(stateText, unreadable, refusal: true);
+        RunPendingRead();
 #if TEST_HOOKS
         changeDone?.TrySetResult();
 #endif

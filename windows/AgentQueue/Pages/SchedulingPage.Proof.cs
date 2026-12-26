@@ -18,6 +18,12 @@ internal sealed partial class SchedulingPage
     private readonly TaskCompletionSource firstRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? done;
 
+    // Waits until no read or save is running and none is remembered: yielding to the dispatcher, not sleeping.
+    private async Task QuietAsync()
+    {
+        while (reading || saving || changing || readAgain) await Task.Yield();
+    }
+
     // A change as the daemon makes it: the recorded queue is replaced and read, and the page has drawn what it announced when this returns.
     private async Task ReplaceAsync(JsonObject status)
     {
@@ -216,11 +222,15 @@ internal sealed partial class SchedulingPage
         // A read that started before a save and answers after it carries the value from before: it is dropped, not shown.
         fixture.HoldSettings = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = fixture.HoldSettings;
+        var readsBefore = fixture.SettingsReads;
         var late = ReadSettingsAsync();
         await DoneAfterAsync(() => memoryBox.Value = 31, "a save while an older read is held");
+        await ReadSettingsAsync(); // asked for while the older read is still in flight: remembered
         held.TrySetResult();
         await Bounded(late, "the held read to answer");
+        await Bounded(QuietAsync(), "the remembered read to run");
         Check("a read that began before a save and answered after it does not replace what the save wrote", settings!.HeadroomMemory == 31 && memoryBox.Value == 31);
+        Check("and a read asked for meanwhile still runs: the held read, the save's read-back and that one", fixture.SettingsReads == readsBefore + 3);
 
         // A Refresh or a poll while a save is on its way must not put the older value back in the box being saved.
         fixture.HoldChange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -234,6 +244,17 @@ internal sealed partial class SchedulingPage
         fixture.HoldChange = null;
         Check("and the save lands", settings!.HeadroomMemory == 33 && memoryBox.Value == 33);
 
+        // A value waiting to be sent that Refresh took back is not left in the box once the save settles: the box shows what the save made of it.
+        fixture.HoldChange = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        memoryBox.Value = 35;
+        memoryBox.Value = 36;
+        await RefreshNowAsync();
+        fixture.HoldChange.TrySetResult();
+        await Bounded(done.Task, "the held save to finish");
+        fixture.HoldChange = null;
+        Check("a settled save draws its own box, whatever was waiting behind it", settings!.HeadroomMemory == 35 && memoryBox.Value == 35);
+
         // A failed save is told in the Mac's words and Go's value shows again.
         fixture.RefuseNextChange = "The controller said no.";
         await DoneAfterAsync(() => cpuBox.Value = 30, "a refused save to be told");
@@ -241,7 +262,7 @@ internal sealed partial class SchedulingPage
         Check("and the box goes back to Go's value and is marked invalid", cpuBox.Value == recorded.HeadroomCpu && !AutomationProperties.GetIsDataValidForForm(cpuBox) && Announce.Log[^1] == error.Text);
         memoryBox.Value = 99;
         await RefreshNowAsync();
-        Check("Refresh takes back a refused value and clears the failure", memoryBox.Value == 33 && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetIsDataValidForForm(cpuBox));
+        Check("Refresh takes back a refused value and clears the failure", memoryBox.Value == 35 && error.Visibility == Visibility.Collapsed && AutomationProperties.GetIsDataValidForForm(memoryBox) && AutomationProperties.GetIsDataValidForForm(cpuBox));
 
         // The limit and the mode: the Mac's commands, Go's refusals told as Go says them.
         before = fixture.Changes.Count;

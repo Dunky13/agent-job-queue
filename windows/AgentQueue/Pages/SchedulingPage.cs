@@ -43,7 +43,7 @@ internal sealed partial class SchedulingPage : UserControl
     private string? pendingMode;
     private readonly Dictionary<HeadroomKey, int> unsent = [];
     private readonly Dictionary<FrameworkElement, string> invalid = [];
-    private bool reading, changing, saving, listening, updating;
+    private bool reading, changing, saving, listening, updating, readAgain;
     // Counts the starts and ends of headroom writes: a read that began before a write ended may carry the value from before it, and is dropped.
     private int writes;
     // The headroom being sent: its box keeps the person's value until the save settles, whoever redraws the page meanwhile (Refresh, a poll).
@@ -174,7 +174,12 @@ internal sealed partial class SchedulingPage : UserControl
 
     private async Task ReadSettingsAsync()
     {
-        if (reading) return;
+        if (reading)
+        {
+            // Asked for while another read is in flight: run when that one is over, so it is not lost if that one is dropped.
+            readAgain = true;
+            return;
+        }
         reading = true;
         ShowHeadroom();
         string? problem = null;
@@ -196,6 +201,11 @@ internal sealed partial class SchedulingPage : UserControl
         }
         ShowHeadroom();
         if (problem is not null) Fail(Words.Fill(SchedulingWords.ReadFailed, problem), invalidate: null);
+        if (readAgain)
+        {
+            readAgain = false;
+            Fault.Run(ReadSettingsAsync);
+        }
 #if TEST_HOOKS
         firstRead.TrySetResult();
 #endif
@@ -310,6 +320,8 @@ internal sealed partial class SchedulingPage : UserControl
                 var (next, value) = unsent.First();
                 unsent.Remove(next);
                 await SaveOneAsync(next, value);
+                // Once the save has settled its box is drawn like any other: what the page holds now, unless a newer value waits to be sent.
+                ShowHeadroom();
             }
         }
         finally

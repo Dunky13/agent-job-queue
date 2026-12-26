@@ -65,7 +65,7 @@ internal static class SingleInstance
         {
             File.WriteAllText(Path.Combine(StateDirectory, ShowRequestName), "");
         }
-        catch (IOException error)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // The running app is there; it is only this request that could not be left for it, which is not a lock problem.
             _ = NativeMessage.Show("Agent Queue", "Agent Queue is already running, but this launch could not ask it to show its window: " + error.Message);
