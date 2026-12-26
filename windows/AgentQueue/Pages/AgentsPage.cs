@@ -51,7 +51,7 @@ internal sealed partial class AgentsPage : UserControl
     {
         this.backend = backend;
         desktop = backend.Desktop;
-        refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh");
+        refresh = Ui.Refresh("Refresh");
         refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
 
         agents.Subtitle.Text = AgentsWords.Account();

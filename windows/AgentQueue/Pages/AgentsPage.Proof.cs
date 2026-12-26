@@ -105,6 +105,12 @@ internal sealed partial class AgentsPage
         Check("a switch's toggle state is the agent's", StateOf(codex.Toggle) == ToggleState.On && StateOf(claude.Toggle) == ToggleState.Off && StateOf(gemini.Toggle) == ToggleState.Off);
         Check("Go's reason is the status of the agent it refuses", AutomationProperties.GetItemStatus(claude.Toggle) == go.Runners[1].Error && AutomationProperties.GetItemStatus(codex.Toggle).Length == 0);
 
+        // Refresh is the app's command, as on the other pages: its keys (Ctrl+R and F5) and the tooltip that names them, and the key UI Automation reports.
+        var refreshCommand = AppCommands.Refresh;
+        Check("Refresh has the app's accelerators, its tooltip and the key a screen reader is told, as the other pages' Refresh has",
+            refresh.KeyboardAccelerators.Count == refreshCommand.Shortcuts.Count && ToolTipService.GetToolTip(refresh) is string tip && tip == "Refresh (Ctrl+R)" && tip == refreshCommand.Tip
+            && AutomationProperties.GetAcceleratorKey(refresh) == "Control+R");
+
         // The keyboard: Tab from Refresh, to the switches that can be used, in the page's order.
         var order = TabOrder(this, refresh);
         seen["tab order"] = string.Join(" > ", order);
