@@ -52,7 +52,7 @@ internal sealed partial class SchedulingPage : UserControl
     public SchedulingPage(QueueMonitor monitor)
     {
         this.monitor = monitor;
-        refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh");
+        refresh = Ui.Refresh("Refresh");
         refresh.Click += (_, _) => Fault.Run(RefreshNowAsync);
 
         parallel.Subtitle.Text = SchedulingWords.Parallel.Subtitle;

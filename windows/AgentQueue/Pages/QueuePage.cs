@@ -100,7 +100,7 @@ internal sealed class QueuePage : UserControl
         waiting.Fold.Click += (_, _) => ToggleFold();
 
         running.CopySnippet.Click += (_, _) => RequestDesktop("copy the command", d => d.Copy(running.SnippetText));
-        refresh = Ui.Named(new Button { Content = "Refresh" }, "Refresh the queue");
+        refresh = Ui.Refresh("Refresh the queue");
         refresh.Click += (_, _) => Fault.Run(async () =>
         {
             // The advice is read when the page opens and on Refresh, not with each poll.

@@ -1,27 +1,31 @@
 namespace AgentQueue;
 
 /// <summary>
-/// The command line. Normal launches take none but <c>--background</c>, which the sign-in entry carries (no window, only the notification-area
-/// icon); a release build refuses every other argument. A test-hook build
+/// The command line. Normal launches take the requests of <see cref="AgentQueue.Core.Shell.LaunchRequest"/> and no other option:
+/// <c>--background</c>, which the sign-in entry carries (no window, only the notification-area icon), <c>--open-window</c>, <c>--page</c> and
+/// <c>--setup</c>, which a second launch sends to the running app as well; a release build refuses every other argument. A test-hook build
 /// (<c>-p:TestHooks=true</c>, which CI publishes) accepts them to drive CI: a status fixture instead of the controller, a
 /// page, a theme and a confirmation to open for the screenshots, and a report file for the launch check. An
 /// argument the app does not know is an error, never ignored.
 /// </summary>
 internal sealed record StartupOptions(string? StatusFixture, string? Page, string? Theme, string? Confirm, string? SmokeReport, bool Revisit, DateTimeOffset? FixedNow, bool AwaitStartup, string? StartupFixture, bool QuitWhenJobRuns, int? QuitGraceMilliseconds, bool OpenTrayMenu, int? OpenJob, string? Culture, int? WindowWidth, string? AdviceFixture, bool ProveSystem,
-    bool Background, string? SettingsFixture, string? LoginFixture, bool ProveScheduling, bool ProveGeneral)
+    bool Background, string? SettingsFixture, string? LoginFixture, bool ProveScheduling, bool ProveGeneral, bool Setup, bool OpenWindow, string? CommandLog)
 {
+    /// <summary>What this launch asks of the app, which a second launch would send to a running one.</summary>
+    public AgentQueue.Core.Shell.LaunchRequest Request => new(Page, Setup, OpenWindow, Background);
+
     /// <summary>The argument of the sign-in entry (<see cref="AgentQueue.Core.Shell.LoginItem.Background"/>).</summary>
     public const string BackgroundFlag = AgentQueue.Core.Shell.LoginItem.Background;
 
     public static StartupOptions Parse(IReadOnlyList<string> args)
     {
 #if !TEST_HOOKS
-        if (args.FirstOrDefault(a => a != BackgroundFlag) is { } refused) throw new ArgumentException($"{refused} is only accepted by a test-hook build.");
+        if (!AgentQueue.Core.Shell.LaunchRequest.TryParse(args, out _, out var refused)) throw new ArgumentException(refused);
 #endif
-        bool revisit = false, background = false, proveScheduling = false, proveGeneral = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
+        bool revisit = false, background = false, setup = false, openWindow = false, proveScheduling = false, proveGeneral = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
         int? quitGrace = null, openJob = null, windowWidth = null;
         DateTimeOffset? fixedNow = null;
-        string? fixture = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
+        string? commandLog = null, fixture = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
         for (var i = 0; i < args.Count; i++)
         {
             string Value() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -29,6 +33,9 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
             {
                 case "--status-fixture": fixture = Value(); break;
                 case BackgroundFlag: background = true; break;
+                case AgentQueue.Core.Shell.LaunchRequest.SetupFlag: setup = true; break;
+                case AgentQueue.Core.Shell.LaunchRequest.OpenWindowFlag: openWindow = true; break;
+                case "--command-log": commandLog = Value(); break;
                 case "--advice-fixture": adviceFixture = Value(); break;
                 case "--settings-fixture": settingsFixture = Value(); break;
                 case "--login-fixture": loginFixture = Value(); break;
@@ -52,15 +59,20 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 default: throw new ArgumentException($"Unknown argument {args[i]}.");
             }
         }
-        if (page is not null && !AgentQueue.Core.Shell.AppDestination.All.Any(d => d.Id == page))
-            throw new ArgumentException($"--page {page} is not a page: {string.Join(", ", AgentQueue.Core.Shell.AppDestination.All.Select(d => d.Id))}.");
-        if (proveSystem && (page != "system" || fixture is null || adviceFixture is null)) throw new ArgumentException("--prove-system needs --page system, --status-fixture and --advice-fixture.");
-        if (proveScheduling && (page != "scheduling" || fixture is null || settingsFixture is null)) throw new ArgumentException("--prove-scheduling needs --page scheduling, --status-fixture and --settings-fixture.");
-        if (proveGeneral && (page != "general" || loginFixture is null || fixture is null)) throw new ArgumentException("--prove-general needs --page general, --status-fixture and --login-fixture.");
+        // --page names a page by its title, as on Linux; from here on Page is the page's id. The request part is then checked by the parser a running app uses.
+        if (page is not null)
+        {
+            if (!AgentQueue.Core.Shell.LaunchRequest.TryPageId(page, out var id)) throw new ArgumentException($"--page {page} is not a page: {string.Join(", ", AgentQueue.Core.Shell.AppDestination.All.Select(d => d.Title))}.");
+            page = id;
+        }
+        if (!AgentQueue.Core.Shell.LaunchRequest.TryFromWire(new AgentQueue.Core.Shell.LaunchRequest(page, setup, openWindow, background).ToWire(), out _, out var refusal)) throw new ArgumentException(refusal);
+        if (proveSystem && (page != "system" || fixture is null || adviceFixture is null)) throw new ArgumentException("--prove-system needs --page System, --status-fixture and --advice-fixture.");
+        if (proveScheduling && (page != "scheduling" || fixture is null || settingsFixture is null)) throw new ArgumentException("--prove-scheduling needs --page Scheduling, --status-fixture and --settings-fixture.");
+        if (proveGeneral && (page != "general" || loginFixture is null || fixture is null)) throw new ArgumentException("--prove-general needs --page General, --status-fixture and --login-fixture.");
         if (loginFixture is not (null or "enabled" or "notRegistered" or "turnedOff" or "different" or "notInstalled" or "unreadable")) throw new ArgumentException("--login-fixture is enabled, notRegistered, turnedOff, different, notInstalled or unreadable.");
         if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
-        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral);
+        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, setup, openWindow, commandLog);
     }
 }

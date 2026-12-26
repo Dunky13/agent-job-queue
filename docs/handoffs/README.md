@@ -115,5 +115,6 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [WP10, Linux: single instance and reopen, keyboard shortcuts and app commands](wp10-linux-instance-shortcuts.md)
 - [WP10, Windows: the System row group](wp10-windows-system.md)
 - [WP10, Windows: the Scheduling row group and Start at login](wp10-windows-scheduling.md)
+- [WP10, Windows: single instance and reopen, keyboard shortcuts and app commands](wp10-windows-instance-shortcuts.md)
 - [WP12: Windows packaging](wp12-windows-packaging.md)
 - [PR 223: lint, vulnerability scan and tooling tests on Linux](pr223-linux-source-checks.md)

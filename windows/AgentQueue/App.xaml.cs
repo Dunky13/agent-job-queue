@@ -49,6 +49,7 @@ public partial class App : Application, IDisposable
             Environment.Exit(2);
             throw;
         }
+        Commands.LogPath = options.CommandLog;
         if (options.FixedNow is { } now) Clock.Now = () => now;
         // Captures pin the culture, so the dates and times of both platforms' screenshots read the same way.
         if (options.Culture is { } culture)
@@ -79,14 +80,15 @@ public partial class App : Application, IDisposable
         window = new MainWindow(monitor, options, login);
         tray = new TrayIcon(OnTrayCommand, () => window.RefreshIcon(), Fault.Report);
         var queue = DispatcherQueue.GetForCurrentThread();
-        SingleInstance.Watch(() => queue.TryEnqueue(() => window.Reveal()));
+        // A later launch's request, and any that waited while this one started, are served on this thread; the launch ends once it was.
+        SingleInstance.AcceptRequests(request => Serve(queue, request));
 
         monitor.Changed += OnQueueChanged;
         // A sign-in launch is tray-only (the spec's Start at login row): no window until the icon, a second launch or Settings asks for one.
-        if (!options.Background) window.Reveal();
+        if (options.Request.WantsWindow) window.Reveal();
         if (options.StatusFixture is null && options.StartupFixture is null)
         {
-            if (!options.Background) window.ShowOverflowHintOnce();
+            if (options.Request.WantsWindow) window.ShowOverflowHintOnce();
             // The app owns its helpers through supervise under a lifeline; a fixture run has none to own.
             supervisor = new HelperSupervisor(AppContext.BaseDirectory, AppBuild.Number, new WindowsSuperviseLauncher(), new ProcessRunner(), prepare: images.Prepare);
             supervisor.Changed += () => queue.TryEnqueue(OnSupervisorChanged);
@@ -126,7 +128,7 @@ public partial class App : Application, IDisposable
                 window?.Reveal();
                 break;
             case TrayCommand.Settings:
-                window?.ShowPage("general");
+                window?.ShowSettings();
                 break;
             case TrayCommand.Retry:
                 if (supervisor is { } retrying) Fault.Run(retrying.RetryAsync);
@@ -139,11 +141,34 @@ public partial class App : Application, IDisposable
 
     private int quitting;
 
+    // What a later launch asked for. The setup window is its own parity row, so --setup shows the main window for now.
+    private Task<LaunchReply> Serve(DispatcherQueue queue, LaunchRequest request)
+    {
+        if (!request.WantsWindow) return Task.FromResult(LaunchReply.Served);
+        var done = new TaskCompletionSource<LaunchReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued = queue.TryEnqueue(() =>
+        {
+            try
+            {
+                if (request.Page is { } page) window!.ShowPage(page);
+                else window!.Reveal();
+                done.SetResult(LaunchReply.Served);
+            }
+            catch (Exception error)
+            {
+                done.SetException(error);
+            }
+        });
+        if (!queued) done.SetResult(LaunchReply.Quitting);
+        return done.Task;
+    }
+
     // The helpers stop gracefully (supervise ends them, within its own bounds); running jobs are not the app's to stop. Quit
     // twice, or Quit from the menu and a hook, is one quit.
     private async Task QuitAsync(TimeSpan? grace)
     {
         if (Interlocked.Exchange(ref quitting, 1) == 1) return;
+        SingleInstance.BeginQuitting(); // a launch from here on is told so, and does not start a second app beside this one
 #if TEST_HOOKS
         var alive = supervisor is { } known ? RecordHelpers(known) : null; // as they stand at the moment of quitting
 #endif
