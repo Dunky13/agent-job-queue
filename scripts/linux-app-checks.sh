@@ -106,6 +106,9 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture agents-wide 1400x800 "$appearance" --fixture "$linux_status" --agents "$agents" --page Agents
     capture agents-narrow 500x700 "$appearance" --fixture "$linux_status" --agents "$agents" --page Agents
     capture agents-registry-error-wide 1400x800 "$appearance" --fixture "$linux_status" --agents "$agents_error" --page Agents
+    # The "before" of the same page: the placeholder the scaffold showed for Agents, from the same builder.
+    capture agents-before-wide 1400x800 "$appearance" --fixture "$linux_status" --page Agents --debug-placeholder yes
+    capture agents-before-narrow 500x700 "$appearance" --fixture "$linux_status" --page Agents --debug-placeholder yes
   done
   # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
   # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,

@@ -9,7 +9,7 @@ use crate::client::ClientError;
 use crate::model::Tone;
 use crate::pages::Page;
 use crate::style;
-use crate::system::{Notice, caption};
+use crate::system::{Notice, announce, caption};
 use adw::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -125,6 +125,8 @@ pub struct State {
     pub error_event: u64,
     pub notice: Option<String>,
     pub notice_event: u64,
+    /// The change on its way as the person asked for it, shown on its switch until Go answers (the Mac's `selected`).
+    pub pending: Option<(String, bool)>,
 }
 
 pub struct View<'a> {
@@ -135,6 +137,7 @@ pub struct View<'a> {
     pub error_event: u64,
     pub notice: Option<&'a str>,
     pub notice_event: u64,
+    pub pending: Option<(&'a str, bool)>,
 }
 
 impl State {
@@ -147,6 +150,7 @@ impl State {
             error_event: self.error_event,
             notice: self.notice.as_deref(),
             notice_event: self.notice_event,
+            pending: self.pending.as_ref().map(|(id, on)| (id.as_str(), *on)),
         }
     }
 }
@@ -160,14 +164,16 @@ struct RunnerRow {
     row: adw::SwitchRow,
     word: gtk::Label,
     warning: gtk::Image,
+    /// The name and the description last given to the row's accessible, for the tests (GTK has no getter).
+    spoken: RefCell<(String, String)>,
 }
 
 pub struct Agents {
     pub page: adw::PreferencesPage,
     group: adw::PreferencesGroup,
     rows: RefCell<Vec<RunnerRow>>,
+    checking: gtk::Box,
     busy: gtk::Box,
-    busy_text: gtk::Label,
     error_group: adw::PreferencesGroup,
     error: Notice,
     notice_group: adw::PreferencesGroup,
@@ -176,7 +182,8 @@ pub struct Agents {
     expander: adw::ExpanderRow,
     instruction: gtk::Label,
     copy_button: gtk::Button,
-    note: gtk::Label,
+    /// What a refused change was told as, for the tests.
+    told: RefCell<Vec<String>>,
     /// The switch set by the window, not by the person.
     syncing: Cell<bool>,
     ask: Ask,
@@ -190,20 +197,24 @@ impl Agents {
         let group = adw::PreferencesGroup::builder()
             .title(copy::TITLE)
             .description(account())
-            .visible(false)
             .build();
-        let busy_text = gtk::Label::builder().xalign(0.0).build();
-        busy_text.add_css_class("caption");
-        busy_text.add_css_class(&style::tone_class(Tone::Neutral));
-        let spinner = gtk::Spinner::builder().spinning(true).build();
-        let busy = gtk::Box::builder().spacing(8).visible(false).build();
-        busy.append(&spinner);
-        busy.append(&busy_text);
+        // The Mac's order: the rows, "Checking instruction files…" while there is nothing to show yet, "Updating…" while Go
+        // works, then the caption.
+        let progress = |text: &str| {
+            let label = gtk::Label::builder().label(text).xalign(0.0).build();
+            label.add_css_class("caption");
+            label.add_css_class(&style::tone_class(Tone::Neutral));
+            let line = gtk::Box::builder().spacing(8).visible(false).build();
+            line.append(&gtk::Spinner::builder().spinning(true).build());
+            line.append(&label);
+            line
+        };
+        let (checking, busy) = (progress(copy::CHECKING), progress(copy::UPDATING));
         let note = caption();
         note.set_label(copy::CAPTION);
-        note.set_visible(false);
-        group.add(&note);
+        group.add(&checking);
         group.add(&busy);
+        group.add(&note);
 
         let error_group = adw::PreferencesGroup::new();
         let error = Notice::new(Tone::Caution, None);
@@ -218,7 +229,7 @@ impl Agents {
 
         let other = adw::PreferencesGroup::builder()
             .title(copy::OTHER_TITLE)
-            .description(other_text(None))
+            .description(escape(&other_text(None)))
             .visible(false)
             .build();
         let expander = adw::ExpanderRow::builder().title(copy::DISCLOSURE).build();
@@ -254,8 +265,8 @@ impl Agents {
             page,
             group,
             rows: RefCell::default(),
+            checking,
             busy,
-            busy_text,
             error_group,
             error,
             notice_group,
@@ -264,7 +275,7 @@ impl Agents {
             expander,
             instruction,
             copy_button,
-            note,
+            told: RefCell::default(),
             syncing: Cell::new(false),
             ask,
         })
@@ -272,8 +283,9 @@ impl Agents {
 
     /// One switch for a runner. Its words are Go's: the name, the file's path and any reason it cannot be changed.
     fn make_row(self: &Rc<Self>, runner: &Runner) -> RunnerRow {
+        // libadwaita reads a row's title and subtitle as Pango markup, and a name comes from the user's runners.json.
         let row = adw::SwitchRow::builder()
-            .title(runner.name.as_str())
+            .title(escape(&runner.name))
             .build();
         row.set_title_lines(0);
         row.set_subtitle_lines(0);
@@ -302,6 +314,7 @@ impl Agents {
             row,
             word,
             warning,
+            spoken: RefCell::default(),
         }
     }
 
@@ -330,8 +343,13 @@ impl Agents {
         }
         if let Some(status) = view.status {
             for (runner, row) in status.runners.iter().zip(self.rows.borrow().iter()) {
-                row.row.set_title(&runner.name);
-                row.row.set_active(runner.configured);
+                row.row.set_title(&escape(&runner.name));
+                // The person's request is what the switch shows while Go works, as on the Mac.
+                let shown = match view.pending {
+                    Some((id, on)) if id == runner.id => on,
+                    _ => runner.configured,
+                };
+                row.row.set_active(shown);
                 row.word.set_label(if runner.configured {
                     copy::INSTALLED
                 } else {
@@ -348,32 +366,38 @@ impl Agents {
                     }));
                 row.row.set_subtitle(&subtitle(runner));
                 row.warning.set_visible(runner.error.is_some());
-                // A runner with a problem cannot be switched (the Mac disables it): its switch is off and insensitive, while the
-                // row stays at full contrast, so the reason is read, and focusable. The others stay on while a change is on its
-                // way, so the switch that has focus keeps it; a second change is refused until the first ends.
+                // A runner with a problem, and every runner while Go works, cannot be switched (the Mac disables the toggle).
+                // The row itself stays at full contrast and focusable, so the reason can be read and the focus is kept; it is
+                // marked disabled for assistive technology, is not activatable, and its slider is insensitive.
+                let locked = runner.error.is_some() || view.busy != Busy::No;
+                row.row.set_activatable(!locked);
                 if let Some(toggle) = find_switch(row.row.upcast_ref()) {
-                    toggle.set_sensitive(runner.error.is_none());
+                    toggle.set_sensitive(!locked);
                 }
+                if locked {
+                    row.row
+                        .update_state(&[gtk::accessible::State::Disabled(true)]);
+                } else {
+                    row.row.reset_state(gtk::AccessibleState::Disabled);
+                }
+                // The row (role switch) is named by the agent alone, and described by its state, file and reason.
+                let description = describe(runner);
                 row.row
-                    .update_property(&[gtk::accessible::Property::Description(&describe(runner))]);
+                    .update_property(&[gtk::accessible::Property::Label(&runner.name)]);
+                row.row
+                    .update_property(&[gtk::accessible::Property::Description(&description)]);
+                *row.spoken.borrow_mut() = (runner.name.clone(), description);
             }
             let other = other_text(status.registry.as_deref());
-            self.other.set_description(Some(&other));
+            self.other.set_description(Some(&escape(&other)));
             self.instruction.set_label(&status.instruction);
         }
         self.syncing.set(false);
-        self.group
-            .set_visible(view.status.is_some() || view.busy != Busy::No);
-        self.note.set_visible(view.status.is_some());
+        // The card is always there, with its caption, and a failed first read is told under it, as on the Mac.
         self.other.set_visible(view.status.is_some());
         self.busy.set_visible(view.busy != Busy::No);
-        // The Mac's two lines: the first read says the files are being checked, anything after it says updating.
-        let busy_text = if view.status.is_none() {
-            copy::CHECKING
-        } else {
-            copy::UPDATING
-        };
-        self.busy_text.set_label(busy_text);
+        self.checking
+            .set_visible(view.status.is_none() && view.busy != Busy::No);
         let about = view.error_about.and_then(|id| {
             self.rows
                 .borrow()
@@ -406,6 +430,39 @@ impl Agents {
             .iter()
             .find(|r| r.id == id)
             .and_then(|r| find_switch(r.row.upcast_ref()))
+    }
+
+    /// A change was asked for while Go is still working on one. The switches cannot be used meanwhile, so this is only a
+    /// programmatic or assistive-technology activation: the page says what it is doing instead of ignoring it.
+    pub fn refuse_while_busy(&self) {
+        self.told.borrow_mut().push(copy::UPDATING.to_string());
+        announce(
+            &self.busy,
+            copy::UPDATING,
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
+    }
+
+    /// What was said of refused changes, for the tests.
+    #[doc(hidden)]
+    pub fn told(&self) -> Vec<String> {
+        self.told.borrow().clone()
+    }
+
+    /// The accessible name and description last set on a runner's row, for the tests.
+    #[doc(hidden)]
+    pub fn spoken_of(&self, id: &str) -> Option<(String, String)> {
+        self.rows
+            .borrow()
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.spoken.borrow().clone())
+    }
+
+    /// How urgently the saved sentence was announced, for the tests.
+    #[doc(hidden)]
+    pub fn notice_priority(&self) -> Option<gtk::AccessibleAnnouncementPriority> {
+        self.notice.announced_priority()
     }
 
     /// The word beside a runner's switch, for the tests.
@@ -452,8 +509,9 @@ impl Agents {
                 return;
             }
             if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                if !label.label().is_empty() {
-                    out.push(label.label().to_string());
+                // What is drawn, not the markup it was set from.
+                if !label.text().is_empty() {
+                    out.push(label.text().to_string());
                 }
             }
             let mut child = widget.first_child();
@@ -466,6 +524,11 @@ impl Agents {
         visit(self.page.upcast_ref(), &mut out);
         out
     }
+}
+
+/// Text for a label that libadwaita reads as markup.
+fn escape(text: &str) -> String {
+    gtk::glib::markup_escape_text(text).into()
 }
 
 /// The switch a `AdwSwitchRow` draws (libadwaita has no accessor for it).

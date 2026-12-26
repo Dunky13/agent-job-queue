@@ -155,6 +155,28 @@ pub fn keeps_error_message() -> bool {
     gtk::minor_version() >= 16
 }
 
+/// Whether GTK's fallback accessible context (`GtkTestATContext`) stands behind this widget. GTK uses it whenever no
+/// accessibility backend made a context, for example when there is no accessibility bus, and in the test harness. On every
+/// GTK release this app supports (4.14 to 4.22) that context has no `announce` function, so `gtk_accessible_announce` on a
+/// widget whose context is realized (a focused one) calls a null pointer and ends the app. Upstream gave `GtkATContext` a
+/// default only on main: GTK commit 209d46ff, "a11y: Give GtkATContext a default announce" (merge request !10839).
+/// shortcut: detects the fallback by its type name, drop it when the oldest GTK the packages allow has that default.
+pub fn announce_is_skipped(on: &impl IsA<gtk::Widget>) -> bool {
+    on.as_ref().at_context().type_().name() == "GtkTestATContext"
+}
+
+/// The one way this app asks a screen reader to say something. Where GTK has no accessibility backend there is no screen
+/// reader to tell, so the call is left out (see `announce_is_skipped`); the visible text is shown either way.
+pub(crate) fn announce(
+    on: &impl IsA<gtk::Widget>,
+    text: &str,
+    priority: gtk::AccessibleAnnouncementPriority,
+) {
+    if !announce_is_skipped(on) {
+        on.as_ref().announce(text, priority);
+    }
+}
+
 /// A sentence in a tone with its icon and, optionally, a link under it that leads to where it can be acted on.
 pub(crate) struct Notice {
     pub(crate) root: gtk::Box,
@@ -164,6 +186,8 @@ pub(crate) struct Notice {
     /// offers no getter).
     about: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     announced: RefCell<Vec<String>>,
+    /// The priority of the last announcement, for the tests.
+    announced_priority: Cell<Option<gtk::AccessibleAnnouncementPriority>>,
     /// The event (a refusal, a failed read) last announced: a sentence is announced once per event, so two refusals in a row
     /// that read the same are both heard.
     announced_event: Cell<Option<u64>>,
@@ -205,6 +229,7 @@ impl Notice {
             link,
             about: RefCell::default(),
             announced: RefCell::default(),
+            announced_priority: Cell::new(None),
             announced_event: Cell::new(None),
             priority: gtk::AccessibleAnnouncementPriority::High,
         }
@@ -261,8 +286,9 @@ impl Notice {
     /// page that is not shown waits: the event stays unannounced, and the next update of the page, once it is shown, says it.
     fn announce(&self, on: &gtk::Widget, event: u64, text: &str) {
         if on.is_mapped() && self.announced_event.replace(Some(event)) != Some(event) {
-            on.announce(text, self.priority);
+            announce(on, text, self.priority);
             self.announced.borrow_mut().push(text.to_string());
+            self.announced_priority.set(Some(self.priority));
         }
     }
 
@@ -270,6 +296,12 @@ impl Notice {
     #[doc(hidden)]
     pub(crate) fn announced(&self) -> Vec<String> {
         self.announced.borrow().clone()
+    }
+
+    /// How urgently the last sentence was announced, for the tests.
+    #[doc(hidden)]
+    pub(crate) fn announced_priority(&self) -> Option<gtk::AccessibleAnnouncementPriority> {
+        self.announced_priority.get()
     }
 }
 

@@ -20,7 +20,7 @@ use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
 use crate::scheduling::{self, Pickers, Scheduling};
 use crate::style;
 use crate::system::copy::controls as controls_copy;
-use crate::system::{AdviceView, HostMeters, System};
+use crate::system::{AdviceView, HostMeters, System, announce};
 use crate::words::{self, Clock};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -162,6 +162,9 @@ struct Empty {
 /// The command a new person runs through the queue, which the Running list offers to copy.
 const SNIPPET: &str = "agent-heavy run -- <command>";
 
+/// What the Copy button next to it says it did (Linux-only words: the Mac's component copies without a word).
+const COMMAND_COPIED: &str = "Command copied";
+
 pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub sidebar: gtk::ListBox,
@@ -228,6 +231,8 @@ pub struct Shell {
     /// A recorded answer a capture shows instead of asking Go.
     agents_recording: RefCell<Option<Vec<u8>>>,
     agents_reads: Cell<u32>,
+    toasts_shown: RefCell<Vec<String>>,
+    copy_announced: RefCell<Vec<String>>,
     agents_sent: RefCell<Vec<(String, String)>>,
     /// Settings > General: the login item as the autostart entry says it is now.
     general: Rc<General>,
@@ -488,7 +493,7 @@ impl Shell {
                 let me = me.clone();
                 move |text: String| {
                     if let Some(shell) = me.borrow().upgrade() {
-                        shell.copy_instructions(text);
+                        shell.copy(text, agents::copy::COPIED);
                     }
                 }
             }),
@@ -820,6 +825,8 @@ impl Shell {
             agents_state: RefCell::default(),
             agents_recording: RefCell::default(),
             agents_reads: Cell::new(0),
+            toasts_shown: RefCell::default(),
+            copy_announced: RefCell::default(),
             agents_sent: RefCell::default(),
             general,
             login: RefCell::new(source.login_item()),
@@ -1126,6 +1133,7 @@ impl Shell {
     }
 
     pub fn toast(&self, text: &str) {
+        self.toasts_shown.borrow_mut().push(text.to_string());
         self.toasts.add_toast(adw::Toast::new(text));
     }
 
@@ -1827,6 +1835,15 @@ impl Shell {
         self.stack.set_visible(false);
     }
 
+    /// For the "before" capture of a page this window now builds: the placeholder the scaffold showed in its place, from the
+    /// same builder, so the PR that replaces the placeholder can show both from one run.
+    #[doc(hidden)]
+    pub fn show_placeholder_for_debug(&self, page: Page) {
+        let name = format!("{} (placeholder)", page.title());
+        self.stack.add_named(&placeholder(page), Some(&name));
+        self.stack.set_visible_child_name(&name);
+    }
+
     /// Whether the page behind the inspector can take focus now: false only while the inspector overlays it.
     #[doc(hidden)]
     pub fn page_can_focus(&self) -> bool {
@@ -2451,14 +2468,20 @@ impl Shell {
     /// at a time, and Go's answer replaces what the page shows; a failure is told in Go's words and the files are read again,
     /// because the change may have been made in part.
     pub fn change_agent(self: &Rc<Self>, runner: &str, enable: bool) {
+        if self.agents_state.borrow().busy != agents::Busy::No {
+            // Go is working on one: the switches are off, so this is a programmatic or assistive-technology activation, and it
+            // is told, not dropped. The switch goes back to what the page shows.
+            self.agents.refuse_while_busy();
+            self.update_agents();
+            return;
+        }
         let allowed = {
             let state = self.agents_state.borrow();
-            state.busy == agents::Busy::No
-                && state.status.as_ref().is_some_and(|s| {
-                    s.runners
-                        .iter()
-                        .any(|r| r.id == runner && r.error.is_none())
-                })
+            state.status.as_ref().is_some_and(|s| {
+                s.runners
+                    .iter()
+                    .any(|r| r.id == runner && r.error.is_none())
+            })
         };
         if !allowed {
             // The switch goes back to what is installed.
@@ -2469,6 +2492,7 @@ impl Shell {
         {
             let mut state = self.agents_state.borrow_mut();
             state.busy = agents::Busy::Changing;
+            state.pending = Some((runner.to_string(), enable));
             state.notice = None;
             state.error = None;
             state.error_about = None;
@@ -2519,7 +2543,11 @@ impl Shell {
                     state.error_event += 1;
                 }
             }
-            shell.agents_state.borrow_mut().busy = agents::Busy::No;
+            {
+                let mut state = shell.agents_state.borrow_mut();
+                state.busy = agents::Busy::No;
+                state.pending = None;
+            }
             shell.update_agents();
         });
     }
@@ -2528,16 +2556,31 @@ impl Shell {
         self.agents.update(&self.agents_state.borrow().view());
     }
 
-    /// Puts the instructions on the clipboard and says so: nothing else on the page shows that it happened.
-    fn copy_instructions(self: &Rc<Self>, text: String) {
+    /// Puts text on the clipboard and says so with `done`, as the GNOME HIG asks for a copy that shows nothing itself: a toast,
+    /// and for a screen reader the sentence, unless libadwaita 1.6 or later, whose toast overlay announces each toast itself.
+    pub fn copy(self: &Rc<Self>, text: String, done: &str) {
         self.desktop(Request::Copy(text));
-        self.toast(agents::copy::COPIED);
-        if self.agents.copy_button().is_mapped() {
-            self.agents.copy_button().announce(
-                agents::copy::COPIED,
+        self.toast(done);
+        if adw::minor_version() < 6 && self.window.is_mapped() {
+            announce(
+                &self.window,
+                done,
                 gtk::AccessibleAnnouncementPriority::Medium,
             );
+            self.copy_announced.borrow_mut().push(done.to_string());
         }
+    }
+
+    /// The sentences the toasts showed, for the tests.
+    #[doc(hidden)]
+    pub fn toasts_shown(&self) -> Vec<String> {
+        self.toasts_shown.borrow().clone()
+    }
+
+    /// What a copy announced itself (none where libadwaita's toast overlay does), for the tests.
+    #[doc(hidden)]
+    pub fn copy_announced(&self) -> Vec<String> {
+        self.copy_announced.borrow().clone()
     }
 
     /// Shows a recorded answer instead of asking Go (a capture, a test).
@@ -3224,7 +3267,7 @@ fn build_empty(me: &Rc<RefCell<std::rc::Weak<Shell>>>) -> Empty {
     let me = me.clone();
     copy.connect_clicked(move |_| {
         if let Some(shell) = me.borrow().upgrade() {
-            shell.desktop(Request::Copy(SNIPPET.to_string()));
+            shell.copy(SNIPPET.to_string(), COMMAND_COPIED);
         }
     });
     let snippet = gtk::Box::builder()

@@ -29,16 +29,28 @@ fn settle(shell: &Rc<Shell>) {
     pump();
 }
 
-/// The text a markup string shows.
-fn plain(markup: &str) -> String {
-    gtk::pango::parse_markup(markup, '\0')
-        .unwrap_or_else(|e| panic!("{markup:?}: {e}"))
-        .1
-        .to_string()
+/// The text a row draws in its label with this style class ("title" or "subtitle"): what a person reads, after markup.
+fn drawn(row: &adw::SwitchRow, class: &str) -> String {
+    fn find(widget: &gtk::Widget, class: &str) -> Option<String> {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            if label.has_css_class(class) && widget.is_visible() {
+                return Some(label.text().to_string());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find(&c, class) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    find(row.upcast_ref(), class).unwrap_or_else(|| panic!("the row draws no {class}"))
 }
 
 fn subtitle(row: &adw::SwitchRow) -> String {
-    plain(&row.subtitle().map(|s| s.to_string()).unwrap_or_default())
+    drawn(row, "subtitle")
 }
 
 fn accessible(row: &adw::SwitchRow) -> gtk::Accessible {
@@ -231,20 +243,47 @@ pub fn agents_page(app: &adw::Application) {
     assert!(!toggle("claude").is_sensitive());
     // The row itself stays at full contrast and focusable, so the reason is read and reachable.
     assert!(claude.is_sensitive() && claude.grab_focus());
-    // Every switch is named by its agent and described by its state, file and reason, for a screen reader.
-    for (row, description) in [
-        (&codex, "Installed. /srv/queue-account/.codex/AGENTS.md"),
+    // Every switch is named by its agent alone and described by its state, file and reason, for a screen reader.
+    for (id, name, description) in [
         (
-            &claude,
+            "codex",
+            "Codex",
+            "Installed. /srv/queue-account/.codex/AGENTS.md",
+        ),
+        (
+            "claude",
+            "Claude Code",
             "Not installed. /srv/queue-account/.claude/CLAUDE.md. Instructions must not be group/world-writable",
         ),
+        (
+            "gemini",
+            "Gemini CLI",
+            "Not installed. /srv/queue-account/.gemini/GEMINI.md",
+        ),
     ] {
-        assert!(gtk::test_accessible_has_property(
-            &accessible(row),
-            gtk::AccessibleProperty::Description
-        ));
-        assert!(!row.title().is_empty(), "{description}");
+        let row = switch(&shell, id);
+        for property in [
+            gtk::AccessibleProperty::Label,
+            gtk::AccessibleProperty::Description,
+        ] {
+            assert!(gtk::test_accessible_has_property(
+                &accessible(&row),
+                property
+            ));
+        }
+        assert_eq!(
+            agents_page.spoken_of(id),
+            Some((name.to_string(), description.to_string())),
+            "{id}"
+        );
     }
+    // A refused agent is disabled on the row itself, which is what assistive technology reads as the switch; the others are not.
+    let disabled = |row: &adw::SwitchRow| {
+        gtk::test_accessible_has_state(&accessible(row), gtk::AccessibleState::Disabled)
+    };
+    assert!(disabled(&claude) && !claude.is_activatable());
+    assert!(!disabled(&codex) && codex.is_activatable());
+    assert!(!disabled(&gemini) && gemini.is_activatable());
     // The keyboard reaches a switch, and Copy.
     assert!(gemini.grab_focus() && has_focus(&shell, &gemini));
     assert!(agents_page.copy_button().is_focusable());
@@ -275,13 +314,27 @@ pub fn agents_page(app: &adw::Application) {
         agents_page.instruction().label().as_str(),
         status.instruction
     );
-    // Copy puts Go's text on the clipboard through the desktop request, and says so.
+    // Copy, clicked as a person does (the button takes focus), puts Go's text on the clipboard through the desktop request, says
+    // so in a toast and, where libadwaita's toast overlay does not announce toasts itself (before 1.6), to a screen reader.
+    // GTK's fallback accessible context has no announce function, so the app never calls it there (`announce_is_skipped`):
+    // the focused button is the case that used to end the app.
     let seen = recorder(&shell);
+    assert!(agents_page.copy_button().grab_focus());
+    assert!(agent_queue::system::announce_is_skipped(
+        agents_page.copy_button()
+    ));
     agents_page.copy_button().emit_clicked();
     assert!(matches!(
         &seen.borrow()[..],
         [Request::Copy(text)] if *text == status.instruction
     ));
+    assert_eq!(shell.toasts_shown(), [agents::copy::COPIED]);
+    let expected: Vec<String> = if adw::minor_version() < 6 {
+        vec![agents::copy::COPIED.to_string()]
+    } else {
+        vec![]
+    };
+    assert_eq!(shell.copy_announced(), expected);
     // Refresh reads again and keeps the widgets, so a focused switch keeps focus.
     let reads = shell.agents_reads();
     assert!(gemini.grab_focus());
@@ -326,7 +379,15 @@ pub fn agents_page(app: &adw::Application) {
     let texts = shell.agents_page().shown_text();
     assert!(texts.contains(&word("unexpected")), "{texts:?}");
     assert!(shell.agents_page().switches().is_empty());
-    assert!(!texts.contains(&word("title")), "{texts:?}");
+    // The card and its caption stay, with no rows, and the failure is told under it, as on the Mac.
+    assert!(
+        texts.contains(&word("title")) && texts.contains(&word("caption")),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.contains(&state(0)) && !texts.contains(&state(1)),
+        "{texts:?}"
+    );
     assert!(
         shell
             .agents_page()
@@ -334,6 +395,25 @@ pub fn agents_page(app: &adw::Application) {
             .0
             .contains(&word("unexpected")),
         "the failure is announced from the page"
+    );
+    shell.window.destroy();
+
+    // Names and paths come from the user's files and libadwaita reads titles and descriptions as markup: `&` and `<` show as
+    // themselves.
+    let markup = br##"{"runners":[{"id":"rnd","name":"R&D <x>","path":"/srv/a&b/<c>.md","configured":false,"error":null}],"instruction":"x","registry":"/srv/a&b/.config/agent-heavy/runners.json"}"##;
+    let shell = window(app, markup.to_vec());
+    let row = switch(&shell, "rnd");
+    assert_eq!(drawn(&row, "title"), "R&D <x>");
+    assert_eq!(subtitle(&row), "/srv/a&b/<c>.md");
+    let texts = shell.agents_page().shown_text();
+    let want = other(1).replace(
+        "~/.config/agent-heavy/runners.json",
+        "/srv/a&b/.config/agent-heavy/runners.json",
+    );
+    assert!(texts.contains(&want), "{texts:?}");
+    assert_eq!(
+        shell.agents_page().spoken_of("rnd").map(|s| s.0),
+        Some("R&D <x>".to_string())
     );
     shell.window.destroy();
 
@@ -382,9 +462,44 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
         has_focus(&shell, &alpha),
         "the switch keeps focus while Go works"
     );
+    // The switch shows what was asked for, disabled, until Go answers, as the Mac's does: it does not spring back.
+    assert!(
+        alpha.is_active(),
+        "the requested position shows while Go works"
+    );
+    assert_eq!(
+        page.word_of("alpha").unwrap().label().as_str(),
+        "Not installed"
+    );
+    for id in ["alpha", "beta", "gamma"] {
+        let row = switch(&shell, id);
+        assert!(
+            !page.toggle_of(id).unwrap().is_sensitive()
+                && !row.is_activatable()
+                && gtk::test_accessible_has_state(
+                    &accessible(&row),
+                    gtk::AccessibleState::Disabled
+                ),
+            "{id} is disabled while Go works"
+        );
+    }
+    // A change that still arrives (an assistive technology activating the row) is told, not dropped, and its switch goes back.
     beta.set_active(false);
     assert!(beta.is_active(), "a second change during one is refused");
+    assert_eq!(page.told(), [agents::copy::UPDATING]);
     settle(&shell);
+    for id in ["alpha", "beta", "gamma"] {
+        let row = switch(&shell, id);
+        assert!(
+            page.toggle_of(id).unwrap().is_sensitive()
+                && row.is_activatable()
+                && !gtk::test_accessible_has_state(
+                    &accessible(&row),
+                    gtk::AccessibleState::Disabled
+                ),
+            "{id} works again once Go has answered"
+        );
+    }
     assert_eq!(
         shell.agents_sent(),
         [("install".to_string(), "alpha".to_string())]
@@ -394,6 +509,11 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
     assert!(page.shown_text().contains(&saved.to_string()));
     let (_, good) = page.announced();
     assert_eq!(good, [saved], "good news is announced once");
+    assert_eq!(
+        page.notice_priority(),
+        Some(gtk::AccessibleAnnouncementPriority::Medium),
+        "good news is said politely"
+    );
     assert!(has_focus(&shell, &alpha));
 
     // Turning it off removes only that agent's section.
@@ -413,6 +533,10 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
     // A change Go refuses is told in Go's words with the Mac's hint, the files are read again, the switch shows what is installed
     // and is marked invalid with the sentence, and the failure is announced.
     let reads_before = log().len();
+    // On the switch the person just turned, which has focus: where GTK has no accessibility backend this is the announcement
+    // that used to end the app (see `announce_is_skipped`).
+    assert!(gamma.grab_focus());
+    assert!(agent_queue::system::announce_is_skipped(&gamma));
     gamma.set_active(true);
     settle(&shell);
     let why = "Agent integration: Another agent integration update is running; try again when it finishes";
@@ -423,6 +547,7 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
         page.shown_text()
     );
     assert!(!gamma.is_active(), "the switch shows what is installed");
+    assert!(has_focus(&shell, &gamma));
     assert!(gtk::test_accessible_has_state(
         &accessible(&gamma),
         gtk::AccessibleState::Invalid
@@ -440,9 +565,7 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
         !page.shown_text().contains(&saved.to_string()),
         "good news is gone"
     );
-    // The next change clears the refusal and its marks. (It is not on the switch that had focus: GTK's test accessibility backend,
-    // the one that keeps the states these tests read, has no announce function, and GTK 4.20 calls it for a widget whose accessible
-    // is realized, which a focused one is. The real AT-SPI backend has it.)
+    // The next change clears the refusal and its marks.
     beta.set_active(true);
     settle(&shell);
     assert!(!gtk::test_accessible_has_state(

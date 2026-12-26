@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Dunky13/agent-job-queue/internal/paths"
 )
 
 type integrationFixture struct{ home, codex, claude string }
@@ -738,4 +740,30 @@ func TestIntegrationContractGolden(t *testing.T) {
 	// A registry Go cannot load keeps the built-in rows and adds its error row.
 	integrationTestWrite(t, registry, []byte(`[{"id":"Bad Id","name":"Bad","instructionFile":"a.md"}]`))
 	integrationGolden(t, "agents-status-registry-error-linux.json", f.home)
+}
+
+// On Linux the registry lives in the configuration directory the paths record holds, which XDG_CONFIG_HOME sets when setup
+// writes it: Go names that file, and reads the harnesses listed in it, wherever it is.
+func TestIntegrationRegistryFollowsTheConfigurationDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("macOS has no paths record: its configuration directory is fixed")
+	}
+	f := integrationTestFixture(t)
+	config := filepath.Join(f.home, "elsewhere with 'quote")
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(f.home, ".local/state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(f.home, ".local/share"))
+	t.Setenv("EXAMPLE_HARNESS_HOME", "")
+	os.Unsetenv("EXAMPLE_HARNESS_HOME")
+	if _, err := paths.EnsureRecord(); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(config, "agent-heavy", "runners.json")
+	if got := IntegrationSnapshot()["registry"]; got != want || got == filepath.Join(f.home, ".config/agent-heavy/runners.json") {
+		t.Fatalf("registry = %v, want %s", got, want)
+	}
+	integrationTestWrite(t, want, []byte(`[{"id":"gemini","name":"Gemini CLI","instructionFile":".gemini/GEMINI.md","homeVariable":"EXAMPLE_HARNESS_HOME"}]`))
+	if row := integrationTestRow(t, "gemini"); row["path"] != filepath.Join(f.home, ".gemini/GEMINI.md") || row["error"] != nil {
+		t.Fatalf("a harness listed in the moved registry: %v", row)
+	}
 }
