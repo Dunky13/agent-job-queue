@@ -72,7 +72,15 @@ mod tests {
     #[test]
     fn used_lists_every_icon_name_in_the_sources() {
         let mut written = std::collections::BTreeSet::new();
-        for file in ["detail", "pages", "rows", "system", "ui"] {
+        for file in [
+            "detail",
+            "general",
+            "pages",
+            "rows",
+            "scheduling",
+            "system",
+            "ui",
+        ] {
             let source = std::fs::read_to_string(format!("src/{file}.rs")).expect("source");
             for part in source.split('"').skip(1).step_by(2) {
                 if part.ends_with("-symbolic") && !part.contains(' ') {

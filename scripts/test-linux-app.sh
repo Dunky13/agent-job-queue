@@ -22,6 +22,11 @@ CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go test -p 2 -c -o "$cache/bin/
 go run -p 2 ./cmd/queue-tool shift-fixture --input docs/screenshots/native-fixture.json --output "$cache/bin/fixture.json"
 # The same for Go's status of a Linux host (its meters, hogs and platform words), for the System captures.
 go run -p 2 ./cmd/queue-tool shift-fixture --input native/tests/fixtures/status-linux.json --output "$cache/bin/fixture-linux.json"
+# The same with the queue's limit at 2, the limit the recorded advice (native/tests/fixtures/learning-advice.json) is about, so the
+# Queue page's advice hint shows in its capture. The queue's limit is the one `"legacyOccupied":false,"limit":N,` in the
+# compact JSON the shift writes.
+test "$(grep -o '"legacyOccupied":false,"limit":1,' "$cache/bin/fixture-linux.json" | wc -l)" -eq 1
+sed 's/"legacyOccupied":false,"limit":1,/"legacyOccupied":false,"limit":2,/' "$cache/bin/fixture-linux.json" >"$cache/bin/fixture-linux-limit2.json"
 screenshots=${SCREENSHOTS:-}
 # Lints deny warnings only where the toolchain is the pinned one (linux/rust-toolchain.toml; Debian 13 ships the same
 # rustc), so a newer clippy on Fedora or Arch cannot fail a build with no code change. The acceptance tests must run.

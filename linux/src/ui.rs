@@ -6,12 +6,17 @@
 //! Refreshing is single-flight and updates rows in place by job id, so a read that lands while a
 //! row has focus never replaces the row, and a screen reader keeps its place.
 
-use crate::client::{Client, ClientError, QueueAction, parse_advice, parse_status};
+use crate::autostart::{self, LoginItem};
+use crate::client::{
+    Client, ClientError, Headroom, QueueAction, parse_advice, parse_settings, parse_status,
+};
 use crate::desktop::{self, Request};
 use crate::detail::{Detail, Hooks};
-use crate::model::{Advice, Job, List, Snapshot, Tone};
+use crate::general::{self, General};
+use crate::model::{Advice, Job, List, Settings, Snapshot, Tone};
 use crate::pages::{Page, SETTINGS_HEADING};
 use crate::rows::{Confirmation, JobRow, PAUSE_MENU, RESUME_MENU, ROW_BUTTONS};
+use crate::scheduling::{self, Pickers, Scheduling};
 use crate::style;
 use crate::system::copy::controls as controls_copy;
 use crate::system::{AdviceView, HostMeters, System};
@@ -26,15 +31,15 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub enum Source {
     Live(Client),
-    /// A recorded status, and optionally the recorded advice that goes with it.
-    Fixture(Vec<u8>, Option<Vec<u8>>),
+    /// A recorded status, and optionally the recorded advice and the recorded headroom that go with it.
+    Fixture(Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>),
 }
 
 impl Source {
     pub fn read(&self) -> Result<Snapshot, ClientError> {
         match self {
             Source::Live(client) => client.status(),
-            Source::Fixture(bytes, _) => parse_status(bytes),
+            Source::Fixture(bytes, ..) => parse_status(bytes),
         }
     }
 
@@ -42,8 +47,46 @@ impl Source {
     pub fn read_advice(&self) -> Result<Option<Advice>, ClientError> {
         match self {
             Source::Live(client) => client.advice().map(Some),
-            Source::Fixture(_, advice) => advice.as_deref().map(parse_advice).transpose(),
+            Source::Fixture(_, advice, _) => advice.as_deref().map(parse_advice).transpose(),
         }
+    }
+
+    /// The headroom and the range Go accepts for it: Go's, or the recorded one; a recording without it has none.
+    pub fn read_settings(&self) -> Result<Option<Settings>, ClientError> {
+        match self {
+            Source::Live(client) => client.settings().map(Some),
+            Source::Fixture(_, _, settings) => settings.as_deref().map(parse_settings).transpose(),
+        }
+    }
+
+    /// The login item: this app's own autostart entry, or, for a recording, one that only remembers.
+    pub fn login_item(&self) -> LoginItem {
+        match self {
+            Source::Live(_) => LoginItem::for_this_app(),
+            Source::Fixture(..) => LoginItem::recorded(autostart::State {
+                status: autostart::Status::NotRegistered,
+                can_enable: true,
+            }),
+        }
+    }
+}
+
+/// What runs once after the headroom has been read.
+pub type AfterRead = Box<dyn FnOnce(&Rc<Shell>)>;
+
+/// Whether a change of the limit or the mode is on its way, or has been answered and waits for the next reading, which is
+/// what the pickers then show (the Mac's `pendingLimit`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picking {
+    Idle,
+    InFlight,
+    Landed,
+}
+
+fn headroom_index(key: Headroom) -> usize {
+    match key {
+        Headroom::Memory => 0,
+        Headroom::Cpu => 1,
     }
 }
 
@@ -140,6 +183,41 @@ pub struct Shell {
     advice_error: RefCell<Option<String>>,
     advice_reading: Cell<bool>,
     advice_reads: Cell<u32>,
+    /// Settings > Scheduling and the Queue page's pickers, and what they were last given to show.
+    scheduling: Rc<Scheduling>,
+    pickers: Rc<Pickers>,
+    picking: Cell<Picking>,
+    settings: RefCell<Option<Settings>>,
+    /// Why the headroom could not be read, and why a change of it was not saved or was refused: kept apart, so reading it
+    /// again after a failed save does not hide the failure.
+    settings_error: RefCell<Option<String>>,
+    save_error: RefCell<Option<String>>,
+    /// The headroom that error is about.
+    error_about: Cell<Option<Headroom>>,
+    /// Counts the refusals and failures of the Scheduling page, and of the login switch: each is announced once.
+    error_events: Cell<u64>,
+    login_events: Cell<u64>,
+    settings_notice: RefCell<Option<String>>,
+    settings_reading: Cell<bool>,
+    settings_again: Cell<bool>,
+    settings_reads: Cell<u32>,
+    /// Run once, when the headroom has been read (a capture types into a row then).
+    after_settings: RefCell<Option<AfterRead>>,
+    /// A headroom is on its way to Go, or its rows hold what the person chose until the reading that confirms it.
+    writing: Cell<bool>,
+    holding: Cell<bool>,
+    /// The value each headroom (memory, CPU) was last asked for and has not been sent yet.
+    wanted: [Cell<Option<i64>>; 2],
+    headroom_sent: RefCell<Vec<(Headroom, i64)>>,
+    /// Settings > General: the login item as the autostart entry says it is now.
+    general: Rc<General>,
+    login: RefCell<LoginItem>,
+    login_state: RefCell<Option<autostart::State>>,
+    login_error: RefCell<Option<String>>,
+    login_reading: Cell<bool>,
+    login_changing: Cell<bool>,
+    login_reads: Cell<u32>,
+    login_sent: RefCell<Vec<bool>>,
     resuming: Cell<bool>,
     /// When the last read arrived: the footer's "Last change".
     last_change: Cell<Option<f64>>,
@@ -332,6 +410,52 @@ impl Shell {
         queue_box.append(&legacy);
         queue_box.append(&error_page);
         let me: Rc<RefCell<std::rc::Weak<Shell>>> = Rc::new(RefCell::new(std::rc::Weak::new()));
+        // What the person asks for on the Scheduling page and the Queue page's pickers goes to the window once it exists.
+        let hooks = scheduling::Hooks {
+            limit: Rc::new({
+                let me = me.clone();
+                move |limit| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.queue_action(QueueAction::Limit(limit));
+                    }
+                }
+            }),
+            mode: Rc::new({
+                let me = me.clone();
+                move |mode| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.queue_action(QueueAction::Scheduling(mode));
+                    }
+                }
+            }),
+            headroom: Rc::new({
+                let me = me.clone();
+                move |key, percent| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.save_headroom(key, percent);
+                    }
+                }
+            }),
+            rejected: Rc::new({
+                let me = me.clone();
+                move |key| {
+                    if let Some(shell) = me.borrow().upgrade() {
+                        shell.reject_headroom(key);
+                    }
+                }
+            }),
+        };
+        let pickers = Pickers::new(&hooks);
+        let scheduling = Scheduling::new(&hooks);
+        let general = General::new(Rc::new({
+            let me = me.clone();
+            move |enabled| {
+                if let Some(shell) = me.borrow().upgrade() {
+                    shell.set_login(enabled);
+                }
+            }
+        }));
+        actions_row.insert_child_after(&pickers.hint, Some(&drain_button));
         let fold = gtk::Button::builder()
             .css_classes(["link", "aq-link", "caption"])
             .halign(gtk::Align::Start)
@@ -423,6 +547,7 @@ impl Shell {
             .build();
         // Stacked as on the Mac, so the controls fit beside an open inspector: the status, then what can be done, then the meters.
         controls.append(&summary);
+        controls.append(&pickers.root);
         controls.append(&actions_row);
         controls.append(&meters.root);
         let footer_dot = gtk::Box::builder()
@@ -479,7 +604,14 @@ impl Shell {
         });
         let system = System::new(open_scheduling);
         stack.add_named(&system.page, Some(Page::System.title()));
-        for page in Page::all().filter(|page| !matches!(page, Page::Queue | Page::System)) {
+        stack.add_named(&general.page, Some(Page::General.title()));
+        stack.add_named(&scheduling.page, Some(Page::Scheduling.title()));
+        for page in Page::all().filter(|page| {
+            !matches!(
+                page,
+                Page::Queue | Page::System | Page::General | Page::Scheduling
+            )
+        }) {
             stack.add_named(&placeholder(page), Some(page.title()));
         }
         let toasts = adw::ToastOverlay::new();
@@ -627,6 +759,32 @@ impl Shell {
             advice_error: RefCell::default(),
             advice_reading: Cell::new(false),
             advice_reads: Cell::new(0),
+            scheduling,
+            pickers,
+            picking: Cell::new(Picking::Idle),
+            settings: RefCell::default(),
+            settings_error: RefCell::default(),
+            save_error: RefCell::default(),
+            error_about: Cell::new(None),
+            error_events: Cell::new(0),
+            login_events: Cell::new(0),
+            settings_notice: RefCell::default(),
+            settings_reading: Cell::new(false),
+            settings_again: Cell::new(false),
+            settings_reads: Cell::new(0),
+            after_settings: RefCell::new(None),
+            writing: Cell::new(false),
+            holding: Cell::new(false),
+            wanted: [Cell::new(None), Cell::new(None)],
+            headroom_sent: RefCell::default(),
+            general,
+            login: RefCell::new(source.login_item()),
+            login_state: RefCell::default(),
+            login_error: RefCell::default(),
+            login_reading: Cell::new(false),
+            login_changing: Cell::new(false),
+            login_reads: Cell::new(0),
+            login_sent: RefCell::default(),
             resuming: Cell::new(false),
             last_change: Cell::new(None),
             queue_sent: RefCell::default(),
@@ -819,11 +977,30 @@ impl Shell {
         action.connect_activate(move |_, _| {
             if let Some(shell) = weak.upgrade() {
                 shell.refresh();
-                // The advice is read on request, not with every poll: Refresh is the request.
-                shell.read_advice();
+                // The advice and the headroom are read on request, not with every poll: Refresh is the request. The login item
+                // is a page of its own, as on the Mac.
+                let page = Page::all().find(|page| page.title() == shell.current_page());
+                match page {
+                    Some(Page::General) => shell.read_login(),
+                    Some(Page::Queue | Page::System | Page::Scheduling) => {
+                        *shell.save_error.borrow_mut() = None;
+                        shell.read_advice();
+                        shell.read_settings();
+                    }
+                    _ => {}
+                }
             }
         });
         shell.window.add_action(&action);
+        // Another tool may have changed the autostart entry while this window was in the background.
+        let weak = Rc::downgrade(&shell);
+        shell.window.connect_is_active_notify(move |window| {
+            if let (true, Some(shell)) = (window.is_active(), weak.upgrade()) {
+                if shell.current_page() == Page::General.title() {
+                    shell.read_login();
+                }
+            }
+        });
         app.set_accels_for_action("win.refresh", &["<Control>r"]);
         // The Mac's accessibility labels and help for the banner buttons.
         shell.name_banner_button(
@@ -873,8 +1050,21 @@ impl Shell {
 
     pub fn show(self: &Rc<Self>, page: Page) {
         self.stack.set_visible_child_name(page.title());
-        if page == Page::System {
-            self.read_advice();
+        // What a page shows is read as it comes on screen, as on the Mac (`arrived(at:)`): the advice and the headroom for the
+        // pages that show them (the Queue page's hint, System, Scheduling), the login item for General. The Queue page the
+        // window starts on is read by whoever shows the window.
+        match page {
+            Page::System | Page::Scheduling => {
+                *self.save_error.borrow_mut() = None;
+                self.read_advice();
+                self.read_settings();
+            }
+            Page::Queue if self.window.is_visible() => {
+                self.read_advice();
+                self.read_settings();
+            }
+            Page::General => self.read_login(),
+            _ => {}
         }
         self.content.set_title(page.title());
         if let Some(row) = self.sidebar.row_at_index(index_of(page)) {
@@ -1669,6 +1859,8 @@ impl Shell {
             self.show_notes(false);
             self.apply_sensitivity();
             self.update_footer();
+            self.landed();
+            self.update_scheduling(None);
             return;
         }
         // With nothing received yet the read still failed: the footer's dot says so, as on the Mac (`store.error != nil`).
@@ -1682,6 +1874,8 @@ impl Shell {
         self.error_banner.set_revealed(true);
         self.apply_sensitivity();
         self.update_footer();
+        self.landed();
+        self.update_scheduling(None);
     }
 
     /// The controls above the lists and the System page, from one reading: the notes that open System, the drain notices
@@ -1748,6 +1942,9 @@ impl Shell {
         self.meters.update(Some(snapshot));
         self.update_footer();
         self.update_system(Some(snapshot));
+        // A change of the limit or the mode that was answered shows what the queue now reports.
+        self.landed();
+        self.update_scheduling(Some(snapshot));
     }
 
     /// The Drain menu holds Go's choices, each its own window action so that one Go refuses is off; it is rebuilt only when
@@ -1850,6 +2047,7 @@ impl Shell {
             advice: advice.as_ref(),
             reading: self.advice_reading.get(),
             error: error.as_deref(),
+            event: u64::from(self.advice_reads.get()),
         };
         match snapshot {
             Some(snapshot) => self.system.update(Some(snapshot), &view),
@@ -1875,15 +2073,330 @@ impl Shell {
                     }
                     *shell.advice_error.borrow_mut() = None;
                 }
-                Ok(Err(error)) => *shell.advice_error.borrow_mut() = Some(error.to_string()),
+                Ok(Err(error)) => {
+                    *shell.advice_error.borrow_mut() = Some(words::fill(
+                        scheduling::copy::READ_FAILED[1],
+                        &[error.to_string()],
+                    ));
+                    shell.error_events.set(shell.error_events.get() + 1);
+                }
                 Err(_) => {
-                    *shell.advice_error.borrow_mut() =
-                        Some("The advice reader stopped unexpectedly.".into());
+                    *shell.advice_error.borrow_mut() = Some(words::fill(
+                        scheduling::copy::READ_FAILED[1],
+                        &["The advice reader stopped unexpectedly.".into()],
+                    ));
+                    shell.error_events.set(shell.error_events.get() + 1);
                 }
             }
             shell.advice_reading.set(false);
             shell.update_system(None);
+            shell.update_scheduling(None);
         });
+    }
+
+    /// Shows Scheduling and the Queue page's pickers from a reading (the last one when none is given) and what has been read
+    /// of the headroom and the advice.
+    fn update_scheduling(&self, snapshot: Option<&Snapshot>) {
+        let (last, settings, advice) = (
+            self.last.borrow(),
+            self.settings.borrow(),
+            self.advice.borrow(),
+        );
+        let (notice, error) = (self.settings_notice.borrow(), self.scheduling_error());
+        let view = scheduling::View {
+            snapshot: snapshot.or(last.as_ref()),
+            settings: settings.as_ref(),
+            advice: advice.as_ref(),
+            reading: self.settings_reading.get(),
+            error: error.as_deref(),
+            error_event: self.error_events.get(),
+            error_about: self
+                .error_about
+                .get()
+                .filter(|_| self.save_error.borrow().is_some()),
+            notice: notice.as_deref(),
+            offline: self.offline.get(),
+            changing: self.picking.get() != Picking::Idle,
+            saving: self.holding.get(),
+        };
+        self.scheduling.update(&view);
+        self.pickers.update(&view);
+    }
+
+    /// What failed to read or save, the Mac's one error line: the headroom's and the advice's, together.
+    fn scheduling_error(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            self.save_error.borrow().clone(),
+            self.settings_error.borrow().clone(),
+            self.advice_error.borrow().clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// A change of the limit or the mode that was answered is shown by the next reading, whatever it says.
+    fn landed(&self) {
+        if self.picking.get() == Picking::Landed {
+            self.picking.set(Picking::Idle);
+        }
+    }
+
+    /// Reads the headroom and the range Go accepts for it off the main thread, one read at a time; a request that comes
+    /// while one is on its way is served by one more, so what a save changed is what shows.
+    pub fn read_settings(self: &Rc<Self>) {
+        if self.settings_reading.replace(true) {
+            self.settings_again.set(true);
+            return;
+        }
+        self.settings_reads.set(self.settings_reads.get() + 1);
+        self.update_scheduling(None);
+        let (shell, source) = (Rc::clone(self), self.source.clone());
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(move || source.read_settings()).await;
+            let failed = |why: String| Some(words::fill(scheduling::copy::READ_FAILED[0], &[why]));
+            match result {
+                Ok(Ok(settings)) => {
+                    if settings.is_some() {
+                        *shell.settings.borrow_mut() = settings;
+                    }
+                    *shell.settings_error.borrow_mut() = None;
+                }
+                Ok(Err(error)) => {
+                    *shell.settings_error.borrow_mut() = failed(error.to_string());
+                    shell.error_events.set(shell.error_events.get() + 1);
+                }
+                Err(_) => {
+                    *shell.settings_error.borrow_mut() =
+                        failed("The headroom reader stopped unexpectedly.".into());
+                    shell.error_events.set(shell.error_events.get() + 1);
+                }
+            }
+            shell.settings_reading.set(false);
+            if shell.settings_again.replace(false) {
+                shell.read_settings();
+                return;
+            }
+            // Its rows show what Go says once nothing of the person's is waiting to be sent.
+            if !shell.writing.get() {
+                shell.holding.set(false);
+            }
+            shell.update_scheduling(None);
+            let after = shell.after_settings.borrow_mut().take();
+            if let Some(after) = after {
+                after(&shell);
+            }
+        });
+    }
+
+    /// Runs `then` once the headroom has been read.
+    pub fn once_settings_read(&self, then: AfterRead) {
+        *self.after_settings.borrow_mut() = Some(then);
+    }
+
+    /// A headroom the person chose, inside the range Go published. Saves go one at a time and a newer value for the same
+    /// headroom replaces one that has not been sent, so holding a key down is not a queue of writes.
+    pub fn save_headroom(self: &Rc<Self>, key: Headroom, percent: i64) {
+        let inside = self
+            .settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| (s.range.min..=s.range.max).contains(&percent));
+        if !inside {
+            self.reject_headroom(key);
+            return;
+        }
+        self.holding.set(true);
+        self.wanted[headroom_index(key)].set(Some(percent));
+        if !self.writing.replace(true) {
+            *self.save_error.borrow_mut() = None;
+            *self.settings_notice.borrow_mut() = None;
+            self.save_next();
+        }
+    }
+
+    fn save_next(self: &Rc<Self>) {
+        let next = [Headroom::Memory, Headroom::Cpu]
+            .into_iter()
+            .find_map(|key| self.wanted[headroom_index(key)].take().map(|p| (key, p)));
+        let Some((key, percent)) = next else {
+            // Everything asked for was sent: Go's reading says what is now set.
+            self.writing.set(false);
+            self.read_settings();
+            return;
+        };
+        self.headroom_sent.borrow_mut().push((key, percent));
+        self.sent.set(self.sent.get() + 1);
+        let (shell, source) = (Rc::clone(self), self.source.clone());
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(move || match source {
+                Source::Live(client) => client.set_headroom(key, percent),
+                Source::Fixture(..) => Err(ClientError::Unavailable(
+                    "A recorded status cannot change the queue.".into(),
+                )),
+            })
+            .await;
+            match result {
+                Ok(Ok(message)) => {
+                    *shell.settings_notice.borrow_mut() = Some(message);
+                    shell.save_next();
+                }
+                failure => {
+                    let why = match failure {
+                        Ok(Err(error)) => error.to_string(),
+                        _ => "The save stopped unexpectedly.".into(),
+                    };
+                    // What was waiting behind it is dropped: the person sees Go's value again and chooses anew.
+                    for wanted in &shell.wanted {
+                        wanted.set(None);
+                    }
+                    *shell.settings_notice.borrow_mut() = None;
+                    *shell.save_error.borrow_mut() =
+                        Some(words::fill(scheduling::copy::SAVE_FAILED, &[why]));
+                    shell.error_about.set(Some(key));
+                    shell.error_events.set(shell.error_events.get() + 1);
+                    shell.writing.set(false);
+                    shell.read_settings();
+                }
+            }
+        });
+    }
+
+    /// A headroom typed outside Go's range, or as no number: Go's own sentence says why, and nothing is sent.
+    pub fn reject_headroom(self: &Rc<Self>, key: Headroom) {
+        let text = self.settings.borrow().as_ref().map(|settings| match key {
+            Headroom::Memory => settings.range.memory_error.clone(),
+            Headroom::Cpu => settings.range.cpu_error.clone(),
+        });
+        if text.is_some() {
+            *self.save_error.borrow_mut() = text;
+            self.error_about.set(Some(key));
+            self.error_events.set(self.error_events.get() + 1);
+            *self.settings_notice.borrow_mut() = None;
+        }
+        self.update_scheduling(None);
+    }
+
+    /// The headroom changes that were asked for and sent, for the tests.
+    #[doc(hidden)]
+    pub fn headroom_sent(&self) -> Vec<(Headroom, i64)> {
+        self.headroom_sent.borrow().clone()
+    }
+
+    #[doc(hidden)]
+    pub fn settings_reads(&self) -> u32 {
+        self.settings_reads.get()
+    }
+
+    #[doc(hidden)]
+    pub fn settings_in_flight(&self) -> bool {
+        self.settings_reading.get() || self.writing.get() || self.holding.get()
+    }
+
+    /// Reads the login item off the main thread: the autostart entry as it is now, which another tool may have changed.
+    pub fn read_login(self: &Rc<Self>) {
+        // A change reads it back itself.
+        if self.login_changing.get() || self.login_reading.replace(true) {
+            return;
+        }
+        self.login_reads.set(self.login_reads.get() + 1);
+        let (shell, login) = (Rc::clone(self), self.login.borrow().clone());
+        glib::spawn_future_local(async move {
+            let state = gtk::gio::spawn_blocking(move || login.read()).await.ok();
+            if state.is_some() {
+                *shell.login_state.borrow_mut() = state;
+            }
+            shell.login_reading.set(false);
+            shell.update_login();
+        });
+    }
+
+    /// The switch on General: writes or removes the autostart entry, then shows what is on disk. A second change while one is
+    /// being written is refused and the switch goes back to what the entry says.
+    pub fn set_login(self: &Rc<Self>, enabled: bool) {
+        if self.login_changing.replace(true) {
+            self.update_login();
+            return;
+        }
+        *self.login_error.borrow_mut() = None;
+        self.login_sent.borrow_mut().push(enabled);
+        let (shell, login) = (Rc::clone(self), self.login.borrow().clone());
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(move || {
+                let outcome = login.set(enabled);
+                (outcome, login.read())
+            })
+            .await;
+            match result {
+                Ok((outcome, state)) => {
+                    if let Err(why) = outcome {
+                        *shell.login_error.borrow_mut() =
+                            Some(words::fill(general::copy::CHANGE_FAILED, &[why]));
+                        shell.login_events.set(shell.login_events.get() + 1);
+                    }
+                    *shell.login_state.borrow_mut() = Some(state);
+                }
+                Err(_) => {
+                    *shell.login_error.borrow_mut() = Some(words::fill(
+                        general::copy::CHANGE_FAILED,
+                        &["The login item writer stopped unexpectedly.".into()],
+                    ));
+                    shell.login_events.set(shell.login_events.get() + 1);
+                }
+            }
+            shell.login_changing.set(false);
+            shell.update_login();
+        });
+    }
+
+    fn update_login(&self) {
+        let (state, error) = (self.login_state.borrow(), self.login_error.borrow());
+        self.general.update(&general::View {
+            state: state.as_ref(),
+            error: error.as_deref(),
+            error_event: self.login_events.get(),
+        });
+    }
+
+    /// Another login item, for the tests: the file system a test made, or a recorded one.
+    #[doc(hidden)]
+    pub fn set_login_item(&self, item: LoginItem) {
+        *self.login.borrow_mut() = item;
+        *self.login_state.borrow_mut() = None;
+        *self.login_error.borrow_mut() = None;
+        self.update_login();
+    }
+
+    #[doc(hidden)]
+    pub fn login_in_flight(&self) -> bool {
+        self.login_reading.get() || self.login_changing.get()
+    }
+
+    #[doc(hidden)]
+    pub fn login_reads(&self) -> u32 {
+        self.login_reads.get()
+    }
+
+    /// The login changes that were asked for and sent, for the tests.
+    #[doc(hidden)]
+    pub fn login_sent(&self) -> Vec<bool> {
+        self.login_sent.borrow().clone()
+    }
+
+    #[doc(hidden)]
+    pub fn general_page(&self) -> &Rc<General> {
+        &self.general
+    }
+
+    #[doc(hidden)]
+    pub fn scheduling_page(&self) -> &Rc<Scheduling> {
+        &self.scheduling
+    }
+
+    #[doc(hidden)]
+    pub fn pickers(&self) -> &Rc<Pickers> {
+        &self.pickers
     }
 
     /// Resume, Stop draining or a drain for a while: Go's `enabled` is the permission, as for a job's actions.
@@ -1893,29 +2406,53 @@ impl Shell {
             .borrow()
             .as_ref()
             .and_then(|snapshot| snapshot.queue.actions.as_ref())
-            .is_some_and(|actions| match action {
+            .is_some_and(|actions| match &action {
                 QueueAction::Resume => actions.resume.enabled,
                 QueueAction::Undrain => actions.undrain.enabled,
+                QueueAction::Limit(limit) => {
+                    actions.limit.enabled
+                        && actions
+                            .limit
+                            .choices
+                            .iter()
+                            .any(|choice| choice.value == *limit && choice.enabled)
+                }
+                QueueAction::Scheduling(mode) => {
+                    actions.scheduling.enabled
+                        && actions
+                            .scheduling
+                            .choices
+                            .iter()
+                            .any(|choice| choice.value == *mode && choice.enabled)
+                }
                 QueueAction::Drain(minutes) => {
                     actions.drain.enabled
                         && actions
                             .drain
                             .choices
                             .iter()
-                            .any(|choice| choice.value == minutes && choice.enabled)
+                            .any(|choice| choice.value == *minutes && choice.enabled)
                 }
             });
+        // A picker that was moved to a choice that was refused goes back to what the queue reports.
         if !allowed {
+            self.update_scheduling(None);
             return;
         }
         if self.busy.get() {
             self.toast("The queue is still applying the last change.");
+            self.update_scheduling(None);
             return;
         }
         if self.offline.get() {
+            self.update_scheduling(None);
             return;
         }
-        self.queue_sent.borrow_mut().push(action);
+        let picks = matches!(action, QueueAction::Limit(_) | QueueAction::Scheduling(_));
+        if picks {
+            self.picking.set(Picking::InFlight);
+        }
+        self.queue_sent.borrow_mut().push(action.clone());
         if action == QueueAction::Resume {
             self.resuming.set(true);
             self.banner.set_button_label(Some(controls_copy::RESUME[1]));
@@ -1925,7 +2462,7 @@ impl Shell {
         let (shell, source) = (Rc::clone(self), self.source.clone());
         glib::spawn_future_local(async move {
             let result = gtk::gio::spawn_blocking(move || match source {
-                Source::Live(client) => client.queue_action(action),
+                Source::Live(client) => client.queue_action(&action),
                 Source::Fixture(..) => Err(ClientError::Unavailable(
                     "A recorded status cannot change the queue.".into(),
                 )),
@@ -1940,6 +2477,9 @@ impl Shell {
             shell
                 .banner
                 .set_button_label(Some(controls_copy::RESUME[0]));
+            if shell.picking.get() == Picking::InFlight {
+                shell.picking.set(Picking::Landed);
+            }
             shell.set_busy(false);
             shell.refresh();
         });

@@ -3,7 +3,7 @@
 //! Standard output and standard error are read apart here, so a warning on standard error can never
 //! corrupt the JSON a read parses; a failure shows both.
 
-use crate::model::{ActionResult, Advice, Failure, Snapshot};
+use crate::model::{ActionResult, Advice, Failure, Settings, Snapshot};
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -81,15 +81,36 @@ impl Command {
         Self::new(&["advice", "--json"], 8)
     }
 
-    /// The queue's own changes: `resume`, `undrain --keep-paused` (Stop draining leaves a pause alone) and
-    /// `drain --for Nm`, each answering with the sentence to show.
-    pub fn queue_action(action: QueueAction) -> Self {
+    /// The headroom and the range Go accepts for it, a read like the status: 8 seconds.
+    pub fn settings() -> Self {
+        Self::new(&["settings", "get"], 8)
+    }
+
+    /// One headroom, saved: `settings set headroom.memory|headroom.cpu PERCENT`, answering with the sentence to show.
+    pub fn headroom(key: Headroom, percent: i64) -> Self {
+        Self::new(
+            &[
+                "settings",
+                "set",
+                key.setting(),
+                &percent.to_string(),
+                "--json",
+            ],
+            25,
+        )
+    }
+
+    /// The queue's own changes: `resume`, `undrain --keep-paused` (Stop draining leaves a pause alone),
+    /// `drain --for Nm`, `limit N` and `scheduling MODE`, each answering with the sentence to show.
+    pub fn queue_action(action: &QueueAction) -> Self {
         match action {
             QueueAction::Resume => Self::new(&["resume", "--json"], 25),
             QueueAction::Undrain => Self::new(&["undrain", "--keep-paused", "--json"], 25),
             QueueAction::Drain(minutes) => {
                 Self::new(&["drain", "--for", &format!("{minutes}m"), "--json"], 25)
             }
+            QueueAction::Limit(limit) => Self::new(&["limit", &limit.to_string(), "--json"], 25),
+            QueueAction::Scheduling(mode) => Self::new(&["scheduling", mode, "--json"], 25),
         }
     }
 
@@ -104,12 +125,30 @@ impl Command {
     }
 }
 
-/// A change to the queue itself, not to one job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A change to the queue itself, not to one job. A mode is the value Go's choice carries, not a list the shell keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueAction {
     Resume,
     Undrain,
     Drain(i64),
+    Limit(i64),
+    Scheduling(String),
+}
+
+/// The two headroom settings Go keeps (`settings set` takes their names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Headroom {
+    Memory,
+    Cpu,
+}
+
+impl Headroom {
+    pub fn setting(self) -> &'static str {
+        match self {
+            Headroom::Memory => "headroom.memory",
+            Headroom::Cpu => "headroom.cpu",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -242,8 +281,21 @@ impl Client {
     }
 
     /// The sentence to show after an accepted change to the queue itself.
-    pub fn queue_action(&self, action: QueueAction) -> Result<String, ClientError> {
+    pub fn queue_action(&self, action: &QueueAction) -> Result<String, ClientError> {
         let out = self.run(&Command::queue_action(action))?;
+        serde_json::from_slice::<ActionResult>(&out)
+            .map(|result| result.message)
+            .map_err(|e| ClientError::Contract(e.to_string()))
+    }
+
+    /// The headroom and its allowed range.
+    pub fn settings(&self) -> Result<Settings, ClientError> {
+        parse_settings(&self.run(&Command::settings())?)
+    }
+
+    /// The sentence to show after a headroom was saved.
+    pub fn set_headroom(&self, key: Headroom, percent: i64) -> Result<String, ClientError> {
+        let out = self.run(&Command::headroom(key, percent))?;
         serde_json::from_slice::<ActionResult>(&out)
             .map(|result| result.message)
             .map_err(|e| ClientError::Contract(e.to_string()))
@@ -264,6 +316,18 @@ impl Client {
             ))
         }
     }
+}
+
+/// Parses the headroom settings strictly; a range that runs backwards is not understood (the Mac refuses it too).
+pub fn parse_settings(bytes: &[u8]) -> Result<Settings, ClientError> {
+    let settings: Settings =
+        serde_json::from_slice(bytes).map_err(|e| ClientError::Contract(e.to_string()))?;
+    if settings.range.min > settings.range.max {
+        return Err(ClientError::Contract(
+            "The headroom range runs backwards".into(),
+        ));
+    }
+    Ok(settings)
 }
 
 /// Parses the advice strictly, like the status.
