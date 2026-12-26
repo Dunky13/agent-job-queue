@@ -232,3 +232,52 @@ func TestLinuxBootIdentityWording(t *testing.T) {
 		}
 	}
 }
+
+// Right after a SIGKILL Darwin denies the probe while members are still leaving:
+// some are reaped-pending zombies, others are exiting and not yet listed as Z. The
+// verdict says "undecided", never "gone" and never "ours to signal".
+func TestGroupLivenessLeavingMembersAreUndecided(t *testing.T) {
+	fixture := groupProbeFixture{
+		probes:    []error{syscall.EPERM},
+		snapshots: [][]groupState{{{101, "same birth", "Z"}, {102, "same birth", "S"}}},
+	}
+	exists, e := fixture.run(t)
+	if exists || !errors.Is(e, errGroupLivenessUndecided) {
+		t.Fatalf("a group still leaving was not reported undecided: exists=%v error=%v", exists, e)
+	}
+}
+
+// Cleanup has just killed the group, so a verdict that is undecided only means it
+// is still leaving: the wait goes on and the group is then seen gone.
+func TestWaitGroupDepartureOutlastsUndecidedVerdicts(t *testing.T) {
+	verdicts := []error{errGroupLivenessUndecided, errGroupLivenessUndecided, nil}
+	calls := 0
+	e := waitGroupDeparture(42, 5*time.Second, func(pgid int) (bool, error) {
+		defer func() { calls++ }()
+		if pgid != 42 || calls >= len(verdicts) {
+			t.Fatalf("unexpected check %d of group %d", calls, pgid)
+		}
+		return false, verdicts[calls]
+	})
+	if e != nil || calls != len(verdicts) {
+		t.Fatalf("a departing group was not waited for: error=%v checks=%d", e, calls)
+	}
+}
+
+// A group that never settles keeps its lock, and any other failure ends the wait.
+func TestWaitGroupDepartureFailsClosed(t *testing.T) {
+	e := waitGroupDeparture(42, 250*time.Millisecond, func(int) (bool, error) { return false, errGroupLivenessUndecided })
+	if !errors.Is(e, errGroupLivenessUndecided) {
+		t.Fatalf("a group that stayed undecided was released: %v", e)
+	}
+	e = waitGroupDeparture(42, 250*time.Millisecond, func(int) (bool, error) { return true, nil })
+	if e != nil {
+		t.Fatalf("a group still present at the deadline is the release check's to refuse, not the wait's: %v", e)
+	}
+	failure := errors.New("listing failed")
+	calls := 0
+	e = waitGroupDeparture(42, 5*time.Second, func(int) (bool, error) { calls++; return false, failure })
+	if !errors.Is(e, failure) || calls != 1 {
+		t.Fatalf("another failure did not end the wait: error=%v checks=%d", e, calls)
+	}
+}
