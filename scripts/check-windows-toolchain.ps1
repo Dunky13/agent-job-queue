@@ -14,7 +14,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $expectedInno = '6.7.1'
-$expectedWinget = '1.11.'
+# winget is not in the image readme; the windows-2025 label now resolves to the windows-2025-vs2026 image, which ships v1.30.320
+# (docs/handoffs/ci-winget-pin-1.30.md). Move this with a reviewed change, as the .DESCRIPTION says.
+$expectedWinget = '1.30.'
 
 if (-not $SkipInno) {
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
