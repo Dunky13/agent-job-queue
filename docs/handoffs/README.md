@@ -11,6 +11,7 @@ One note per change, kept as the record of what was done and why. Add a line her
 - [Caller exits 125 on a socket that is still being published](caller-unsafe-socket.md)
 - [Cancel ownership race](cancel-ownership-race.md)
 - [CI cache and backend shard balance handoff](ci-cache-and-shards.md)
+- [winget pin: 1.11 and 1.30 on windows-2025](ci-winget-pin-1.30.md)
 - [CI runner drift: Homebrew cask path loading and OpenTelemetry advisory](ci-runner-drift.md)
 - [macos-26-intel runner freezes](ci-runner-health.md)
 - [CI signature verification follow-up](ci-signature-verification.md)
