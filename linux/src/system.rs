@@ -145,6 +145,13 @@ fn link(text: &str) -> gtk::Button {
     button
 }
 
+/// Whether this GTK takes the error-message relation as the list of accessibles gtk4-rs gives it. GTK 4.14 (libadwaita 1.5)
+/// does not: it logs a GLib-GObject critical for each one and keeps nothing, so it is not set there. 4.18 (Debian 13, libadwaita
+/// 1.7) keeps it; the versions between were not run, and are left out.
+pub fn keeps_error_message() -> bool {
+    gtk::minor_version() >= 18
+}
+
 /// A sentence in a tone with its icon and, optionally, a link under it that leads to where it can be acted on.
 pub(crate) struct Notice {
     pub(crate) root: gtk::Box,
@@ -213,7 +220,9 @@ impl Notice {
         if let Some(old) = marked.filter(|old| text.is_none() || Some(old) != about) {
             old.remove_css_class("error");
             old.reset_state(gtk::AccessibleState::Invalid);
-            old.reset_relation(gtk::AccessibleRelation::ErrorMessage);
+            if keeps_error_message() {
+                old.reset_relation(gtk::AccessibleRelation::ErrorMessage);
+            }
         }
         let (Some(text), Some(about)) = (text, about) else {
             if let (Some(text), None) = (text, about) {
@@ -225,10 +234,12 @@ impl Notice {
         about.update_state(&[gtk::accessible::State::Invalid(
             gtk::AccessibleInvalidState::True,
         )]);
-        about.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[self
-            .text
-            .upcast_ref::<gtk::Accessible>(
-        )])]);
+        if keeps_error_message() {
+            about.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[self
+                .text
+                .upcast_ref::<gtk::Accessible>(
+            )])]);
+        }
         *self.about.borrow_mut() = Some(about.downgrade());
         self.announce(about, previous.as_deref(), text);
     }

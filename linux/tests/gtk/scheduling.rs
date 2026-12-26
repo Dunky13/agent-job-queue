@@ -58,6 +58,21 @@ fn shows(texts: &[String], wanted: &[String], what: &str) {
     }
 }
 
+/// Waits for the window's first layout, which applies the narrow breakpoint and may put focus back where it was: a check that
+/// moves focus on purpose comes after it (the first step of `gtk.rs` does the same for the main window).
+fn layout_settled(shell: &Rc<Shell>) {
+    for _ in 0..240 {
+        if shell.inspector_collapsed() && !shell.restoring_focus() {
+            return;
+        }
+        super::frames(&shell.window, 1);
+    }
+    panic!(
+        "the first layout did not settle: {}",
+        shell.focus_diagnostics()
+    );
+}
+
 /// A window on a recorded status, with the headroom and the advice recorded, on the Scheduling page once read.
 fn window(
     app: &adw::Application,
@@ -74,6 +89,7 @@ fn window(
         ),
     );
     shell.window.present();
+    layout_settled(&shell);
     shell.render_at(
         parse_status(status.to_string().as_bytes()).unwrap(),
         1_792_404_000.0,
@@ -296,22 +312,14 @@ pub fn scheduling_page(app: &adw::Application) {
         &accessible(memory),
         gtk::AccessibleState::Invalid
     ));
-    // The error-message relation is kept by GTK 4.20 but not by 4.14 (libadwaita 1.5), which drops it for every widget, so it
-    // is asserted where a plain widget keeps it too; the invalid state and the announcement are asserted everywhere.
-    let probe = gtk::Button::new();
-    probe.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[shell
-        .scheduling_page()
-        .error_label()
-        .upcast_ref::<gtk::Accessible>()])]);
-    if gtk::test_accessible_has_relation(
-        probe.upcast_ref::<gtk::Accessible>(),
-        gtk::AccessibleRelation::ErrorMessage,
-    ) {
-        assert!(gtk::test_accessible_has_relation(
+    // The error-message relation is set where GTK takes it (not on 4.14, where setting it only logs a critical).
+    assert_eq!(
+        gtk::test_accessible_has_relation(
             &accessible(memory),
             gtk::AccessibleRelation::ErrorMessage
-        ));
-    }
+        ),
+        agent_queue::system::keeps_error_message()
+    );
     assert!(
         !gtk::test_accessible_has_state(&accessible(cpu), gtk::AccessibleState::Invalid),
         "only the row it is about"
@@ -655,6 +663,7 @@ impl Drop for Scratch {
 fn general_window(app: &adw::Application, item: LoginItem) -> Rc<Shell> {
     let shell = Shell::new(app, Source::Fixture(fixture(), None, None));
     shell.window.present();
+    layout_settled(&shell);
     shell.set_login_item(item);
     shell.show(Page::General);
     settle(&shell);
