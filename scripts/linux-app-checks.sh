@@ -97,6 +97,18 @@ if [[ -n ${AGENT_QUEUE_SCREENSHOTS:-} ]]; then
     capture general-wide 1400x800 "$appearance" --fixture "$linux_status" --login on --page General
     capture general-narrow 500x700 "$appearance" --fixture "$linux_status" --login on --page General
   done
+  # The states the happy captures do not show: the advice hint beside the Parallel picker (the limit at 2, as the advice is
+  # about), a refused headroom (text typed past Go's range, with Go's sentence), and a login item that is turned off elsewhere,
+  # broken, or that this copy cannot write.
+  for appearance in light dark; do
+    capture queue-hint-wide 1400x800 "$appearance" --fixture "$AGENT_QUEUE_TEST_BIN/fixture-linux-limit2.json" --advice "$advice"
+    capture queue-hint-narrow 500x700 "$appearance" --fixture "$AGENT_QUEUE_TEST_BIN/fixture-linux-limit2.json" --advice "$advice"
+    capture scheduling-refused-wide 1400x800 "$appearance" --fixture "$linux_status" --settings "$settings" --typed-headroom memory=99 --page Scheduling
+    capture scheduling-refused-narrow 500x1000 "$appearance" --fixture "$linux_status" --settings "$settings" --typed-headroom memory=99 --page Scheduling
+    for login in unavailable turned-off broken; do
+      capture "general-$login-wide" 1400x800 "$appearance" --fixture "$linux_status" --login "$login" --page General
+    done
+  done
   # The bundled icons drawn by themselves: a theme that has none of the names leaves only the app's own (the other icons show
   # as missing here, which is the point of the capture).
   capture bundled-icons 1400x800 light --icon-theme agent-queue-without-icons

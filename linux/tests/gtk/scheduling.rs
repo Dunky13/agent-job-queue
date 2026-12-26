@@ -280,8 +280,56 @@ pub fn scheduling_page(app: &adw::Application) {
         );
         assert_eq!(memory.text().as_str(), "10%", "{typed:?}");
     }
+    // A refusal is announced, and the row it is about is marked invalid with the sentence as its error message, until the
+    // refusal goes.
     shell.show(Page::Scheduling);
     settle(&shell);
+    let accessible = |row: &adw::SpinRow| row.clone().upcast::<gtk::Accessible>();
+    assert!(!gtk::test_accessible_has_state(
+        &accessible(memory),
+        gtk::AccessibleState::Invalid
+    ));
+    memory.set_text("99");
+    memory.update();
+    pump();
+    assert!(gtk::test_accessible_has_state(
+        &accessible(memory),
+        gtk::AccessibleState::Invalid
+    ));
+    // The error-message relation is kept by GTK 4.20 but not by 4.14 (libadwaita 1.5), which drops it for every widget, so it
+    // is asserted where a plain widget keeps it too; the invalid state and the announcement are asserted everywhere.
+    let probe = gtk::Button::new();
+    probe.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[shell
+        .scheduling_page()
+        .error_label()
+        .upcast_ref::<gtk::Accessible>()])]);
+    if gtk::test_accessible_has_relation(
+        probe.upcast_ref::<gtk::Accessible>(),
+        gtk::AccessibleRelation::ErrorMessage,
+    ) {
+        assert!(gtk::test_accessible_has_relation(
+            &accessible(memory),
+            gtk::AccessibleRelation::ErrorMessage
+        ));
+    }
+    assert!(
+        !gtk::test_accessible_has_state(&accessible(cpu), gtk::AccessibleState::Invalid),
+        "only the row it is about"
+    );
+    assert_eq!(
+        shell
+            .scheduling_page()
+            .announced()
+            .last()
+            .map(String::as_str),
+        Some("Memory headroom is a whole percent from 5 to 50.")
+    );
+    shell.show(Page::Scheduling);
+    settle(&shell);
+    assert!(!gtk::test_accessible_has_state(
+        &accessible(memory),
+        gtk::AccessibleState::Invalid
+    ));
     cpu.set_text("1000");
     cpu.update();
     pump();
@@ -589,8 +637,9 @@ impl Scratch {
             LoginItem::files(
                 self.0.join("config/autostart"),
                 Some(exe.clone()),
-                vec![bin],
+                bin,
                 vec!["GNOME".into()],
+                vec![],
             ),
             exe,
         )
@@ -740,6 +789,23 @@ pub fn general_page(app: &adw::Application) {
         "{texts:?}"
     );
     assert!(!failing.general_page().switch().is_active());
+    // The failure is announced and the switch is marked invalid with it as its error message.
+    let switch = failing
+        .general_page()
+        .switch()
+        .clone()
+        .upcast::<gtk::Accessible>();
+    assert!(gtk::test_accessible_has_state(
+        &switch,
+        gtk::AccessibleState::Invalid
+    ));
+    assert!(
+        failing
+            .general_page()
+            .announced()
+            .iter()
+            .any(|t| t.starts_with("Could not change the login item. "))
+    );
     failing.window.destroy();
 
     // A copy that is not the installed one cannot be a login item: the switch is off and the Mac's words say why.
@@ -747,7 +813,8 @@ pub fn general_page(app: &adw::Application) {
     let uninstalled = LoginItem::files(
         elsewhere.0.join("config/autostart"),
         Some(elsewhere.0.join("target/debug/agent-queue")),
-        vec![PathBuf::from("/usr/bin")],
+        PathBuf::from("/usr/bin"),
+        vec![],
         vec![],
     );
     let dev = general_window(app, uninstalled);

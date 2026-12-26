@@ -508,3 +508,43 @@ fn the_login_copy_is_the_shared_copy() {
         );
     }
 }
+
+/// The login item's words follow the state, and a copy that cannot write an entry is never told to turn the switch back on.
+#[test]
+fn the_login_words_follow_the_state() {
+    use agent_queue::autostart::{State, Status};
+    use agent_queue::general::{copy, state_words};
+    let state = |status, can_enable| State { status, can_enable };
+    assert_eq!(state_words(None), copy::READING);
+    assert_eq!(
+        state_words(Some(&state(Status::Enabled, true))),
+        copy::ENABLED
+    );
+    assert_eq!(
+        state_words(Some(&state(Status::NotRegistered, true))),
+        copy::NOT_REGISTERED
+    );
+    assert_eq!(
+        state_words(Some(&state(Status::TurnedOff, true))),
+        copy::TURNED_OFF
+    );
+    assert_eq!(
+        state_words(Some(&state(Status::Broken("/x/agent-queue".into()), true))),
+        "The login entry for Agent Queue starts /x/agent-queue, which cannot be found. Turn the switch off and on to write it again."
+    );
+    assert_eq!(
+        state_words(Some(&state(Status::Broken(String::new()), true))),
+        copy::NO_PROGRAM
+    );
+    // Not installed: the Mac's sentence for every state a switch would mend, and none says "turn the switch".
+    for status in [
+        Status::NotRegistered,
+        Status::TurnedOff,
+        Status::Broken("/x/agent-queue".into()),
+        Status::Broken(String::new()),
+    ] {
+        let words = state_words(Some(&state(status.clone(), false)));
+        assert_eq!(words, copy::NOT_FOUND, "{status:?}");
+        assert!(!words.contains("switch"), "{status:?}");
+    }
+}

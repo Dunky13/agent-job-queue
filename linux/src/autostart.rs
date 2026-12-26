@@ -2,8 +2,9 @@
 //! `$XDG_CONFIG_HOME/autostart/io.went.AgentQueue.desktop`, by default `~/.config/autostart`, as the freedesktop Desktop
 //! Application Autostart specification has it. GNOME and KDE both start such entries at login.
 //!
-//! The shell owns the file, as the Mac's shell owns its login item and the Windows shell its Run value (ADR 0015, 0016): it is
-//! an operating-system registration of this very executable, and Go has nothing to decide about it. The file is the truth, not
+//! The shell owns the file, as the Mac's shell owns its login item and the Windows shell its Run value (ADR 0016, "Autostart
+//! and helpers"): it is an operating-system registration of this very executable, and Go has no policy to decide about it. The
+//! file is the truth, not
 //! a remembered switch: every read parses what is there now, so an entry another tool turned off, rewrote or deleted shows as
 //! it is. The entry starts the installed executable with `--background`, so a login launch shows no window (ADR 0016).
 //!
@@ -26,8 +27,12 @@ const PACKAGED: &str = include_str!("../data/io.went.AgentQueue.desktop");
 const GROUP: &str = "Desktop Entry";
 /// The argument a login launch carries: the app starts with no window (ADR 0016, `main.rs`).
 pub const BACKGROUND: &str = "--background";
-/// Where the packages install the executable (deb, rpm and the AUR tarball: `/usr/bin`; a manual install: `/usr/local/bin`).
-const INSTALLED_IN: [&str; 2] = ["/usr/bin", "/usr/local/bin"];
+/// Where the packages install the executable: deb, rpm and the AUR tarball all put it in `/usr/bin`. It is the one place Go's
+/// install chain accepts the app (`installLinuxPackageBin` in `internal/backend/install_holder_unix.go`, which
+/// `TestLinuxAutostartInstallDirIsGos` keeps in step with this), so it is the only one that can be a login item.
+pub const INSTALL_DIR: &str = "/usr/bin";
+/// What marks the user entry that only switches a system-wide entry off (see `Files::set`).
+const OFF_MARK: &str = "X-AgentQueue-Off";
 
 /// Whether an activation of the app shows its window. A login launch starts silent: its first activation, the one the launch
 /// itself causes, shows nothing, and every later one (the launcher or a second start reaching the running app) shows the window.
@@ -103,9 +108,12 @@ struct Files {
     /// The running executable, with a replaced package's " (deleted)" taken off.
     executable: Option<PathBuf>,
     /// Where an executable counts as installed.
-    installed_in: Vec<PathBuf>,
+    install_dir: PathBuf,
     /// `$XDG_CURRENT_DESKTOP`, split.
     desktops: Vec<String>,
+    /// The `autostart` directory under each of `$XDG_CONFIG_DIRS` (default `/etc/xdg`), in order: an entry there is read when
+    /// the user has none of the name, and turning it off takes an entry of the user's own.
+    system_dirs: Vec<PathBuf>,
 }
 
 impl LoginItem {
@@ -119,26 +127,38 @@ impl LoginItem {
         let desktops = std::env::var("XDG_CURRENT_DESKTOP")
             .map(|value| value.split(':').map(str::to_string).collect())
             .unwrap_or_default();
+        let system_dirs = std::env::var("XDG_CONFIG_DIRS")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/etc/xdg".into())
+            .split(':')
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("autostart"))
+            .collect();
         Self::files(
             config_home.join("autostart"),
             running_executable(),
-            INSTALLED_IN.iter().map(PathBuf::from).collect(),
+            PathBuf::from(INSTALL_DIR),
             desktops,
+            system_dirs,
         )
     }
 
     pub fn files(
         directory: PathBuf,
         executable: Option<PathBuf>,
-        installed_in: Vec<PathBuf>,
+        install_dir: PathBuf,
         desktops: Vec<String>,
+        system_dirs: Vec<PathBuf>,
     ) -> Self {
         Self {
             inner: Inner::Files(Files {
                 directory,
                 executable,
-                installed_in,
+                install_dir,
                 desktops,
+                system_dirs,
             }),
         }
     }
@@ -192,10 +212,12 @@ impl LoginItem {
 /// The running executable. Linux reports a file a package upgrade replaced as "/usr/bin/agent-queue (deleted)".
 fn running_executable() -> Option<PathBuf> {
     let path = std::env::current_exe().ok()?;
-    let text = path.to_str()?;
-    Some(PathBuf::from(
-        text.strip_suffix(" (deleted)").unwrap_or(text),
-    ))
+    Some(PathBuf::from(without_deleted_suffix(path.to_str()?)))
+}
+
+/// A path as Linux reports a replaced file: only a suffix is taken off, never the words inside a name.
+fn without_deleted_suffix(text: &str) -> &str {
+    text.strip_suffix(" (deleted)").unwrap_or(text)
 }
 
 /// The Mac's words for a copy that cannot be a login item.
@@ -212,7 +234,7 @@ impl Files {
         let executable = self.executable.as_deref()?;
         let name_is_ours = executable.file_name()?.to_str()? == env!("CARGO_PKG_NAME");
         let parent = executable.parent()?;
-        (name_is_ours && self.installed_in.iter().any(|dir| dir == parent)).then_some(executable)
+        (name_is_ours && parent == self.install_dir).then_some(executable)
     }
 
     fn read(&self) -> State {
@@ -222,10 +244,26 @@ impl Files {
         }
     }
 
+    /// Whether a system-wide entry of the app's name exists: the one the user's own entry shadows.
+    fn system_entry(&self) -> Option<PathBuf> {
+        let name = format!("{APP_ID}.desktop");
+        self.system_dirs
+            .iter()
+            .map(|dir| dir.join(&name))
+            .find(|path| path.is_file())
+    }
+
     fn status(&self) -> Status {
+        // The user's entry shadows a system one of the same name (Desktop Application Autostart specification).
         let data = match fs::read(self.entry()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match self.system_entry() {
+                Some(system) => fs::read(system),
+                None => return Status::NotRegistered,
+            },
+            read => read,
+        };
+        let data = match data {
             Ok(data) => data,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Status::NotRegistered,
             Err(error) => return Status::Unreadable(error.to_string()),
         };
         let file = glib::KeyFile::new();
@@ -242,6 +280,10 @@ impl Files {
         };
         let (only, not) = (lists("OnlyShowIn"), lists("NotShowIn"));
         let here = |list: &[String]| list.iter().any(|name| self.desktops.contains(name));
+        // Our own switch, off over a system-wide entry, is off and not "another tool's" doing.
+        if flag("Hidden", false) && flag(OFF_MARK, false) {
+            return Status::NotRegistered;
+        }
         // The specification's rules for a desktop that is not named: OnlyShowIn must name it, NotShowIn must not.
         if flag("Hidden", false)
             || !flag("X-GNOME-Autostart-enabled", true)
@@ -249,6 +291,12 @@ impl Files {
             || here(&not)
         {
             return Status::TurnedOff;
+        }
+        // The session skips an entry whose TryExec program is gone, so it is as good as broken.
+        if let Ok(try_exec) = file.string(GROUP, "TryExec") {
+            if !program_exists(try_exec.as_str()) {
+                return Status::Broken(try_exec.to_string());
+            }
         }
         let program = file
             .string(GROUP, "Exec")
@@ -265,6 +313,13 @@ impl Files {
     fn set(&self, enabled: bool) -> Result<(), String> {
         let entry = self.entry();
         if !enabled {
+            // A system-wide entry would start the app again once ours is gone: it takes a user entry that hides it
+            // (the specification's way) instead of removing ours.
+            if self.system_entry().is_some() {
+                let text = render_off().map_err(|error| error.to_string())?;
+                return write_atomically(&self.directory, &entry, text.as_bytes())
+                    .map_err(|error| format!("Could not write the login entry: {error}"));
+            }
             return match fs::remove_file(&entry) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
                     Err(format!("Could not remove the login entry: {error}"))
@@ -302,7 +357,21 @@ fn render(executable: &Path) -> Result<String, glib::Error> {
         glib::Error::new(glib::FileError::Inval, "The executable's path is not text.")
     })?;
     file.set_string(GROUP, "Exec", &format!("{} {BACKGROUND}", exec_quote(path)));
+    // So an uninstall that leaves this file (it is in the user's home) is skipped by the session, not a failure at each login.
+    file.set_string(GROUP, "TryExec", path);
     file.set_boolean(GROUP, "X-GNOME-Autostart-enabled", true);
+    Ok(file.to_data().to_string())
+}
+
+/// The user entry that switches a system-wide one off: the packaged name and icon, `Hidden=true`, and our mark.
+fn render_off() -> Result<String, glib::Error> {
+    let file = glib::KeyFile::new();
+    file.load_from_data(PACKAGED, glib::KeyFileFlags::NONE)?;
+    for key in ["Categories", "StartupNotify", "Exec"] {
+        file.remove_key(GROUP, key)?;
+    }
+    file.set_boolean(GROUP, "Hidden", true);
+    file.set_boolean(GROUP, OFF_MARK, true);
     Ok(file.to_data().to_string())
 }
 
@@ -384,8 +453,9 @@ mod tests {
             let item = LoginItem::files(
                 self.0.join("config/autostart"),
                 Some(exe.clone()),
-                vec![bin],
+                bin,
                 desktops.iter().map(|d| d.to_string()).collect(),
+                vec![self.0.join("etc/xdg/autostart")],
             );
             (item, exe)
         }
@@ -563,33 +633,32 @@ mod tests {
     fn only_the_installed_executable_can_write_an_entry() {
         let scratch = Scratch::new("installed");
         let directory = scratch.0.join("config/autostart");
-        let item = |exe: Option<&str>, installed: &[&str]| {
+        let item = |exe: Option<&str>| {
             LoginItem::files(
                 directory.clone(),
                 exe.map(PathBuf::from),
-                installed.iter().map(PathBuf::from).collect(),
+                PathBuf::from(INSTALL_DIR),
+                vec![],
                 vec![],
             )
         };
         let name = env!("CARGO_PKG_NAME");
         assert!(
-            item(Some(&format!("/usr/bin/{name}")), &["/usr/bin"])
+            item(Some(&format!("{INSTALL_DIR}/{name}")))
                 .read()
                 .can_enable
         );
-        // A build directory, another file name and an unknown executable are none of them an install.
-        assert!(
-            !item(Some(&format!("/src/target/debug/{name}")), &["/usr/bin"])
-                .read()
-                .can_enable
-        );
-        assert!(
-            !item(Some("/usr/bin/other"), &["/usr/bin"])
-                .read()
-                .can_enable
-        );
-        assert!(!item(None, &["/usr/bin"]).read().can_enable);
-        let refused = item(Some(&format!("/src/target/debug/{name}")), &["/usr/bin"]);
+        // A build directory, /usr/local/bin (which Go's install chain does not accept), another file name and an unknown
+        // executable are none of them an install.
+        for exe in [
+            Some(format!("/src/target/debug/{name}")),
+            Some(format!("/usr/local/bin/{name}")),
+            Some(format!("{INSTALL_DIR}/other")),
+            None,
+        ] {
+            assert!(!item(exe.as_deref()).read().can_enable, "{exe:?}");
+        }
+        let refused = item(Some(&format!("/src/target/debug/{name}")));
         assert_eq!(refused.set(true).unwrap_err(), NOT_INSTALLED);
         assert!(!directory.exists(), "a refused write creates nothing");
         // The switch can still remove an entry a copy that is not installed finds.
@@ -599,6 +668,84 @@ mod tests {
         assert!(refused.read().can_change());
         refused.set(false).unwrap();
         assert_eq!(refused.read().status, Status::NotRegistered);
+    }
+
+    #[test]
+    fn a_system_wide_entry_is_read_and_turning_it_off_hides_it_instead_of_deleting() {
+        let scratch = Scratch::new("system");
+        let (item, exe) = scratch.item(&["KDE"]);
+        let system = scratch.0.join("etc/xdg/autostart");
+        fs::create_dir_all(&system).unwrap();
+        let system_entry = system.join(format!("{APP_ID}.desktop"));
+        fs::write(
+            &system_entry,
+            format!(
+                "[Desktop Entry]\nType=Application\nExec={} --background\n",
+                exe.display()
+            ),
+        )
+        .unwrap();
+        // The user has none: the system's entry is what starts the app.
+        assert_eq!(item.read().status, Status::Enabled);
+        // Off writes a user entry that hides it (the specification's way) and leaves the system's file alone; it reads as
+        // off, not as another tool's doing.
+        item.set(false).unwrap();
+        assert_eq!(item.read().status, Status::NotRegistered);
+        let user = entry_text(&item);
+        assert!(
+            user.contains("Hidden=true") && !user.contains("Exec="),
+            "{user}"
+        );
+        assert!(system_entry.exists());
+        // On writes ours over it; off again hides it again.
+        item.set(true).unwrap();
+        assert_eq!(item.read().status, Status::Enabled);
+        assert!(entry_text(&item).contains("Exec="));
+        item.set(false).unwrap();
+        assert_eq!(item.read().status, Status::NotRegistered);
+        // Another tool's Hidden=true, without our mark, is another tool's.
+        fs::write(
+            item.entry().unwrap(),
+            "[Desktop Entry]\nType=Application\nHidden=true\n",
+        )
+        .unwrap();
+        assert_eq!(item.read().status, Status::TurnedOff);
+        // With no system entry, off removes the user's file as before.
+        fs::remove_file(&system_entry).unwrap();
+        item.set(true).unwrap();
+        item.set(false).unwrap();
+        assert!(!item.entry().unwrap().exists());
+    }
+
+    #[test]
+    fn the_entry_carries_the_try_exec_the_session_checks_and_a_missing_one_reads_as_broken() {
+        let scratch = Scratch::new("tryexec");
+        let (item, exe) = scratch.item(&[]);
+        item.set(true).unwrap();
+        let file = glib::KeyFile::new();
+        file.load_from_data(&entry_text(&item), glib::KeyFileFlags::NONE)
+            .unwrap();
+        assert_eq!(
+            file.string(GROUP, "TryExec").unwrap().as_str(),
+            exe.to_str().unwrap()
+        );
+        // The package is removed and the user's file stays: the session skips it, and the page says it is broken.
+        fs::remove_file(&exe).unwrap();
+        assert_eq!(
+            item.read().status,
+            Status::Broken(exe.to_string_lossy().into_owned())
+        );
+        // The package is back: an entry whose TryExec and Exec are both there is enabled.
+        fs::write(&exe, "").unwrap();
+        write_entry(
+            &item,
+            &format!(
+                "Exec={} --background\nTryExec={}\n",
+                exe.display(),
+                exe.display()
+            ),
+        );
+        assert_eq!(item.read().status, Status::Enabled);
     }
 
     #[test]
@@ -635,17 +782,24 @@ mod tests {
 
     #[test]
     fn a_replaced_package_is_still_the_installed_executable() {
-        // `running_executable` is what readlink of /proc/self/exe gives, which is this test binary: no suffix to strip.
-        assert!(
-            !running_executable()
-                .unwrap()
-                .to_string_lossy()
-                .ends_with(" (deleted)")
+        // Linux reads a file a package upgrade replaced as "... (deleted)": that suffix, and only it, comes off.
+        assert_eq!(
+            without_deleted_suffix("/usr/bin/agent-queue (deleted)"),
+            "/usr/bin/agent-queue"
         );
-        let stripped = "/usr/bin/agent-queue (deleted)"
-            .strip_suffix(" (deleted)")
-            .unwrap();
-        assert_eq!(stripped, "/usr/bin/agent-queue");
+        assert_eq!(
+            without_deleted_suffix("/usr/bin/agent-queue"),
+            "/usr/bin/agent-queue"
+        );
+        assert_eq!(
+            without_deleted_suffix("/opt/a (deleted)/agent-queue"),
+            "/opt/a (deleted)/agent-queue"
+        );
+        // And the running executable is this one, whole.
+        assert_eq!(
+            running_executable().unwrap(),
+            std::env::current_exe().unwrap()
+        );
     }
 
     #[test]

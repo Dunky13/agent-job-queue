@@ -8,6 +8,7 @@ use crate::model::{Advice, Hog, List, Scheduler, Snapshot, Tone};
 use crate::style;
 use crate::words;
 use adw::prelude::*;
+use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -149,6 +150,11 @@ pub(crate) struct Notice {
     pub(crate) root: gtk::Box,
     pub(crate) text: gtk::Label,
     link: Option<gtk::Button>,
+    /// What `report` last said, the control it marked invalid, and every sentence it announced (the tests read them: GTK
+    /// offers no getter).
+    reported: RefCell<Option<String>>,
+    about: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
+    announced: RefCell<Vec<String>>,
 }
 
 impl Notice {
@@ -179,7 +185,14 @@ impl Notice {
         let root = gtk::Box::builder().spacing(8).visible(false).build();
         root.append(&icon);
         root.append(&column);
-        Self { root, text, link }
+        Self {
+            root,
+            text,
+            link,
+            reported: RefCell::default(),
+            about: RefCell::default(),
+            announced: RefCell::default(),
+        }
     }
 
     pub(crate) fn show(&self, text: Option<&str>) {
@@ -187,6 +200,50 @@ impl Notice {
         if let Some(text) = text {
             self.text.set_label(text);
         }
+    }
+
+    /// Shows a refusal or a failure and tells assistive technology: a sentence that is new is announced at once, and the
+    /// control it is about (when it names one) is marked invalid with this sentence as its error message, so a screen reader
+    /// hears why a value came back, where focus stays, and not only that a line appeared at the foot of the page. `None`
+    /// clears all of it.
+    pub(crate) fn report(&self, text: Option<&str>, about: Option<&gtk::Widget>) {
+        self.show(text);
+        let previous = self.reported.replace(text.map(String::from));
+        let marked = self.about.take().and_then(|weak| weak.upgrade());
+        if let Some(old) = marked.filter(|old| text.is_none() || Some(old) != about) {
+            old.remove_css_class("error");
+            old.reset_state(gtk::AccessibleState::Invalid);
+            old.reset_relation(gtk::AccessibleRelation::ErrorMessage);
+        }
+        let (Some(text), Some(about)) = (text, about) else {
+            if let (Some(text), None) = (text, about) {
+                self.announce(&self.root, previous.as_deref(), text);
+            }
+            return;
+        };
+        about.add_css_class("error");
+        about.update_state(&[gtk::accessible::State::Invalid(
+            gtk::AccessibleInvalidState::True,
+        )]);
+        about.update_relation(&[gtk::accessible::Relation::ErrorMessage(&[self
+            .text
+            .upcast_ref::<gtk::Accessible>(
+        )])]);
+        *self.about.borrow_mut() = Some(about.downgrade());
+        self.announce(about, previous.as_deref(), text);
+    }
+
+    fn announce(&self, on: &impl IsA<gtk::Accessible>, previous: Option<&str>, text: &str) {
+        if previous != Some(text) {
+            on.announce(text, gtk::AccessibleAnnouncementPriority::High);
+            self.announced.borrow_mut().push(text.to_string());
+        }
+    }
+
+    /// The sentences announced so far, for the tests.
+    #[doc(hidden)]
+    pub(crate) fn announced(&self) -> Vec<String> {
+        self.announced.borrow().clone()
     }
 }
 
@@ -645,7 +702,7 @@ impl System {
         if scheduler.is_none() {
             self.notice_group.set_visible(false);
         }
-        self.error.show(advice.error);
+        self.error.report(advice.error, None);
         self.error_group.set_visible(advice.error.is_some());
     }
 
@@ -840,6 +897,12 @@ impl System {
             ],
         ));
         self.advice_other.set_visible(advice.other_apps_pressure);
+    }
+
+    /// The sentences announced to assistive technology so far, for the tests.
+    #[doc(hidden)]
+    pub fn announced(&self) -> Vec<String> {
+        self.error.announced()
     }
 
     /// The labels the page shows, in order, for the tests: hidden ones are left out.

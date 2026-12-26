@@ -71,6 +71,9 @@ impl Source {
     }
 }
 
+/// What runs once after the headroom has been read.
+pub type AfterRead = Box<dyn FnOnce(&Rc<Shell>)>;
+
 /// Whether a change of the limit or the mode is on its way, or has been answered and waits for the next reading, which is
 /// what the pickers then show (the Mac's `pendingLimit`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,10 +192,14 @@ pub struct Shell {
     /// again after a failed save does not hide the failure.
     settings_error: RefCell<Option<String>>,
     save_error: RefCell<Option<String>>,
+    /// The headroom that error is about.
+    error_about: Cell<Option<Headroom>>,
     settings_notice: RefCell<Option<String>>,
     settings_reading: Cell<bool>,
     settings_again: Cell<bool>,
     settings_reads: Cell<u32>,
+    /// Run once, when the headroom has been read (a capture types into a row then).
+    after_settings: RefCell<Option<AfterRead>>,
     /// A headroom is on its way to Go, or its rows hold what the person chose until the reading that confirms it.
     writing: Cell<bool>,
     holding: Cell<bool>,
@@ -755,10 +762,12 @@ impl Shell {
             settings: RefCell::default(),
             settings_error: RefCell::default(),
             save_error: RefCell::default(),
+            error_about: Cell::new(None),
             settings_notice: RefCell::default(),
             settings_reading: Cell::new(false),
             settings_again: Cell::new(false),
             settings_reads: Cell::new(0),
+            after_settings: RefCell::new(None),
             writing: Cell::new(false),
             holding: Cell::new(false),
             wanted: [Cell::new(None), Cell::new(None)],
@@ -965,9 +974,10 @@ impl Shell {
                 shell.refresh();
                 // The advice and the headroom are read on request, not with every poll: Refresh is the request. The login item
                 // is a page of its own, as on the Mac.
-                match shell.current_page().as_str() {
-                    "General" => shell.read_login(),
-                    "Queue" | "System" | "Scheduling" => {
+                let page = Page::all().find(|page| page.title() == shell.current_page());
+                match page {
+                    Some(Page::General) => shell.read_login(),
+                    Some(Page::Queue | Page::System | Page::Scheduling) => {
                         *shell.save_error.borrow_mut() = None;
                         shell.read_advice();
                         shell.read_settings();
@@ -2091,6 +2101,10 @@ impl Shell {
             advice: advice.as_ref(),
             reading: self.settings_reading.get(),
             error: error.as_deref(),
+            error_about: self
+                .error_about
+                .get()
+                .filter(|_| self.save_error.borrow().is_some()),
             notice: notice.as_deref(),
             offline: self.offline.get(),
             changing: self.picking.get() != Picking::Idle,
@@ -2156,7 +2170,16 @@ impl Shell {
                 shell.holding.set(false);
             }
             shell.update_scheduling(None);
+            let after = shell.after_settings.borrow_mut().take();
+            if let Some(after) = after {
+                after(&shell);
+            }
         });
+    }
+
+    /// Runs `then` once the headroom has been read.
+    pub fn once_settings_read(&self, then: AfterRead) {
+        *self.after_settings.borrow_mut() = Some(then);
     }
 
     /// A headroom the person chose, inside the range Go published. Saves go one at a time and a newer value for the same
@@ -2218,6 +2241,7 @@ impl Shell {
                     *shell.settings_notice.borrow_mut() = None;
                     *shell.save_error.borrow_mut() =
                         Some(words::fill(scheduling::copy::SAVE_FAILED, &[why]));
+                    shell.error_about.set(Some(key));
                     shell.writing.set(false);
                     shell.read_settings();
                 }
@@ -2233,6 +2257,7 @@ impl Shell {
         });
         if text.is_some() {
             *self.save_error.borrow_mut() = text;
+            self.error_about.set(Some(key));
             *self.settings_notice.borrow_mut() = None;
         }
         self.update_scheduling(None);

@@ -37,8 +37,11 @@ pub fn state_words(state: Option<&State>) -> String {
     };
     match &state.status {
         Status::Enabled => copy::ENABLED.into(),
-        // A copy that cannot write an entry says why before it says what is off.
-        Status::NotRegistered | Status::TurnedOff if !state.can_enable => copy::NOT_FOUND.into(),
+        // A copy that cannot write an entry says so before it says what is wrong with one: nothing here can mend it, and the
+        // sentences that say "turn the switch on" would be a promise it cannot keep.
+        Status::NotRegistered | Status::TurnedOff | Status::Broken(_) if !state.can_enable => {
+            copy::NOT_FOUND.into()
+        }
         Status::NotRegistered => copy::NOT_REGISTERED.into(),
         Status::TurnedOff => copy::TURNED_OFF.into(),
         Status::Broken(program) if program.is_empty() => copy::NO_PROGRAM.into(),
@@ -113,8 +116,19 @@ impl General {
         self.row
             .set_sensitive(view.state.is_some_and(State::can_change));
         self.row.set_subtitle(&state_words(view.state));
-        self.error.show(view.error);
+        self.error.report(view.error, Some(self.row.upcast_ref()));
         self.error_group.set_visible(view.error.is_some());
+    }
+
+    /// The sentences announced to assistive technology so far, and the Notice's label, for the tests.
+    #[doc(hidden)]
+    pub fn announced(&self) -> Vec<String> {
+        self.error.announced()
+    }
+
+    #[doc(hidden)]
+    pub fn error_label(&self) -> &gtk::Label {
+        &self.error.text
     }
 
     /// The switch, for the tests.

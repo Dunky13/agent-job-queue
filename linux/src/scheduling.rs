@@ -69,6 +69,8 @@ pub struct View<'a> {
     pub reading: bool,
     /// What failed to read or save, in words; the Mac's `store.error`.
     pub error: Option<&'a str>,
+    /// The headroom the error is about, when it is about one: its row is marked invalid with the error as its message.
+    pub error_about: Option<crate::client::Headroom>,
     /// The sentence the last saved change answered with.
     pub notice: Option<&'a str>,
     /// The last read of the queue failed: its controls are off.
@@ -563,7 +565,12 @@ impl Scheduling {
             });
         self.over_headroom.show(notice.as_deref());
         self.over_group.set_visible(notice.is_some());
-        self.error.show(view.error);
+        let about = match view.error_about {
+            Some(crate::client::Headroom::Memory) => Some(self.memory.upcast_ref::<gtk::Widget>()),
+            Some(crate::client::Headroom::Cpu) => Some(self.cpu.upcast_ref::<gtk::Widget>()),
+            None => None,
+        };
+        self.error.report(view.error, about);
         self.done.show(view.notice);
         self.messages
             .set_visible(view.error.is_some() || view.notice.is_some());
@@ -640,6 +647,17 @@ impl Scheduling {
         let mut out = Vec::new();
         visit(self.page.upcast_ref(), &mut out);
         out
+    }
+
+    /// The sentences announced to assistive technology so far, and the Notice's label, for the tests.
+    #[doc(hidden)]
+    pub fn announced(&self) -> Vec<String> {
+        self.error.announced()
+    }
+
+    #[doc(hidden)]
+    pub fn error_label(&self) -> &gtk::Label {
+        &self.error.text
     }
 
     /// The rows, for the tests.
