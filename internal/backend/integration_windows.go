@@ -115,13 +115,15 @@ func (directory *integrationDirectory) Close() error {
 	return first
 }
 
-// integrationOpenDirectory opens a directory without following a reparse point and refuses any reparse point.
+// integrationOpenDirectory opens a directory without following a reparse point and refuses any reparse point. It asks
+// for list access because the kernel ignores the sharing mode of a handle that only reads attributes or the security
+// descriptor, and the missing delete sharing is what stops a rename.
 func integrationOpenDirectory(path string) (*os.File, integrationIdentity, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, integrationIdentity{}, err
 	}
-	handle, err := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	handle, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY|windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return nil, integrationIdentity{}, err
 	}
