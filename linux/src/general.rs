@@ -54,6 +54,8 @@ pub fn state_words(state: Option<&State>) -> String {
 pub struct View<'a> {
     pub state: Option<&'a State>,
     pub error: Option<&'a str>,
+    /// Counts the failed changes: each is announced.
+    pub error_event: u64,
 }
 
 pub struct General {
@@ -116,8 +118,9 @@ impl General {
         self.row
             .set_sensitive(view.state.is_some_and(State::can_change));
         self.row.set_subtitle(&state_words(view.state));
-        self.error.report(view.error, Some(self.row.upcast_ref()));
         self.error_group.set_visible(view.error.is_some());
+        self.error
+            .report(view.error, Some(self.row.upcast_ref()), view.error_event);
     }
 
     /// The sentences announced to assistive technology so far, and the Notice's label, for the tests.

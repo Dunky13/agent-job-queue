@@ -147,19 +147,7 @@ fn main() {
     shell.window.present();
     // The buttons' words or icons follow the window's width; these checks are about the words, so they are fixed.
     shell.pin_compact(Some(false));
-    // The first layout applies the narrow breakpoint (the window is under 1100 sp wide). Wait for that state, so a focus
-    // restore it may start is over before any check moves focus on purpose.
-    for _ in 0..240 {
-        if shell.inspector_collapsed() && !shell.restoring_focus() {
-            break;
-        }
-        frames(&shell.window, 1);
-    }
-    assert!(
-        shell.inspector_collapsed() && !shell.restoring_focus(),
-        "the first layout did not settle: {}",
-        shell.focus_diagnostics()
-    );
+    settle_first_layout(&shell);
     shell.render(parse_status(&fixture()).expect("fixture parses"));
 
     // 1. All nine pages in order, and the Settings heading.
@@ -746,6 +734,21 @@ fn frames(window: &adw::ApplicationWindow, count: u32) {
     }
 }
 
+/// The first layout applies the narrow breakpoint (the window is under 1100 sp wide). Wait for that state, so a focus restore it
+/// may start is over before any check moves focus on purpose.
+pub(crate) fn settle_first_layout(shell: &Rc<Shell>) {
+    for _ in 0..240 {
+        if shell.inspector_collapsed() && !shell.restoring_focus() {
+            return;
+        }
+        frames(&shell.window, 1);
+    }
+    panic!(
+        "the first layout did not settle: {}",
+        shell.focus_diagnostics()
+    );
+}
+
 fn pump() {
     let context = glib::MainContext::default();
     while context.iteration(false) {}
@@ -1150,6 +1153,22 @@ fn desktop_routes(shell: &Rc<Shell>) {
 
 /// Counts GTK's allocation warnings from now on (see `gtk_warning_count`).
 fn watch_allocation_warnings() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(install_warning_watchers);
+}
+
+fn install_warning_watchers() {
+    // A GLib-GObject critical is a call GTK refused (a value of the wrong type for a property, say): none is expected.
+    glib::log_set_handler(
+        Some("GLib-GObject"),
+        glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,
+        false,
+        false,
+        |_, _, message| {
+            WARNINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            WARNED.lock().unwrap().push(message.to_string());
+        },
+    );
     glib::log_set_handler(
         Some("Gtk"),
         glib::LogLevels::LEVEL_WARNING | glib::LogLevels::LEVEL_CRITICAL,

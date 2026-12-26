@@ -59,11 +59,18 @@ fn own_watcher(registered: async_channel::Sender<String>) -> gio::OwnerId {
     )
 }
 
-/// Runs the main context until the channel has something to say, so the bus's callbacks are served while it waits.
-fn next<T>(channel: &async_channel::Receiver<T>) -> T {
-    glib::MainContext::default()
-        .block_on(channel.recv())
-        .expect("the channel is open")
+/// Runs the main context until the channel has something to say, so the bus's callbacks are served while it waits. A
+/// service that no longer tells its host would leave this waiting for good: the watchdog turns that into a failure that says
+/// what was awaited. It is not on the way of a passing run, which ends the moment the event comes.
+fn next<T>(channel: &async_channel::Receiver<T>, what: &str) -> T {
+    let watchdog = async {
+        glib::timeout_future_seconds(60).await;
+        panic!("the tray service never told: {what}");
+    };
+    glib::MainContext::default().block_on(futures_lite::future::or(
+        async { channel.recv().await.expect("the channel is open") },
+        watchdog,
+    ))
 }
 
 #[test]
@@ -74,22 +81,25 @@ fn the_tray_waits_for_a_watcher_that_comes_late_and_follows_it_away_and_back() {
     let (handle, host_is_up) = tray::spawn(AgentTray::new(events, String::new(), host))
         .expect("a tray starts without a watcher");
     assert!(!host_is_up, "there was no host at the start");
-    assert!(!next(&hosts), "the service told the host as absent");
+    assert!(
+        !next(&hosts, "the host as absent at the start"),
+        "the service told the host as absent"
+    );
 
     // The watcher appears: the tray is told, and registers its item with it.
     let (registered, items) = async_channel::unbounded();
     let owner = own_watcher(registered);
-    assert!(next(&hosts), "the host came");
-    let item = next(&items);
+    assert!(next(&hosts, "the host came"), "the host came");
+    let item = next(&items, "the item registered");
     assert!(item.starts_with("org.kde.StatusNotifierItem-"), "{item}");
 
     // It goes away and comes back, and the tray follows each time.
     gio::bus_unown_name(owner);
-    assert!(!next(&hosts), "the host left");
+    assert!(!next(&hosts, "the host left"), "the host left");
     let (registered, items) = async_channel::unbounded();
     let owner = own_watcher(registered);
-    assert!(next(&hosts), "the host came back");
-    next(&items);
+    assert!(next(&hosts, "the host came back"), "the host came back");
+    next(&items, "the item registered again");
     gio::bus_unown_name(owner);
     let _ = handle.shutdown();
 }

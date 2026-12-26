@@ -71,6 +71,8 @@ pub struct View<'a> {
     pub error: Option<&'a str>,
     /// The headroom the error is about, when it is about one: its row is marked invalid with the error as its message.
     pub error_about: Option<crate::client::Headroom>,
+    /// Counts the refusals and failures: each is announced, even when it reads like the one before.
+    pub error_event: u64,
     /// The sentence the last saved change answered with.
     pub notice: Option<&'a str>,
     /// The last read of the queue failed: its controls are off.
@@ -570,10 +572,11 @@ impl Scheduling {
             Some(crate::client::Headroom::Cpu) => Some(self.cpu.upcast_ref::<gtk::Widget>()),
             None => None,
         };
-        self.error.report(view.error, about);
         self.done.show(view.notice);
+        // The group is shown before the sentence is announced from it: a hidden group is not on screen for GTK.
         self.messages
             .set_visible(view.error.is_some() || view.notice.is_some());
+        self.error.report(view.error, about, view.error_event);
     }
 
     fn headroom_update(&self, view: &View) {

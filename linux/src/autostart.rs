@@ -336,10 +336,11 @@ impl Files {
     }
 }
 
-/// A program an `Exec` names exists: an absolute path is a file, a bare name is on `PATH`.
+/// A program an `Exec` or `TryExec` names exists: an absolute path is an executable file, a bare name is on `PATH`.
 fn program_exists(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     if program.starts_with('/') {
-        Path::new(program).is_file()
+        fs::metadata(program).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     } else {
         glib::find_program_in_path(program).is_some()
     }
@@ -449,7 +450,7 @@ mod tests {
             let bin = self.0.join("usr/bin");
             fs::create_dir_all(&bin).unwrap();
             let exe = bin.join(env!("CARGO_PKG_NAME"));
-            fs::write(&exe, "").unwrap();
+            write_executable(&exe);
             let item = LoginItem::files(
                 self.0.join("config/autostart"),
                 Some(exe.clone()),
@@ -465,6 +466,12 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn write_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn entry_text(item: &LoginItem) -> String {
@@ -735,8 +742,14 @@ mod tests {
             item.read().status,
             Status::Broken(exe.to_string_lossy().into_owned())
         );
-        // The package is back: an entry whose TryExec and Exec are both there is enabled.
+        // A file that is there but not executable is not a program the session can start.
         fs::write(&exe, "").unwrap();
+        assert_eq!(
+            item.read().status,
+            Status::Broken(exe.to_string_lossy().into_owned())
+        );
+        // The package is back: an entry whose TryExec and Exec are both there is enabled.
+        write_executable(&exe);
         write_entry(
             &item,
             &format!(

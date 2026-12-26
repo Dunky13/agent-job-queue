@@ -113,6 +113,8 @@ pub mod copy {
 
 /// What the advice read has said so far (the Mac's `QueueSettingsStore`: the advice, whether it is reading, its error).
 pub struct AdviceView<'a> {
+    /// Changes with each read, so an error that is still there after another read is told again.
+    pub event: u64,
     pub advice: Option<&'a Advice>,
     pub reading: bool,
     pub error: Option<&'a str>,
@@ -145,11 +147,12 @@ fn link(text: &str) -> gtk::Button {
     button
 }
 
-/// Whether this GTK takes the error-message relation as the list of accessibles gtk4-rs gives it. GTK 4.14 (libadwaita 1.5)
-/// does not: it logs a GLib-GObject critical for each one and keeps nothing, so it is not set there. 4.18 (Debian 13, libadwaita
-/// 1.7) keeps it; the versions between were not run, and are left out.
+/// Whether this GTK takes the error-message relation as the list of accessibles gtk4-rs sends. From 4.16 it does. GTK 4.14
+/// (libadwaita 1.5) types the relation as a single reference, so each list logs a GLib-GObject critical there and is kept by
+/// no widget, and its AT-SPI backend reads the relation as a list anyway: it is left out on 4.14. The test harness counts
+/// criticals, so a change of either side shows.
 pub fn keeps_error_message() -> bool {
-    gtk::minor_version() >= 18
+    gtk::minor_version() >= 16
 }
 
 /// A sentence in a tone with its icon and, optionally, a link under it that leads to where it can be acted on.
@@ -159,9 +162,11 @@ pub(crate) struct Notice {
     link: Option<gtk::Button>,
     /// What `report` last said, the control it marked invalid, and every sentence it announced (the tests read them: GTK
     /// offers no getter).
-    reported: RefCell<Option<String>>,
     about: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     announced: RefCell<Vec<String>>,
+    /// The event (a refusal, a failed read) last announced: a sentence is announced once per event, so two refusals in a row
+    /// that read the same are both heard.
+    announced_event: Cell<Option<u64>>,
 }
 
 impl Notice {
@@ -196,9 +201,9 @@ impl Notice {
             root,
             text,
             link,
-            reported: RefCell::default(),
             about: RefCell::default(),
             announced: RefCell::default(),
+            announced_event: Cell::new(None),
         }
     }
 
@@ -209,13 +214,12 @@ impl Notice {
         }
     }
 
-    /// Shows a refusal or a failure and tells assistive technology: a sentence that is new is announced at once, and the
+    /// Shows a refusal or a failure and tells assistive technology: a sentence of an `event` not yet announced is announced at once, and the
     /// control it is about (when it names one) is marked invalid with this sentence as its error message, so a screen reader
     /// hears why a value came back, where focus stays, and not only that a line appeared at the foot of the page. `None`
     /// clears all of it.
-    pub(crate) fn report(&self, text: Option<&str>, about: Option<&gtk::Widget>) {
+    pub(crate) fn report(&self, text: Option<&str>, about: Option<&gtk::Widget>, event: u64) {
         self.show(text);
-        let previous = self.reported.replace(text.map(String::from));
         let marked = self.about.take().and_then(|weak| weak.upgrade());
         if let Some(old) = marked.filter(|old| text.is_none() || Some(old) != about) {
             old.remove_css_class("error");
@@ -226,7 +230,7 @@ impl Notice {
         }
         let (Some(text), Some(about)) = (text, about) else {
             if let (Some(text), None) = (text, about) {
-                self.announce(&self.root, previous.as_deref(), text);
+                self.announce(self.root.upcast_ref(), event, text);
             }
             return;
         };
@@ -241,11 +245,13 @@ impl Notice {
             )])]);
         }
         *self.about.borrow_mut() = Some(about.downgrade());
-        self.announce(about, previous.as_deref(), text);
+        self.announce(about, event, text);
     }
 
-    fn announce(&self, on: &impl IsA<gtk::Accessible>, previous: Option<&str>, text: &str) {
-        if previous != Some(text) {
+    /// GTK drops an announcement from a widget that is not on screen (its accessible has no connection), so one from a
+    /// page that is not shown waits: the event stays unannounced, and the next update of the page, once it is shown, says it.
+    fn announce(&self, on: &gtk::Widget, event: u64, text: &str) {
+        if on.is_mapped() && self.announced_event.replace(Some(event)) != Some(event) {
             on.announce(text, gtk::AccessibleAnnouncementPriority::High);
             self.announced.borrow_mut().push(text.to_string());
         }
@@ -713,8 +719,9 @@ impl System {
         if scheduler.is_none() {
             self.notice_group.set_visible(false);
         }
-        self.error.report(advice.error, None);
+        // The group is shown before the sentence is announced from it: a hidden group is not on screen for GTK.
         self.error_group.set_visible(advice.error.is_some());
+        self.error.report(advice.error, None, advice.event);
     }
 
     fn resources_update(&self, snapshot: &Snapshot, scheduler: &Scheduler) {

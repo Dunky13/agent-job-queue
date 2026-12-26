@@ -194,6 +194,9 @@ pub struct Shell {
     save_error: RefCell<Option<String>>,
     /// The headroom that error is about.
     error_about: Cell<Option<Headroom>>,
+    /// Counts the refusals and failures of the Scheduling page, and of the login switch: each is announced once.
+    error_events: Cell<u64>,
+    login_events: Cell<u64>,
     settings_notice: RefCell<Option<String>>,
     settings_reading: Cell<bool>,
     settings_again: Cell<bool>,
@@ -763,6 +766,8 @@ impl Shell {
             settings_error: RefCell::default(),
             save_error: RefCell::default(),
             error_about: Cell::new(None),
+            error_events: Cell::new(0),
+            login_events: Cell::new(0),
             settings_notice: RefCell::default(),
             settings_reading: Cell::new(false),
             settings_again: Cell::new(false),
@@ -2042,6 +2047,7 @@ impl Shell {
             advice: advice.as_ref(),
             reading: self.advice_reading.get(),
             error: error.as_deref(),
+            event: u64::from(self.advice_reads.get()),
         };
         match snapshot {
             Some(snapshot) => self.system.update(Some(snapshot), &view),
@@ -2072,12 +2078,14 @@ impl Shell {
                         scheduling::copy::READ_FAILED[1],
                         &[error.to_string()],
                     ));
+                    shell.error_events.set(shell.error_events.get() + 1);
                 }
                 Err(_) => {
                     *shell.advice_error.borrow_mut() = Some(words::fill(
                         scheduling::copy::READ_FAILED[1],
                         &["The advice reader stopped unexpectedly.".into()],
                     ));
+                    shell.error_events.set(shell.error_events.get() + 1);
                 }
             }
             shell.advice_reading.set(false);
@@ -2101,6 +2109,7 @@ impl Shell {
             advice: advice.as_ref(),
             reading: self.settings_reading.get(),
             error: error.as_deref(),
+            error_event: self.error_events.get(),
             error_about: self
                 .error_about
                 .get()
@@ -2154,10 +2163,14 @@ impl Shell {
                     }
                     *shell.settings_error.borrow_mut() = None;
                 }
-                Ok(Err(error)) => *shell.settings_error.borrow_mut() = failed(error.to_string()),
+                Ok(Err(error)) => {
+                    *shell.settings_error.borrow_mut() = failed(error.to_string());
+                    shell.error_events.set(shell.error_events.get() + 1);
+                }
                 Err(_) => {
                     *shell.settings_error.borrow_mut() =
                         failed("The headroom reader stopped unexpectedly.".into());
+                    shell.error_events.set(shell.error_events.get() + 1);
                 }
             }
             shell.settings_reading.set(false);
@@ -2242,6 +2255,7 @@ impl Shell {
                     *shell.save_error.borrow_mut() =
                         Some(words::fill(scheduling::copy::SAVE_FAILED, &[why]));
                     shell.error_about.set(Some(key));
+                    shell.error_events.set(shell.error_events.get() + 1);
                     shell.writing.set(false);
                     shell.read_settings();
                 }
@@ -2258,6 +2272,7 @@ impl Shell {
         if text.is_some() {
             *self.save_error.borrow_mut() = text;
             self.error_about.set(Some(key));
+            self.error_events.set(self.error_events.get() + 1);
             *self.settings_notice.borrow_mut() = None;
         }
         self.update_scheduling(None);
@@ -2318,6 +2333,7 @@ impl Shell {
                     if let Err(why) = outcome {
                         *shell.login_error.borrow_mut() =
                             Some(words::fill(general::copy::CHANGE_FAILED, &[why]));
+                        shell.login_events.set(shell.login_events.get() + 1);
                     }
                     *shell.login_state.borrow_mut() = Some(state);
                 }
@@ -2326,6 +2342,7 @@ impl Shell {
                         general::copy::CHANGE_FAILED,
                         &["The login item writer stopped unexpectedly.".into()],
                     ));
+                    shell.login_events.set(shell.login_events.get() + 1);
                 }
             }
             shell.login_changing.set(false);
@@ -2338,6 +2355,7 @@ impl Shell {
         self.general.update(&general::View {
             state: state.as_ref(),
             error: error.as_deref(),
+            error_event: self.login_events.get(),
         });
     }
 

@@ -40,11 +40,13 @@ pub enum BackgroundAction {
     Withdraw,
 }
 
-/// The login launch's notification follows the tray host: sent while there is none, at most once, and withdrawn when a host
-/// appears, so a launch that only beat the desktop to the bus does not leave a notice behind about an icon that is there.
+/// The login launch's notification follows the tray host: sent while there is none, once per session (ADR 0016), and withdrawn
+/// when a host appears, so a launch that only beat the desktop to the bus does not leave a notice behind about an icon that is
+/// there. A host that leaves later (a restarted shell) is not announced again.
 pub struct BackgroundNotice {
     /// A login launch (`--background`) is the only one that says it.
     enabled: bool,
+    sent: bool,
     shown: bool,
 }
 
@@ -52,18 +54,20 @@ impl BackgroundNotice {
     pub fn new(background: bool) -> Self {
         Self {
             enabled: background,
+            sent: false,
             shown: false,
         }
     }
 
     /// What to do now that the host is `up` or gone.
     pub fn host_changed(&mut self, up: bool) -> Option<BackgroundAction> {
-        match (self.enabled, up, self.shown) {
-            (true, false, false) => {
+        match (self.enabled, up) {
+            (true, false) if !self.sent => {
+                self.sent = true;
                 self.shown = true;
                 Some(BackgroundAction::Send)
             }
-            (true, true, true) => {
+            (true, true) if self.shown => {
                 self.shown = false;
                 Some(BackgroundAction::Withdraw)
             }
@@ -77,7 +81,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_notice_is_sent_while_no_host_is_there_once_and_withdrawn_when_one_comes() {
+    fn the_notice_is_sent_while_no_host_is_there_once_per_session_and_withdrawn_when_one_comes() {
         let mut notice = BackgroundNotice::new(true);
         assert_eq!(
             notice.host_changed(true),
@@ -88,8 +92,9 @@ mod tests {
         assert_eq!(notice.host_changed(false), None, "once");
         assert_eq!(notice.host_changed(true), Some(BackgroundAction::Withdraw));
         assert_eq!(notice.host_changed(true), None);
-        // A host that leaves later is told again.
-        assert_eq!(notice.host_changed(false), Some(BackgroundAction::Send));
+        // A host that leaves later (a restarted shell) does not bring it back: once per session.
+        assert_eq!(notice.host_changed(false), None);
+        assert_eq!(notice.host_changed(true), None);
         let mut ordinary = BackgroundNotice::new(false);
         assert_eq!(
             [ordinary.host_changed(false), ordinary.host_changed(true)],

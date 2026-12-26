@@ -13,6 +13,7 @@ use agent_queue::ui::{Shell, Source};
 use agent_queue::words;
 use gtk::glib;
 use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -58,21 +59,6 @@ fn shows(texts: &[String], wanted: &[String], what: &str) {
     }
 }
 
-/// Waits for the window's first layout, which applies the narrow breakpoint and may put focus back where it was: a check that
-/// moves focus on purpose comes after it (the first step of `gtk.rs` does the same for the main window).
-fn layout_settled(shell: &Rc<Shell>) {
-    for _ in 0..240 {
-        if shell.inspector_collapsed() && !shell.restoring_focus() {
-            return;
-        }
-        super::frames(&shell.window, 1);
-    }
-    panic!(
-        "the first layout did not settle: {}",
-        shell.focus_diagnostics()
-    );
-}
-
 /// A window on a recorded status, with the headroom and the advice recorded, on the Scheduling page once read.
 fn window(
     app: &adw::Application,
@@ -89,7 +75,7 @@ fn window(
         ),
     );
     shell.window.present();
-    layout_settled(&shell);
+    super::settle_first_layout(&shell);
     shell.render_at(
         parse_status(status.to_string().as_bytes()).unwrap(),
         1_792_404_000.0,
@@ -297,7 +283,9 @@ pub fn scheduling_page(app: &adw::Application) {
         assert_eq!(memory.text().as_str(), "10%", "{typed:?}");
     }
     // A refusal is announced, and the row it is about is marked invalid with the sentence as its error message, until the
-    // refusal goes.
+    // refusal goes. GTK logs a GLib-GObject critical for a value of the wrong type: none may appear from here to the end.
+    super::watch_allocation_warnings();
+    let criticals = super::gtk_warning_count();
     shell.show(Page::Scheduling);
     settle(&shell);
     let accessible = |row: &adw::SpinRow| row.clone().upcast::<gtk::Accessible>();
@@ -323,6 +311,25 @@ pub fn scheduling_page(app: &adw::Application) {
     assert!(
         !gtk::test_accessible_has_state(&accessible(cpu), gtk::AccessibleState::Invalid),
         "only the row it is about"
+    );
+    assert_eq!(
+        shell
+            .scheduling_page()
+            .announced()
+            .last()
+            .map(String::as_str),
+        Some("Memory headroom is a whole percent from 5 to 50.")
+    );
+    // A second refusal that reads like the first is announced too: it is the event that is told, not the sentence.
+    let heard = shell.scheduling_page().announced().len();
+    memory.set_text("1");
+    memory.update();
+    pump();
+    assert_eq!(
+        shell.scheduling_page().announced().len(),
+        heard + 1,
+        "{:?}",
+        shell.scheduling_page().announced()
     );
     assert_eq!(
         shell
@@ -394,6 +401,16 @@ pub fn scheduling_page(app: &adw::Application) {
         "{texts:?}"
     );
     assert!(texts.contains(&text_of(&page["unreadable"])), "{texts:?}");
+    // A failure with no row it is about is announced from the page, which is on screen (GTK drops one from a hidden group).
+    assert!(
+        failed
+            .scheduling_page()
+            .announced()
+            .iter()
+            .any(|t| t.starts_with("Could not read the headroom. ")),
+        "{:?}",
+        failed.scheduling_page().announced()
+    );
     failed.window.destroy();
     // Refresh on the page reads again.
     let reads = shell_reads_after_refresh(app, &settings);
@@ -401,12 +418,17 @@ pub fn scheduling_page(app: &adw::Application) {
 
     queue_pickers(app, &shared, &settings);
     live_changes(app);
+    assert_eq!(
+        super::gtk_warning_count(),
+        criticals,
+        "GTK logged a critical: {:?}",
+        super::WARNED.lock().unwrap()
+    );
 }
 
 /// The controller stand-in: it answers `status` and `advice` with the recorded readings, keeps the two headrooms it is told
 /// and logs each change it is asked for.
 fn stand_in(dir: &Path) -> agent_queue::client::Client {
-    use std::os::unix::fs::PermissionsExt;
     let script = format!(
         r#"#!/bin/sh
 d='{dir}'
@@ -641,6 +663,7 @@ impl Scratch {
         std::fs::create_dir_all(&bin).unwrap();
         let exe = bin.join("agent-queue");
         std::fs::write(&exe, "").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         (
             LoginItem::files(
                 self.0.join("config/autostart"),
@@ -663,7 +686,7 @@ impl Drop for Scratch {
 fn general_window(app: &adw::Application, item: LoginItem) -> Rc<Shell> {
     let shell = Shell::new(app, Source::Fixture(fixture(), None, None));
     shell.window.present();
-    layout_settled(&shell);
+    super::settle_first_layout(&shell);
     shell.set_login_item(item);
     shell.show(Page::General);
     settle(&shell);
