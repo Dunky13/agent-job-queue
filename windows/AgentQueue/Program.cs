@@ -25,7 +25,7 @@ public static class Program
             catch (Exception error) when (error is UnauthorizedAccessException or IOException)
             {
                 // Before any fault handler exists, a launch that cannot take its lock says why and ends.
-                _ = NativeMessage.Show("Agent Queue", "Agent Queue could not claim its single-instance lock: " + error.Message);
+                _ = NativeMessage.Show("Agent Queue", "Agent Queue could not start its single-instance guard: " + error.Message);
                 return 1;
             }
             if (attempt == 1)

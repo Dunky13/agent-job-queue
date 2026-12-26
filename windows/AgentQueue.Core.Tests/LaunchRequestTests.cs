@@ -30,21 +30,25 @@ public class LaunchRequestTests
     {
         Assert.False(Parse("--background").WantsWindow);
         Assert.True(Parse("--background", "--open-window").WantsWindow);
-        Assert.True(Parse("--background", "--page", "general").WantsWindow);
+        Assert.True(Parse("--background", "--page", "General").WantsWindow);
         Assert.True(Parse("--background", "--setup").WantsWindow);
     }
 
     [Fact]
     public void EveryPageIsAPageAndNothingElseIs()
     {
-        foreach (var destination in AppDestination.All) Assert.Equal(destination.Id, Parse("--page", destination.Id).Page);
+        // By title, as on Linux ("--page System", "--page \"Phone access\""): the same words, matched exactly.
+        foreach (var destination in AppDestination.All) Assert.Equal(destination.Id, Parse("--page", destination.Title).Page);
         Assert.Contains("is not a page", Refusal("--page", "nowhere"));
+        Assert.Contains("is not a page", Refusal("--page", "system")); // an id is not a title, and the match is exact
+        Assert.Contains("is not a page", Refusal("--page", "phoneAccess"));
+        Assert.Contains("Phone access", Refusal("--page", "nowhere"));
         Assert.Contains("needs a value", Refusal("--page"));
-        Assert.Contains("twice", Refusal("--page", "queue", "--page", "system"));
+        Assert.Contains("twice", Refusal("--page", "Queue", "--page", "System"));
     }
 
     [Fact]
-    public void SetupAndAPageAskForDifferentWindows() => Assert.Contains("different windows", Refusal("--setup", "--page", "queue"));
+    public void SetupAndAPageAskForDifferentWindows() => Assert.Contains("different windows", Refusal("--setup", "--page", "Queue"));
 
     [Theory]
     [InlineData("--status-fixture")]
@@ -63,7 +67,7 @@ public class LaunchRequestTests
     public void AnOptionOfTheStartingProcessIsRefusedWhereverItIs(string option)
     {
         Assert.Contains(option, Refusal(option, "x"));
-        Assert.Contains(option, Refusal("--page", "queue", option, "x"));
+        Assert.Contains(option, Refusal("--page", "Queue", option, "x"));
         Assert.False(LaunchRequest.TryFromWire("v1\n" + option + "\nx", out _, out var onTheWire));
         Assert.Contains(option, onTheWire);
     }
@@ -74,7 +78,7 @@ public class LaunchRequestTests
     [Fact]
     public void ARequestSurvivesTheWire()
     {
-        foreach (var request in new[] { Parse(), Parse("--background"), Parse("--open-window"), Parse("--setup"), Parse("--page", "phoneAccess"), Parse("--background", "--open-window", "--page", "system") })
+        foreach (var request in new[] { Parse(), Parse("--background"), Parse("--open-window"), Parse("--setup"), Parse("--page", "Phone access"), Parse("--background", "--open-window", "--page", "System") })
         {
             Assert.True(LaunchRequest.TryFromWire(request.ToWire(), out var read, out var refusal), refusal);
             Assert.Equal(request, read);
@@ -85,8 +89,9 @@ public class LaunchRequestTests
     public void AForwardedLineIsParsedLikeACommandLine()
     {
         Assert.False(LaunchRequest.TryFromWire("v1\n--status-fixture\nC:\\x.json", out _, out _));
-        Assert.False(LaunchRequest.TryFromWire("v1\n--page\nqueue\n--smoke-report\nC:\\x.json", out _, out _));
-        Assert.False(LaunchRequest.TryFromWire("v1\n--page queue", out _, out _)); // one argument, not two
+        Assert.False(LaunchRequest.TryFromWire("v1\n--page\nQueue\n--smoke-report\nC:\\x.json", out _, out _));
+        Assert.False(LaunchRequest.TryFromWire("v1\n--page Queue", out _, out _)); // one argument, not two
+        Assert.True(LaunchRequest.TryFromWire("v1\n--page\nPhone access", out var spaced, out _) && spaced.Page == "phoneAccess"); // a title with a space is one argument
         // Without the version it is not a request at all, whatever follows.
         Assert.False(LaunchRequest.TryFromWire("--page\nqueue", out _, out _));
         Assert.False(LaunchRequest.TryFromWire("", out _, out _));
@@ -100,5 +105,7 @@ public class LaunchRequestTests
         Assert.Null(LaunchReply.FromWire("Served"));
         Assert.Null(LaunchReply.FromWire("Nothing\nsaid"));
         Assert.Null(LaunchReply.FromWire("7\nsaid"));
+        Assert.Null(LaunchReply.FromWire("0\nsaid")); // a number is not a name
+        Assert.Null(LaunchReply.FromWire("served\nsaid")); // and the names are exact
     }
 }

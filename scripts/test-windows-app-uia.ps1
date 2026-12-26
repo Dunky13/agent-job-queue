@@ -27,7 +27,7 @@ public static class DialogWaiter {
         if (found != null) return found;
         double left = (deadline - DateTime.UtcNow).TotalMilliseconds;
         if (left <= 0) throw new TimeoutException("no message box opened within " + seconds + " seconds");
-        opened.WaitOne((int)Math.Min(left, 1000));
+        opened.WaitOne((int)left); // the handler is registered before the first look, so a window that opened since is not missed
         opened.Reset();
       }
     } finally { Automation.RemoveAutomationEventHandler(WindowPattern.WindowOpenedEvent, AutomationElement.RootElement, handler); }

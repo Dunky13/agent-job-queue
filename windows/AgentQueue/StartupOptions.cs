@@ -59,11 +59,16 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 default: throw new ArgumentException($"Unknown argument {args[i]}.");
             }
         }
-        // The request part of the command line is checked by the parser a running app uses for the same words.
+        // --page names a page by its title, as on Linux; from here on Page is the page's id. The request part is then checked by the parser a running app uses.
+        if (page is not null)
+        {
+            if (!AgentQueue.Core.Shell.LaunchRequest.TryPageId(page, out var id)) throw new ArgumentException($"--page {page} is not a page: {string.Join(", ", AgentQueue.Core.Shell.AppDestination.All.Select(d => d.Title))}.");
+            page = id;
+        }
         if (!AgentQueue.Core.Shell.LaunchRequest.TryFromWire(new AgentQueue.Core.Shell.LaunchRequest(page, setup, openWindow, background).ToWire(), out _, out var refusal)) throw new ArgumentException(refusal);
-        if (proveSystem && (page != "system" || fixture is null || adviceFixture is null)) throw new ArgumentException("--prove-system needs --page system, --status-fixture and --advice-fixture.");
-        if (proveScheduling && (page != "scheduling" || fixture is null || settingsFixture is null)) throw new ArgumentException("--prove-scheduling needs --page scheduling, --status-fixture and --settings-fixture.");
-        if (proveGeneral && (page != "general" || loginFixture is null || fixture is null)) throw new ArgumentException("--prove-general needs --page general, --status-fixture and --login-fixture.");
+        if (proveSystem && (page != "system" || fixture is null || adviceFixture is null)) throw new ArgumentException("--prove-system needs --page System, --status-fixture and --advice-fixture.");
+        if (proveScheduling && (page != "scheduling" || fixture is null || settingsFixture is null)) throw new ArgumentException("--prove-scheduling needs --page Scheduling, --status-fixture and --settings-fixture.");
+        if (proveGeneral && (page != "general" || loginFixture is null || fixture is null)) throw new ArgumentException("--prove-general needs --page General, --status-fixture and --login-fixture.");
         if (loginFixture is not (null or "enabled" or "notRegistered" or "turnedOff" or "different" or "notInstalled" or "unreadable")) throw new ArgumentException("--login-fixture is enabled, notRegistered, turnedOff, different, notInstalled or unreadable.");
         if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");

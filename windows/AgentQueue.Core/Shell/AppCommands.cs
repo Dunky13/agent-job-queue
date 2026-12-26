@@ -19,12 +19,6 @@ public sealed record Shortcut(ShortcutKey Key, bool Control)
         _ => Key.ToString(),
     };
 
-    /// <summary>The key as UI Automation's AcceleratorKey property says it ("Control+R"), which a screen reader reads out.</summary>
-    public string AcceleratorKey => (Control ? "Control+" : "") + Key switch
-    {
-        ShortcutKey.Comma => ",",
-        _ => Key.ToString(),
-    };
 }
 
 public enum ShortcutKey { Comma, W, R, F5, Escape }
@@ -40,7 +34,7 @@ public sealed record AppCommand(string Id, string Title, IReadOnlyList<Shortcut>
 }
 
 /// <summary>
-/// Every Mac command with a Windows counterpart, registered once from this table (<c>AppCommandKeys</c> builds the accelerators from it).
+/// Every Mac command with a Windows counterpart, registered once from this table (<c>Commands.Bind</c> in the app builds the accelerators from it).
 /// Windows conventions decide the keys, not the Mac's menu:
 /// Refresh is Ctrl+R and F5 and Close is Ctrl+W (the two rows Microsoft's keyboard accelerator guidance lists as common); Settings is Ctrl+, as
 /// the Mac's Command-comma maps and as Windows Terminal and Visual Studio Code use it (Microsoft's list has no Settings key, so nothing

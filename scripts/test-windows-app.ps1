@@ -622,12 +622,17 @@ function Invoke-RefusedLaunch([string[]]$Arguments, [string]$Expect, [int]$Statu
   if ($code -ne $Status) { throw "the refused launch ($($Arguments -join ' ')) ended with $code, expected $Status." }
 }
 
-# The request the launcher sends, sent by hand over the user's own pipe: what a hostile or mistaken client could send the running app.
-function Send-Request([string]$Wire) {
+function Open-LaunchPipe {
   $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', "AgentQueue.Launch.$sid", [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::CurrentUserOnly)
+  $pipe.Connect(10000)
+  return $pipe
+}
+
+# The request the launcher sends, sent by hand over the user's own pipe: what a hostile or mistaken client could send the running app.
+function Send-Request([string]$Wire) {
+  $pipe = Open-LaunchPipe
   try {
-    $pipe.Connect(10000)
     # A request ends at a blank line; the app ends its answer by closing the pipe.
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Wire + "`n`n")
     # Bounded: a request the app does not take or answer fails here instead of holding the job (the app closes the pipe itself after 5 seconds).
@@ -696,17 +701,29 @@ function Invoke-InstanceCase {
     Assert-Page 'Queue' 'after a plain second launch'
 
     # A page asked for by a launch, with the window open: the window goes to it and stays in front.
-    $code = Wait-Exit (Start-Launch @('--page', 'scheduling')) 'a launch for the Scheduling page'
+    $code = Wait-Exit (Start-Launch @('--page', 'Scheduling')) 'a launch for the Scheduling page'
     if ($code -ne 0) { throw "${name}: a launch for a page ended with $code." }
-    Assert-InFront 'after --page scheduling'
-    Assert-Page 'Scheduling' 'after --page scheduling'
+    Assert-InFront 'after --page Scheduling'
+    Assert-Page 'Scheduling' 'after --page Scheduling'
+
+    # A client that connects and says nothing keeps a pipe instance for itself: the launches that follow are served by another one, at once, and the
+    # app is not stopped by the one that is held.
+    $idle = Open-LaunchPipe
+    try {
+      $code = Wait-Exit (Start-Launch @('--open-window')) 'a launch while another client holds a pipe instance open'
+      if ($code -ne 0) { throw "${name}: a launch while another client holds a pipe instance open ended with $code." }
+      Assert-InFront 'after a launch while another client held a pipe instance open'
+      if ((Send-Request "v1`n--page`nScheduling") -notlike 'Served*') { throw "${name}: a request was not served while another client held a pipe instance open." }
+    } finally { $idle.Dispose() }
+    if ($process.HasExited) { throw "${name}: the app ended while a client held a pipe instance." }
 
     # Settings (Ctrl+,) keeps the Settings page the window is on; from any other page it opens General.
     [Chords]::Chord($VK.Ctrl, $VK.Comma); Wait-Command 'settings'
     Assert-Page 'Scheduling' 'after Ctrl+, on a Settings page'
-    $code = Wait-Exit (Start-Launch @('--page', 'queue')) 'a launch for the Queue page'
-    Assert-InFront 'after --page queue'
-    Assert-Page 'Queue' 'after --page queue'
+    $code = Wait-Exit (Start-Launch @('--page', 'Queue')) 'a launch for the Queue page'
+    if ($code -ne 0) { throw "${name}: a launch for the Queue page ended with $code." }
+    Assert-InFront 'after --page Queue'
+    Assert-Page 'Queue' 'after --page Queue'
     # Refresh: Ctrl+R and F5, and what a screen reader is told about its key.
     [Chords]::Chord($VK.Ctrl, $VK.R); Wait-Command 'refresh'
     [Chords]::Chord($VK.F5); Wait-Command 'refresh'
@@ -744,28 +761,28 @@ function Invoke-InstanceCase {
 
     # A sign-in launch that names a page is served, with the window hidden or not.
     [Chords]::Chord($VK.Ctrl, $VK.W); Wait-Command 'close'
-    $code = Wait-Exit (Start-Launch @('--background', '--page', 'system')) 'a sign-in launch that names a page'
+    $code = Wait-Exit (Start-Launch @('--background', '--page', 'System')) 'a sign-in launch that names a page'
     if ($code -ne 0) { throw "${name}: a sign-in launch that names a page ended with $code." }
-    Assert-InFront 'after --background --page system'
-    Assert-Page 'System' 'after --background --page system'
+    Assert-InFront 'after --background --page System'
+    Assert-Page 'System' 'after --background --page System'
 
     # What a launch cannot ask for: a fixture, a capture, a proof or an unknown page is refused with a message the launcher shows, and the running
     # app reads and writes nothing for it.
     Invoke-RefusedLaunch @('--status-fixture', $windowsShifted, '--smoke-report', $probe) '--status-fixture is not an option'
-    Invoke-RefusedLaunch @('--page', 'queue', '--smoke-report', $probe) '--smoke-report is not an option'
-    Invoke-RefusedLaunch @('--page', 'nowhere') 'is not a page'
-    Invoke-RefusedLaunch @('--setup', '--page', 'queue') 'different windows'
+    Invoke-RefusedLaunch @('--page', 'Queue', '--smoke-report', $probe) '--smoke-report is not an option'
+    Invoke-RefusedLaunch @('--page', 'nowhere') 'is not a page: Queue, Learning, System'
+    Invoke-RefusedLaunch @('--setup', '--page', 'Queue') 'different windows'
     if (Test-Path $probe) { throw "${name}: a refused launch made the running app write $probe." }
     # And what the launcher would have stopped, sent straight to the app: it refuses it in its own words and does nothing.
-    foreach ($hostile in @("--smoke-report`n$probe", "v1`n--smoke-report`n$probe", "v1`n--status-fixture`n$windowsShifted", "v1`n--page`nqueue`n--smoke-report`n$probe", "v1`n--command-log`n$probe", ('v1' + "`n--page`n" + ('x' * 600)))) {
+    foreach ($hostile in @("--smoke-report`n$probe", "v1`n--smoke-report`n$probe", "v1`n--status-fixture`n$windowsShifted", "v1`n--page`nQueue`n--smoke-report`n$probe", "v1`n--command-log`n$probe", ('v1' + "`n--page`n" + ('x' * 600)))) {
       $reply = Send-Request $hostile
       Write-Host "forwarded '$($hostile -replace "`n", ' ')': $reply"
-      if ($reply -notlike 'Refused*') { throw "${name}: the running app answered '$reply' to a forwarded '$($hostile.Substring(0, [Math]::Min(40, $hostile.Length)))', expected a refusal." }
+      if ($reply -notlike 'Refused*The running app refused this launch: *') { throw "${name}: the running app answered '$reply' to a forwarded '$($hostile.Substring(0, [Math]::Min(40, $hostile.Length)))', expected a refusal." }
     }
     if (Test-Path $probe) { throw "${name}: a forwarded request made the running app write $probe." }
-    if ((Send-Request "v1`n--page`nlearning") -notlike 'Served*') { throw "${name}: a forwarded --page learning was not served." }
-    Assert-InFront 'after a forwarded --page learning'
-    Assert-Page 'Learning' 'after a forwarded --page learning'
+    if ((Send-Request "v1`n--page`nLearning") -notlike 'Served*') { throw "${name}: a forwarded --page Learning was not served." }
+    Assert-InFront 'after a forwarded --page Learning'
+    Assert-Page 'Learning' 'after a forwarded --page Learning'
     if ($process.HasExited) { throw "${name}: the app ended during the launches." }
     Write-Host 'Single instance: every state forwards its request and shows the window in front; Ctrl+W, Alt+F4, Ctrl+, Ctrl+R and F5 each did what they name; refused launches and forwarded options did nothing.'
   } catch {
@@ -820,18 +837,18 @@ foreach ($theme in 'light', 'dark') {
   Invoke-Case "job-detail-narrow-$theme" @('--theme', $theme, '--open-job', '101', '--window-width', '700') $false
   # The System page over the status Go writes for a Windows host, with the page's proof; narrow, where the cards keep the window's width; and the
   # Queue page with the host meters and the scheduler's notes beside the status.
-  Invoke-Case "system-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--prove-system') $false $false '' $false $false 'system' $windowsShifted $windowsNow 4 0
-  Invoke-Case "system-narrow-$theme" @('--theme', $theme, '--page', 'system', '--advice-fixture', $advice, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "system-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--prove-system') $false $false '' $false $false 'system' $windowsShifted $windowsNow 4 0
+  Invoke-Case "system-narrow-$theme" @('--theme', $theme, '--page', 'System', '--advice-fixture', $advice, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
   Invoke-Case "queue-meters-$theme" @('--theme', $theme) $false $false '' $false $false 'meters' $windowsShifted $windowsNow 4 4
   # Settings > Scheduling over the status Go writes for a Windows host and the headroom Go writes: as it opens, with its proof (which leaves a refused value on
   # the page), and narrow. Settings > General in each state the registry can be in (the notice and the switch differ in each).
-  Invoke-Case "scheduling-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings) $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
-  Invoke-Case "scheduling-refused-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings, '--prove-scheduling') $false $false '' $false $false 'scheduling' $windowsShifted $windowsNow 4 0
-  Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
-  Invoke-Case "general-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notRegistered', '--prove-general') $false $false '' $false $false 'general' $windowsShifted $windowsNow 4 0
-  Invoke-Case "general-on-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'enabled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'on'; enabled = 'yes'; button = 'hidden'; state = 'Agent Queue opens when you sign in.' }
-  Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.' }
-  Invoke-Case "general-not-installed-$theme" @('--theme', $theme, '--page', 'general', '--login-fixture', 'notInstalled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'hidden'; state = 'This copy of Agent Queue cannot be a sign-in item. Open the installed app to change it.' }
+  Invoke-Case "scheduling-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings) $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "scheduling-refused-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--prove-scheduling') $false $false '' $false $false 'scheduling' $windowsShifted $windowsNow 4 0
+  Invoke-Case "scheduling-narrow-$theme" @('--theme', $theme, '--page', 'Scheduling', '--settings-fixture', $settings, '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "general-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'notRegistered', '--prove-general') $false $false '' $false $false 'general' $windowsShifted $windowsNow 4 0
+  Invoke-Case "general-on-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'enabled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'on'; enabled = 'yes'; button = 'hidden'; state = 'Agent Queue opens when you sign in.' }
+  Invoke-Case "general-turned-off-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'turnedOff') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'shown'; state = 'Agent Queue is turned off in Startup apps, so it does not open when you sign in. Turn it on there; this switch does not undo that choice.' }
+  Invoke-Case "general-not-installed-$theme" @('--theme', $theme, '--page', 'General', '--login-fixture', 'notInstalled') $false $false '' $false $false 'login' $windowsShifted $windowsNow 4 0 @{ toggle = 'off'; enabled = 'no'; button = 'hidden'; state = 'This copy of Agent Queue cannot be a sign-in item. Open the installed app to change it.' }
   # The Queue page with Go's advice hint beside the limit (the advice is about a limit of 2, so the recorded queue has that limit here).
   Invoke-Case "queue-hint-$theme" @('--theme', $theme, '--advice-fixture', $advice) $false $false '' $false $false 'hint' $windowsLimit2 $windowsNow 4 4
   # The helpers' startup, as the window shows it while they come up and when they cannot start.

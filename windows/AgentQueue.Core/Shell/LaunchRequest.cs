@@ -9,6 +9,7 @@ namespace AgentQueue.Core.Shell;
 /// </summary>
 public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bool Background)
 {
+    // Page is the destination's id; a person types its title ("Phone access"), exactly as on the Linux port (same words, same case-sensitive match).
     public const string BackgroundFlag = LoginItem.Background, PageFlag = "--page", SetupFlag = "--setup", OpenWindowFlag = "--open-window";
 
     /// <summary>The most a request takes on the wire; a longer one is not a request.</summary>
@@ -37,17 +38,13 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
                 case PageFlag:
                     if (page is not null) { refusal = "--page is given twice."; return false; }
                     if (++i >= args.Count) { refusal = "--page needs a value."; return false; }
-                    page = args[i];
+                    if (!TryPageId(args[i], out var id)) { refusal = $"{PageFlag} {args[i]} is not a page: {string.Join(", ", AppDestination.All.Select(d => d.Title))}."; return false; }
+                    page = id;
                     break;
                 default:
                     refusal = $"{args[i]} is not an option Agent Queue takes here ({PageFlag}, {SetupFlag}, {OpenWindowFlag} and {BackgroundFlag}).";
                     return false;
             }
-        }
-        if (page is not null && !AppDestination.All.Any(d => d.Id == page))
-        {
-            refusal = $"{PageFlag} {page} is not a page: {string.Join(", ", AppDestination.All.Select(d => d.Id))}.";
-            return false;
         }
         if (setup && page is not null)
         {
@@ -56,6 +53,13 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
         }
         request = new LaunchRequest(page, setup, open, background);
         return true;
+    }
+
+    /// <summary>The id of the page with this title, as a person types it.</summary>
+    public static bool TryPageId(string title, out string id)
+    {
+        id = AppDestination.All.FirstOrDefault(d => d.Title == title)?.Id ?? "";
+        return id.Length > 0;
     }
 
     /// <summary>The first line of a request on the wire. A plain launch has no arguments, and a pipe cannot carry an empty message.</summary>
@@ -68,7 +72,7 @@ public sealed record LaunchRequest(string? Page, bool Setup, bool OpenWindow, bo
         if (Background) lines.Add(BackgroundFlag);
         if (OpenWindow) lines.Add(OpenWindowFlag);
         if (Setup) lines.Add(SetupFlag);
-        if (Page is not null) lines.AddRange([PageFlag, Page]);
+        if (Page is not null) lines.AddRange([PageFlag, AppDestination.All.First(d => d.Id == Page).Title]);
         return string.Join('\n', lines);
     }
 
@@ -97,12 +101,17 @@ public sealed record LaunchReply(LaunchReply.Kind Outcome, string Text)
 
     public static LaunchReply Refused(string why) => new(Kind.Refused, why);
 
+    /// <summary>How the running app words a refusal: the Linux port's sentence ("the running app refused this launch: ..."), capitalized for a message box.</summary>
+    public const string RefusedBy = "The running app refused this launch: ";
+
     public string ToWire() => $"{Outcome}\n{Text}";
 
     public static LaunchReply? FromWire(string wire)
     {
         var split = wire.IndexOf('\n');
-        if (split < 0 || !Enum.TryParse<Kind>(wire[..split], out var outcome) || !Enum.IsDefined(outcome)) return null;
-        return new LaunchReply(outcome, wire[(split + 1)..]);
+        if (split < 0) return null;
+        // Only the three names, not the numbers an enumeration parser would take.
+        var outcome = wire[..split] switch { nameof(Kind.Served) => Kind.Served, nameof(Kind.Refused) => Kind.Refused, nameof(Kind.Quitting) => Kind.Quitting, _ => (Kind?)null };
+        return outcome is { } kind ? new LaunchReply(kind, wire[(split + 1)..]) : null;
     }
 }

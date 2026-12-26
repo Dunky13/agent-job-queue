@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using AgentQueue.Core.Shell;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
 
@@ -44,7 +43,6 @@ internal static class Commands
             }
             element.KeyboardAccelerators.Add(accelerator);
         }
-        if (command.Shortcuts.Count > 0) AutomationProperties.SetAcceleratorKey(element, command.Shortcuts[0].AcceleratorKey);
     }
 
     /// <summary>The file a test-hook build writes each command it runs to (<c>--command-log</c>), which the launch check waits on.</summary>
