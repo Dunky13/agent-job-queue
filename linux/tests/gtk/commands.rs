@@ -226,7 +226,7 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
     }
     let mut groups: Vec<gtk::ShortcutsGroup> = Vec::new();
     find(window.upcast_ref(), &mut groups);
-    let mut group_titles: Vec<String> = groups
+    let group_titles: Vec<String> = groups
         .iter()
         .map(|g| g.title().map(|t| t.to_string()).unwrap_or_default())
         .collect();
