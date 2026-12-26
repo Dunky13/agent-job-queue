@@ -44,7 +44,7 @@ internal sealed class CliBackend(QueueClient client) : IQueueBackend
 /// A recorded status for the screenshots and the launch check. A change it accepts is applied to the recorded status, as
 /// the daemon would: Run next moves the job to the front of its lane, so the real change path can be exercised end to end.
 /// </summary>
-internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null) : IQueueBackend
+internal sealed class FixtureBackend(string path, string? advicePath = null, string? settingsPath = null, string? agentsPath = null, string? agentsRefusal = null) : IQueueBackend
 {
     private System.Text.Json.Nodes.JsonObject? state, settings, agents;
 
@@ -68,6 +68,8 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
 
     private System.Text.Json.Nodes.JsonObject RecordedAgents()
     {
+        // A controller that cannot answer, as Go's Windows command cannot yet: every read and change fails with its sentence, as the page is told it.
+        if (agentsRefusal is not null) throw new ClientException(agentsRefusal);
         if (agentsPath is null) throw new ClientException("The recorded queue has no agents.");
         return agents ??= System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(agentsPath))!.AsObject();
     }
@@ -79,6 +81,9 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
         var command = QueueCommand.Agents(action, runner);
         var recorded = RecordedAgents();
         Changes.Add([.. command.Arguments]);
+#if TEST_HOOKS
+        TestJournal.Write("sent " + string.Join(' ', command.Arguments));
+#endif
         if (HoldChange is { } held) await held.Task.ConfigureAwait(false);
         if (RefuseNextChange is { } refusal)
         {
@@ -158,6 +163,12 @@ internal sealed class FixtureBackend(string path, string? advicePath = null, str
 #if TEST_HOOKS
     /// <summary>Replaces the recorded queue, as the daemon changing it would; the next read shows it.</summary>
     public void Replace(string json) => state = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+
+    /// <summary>Replaces the recorded agents, as the person editing <c>runners.json</c> would; the next read shows them.</summary>
+    public void ReplaceAgents(string json) => agents = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+
+    /// <summary>The recorded agents as they stand, which the launch check edits.</summary>
+    public string RecordedAgentsJson() => RecordedAgents().ToJsonString();
 #endif
 
     // A recorded run has no log file; the Mac's fixture says the same.

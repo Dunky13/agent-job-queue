@@ -50,6 +50,10 @@ public sealed class AgentsTests : IDisposable
         Assert.Equal(AgentIntegration.Unexpected, page.GetProperty("unexpected").GetString());
         // The Mac's sentence names the registry file the shell replaces; it must still be in the sentence.
         Assert.Contains(AgentsWords.MacRegistry, AgentsWords.MacOther, StringComparison.Ordinal);
+        // The Windows-only words (pending owner review) are pinned here, since the shared record does not hold them: the Copy button's name, and the
+        // Queue page's form for a copy the desktop refused.
+        Assert.Equal("Copy instructions", AgentsWords.CopyInstructions);
+        Assert.Equal("Cannot copy the instructions: The clipboard is busy.", Words.Fill(AgentsWords.CopyFailed, "The clipboard is busy."));
     }
 
     [Fact]
@@ -58,8 +62,10 @@ public sealed class AgentsTests : IDisposable
         Assert.Equal("For this Windows account", AgentsWords.Account());
         var recorded = Recorded();
         Assert.Equal("Copy the queue instructions into the harness's shared instructions, or list it in /srv/queue-account/.config/agent-heavy/runners.json to manage it here.", AgentsWords.OtherText(recorded.Registry));
-        // With no file from Go the Mac's own words stand.
-        Assert.Equal(AgentsWords.MacOther, AgentsWords.OtherText(null));
+        // With no file from Go the clause that names the Mac's file is left out: Windows never shows a Unix path.
+        Assert.Equal("Copy the queue instructions into the harness's shared instructions.", AgentsWords.OtherText(null));
+        Assert.Equal(AgentsWords.OtherText(null), AgentsWords.OtherText(""));
+        Assert.DoesNotContain("~", AgentsWords.OtherText(null), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -84,18 +90,19 @@ public sealed class AgentsTests : IDisposable
         Assert.StartsWith("runners.json entry \"Bad Id\"", row.Error, StringComparison.Ordinal);
         // It says "Not installed", as on the Mac, and Go's reason is read after the file.
         Assert.Equal("Not installed", AgentsWords.StateWord(row));
-        Assert.Equal($"Not installed. {row.Path}. {row.Error}", AgentsWords.Description(row));
+        Assert.Equal($"Not installed. {row.Path}", AgentsWords.Help(row));
     }
 
     [Fact]
-    public void AnAgentIsDescribedByItsStateItsFileAndGosReason()
+    public void AnAgentIsDescribedByItsStateAndItsFile()
     {
         var status = Recorded();
-        Assert.Equal("Installed. /srv/queue-account/.codex/AGENTS.md", AgentsWords.Description(status.Runners[0]));
-        Assert.Equal("Not installed. /srv/queue-account/.claude/CLAUDE.md. Instructions must not be group/world-writable", AgentsWords.Description(status.Runners[1]));
+        Assert.Equal("Installed. /srv/queue-account/.codex/AGENTS.md", AgentsWords.Help(status.Runners[0]));
+        // Go's reason is the switch's status, so the help does not say it a second time.
+        Assert.Equal("Not installed. /srv/queue-account/.claude/CLAUDE.md", AgentsWords.Help(status.Runners[1]));
         var withoutPath = new AgentRunner { Configured = false, Error = null, Id = "x", Name = "X", Path = null };
         Assert.Equal("Instruction path unavailable", AgentsWords.PathLine(withoutPath));
-        Assert.Equal("Not installed. Instruction path unavailable", AgentsWords.Description(withoutPath));
+        Assert.Equal("Not installed. Instruction path unavailable", AgentsWords.Help(withoutPath));
     }
 
     [Fact]
@@ -131,6 +138,8 @@ public sealed class AgentsTests : IDisposable
             root => root["runners"]![0]!["configured"] = "yes",
             root => root["runners"]![0]!["name"] = null,
             root => root["instruction"] = 7,
+            // The deserializer does not apply nullable annotations to a list's elements: a null runner is refused at the boundary, not met later as a null object.
+            root => root["runners"]![0] = null,
         })
             Assert.Throws<ContractException>(() => AgentIntegration.Parse(Edited(edit)));
         Assert.Throws<ContractException>(() => AgentIntegration.Parse("not json"));

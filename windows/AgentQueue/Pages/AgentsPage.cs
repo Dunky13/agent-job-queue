@@ -26,6 +26,7 @@ internal sealed partial class AgentsPage : UserControl
     private readonly IDesktop desktop;
     private readonly AgentsSession session = new();
     private readonly Button refresh;
+    private readonly ScrollViewer scroller;
     private readonly Card agents = new(AgentsWords.Title), other = new(AgentsWords.OtherTitle);
     private readonly StackPanel rows = Ui.Column(Ui.Space(3));
     private readonly List<AgentRow> rowViews = [];
@@ -34,12 +35,11 @@ internal sealed partial class AgentsPage : UserControl
     private readonly TextBlock otherText = Ui.Secondary("", caption: false), instruction = Ui.Text("");
     private readonly Expander disclosure = new() { Header = AgentsWords.Disclosure, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly Button copy = Ui.IconButton("\uE8C8", "Copy");
-    private readonly NoticeLine error = new(), notice = new();
+    private readonly NoticeLine error = new(), notice = new(), copyNotice = new();
 
     // The sentences already said to a screen reader: a redraw never says one again, and a new event says it once.
-    private string? announcedError;
-    private int announcedNotice;
-    // A copy the clipboard refused; it is not Go's, so the session does not hold it. Each refusal is its own event.
+    private int announcedError, announcedNotice, announcedCopy;
+    // A copy the clipboard refused; it is not Go's, so the session does not hold it, and it has its own line so it is never hidden behind Go's. Each refusal is its own event.
     private string? copyFailure;
     private int copyEvents;
     private bool updatingRows;
@@ -83,8 +83,8 @@ internal sealed partial class AgentsPage : UserControl
         body.Padding = new Thickness(Ui.Space(5));
         body.MaxWidth = (double)Ui.Resources["AqContentWidth"];
         body.HorizontalAlignment = HorizontalAlignment.Left;
-        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), agents.Root, error, notice, other.Root }) body.Children.Add(item);
-        Content = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        foreach (UIElement item in new UIElement[] { PageScaffold.Header(Destination, refresh), agents.Root, error, notice, other.Root, copyNotice }) body.Children.Add(item);
+        Content = scroller = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
         Render();
         // The window caches this page, so it reads the files each time it comes back, as the Mac's page does when it opens.
@@ -95,6 +95,14 @@ internal sealed partial class AgentsPage : UserControl
     private static StackPanel Progress(string text, out TextBlock line)
     {
         var ring = new ProgressRing { IsActive = true, Width = 16, Height = 16 };
+#if TEST_HOOKS
+        // A frame cannot settle around a ring that turns: a captured run draws it still.
+        if (StillSpinner)
+        {
+            ring.IsIndeterminate = false;
+            ring.Value = 25;
+        }
+#endif
         AutomationProperties.SetAccessibilityView(ring, AccessibilityView.Raw);
         line = Ui.Secondary(text);
         var row = Ui.Row(Ui.Space(2));
@@ -106,8 +114,16 @@ internal sealed partial class AgentsPage : UserControl
     // Refresh reads the files again, and takes back the failure line; a press while Go works is dropped, not queued.
     internal async Task RefreshNowAsync()
     {
-        copyFailure = null;
+        ClearCopyFailure();
         await ReadAsync();
+    }
+
+    // The clipboard's refusal goes when the person does something else; the page is drawn at once, so the line is never left on screen after the state dropped it.
+    private void ClearCopyFailure()
+    {
+        if (copyFailure is null) return;
+        copyFailure = null;
+        Render();
     }
 
     private async Task ReadAsync()
@@ -136,7 +152,7 @@ internal sealed partial class AgentsPage : UserControl
     // A switch was turned. Go decides what it did, so the page sends the one command and shows Go's answer; a change that cannot be made is put back.
     private async Task ChangeAsync(string id, bool on)
     {
-        copyFailure = null;
+        ClearCopyFailure();
         switch (session.Ask(id, on))
         {
             case AgentsAsk.Ignore:
@@ -196,7 +212,7 @@ internal sealed partial class AgentsPage : UserControl
         catch (Exception failure) when (failure is System.ComponentModel.Win32Exception or IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
             // The clipboard can be busy: the page says so and carries on, as the Queue page does for the same request.
-            copyFailure = $"Cannot copy the instructions: {failure.Message}";
+            copyFailure = Words.Fill(AgentsWords.CopyFailed, failure.Message);
             copyEvents++;
         }
         Render();
@@ -206,6 +222,8 @@ internal sealed partial class AgentsPage : UserControl
     private void Render()
     {
         var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        var focusedIndex = rowViews.FindIndex(r => ReferenceEquals(r.Toggle, focused));
+        var focusedId = focusedIndex < 0 ? null : rowViews[focusedIndex].Id;
         var status = session.Status;
         var busy = session.Busy != AgentsBusy.No;
         if (!rowViews.Select(r => r.Id).SequenceEqual(status?.Runners.Select(r => r.Id) ?? []))
@@ -249,19 +267,25 @@ internal sealed partial class AgentsPage : UserControl
             otherText.Text = AgentsWords.OtherText(status.Registry);
             instruction.Text = status.Instruction;
         }
-        var sentence = session.Error ?? copyFailure;
-        if (sentence is null) error.Hide();
-        else error.Show(sentence);
+        if (session.Error is null) error.Hide();
+        else error.Show(session.Error);
         if (session.Notice is null) notice.Hide();
         else notice.Show(session.Notice, Tone.Positive, NoticeLine.Done);
+        if (copyFailure is null) copyNotice.Hide();
+        else copyNotice.Show(copyFailure);
         // A failure interrupts what is being read; good news waits its turn. Each is said once per event.
-        var kind = session.Error is not null ? $"go {session.ErrorEvent}" : copyFailure is not null ? $"copy {copyEvents}" : null;
-        if (kind is not null && kind != announcedError)
+        if (session.Error is not null && session.ErrorEvent != announcedError)
         {
-            announcedError = kind;
+            announcedError = session.ErrorEvent;
             error.Say(refusal: true);
             // The window can be short: a failure below the fold is brought into view.
             error.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        }
+        if (copyFailure is not null && copyEvents != announcedCopy)
+        {
+            announcedCopy = copyEvents;
+            copyNotice.Say(refusal: true);
+            copyNotice.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         }
         if (session.Notice is not null && session.NoticeEvent != announcedNotice)
         {
@@ -269,11 +293,17 @@ internal sealed partial class AgentsPage : UserControl
             notice.Say(refusal: false);
         }
 
-        // A switch that turned itself off while it held the keyboard (Go gave its agent a reason) hands the keyboard to Refresh.
-        if (focused is ToggleSwitch held && rowViews.Any(r => ReferenceEquals(r.Toggle, held) && !held.IsEnabled))
+        // The keyboard stays with the agent it was on across a redraw. If that row is gone (the list changed) it goes to the row now in its place, and if that
+        // switch cannot be used, or none is left, to Refresh: WinUI's own fallback would drop it to the top of the window.
+        if (focusedId is not null)
         {
-            UpdateLayout();
-            _ = refresh.Focus(FocusState.Keyboard);
+            var row = rowViews.FirstOrDefault(r => r.Id == focusedId) ?? rowViews.ElementAtOrDefault(Math.Min(focusedIndex, rowViews.Count - 1));
+            Control next = row is { Toggle.IsEnabled: true } ? row.Toggle : refresh;
+            if (!ReferenceEquals(next, focused))
+            {
+                UpdateLayout();
+                _ = next.Focus(FocusState.Keyboard);
+            }
         }
     }
 
@@ -304,7 +334,7 @@ internal sealed partial class AgentsPage : UserControl
             Children.Add(left);
             SetColumn(Toggle, 1);
             Children.Add(Toggle);
-            // The switch is the control to a screen reader, named for the agent and described by its state, file and reason; what is drawn beside it is not read a second time.
+            // The switch is the control to a screen reader, named for the agent, helped by its state and file, with Go's reason as its status; what is drawn beside it is not read a second time.
             foreach (UIElement part in new UIElement[] { name, word, path, reason.Label }) AutomationProperties.SetAccessibilityView(part, AccessibilityView.Raw);
         }
 
@@ -329,7 +359,7 @@ internal sealed partial class AgentsPage : UserControl
             Toggle.IsOn = shown;
             Toggle.IsEnabled = runner.Error is null;
             AutomationProperties.SetName(Toggle, runner.Name);
-            AutomationProperties.SetFullDescription(Toggle, AgentsWords.Description(runner));
+            AutomationProperties.SetHelpText(Toggle, AgentsWords.Help(runner));
             // UI Automation's own words: a failed change makes the switch's data not valid, and its status says why; Go's reason is the status of an agent it refuses.
             AutomationProperties.SetIsDataValidForForm(Toggle, failed is null);
             AutomationProperties.SetItemStatus(Toggle, failed ?? runner.Error ?? "");

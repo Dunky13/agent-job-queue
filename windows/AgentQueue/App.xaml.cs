@@ -63,15 +63,24 @@ public partial class App : Application, IDisposable
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         IQueueBackend backend = options.StatusFixture is { } fixture
-            ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture, options.AgentsFixture)
+            ? new FixtureBackend(fixture, options.AdviceFixture, options.SettingsFixture, options.AgentsFixture, options.AgentsUnavailable)
 #if TEST_HOOKS
             : options.StartupFixture is not null ? new PendingBackend()
 #endif
             : new CliBackend(new QueueClient(AppContext.BaseDirectory));
         monitor = new QueueMonitor(backend);
 #if TEST_HOOKS
-        // The launch check waits on the file the Agents page writes beside the report when it has finished a change.
-        Pages.AgentsPage.ReportPath = options.SmokeReport;
+        if (options.SmokeReport is { } smoke)
+        {
+            // A frame cannot settle around a spinner that turns, so a run that is captured draws it still.
+            Pages.AgentsPage.StillSpinner = true;
+            if (options.AgentsJournal) TestJournal.Open(smoke + ".journal");
+            if (backend is FixtureBackend recorded)
+            {
+                recorded.RefuseNextChange = options.AgentsRefuse;
+                if (options.AgentsHold) HoldAgentChangesUntilReleased(recorded, smoke + ".release");
+            }
+        }
 #endif
         // The machine's own Run key, or in a test-hook build a recorded registry for the captures: a fixture run never reads or writes the real one.
 #if TEST_HOOKS

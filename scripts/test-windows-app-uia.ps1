@@ -29,7 +29,7 @@ if ($Controls) {
     $type = $element.Current.ControlType.ProgrammaticName
     if ($type -notin 'ControlType.ComboBox', 'ControlType.Spinner', 'ControlType.Button', 'ControlType.Edit') { continue }
     $patterns = @($element.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName })
-    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; focused = $element.Current.HasKeyboardFocus; toggle = $null; minimum = $null; maximum = $null; value = $null }
+    $info = [ordered]@{ name = $element.Current.Name; type = $type; enabled = $element.Current.IsEnabled; status = $element.Current.ItemStatus; help = $element.Current.HelpText; focused = $element.Current.HasKeyboardFocus; toggle = $null; minimum = $null; maximum = $null; value = $null }
     if ($patterns -contains 'TogglePatternIdentifiers.Pattern') { $info.toggle = $element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState.ToString() }
     if ($patterns -contains 'RangeValuePatternIdentifiers.Pattern') {
       $range = $element.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern).Current

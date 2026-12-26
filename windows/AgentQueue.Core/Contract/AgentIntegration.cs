@@ -30,7 +30,7 @@ public sealed partial class AgentIntegration
 
     public required List<AgentRunner> Runners { get; init; }
 
-    // The CLI's own id rule (^[a-z][a-z0-9-]{0,31}$): the Mac applies it to what it decodes, so the page applies it to what it reads.
+    // The CLI's own id rule (^[a-z][a-z0-9-]{0,31}$), which the Linux client applies too. The Mac's ICU `$` also accepts a trailing newline; `\z` does not, as Go's own `$` does not.
     [GeneratedRegex("^[a-z][a-z0-9-]{0,31}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdPattern();
 

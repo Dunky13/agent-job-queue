@@ -1,4 +1,5 @@
 #if TEST_HOOKS
+using System.Text.Json.Nodes;
 using AgentQueue.Core.Contract;
 using AgentQueue.Core.Shell;
 using AgentQueue.Status;
@@ -7,18 +8,17 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
 using static AgentQueue.Pages.ProofKit;
 
 namespace AgentQueue.Pages;
 
 internal sealed partial class AgentsPage
 {
-    /// <summary>
-    /// The launch check's report file: each change the page finishes appends a line beside it, which the script waits on after it pressed a real key,
-    /// since nothing outside the process can listen to the page.
-    /// </summary>
-    internal static string? ReportPath { get; set; }
+    /// <summary>A captured run draws its spinner still, so a frame can settle (the launch check sets it).</summary>
+    internal static bool StillSpinner { get; set; }
 
     private readonly TaskCompletionSource firstRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? done;
@@ -26,7 +26,7 @@ internal sealed partial class AgentsPage
     private void Finished(string action, string id)
     {
         done?.TrySetResult();
-        if (ReportPath is { } report) File.AppendAllText(report + ".agents", $"agents {action} --runner {id}{Environment.NewLine}");
+        TestJournal.Write($"done {action} {id}");
     }
 
     // Runs what the person does and waits for the page to finish the change it started.
@@ -97,11 +97,11 @@ internal sealed partial class AgentsPage
         foreach (var row in rowViews)
         {
             var peer = FrameworkElementAutomationPeer.CreatePeerForElement(row.Toggle);
-            seen[row.NameText + " peer"] = $"{peer.GetAutomationControlType()}, '{peer.GetName()}', {StateOf(row.Toggle)}, '{AutomationProperties.GetFullDescription(row.Toggle)}'";
+            seen[row.NameText + " peer"] = $"{peer.GetAutomationControlType()}, '{peer.GetName()}', {StateOf(row.Toggle)}, '{AutomationProperties.GetHelpText(row.Toggle)}'";
         }
         Check("each switch is named for its agent and is a toggle button", go.Runners.Zip(rowViews).All(p => FrameworkElementAutomationPeer.CreatePeerForElement(p.Second.Toggle) is { } peer
             && peer.GetName() == p.First.Name && peer.GetAutomationControlType() == AutomationControlType.Button));
-        Check("each switch is described by its state, its file and Go's reason", go.Runners.Zip(rowViews).All(p => AutomationProperties.GetFullDescription(p.Second.Toggle) == AgentsWords.Description(p.First)));
+        Check("each switch is helped by its state and its file, as the other pages' controls are", go.Runners.Zip(rowViews).All(p => AutomationProperties.GetHelpText(p.Second.Toggle) == AgentsWords.Help(p.First)));
         Check("a switch's toggle state is the agent's", StateOf(codex.Toggle) == ToggleState.On && StateOf(claude.Toggle) == ToggleState.Off && StateOf(gemini.Toggle) == ToggleState.Off);
         Check("Go's reason is the status of the agent it refuses", AutomationProperties.GetItemStatus(claude.Toggle) == go.Runners[1].Error && AutomationProperties.GetItemStatus(codex.Toggle).Length == 0);
 
@@ -196,6 +196,30 @@ internal sealed partial class AgentsPage
         seen["text contrast"] = string.Join(", ", ratios.Select(r => FormattableString.Invariant($"{r.Key} {r.Value:0.00}")));
         Check("every sentence and state word is at least 4.5:1 against the card", ratios.Values.All(r => r >= 4.5));
 
+        // The keyboard stays with the agent it was on: across a Refresh, when the list changes around it, and, when its row is gone, with the row in its place.
+        UIElement? Focused() => FocusManager.GetFocusedElement(XamlRoot) as UIElement;
+        _ = codex.Toggle.Focus(FocusState.Keyboard);
+        await RefreshNowAsync();
+        Check("a Refresh keeps the keyboard on the agent's own switch", ReferenceEquals(Focused(), codex.Toggle) && ReferenceEquals(Row("codex"), codex));
+        var withClaude = fixture.RecordedAgentsJson();
+        var withoutClaude = JsonNode.Parse(withClaude)!.AsObject();
+        withoutClaude["runners"]!.AsArray().RemoveAt(1);
+        _ = gemini.Toggle.Focus(FocusState.Keyboard);
+        fixture.ReplaceAgents(withoutClaude.ToJsonString());
+        await RefreshNowAsync();
+        Check("when the list changes around it the keyboard follows the agent to its new switch", rowViews.Count == 2 && !ReferenceEquals(Row("gemini"), gemini) && ReferenceEquals(Focused(), Row("gemini").Toggle));
+        withoutClaude["runners"]!.AsArray().RemoveAt(1);
+        _ = Row("gemini").Toggle.Focus(FocusState.Keyboard);
+        fixture.ReplaceAgents(withoutClaude.ToJsonString());
+        await RefreshNowAsync();
+        Check("when its row is gone the keyboard goes to the row in its place", rowViews.Count == 1 && ReferenceEquals(Focused(), Row("codex").Toggle));
+        fixture.ReplaceAgents(withClaude);
+        await RefreshNowAsync();
+        codex = Row("codex");
+        claude = Row("claude");
+        gemini = Row("gemini");
+        Check("the list is back as Go has it", rowViews.Select(r => r.Id).SequenceEqual(["codex", "claude", "gemini"]));
+
         // A change Go refuses: told in Go's words with the Mac's hint, said at once, the files read again, the switch marked invalid. The page is left like this for the capture.
         fixture.RefuseNextChange = "The controller said no.";
         reads = fixture.AgentReads;
@@ -207,6 +231,28 @@ internal sealed partial class AgentsPage
         Check("and the files were read again, so the switch shows what is installed", fixture.AgentReads == reads + 1 && codex.Toggle.IsOn && codex.WordText == AgentsWords.Installed);
         Check("and that switch is marked invalid with the sentence as its status, and no other", !AutomationProperties.GetIsDataValidForForm(codex.Toggle) && AutomationProperties.GetItemStatus(codex.Toggle) == sentence
             && AutomationProperties.GetIsDataValidForForm(gemini.Toggle));
+        // A clipboard that refuses is told on its own line: it is not hidden behind Go's failure, said once, and gone with the next Refresh.
+        disclosure.IsExpanded = true;
+        UpdateLayout();
+        recorded.RefuseCopy = "The clipboard is busy.";
+        said = Announce.Log.Count;
+        ((IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(copy).GetPattern(PatternInterface.Invoke)).Invoke();
+        var copySentence = "Cannot copy the instructions: The clipboard is busy.";
+        Check("a copy the clipboard refuses is told on its own line while Go's failure stays on screen", copyNotice.Visibility == Visibility.Visible && copyNotice.Text == copySentence && error.Visibility == Visibility.Visible && error.Text == sentence);
+        Check("and is said once, interrupting", Announce.Log.Count == said + 1 && Announce.Log[^1] == copySentence);
+        Render();
+        Check("a redraw does not say it again", Announce.Log.Count == said + 1);
+        await RefreshNowAsync();
+        Check("Refresh takes back both lines", copyNotice.Visibility == Visibility.Collapsed && error.Visibility == Visibility.Collapsed);
+        recorded.RefuseCopy = "The clipboard is busy.";
+        ((IInvokeProvider)FrameworkElementAutomationPeer.CreatePeerForElement(copy).GetPattern(PatternInterface.Invoke)).Invoke();
+        await ChangedAsync(() => gemini.Toggle.IsOn = true, "a change after a refused copy");
+        Check("a change takes the copy failure back with it, and draws that at once", copyNotice.Visibility == Visibility.Collapsed && gemini.WordText == AgentsWords.Installed);
+        disclosure.IsExpanded = false;
+
+        // The page is left showing a refused change for the capture.
+        fixture.RefuseNextChange = "The controller said no.";
+        await ChangedAsync(() => gemini.Toggle.IsOn = false, "a refused change to be left on the page");
         _ = refresh.Focus(FocusState.Programmatic);
         // The runner's window is short: the capture shows the failure, which is below the fold.
         UpdateLayout();
@@ -215,13 +261,27 @@ internal sealed partial class AgentsPage
     }
 
     /// <summary>What the page shows, for the report.</summary>
-    internal Dictionary<string, string> Shown() => new()
+    internal Dictionary<string, string> Shown()
     {
-        ["rows"] = string.Join(";", rowViews.Select(r => $"{r.NameText}|{r.WordText}|{(r.Toggle.IsOn ? "on" : "off")}|{(r.Toggle.IsEnabled ? "enabled" : "disabled")}|{r.PathText}|{r.ReasonText}")),
-        ["other"] = other.Root.Visibility == Visibility.Visible ? otherText.Text : "",
-        ["instruction"] = instruction.Text,
-        ["error"] = error.Text,
-        ["saved"] = notice.Text,
-    };
+        UpdateLayout();
+        static string Yes(bool value) => value ? "yes" : "no";
+        // Every switch sits inside the page's width, and the page does not scroll sideways: nothing is clipped or pushed out of a narrow window.
+        var fits = rowViews.All(r => r.Toggle.ActualWidth > 0 && r.Toggle.TransformToVisual(scroller).TransformPoint(new Point(r.Toggle.ActualWidth, 0)).X <= scroller.ViewportWidth + 0.5);
+        return new()
+        {
+            ["rows"] = string.Join(";", rowViews.Select(r => $"{r.NameText}|{r.WordText}|{(r.Toggle.IsOn ? "on" : "off")}|{(r.Toggle.IsEnabled ? "enabled" : "disabled")}|{r.PathText}|{r.ReasonText}")),
+            ["other"] = other.Root.Visibility == Visibility.Visible ? otherText.Text : "",
+            ["instruction"] = instruction.Text,
+            ["error"] = error.Visibility == Visibility.Visible ? error.Text : "",
+            ["saved"] = notice.Text,
+            ["checking"] = Yes(checking.Visibility == Visibility.Visible),
+            ["updating"] = Yes(updating.Visibility == Visibility.Visible),
+            ["caption"] = Yes(caption.Visibility == Visibility.Visible && caption.Text == AgentsWords.Caption),
+            ["subtitle"] = agents.Subtitle.Text,
+            ["announced"] = string.Join(" | ", Announce.Log),
+            ["fits"] = Yes(fits),
+            ["horizontalScroll"] = Yes(scroller.ScrollableWidth > 0.5),
+        };
+    }
 }
 #endif

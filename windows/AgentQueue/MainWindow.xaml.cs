@@ -301,6 +301,8 @@ public sealed partial class MainWindow : Window
         SetPaneForInspector(id == "queue" && queuePage?.InspectorIsOpen == true);
         UIElement view = id switch
         {
+            // The placeholder a page replaced, for a capture of the page as it was (the launch check's "before").
+            _ when options.DebugPlaceholder && id == options.Page => PageScaffold.Placeholder(page),
             "queue" => queuePage ??= NewQueuePage(),
             "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling")),
             "scheduling" => schedulingPage ??= new SchedulingPage(monitor),

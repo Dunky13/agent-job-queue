@@ -28,24 +28,26 @@ public static class AgentsWords
     // and not in the shared record. They name the button for a screen reader; the Queue page's Copy command is the same kind of button and says nothing more.
     public const string CopyInstructions = "Copy instructions";
 
+    /// <summary>The Queue page's form for a request the desktop refused ("Cannot copy the command: ..."), for the instructions.</summary>
+    public const string CopyFailed = "Cannot copy the instructions: {}";
+
     /// <summary>"For this Windows account": the Mac's subtitle in this platform's words (spec section 1).</summary>
     public static string Account() => MacAccount.Replace("macOS", "Windows", StringComparison.Ordinal);
 
     /// <summary>
-    /// The "Other harness" text with the registry file Go reads on this machine (<c>registry</c> in its answer); with no path from Go the Mac's own
-    /// words stand.
+    /// The "Other harness" text with the registry file Go reads on this machine (<c>registry</c> in its answer). With none from Go the clause that names the
+    /// Mac's file is left out, never replaced by the Mac's Unix path, which names nothing on this machine.
     /// </summary>
     public static string OtherText(string? registry) =>
-        registry is { Length: > 0 } ? MacOther.Replace(MacRegistry, registry, StringComparison.Ordinal) : MacOther;
+        registry is { Length: > 0 } ? MacOther.Replace(MacRegistry, registry, StringComparison.Ordinal) : MacOther[..MacOther.IndexOf(", or list it in", StringComparison.Ordinal)] + ".";
 
     public static string StateWord(AgentRunner runner) => runner.Configured ? Installed : NotInstalled;
 
     /// <summary>The line under an agent's name: the file Go reads, or the Mac's words when Go gave none.</summary>
     public static string PathLine(AgentRunner runner) => runner.Path ?? PathUnavailable;
 
-    /// <summary>What a screen reader hears after the agent's name: its state, its file and, when the agent cannot be changed, Go's reason.</summary>
-    public static string Description(AgentRunner runner) =>
-        string.Join(". ", new[] { StateWord(runner), PathLine(runner), runner.Error }.Where(part => !string.IsNullOrEmpty(part)));
+    /// <summary>What a screen reader hears after the agent's name: its state and its file. Go's reason, when it cannot be changed, is the switch's status.</summary>
+    public static string Help(AgentRunner runner) => $"{StateWord(runner)}. {PathLine(runner)}";
 
     /// <summary>The failure line: Go's words, then the Mac's hint that some changes may have been saved.</summary>
     public static string RetryAfter(string reason) => Words.Fill(Retry, reason);

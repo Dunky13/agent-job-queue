@@ -2,6 +2,7 @@
 using System.Text.Json;
 using AgentQueue.Core.Shell;
 using AgentQueue.Core.Supervision;
+using AgentQueue.Status;
 using Microsoft.UI.Dispatching;
 
 namespace AgentQueue;
@@ -41,6 +42,16 @@ public partial class App
         }));
     }
 
+    // The first change the page sends waits until the script creates this file, which the app learns from the file system (an event, not a timer).
+    private static void HoldAgentChangesUntilReleased(FixtureBackend recorded, string release)
+    {
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        recorded.HoldChange = held;
+        var watcher = new FileSystemWatcher(Path.GetDirectoryName(release)!, Path.GetFileName(release)) { EnableRaisingEvents = true };
+        watcher.Created += (_, _) => held.TrySetResult();
+        if (File.Exists(release)) held.TrySetResult();
+    }
+
     private void StopSmokeReport() => smokeTimer?.Stop();
 
     private void StartSmokeReport(DispatcherQueue queue)
@@ -77,7 +88,7 @@ public partial class App
             if (options.ProveSystem && !RunSystemProof()) return;
             if (options.ProveScheduling && !RunPageProof(window.ProveSchedulingAsync, ref schedulingStarted, schedulingProof, proof => schedulingProof = proof)) return;
             if (options.ProveGeneral && !RunPageProof(window.ProveGeneralAsync, ref generalStarted, generalProof, proof => generalProof = proof)) return;
-            if (options.AgentsFixture is not null && !window.AgentsRead) return;
+            if (options.Page == "agents" && !window.AgentsRead) return;
             if (options.ProveAgents && !RunPageProof(window.ProveAgentsAsync, ref agentsStarted, agentsProof, proof => agentsProof = proof)) return;
             if (options.AwaitStartup && supervisor is not { Startup: Startup.Ready or Startup.Failed }) return;
             var bounds = tray.Bounds();

@@ -52,7 +52,18 @@ internal sealed class RecordingDesktop : IDesktop
 
     public void Open(string path) => Record("open", path);
 
-    public void Copy(string text) => Record("copy", text);
+    /// <summary>A sentence the next copy is refused with, as a busy clipboard refuses one; the launch check proves the page tells it.</summary>
+    public string? RefuseCopy { get; set; }
+
+    public void Copy(string text)
+    {
+        if (RefuseCopy is { } refusal)
+        {
+            RefuseCopy = null;
+            throw new InvalidOperationException(refusal);
+        }
+        Record("copy", text);
+    }
 
     public void OpenStartupApps() => Record("startup-apps", AgentQueue.Core.Shell.LoginWords.StartupAppsUri);
 

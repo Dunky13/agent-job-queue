@@ -8,7 +8,8 @@ namespace AgentQueue;
 /// argument the app does not know is an error, never ignored.
 /// </summary>
 internal sealed record StartupOptions(string? StatusFixture, string? Page, string? Theme, string? Confirm, string? SmokeReport, bool Revisit, DateTimeOffset? FixedNow, bool AwaitStartup, string? StartupFixture, bool QuitWhenJobRuns, int? QuitGraceMilliseconds, bool OpenTrayMenu, int? OpenJob, string? Culture, int? WindowWidth, string? AdviceFixture, bool ProveSystem,
-    bool Background, string? SettingsFixture, string? LoginFixture, bool ProveScheduling, bool ProveGeneral, string? AgentsFixture, bool ProveAgents)
+    bool Background, string? SettingsFixture, string? LoginFixture, bool ProveScheduling, bool ProveGeneral, string? AgentsFixture, bool ProveAgents,
+    string? AgentsUnavailable, bool AgentsJournal, bool AgentsHold, string? AgentsRefuse, bool DebugPlaceholder)
 {
     /// <summary>The argument of the sign-in entry (<see cref="AgentQueue.Core.Shell.LoginItem.Background"/>).</summary>
     public const string BackgroundFlag = AgentQueue.Core.Shell.LoginItem.Background;
@@ -18,10 +19,10 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
 #if !TEST_HOOKS
         if (args.FirstOrDefault(a => a != BackgroundFlag) is { } refused) throw new ArgumentException($"{refused} is only accepted by a test-hook build.");
 #endif
-        bool revisit = false, background = false, proveScheduling = false, proveGeneral = false, proveAgents = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
+        bool revisit = false, background = false, proveScheduling = false, proveGeneral = false, proveAgents = false, agentsJournal = false, agentsHold = false, debugPlaceholder = false, proveSystem = false, awaitStartup = false, quitWhenJobRuns = false, openTrayMenu = false;
         int? quitGrace = null, openJob = null, windowWidth = null;
         DateTimeOffset? fixedNow = null;
-        string? fixture = null, agentsFixture = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
+        string? fixture = null, agentsFixture = null, agentsUnavailable = null, agentsRefuse = null, settingsFixture = null, loginFixture = null, adviceFixture = null, startupFixture = null, page = null, theme = null, confirm = null, report = null, culture = null;
         for (var i = 0; i < args.Count; i++)
         {
             string Value() => i + 1 < args.Count ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -36,6 +37,11 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 case "--prove-general": proveGeneral = true; break;
                 case "--agents-fixture": agentsFixture = Value(); break;
                 case "--prove-agents": proveAgents = true; break;
+                case "--agents-unavailable": agentsUnavailable = Value(); break;
+                case "--agents-journal": agentsJournal = true; break;
+                case "--agents-hold": agentsHold = true; break;
+                case "--agents-refuse": agentsRefuse = Value(); break;
+                case "--debug-placeholder": debugPlaceholder = true; break;
                 case "--page": page = Value(); break;
                 case "--theme": theme = Value(); break;
                 case "--confirm": confirm = Value(); break;
@@ -60,11 +66,15 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
         if (proveScheduling && (page != "scheduling" || fixture is null || settingsFixture is null)) throw new ArgumentException("--prove-scheduling needs --page scheduling, --status-fixture and --settings-fixture.");
         if (proveGeneral && (page != "general" || loginFixture is null || fixture is null)) throw new ArgumentException("--prove-general needs --page general, --status-fixture and --login-fixture.");
         if (agentsFixture is not null && page != "agents") throw new ArgumentException("--agents-fixture needs --page agents.");
+        if ((agentsUnavailable is not null || agentsJournal || agentsHold || agentsRefuse is not null) && (page != "agents" || fixture is null)) throw new ArgumentException("--agents-unavailable, --agents-journal, --agents-hold and --agents-refuse need --page agents and --status-fixture.");
+        if ((agentsJournal || agentsHold || agentsRefuse is not null) && (agentsFixture is null || report is null)) throw new ArgumentException("--agents-journal, --agents-hold and --agents-refuse need --agents-fixture and --smoke-report.");
+        if (agentsUnavailable is not null && agentsFixture is not null) throw new ArgumentException("--agents-unavailable replaces --agents-fixture.");
+        if (debugPlaceholder && page is null) throw new ArgumentException("--debug-placeholder needs --page.");
         if (proveAgents && (page != "agents" || fixture is null || agentsFixture is null)) throw new ArgumentException("--prove-agents needs --page agents, --status-fixture and --agents-fixture.");
         if (loginFixture is not (null or "enabled" or "notRegistered" or "turnedOff" or "different" or "notInstalled" or "unreadable")) throw new ArgumentException("--login-fixture is enabled, notRegistered, turnedOff, different, notInstalled or unreadable.");
         if (startupFixture is not (null or "starting" or "failed")) throw new ArgumentException("--startup-fixture is starting or failed.");
         if (theme is not (null or "light" or "dark")) throw new ArgumentException("--theme is light or dark.");
         if (confirm is not (null or "next" or "last" or "start" or "cancel")) throw new ArgumentException("--confirm is next, last, start or cancel.");
-        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, agentsFixture, proveAgents);
+        return new StartupOptions(fixture, page, theme, confirm, report, revisit, fixedNow, awaitStartup, startupFixture, quitWhenJobRuns, quitGrace, openTrayMenu, openJob, culture is null ? null : System.Globalization.CultureInfo.GetCultureInfo(culture).Name, windowWidth, adviceFixture, proveSystem, background, settingsFixture, loginFixture, proveScheduling, proveGeneral, agentsFixture, proveAgents, agentsUnavailable, agentsJournal, agentsHold, agentsRefuse, debugPlaceholder);
     }
 }
