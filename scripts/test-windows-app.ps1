@@ -229,7 +229,8 @@ try {
 # replace the Mac's recorded queue and its clock pin; $Jobs and $Rows are what that recording holds.
 function Invoke-Case([string]$Name, [string[]]$Arguments, [bool]$Dialog, [bool]$Revisit = $false, [string]$StartupBar = '', [bool]$NoFixture = $false, [bool]$TrayMenu = $false, [string]$Prove = '', [string]$FixturePath = '', [string]$Now = '', [int]$Jobs = 3, [int]$Rows = 3, [hashtable]$Login = @{}, [string]$AgentsFile = '') {
   $report = Join-Path $Output "$Name.json"
-  Remove-Item -ErrorAction SilentlyContinue $report
+  # The side files a case writes beside its report (the journal, the release of a held change) go with it, so a rerun into the same directory starts clean.
+  Remove-Item -ErrorAction SilentlyContinue $report, "$report.journal", "$report.release"
   # (PowerShell names are case-insensitive: this list must not be called $arguments beside the parameter $Arguments.)
   $launch = @()
   if (-not $NoFixture) { $launch += @('--status-fixture', $(if ($FixturePath) { $FixturePath } else { $fixture })) }
@@ -971,6 +972,7 @@ foreach ($theme in 'light', 'dark') {
   # Settings > Agents over the answers Go writes: as it opens (every agent, its state word, its file and Go's reason), with a runner registry Go cannot load, narrow,
   # with the page's proof (which leaves a refused change on the page), and driven by real key presses.
   Invoke-Case "agents-before-$theme" @('--theme', $theme, '--page', 'Agents', '--debug-placeholder') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
+  Invoke-Case "agents-before-narrow-$theme" @('--theme', $theme, '--page', 'Agents', '--debug-placeholder', '--window-width', '700') $false $false '' $false $false '' $windowsShifted $windowsNow 4 0
   Invoke-Case "agents-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents
   Invoke-Case "agents-registry-error-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agentsError) $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agentsError
   Invoke-Case "agents-narrow-$theme" @('--theme', $theme, '--page', 'Agents', '--agents-fixture', $agents, '--window-width', '700') $false $false '' $false $false 'agent-rows' $windowsShifted $windowsNow 4 0 @{} $agents

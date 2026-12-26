@@ -67,6 +67,8 @@ internal sealed record StartupOptions(string? StatusFixture, string? Page, strin
                 default: throw new ArgumentException($"Unknown argument {args[i]}.");
             }
         }
+        // The side files a test-hook run writes beside the report are named from it: one absolute path, so a relative one cannot send them elsewhere.
+        if (report is not null) report = Path.GetFullPath(report);
         // --page names a page by its title, as on Linux; from here on Page is the page's id. The request part is then checked by the parser a running app uses.
         if (page is not null)
         {

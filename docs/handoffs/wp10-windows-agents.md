@@ -39,7 +39,7 @@ Fourth of the WP10 pull requests for Windows (one per parity row group, [spec](.
   - `agents-before-*`: the placeholder the page replaces, from the same build (`--debug-placeholder`), so one run holds before and after.
   - `agents-*`, `agents-registry-error-*` and `agents-narrow-*`: every row, word, file and reason read in the process, and every switch read from outside it through UI Automation (name, toggle state, enabled, status, help), with no switch outside the page's width and no sideways scroll.
   - `agents-unavailable-*`: the first read fails with Go's Windows stub sentence, the state every real Windows machine is in today. The card and caption stay, there are no rows, progress line or Other harness, the sentence is told once, and the only control is Refresh.
-  - `agents-refused-*`: the page's own proof, 52 named checks through the real controls (including the keyboard staying with an agent across a Refresh and a changed list, and a clipboard failure beside Go's), which leaves a refused change on the page.
+  - `agents-refused-*`: the page's own proof, 53 named checks through the real controls (including the keyboard staying with an agent across a Refresh and a changed list, and a clipboard failure beside Go's), which leaves a refused change on the page.
   - `agents-input-*`: real key presses. The script gives Gemini CLI's switch the keyboard through UI Automation and sends Space; the app holds that change until the script creates a file (the app learns of it from the file system); Shift+Tab and Space on Codex then arrive while Go works. The script waits on the journal the app writes and asserts that nothing was sent for Codex, its switch snapped back to On, "Updating…" was said exactly once, the held change then finishes with one saved sentence, and a second Space removes the agent with one more. A frame is captured while the change is held (`-held`), so the switch's visual revert is seen, not only its property.
   - `agents-input-refused-*`: Space on a switch whose change Go refuses: one command sent, the failure said exactly once, no saved sentence, the switch Off again, marked, and still holding the keyboard.
 
@@ -52,7 +52,7 @@ CI results are in the pull request. Local: see the PR body.
 - **Go's Windows integration policy** (above). Until it lands the page cannot change an agent on Windows.
 - **A real Windows account**: no agent's real instruction file was read or written, and the app was not run against a real `agent-heavy.exe`. The page was exercised through the recorded controller only.
 - **Narrator** was not run: the announcements are checked as the UI Automation notification events the page raises (the proof's log), not as speech. **High contrast** was not run for this page: it uses the existing tone styles, which have a high-contrast dictionary, and the contrast proof reads the sentences' colors in the theme the page is in.
-- **Real-key coverage** is one control on one page; the proof drives the others through their automation peers and properties, as the other pages' proofs do.
+- **Real-key coverage** is two switches on one page (Gemini CLI and Codex); the proof drives the others through their automation peers and properties, as the other pages' proofs do.
 - **No Mac pair for the captures**: the Mac has no committed Agents capture; the Windows captures are CI artifacts only. They show Linux paths, because Go's only answer is Linux's.
 
 ## Next

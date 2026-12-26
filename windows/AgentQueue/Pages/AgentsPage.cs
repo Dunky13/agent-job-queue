@@ -224,6 +224,8 @@ internal sealed partial class AgentsPage : UserControl
         var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
         var focusedIndex = rowViews.FindIndex(r => ReferenceEquals(r.Toggle, focused));
         var focusedId = focusedIndex < 0 ? null : rowViews[focusedIndex].Id;
+        // The keyboard comes back as the keyboard and a click as a click, so a pointer user never gets a focus rectangle.
+        var focusedHow = focusedIndex < 0 || rowViews[focusedIndex].Toggle.FocusState is FocusState.Pointer or FocusState.Unfocused ? FocusState.Programmatic : rowViews[focusedIndex].Toggle.FocusState;
         var status = session.Status;
         var busy = session.Busy != AgentsBusy.No;
         if (!rowViews.Select(r => r.Id).SequenceEqual(status?.Runners.Select(r => r.Id) ?? []))
@@ -302,7 +304,7 @@ internal sealed partial class AgentsPage : UserControl
             if (!ReferenceEquals(next, focused))
             {
                 UpdateLayout();
-                _ = next.Focus(FocusState.Keyboard);
+                _ = next.Focus(focusedHow);
             }
         }
     }

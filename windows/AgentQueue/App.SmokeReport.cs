@@ -42,13 +42,21 @@ public partial class App
         }));
     }
 
+    // Kept in a field: the framework holds a watcher only weakly, so a local would be collected before the file appears and the held change would never finish.
+    private FileSystemWatcher? agentsRelease;
+
     // The first change the page sends waits until the script creates this file, which the app learns from the file system (an event, not a timer).
-    private static void HoldAgentChangesUntilReleased(FixtureBackend recorded, string release)
+    private void HoldAgentChangesUntilReleased(FixtureBackend recorded, string release)
     {
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         recorded.HoldChange = held;
-        var watcher = new FileSystemWatcher(Path.GetDirectoryName(release)!, Path.GetFileName(release)) { EnableRaisingEvents = true };
-        watcher.Created += (_, _) => held.TrySetResult();
+        var watcher = agentsRelease = new FileSystemWatcher(Path.GetDirectoryName(release)!, Path.GetFileName(release));
+        watcher.Created += (_, _) =>
+        {
+            held.TrySetResult();
+            watcher.Dispose();
+        };
+        watcher.EnableRaisingEvents = true;
         if (File.Exists(release)) held.TrySetResult();
     }
 

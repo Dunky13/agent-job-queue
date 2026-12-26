@@ -181,7 +181,7 @@ public sealed partial class MainWindow : Window
     internal bool SchedulingListening => schedulingPage?.IsListening ?? false;
 
     /// <summary>Whether the Agents page, if it is the open one, has an outcome for its first read.</summary>
-    internal bool AgentsRead => agentsPage?.HasRead ?? true;
+    internal bool AgentsRead => agentsPage?.HasRead ?? options.DebugPlaceholder;
 
 #if TEST_HOOKS
     internal Task<SystemPage.SystemProof>? ProveSystemAsync() => systemPage?.ProveAsync();
