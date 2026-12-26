@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
     private readonly QueueMonitor monitor;
     private readonly StartupOptions options;
     private QueuePage? queuePage;
+    private SystemPage? systemPage;
 
     internal MainWindow(QueueMonitor monitor, StartupOptions options)
     {
@@ -141,7 +142,18 @@ public sealed partial class MainWindow : Window
 
     internal bool QueueListening => queuePage?.IsListening ?? false;
 
+    internal bool SystemListening => systemPage?.IsListening ?? false;
+
 #if TEST_HOOKS
+    internal Task<SystemPage.SystemProof>? ProveSystemAsync() => systemPage?.ProveAsync();
+
+    internal Dictionary<string, string>? SystemShown() => systemPage?.Shown();
+
+    // Anonymous objects, not tuples: the report serializes members by name, and a tuple's names exist only at compile time (it would be written as {}).
+    internal object? QueueNotes() => queuePage?.NotesButton is { } notes ? new { notes.Shown, notes.Text, notes.Name } : null;
+
+    internal object? QueueMeters() => queuePage?.HostMeters is { Visibility: Visibility.Visible } meters ? new { meters.Shown.Memory, meters.Shown.Pressure, meters.Shown.Cpu, meters.Shown.TopApp, meters.Shown.Name } : null;
+
     internal (bool Acquired, bool SameRows, bool FocusKept, bool Updated)? ProveInPlaceUpdate() => queuePage?.ProveInPlaceUpdate();
 
     internal (bool Swapped, bool Promoted, bool Removed, bool Restored, string RowNames, bool FocusKeptOnSwap, bool FocusKeptOnPromote)? ProveReorder() => queuePage?.ProveReorder();
@@ -176,7 +188,7 @@ public sealed partial class MainWindow : Window
     // Mac's keep (the window is narrower than the Mac's minimum plus a 260 px pane).
     private QueuePage NewQueuePage()
     {
-        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"));
+        var page = new QueuePage(monitor, options.Confirm, options.OpenJob, _ => ShowPage("learning"), () => ShowPage("system"));
         page.InspectorChanged += SetPaneForInspector;
         return page;
     }
@@ -255,8 +267,12 @@ public sealed partial class MainWindow : Window
         if (args.SelectedItemContainer?.Tag is not string id) return;
         var page = AppDestination.All.First(d => d.Id == id);
         SetPaneForInspector(id == "queue" && queuePage?.InspectorIsOpen == true);
-        sender.Content = id == "queue"
-            ? queuePage ??= NewQueuePage()
-            : PageScaffold.Placeholder(page);
+        UIElement view = id switch
+        {
+            "queue" => queuePage ??= NewQueuePage(),
+            "system" => systemPage ??= new SystemPage(monitor, () => ShowPage("scheduling")),
+            _ => PageScaffold.Placeholder(page),
+        };
+        sender.Content = view;
     }
 }
