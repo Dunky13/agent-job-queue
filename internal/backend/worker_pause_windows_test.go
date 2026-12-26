@@ -4,6 +4,7 @@ package backend
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Dunky13/agent-job-queue/internal/winproc"
 	"golang.org/x/sys/windows"
 )
 
@@ -50,7 +52,7 @@ func startTicker(t *testing.T, escape bool) tickerJob {
 		args = append(args, "escape")
 	}
 	var rest []string
-	job.pid, rest, _ = startFixtureProcess(t, args...)
+	job.pid, rest, _ = startFixtureProcessIn(t, withoutAsyncPreemption(), args...)
 	if len(rest) == 0 {
 		t.Fatalf("the ticker reported no counter")
 	}
@@ -132,6 +134,51 @@ func requireThreads(t *testing.T, suspended bool, when string, pids ...int) {
 	}
 }
 
+// holdOutside suspends one thread of the process as something other than the pause would (a runtime preempting it, a
+// debugger), after checking that the thread belongs to the process, and resumes it when the test ends. among, when given,
+// limits the choice to those thread ids. It returns the thread's id.
+func holdOutside(t *testing.T, pid int, among map[uint32]bool) uint32 {
+	t.Helper()
+	var tid uint32
+	for id := range threadCounts(t, pid) {
+		if among == nil || among[id] {
+			tid = max(tid, id)
+		}
+	}
+	if tid == 0 {
+		t.Fatalf("process %d has no thread to hold", pid)
+	}
+	// Suspending needs THREAD_SUSPEND_RESUME and asking which process owns the thread needs THREAD_QUERY_LIMITED_INFORMATION.
+	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME|windows.THREAD_QUERY_LIMITED_INFORMATION, false, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// GetProcessIdOfThread answers 0 when it fails, so a 0 is its error and not a process.
+	owner, _, ownerErr := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessIdOfThread").Call(uintptr(handle))
+	if owner == 0 || int(owner) != pid {
+		t.Fatalf("thread %d belongs to process %d (%v), not %d", tid, owner, ownerErr, pid)
+	}
+	if previous, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread").Call(uintptr(handle)); uint32(previous) == ^uint32(0) {
+		t.Fatal("cannot suspend the thread the test holds")
+	}
+	t.Cleanup(func() {
+		_, _ = windows.ResumeThread(handle)
+		_ = windows.CloseHandle(handle)
+	})
+	return tid
+}
+
+// The fixtures whose suspend counts the tests read run with the runtime's own thread suspension off, in the worker and in the
+// counter it started: see withoutAsyncPreemption.
+func TestWindowsFixturesDoNotSuspendTheirOwnThreads(t *testing.T) {
+	// startTicker returns once the counter has counted, and the counter says what it runs with before it opens the count file.
+	job := startTicker(t, false)
+	said, err := os.ReadFile(job.file + ".godebug")
+	if err != nil || !strings.Contains(string(said), "asyncpreemptoff=1") {
+		t.Fatalf("the counter runs with GODEBUG=%q (%v), so the Go runtime may suspend its threads and a suspend count read after a resume can hold its suspension", said, err)
+	}
+}
+
 func rowStatus(t *testing.T, s *queueStore, id int) string {
 	t.Helper()
 	return transitionStatus(t, transitionRow(t, s, id))
@@ -190,7 +237,7 @@ func TestWindowsPauseAndResumeAreRefusedOutOfOrder(t *testing.T) {
 	requireThreads(t, false, "after the resume", job.pid, job.counter)
 }
 
-// A daemon that restarted while a job was paused holds no threads; its resume brings every suspend count to zero.
+// A daemon that restarted while a job was paused holds no threads; its resume takes back one count from each thread of the job.
 func TestWindowsResumeAfterADaemonRestartStartsTheJob(t *testing.T) {
 	d, s, _, _ := corruptedDaemon(t)
 	job := startTicker(t, false)
@@ -346,21 +393,7 @@ func TestWindowsResumeIsUndoneWhenTheRowCannotBeWritten(t *testing.T) {
 	d, s, _, _ := corruptedDaemon(t)
 	job := startTicker(t, false)
 	runningWithWorker(t, s, 0, job.worker)
-	var other uint32
-	for tid := range threadCounts(t, job.counter) {
-		other = max(other, tid)
-	}
-	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, other)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if previous, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread").Call(uintptr(handle)); uint32(previous) == ^uint32(0) {
-		t.Fatal("cannot suspend the thread the test holds")
-	}
-	t.Cleanup(func() {
-		_, _ = windows.ResumeThread(handle)
-		_ = windows.CloseHandle(handle)
-	})
+	other := holdOutside(t, job.counter, nil)
 	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
 		t.Fatal(err)
 	}
@@ -393,28 +426,155 @@ func TestWindowsResumeIsUndoneWhenTheRowCannotBeWritten(t *testing.T) {
 	}
 }
 
+// After a daemon restart the resume takes back the pause's own count and no more: a thread that something else holds
+// suspended (a runtime in the middle of preempting it, a debugger) stays suspended, and every other thread runs.
+func TestWindowsResumeAfterADaemonRestartLeavesAnOutsideSuspension(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	outside := holdOutside(t, job.counter, nil)
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	heldGroups.Lock()
+	group := heldGroups.byPID[job.pid]
+	group.suspension.Release() // what a restart loses: the handles, not the paused threads
+	group.suspension = nil
+	heldGroups.Unlock()
+
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	for tid, count := range threadCounts(t, job.pid, job.counter) {
+		want := uint32(0)
+		if tid == outside {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("thread %d has suspend count %d after the resume, want %d (the outside suspension is thread %d)", tid, count, want, outside)
+		}
+	}
+}
+
+// A resume that fails part way keeps what did not resume as the held pause, so the retry is exact: a suspension that something
+// else holds on a thread stays, and a resume that succeeds clears the held state. The failure is made up by a seam that
+// refuses once and does nothing.
+func TestWindowsAResumeThatFailsPartWayIsRetriedFromWhatIsHeld(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	outside := holdOutside(t, job.counter, nil)
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	heldGroups.Lock()
+	group := heldGroups.byPID[job.pid]
+	held := group.suspension
+	heldGroups.Unlock()
+
+	real, refuse := resumeHeld, true
+	resumeHeld = func(h *winproc.Suspension) error {
+		if refuse {
+			return errors.New("a thread refused")
+		}
+		return real(h)
+	}
+	t.Cleanup(func() { resumeHeld = real })
+	paused := transitionRow(t, s, 0)
+	if _, err := d.control("resume-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "not fully resumed") {
+		t.Fatalf("a resume that failed was not reported: %v", err)
+	}
+	requireRowUnchanged(t, s, paused)
+	heldGroups.Lock()
+	kept := group.suspension
+	heldGroups.Unlock()
+	if kept != held {
+		t.Fatal("the pause that did not resume is not held for the retry")
+	}
+
+	refuse = false
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	heldGroups.Lock()
+	cleared := group.suspension == nil
+	heldGroups.Unlock()
+	if !cleared {
+		t.Fatal("the held pause was not cleared by a resume that succeeded")
+	}
+	for tid, count := range threadCounts(t, job.pid, job.counter) {
+		want := uint32(0)
+		if tid == outside {
+			want = 1
+		}
+		if count != want {
+			t.Fatalf("thread %d has suspend count %d after the retry, want %d (the outside suspension is thread %d)", tid, count, want, outside)
+		}
+	}
+}
+
+// After a restart, a resume that fails part way is retried without taking a second count from the threads it already
+// resumed: the daemon passes the retry what the first attempt did, and clears it once a resume succeeds.
+func TestWindowsAResumeAfterARestartThatFailsPartWayIsRetriedWithoutASecondCount(t *testing.T) {
+	d, s, _, _ := corruptedDaemon(t)
+	job := startTicker(t, false)
+	runningWithWorker(t, s, 0, job.worker)
+	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
+		t.Fatal(err)
+	}
+	heldGroups.Lock()
+	group := heldGroups.byPID[job.pid]
+	group.suspension.Release() // what a restart loses: the handles, not the paused threads
+	group.suspension = nil
+	heldGroups.Unlock()
+
+	real, failures, passed := resumeEverything, 1, 0
+	resumeEverything = func(job *winproc.Job, done map[uint32]bool) error {
+		passed = len(done)
+		err := real(job, done)
+		if failures > 0 {
+			failures--
+			return errors.Join(err, errors.New("a thread refused"))
+		}
+		return err
+	}
+	t.Cleanup(func() { resumeEverything = real })
+	if _, err := d.control("resume-job", Object{"id": 0}); err == nil || !strings.Contains(err.Error(), "not fully resumed") {
+		t.Fatalf("a resume that failed was not reported: %v", err)
+	}
+	heldGroups.Lock()
+	resumed := maps.Clone(group.resumed)
+	heldGroups.Unlock()
+	if len(resumed) == 0 || passed != 0 {
+		t.Fatalf("the daemon kept %d resumed threads (the first attempt was given %d)", len(resumed), passed)
+	}
+	// The first attempt resumed the job; now something else suspends a thread it resumed, and the retry must leave that.
+	outside := holdOutside(t, job.counter, resumed)
+
+	if _, err := d.control("resume-job", Object{"id": 0}); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	if passed != len(resumed) {
+		t.Fatalf("the retry was given %d resumed threads, want %d", passed, len(resumed))
+	}
+	heldGroups.Lock()
+	cleared := group.resumed == nil
+	heldGroups.Unlock()
+	if !cleared {
+		t.Fatal("what the failed attempt did was not cleared by a resume that succeeded")
+	}
+	if got := threadCounts(t, job.counter)[outside]; got != 1 {
+		t.Fatalf("the retry took a second count from a thread already resumed: suspend count %d, want 1", got)
+	}
+}
+
 // A resume starts what the pause stopped and nothing else: a thread that something else had suspended stays suspended, and
 // the daemon lets go of its handles once the pause is undone.
 func TestWindowsResumeStartsOnlyWhatThePauseStopped(t *testing.T) {
 	d, s, _, _ := corruptedDaemon(t)
 	job := startTicker(t, false)
 	runningWithWorker(t, s, 0, job.worker)
-	var other uint32
-	for tid := range threadCounts(t, job.counter) {
-		other = max(other, tid)
-	}
-	handle, err := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, other)
-	if err != nil {
-		t.Fatal(err)
-	}
-	suspend := windows.NewLazySystemDLL("kernel32.dll").NewProc("SuspendThread")
-	if previous, _, _ := suspend.Call(uintptr(handle)); uint32(previous) == ^uint32(0) {
-		t.Fatal("cannot suspend the thread the test holds")
-	}
-	t.Cleanup(func() {
-		_, _ = windows.ResumeThread(handle)
-		_ = windows.CloseHandle(handle)
-	})
+	other := holdOutside(t, job.counter, nil)
 
 	if _, err := d.control("pause-job", Object{"id": 0}); err != nil {
 		t.Fatal(err)

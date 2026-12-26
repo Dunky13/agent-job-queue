@@ -179,6 +179,21 @@ func fixtureWorker() int {
 	return 0
 }
 
+// withoutAsyncPreemption is the environment for the fixtures whose suspend counts a test reads (the ticker, which passes it on to
+// its counter), and only those. The Go runtime suspends its own
+// threads (SuspendThread, then ResumeThread) to preempt a goroutine that has run too long, and a goroutine that was running
+// when a pause stopped it looks, once resumed, as if it had run for the whole pause: the runtime preempts it at once, so a
+// count read right after a resume can hold the runtime's own suspension. asyncpreemptoff makes the runtime preempt only
+// cooperatively, so the counts are the daemon's alone. Production does not set it: the runtime's suspension is real there, and
+// ResumeAll leaves it alone.
+func withoutAsyncPreemption() []string {
+	godebug := "asyncpreemptoff=1"
+	if existing := os.Getenv("GODEBUG"); existing != "" {
+		godebug = existing + "," + godebug
+	}
+	return append(os.Environ(), "GODEBUG="+godebug)
+}
+
 // fixtureHolds keeps the write ends of an escaped child's stdin reachable, so they close only when the worker dies.
 var fixtureHolds []io.WriteCloser
 
@@ -220,6 +235,10 @@ func fixtureTicker(file string, escape bool) int {
 // fixtureCount appends one byte to the file per step, so the file's size is the work done. The one-millisecond pause is
 // its workload, not a wait for anything: it ends when its Job Object is terminated.
 func fixtureCount(file string) int {
+	// Said once for the test that checks the fixtures run without the runtime's own thread suspension.
+	if err := os.WriteFile(file+".godebug", []byte(os.Getenv("GODEBUG")), 0o600); err != nil {
+		return 3
+	}
 	out, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 3
