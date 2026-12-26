@@ -1,0 +1,237 @@
+//! One app per user (spec section 2, "Single instance and reopen"). `GApplication` owns `io.went.AgentQueue` on the session
+//! bus: the first launch is the primary instance and every later launch is a remote that forwards its command line to it and
+//! exits (`HANDLES_COMMAND_LINE`). This module is what a launch asks for (`Options`, `Request`) and what the running app does
+//! with it (`serve`); the same code answers the first launch's own arguments and a second launch's, so the two cannot differ.
+//!
+//! Without a session bus there is no uniqueness to offer, and a second app would start a second set of helpers: the app
+//! refuses to start and says so (`main.rs`), rather than running unguarded.
+
+use crate::autostart::BACKGROUND;
+use crate::pages::Page;
+use crate::ui::{Shell, Source};
+use std::rc::Rc;
+
+/// The Mac's `--setup`: show the setup window.
+pub const SETUP: &str = "--setup";
+
+/// What a launch asks the running app to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    /// The launcher, a second start, a notification: show the window.
+    Present,
+    /// `--page TITLE`: show that page.
+    Page(Page),
+    /// `--setup`: show the setup window. The setup window is its own parity row; until it lands the request shows the main
+    /// window, where the startup failure and its Retry already are.
+    Setup,
+}
+
+/// A launch's options. `--fixture`, `--screenshot` and the options after them are for the captures and the tests; a normal
+/// launch has `--background`, `--setup` or `--page` and nothing else.
+#[derive(Debug, Default)]
+pub struct Options {
+    pub fixture: Option<String>,
+    pub advice: Option<String>,
+    pub settings: Option<String>,
+    pub login: Option<String>,
+    pub typed: Option<String>,
+    pub page: Option<Page>,
+    pub appearance: Option<String>,
+    pub screenshot: Option<String>,
+    pub select: Option<i64>,
+    pub size: Option<(i32, i32)>,
+    pub icon_theme: Option<String>,
+    pub hide_page: bool,
+    pub probe: bool,
+    /// A login launch (the autostart entry, `autostart.rs`) starts with no window: the tray, or a notification, says it runs.
+    pub background: bool,
+    pub setup: bool,
+    /// Prints one line to standard output for each request the running app serves, so a test sees what reached it.
+    pub log_requests: bool,
+    /// Opens the keyboard shortcuts window (for its capture).
+    pub shortcuts: bool,
+}
+
+pub const USAGE: &str = "Options: --background (no window at start), --setup (the setup window), --page TITLE, --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)";
+
+impl Options {
+    /// Reads a launch's arguments (without the program name). An option this app does not know, or one with no value, is an
+    /// error: a second launch learns it from its own process, before anything is forwarded.
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                BACKGROUND => {
+                    options.background = true;
+                    continue;
+                }
+                SETUP => {
+                    options.setup = true;
+                    continue;
+                }
+                "--debug-requests" => {
+                    options.log_requests = true;
+                    continue;
+                }
+                "--debug-shortcuts" => {
+                    options.shortcuts = true;
+                    continue;
+                }
+                _ => {}
+            }
+            let value = args.next();
+            match (arg.as_str(), value) {
+                ("--fixture", Some(value)) => options.fixture = Some(value),
+                ("--advice", Some(value)) => options.advice = Some(value),
+                ("--settings", Some(value)) => options.settings = Some(value),
+                ("--login", Some(value)) => options.login = Some(value),
+                ("--typed-headroom", Some(value)) => options.typed = Some(value),
+                ("--page", Some(value)) => {
+                    options.page = Some(Page::all().find(|page| page.title() == value).ok_or_else(
+                        || {
+                            let titles: Vec<_> = Page::all().map(Page::title).collect();
+                            format!(
+                                "unknown page {value:?}. The pages are {}",
+                                titles.join(", ")
+                            )
+                        },
+                    )?)
+                }
+                ("--appearance", Some(value)) => options.appearance = Some(value),
+                ("--screenshot", Some(value)) => options.screenshot = Some(value),
+                ("--icon-theme", Some(value)) => options.icon_theme = Some(value),
+                ("--debug-hide-page", Some(_)) => options.hide_page = true,
+                ("--debug-probe", Some(_)) => options.probe = true,
+                ("--select", Some(value)) => options.select = value.parse::<i64>().ok(),
+                ("--size", Some(value)) => {
+                    options.size = value
+                        .split_once('x')
+                        .and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)));
+                }
+                _ => return Err(format!("unknown or incomplete option {arg}. {USAGE}")),
+            }
+        }
+        if options.setup && options.page.is_some() {
+            return Err("--setup and --page ask for different things; use one".into());
+        }
+        Ok(options)
+    }
+
+    pub fn request(&self) -> Request {
+        match (self.setup, self.page) {
+            (true, _) => Request::Setup,
+            (false, Some(page)) => Request::Page(page),
+            (false, None) => Request::Present,
+        }
+    }
+
+    /// Whether the launch wants anything shown. A login launch (`--background`) that asks for nothing else does not: it starts
+    /// the app with no window, and a login launch while the app already runs has nothing to add (so it is not even forwarded).
+    pub fn shows_window(&self) -> bool {
+        !(self.background && self.request() == Request::Present)
+    }
+
+    /// The status to read: a recording with `--fixture`, else the `agent-heavy` beside the app. Only the running app needs it,
+    /// so a second launch never looks for it.
+    pub fn source(&self) -> Result<Source, String> {
+        let read = |path: &str| {
+            std::fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))
+        };
+        match &self.fixture {
+            Some(path) => Ok(Source::Fixture(
+                read(path)?,
+                self.advice.as_deref().map(read).transpose()?,
+                self.settings.as_deref().map(read).transpose()?,
+            )),
+            None => crate::client::Client::locate()
+                .map(Source::Live)
+                .map_err(|error| error.to_string()),
+        }
+    }
+}
+
+/// What a request did, in the words the request log prints.
+pub fn serve(shell: &Rc<Shell>, request: Request, shows_window: bool) -> String {
+    if !shows_window {
+        return "background".into();
+    }
+    let said = match request {
+        Request::Present => "present".to_string(),
+        Request::Page(page) => {
+            shell.show(page);
+            format!("page {}", page.title())
+        }
+        Request::Setup => "setup".to_string(),
+    };
+    shell.window.present();
+    said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        Options::parse(args.iter().map(|a| (*a).to_string()))
+    }
+
+    #[test]
+    fn a_launch_with_no_arguments_asks_for_the_window() {
+        let options = parse(&[]).unwrap();
+        assert_eq!(options.request(), Request::Present);
+        assert!(options.shows_window());
+    }
+
+    #[test]
+    fn a_login_launch_asks_for_nothing_unless_it_names_a_request() {
+        let login = parse(&["--background"]).unwrap();
+        assert!(!login.shows_window());
+        // `--setup` and `--page` are asks: a login launch that carries one still shows the window for it.
+        assert!(parse(&["--background", "--setup"]).unwrap().shows_window());
+        assert!(
+            parse(&["--background", "--page", "System"])
+                .unwrap()
+                .shows_window()
+        );
+    }
+
+    #[test]
+    fn setup_and_pages_are_requests() {
+        assert_eq!(parse(&["--setup"]).unwrap().request(), Request::Setup);
+        assert_eq!(
+            parse(&["--page", "Phone access"]).unwrap().request(),
+            Request::Page(Page::PhoneAccess)
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_served_is_refused_in_words() {
+        assert!(
+            parse(&["--page", "Nowhere"])
+                .unwrap_err()
+                .contains("The pages are Queue")
+        );
+        assert!(parse(&["--setup", "--page", "Queue"]).is_err());
+        assert!(parse(&["--nonsense"]).unwrap_err().contains("--nonsense"));
+        assert!(parse(&["--page"]).is_err());
+    }
+
+    #[test]
+    fn the_options_of_a_capture_do_not_become_requests() {
+        let options = parse(&[
+            "--fixture",
+            "f.json",
+            "--size",
+            "1400x800",
+            "--select",
+            "7",
+            "--appearance",
+            "dark",
+        ])
+        .unwrap();
+        assert_eq!(options.request(), Request::Present);
+        assert_eq!(options.size, Some((1400, 800)));
+        assert_eq!(options.select, Some(7));
+    }
+}

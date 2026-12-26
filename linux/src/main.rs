@@ -1,6 +1,7 @@
 use adw::prelude::*;
 use agent_queue::buildinfo;
-use agent_queue::client::Client;
+use agent_queue::commands;
+use agent_queue::instance::{self, Options, Request};
 use agent_queue::notify;
 use agent_queue::pages::Page;
 use agent_queue::supervisor::{self, Handle as Supervisor, Settings, Update};
@@ -63,101 +64,60 @@ impl App {
 }
 
 fn main() -> ExitCode {
-    // `--fixture FILE` shows a recorded status instead of asking agent-heavy (and starts no
-    // helpers); `--page TITLE` opens that page; `--appearance light|dark` forces the color scheme.
-    // They exist for the screenshots and the tests; everything else is a normal launch.
-    let mut args = std::env::args().skip(1);
-    let (mut fixture, mut page, mut appearance) = (None, None, None);
-    let (mut advice, mut settings, mut login, mut typed) = (None, None, None, None);
-    // A login launch (the autostart entry, `autostart.rs`) starts with no window: the tray, or a notification, says it runs.
-    let mut background = false;
-    let (mut screenshot, mut select, mut size) = (None, None, None);
-    let mut icon_theme = None;
-    let mut hide_page = false;
-    let mut probe = false;
-    while let Some(arg) = args.next() {
-        if arg == agent_queue::autostart::BACKGROUND {
-            background = true;
-            continue;
+    // `--background` and `--setup` are what a launch can ask of the app; `--page TITLE` opens that page; `--fixture FILE` shows a
+    // recorded status instead of asking agent-heavy (and starts no helpers) and `--appearance light|dark` forces the color
+    // scheme. The rest exist for the screenshots and the tests; everything else is a normal launch (`instance.rs`).
+    let options = match Options::parse(std::env::args().skip(1)) {
+        Ok(options) => Rc::new(options),
+        Err(error) => {
+            eprintln!("agent-queue: {error}");
+            return ExitCode::from(2);
         }
-        let value = args.next();
-        match (arg.as_str(), value) {
-            ("--fixture", Some(value)) => fixture = Some(value),
-            ("--advice", Some(value)) => advice = Some(value),
-            ("--settings", Some(value)) => settings = Some(value),
-            ("--login", Some(value)) => login = Some(value),
-            ("--typed-headroom", Some(value)) => typed = Some(value),
-            ("--page", Some(value)) => page = Some(value),
-            ("--appearance", Some(value)) => appearance = Some(value),
-            ("--screenshot", Some(value)) => screenshot = Some(value),
-            ("--icon-theme", Some(value)) => icon_theme = Some(value),
-            ("--debug-hide-page", Some(_)) => hide_page = true,
-            ("--debug-probe", Some(_)) => probe = true,
-            ("--select", Some(value)) => select = value.parse::<i64>().ok(),
-            ("--size", Some(value)) => {
-                size = value
-                    .split_once('x')
-                    .and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)));
-            }
-            _ => {
-                eprintln!(
-                    "agent-queue: unknown or incomplete option {arg}. Options: --background (no window at start), --fixture FILE, --advice FILE and --settings FILE (the advice and the headroom that go with the fixture), --login on|off|unavailable|turned-off|broken (the recorded login item), --typed-headroom memory|cpu=TEXT (text typed into that headroom once it is read), --page TITLE, --appearance light|dark, --screenshot FILE (with --fixture), --select JOB_ID, --size WIDTHxHEIGHT, --icon-theme NAME (a theme without the icons shows the bundled ones)"
-                );
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let source = match fixture {
-        Some(path) => {
-            let read = |path: &str| {
-                std::fs::read(path)
-                    .map_err(|error| eprintln!("agent-queue: cannot read {path}: {error}"))
-            };
-            let Ok(bytes) = read(&path) else {
-                return ExitCode::FAILURE;
-            };
-            let advice = match advice.as_deref().map(read).transpose() {
-                Ok(advice) => advice,
-                Err(()) => return ExitCode::FAILURE,
-            };
-            let settings = match settings.as_deref().map(read).transpose() {
-                Ok(settings) => settings,
-                Err(()) => return ExitCode::FAILURE,
-            };
-            Source::Fixture(bytes, advice, settings)
-        }
-        None => match Client::locate() {
-            Ok(client) => Source::Live(client),
-            Err(error) => {
-                eprintln!("agent-queue: {error}");
-                return ExitCode::FAILURE;
-            }
-        },
     };
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    // The app runs once per user, and that is the session bus's doing: without a bus a second app would start a second set of
+    // helpers, so it does not start at all.
+    if let Err(error) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        eprintln!(
+            "agent-queue: there is no session bus ({error}). Agent Queue needs it to run only once per user. Start it from your desktop session, or under dbus-run-session."
+        );
+        return ExitCode::FAILURE;
+    }
+    // A second launch's arguments are forwarded to the running app (`HANDLES_COMMAND_LINE`), which serves them as it does its own.
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
     let ctx = Rc::new(App::default());
     let (events, inbox) = async_channel::unbounded::<Event>();
     let (updates, updates_inbox) = async_channel::unbounded::<Update>();
     let (tray_ready, tray_ready_inbox) = async_channel::unbounded::<bool>();
     {
-        let (ctx, events, source, tray_ready) = (
+        let (ctx, events, tray_ready, options) = (
             ctx.clone(),
             events.clone(),
-            source.clone(),
             tray_ready.clone(),
+            options.clone(),
         );
         app.connect_startup(move |app| {
+            // Only the running app needs the status (a second launch never gets here), so it is read now.
+            let source = match options.source() {
+                Ok(source) => source,
+                Err(error) => {
+                    eprintln!("agent-queue: {error}");
+                    std::process::exit(1);
+                }
+            };
             style::install();
             // A capture is taken once everything is in place, not while the inspector slides in.
-            if screenshot.is_some() {
+            if options.screenshot.is_some() {
                 if let Some(settings) = gtk::Settings::default() {
                     settings.set_gtk_enable_animations(false);
                 }
             }
-            if let (Some(name), Some(settings)) = (&icon_theme, gtk::Settings::default()) {
+            if let (Some(name), Some(settings)) = (&options.icon_theme, gtk::Settings::default()) {
                 settings.set_gtk_icon_theme_name(Some(name));
             }
-            match appearance.as_deref() {
+            match options.appearance.as_deref() {
                 Some("dark") => {
                     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark)
                 }
@@ -168,28 +128,18 @@ fn main() -> ExitCode {
             }
             // The app keeps running after its window closes; only Quit ends it.
             std::mem::forget(app.hold());
-            let quit = gio::SimpleAction::new("quit", None);
-            let (quit_ctx, quit_app) = (ctx.clone(), app.clone());
-            quit.connect_activate(move |_, _| quit_ctx.quit(&quit_app));
-            app.add_action(&quit);
-            let settings = gio::SimpleAction::new("settings", None);
-            let settings_ctx = ctx.clone();
-            settings.connect_activate(move |_, _| {
-                if let Some(shell) = settings_ctx.shell.borrow().as_ref() {
-                    shell.show(Page::General);
-                    shell.window.present();
-                }
-            });
-            app.add_action(&settings);
-            app.set_accels_for_action("app.quit", &["<Control>q"]);
-            app.set_accels_for_action("app.settings", &["<Control>comma"]);
-            app.set_accels_for_action("window.close", &["<Control>w"]);
+            let (shell_ctx, quit_ctx, quit_app) = (ctx.clone(), ctx.clone(), app.clone());
+            commands::install(
+                app,
+                move || shell_ctx.shell.borrow().clone(),
+                move || quit_ctx.quit(&quit_app),
+            );
 
             let window = Shell::new(app, source.clone());
-            if let Some((width, height)) = size {
+            if let Some((width, height)) = options.size {
                 window.window.set_default_size(width, height);
             }
-            if let (Some(mode), Source::Fixture(..)) = (&login, &source) {
+            if let (Some(mode), Source::Fixture(..)) = (&options.login, &source) {
                 window.set_login_item(agent_queue::autostart::LoginItem::recorded(
                     agent_queue::autostart::State {
                         status: match mode.as_str() {
@@ -203,12 +153,6 @@ fn main() -> ExitCode {
                         can_enable: mode != "unavailable",
                     },
                 ));
-            }
-            if let Some(page) = page
-                .as_deref()
-                .and_then(|title| Page::all().find(|p| p.title() == title))
-            {
-                window.show(page);
             }
             *ctx.shell.borrow_mut() = Some(window.clone());
             *ctx.tray.borrow_mut() = Some(start_tray(&events, &tray_ready));
@@ -250,14 +194,15 @@ fn main() -> ExitCode {
                 *ctx.supervisor.borrow_mut() = Some(supervisor);
             }
             window.refresh();
-            // The Queue page shows the advice hint and Scheduling the headroom: both are read as the window starts (a page
-            // chosen with --page has asked already, and a request that is on its way is not repeated).
+            // The Queue page shows the advice hint and Scheduling the headroom: both are read as the window starts (a request that
+            // is on its way is not repeated).
             window.read_advice();
             window.read_settings();
             // A capture of a refused headroom: the text is typed into the row once Go's range has been read, as a person would.
-            if let (Some((name, text)), Source::Fixture(..)) =
-                (typed.as_deref().and_then(|t| t.split_once('=')), &source)
-            {
+            if let (Some((name, text)), Source::Fixture(..)) = (
+                options.typed.as_deref().and_then(|t| t.split_once('=')),
+                &source,
+            ) {
                 let (name, text) = (name.to_string(), text.to_string());
                 window.once_settings_read(Box::new(move |shell| {
                     let (_, _, memory, cpu) = shell.scheduling_page().rows();
@@ -266,27 +211,41 @@ fn main() -> ExitCode {
                     row.update();
                 }));
             }
-            if hide_page {
+            if options.hide_page {
                 window.hide_page_for_debug();
             }
-            if probe {
+            if options.probe {
                 window.probe_inspector();
             }
-            if let (Some(path), Source::Fixture(..)) = (screenshot.clone(), &source) {
+            if options.shortcuts {
+                app.activate_action("shortcuts", None);
+            }
+            if let (Some(path), Source::Fixture(..)) = (options.screenshot.clone(), &source) {
                 let quit_app = app.clone();
-                agent_queue::capture::when_ready(
-                    window.clone(),
-                    path,
-                    select,
-                    size,
-                    move |outcome| {
-                        if let Err(error) = outcome {
-                            eprintln!("agent-queue: screenshot failed: {error}");
-                            std::process::exit(1);
-                        }
-                        quit_app.quit();
-                    },
-                );
+                let done = move |outcome: Result<(), String>| {
+                    if let Err(error) = outcome {
+                        eprintln!("agent-queue: screenshot failed: {error}");
+                        std::process::exit(1);
+                    }
+                    quit_app.quit();
+                };
+                // The shortcuts window is the picture when it was asked for; otherwise the main window is.
+                let shortcuts = app
+                    .windows()
+                    .into_iter()
+                    .find(|w| w.is::<gtk::ShortcutsWindow>());
+                match shortcuts {
+                    Some(shortcuts) => {
+                        agent_queue::capture::window_when_ready(shortcuts, path, done)
+                    }
+                    None => agent_queue::capture::when_ready(
+                        window.clone(),
+                        path,
+                        options.select,
+                        options.size,
+                        done,
+                    ),
+                }
             }
             let polled = window.clone();
             glib::timeout_add_seconds_local(POLL_SECONDS, move || {
@@ -298,9 +257,9 @@ fn main() -> ExitCode {
     {
         // Whether a tray host holds the icon, followed as it comes and goes: without one the app runs in background mode,
         // with notifications.
-        let (ctx, app_handle) = (ctx.clone(), app.clone());
+        let (ctx, app_handle, options) = (ctx.clone(), app.clone(), options.clone());
         glib::spawn_future_local(async move {
-            let mut notice = notify::BackgroundNotice::new(background);
+            let mut notice = notify::BackgroundNotice::new(options.background);
             while let Ok(up) = tray_ready_inbox.recv().await {
                 ctx.tray_state
                     .set(if up { TrayState::Up } else { TrayState::Absent });
@@ -364,11 +323,13 @@ fn main() -> ExitCode {
             while let Ok(event) = inbox.recv().await {
                 match event {
                     Event::OpenWindow | Event::Settings => {
-                        if let Some(shell) = ctx.shell.borrow().as_ref() {
-                            if event == Event::Settings {
-                                shell.show(Page::General);
-                            }
-                            shell.window.present();
+                        let shell = ctx.shell.borrow().clone();
+                        if let Some(shell) = shell {
+                            let request = match event {
+                                Event::Settings => Request::Page(Page::General),
+                                _ => Request::Present,
+                            };
+                            instance::serve(&shell, request, true);
                         }
                     }
                     Event::Retry => {
@@ -387,29 +348,61 @@ fn main() -> ExitCode {
         });
     }
     {
-        // A second launch, or the launcher while the app runs, opens the window; the first activation of a login launch does not.
-        let ctx = ctx.clone();
-        let activations = agent_queue::autostart::Activations::new(background);
+        // The launcher, a notification or the desktop reaching the running app with no command line: show the window.
+        let (ctx, log) = (ctx.clone(), options.log_requests);
         app.connect_activate(move |_| {
-            if !activations.shows_window() {
-                return;
-            }
-            if let Some(shell) = ctx.shell.borrow().as_ref() {
-                shell.window.present();
+            let shell = ctx.shell.borrow().clone();
+            if let Some(shell) = shell {
+                told(log, &instance::serve(&shell, Request::Present, true));
             }
         });
     }
-    // A login launch while the app already runs has nothing to show: it ends without waking the window. (A launch that is
-    // not a login launch reaches the running app, which opens its window.) Registered here, after the handlers above are
-    // connected: registering is what starts the primary instance and emits its `startup`.
-    if background && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
+    {
+        // Every launch's arguments, the first launch's own and a second launch's forwarded ones, arrive here in the running app
+        // (`HANDLES_COMMAND_LINE`) and are served alike. The launch that sent them gets this status back.
+        let (ctx, log) = (ctx.clone(), options.log_requests);
+        app.connect_command_line(move |_, command_line| {
+            let arguments = command_line
+                .arguments()
+                .into_iter()
+                .skip(1)
+                .map(|argument| argument.to_string_lossy().into_owned());
+            let launch = match Options::parse(arguments) {
+                Ok(launch) => launch,
+                Err(error) => {
+                    command_line.printerr_literal(&format!("agent-queue: {error}\n"));
+                    return glib::ExitCode::from(2);
+                }
+            };
+            let shell = ctx.shell.borrow().clone();
+            if let Some(shell) = shell {
+                told(
+                    log,
+                    &instance::serve(&shell, launch.request(), launch.shows_window()),
+                );
+            }
+            glib::ExitCode::SUCCESS
+        });
+    }
+    // A login launch while the app already runs has nothing to show: it ends without waking the window. (Any other launch
+    // reaches the running app, which serves its request.) Registered here, after the handlers above are connected:
+    // registering is what starts the primary instance and emits its `startup`.
+    if !options.shows_window() && app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
         return ExitCode::SUCCESS;
     }
-    let status = app.run_with_args::<&str>(&[]);
+    let arguments: Vec<String> = std::env::args().collect();
+    let status = app.run_with_args(&arguments);
     if let Some(tray) = ctx.tray.borrow().as_ref() {
         let _ = tray.send(TrayCommand::Shutdown);
     }
     status.into()
+}
+
+/// The request log (`--debug-requests`): what the running app did, one line each, for a test to read.
+fn told(log: bool, what: &str) {
+    if log {
+        println!("request: {what}");
+    }
 }
 
 fn send_notification(app: &adw::Application, title: &str, body: &str) {

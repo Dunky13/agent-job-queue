@@ -34,25 +34,6 @@ pub const INSTALL_DIR: &str = "/usr/bin";
 /// What marks the user entry that only switches a system-wide entry off (see `Files::set`).
 const OFF_MARK: &str = "X-AgentQueue-Off";
 
-/// Whether an activation of the app shows its window. A login launch starts silent: its first activation, the one the launch
-/// itself causes, shows nothing, and every later one (the launcher or a second start reaching the running app) shows the window.
-pub struct Activations {
-    silent: std::cell::Cell<bool>,
-}
-
-impl Activations {
-    pub fn new(background: bool) -> Self {
-        Self {
-            silent: std::cell::Cell::new(background),
-        }
-    }
-
-    /// Called at each activation.
-    pub fn shows_window(&self) -> bool {
-        !self.silent.replace(false)
-    }
-}
-
 /// What the entry on disk does at the next login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -813,20 +794,6 @@ mod tests {
             running_executable().unwrap(),
             std::env::current_exe().unwrap()
         );
-    }
-
-    #[test]
-    fn a_login_launch_starts_silent_and_every_later_activation_shows_the_window() {
-        let login = Activations::new(true);
-        assert!(
-            [
-                login.shows_window(),
-                login.shows_window(),
-                login.shows_window()
-            ] == [false, true, true]
-        );
-        let ordinary = Activations::new(false);
-        assert!(ordinary.shows_window() && ordinary.shows_window());
     }
 
     #[test]

@@ -15,6 +15,8 @@ use serde_json::Value;
 use std::path::Path;
 use std::rc::Rc;
 
+#[path = "gtk/commands.rs"]
+mod commands;
 #[path = "gtk/scheduling.rs"]
 mod scheduling;
 #[path = "gtk/system.rs"]
@@ -348,7 +350,10 @@ fn main() {
     scheduling::scheduling_page(&app);
     scheduling::general_page(&app);
 
-    println!("ok: 16 GTK checks on libadwaita 1.{minor}, accent {accent}");
+    // 17. The keyboard shortcuts and app commands row: the accelerators, the commands, the primary menu and the shortcuts window.
+    commands::commands_and_shortcuts(&shell, &app);
+
+    println!("ok: 17 GTK checks on libadwaita 1.{minor}, accent {accent}");
 }
 
 /// The row's trailing buttons in the Mac's order, in the shared copy's words: Run next, Start now, Pause, Resume, Cancel,

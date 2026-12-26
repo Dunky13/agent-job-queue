@@ -165,5 +165,14 @@
     "reading": "Reading the login item…",
     "caption": "Agent Queue starts its queue, resource scheduler and phone access while it runs, so jobs wait until it opens.",
     "changeFailed": "Could not change the login item. {}"
+  },
+  "commands": {
+    "openWindow": "Open Agent Queue",
+    "settings": "Settings…",
+    "about": "About Agent Queue",
+    "quit": "Quit Agent Queue",
+    "close": "Close Window",
+    "refresh": "Refresh",
+    "done": "Done"
   }
 }
