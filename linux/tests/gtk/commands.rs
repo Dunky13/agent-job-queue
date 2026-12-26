@@ -221,7 +221,7 @@ pub fn commands_and_shortcuts(shell: &Rc<Shell>, app: &adw::Application) {
     assert_eq!(
         groups
             .iter()
-            .map(|g| g.title().to_string())
+            .map(|g| g.title().map(|t| t.to_string()).unwrap_or_default())
             .collect::<Vec<_>>(),
         [
             commands::window_copy::GENERAL,

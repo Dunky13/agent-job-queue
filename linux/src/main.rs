@@ -370,7 +370,8 @@ fn main() -> ExitCode {
             let launch = match Options::parse(arguments) {
                 Ok(launch) => launch,
                 Err(error) => {
-                    command_line.printerr_literal(&format!("agent-queue: {error}\n"));
+                    // A launch is checked where it is made, so this is a different version of the app talking to this one.
+                    eprintln!("agent-queue: refused a launch: {error}");
                     return glib::ExitCode::from(2);
                 }
             };
