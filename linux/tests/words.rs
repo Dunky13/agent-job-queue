@@ -585,7 +585,7 @@ fn the_agents_copy_is_the_shared_copy() {
     assert!(shown::OTHER_TEXT.contains(shown::REGISTRY));
     assert_eq!(agents::account(), "For this Linux account");
     assert!(!agents::account().contains("macOS"));
-    for text in [shown::COPY, shown::COPIED] {
+    for text in [shown::COPY, shown::COPIED, agent_queue::ui::COMMAND_COPIED] {
         assert!(
             !text.contains("Mac") && !text.contains('\u{2014}'),
             "{text}"

@@ -157,9 +157,10 @@ pub fn keeps_error_message() -> bool {
 
 /// Whether there is no real accessible context behind this widget: none at all, or GTK's fallback (`GtkTestATContext`). GTK uses the fallback whenever no
 /// accessibility backend made a context, for example when there is no accessibility bus, and in the test harness. On every
-/// GTK release this app supports (4.14 to 4.22) that context has no `announce` function, so `gtk_accessible_announce` on a
+/// GTK release from 4.14 up to at least 4.24.2 that context has no `announce` function, so `gtk_accessible_announce` on a
 /// widget whose context is realized (a focused one) calls a null pointer and ends the app. Upstream gave `GtkATContext` a
-/// default only on main: GTK commit 209d46ff, "a11y: Give GtkATContext a default announce" (merge request !10839).
+/// default on main only (no gtk-4-* branch has it, 4.24.2 included): GTK commit 209d46ff, "a11y: Give GtkATContext a default announce"
+/// (merge request !10839), verified on gitlab.gnome.org by the independent review.
 /// shortcut: detects the fallback by its type name, drop it when the oldest GTK the packages allow has that default.
 pub fn announce_is_skipped(on: &impl IsA<gtk::Widget>) -> bool {
     use gtk::glib::translate::{ToGlibPtr, from_glib_full};

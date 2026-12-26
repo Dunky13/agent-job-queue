@@ -902,6 +902,11 @@ fn queue_rows(shell: &Rc<Shell>) {
         desktop.borrow().last(),
         Some(&Request::Copy(text_of(&shared["queueRows"]["snippet"])))
     );
+    // And says it did, with the toast that GNOME's HIG asks for after a copy that shows nothing (Linux-only words).
+    assert_eq!(
+        shell.toasts_shown().last().map(String::as_str),
+        Some(agent_queue::ui::COMMAND_COPIED)
+    );
     // A paused queue says so instead.
     let mut paused = empty.clone();
     paused["queue"]["actions"]["resume"]["enabled"] = true.into();

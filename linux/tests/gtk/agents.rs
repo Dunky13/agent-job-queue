@@ -57,6 +57,32 @@ fn accessible(row: &adw::SwitchRow) -> gtk::Accessible {
     row.clone().upcast::<gtk::Accessible>()
 }
 
+/// Whether GTK itself holds this string for the row's accessible property (`gtk_test_accessible_check_property` answers NULL when
+/// it does), rather than the app's own record of what it set.
+fn holds(row: &adw::SwitchRow, property: gtk::ffi::GtkAccessibleProperty, value: &str) -> bool {
+    use gtk::glib::translate::ToGlibPtr;
+    let value = std::ffi::CString::new(value).unwrap();
+    let accessible = accessible(row);
+    // SAFETY: the accessible is alive, and a string property takes one NUL-terminated string.
+    let said = unsafe {
+        gtk::ffi::gtk_test_accessible_check_property(
+            accessible.to_glib_none().0,
+            property,
+            value.as_ptr(),
+        )
+    };
+    if said.is_null() {
+        return true;
+    }
+    // SAFETY: GTK returns a newly allocated message, which this frees.
+    let message = unsafe { std::ffi::CStr::from_ptr(said) }
+        .to_string_lossy()
+        .into_owned();
+    unsafe { gtk::glib::ffi::g_free(said.cast()) };
+    eprintln!("GTK holds another value: {message}");
+    false
+}
+
 fn has_focus(shell: &Shell, widget: &impl IsA<gtk::Widget>) -> bool {
     gtk::prelude::GtkWindowExt::focus(&shell.window)
         .is_some_and(|f| &f == widget.upcast_ref::<gtk::Widget>() || f.is_ancestor(widget))
@@ -276,6 +302,24 @@ pub fn agents_page(app: &adw::Application) {
             Some((name.to_string(), description.to_string())),
             "{id}"
         );
+        // And what GTK holds is the same, so a wrong value passed to GTK cannot hide behind the app's own record.
+        assert!(
+            holds(&row, gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL, name),
+            "{id} name"
+        );
+        assert!(
+            holds(
+                &row,
+                gtk::ffi::GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
+                description
+            ),
+            "{id} description"
+        );
+        assert!(!holds(
+            &row,
+            gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+            "not the name"
+        ));
     }
     // A refused agent is disabled on the row itself, which is what assistive technology reads as the switch; the others are not.
     let disabled = |row: &adw::SwitchRow| {
@@ -316,13 +360,11 @@ pub fn agents_page(app: &adw::Application) {
     );
     // Copy, clicked as a person does (the button takes focus), puts Go's text on the clipboard through the desktop request, says
     // so in a toast and, where libadwaita's toast overlay does not announce toasts itself (before 1.6), to a screen reader.
-    // GTK's fallback accessible context has no announce function, so the app never calls it there (`announce_is_skipped`):
-    // the focused button is the case that used to end the app.
+    // GTK's fallback accessible context has no announce function, so the app never calls it there (`announce_is_skipped`). The
+    // app announces a copy on the window, whose context GTK realizes once it is mapped; the guard is checked on that widget.
     let seen = recorder(&shell);
     assert!(agents_page.copy_button().grab_focus());
-    assert!(agent_queue::system::announce_is_skipped(
-        agents_page.copy_button()
-    ));
+    assert!(agent_queue::system::announce_is_skipped(&shell.window));
     agents_page.copy_button().emit_clicked();
     assert!(matches!(
         &seen.borrow()[..],
@@ -342,6 +384,33 @@ pub fn agents_page(app: &adw::Application) {
     settle(&shell);
     assert_eq!(shell.agents_reads(), reads + 1);
     assert!(switch(&shell, "gemini") == gemini && has_focus(&shell, &gemini));
+    shell.window.destroy();
+
+    // The first read shows the Mac's progress lines in the Mac's order, with no agent rows yet: "Checking instruction files…",
+    // "Updating…", then the caption; and none of them once Go has answered.
+    let shell = Shell::new(app, Source::Fixture(fixture(), None, None));
+    shell.set_agents_recording(golden.clone());
+    shell.window.present();
+    super::settle_first_layout(&shell);
+    shell.show(Page::Agents);
+    let texts = shell.agents_page().shown_text();
+    let at = |want: String| {
+        texts
+            .iter()
+            .position(|t| *t == want)
+            .unwrap_or_else(|| panic!("the first read lacks {want:?}: {texts:?}"))
+    };
+    assert!(
+        at(word("checking")) < at(word("updating")) && at(word("updating")) < at(word("caption")),
+        "{texts:?}"
+    );
+    assert!(shell.agents_page().switches().is_empty());
+    settle(&shell);
+    let texts = shell.agents_page().shown_text();
+    assert!(
+        !texts.contains(&word("checking")) && !texts.contains(&word("updating")),
+        "{texts:?}"
+    );
     shell.window.destroy();
 
     // A registry Go cannot load: the built-in agents stay and Go's reason is shown in its own row.
@@ -458,6 +527,8 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
     assert!(alpha.grab_focus());
     alpha.set_active(true);
     assert!(shell.agents_in_flight());
+    // One change tells nothing.
+    assert!(page.told().is_empty(), "{:?}", page.told());
     assert!(
         has_focus(&shell, &alpha),
         "the switch keeps focus while Go works"
@@ -486,6 +557,8 @@ fn live_changes(app: &adw::Application, saved: &str, retry: &str) {
     // A change that still arrives (an assistive technology activating the row) is told, not dropped, and its switch goes back.
     beta.set_active(false);
     assert!(beta.is_active(), "a second change during one is refused");
+    // Exactly once: without the rule in `change_agent` that ignores a notification carrying the position the page already shows,
+    // this list held the sentence twice on libadwaita 1.5 and on 1.7 (observed in local runs when the rule was added).
     assert_eq!(page.told(), [agents::copy::UPDATING]);
     settle(&shell);
     for id in ["alpha", "beta", "gamma"] {

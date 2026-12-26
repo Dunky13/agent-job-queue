@@ -163,7 +163,7 @@ struct Empty {
 const SNIPPET: &str = "agent-heavy run -- <command>";
 
 /// What the Copy button next to it says it did (Linux-only words: the Mac's component copies without a word).
-const COMMAND_COPIED: &str = "Command copied";
+pub const COMMAND_COPIED: &str = "Command copied";
 
 pub struct Shell {
     pub window: adw::ApplicationWindow,
@@ -2482,8 +2482,10 @@ impl Shell {
         };
         if self.agents_state.borrow().busy != agents::Busy::No {
             // Go is working on one: the switches are off, so a different position arriving now is a programmatic or
-            // assistive-technology activation. It is told, not dropped, and the switch goes back to what the page shows. The
-            // position the page already shows is GTK repeating the notification of the change that started the work.
+            // assistive-technology activation. It is told, not dropped, and the switch goes back to what the page shows. A
+            // notification that carries the position the page already shows is not a new change: without ignoring it the page
+            // told "Updating…" twice for one refusal on libadwaita 1.5 and 1.7, in local runs (the source of the second notification is not
+            // pinned down; `live_changes` asserts the sentence is told exactly once).
             if shown != Some(enable) {
                 self.agents.refuse_while_busy();
                 self.update_agents();

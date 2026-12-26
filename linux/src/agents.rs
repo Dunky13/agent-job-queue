@@ -436,11 +436,19 @@ impl Agents {
     /// programmatic or assistive-technology activation: the page says what it is doing instead of ignoring it.
     pub fn refuse_while_busy(&self) {
         self.told.borrow_mut().push(copy::UPDATING.to_string());
-        announce(
-            &self.busy,
-            copy::UPDATING,
-            gtk::AccessibleAnnouncementPriority::Medium,
-        );
+        // On the window, which GTK has made ready for assistive technology once it is mapped: the progress line that just became
+        // visible may have no accessible context yet.
+        if let Some(window) = self
+            .page
+            .root()
+            .and_then(|root| root.dynamic_cast::<gtk::Widget>().ok())
+        {
+            announce(
+                &window,
+                copy::UPDATING,
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
+        }
     }
 
     /// What was said of refused changes, for the tests.
