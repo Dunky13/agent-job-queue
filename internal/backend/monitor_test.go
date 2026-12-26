@@ -369,3 +369,106 @@ func TestResourceCensusRejectsTruncationDuplicatesAndMalformedRows(t *testing.T)
 		t.Fatalf("Valid census rejected: %v %v", members, e)
 	}
 }
+
+// listingBackend is a fake backend that, like the real macOS and Linux ones,
+// reads one process table: Members is a listing filtered to a group.
+type listingBackend struct {
+	*fakeResourceBackend
+	listings int
+}
+
+func (b *listingBackend) Listing() (func(pgid int) []Object, error) {
+	b.listings++
+	return func(int) []Object { return b.members }, nil
+}
+
+// A tick's sampling cost must not grow with the number of running jobs: Groups
+// reads the process table once before and once after all its groups, where each
+// group alone reads its members before and after.
+func TestGroupsReadTheProcessTableTwiceForAnyNumberOfGroups(t *testing.T) {
+	for _, jobs := range []int{1, 12} {
+		backend := &listingBackend{fakeResourceBackend: newFakeResourceBackend()}
+		s := NewResourceSampler(".", backend)
+		requests := []groupRequest{}
+		for pgid := 400; pgid < 400+jobs; pgid++ {
+			requests = append(requests, groupRequest{pgid, nil})
+		}
+		for i, result := range s.Groups(requests) {
+			if result.err != nil {
+				t.Fatalf("group %d: %v", i, result.err)
+			}
+		}
+		if backend.listings != 2 || backend.calls != 0 {
+			t.Fatalf("%d groups read %d tables and made %d per-group reads", jobs, backend.listings, backend.calls)
+		}
+	}
+	backend := &listingBackend{fakeResourceBackend: newFakeResourceBackend()}
+	s := NewResourceSampler(".", backend)
+	if len(s.Groups(nil)) != 0 || backend.listings != 0 {
+		t.Fatal("no groups still read the process table")
+	}
+	// A backend without a table is asked for each group before and after its read.
+	plain := newFakeResourceBackend()
+	for _, result := range NewResourceSampler(".", plain).Groups([]groupRequest{{400, nil}, {401, nil}}) {
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+	}
+	if plain.calls != 4 {
+		t.Fatalf("a backend without a table made %d member reads for 2 groups", plain.calls)
+	}
+}
+
+// The read after sampling checks every group against a table taken after the
+// last group was read: a group whose leader was replaced while the others were
+// being read is refused, which a table shared with the read before could not.
+func TestGroupsCheckOwnershipAgainstATableTakenAfterTheReads(t *testing.T) {
+	backend := &changingListingBackend{listingBackend: &listingBackend{fakeResourceBackend: newFakeResourceBackend()}}
+	s := NewResourceSampler(".", backend)
+	owner := []Object{{"pid": 101, "birth": "stable birth"}}
+	results := s.Groups([]groupRequest{{400, owner}})
+	if results[0].err == nil || !strings.Contains(results[0].err.Error(), "changed during sampling") {
+		t.Fatalf("a replaced group leader was accepted: %v", results[0].err)
+	}
+}
+
+// changingListingBackend answers the second table with another process in the group.
+type changingListingBackend struct {
+	*listingBackend
+}
+
+func (b *changingListingBackend) Listing() (func(pgid int) []Object, error) {
+	b.listings++
+	if b.listings == 1 {
+		return func(int) []Object { return b.members }, nil
+	}
+	return func(int) []Object { return []Object{{"pid": 101, "birth": "reused pid"}} }, nil
+}
+
+// One failed listing is the answer for every group, not a retry per job.
+func TestGroupsShareAFailedProcessTable(t *testing.T) {
+	failing := &failingListingBackend{fakeResourceBackend: newFakeResourceBackend()}
+	s := NewResourceSampler(".", failing)
+	requests := []groupRequest{}
+	for pgid := 400; pgid < 412; pgid++ {
+		requests = append(requests, groupRequest{pgid, nil})
+	}
+	for i, result := range s.Groups(requests) {
+		if result.err == nil {
+			t.Fatalf("group %d was sampled without a process table", i)
+		}
+	}
+	if failing.listings != 1 {
+		t.Fatalf("a failed listing was tried %d times", failing.listings)
+	}
+}
+
+type failingListingBackend struct {
+	*fakeResourceBackend
+	listings int
+}
+
+func (b *failingListingBackend) Listing() (func(pgid int) []Object, error) {
+	b.listings++
+	return nil, fmt.Errorf("Process resource identities are unavailable")
+}

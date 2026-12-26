@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -116,43 +117,56 @@ func schedulerFixtureGrant(t *testing.T, g *Gate, manual bool, expires float64) 
 }
 func sharing(members int) func(Object) int { return func(Object) int { return members } }
 
+// permitWithSnapshot is schedulingPermit for a caller that holds no lock.
+func permitWithSnapshot(g *Gate, marker Object, members func(Object) int) (bool, error) {
+	allowed, e := schedulingPermit(g, marker, nil, members)
+	if errors.Is(e, errPermitNeedsSnapshot) {
+		queue, e := g.ActiveSnapshot()
+		if e != nil {
+			return false, e
+		}
+		return schedulingPermit(g, marker, queue, members)
+	}
+	return allowed, e
+}
+
 func TestSchedulingPermitRechecksHeartbeatExpiryLimitAndManualOverride(t *testing.T) {
 	g, snapshot := schedulerFixtureGate(t)
 	marker := Object{"token": strings.Repeat("1", 32), "task_id": 1}
 	publishSchedulerFixture(t, g, fixtureResourceHost(), 0)
 	// Below the limit a worker passes by the fixed rule, with or without a grant.
-	if allowed, e := schedulingPermit(g, marker, sharing(1)); e != nil || !allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(1)); e != nil || !allowed {
 		t.Fatalf("Floor held: %v %v", allowed, e)
 	}
 	// At the limit it needs an unexpired automatic grant that still fits.
-	if allowed, e := schedulingPermit(g, marker, sharing(2)); e != nil || allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(2)); e != nil || allowed {
 		t.Fatal("Extra started without a grant", e)
 	}
 	schedulerFixtureGrant(t, g, false, resourceNow()+5)
-	if allowed, e := schedulingPermit(g, marker, sharing(2)); e != nil || !allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(2)); e != nil || !allowed {
 		t.Fatalf("Valid grant held: %v %v", allowed, e)
 	}
 	// The brake and a stale heartbeat revoke the grant; the floor is untouched.
 	brake := publishedBrake(t, g, true)
-	if allowed, e := schedulingPermit(g, marker, sharing(2)); e != nil || allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(2)); e != nil || allowed {
 		t.Fatal("An extra started under the swap brake", e)
 	}
-	if allowed, e := schedulingPermit(g, marker, sharing(1)); e != nil || !allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(1)); e != nil || !allowed {
 		t.Fatal("The swap brake held the floor", e)
 	}
 	brake(false)
 	obj(obj(snapshot["groups"])["default"])["status"] = "Paused"
 	writeSchedulerSnapshot(t, g, snapshot)
-	if allowed, e := schedulingPermit(g, marker, sharing(2)); e != nil || allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(2)); e != nil || allowed {
 		t.Fatal("Paused queue allowed an extra", e)
 	}
 	schedulerFixtureGrant(t, g, true, resourceNow()+5)
 	os.Remove(filepath.Join(g.State, "resource-status.json"))
-	if allowed, e := schedulingPermit(g, marker, sharing(99)); e != nil || !allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(99)); e != nil || !allowed {
 		t.Fatal("Explicit manual override depended on heartbeat/limit", e)
 	}
 	schedulerFixtureGrant(t, g, true, resourceNow()-1)
-	if allowed, e := schedulingPermit(g, marker, sharing(2)); e != nil || allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(2)); e != nil || allowed {
 		t.Fatal("Expired manual grant authorized work", e)
 	}
 }
@@ -163,13 +177,13 @@ func TestSchedulingPermitCountsHeldLeasesAgainstTheLimit(t *testing.T) {
 	g, snapshot := schedulerFixtureGate(t)
 	marker := Object{"token": strings.Repeat("1", 32), "task_id": 1}
 	publishSchedulerFixture(t, g, fixtureResourceHost(), 0)
-	if allowed, e := schedulingPermit(g, marker, sharing(1)); e != nil || !allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(1)); e != nil || !allowed {
 		t.Fatalf("Floor held: %v %v", allowed, e)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	obj(snapshot["tasks"])["100"] = Object{"kind": "lease", "lane": "qa", "label": "session", "priority": 0, "created_at": now, "status": Object{"Running": Object{"start": now}}, "lease": Object{"state": "held", "ttlSeconds": 0, "meta": Object{}}}
 	writeSchedulerSnapshot(t, g, snapshot)
-	if allowed, e := schedulingPermit(g, marker, sharing(1)); e != nil || allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(1)); e != nil || allowed {
 		t.Fatal("A worker ignored a held lease that fills the limit", e)
 	}
 }
@@ -189,7 +203,7 @@ func TestSchedulingPermitReservesAnUnmeasuredGrantedMember(t *testing.T) {
 	if e := WritePrivate(filepath.Join(g.Slot, "agent-heavy-jobs", "2-"+other+".json"), Object{"task_id": 2, "token": other}); e != nil {
 		t.Fatal(e)
 	}
-	if allowed, e := schedulingPermit(g, marker, sharing(2)); e != nil || allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(2)); e != nil || allowed {
 		t.Fatal("An unmeasured member without a grant did not hold the extra back", e)
 	}
 	configuration, e := SchedulingSettings(g)
@@ -204,7 +218,7 @@ func TestSchedulingPermitReservesAnUnmeasuredGrantedMember(t *testing.T) {
 	if e = WritePrivate(filepath.Join(g.State, "resource-admissions.json"), ledger); e != nil {
 		t.Fatal(e)
 	}
-	if allowed, e := schedulingPermit(g, marker, sharing(2)); e != nil || !allowed {
+	if allowed, e := permitWithSnapshot(g, marker, sharing(2)); e != nil || !allowed {
 		t.Fatalf("A granted member did not reserve its prediction: %v %v", allowed, e)
 	}
 }
@@ -344,9 +358,10 @@ func TestLearningLegacyAdaptiveCorrectionRejectedAndPrivateInputValidated(t *tes
 }
 
 // releaseBrake gives a controller the calm minute a restart otherwise waits for,
-// ending at the given time, so tests do not wait one.
-func releaseBrake(t *testing.T, c *Controller, end float64) {
+// ending now on the sampler's steady clock, so tests do not wait one.
+func releaseBrake(t *testing.T, c *Controller) {
 	t.Helper()
+	end := c.sampler.clock()
 	for at := end - 70; at <= end; at += 2 {
 		c.brake.observe(swapSample{at: at, used: float64(GiB), complete: at > end-70})
 	}
@@ -392,7 +407,7 @@ func TestControllerPublishesGrantAndReservesPendingStart(t *testing.T) {
 	}
 	defer controller.Close()
 	seedConfidentJob(t, controller, identity, "opaque-capacity")
-	releaseBrake(t, controller, resourceNow())
+	releaseBrake(t, controller)
 	state, e := controller.Tick()
 	if e != nil {
 		t.Fatal(e)

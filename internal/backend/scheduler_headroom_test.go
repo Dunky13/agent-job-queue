@@ -83,7 +83,7 @@ func TestControllerStartsEveryFittingExtraInOneInterval(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		f.job(t, true)
 	}
-	releaseBrake(t, f.controller, resourceNow())
+	releaseBrake(t, f.controller)
 	state := f.tick(t)
 	if got := f.starts(t); len(got) != 3 || got[0] != "1" || got[1] != "2" || got[2] != "3" {
 		t.Fatalf("one interval must start every fitting job in queue order: %v", got)
@@ -105,7 +105,7 @@ func TestControllerCumulativeReservationStopsAtTheHeadroom(t *testing.T) {
 	peak := int64(256 * 1024 * 1024 * 5 / 4) // the exact estimate's 1.25 margin
 	host := f.controller.sampler.backend.(*fakeResourceBackend).raw
 	host["availableMemoryBytes"] = int64(headroomReserve(Object{"totalMemoryBytes": host["totalMemoryBytes"]}, defaultResourceSettings())) + 2*peak + 1024
-	releaseBrake(t, f.controller, resourceNow())
+	releaseBrake(t, f.controller)
 	state := f.tick(t)
 	if got := f.starts(t); len(got) != 2 {
 		t.Fatalf("two peaks fit, so exactly two extras start: %v", got)
@@ -121,7 +121,7 @@ func TestControllerNeverStartsAnUnfamiliarExtraAndItBlocksTheJobsBehindIt(t *tes
 	f := newHeadroomFixture(t)
 	f.job(t, false)
 	f.job(t, true)
-	releaseBrake(t, f.controller, resourceNow())
+	releaseBrake(t, f.controller)
 	state := f.tick(t)
 	if got := f.starts(t); len(got) != 0 {
 		t.Fatalf("an unfamiliar head job, or a job behind it, started above the limit: %v", got)
@@ -143,7 +143,7 @@ func TestControllerNeverStartsALowConfidenceExtraEvenWhenItIsAlone(t *testing.T)
 			t.Fatal(e)
 		}
 	}
-	releaseBrake(t, f.controller, resourceNow())
+	releaseBrake(t, f.controller)
 	state := f.tick(t)
 	if got := f.starts(t); len(got) != 0 {
 		t.Fatalf("a low-confidence job started above the limit: %v", got)
@@ -165,10 +165,10 @@ func TestControllerHoldsExtrasUntilTheRestartedBrakeHasObservedAWindow(t *testin
 	if brake := obj(state["brake"]); !boolean(brake["engaged"]) || text(brake["reason"]) != brakeReasonObserving {
 		t.Fatalf("the status must publish the engaged brake and why: %v", state["brake"])
 	}
-	if reason := text(decisionOf(state, f.tokens[0])["reason"]); !strings.Contains(reason, "swapping") {
-		t.Fatalf("extra reason under the brake: %q", reason)
+	if reason := text(decisionOf(state, f.tokens[0])["reason"]); reason != decisionBrakeObserving {
+		t.Fatalf("extra reason under a brake that only observes: %q", reason)
 	}
-	releaseBrake(t, f.controller, resourceNow())
+	releaseBrake(t, f.controller)
 	state = f.tick(t)
 	if got := f.starts(t); len(got) != 1 || boolean(obj(state["brake"])["engaged"]) {
 		t.Fatalf("the released brake must let the job start: %v %v", got, state["brake"])
@@ -214,7 +214,7 @@ func TestControllerInFixedModeRecordsTheDecisionAdaptiveWouldMakeAndStartsNothin
 	if e := WritePrivate(filepath.Join(f.g.State, "scheduling.json"), Object{"mode": "fixed", "generation": "fixture-generation"}); e != nil {
 		t.Fatal(e)
 	}
-	releaseBrake(t, f.controller, resourceNow())
+	releaseBrake(t, f.controller)
 	state := f.tick(t)
 	if got := f.starts(t); len(got) != 0 {
 		t.Fatalf("fixed mode started a job from the controller: %v", got)
@@ -317,5 +317,19 @@ func TestDaemonRechecksAControllerStartedLeaseAgainstTheLeasesHeldNow(t *testing
 	}
 	if _, e := d.control("start", Object{"id": id, "recheck": true}); e != nil {
 		t.Fatalf("a fitting lease was refused: %v", e)
+	}
+}
+
+// A brake that has only restarted says so; swapping keeps its own words.
+func TestResourceDecisionNamesWhyTheBrakeHolds(t *testing.T) {
+	host, prediction := fixtureResourceHost(), fixturePrediction()
+	for observing, want := range map[bool]string{true: decisionBrakeObserving, false: "Waiting for swapping to settle"} {
+		_, reason := resourceDecision(host, prediction, nil, 8, 8, leaseReservations{}, admissionContext{settings: defaultResourceSettings(), brake: true, brakeObserving: observing, headConfident: true})
+		if reason != want {
+			t.Errorf("observing=%v: %q", observing, reason)
+		}
+	}
+	if strings.Contains(decisionBrakeObserving, "swapping") {
+		t.Fatal("an observing brake must not claim swapping")
 	}
 }

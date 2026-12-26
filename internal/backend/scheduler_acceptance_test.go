@@ -24,6 +24,9 @@ type admissionFixtureBackend struct {
 	available    uint64
 	hostCount    uint64
 	processCount map[int]uint64
+	// listings counts the process tables read: a tick takes two, however many jobs run.
+	// members counts per-group reads, which sampling the groups together makes unnecessary.
+	listings, members int
 }
 
 func (b *admissionFixtureBackend) HostCounters() (Object, error) {
@@ -34,7 +37,16 @@ func (b *admissionFixtureBackend) HostCounters() (Object, error) {
 	return Object{"totalMemoryBytes": 16 * GiB, "availableMemoryBytes": b.available, "cpuCores": 12, "cpuTicks": []any{n * 100, 0, n * 900, 0}, "memoryPressure": b.pressure, "swapUsedBytes": 0, "swapInBytes": 0, "swapOutBytes": 0, "diskFreeBytes": 100 * GiB, "machine": "acceptance-machine"}, nil
 }
 func (b *admissionFixtureBackend) Members(pgid int) ([]Object, error) {
+	b.mu.Lock()
+	b.members++
+	b.mu.Unlock()
 	return resourceProcessListing(pgid)
+}
+
+func (b *admissionFixtureBackend) readCounts() (listings, members int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.listings, b.members
 }
 func (b *admissionFixtureBackend) Process(pid, pgid int) (Object, error) {
 	b.mu.Lock()
@@ -58,11 +70,21 @@ type acceptanceController struct {
 	failure    error
 	// running is the number of running commands after each tick.
 	running []int
+	// reengaged explains every tick after which a released brake was engaged
+	// again; slow lists ticks longer than the interval and longest is the
+	// longest tick, so a recurrence names its gap. lastTick is when the previous
+	// tick began.
+	reengaged []string
+	slow      []string
+	longest   time.Duration
+	lastTick  time.Time
 }
 
 // startAcceptanceController starts a private controller that has already
 // observed a calm minute, so the swap brake does not delay the tests that are
-// about something else.
+// about something else. The fixture host never swaps, so the brake stays
+// released unless the controller itself goes quiet for longer than a sample may
+// be apart; the cleanup log names such a tick.
 func startAcceptanceController(t *testing.T, f *daemonFixture, pressure string) *acceptanceController {
 	return startAcceptanceControllerWithBrake(t, f, pressure, false)
 }
@@ -83,9 +105,16 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 		t.Fatal(e)
 	}
 	if !engaged {
-		releaseBrake(t, controller, resourceNow())
+		releaseBrake(t, controller)
 	}
 	run := &acceptanceController{backend: backend, controller: controller, stop: make(chan struct{}), done: make(chan struct{})}
+	// The host is sampled on its own schedule, as the running controller does.
+	stopSampler := controller.StartHostSampler(context.Background(), interval)
+	brakeEngaged := func() (bool, string, float64) {
+		controller.hostMu.Lock()
+		defer controller.hostMu.Unlock()
+		return controller.brake.engaged, controller.brake.reason, controller.brake.last
+	}
 	go func() {
 		defer close(run.done)
 		ticker := time.NewTicker(interval)
@@ -95,9 +124,13 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 			case <-run.stop:
 				return
 			case <-ticker.C:
-				if _, e := controller.Tick(); e != nil {
+				engagedBefore, _, lastBefore := brakeEngaged()
+				released, began := !engagedBefore, time.Now()
+				_, e := controller.Tick()
+				took := time.Since(began)
+				if e != nil {
 					run.mu.Lock()
-					run.failure = e
+					run.failure = fmt.Errorf("%w (after a tick of %s, longest before %s; where it went: %s)", e, took.Round(time.Millisecond), run.longest.Round(time.Millisecond), controller.TickSegments())
 					run.mu.Unlock()
 					_ = controller.CensorRuns()
 					return
@@ -112,14 +145,34 @@ func startAcceptanceControllerEvery(t *testing.T, f *daemonFixture, pressure str
 				}
 				run.mu.Lock()
 				run.running = append(run.running, count)
+				run.longest = max(run.longest, took)
+				if took > interval {
+					run.slow = append(run.slow, fmt.Sprintf("tick %d began %s took %s, %d running: %s", len(run.running), began.UTC().Format("15:04:05.000"), took.Round(time.Millisecond), count, controller.TickSegments()))
+				}
+				if engagedNow, reason, last := brakeEngaged(); released && engagedNow {
+					run.reengaged = append(run.reengaged, fmt.Sprintf("tick at %s took %s, %s after the previous tick began; the brake's last sample moved %.1f s during it: brake reason %q", began.UTC().Format(time.RFC3339Nano), time.Since(began).Round(time.Millisecond), began.Sub(run.lastTick).Round(time.Millisecond), last-lastBefore, reason))
+				}
+				run.lastTick = began
 				run.mu.Unlock()
 			}
 		}
 	}()
 	t.Cleanup(func() {
 		run.close()
+		stopSampler()
 		run.mu.Lock()
 		defer run.mu.Unlock()
+		for i, why := range run.slow {
+			if i == 25 {
+				t.Logf("and %d more ticks longer than %s", len(run.slow)-i, interval)
+				break
+			}
+			t.Logf("%s", why)
+		}
+		t.Logf("%d ticks, the longest took %s (interval %s)", len(run.running), run.longest.Round(time.Millisecond), interval)
+		for _, why := range run.reengaged {
+			t.Logf("the released swap brake engaged again: %s", why)
+		}
 		if run.failure != nil {
 			t.Errorf("private deterministic resource controller failed: %v", run.failure)
 		}
@@ -249,6 +302,7 @@ func acceptanceStalledState(f *daemonFixture, prefix string, want int, quit bool
 	host := obj(view["host"])
 	fmt.Fprintf(&report, "controller: available=%v admissionReady=%v reason=%q updatedAt=%v host.complete=%v memoryPressure=%v now=%s\n",
 		view["available"], view["admissionReady"], text(view["reason"]), view["updatedAt"], host["complete"], host["memoryPressure"], time.Now().UTC().Format(time.RFC3339Nano))
+	fmt.Fprintf(&report, "swap brake: %v\n", view["brake"])
 	if status, e := ReadPrivate(filepath.Join(f.gate.State, "resource-status.json")); e == nil {
 		fmt.Fprintf(&report, "resource status: sampledAt age=%.2fs updatedAt=%v admissionReady=%v\n", resourceNow()-metric(status["sampledAt"]), status["updatedAt"], status["admissionReady"])
 	}
@@ -509,6 +563,12 @@ func TestRealDaemonTwelveSmallConfidentJobsReachHighConcurrencyQuickly(t *testin
 	acceptanceRelease(t, release)
 	for _, client := range clients {
 		client.wait(t, 0)
+	}
+	// Sampling twelve running jobs costs two process tables per tick, not two per job.
+	listings, perGroup := controller.backend.readCounts()
+	ticks := len(controller.runningHistory())
+	if fixtureListsProcesses && (perGroup != 0 || listings > 2*(ticks+1)) {
+		t.Fatalf("%d process tables and %d per-group reads over %d ticks with up to %d jobs running", listings, perGroup, ticks, jobs)
 	}
 	peak, intervals := fanOut(history, resumed)
 	t.Logf("peak concurrency %d of %d after %d intervals from the resume, all started in %s", peak, jobs, intervals, elapsed.Round(10*time.Millisecond))

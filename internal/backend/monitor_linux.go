@@ -233,6 +233,10 @@ func (b *linuxResourceBackend) Members(pgid int) ([]Object, error) {
 	return resourceProcessListing(pgid)
 }
 
+func (b *linuxResourceBackend) Listing() (func(pgid int) []Object, error) {
+	return resourceProcessTable()
+}
+
 // Process reports start as the start time plus one: the kernel allows a start
 // time of 0 (some container kernels report it for early processes), and the
 // sampler reads 0 as "unknown".

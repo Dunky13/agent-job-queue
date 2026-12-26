@@ -8,6 +8,7 @@ import (
 	"math"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Dunky13/agent-job-queue/internal/census"
@@ -20,6 +21,13 @@ type ResourceBackend interface {
 	HostCounters() (Object, error)
 	Members(int) ([]Object, error)
 	Process(int, int) (Object, error)
+}
+
+// ProcessLister is implemented by a backend whose Members reads one table of
+// every process. Groups reads that table twice for all its groups, so the cost
+// of a tick does not grow with the number of running jobs.
+type ProcessLister interface {
+	Listing() (func(pgid int) []Object, error)
 }
 type clockPair [2]float64
 type resourceGroup struct {
@@ -35,6 +43,40 @@ type ResourceSampler struct {
 	hostPrevious     Object
 	hostTime         *clockPair
 	groups           map[int]*resourceGroup
+	hostAt           clockPair
+	mu               sync.Mutex // guards the lazily made backend
+}
+
+// Memory reads the host's available memory and pressure now, as the backend
+// reports them (the caller validates). It does not touch what Host keeps between
+// samples (the rate baseline), so it can be read between them. A backend reads
+// these with the rest of its counters, which are a few system calls (no process
+// listing).
+func (s *ResourceSampler) Memory() (available any, pressure string, err error) {
+	reader, e := s.reader()
+	if e != nil {
+		return nil, "", e
+	}
+	raw, e := reader.HostCounters()
+	if e != nil {
+		return nil, "", e
+	}
+	return raw["availableMemoryBytes"], text(raw["memoryPressure"]), nil
+}
+
+// HostClock is the steady and wall time of the last successful Host sample.
+func (s *ResourceSampler) HostClock() clockPair { return s.hostAt }
+
+// clocksSkipped says the wall clock advanced more than the steady one between
+// two samples, as it does across a sleep or a forward step of the clock. Go's
+// steady clock stops while the machine sleeps on macOS (mach_absolute_time) and
+// Linux (CLOCK_MONOTONIC), so there a sleep of any length reads as skipped. On
+// Windows it counts sleep, so a sleep is not skipped; the gap between samples
+// (brakeMaxSampleGap) still restarts the brake after one of 10 s or more, and a
+// shorter sleep goes unnoticed, as it did on the wall clock. A step of the wall
+// clock backwards is not skipped on any of them.
+func clocksSkipped(previous, current clockPair) bool {
+	return (current[1]-previous[1])-(current[0]-previous[0]) > maxClockDrift
 }
 
 var monitorEpoch = time.Now()
@@ -44,6 +86,9 @@ func NewResourceSampler(path string, backend ResourceBackend) *ResourceSampler {
 }
 func resourceNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 func (s *ResourceSampler) reader() (ResourceBackend, error) {
+	// Host and Group run on different goroutines when the controller samples the host on its own schedule.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.backend == nil {
 		b, e := newPlatformResourceBackend(s.diskPath)
 		if e != nil {
@@ -110,6 +155,7 @@ func (s *ResourceSampler) Host() (Object, error) {
 		return nil, e
 	}
 	current := clockPair{s.clock(), s.wallClock()}
+	s.hostAt = current
 	_, valid := sampleInterval(started, current, true)
 	previous, oldTime := s.hostPrevious, s.hostTime
 	s.hostPrevious = nil
@@ -196,7 +242,91 @@ func intersect(a, b map[string]bool) bool {
 // errResourceProcessExited reports a process that ended before its counters were read.
 var errResourceProcessExited = errors.New("A process exited during resource sampling")
 
+type groupRequest struct {
+	pgid     int
+	expected []Object
+}
+type groupResult struct {
+	value Object
+	err   error
+}
+type reading struct{ member, usage Object }
+
+// groupRead is a group whose processes have been read and which waits for the
+// read of its members after sampling.
+type groupRead struct {
+	pgid               int
+	ownership          map[string]bool
+	identities, exited map[string]bool
+	sampled            []reading
+	state              *resourceGroup
+	baseline, complete bool
+	started            clockPair
+}
+
+// Group samples one process group. See Groups.
 func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
+	result := s.Groups([]groupRequest{{pgid, expected}})[0]
+	return result.value, result.err
+}
+
+// Groups samples several process groups. A backend that lists every process
+// (ProcessLister) is asked once before any group is read and once after the last
+// is, so the cost of the listings does not grow with the number of groups and
+// the read after sampling still checks every group against a fresh table. Other
+// backends are asked for each group's members before and after its read.
+func (s *ResourceSampler) Groups(requests []groupRequest) []groupResult {
+	results := make([]groupResult, len(requests))
+	reader, e := s.reader()
+	if e != nil {
+		for i := range results {
+			results[i].err = e
+		}
+		return results
+	}
+	lister, listing := reader.(ProcessLister)
+	before := reader.Members
+	if listing {
+		before = sharedTable(lister)
+	}
+	reads := make([]*groupRead, len(requests))
+	for i, request := range requests {
+		reads[i], results[i].err = s.readGroup(reader, before, request)
+		if !listing && results[i].err == nil {
+			results[i].value, results[i].err = s.finishGroup(reads[i], reader.Members)
+		}
+	}
+	if listing {
+		after := sharedTable(lister)
+		for i, read := range reads {
+			if results[i].err == nil {
+				results[i].value, results[i].err = s.finishGroup(read, after)
+			}
+		}
+	}
+	return results
+}
+
+// sharedTable reads the process table when first asked and answers every group from it,
+// a failure included.
+func sharedTable(lister ProcessLister) func(int) ([]Object, error) {
+	var members func(int) []Object
+	var failure error
+	taken := false
+	return func(pgid int) ([]Object, error) {
+		if !taken {
+			members, failure = lister.Listing()
+			taken = true
+		}
+		if failure != nil {
+			return nil, failure
+		}
+		return members(pgid), nil
+	}
+}
+
+func (s *ResourceSampler) readGroup(reader ResourceBackend, listMembers func(int) ([]Object, error), request groupRequest) (*groupRead, error) {
+	pgid, expected := request.pgid, request.expected
 	if pgid <= 1 || pgid > math.MaxInt32 {
 		return nil, fmt.Errorf("Invalid resource process group")
 	}
@@ -214,12 +344,8 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 		}
 		ownership = memberSet(expected)
 	}
-	reader, e := s.reader()
-	if e != nil {
-		return nil, e
-	}
 	started := clockPair{s.clock(), s.wallClock()}
-	members, e := reader.Members(pgid)
+	members, e := listMembers(pgid)
 	if e != nil {
 		return nil, e
 	}
@@ -234,15 +360,12 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 	}
 	baseline := state.attempts == 0
 	state.attempts++
-	complete := true
-	type reading struct{ member, usage Object }
-	sampled := []reading{}
-	exited := map[string]bool{}
+	read := &groupRead{pgid: pgid, ownership: ownership, identities: identities, exited: map[string]bool{}, state: state, baseline: baseline, complete: true, started: started}
 	for _, member := range members {
 		pid, _ := integer(member["pid"])
 		usage, e := reader.Process(pid, pgid)
 		if errors.Is(e, errResourceProcessExited) {
-			exited[memberKey(member)] = true
+			read.exited[memberKey(member)] = true
 			continue
 		}
 		if e != nil {
@@ -254,12 +377,17 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 			valid = valid && ok && (key != "start" || v > 0)
 		}
 		if !valid {
-			complete = false
+			read.complete = false
 			continue
 		}
-		sampled = append(sampled, reading{member, usage})
+		read.sampled = append(read.sampled, reading{member, usage})
 	}
-	membersAfter, e := reader.Members(pgid)
+	return read, nil
+}
+
+func (s *ResourceSampler) finishGroup(read *groupRead, listMembers func(int) ([]Object, error)) (Object, error) {
+	state, ownership, complete, baseline := read.state, read.ownership, read.complete, read.baseline
+	membersAfter, e := listMembers(read.pgid)
 	if e != nil {
 		return nil, e
 	}
@@ -271,15 +399,15 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 	// every process that lasted through it: an exited worker has released its
 	// footprint, and a new one is read in full by the next sample.
 	lasting := 0
-	for key := range identities {
-		if after[key] && !exited[key] {
+	for key := range read.identities {
+		if after[key] && !read.exited[key] {
 			lasting++
 		}
 	}
 	beforeCPU := state.cpu
 	memory := uint64(0)
 	count := 0
-	for _, sample := range sampled {
+	for _, sample := range read.sampled {
 		if !after[memberKey(sample.member)] {
 			continue
 		}
@@ -310,7 +438,7 @@ func (s *ResourceSampler) Group(pgid int, expected []Object) (Object, error) {
 		count++
 	}
 	current := clockPair{s.clock(), s.wallClock()}
-	_, collectionValid := sampleInterval(started, current, true)
+	_, collectionValid := sampleInterval(read.started, current, true)
 	elapsed, intervalValid := 0.0, false
 	if state.previous != nil && collectionValid {
 		elapsed, intervalValid = sampleInterval(*state.previous, current, false)
@@ -352,10 +480,17 @@ var resourceCensusWording = census.Wording{
 	Unreadable: "Process resource identities are unavailable",
 }
 
-func parseResourceProcessListing(output string, pgid int, observer census.Observer) ([]Object, error) {
+func parseResourceProcessTable(output string, observer census.Observer) (census.Table, error) {
 	table, err := census.Parse(output, observer)
 	if err != nil {
 		return nil, resourceCensusWording.Of(err)
+	}
+	return table, nil
+}
+func parseResourceProcessListing(output string, pgid int, observer census.Observer) ([]Object, error) {
+	table, err := parseResourceProcessTable(output, observer)
+	if err != nil {
+		return nil, err
 	}
 	return groupMemberObjects(table, pgid), nil
 }
