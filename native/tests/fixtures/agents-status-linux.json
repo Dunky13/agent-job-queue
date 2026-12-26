@@ -1,0 +1,27 @@
+{
+  "instruction": "## Agent Job Queue\n\nUse the shared queue across repositories and worktrees for heavy builds, broad test suites, full type checks, browser suites, and expensive generators:\n\n```sh\n/usr/bin/agent-heavy run --label 'Brief task description' -- \u003ccommand\u003e [arguments...]\n```\n\nRun lightweight reads, edits, and small focused checks directly. Limit workers inside heavy commands conservatively. Keep persistent servers and watch mode outside the queue and budget their memory separately.\n\nQueue finite, noninteractive commands only; stdin receives EOF. Wrap an outer batch once and do not nest queue wrappers. Retain the job ID that run prints on stderr and inspect progress with /usr/bin/agent-heavy status. If your tool call times out or kills the run, do not start the command again: run /usr/bin/agent-heavy wait JOB_ID, which re-attaches, streams the job's output and returns its exit status. Diagnose queue failures instead of bypassing the queue, clearing locks, or weakening checks. Do not change the operator's parallel job limit or force-start jobs without explicit permission. Cancel only your own jobs.\n",
+  "registry": "/srv/queue-account/.config/agent-heavy/runners.json",
+  "runners": [
+    {
+      "configured": true,
+      "error": null,
+      "id": "codex",
+      "name": "Codex",
+      "path": "/srv/queue-account/.codex/AGENTS.md"
+    },
+    {
+      "configured": false,
+      "error": "Instructions must not be group/world-writable",
+      "id": "claude",
+      "name": "Claude Code",
+      "path": "/srv/queue-account/.claude/CLAUDE.md"
+    },
+    {
+      "configured": false,
+      "error": null,
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "path": "/srv/queue-account/.gemini/GEMINI.md"
+    }
+  ]
+}
